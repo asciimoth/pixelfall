@@ -1,23 +1,39 @@
 #include "view.h"
+#include "rigid.h"
 
 #include <SDL3/SDL.h>
 #include <vulkan/vulkan.h>
 #include <inttypes.h>
 #include <stdlib.h>
 
-enum { TOP = 20, BAR = 28, HEIGHT_PX = TOP + ROOM_H + BAR, BUTTON = 64 };
+enum { TOP = 20, BAR = 28, HEIGHT_PX = TOP + ROOM_H + BAR, TOOLS = 9 };
 struct View {
     SDL_Window *window;
     SDL_Renderer *renderer;
     SDL_Texture *texture;
     uint32_t pixels[ROOM_H][ROOM_W], sky[ROOM_H][ROOM_W];
     int tool, button, hover;
-    bool stats, in_room;
+    Tool held_tool;
+    bool stats, in_room, shift;
 };
 
 static const uint32_t players[] = {0x72ffdf, 0xff83c5, 0xffed71, 0xa7a3ff, 0xff995b};
-static const uint32_t swatch[] = {0, 0xffcc72, 0x61d4ff, 0xc0cce0, 0xeea16a, 0xff8264, 0xd6cf69};
-static const char *const tools[] = {"", "1 SAND", "2 WATER", "3 ROCK", "4 WOOD", "5 FIRE", "6 OIL"};
+static const struct {
+    Tool action;
+    const char *label;
+    uint32_t color;
+} tools[TOOLS + 1] = {
+    [1] = {POUR_SAND, "1 SAND", 0xffcc72},  [2] = {POUR_WATER, "2 WATER", 0x61d4ff},
+    [3] = {BUILD_ROCK, "3 ROCK", 0xc0cce0}, [4] = {BUILD_WOOD, "4 WOOD", 0xeea16a},
+    [5] = {IGNITE, "5 FIRE", 0xff8264},     [6] = {POUR_OIL, "6 OIL", 0xd6cf69},
+    [7] = {SPAWN_BEAM, "7 BEAM", 0xffbd76}, [8] = {GRAB, "8 GRAB", 0x7ce7d6},
+    [9] = {SPAWN_BOAT, "9 BOAT", 0xffbd76},
+};
+
+// Base hit boxes on the default labels so holding Shift never moves a button.
+static int button_width(int i) {
+    return (int)SDL_strlen(tools[i].label) * 8 + 10;
+}
 
 static unsigned noise(unsigned x, unsigned y) {
     unsigned v = x * 32531u + y * 9176u;
@@ -113,9 +129,17 @@ void view_close(View *v) {
 }
 
 static void aim(View *v, Input *in, float x, float y) {
-    v->hover = y >= TOP + ROOM_H && y < HEIGHT_PX && x >= 0 && x < POUR_OIL * BUTTON
-                   ? 1 + (int)x / BUTTON
-                   : 0;
+    v->hover = 0;
+    if (y >= TOP + ROOM_H && y < HEIGHT_PX && x >= 0) {
+        int right = 0;
+        for (int i = 1; i <= TOOLS; ++i) {
+            right += button_width(i);
+            if (x < right) {
+                v->hover = i;
+                break;
+            }
+        }
+    }
     v->in_room = x >= 0 && x < ROOM_W && y >= TOP && y < TOP + ROOM_H;
     if (v->in_room) {
         in->x = (int)x;
@@ -123,6 +147,15 @@ static void aim(View *v, Input *in, float x, float y) {
     } else {
         v->button = 0;
     }
+}
+
+static Tool selected(const View *v) {
+    Tool tool = tools[v->tool].action;
+    return tool == SPAWN_BEAM && v->shift ? SPAWN_BOX : tool;
+}
+
+bool view_holding(const View *v) {
+    return v->button != 0;
 }
 
 bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
@@ -146,7 +179,8 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
                 goto fail;
             aim(v, held, x, y);
         }
-        if ((e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) &&
+        if ((e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+             e.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
             !SDL_ConvertEventToRenderCoordinates(v->renderer, &e))
             goto fail;
         if (e.type == SDL_EVENT_MOUSE_MOTION)
@@ -155,12 +189,19 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             v->in_room = false;
             v->hover = v->button = 0;
         }
+        if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP)
+            v->shift = (e.key.mod & SDL_KMOD_SHIFT) != 0;
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED)
+            v->shift = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
         if (!stamp)
             continue;
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
             SDL_Keycode key = e.key.key;
-            if (key >= SDLK_1 && key <= SDLK_6)
+            if (key >= SDLK_1 && key <= SDLK_9) {
                 v->tool = key - SDLK_1 + 1;
+                if (v->button == SDL_BUTTON_LEFT && v->held_tool != DRAG)
+                    v->button = 0;
+            }
             // Keep one physical layout for both held movement and actions.
             Input action = *held;
             switch (e.key.scancode) {
@@ -187,8 +228,17 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
         }
         if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y != 0)
             held->radius = SDL_clamp(held->radius + (e.wheel.y > 0 ? 1 : -1), 1, MAX_RADIUS);
-        if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == v->button)
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == v->button) {
+            aim(v, held, e.button.x, e.button.y);
+            if (v->in_room && v->held_tool == DRAG) {
+                Input toss = *held;
+                toss.tool = TOSS;
+                toss.controls = 0;
+                if (!stamp(context, toss))
+                    return false;
+            }
             v->button = 0;
+        }
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
             aim(v, held, e.button.x, e.button.y);
             if (!v->in_room) {
@@ -196,12 +246,16 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
                     v->tool = v->hover;
                 continue;
             }
-            if (e.button.button != SDL_BUTTON_LEFT && e.button.button != SDL_BUTTON_RIGHT)
+            if (e.button.button != SDL_BUTTON_LEFT && e.button.button != SDL_BUTTON_RIGHT &&
+                e.button.button != SDL_BUTTON_MIDDLE)
                 continue;
             v->button = e.button.button;
             Input tap = *held;
             tap.controls = 0;
-            tap.tool = v->button == SDL_BUTTON_RIGHT ? ERASE : v->tool;
+            tap.tool = v->button == SDL_BUTTON_RIGHT    ? ERASE
+                       : v->button == SDL_BUTTON_MIDDLE ? GRAB
+                                                        : selected(v);
+            v->held_tool = tap.tool == GRAB ? DRAG : frame_places_prop(tap.tool) ? IDLE : tap.tool;
             if (!stamp(context, tap))
                 return false;
         }
@@ -212,7 +266,7 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
         held->controls |= keys[SDL_SCANCODE_A] ? WALK_LEFT : WALK_RIGHT;
     if (stamp && keys[SDL_SCANCODE_W] != keys[SDL_SCANCODE_S])
         held->controls |= keys[SDL_SCANCODE_W] ? MOVE_UP : MOVE_DOWN;
-    held->tool = !v->button ? IDLE : v->button == SDL_BUTTON_RIGHT ? ERASE : v->tool;
+    held->tool = v->button ? v->held_tool : IDLE;
     bool brush = stamp && v->in_room;
     if (brush == SDL_CursorVisible() && !(brush ? SDL_HideCursor() : SDL_ShowCursor()))
         goto fail;
@@ -260,11 +314,19 @@ static uint32_t shade(const View *v, const Snapshot *s, int x, int y) {
         return surface ? 0xece274 : n % 7 ? 0x5e5529 : 0x918036;
     case FUSE:
         return 0xfff4ae;
-    case WOOD:
-        return surface ? 0xffca80
-                       : (x % 14 < 2            ? 0x713640
-                          : noise(x / 6, y) % 3 ? 0xae5937
-                                                : 0xdd8645);
+    case WOOD: {
+        int grain = s->overlay.grain[y * ROOM_W + x];
+        if (surface)
+            return grain ? 0xffdf96 : 0xffca80;
+        if (!grain)
+            return x % 14 < 2 ? 0x713640 : noise(x / 6, y) % 3 ? 0xae5937 : 0xdd8645;
+        int u = (grain - 1) % 16, row = (grain - 1) / 16;
+        if (!u || row == 7)
+            return 0x864134;
+        if (u == 2 && row == 2)
+            return 0xffdf96;
+        return noise(u / 5, row) % 3 ? 0xc76a39 : 0xe68a48;
+    }
     case EMBER:
         return 0xff7530;
     default:
@@ -282,8 +344,49 @@ static void color(SDL_Renderer *r, uint32_t rgb) {
     SDL_SetRenderDrawColor(r, rgb >> 16, rgb >> 8, rgb, 255);
 }
 
+// Mark the cells that prevent placement, leaving open space and the inside
+// of a hull visible. Airborne drops only decorate the displayed grid.
+static bool placement_blocked(View *v, const Snapshot *s, PropShape shape) {
+    PropRect b = shape.bounds;
+    if (b.x < 0 || b.y < 0 || b.x + b.width > ROOM_W || b.y + b.height > ROOM_H)
+        return true;
+    bool blocked = false;
+    for (int y = b.y; y < b.y + b.height; ++y)
+        for (int x = b.x; x < b.x + b.width; ++x) {
+            if (!rigid_filled(shape, x - b.x, y - b.y) || pixel(s, x, y) == AIR ||
+                rigid_marked(s->overlay.airborne, x, y))
+                continue;
+            blocked = true;
+            uint32_t stripe = (x + y) % 4 < 2 ? 0xff8264 : 0x742f46;
+            v->pixels[y][x] = blend(v->pixels[y][x], stripe, 3, 4);
+        }
+    return blocked;
+}
+
+static void preview(SDL_Renderer *r, PropShape shape, uint32_t outline) {
+    PropRect b = shape.bounds;
+    for (int d = 1; d >= 0; --d) {
+        color(r, d ? 0x111827 : outline);
+        if (!shape.rim) {
+            SDL_RenderRect(r,
+                           &(SDL_FRect){b.x - d, TOP + b.y - d, b.width + 2 * d, b.height + 2 * d});
+            continue;
+        }
+        int left = b.x - d, right = b.x + b.width - 1 + d;
+        int top = TOP + b.y - d, bottom = TOP + b.y + b.height - 1 + d;
+        int inner_left = b.x + shape.rim - 1 + d, inner_right = b.x + b.width - shape.rim - d;
+        int floor = TOP + b.y + shape.rim - d;
+        SDL_FPoint hull[] = {{left, top},          {inner_left, top},  {inner_left, floor},
+                             {inner_right, floor}, {inner_right, top}, {right, top},
+                             {right, bottom},      {left, bottom},     {left, top}};
+        SDL_RenderLines(r, hull, SDL_arraysize(hull));
+    }
+}
+
 static void cursor(SDL_Renderer *r, Input in, int slot, bool automated) {
     int radius = in.tool == CUT ? MAX_RADIUS : in.radius;
+    if (in.tool == GRAB || in.tool == DRAG || in.tool == TOSS)
+        radius = 3;
     if (!radius || (in.controls & HIDE_CURSOR))
         return;
     int x = in.x, y = in.y + TOP;
@@ -377,14 +480,32 @@ static void flames(View *v, const Snapshot *s, int x, int y) {
     }
 }
 
-bool view_draw(View *v, const Snapshot *s, Input in, const Stats *stats) {
+static bool grab_edge(const Snapshot *s, int x, int y) {
+    const uint64_t *bits = s->overlay.pickable;
+    if (!rigid_marked(bits, x, y))
+        return false;
+    return !x || x == ROOM_W - 1 || !y || y == ROOM_H - 1 || !rigid_marked(bits, x - 1, y) ||
+           !rigid_marked(bits, x + 1, y) || !rigid_marked(bits, x, y - 1) ||
+           !rigid_marked(bits, x, y + 1);
+}
+
+bool view_draw(View *v, const Snapshot *s, Input held, const Stats *stats) {
     SDL_Renderer *r = v->renderer;
+    Input in = held;
+    if (in.tool == IDLE)
+        in.tool = selected(v);
+    bool picking = stats->slot >= 0 && in.tool == GRAB;
+    bool ready = picking && v->in_room && rigid_marked(s->overlay.pickable, in.x, in.y);
     for (int y = 0; y < ROOM_H; ++y)
         for (int x = 0; x < ROOM_W; ++x) {
-            v->pixels[y][x] = shade(v, s, x, y);
+            v->pixels[y][x] =
+                picking && grab_edge(s, x, y) ? players[stats->slot] : shade(v, s, x, y);
             if (pixel(s, x, y) >= FIRE)
                 flames(v, s, x, y);
         }
+    bool placing = frame_places_prop(in.tool);
+    PropShape shape = placing ? rigid_shape(in) : (PropShape){0};
+    bool blocked = placing && stats->slot >= 0 && v->in_room && placement_blocked(v, s, shape);
     color(r, 0x0e1425);
     SDL_FRect room = {0, TOP, ROOM_W, ROOM_H};
     if (!SDL_UpdateTexture(v->texture, NULL, v->pixels, sizeof v->pixels[0]) ||
@@ -399,14 +520,27 @@ bool view_draw(View *v, const Snapshot *s, Input in, const Stats *stats) {
         avatar(r, s, stats->slot, true);
     for (int i = 0; i < PLAYERS; ++i) {
         Input sample = s->frame.slots[i];
+        if (s->grips[i].id) {
+            Input target = i == stats->slot ? held : sample;
+            int x = s->grips[i].x, y = TOP + s->grips[i].y;
+            color(r, players[i]);
+            if (target.tool == DRAG || target.tool == GRAB)
+                SDL_RenderLine(r, x, y, target.x, TOP + target.y);
+            SDL_RenderFillRect(r, &(SDL_FRect){x - 1, y - 1, 3, 3});
+        }
         if (i != stats->slot)
             cursor(r, sample, i, false);
-        else if (stats->demo && in.tool == IDLE && sample.tool != IDLE && !sample.action)
+        else if (stats->demo && !view_holding(v) && sample.tool >= POUR_SAND &&
+                 sample.tool <= POUR_OIL && !sample.action)
             cursor(r, sample, i, true);
     }
     // Keep the local outline visible when two players aim at the same cell.
-    if (stats->slot >= 0 && v->in_room)
-        cursor(r, in, stats->slot, false);
+    if (stats->slot >= 0 && v->in_room) {
+        if (placing)
+            preview(r, shape, blocked ? 0xff6356 : players[stats->slot]);
+        else
+            cursor(r, in, stats->slot, false);
+    }
     SDL_SetRenderClipRect(r, NULL);
     color(r, 0x72ffdf);
     SDL_RenderDebugText(r, 8, 6, "PIXELFALL");
@@ -415,43 +549,66 @@ bool view_draw(View *v, const Snapshot *s, Input in, const Stats *stats) {
                               stats->demo ? " DEMO" : "", s->frame.tick);
     if (stats->slot >= 0) {
         color(r, players[stats->slot]);
-        const char *tool = in.tool == ERASE ? "ERASE" : tools[v->tool] + 2;
+        const char *tool = in.tool == ERASE ? "ERASE" : tools[v->tool].label + 2;
         const Player *p = &s->players[stats->slot];
         const char *state = p->flying ? "FLY" : p->grounded ? "LAND" : p->swimming ? "SWIM" : "AIR";
         SDL_RenderDebugTextFormat(r, 292, 6, "P%d %s", stats->slot + 1, state);
         color(r, 0xc2cae0);
-        SDL_RenderDebugTextFormat(r, 364, 6, "%s R%d", tool, in.radius);
+        if (placing) {
+            PropRect b = shape.bounds;
+            if (blocked) {
+                color(r, 0xff8264);
+                SDL_RenderDebugText(r, 364, 6, "BLOCKED");
+            } else
+                SDL_RenderDebugTextFormat(r, 364, 6, "%d X %d", b.width, b.height);
+        } else if (in.tool == DRAG || in.tool == GRAB) {
+            if (ready)
+                color(r, players[stats->slot]);
+            SDL_RenderDebugText(r, 364, 6,
+                                s->grips[stats->slot].id ? "HOLDING"
+                                : ready                  ? "READY"
+                                                         : "GRAB");
+        } else
+            SDL_RenderDebugTextFormat(r, 364, 6, "%s R%d", tool, in.radius);
         color(r, p->burning ? 0xff8264 : 0x99abc9);
         SDL_RenderDebugTextFormat(r, 446, 6, "DMG %u", p->damage);
     }
     color(r, stats->waiting ? 0xffc662 : 0x99abc9);
     SDL_RenderDebugText(r, 526, 6, stats->waiting ? "WAITING..." : "F3  METRICS");
     int bar = TOP + ROOM_H;
-    for (int i = 1; stats->slot >= 0 && i <= POUR_OIL; ++i) {
-        int left = (i - 1) * BUTTON;
-        bool selected = i == v->tool && in.tool != ERASE;
-        color(r, selected ? swatch[i] : i == v->hover ? 0x324363 : 0x1b253d);
-        SDL_RenderFillRect(r, &(SDL_FRect){left + 3, bar + 4, BUTTON - 4, 20});
-        color(r, selected ? 0x10162c : swatch[i]);
-        int width = (int)SDL_strlen(tools[i]) * 8;
-        SDL_RenderDebugText(r, left + 1 + (BUTTON - width) / 2, bar + 10, tools[i]);
+    Tool highlight = in.tool == DRAG ? GRAB : in.tool == SPAWN_BOX ? SPAWN_BEAM : in.tool;
+    for (int i = 1, left = 0; stats->slot >= 0 && i <= TOOLS; ++i) {
+        int width = button_width(i);
+        bool active = tools[i].action == highlight;
+        color(r, active ? tools[i].color : i == v->hover ? 0x324363 : 0x1b253d);
+        SDL_RenderFillRect(r, &(SDL_FRect){left + 1, bar + 4, width - 2, 20});
+        color(r, active ? 0x10162c : tools[i].color);
+        const char *label = tools[i].action == SPAWN_BEAM && v->shift ? "7 BOX" : tools[i].label;
+        int text_width = (int)SDL_strlen(label) * 8;
+        SDL_RenderDebugText(r, left + (width - text_width) / 2, bar + 10, label);
+        left += width;
     }
     color(r, 0xbccbe2);
     if (stats->slot >= 0) {
-        if (s->players[stats->slot].flying) {
-            hint(r, 392, bar + 5, "WASD", "FLY");
-            hint(r, 472, bar + 5, "F", "END FLIGHT");
+        if (in.tool == DRAG || in.tool == GRAB) {
+            hint(r, 526, bar + 5, "LMB/MMB", "DRAG");
+            hint(r, 526, bar + 16, "LET GO", "TO TOSS");
+        } else if (placing) {
+            hint(r, 526, bar + 5, "WHEEL", "RESIZE");
+            if (in.tool == SPAWN_BEAM)
+                hint(r, 526, bar + 16, "SHIFT", "BOX");
+            else
+                hint(r, 526, bar + 16, "LMB", "PLACE");
         } else {
-            hint(r, 392, bar + 5, "A/D", "MOVE");
-            hint(r, 462, bar + 5, "W", "JUMP");
-            hint(r, 524, bar + 5, "S", "DIVE");
-            hint(r, 592, bar + 5, "F", "FLY");
+            bool flying = s->players[stats->slot].flying;
+            hint(r, 526, bar + 5, "WASD", flying ? "FLY" : "MOVE");
+            hint(r, 600, bar + 5, "F", flying ? "OFF" : "FLY");
+            hint(r, 526, bar + 16, "E", "DIG");
+            hint(r, 571, bar + 16, "SPACE", "CUT");
         }
-        hint(r, 392, bar + 16, "E", "DIG");
-        hint(r, 462, bar + 16, "RMB", "ERASE");
-        hint(r, 556, bar + 16, "SPACE", "CUT");
     } else {
-        SDL_RenderDebugText(r, 8, bar + 10, stats->waiting ? "CONNECTING..." : "READ ONLY");
+        const char *status = stats->waiting && !stats->verified ? "WAITING FOR PEER" : "READ ONLY";
+        SDL_RenderDebugText(r, 8, bar + 10, status);
         SDL_RenderDebugText(r, 566, bar + 10, "ESC EXIT");
     }
     if (v->stats) {

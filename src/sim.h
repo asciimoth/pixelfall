@@ -49,10 +49,17 @@ typedef struct {
     bool spawned, grounded, burning, flying, swimming;
 } Player;
 
+typedef struct Rigid Rigid;
+typedef struct {
+    unsigned added, converted, removed, ejected, landed, spills;
+} Transfers;
+
 // Heap allocate. Cells (including queued blasts), players, seed and tick persist.
 // Rebuild derived caches with sim_restore after loading into a staging world.
 typedef struct {
     Grid cells;
+    Rigid *rigid;        // optional, never shallow copy a world with a solver
+    Transfers transfers; // this tick, excluding movement and timer decrements
     Player players[PLAYERS];
     uint64_t seed, tick, digest;
     TileInfo tiles[TILES];
@@ -61,12 +68,21 @@ typedef struct {
     int component[CELLS];
 } World;
 
+// Read the collision field (including masks), returning ROCK beyond the room.
+// Transfers use sim_write on in-bounds grid coordinates and account separately.
+uint8_t sim_at(const World *w, int x, int y);
+void sim_write(World *w, int x, int y, uint8_t c);
+// Refresh the tick digest after scene setup or a restore. Full recomputes every tile.
+void sim_commit(World *w, bool full);
+uint64_t sim_mix(uint64_t hash, uint64_t word);
 uint64_t sim_fingerprint(void);
 void sim_init(World *world, uint64_t seed);
-// Initialize cells and players first (zero for absent slots). Rebuild caches. False for unknown
-// material bytes.
+// Grid-only world without an attached solver. Initialize cells and players first (zero for absent
+// slots). Rebuild caches. False for unknown material bytes.
 bool sim_restore(World *world, uint64_t seed, uint64_t tick);
 // Reject invalid slots and out-of-sequence ticks without changing the world.
+// A beam action can attach a solver. Call rigid_close before freeing or resetting.
+// An exhausted solver or particle pool also returns false. Stop that session.
 // full_scan disables tile skips and cached hashes for comparison with the reference.
 bool sim_step(World *world, const Frame *frame, bool full_scan);
 

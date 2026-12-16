@@ -1,37 +1,37 @@
 #include "player.h"
+#include "rigid.h"
 
 enum { WALK = 24, GRAVITY = 4, SPEED_LIMIT = 64, FLOAT_DEPTH = 6 * SUBCELL };
-
-static uint8_t cell(const World *w, int x, int y) {
-    return w->cells[sim_tile(x, y)][sim_index(x, y)];
-}
+typedef enum { CLEAR, STEP, WALL } Obstacle;
 
 // Check each newly entered row or column, even at terminal speed. Only the
 // leading edge blocks motion so players can walk out of newly painted rock.
-static uint8_t obstacle(const World *w, const Player *p, bool vertical, int sign) {
+static Obstacle obstacle(const World *w, const Player *p, bool vertical, int sign) {
     int along = vertical ? p->y : p->x;
     int extent = vertical ? PLAYER_H : PLAYER_W;
     int limit = vertical ? ROOM_H : ROOM_W;
     if (along % SUBCELL)
-        return AIR;
+        return CLEAR;
     int edge = along / SUBCELL + (sign > 0 ? extent : -1);
     if (edge < 0 || edge >= limit)
-        return ROCK;
+        return WALL;
     int across = vertical ? p->x : p->y;
     int last = (across + SUBCELL - 1) / SUBCELL + (vertical ? PLAYER_W : PLAYER_H) - 1;
-    uint8_t result = AIR;
+    Obstacle result = CLEAR;
     for (int i = across / SUBCELL; i <= last; ++i) {
-        uint8_t c = vertical ? cell(w, i, edge) : cell(w, edge, i);
-        if (c == ROCK || c == WOOD)
-            return c;
-        if (c == GRAIN)
-            result = GRAIN;
+        int x = vertical ? i : edge, y = vertical ? edge : i;
+        uint8_t c = sim_at(w, x, y);
+        // The grid reports prop coverage as rock. Its stair-stepped outline
+        // can be followed like sand, while painted walls still block walking.
+        if (c == GRAIN || (c == ROCK && w->rigid && rigid_at(w, x, y)))
+            result = STEP;
+        else if (c == ROCK || c == WOOD)
+            return WALL;
     }
     return result;
 }
 
-// A settled dune rises at most one cell per column. Check both the head
-// clearance and the raised leading edge before committing to a step.
+// Check both head clearance and the raised leading edge before climbing one cell.
 static bool step_up(Player *p, const World *w, int sign) {
     if (!obstacle(w, p, true, 1) || obstacle(w, p, true, -1))
         return false;
@@ -48,18 +48,18 @@ static void travel(Player *p, const World *w, bool vertical, int distance) {
     int *pos = vertical ? &p->y : &p->x;
     bool walking = !vertical && !p->flying;
     while (distance) {
-        uint8_t hit = obstacle(w, p, vertical, sign);
-        if (hit && !(walking && hit == GRAIN && step_up(p, w, sign))) {
+        Obstacle hit = obstacle(w, p, vertical, sign);
+        if (hit && !(walking && hit == STEP && step_up(p, w, sign))) {
             if (vertical)
                 p->vy = 0;
             break;
         }
         // The trailing foot loses support only on a whole-cell boundary.
-        bool leaving_sand =
-            walking && (*pos + sign) % SUBCELL == 0 && obstacle(w, p, true, 1) == GRAIN;
+        bool leaving_step =
+            walking && (*pos + sign) % SUBCELL == 0 && obstacle(w, p, true, 1) == STEP;
         *pos += sign;
         distance -= sign;
-        if (leaving_sand && !obstacle(w, p, true, 1)) {
+        if (leaving_step && !obstacle(w, p, true, 1)) {
             Player lower = *p;
             lower.y += SUBCELL;
             if (obstacle(w, &lower, true, 1))
@@ -71,8 +71,8 @@ static void travel(Player *p, const World *w, bool vertical, int distance) {
 static bool hot(const World *w, const Player *p) {
     for (int y = p->y / SUBCELL; y < PLAYER_H + (p->y + SUBCELL - 1) / SUBCELL; ++y)
         for (int x = p->x / SUBCELL; x < PLAYER_W + (p->x + SUBCELL - 1) / SUBCELL; ++x) {
-            uint8_t c = cell(w, x, y);
-            if (c == EMBER || c >= FIRE)
+            uint8_t c = sim_at(w, x, y);
+            if (c == EMBER || c >= FIRE || (w->rigid && rigid_at(w, x, y) >= FIRE))
                 return true;
         }
     return false;
@@ -92,7 +92,7 @@ static int submerged(const World *w, const Player *p) {
             next = bottom;
         int water = 0;
         for (int x = left; x < left + PLAYER_W; ++x)
-            water += cell(w, x, row) == WATER;
+            water += sim_at(w, x, row) == WATER;
         if (2 * water >= PLAYER_W)
             depth += next - top;
         top = next;

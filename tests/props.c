@@ -1,0 +1,224 @@
+#include "rigid.h"
+#include "session.h"
+
+#include <assert.h>
+#include <stdlib.h>
+
+static const Snapshot *step(Session *host, Session *peer, FILE *file, Input input) {
+    assert(session_input(host, 0, input));
+    const Record *r = session_seal(host);
+    assert(r && session_save(host, file));
+    assert(session_receive(peer, r->bytes, r->bytes[0] + 9) && session_advance(peer));
+    assert(peer->world.digest == host->world.digest);
+    return session_view(host, UINT64_MAX);
+}
+
+static void verify_replay(Session *host, Session *peer, FILE *file) {
+    World *w = &host->world;
+    assert(session_finish(file));
+    rewind(file);
+    assert(session_header(peer, file, false));
+    bool done = false;
+    while (!done)
+        assert(session_load(peer, file, &done));
+    assert(peer->world.digest == w->digest);
+    fclose(file);
+    rigid_close(w);
+    rigid_close(&peer->world);
+}
+
+static void play(Session *host, Session *peer) {
+    FILE *file = tmpfile();
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    assert(file && session_header(host, file, true));
+    World *w = &host->world;
+    // A clipped placement, occupied cells and grabbing grid wood are no-ops.
+    step(host, peer, file, (Input){0, 0, SPAWN_BEAM, 6, 1, 0});
+    step(host, peer, file, (Input){300, 126, SPAWN_BEAM, 6, 2, 0});
+    step(host, peer, file, (Input){300, 126, GRAB, 6, 3, 0});
+    assert(!w->rigid && sim_at(w, 300, 126) == WOOD);
+
+    Input spawn = {320, 30, SPAWN_BEAM, 8, 4, 0};
+    assert(session_input(host, 1, (Input){320, 30, SPAWN_BEAM, 8, 1, 0}));
+    step(host, peer, file, spawn);
+    PieceInfo p;
+    assert(w->transfers.added >= 512 && rigid_piece(w, 0, &p) && p.pixels == 512);
+    assert(rigid_stats(w).bodies == 1 && rigid_at(w, 320, 30) == WOOD);
+    const Snapshot *placed = session_view(host, UINT64_MAX);
+    assert(rigid_marked(placed->overlay.pickable, 320, 30));
+    assert(!rigid_marked(placed->overlay.pickable, 300, 126)); // Grid wood.
+    assert(!placed->overlay.grain[126 * ROOM_W + 300]);
+    uint8_t grain = placed->overlay.grain[30 * ROOM_W + 346];
+    assert(grain);
+    step(host, peer, file, spawn);
+    assert(rigid_stats(w).bodies == 1);
+
+    // Slot order wins even when P2 submits first. Retrying cannot re-pick.
+    Input grab = {346, 30, GRAB, 6, 5, 0};
+    assert(session_input(host, 1, (Input){300, 30, GRAB, 6, 2, 0}));
+    const Snapshot *v = step(host, peer, file, grab);
+    assert(v->grips[0].id == 1 && !v->grips[1].id);
+    assert(!rigid_marked(v->overlay.pickable, 320, 30));
+    assert(rigid_marked(session_view(host, w->tick)->overlay.pickable, 320, 30));
+    v = step(host, peer, file, grab);
+    assert(v->frame.slots[0].tool == DRAG && v->grips[0].id == 1);
+    // Split off the shorter right end. The held pixel must follow the child.
+    assert(session_input(host, 1, (Input){324, 30, CUT, 6, 3, 0}));
+    v = step(host, peer, file, (Input){346, 30, DRAG, 6, 0, 0});
+    assert(v->grips[0].id == 2 && rigid_stats(w).bodies == 2);
+    assert(v->overlay.grain[v->grips[0].y * ROOM_W + v->grips[0].x] == grain);
+    RigidSave *save = rigid_save(w);
+    assert(save);
+    Input drag = {355, 12, DRAG, 6, 0, WALK_LEFT};
+    v = step(host, peer, file, drag);
+    assert(rigid_piece(w, 1, &p) && p.vy < 0 && p.vx > 0 && p.omega < -0.1f);
+    uint64_t digest = w->digest;
+    assert(rigid_restore(w, save) && sim_step(w, &v->frame, false) && w->digest == digest);
+    free(save);
+
+    float speed = p.vx;
+    v = step(host, peer, file, (Input){400, 12, TOSS, 6, 6, 0});
+    assert(!v->grips[0].id && rigid_piece(w, 1, &p) && p.vx > speed);
+    float x = p.x;
+    for (int i = 0; i < 6; ++i)
+        step(host, peer, file, (Input){.radius = 6});
+    assert(rigid_piece(w, 1, &p) && p.x > x + 10);
+    step(host, peer, file, (Input){125, 30, SPAWN_BOX, MAX_RADIUS, 7, 0});
+    assert(rigid_piece(w, 2, &p) && p.pixels == 256 && p.x == 117);
+    // A fast flick can arrive with no intermediate drag samples.
+    step(host, peer, file, (Input){125, 30, GRAB, 6, 8, 0});
+    step(host, peer, file, (Input){10, 30, TOSS, 6, 9, 0});
+    assert(rigid_piece(w, 2, &p) && p.vx < -10 && p.vx >= -16);
+    verify_replay(host, peer, file);
+}
+
+// A remote hotkey can take several ticks to confirm. Neither a missed sample
+// nor a retry should turn a held grab into a release or repeat the action.
+static void retry_while_holding(Session *host, Session *peer) {
+    FILE *file = tmpfile();
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    assert(file && session_header(host, file, true));
+    step(host, peer, file, (Input){320, 30, SPAWN_BEAM, 8, 1, 0});
+    const Snapshot *v = step(host, peer, file, (Input){320, 30, GRAB, 6, 2, 0});
+    assert(v->grips[0].id == 1);
+    const Tool keys[] = {TOGGLE_FLIGHT, DIG, JUMP, CUT};
+    for (unsigned i = 0; i < sizeof keys / sizeof *keys; ++i) {
+        Input key = {320, 30, keys[i], 6, i + 3, 0};
+        if (key.tool == CUT)
+            key.x = 350; // Remove the far end, leaving the anchor intact.
+        v = step(host, peer, file, key);
+        assert(v->grips[0].id == 1 && v->frame.slots[0].action == key.action);
+        key.controls = WALK_RIGHT;
+        v = step(host, peer, file, key);
+        assert(v->grips[0].id == 1 && v->frame.slots[0].tool == DRAG);
+        assert(!v->frame.slots[0].action && v->frame.slots[0].controls == WALK_RIGHT);
+        // The cut at the far end isn't a drag sample. Keep pulling toward
+        // the original target until a new pointer sample arrives.
+        assert(v->frame.slots[0].x == 320 && v->frame.slots[0].y == 30);
+    }
+    v = step(host, peer, file, (Input){320, 30, TOSS, 6, 7, 0});
+    assert(!v->grips[0].id);
+    verify_replay(host, peer, file);
+}
+
+static void release(Session *s) {
+    session_init(s, ROOM_SEED);
+    assert(session_beam(s));
+    Input grab = {531, 32, GRAB, 1, 1, 0};
+    assert(session_input(s, 0, grab) && session_seal(s));
+    Input jump = {531, 32, JUMP, 1, 2, 0};
+    assert(session_input(s, 0, jump) && session_seal(s));
+    for (int i = 0; i < 2; ++i) {
+        assert(session_seal(s));
+        assert(session_view(s, UINT64_MAX)->grips[0].id);
+    }
+    assert(session_seal(s) && !session_view(s, UINT64_MAX)->grips[0].id);
+    grab.action = 3;
+    assert(session_input(s, 0, grab) && session_seal(s));
+    assert(session_view(s, UINT64_MAX)->grips[0].id);
+    assert(session_input(s, 1, (Input){531, 32, ERASE, 2, 1, 0}) && session_seal(s));
+    assert(!session_view(s, UINT64_MAX)->grips[0].id);
+    rigid_close(&s->world);
+}
+
+static void boat(Session *host, Session *peer) {
+    FILE *file = tmpfile();
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    assert(file && session_header(host, file, true));
+    World *w = &host->world;
+    step(host, peer, file, (Input){1, 30, SPAWN_BOAT, 1, 1, 0});
+    assert(!w->rigid);
+
+    // Only the floor and short walls are solid, even at maximum size.
+    step(host, peer, file, (Input){200, 30, SPAWN_BOAT, MAX_RADIUS, 2, 0});
+    PieceInfo p;
+    assert(rigid_stats(w).bodies == 1 && rigid_piece(w, 0, &p));
+    assert(p.pixels == 128 * 8 + 2 * 8 * 8);
+    assert(rigid_at(w, 136, 22) == WOOD && rigid_at(w, 263, 22) == WOOD);
+    assert(rigid_at(w, 200, 22) == AIR && rigid_at(w, 200, 30) == WOOD);
+    step(host, peer, file, (Input){200, 30, SPAWN_BOAT, MAX_RADIUS, 3, 0});
+    assert(rigid_stats(w).bodies == 1);
+
+    const Snapshot *s = step(host, peer, file, (Input){200, 25, GRAB, 1, 4, 0});
+    assert(!s->grips[0].id);
+    s = step(host, peer, file, (Input){138, 25, GRAB, 1, 5, 0});
+    assert(s->grips[0].id == p.id);
+    step(host, peer, file, (Input){145, 10, DRAG, 1, 0, 0});
+    assert(rigid_piece(w, 0, &p) && p.vy < 0 && p.omega > 0);
+    s = step(host, peer, file, (Input){167, 10, TOSS, 1, 6, 0});
+    assert(!s->grips[0].id && rigid_piece(w, 0, &p) && p.vx > 0);
+    verify_replay(host, peer, file);
+}
+
+static void growth(Session *host, Session *peer) {
+    FILE *file = tmpfile();
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    assert(file && session_header(host, file, true));
+    World *w = &host->world;
+    for (int i = 0; i < 64; ++i) {
+        if (i == 63)
+            assert(session_input(host, 1, (Input){574, 5, GRAB, 1, 1, 0}));
+        step(host, peer, file, (Input){5 + i * 9, 5, SPAWN_BEAM, 1, i + 1, 0});
+        assert(rigid_stats(w).bodies == i + 1);
+    }
+    assert(session_view(host, UINT64_MAX)->grips[1].id == 64);
+    RigidSave *save = rigid_save(w);
+    assert(save);
+
+    // The eraser used to end the session here. Growth must preserve both
+    // parts, including the grip on the smaller part, and the pre-split save.
+    const Snapshot *v = step(host, peer, file, (Input){572, 5, ERASE, 1, 0, 0});
+    PieceInfo left, right;
+    assert(rigid_stats(w).bodies == 65 && v->grips[1].id == 65);
+    assert(rigid_piece(w, 63, &left) && left.id == 64 && left.pixels == 3);
+    assert(rigid_piece(w, 64, &right) && right.id == 65 && right.pixels == 2);
+    uint64_t digest = w->digest;
+    assert(rigid_restore(w, save) && sim_step(w, &v->frame, false) && w->digest == digest);
+    free(save);
+
+    v = step(host, peer, file, (Input){572, 5, ERASE, 4, 0, 0});
+    assert(!v->grips[1].id && rigid_stats(w).bodies == 63);
+    // Cross the old limit again, then force another growth by placement.
+    for (int i = 0; i < 70; ++i) {
+        step(host, peer, file, (Input){5 + i * 9, 5, SPAWN_BEAM, 1, i + 65, 0});
+        assert(rigid_stats(w).bodies == 64 + i);
+    }
+    verify_replay(host, peer, file);
+}
+
+int main(void) {
+    Session *host = malloc(sizeof *host), *peer = malloc(sizeof *peer);
+    assert(host && peer);
+    play(host, peer);
+    boat(host, peer);
+    retry_while_holding(host, peer);
+    release(host);
+    growth(host, peer);
+    free(peer);
+    free(host);
+    return 0;
+}

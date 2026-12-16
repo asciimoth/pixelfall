@@ -222,6 +222,46 @@ static void layers(World *w, World *other) {
     }
 }
 
+static void floating_wood(World *w, World *other) {
+    // Two planks approach the same interface from opposite sides. The
+    // third sinks to the floor in pure oil. Leave a one-cell notch in
+    // each plank to exercise separate vertical runs in one column.
+    memset(w->cells, 0, CELLS);
+    for (int i = 0; i < 3; ++i) {
+        int center = 64 + 32 * i;
+        for (int x = center - 12; x <= center + 12; ++x)
+            for (int y = 32; y <= 96; ++y) {
+                if (abs(x - center) == 12 || y == 96)
+                    CELL(w, x, y) = ROCK;
+                else if (y >= 48)
+                    CELL(w, x, y) = i < 2 && y >= 72 ? WATER : OIL;
+            }
+        int top = i == 0 ? 84 : 40;
+        for (int x = center - 3; x <= center + 3; ++x)
+            for (int y = top; y < top + 3; ++y)
+                if (x < center || y != top + 1)
+                    CELL(w, x, y) = WOOD;
+    }
+    assert(sim_restore(w, 1, 0));
+    *other = *w;
+    int oil = total(w, OIL), water = total(w, WATER);
+    for (int t = 1; t <= 90; ++t) {
+        Frame frame = {.tick = t};
+        assert(sim_step(w, &frame, false) && sim_step(other, &frame, true));
+        assert(w->digest == other->digest);
+        assert(total(w, WOOD) == 51 && total(w, WATER) == water && total(w, OIL) == oil);
+        if (t == 1) {
+            assert(CELL(w, 64, 83) == WOOD && CELL(w, 64, 84) == WATER);
+            assert(CELL(w, 64, 85) == WOOD && CELL(w, 64, 86) == WATER);
+        }
+    }
+    for (int x = 64; x <= 96; x += 32) {
+        assert(CELL(w, x, 71) == WOOD || CELL(w, x, 72) == WOOD);
+        assert(CELL(w, x, 68) == OIL && CELL(w, x, 76) == WATER);
+    }
+    assert(CELL(w, 128, 95) == WOOD && CELL(w, 128, 92) == OIL);
+}
+
 static void sinking_sheet(World *w) {
     memset(w->cells, 0, CELLS);
     for (int x = 32; x < 96; ++x) {
@@ -264,6 +304,7 @@ int main(void) {
     capped_tanks(w, 16);
     capped_tanks(w, 24);
     layers(w, other);
+    floating_wood(w, other);
     sinking_sheet(w);
     memset(w->cells, 0, CELLS);
     // A falling sheet must stay contiguous through a four-tile corner.
@@ -305,7 +346,7 @@ int main(void) {
 
     sim_init(w, 1);
     Frame edits = {1, {{64, 64, BUILD_ROCK, 2, 0, 0}, {64, 64, POUR_WATER, 2, 0, 0}}};
-    edits.slots[PLAYERS - 1] = (Input){0, 0, TOGGLE_FLIGHT + 1, 1, 0, 0};
+    edits.slots[PLAYERS - 1] = (Input){0, 0, SPAWN_BOAT + 1, 1, 1, 0};
     uint64_t initial = w->digest;
     assert(!sim_step(w, &edits, false));
     assert(!w->tick && w->digest == initial && CELL(w, 64, 64) == AIR);

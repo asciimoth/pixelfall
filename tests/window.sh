@@ -12,6 +12,10 @@ log=build/window.log
 pid=$!
 cleanup() {
     kill "$pid" 2>/dev/null || true
+    if [[ -n ${late:-} ]]; then
+        kill "$late" 2>/dev/null || true
+        cat build/late-prop.log
+    fi
     if [[ -n ${peer:-} ]]; then
         kill "$peer" 2>/dev/null || true
         cat build/join.log
@@ -57,7 +61,7 @@ xdotool windowfocus "$window"
 sleep 0.4
 grep -q "Listening on UDP $PIXELFALL_PORT" "$log"
 # Select rock on the toolbar. Space outside the room must not stamp an edit.
-xdotool mousemove --window "$window" 340 830 click 1 key space
+xdotool mousemove --window "$window" 290 830 click 1 key space
 xdotool mousemove --window "$window" 800 180 click 1
 xdotool mousemove --window "$window" 640 420
 wait_for_frame "$pid" "$window" build/room.png '
@@ -102,6 +106,30 @@ wait_for_frame "$peer" "$joined" build/dig.png '
     p{668,294}.r < 0.5 && p{610,294}.r > 0.55 && p{664,268}.r > 0.9'
 xdotool key f
 
+# A joined player can start the solver in an ordinary room. Shift changes
+# the beam into a box. Check a blocked preview over water, then place on rock.
+xdotool mousemove --window "$joined" 750 830 click 1 keydown Shift_L
+# Straddle the waterline. Only the submerged part should be hatched.
+xdotool mousemove --window "$joined" 1100 208
+wait_for_frame "$peer" "$joined" build/blocked.png '
+    p{1094,202}.r > 0.95 && p{1094,202}.g < 0.5 && p{1094,202}.b < 0.5 &&
+    p{1102,210}.r > 0.72 && p{1102,210}.b < 0.6 && p{1100,204}.r < 0.5'
+xdotool mousemove --window "$joined" 1120 646 click 1 mousemove --window "$joined" 1050 600
+wait_for_frame "$peer" "$joined" build/join-box.png '
+    p{1116,646}.r > 0.6 && p{1116,646}.g < 0.55 && p{1096,646}.r < 0.5'
+xdotool keyup Shift_L key 1
+
+# A third player joins after the box exists, makes a cut and stays through
+# the final edits. Its first confirmed action must come from live play.
+"$1" --headless --demo --join 127.0.0.1 "$PIXELFALL_PORT" >build/late-prop.log 2>&1 &
+late=$!
+for _ in {1..50}; do
+    kill -0 "$late"
+    if grep -q 'Player 3 joined' "$log"; then break; fi
+    sleep 0.1
+done
+grep -q 'Player 3 joined' "$log"
+
 # With a 960 x 720 window the room is letterboxed. The host's rock is now
 # under the stationary pointer at (600,171). Space must use the new mapping.
 xdotool mousemove --window "$joined" 600 171 windowsize --sync "$joined" 960 720
@@ -116,11 +144,19 @@ xdotool windowfocus "$window" mousemove --window "$window" 1140 210 key F3
 xdotool key --delay 0 space mousedown 3 mouseup 3 key --delay 0 Escape
 wait "$pid"
 wait "$peer"
+wait "$late"
+grep -Eq 'actions=[1-9][0-9]*$' build/late-prop.log
+late=
 grep -q 'actions=4$' "$log"
-grep -q 'actions=4$' build/join.log
+grep -q 'actions=5$' build/join.log
+trace=$(awk '/^beam / {print $2}' "$log")
+test -n "$trace"
+grep -Fq "beam $trace " build/join.log
+grep -q '^Restored checkpoint at tick ' build/late-prop.log
 result=$(awk '/^tick=/ { print $1, $2 }' "$log")
 test -n "$result"
 grep -Fq "$result " build/join.log
+grep -Fq "$result " build/late-prop.log
 if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log" build/join.log; then
     exit 1
 fi
@@ -129,7 +165,7 @@ fi
 # and the rock painted after moving with the mouse button still down.
 peer=
 log=build/demo.log
-"$1" --solo --demo --ticks 150 --record build/window.pfr >"$log" 2>&1 &
+"$1" --solo --beam --demo --ticks 240 --record build/window.pfr >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
 xdotool windowfocus "$window" mousemove --window "$window" 800 180 key 3 mousedown 1
@@ -138,9 +174,38 @@ wait_for_frame "$pid" "$window" build/demo.png '
     p{800,168}.b > 0.65 && p{800,168}.r > 0.52 &&
     p{830,174}.g > 0.25 && p{830,174}.g < 0.4'
 xdotool mouseup 1
+# --beam and --demo together must still allow movement and prop tools.
+# Place a beam just above the right platform and lift it by its center.
+xdotool key f key 7 mousemove --window "$window" 868 480 click 1
+xdotool mousemove --window "$window" 880 380
+wait_for_frame "$pid" "$window" build/placement.png '
+    p{846,482}.r > 0.6 && p{846,482}.g < 0.55 && p{846,482}.b < 0.4 &&
+    p{704,820}.r > 0.9'
+# Grab mode outlines free props in the player's color, leaving grid wood alone.
+xdotool key 8 mousemove --window "$window" 868 486
+wait_for_frame "$pid" "$window" build/grab-ready.png '
+    p{846,480}.r < 0.5 && p{846,480}.g > 0.95 && p{846,480}.b > 0.8 &&
+    p{660,286}.r > 0.9 && p{660,286}.b < 0.6'
+xdotool key 7 mousedown 2
+xdotool mousemove --window "$window" 880 380
+wait_for_frame "$pid" "$window" build/grab.png '
+    p{820,820}.g > 0.8 && p{820,820}.b > 0.75 &&
+    p{846,482}.b > 0.4 && p{880,380}.g > 0.9'
+xdotool mousemove --window "$window" 1020 360 mouseup 2
+# The boat preview shows the bottom and both sides, with room inside.
+xdotool key 9 mousemove --window "$window" 1068 160
+wait_for_frame "$pid" "$window" build/boat-preview.png '
+    p{936,820}.r > 0.9 && p{1020,154}.g > 0.95 && p{1114,154}.g > 0.95 &&
+    p{1068,154}.g < 0.6 && p{1068,160}.g > 0.95'
+xdotool click 1 mousemove --window "$window" 800 620
+wait_for_frame "$pid" "$window" build/boat.png '
+    p{1022,178}.r > 0.6 && p{1022,178}.g < 0.55 &&
+    p{1068,178}.r < 0.55'
 wait "$pid"
-result=$(awk '/^tick=150 / {print $1, $2}' "$log")
+result=$(awk '/^tick=240 / {print $1, $2}' "$log")
 test -n "$result"
+# Six manual actions must leave both scheduled demo cuts intact.
+grep -q 'actions=8$' "$log"
 if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
     exit 1
 fi

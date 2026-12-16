@@ -1,0 +1,31 @@
+#ifndef PIXELFALL_PARTICLE_H
+#define PIXELFALL_PARTICLE_H
+
+#include "sim.h"
+
+enum { DROPS = 16384 };
+typedef struct {
+    uint64_t id;
+    int x, y, vx, vy; // position in cells, velocity in cells per tick
+    uint8_t material, retries;
+} Drop;
+typedef struct {
+    Drop items[DROPS];
+    int count;
+    uint64_t next;
+} Particles;
+
+// Transfer one in-bounds WATER, GRAIN or OIL cell into the ordered queue.
+// Supply an in-bounds launch position and velocity in cells per tick
+// (up to 8 per axis). False leaves the cell in place.
+bool particle_eject(World *w, Particles *p, int x, int y, Drop launch);
+// Move the connected patch of the same liquid or sand under final rigid coverage
+// at (x,y) to nearby air. A sealed cavity queues it for retry. Borrows
+// component and zeroed visited scratch. False if the retry queue fills.
+bool particle_displace(World *w, Particles *p, int x, int y);
+// Advance only the first n (pre-step) drops, 0 <= n <= count. Borrows the
+// world's visited and component scratch. Compaction preserves ID order.
+void particle_step(World *w, Particles *p, int n);
+uint64_t particle_digest(const Particles *p);
+
+#endif

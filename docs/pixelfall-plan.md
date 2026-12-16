@@ -2,7 +2,7 @@
 
 **First goal** — Two computers on Wi-Fi can cut the same support, release water onto fire and agree on the falling pieces. **Capacity goal** — One host and four remote players can repeat the experiment together, in five distant regions, and after reuniting.
 
-Build a C17 simulation that accepts one ordered command frame per fixed 60 Hz tick. A player-hosted server decides the frame. Every participant simulates all active regions, verifies the same tick and shows a buffered view. The host follows the same presentation schedule. See **pixelfall-architecture.md** for the research, protocol and alternatives. **pixelfall-probe.c** is a reproducible cost experiment, separate from the planned engine. The shared-room prototype now runs on ENet. See the [run instructions](../README.md) and [room measurements](pixelfall-architecture.md#shared-room-experiment). Physical LAN qualification and solver integration remain open.
+Build a C17 simulation that accepts one ordered command frame per fixed 60 Hz tick. A player-hosted server decides the frame. Every participant simulates all active regions, verifies the same tick and shows a buffered view. The host follows the same presentation schedule. See **pixelfall-architecture.md** for the research, protocol and alternatives. **pixelfall-probe.c** is a reproducible cost experiment, separate from the planned engine. The shared-room prototype now runs on ENet. See the [run instructions](../README.md) and [room measurements](pixelfall-architecture.md#shared-room-experiment). Physical LAN qualification remains open.
 
 ## Build order
 
@@ -16,7 +16,7 @@ Build a C17 simulation that accepts one ordered command frame per fixed 60 Hz ti
 
 Measure early. A real two-computer test happens at A. Make each stop independently runnable before adding another subsystem. Run short five-process tests as soon as A works.
 
-The next milestone check is A2 on two physical Wi-Fi machines. The [B1 gate trace](pixelfall-architecture.md#gate-trace) now checks host, peer and replay. The next code change is B2 solver integration.
+The next milestone check is A2 on two physical Wi-Fi machines. The [B1 gate trace](pixelfall-architecture.md#gate-trace) now checks host, peer and replay. The [B2 beam trace](pixelfall-architecture.md#beam-trace) runs locally. Physical two-machine checks remain manual.
 
 ## A · First network session
 
@@ -50,12 +50,14 @@ The next milestone check is A2 on two physical Wi-Fi machines. The [B1 gate trac
 
 ### B2 · Put the solver behind the replay test
 
-- [ ] Pin one Box2D C build and floating-point configuration. Make a falling rectangular beam with a local mask and two supports. Fit simple rectangle colliders first. Split with a four-connected flood fill and regenerate fixtures in stable order.
-- [ ] Add swept collision checks, occupancy and displaced-water particles. A beam entering a full tank must eject water. Landing a particle must clear its previous owner. Count additions, conversions, removals and spills at every tick.
-- [ ] Implement solid-only collider invalidation, wake on removal, sleeping and neighbor-seam tests. Log collider builds and time separately from the solver step. Add an asymmetric rotating fragment to expose rounding errors.
-- [ ] Save and restore the solver locally in a test now, including a stack at rest and a breaking beam. Replay the next 5,000 ticks. Test two CPUs with the same binary. Check the solver’s continuation, ordered contacts, masks, impulses, particles and active queues.
+- [x] Pin one Box2D C build and floating-point configuration. Make a falling rectangular beam with a local mask and two supports. Fit simple rectangle colliders first. Split with a four-connected flood fill and regenerate fixtures in stable order.
+- [x] Add swept collision checks, occupancy and displaced-water particles. A beam entering a full tank must eject water. Landing a particle must clear its previous owner. Count additions, conversions, removals and spills at every tick.
+- [x] Implement solid-only collider invalidation, wake on removal, sleeping and neighbor-seam tests. Log collider builds and time separately from the solver step. Add an asymmetric rotating fragment to expose rounding errors.
+- [x] Save and restore the solver locally in a test now, including a stack at rest and a breaking beam. Replay the next 5,000 ticks. Test two CPUs with the same binary. Check the solver’s continuation, ordered contacts, masks, impulses, particles and active queues.
 
 **Pass B** — Both players see the same fracture tick, fragment IDs, masks, water release and damage events. A saved tick continues identically. Show the same test on two machines for 30 minutes with no unplanned state repair. If the first mismatch is in the solver and cannot be isolated quickly, record host-generated quantized body influences and replay them through the grid on both peers. Repeat B before expanding the world.
+
+- [ ] Run the [30-minute agreement test](../README.md#break-a-burning-beam) on two physical machines. Local runs use two cores of one host.
 
 ## C · Five players and a moving active area
 
@@ -75,6 +77,7 @@ The fixed room already skips tile spans using per-material counts and checks the
 - [x] Retain 600 sealed frames and backfill a short loss from that history.
 - [x] Hold the last verified view on a digest mismatch and report the first bad tick. File replay also reports the first differing tile when its hash differs.
 - [x] Join a running finite room from a compressed grid snapshot. Validate the grid and digest before showing it.
+- [x] Join a trusted same-build room from a verified solver checkpoint after prop placement, including beyond the 600-tick repair history. Check continued agreement across fracture, fire, airborne particles and held props.
 - [ ] Preserve the full last verified simulation state and first bad tick for repair. Compare subsystem hashes, then tile and body records.
 - [ ] Start with a coordinated pause and full checkpoint. Include active cells, cold page roots and data, work queues, body masks, solver continuation, particles, stable IDs and scheduled actions. Stage and verify the checkpoint before replacing a live world.
 - [ ] Force a changed fuel byte, missing page, altered body mask and stale packet from an earlier session. Reject an incomplete checkpoint. Confirm the old view remains usable and the bad state is never presented.

@@ -139,10 +139,12 @@ grid for joining. Repeat on target machines before extrapolating to five regions
 edits in ascending slot order. Placement needs air, ignition also accepts wood
 and oil, and erasure always clears. Dig uses a six-cell radius centered four
 cells below the player's feet at the start of the tick.
-Flood-fill four-connected wood. A piece touching rock or resting on non-gaseous material
-stays put. Otherwise it falls one row. A piece that meets wood already moved
-this tick waits. This grid model has no rotation, momentum or displaced-water
-particles. A falling plank disperses smoke on impact.
+Flood-fill four-connected wood. A piece touching rock or wood that already
+moved this tick stays put. Loose planks fall one row through air, smoke or
+oil. Water supports them. When water covers a majority of both the top and
+bottom faces and the space above is clear of obstacles, the plank rises one
+row. This lets the gate fall with water above and air below. Each vertical
+run moves displaced liquid to its trailing cell. Smoke disperses on impact.
 
 Scan whole world rows bottom up, left to right on odd ticks and right to left
 on even ticks. Sand, water and oil try straight down, then diagonals in an order
@@ -188,9 +190,10 @@ Each slot spawns on its first input. Neutral slots still simulate movement
 and contact damage. A returning player resumes that slot. After heat, move each 6 × 10
 player horizontally, then vertically, checking the leading edge against
 rock, wood, sand and room bounds at every cell crossing. This lets players leave a
-newly painted wall. A grounded walker can climb one cell of sand per column
-when the head and raised leading edge are clear. When the trailing foot
-leaves sand, follow a one-cell drop to keep contact on the descent. Larger
+newly painted wall. A grounded walker can climb one cell per column on sand
+or a rigid mask when the head and raised leading edge are clear. Check mask
+coverage to distinguish a rotated prop from painted rock. When the trailing
+foot leaves sand or a prop, follow a one-cell drop to keep contact. Larger
 drops use gravity. In sixteenths of a cell per tick, walking speed is 24,
 jump speed is 64 upward and gravity adds 4 up to 64 downward. Check support
 on the updated grid for both jumping and landing. Overlap with fire or embers
@@ -243,12 +246,268 @@ fields on every tick through 250 across the host, peer and file replay.
 | 207, 210, 217 | P4 takes the first heat damage, followed by P1, P2 and P3 together, then P5. |
 | 238 | The last hearth ember goes out. |
 
+#### Beam trace
+
+`--beam` adds a 104 × 10 wooden mask on two six-cell rock supports over the
+full right tank. The separate scene preserves the grid-only gate experiment
+and its live-join protocol. Use [the run instructions](../README.md#break-a-burning-beam)
+for interactive play or the read-only `--beam-test` script. [The test](../tests/beam.c)
+compares host and peer views, component IDs and local masks, tracks matter on
+every tick and checks the recording through tick 360. Seed 57017 gives these
+observations.
+
+| Tick | Observation |
+|---|---|
+| 2, 11 | Two cuts open the center gate. Water reaches (276, 132). |
+| 75 | P1 lights 49 local pixels on the right beam. |
+| 80 | The off-center cut leaves ID 1 with 410 pixels and ID 2 with 320. |
+| 81 | Fire spreads to 23 more pixels in the left fragment. |
+| 92 | Both supports are erased while the fragments rotate in opposite directions. |
+| 103 | The first water leaves the grid for a particle. The left mask is still burning. |
+| 210 | P1 and P2 first take heat damage at the hearth. |
+| 326, 327 | Water trapped at (485, 72) returns to the surface at (484, 69) on retry. |
+| 360 | Three remnants of the left fragment and the intact right fragment float at the surface. All 14 queued water cells have returned to the grid. |
+
+**Interactive props.** In an ordinary room the first valid placement opens
+the solver. A beam measures 8r × r cells and a box measures r × r, with r
+from 1 to 16. A boat is an open hull of width 8r with a floor and two
+uprights. The floor thickness, wall thickness and height above the floor
+are each r/2 rounded up. Fit colliders to the hull's mask, and check its
+occupied pixels in player order before stamping coverage. A clipped or
+occupied placement consumes the action without adding matter. The solver
+grows its piece array for placements and splits.
+Reserve space for all children before rebuilding a body, then look up the
+parent again by index. Compaction preserves ID order. Local saves copy the
+live pieces so growing the array cannot invalidate an earlier save.
+
+After repairing masks, resolve releases before new grabs in slot order.
+A piece has one holder. The grab stores its stable ID and a local pixel.
+Fracture transfers the grip to that pixel's component. Removing the pixel
+releases it. Each tick a damped impulse at the anchor drives it toward the
+cursor with a target speed capped at 32 m/s. Accounting for rotational
+inertia lets off-center pulls turn the piece. Release keeps the momentum
+and includes any final pointer motion. The grab and release are numbered
+actions so a quick flick survives even between two display frames. The
+intermediate drag target uses ordinary held samples and expires on silence.
+Jump, flight, dig and cut can interrupt a drag for one tick. If the anchor
+survives, the host resumes dragging toward the last drag target while it
+waits for the next sample. A cut elsewhere cannot redirect the grip.
+Retries update movement without reapplying the action.
+The digest and local solver save include active grips. [Prop tests](../tests/props.c)
+exercise the same commands through host, peer, restore and replay.
+
+The buffered view marks free prop pixels and airborne drops in two bitmaps.
+It also stores a position in a repeating 16 × 8 wood texture for each prop
+pixel. Sampling the original mask coordinates keeps the grain attached during
+rotation and fracture. These display fields stay out of the digest and saves.
+Grab mode outlines available props, excluding grid wood and held pieces.
+Placement previews hatch occupied cells inside the proposed mask, ignoring
+drops drawn over air and leaving the hollow portion of a boat clear. Both
+cues use the displayed tick. The host checks the actual placement or grab
+again when sealing the input.
+
+**Coupling.** The Nix build pins Box2D C 3.2.0 at
+`178495ba35695aefe9c321e569d2277f06db3b90` with scalar single precision,
+fast math and contraction disabled. The adapter uses one serial solver,
+16 cells per metre, downward acceleration of 24 m/s² and four substeps per
+1/60 second. The grid uses the previous pose for picking. Circular erasure
+also tests projected local centers so rotation cannot hide pixels between
+samples. Edits clear each local pixel at most once.
+
+Grid fire and embers ignite touching wood on every heat pass. A moving mask
+also picks up fire as it sweeps through a hot cell. Between bodies, heat
+crosses shared edges in world space. Within a body, each burning pixel
+lights its four local neighbors every six ticks, even during rotation.
+Spread precedes timer updates so fresh pixels cannot propagate immediately.
+Water quenches exposed pixels before spread and again after displacement.
+After this second quench, burning mask pixels that have aged at least twice
+ignite adjacent grid wood and arm adjacent oil. Use the final pose so a
+wet landing can prevent ignition. The grid's heat pass has already finished,
+so the new flames and fuses wait for the next tick. A checkpoint taken here
+retains both the pending blast and any terrain refit caused by burning wood.
+Rebuild coverage against the last solved rows on restore. If a rotating tip
+overlapped wood that just ignited, that cell still belongs to the terrain
+until the next tick.
+Dry pixels expire after 60 ticks. Flood-fill in row-major
+seed order using four neighbors. The largest piece keeps its ID, with the
+first seed winning ties. Others get increasing IDs. Refit horizontal runs
+extended down through complete rows, update mass and inertia, and sample the
+parent's point velocity at each new center of mass.
+
+Keep the original local coordinates for every fragment, including the
+anchors and mask indices. Compute the occupied rectangle during fixture
+creation. Rotate its center and extents to bound each raster pass, including
+intermediate poses. This avoids scanning the empty margins of a small chip.
+On CPU 6 with GCC 16.2.0 and `-O2 -g`, four 128 × 16 beams each cut into
+sixteen 4 × 7 pieces took 3.215 ms per tick before this change and 0.674 ms
+after it (median of five 400-tick trials). The rolling digests matched.
+
+The repaired masks block the ordinary cell passes. Each terrain tile owns its
+rectangles. Changes to rock or grid wood occupancy invalidate that tile and
+neighbors within one cell, including corners. Replacing a support wakes its
+contacts. Rebuild all dirty tiles in tile order before stepping, so even a
+fast approach finds geometry.
+
+Sand bears weight wherever a continuous column reaches rock, grid wood or
+the room floor. After the cell passes, propagate support upward across
+tile seams using 64 columns per word. Each row combines fixed cells with
+the intersection of sand and support below. Fit supported sand into the
+same rectangles as terrain within reach of a prop. Bound reach by the
+mask width plus height about the center of mass and one tick of maximum
+travel, including a rounding margin. A fast tip and a broad impact obey
+the same collision rule. Digging out the base wakes the supported prop.
+Falling sheets and sand carried on moving masks stay mobile. Treating
+every grain as terrain suspended props midair and pinned loaded boats.
+
+In five 240-tick trials on CPU 4 with GCC 16.2.0 and `-O2 -g`, median
+tick time in the starting room with a beam over the pile went from
+0.835 to 0.847 ms. With ten boxes and five simultaneous radius-nine sand
+brushes active for the first 125 ticks, time went from 0.505 to 0.559 ms.
+Building colliders for every grain took 0.773 ms and 6,660 builds per
+trial. Limiting them to reachable, supported sand took 485 builds.
+
+Sample water at the outer ends of each mask row. A blocked end takes the
+other end's reading. Treat supported sand like a tank wall when sampling
+the sides and underside so flooding a sand bed lifts the wood off it.
+Oil supplies no lift. Include the space between runs
+where the same piece has a floor below. This approximates displaced volume
+from the current geometry, including after cuts. Limit lift by underside
+support, allowing a one-cell wake. Two-thirds immersion balances unloaded
+wood. Deduct supported sand and liquid in recesses from lift, using relative
+weights of 15 for sand, 10 for water and 8 for oil. Exclude oil continuous
+with an exterior oil layer. The horizontal moments of displaced volume and
+load determine torque.
+
+Near equilibrium, a one-row shift can change the measured draft by several
+rows in a narrow tank. Estimate this uncertainty from underside width and
+the space beside the waterline. Balance gravity within that tolerance when
+water supports most of the underside. Also balance at an oil-water boundary
+when exterior oil touches the top and water only partially covers the sides.
+Damp motion at the surface and ignore torque within raster precision at rest.
+Save and hash support and torque so changes wake sleeping pieces after restore.
+
+Box2D handles continuous collision against solids. Sample intermediate poses
+for loose matter, rounding position
+to 1/256 cell and rotation components to 1/16,384, ties away from zero.
+Inverse-map world cell centers into half-open local pixels. Keep static
+terrain and pending fuses on overlap. The lowest piece ID wins contested
+coverage. Coverage and the rendered overlay never add material.
+
+Collect the first swept pixel that hits each exposed water or oil cell
+before removing liquid. A submerged gap beneath another liquid layer cannot
+launch spray. Measure the striking pixel's travel between poses, including
+rotation. Below 1.25 cells per tick the material stays in the grid. Faster hits
+launch from open sites near the impact, once per site. Vertical hits fan
+out from the center of mass and glancing hits carry spray forward. The seed,
+tick and contact position vary the transferred speed across a flat face.
+
+Track which piece occupied each cell before the solve and which swept
+through it. If a floor rises farther than its thickness, follow the swept
+column back to the same piece. Lift a free stack of cargo by the rise
+before resolving splashes, preserving vertical order. Leave confined
+stacks to pressure. For a body surrounded by a single liquid, let that
+liquid refill the wake so a submerged lift cannot pull up the whole pool.
+
+After stamping all masks, move each remaining connected patch of covered
+material to nearby air in one breadth-first search. Start on the advancing
+face by excluding the previous footprint when leaving covered cells, except
+for the surrounding liquid. This keeps even a one-cell floor from pushing
+cargo through to its old position.
+Preserve supported sand on numerical overlap. Relocate loose grains only
+where they overlap final coverage. Fill submerged gaps and spread
+along the surface before adding another layer. When pressure reaches air
+through a second liquid, count the openings and cells of that liquid by
+row. Assign displaced water to the lowest available cells and displaced
+oil to the highest, breaking ties in queue order. This lets pressure raise
+an oil layer while the water stays underneath it. Search through the pool
+first, then around the moving mask if a pocket has no outlet. A sealed
+cavity holds displaced material in the queue at zero velocity for retry.
+Grid-to-grid transfers conserve mass without counting as ejections.
+
+Trace airborne droplets and grains in ID order across cell boundaries,
+blocking a corner if either side is occupied. Deposit at
+the last free cell and remove the particle. After three blocked attempts,
+search the connected cavity breadth first in up, left, right, down order.
+Rock, grid wood and rigid masks block this search. If a moving mask overtakes
+a drop, look for an outlet along the struck face first. If that fails,
+let the queued drop search through the interior of its own piece, including
+cells it occupied last tick. A touching piece remains a barrier even where
+both masks cover the same liquid pool. A full cavity retains the drop for
+retry. New drops wait until the next tick. The per-tick ledger separates
+additions, removals, conversions, ejections, landings and spill searches.
+Movement and timer decrements are neutral. Masks hold up to 128 × 16 cells.
+The prototype allows 16,384 airborne particles and 4,096 contact candidates
+per piece. Exceeding these limits stops the session before publication.
+
+**Continuation.** The digest also folds the solver state hash, ordered contact
+manifolds and impulses per piece, mask IDs and revisions, coverage, queue
+order, next IDs, body mappings, last solved terrain rows, dirty tiles and
+ledger. Timing and process-local world slots are excluded.
+[The restore test](../tests/rigid.c) saves a sleeping stack and
+supported beam at tick 120 and saves again in mid-collapse at tick 145 with
+droplets in flight and pending oil blasts. It compares at least 5,000 ticks
+after each restore, including a later removal under the stack. The trusted
+local save pairs the engine state with a Box2D snapshot. Restoring in place
+preserves handles and solver history. A late join uses the
+[Box2D snapshot API](https://box2d.org/documentation/recording.html#snapshot)
+to create a separate world on the joining client. Rebuilding from poses would
+lose warm-start impulses, contacts and sleeping islands. A synchronized reset
+would also change the simulation for existing players. Transferring the current
+state keeps the result independent of when someone joins and avoids saving
+the entire session. Recording version 3 identifies the beam scene and uses the
+same frame records as version 2.
+
+**Local results.** With rules revision 19 and `-O2 -g`, the same
+`build/test-rigid` binary pinned with `taskset -c 6` and `taskset -c 14`
+produced continuation trace `0x600871cae8388adc` on both cores. The 360-tick
+beam test logged 771 collider builds and final digest `0xc6be40a083231789`.
+
+The revision 19 headless `--beam-test` recording on CPU 4 matched playback
+through tick 108,000. Playback started on CPU 12 and finished on CPU 6 of
+the same machine. The rolling trace was `6a8b818b93365444` and the final
+digest was `2e83d1839bbe9213`. All 14 ejected units landed. Both runs logged
+three spill searches and 813 collider builds.
+
+Before the surface splash changes, a headless recording on CPU 6 replayed on CPU 14
+through tick 108,000 with trace `7fb6f350159e4c8e` and final digest
+`01b6a95a4b889097`. A 30-minute ENet loopback run with the same executable
+on CPUs 4 and 12 matched both values with zero gap repairs and zero missed
+deadlines reported. Its 56,160,029-byte capture matched the headless recording
+byte for byte. The script runs the interaction once, then lets the scene
+settle. Physical two-machine qualification is still open.
+
 #### Current wire contract
 
 ENet connections scope slot identity and action
 counters. The connection exchanges a protocol revision, rules fingerprint and
-tick-zero digest. In protocol 2 a fresh client checks a
-compressed grid, players, tick and digest before indicating readiness.
+tick-zero digest. Interactive sessions use protocol 13. The read-only beam
+script uses protocol 14. Beam hosts wait for the first ready peer. The
+script owns both action sequences, so disconnecting a viewer leaves it running.
+
+At tick zero JOIN confirms the digest of the locally built scene. For later
+joins the host takes one checkpoint at a completed tick and sends it over
+the reliable control channel with Zstandard compression. It includes a
+checksum, digest, players, grid and the completed tick's length-prefixed
+frame. This frame supplies avatars and cursor positions for the first view.
+The peer starts stepping at the following tick. With physics active the
+checkpoint also includes the transfer ledger, next IDs, grip anchors, last
+solved terrain rows, dirty flags, airborne particles, piece masks and the
+Box2D image. Pixelfall fields
+use explicit little-endian encodings. Body references keep the solver index
+and generation. On load we substitute the new solver's world slot, verify
+terrain origins and check that each piece has its own dynamic body. The
+client rebuilds caches and coverage in a separate world and checks its digest
+before publishing the view. It sends READY only if the checkpoint also meets
+the requested tick limit.
+
+The Box2D image requires a trusted host and the same build. The checksum
+detects corruption but cannot authenticate the sender. The uncompressed
+checkpoint limit is 16 MiB. Oversized checkpoints fail the join without
+stopping live play. Host work and transfer size depend on world complexity.
+The existing 600-frame repair ring covers ticks elapsed during transfer.
+The host creates no replay file unless recording is requested. The rolling
+beam trace and transfer totals cover only the ticks simulated locally.
+
 Each eight-byte player record contains 16-bit x and y, vertical speed biased
 by 64 in one byte, 16-bit damage and one byte of spawn, ground, heat, flight and swimming flags.
 The fixed seed is part of the initial digest.

@@ -1,4 +1,5 @@
 #include "player.h"
+#include "rigid.h"
 #include "session.h"
 
 #include <assert.h>
@@ -99,6 +100,67 @@ static void dune(World *w) {
     CELL(w, 53, 74) = GRAIN;
     player_step(p, w, right);
     assert(p->x == 47 * SUBCELL && p->y == 66 * SUBCELL);
+}
+
+static void ramp(World *w) {
+    memset(w, 0, sizeof *w);
+    // Settle a beam across uneven supports, then land near its low end.
+    CELL(w, 38, 76) = ROCK;
+    CELL(w, 89, 66) = ROCK;
+    assert(sim_restore(w, ROOM_SEED, 0) && rigid_open(w));
+    assert(rigid_add(w, 32, 54, 64, 4, 0, 0));
+    for (int t = 1; t <= 120; ++t)
+        assert(sim_step(w, &(Frame){.tick = t}, false));
+    Player *p = &w->players[0];
+    *p = (Player){.spawned = true, .x = 40 * SUBCELL, .y = 50 * SUBCELL};
+    for (int t = 121; t <= 140; ++t)
+        assert(sim_step(w, &(Frame){.tick = t}, false));
+    assert(p->grounded);
+    int start = p->y;
+    for (int t = 1; t <= 54; ++t) {
+        int sign = t <= 27 ? 1 : -1;
+        int x = p->x + sign * 24;
+        Frame f = {w->tick + 1, {{.radius = 1, .controls = sign > 0 ? WALK_RIGHT : WALK_LEFT}}};
+        assert(sim_step(w, &f, false));
+        assert(p->x == x && p->grounded && !p->vy);
+        if (t == 27)
+            assert(p->y <= start - 6 * SUBCELL);
+    }
+    assert(p->y == start);
+    rigid_close(w);
+}
+
+static void uneven_prop(World *w) {
+    memset(w, 0, sizeof *w);
+    for (int x = 48; x < 80; ++x)
+        CELL(w, x, 64) = ROCK;
+    assert(sim_restore(w, ROOM_SEED, 0) && rigid_open(w));
+    assert(rigid_add(w, 48, 60, 32, 4, 0, 0));
+    // Carve a single raised pixel at x=58 and a two-cell ledge at x=70.
+    for (int x = 48; x < 70; ++x) {
+        rigid_edit(w, x, 60, ERASE);
+        if (x != 58)
+            rigid_edit(w, x, 61, ERASE);
+    }
+    assert(sim_step(w, &(Frame){.tick = 1}, false));
+    Player p = {.spawned = true, .x = 52 * SUBCELL, .y = 52 * SUBCELL};
+    Input right = {.controls = WALK_RIGHT};
+    sim_write(w, 52, 51, ROCK);
+    player_step(&p, w, right);
+    assert(p.x == 52 * SUBCELL && p.y == 52 * SUBCELL);
+    sim_write(w, 52, 51, AIR);
+    p.flying = true;
+    player_step(&p, w, right);
+    assert(p.x == 52 * SUBCELL && p.y == 52 * SUBCELL);
+    p.flying = false;
+    for (int i = 1; i <= 8; ++i) {
+        player_step(&p, w, right);
+        assert(p.grounded && p.x == 52 * SUBCELL + i * 24);
+        assert(p.y == (i <= 4 ? 51 : 52) * SUBCELL);
+    }
+    player_step(&p, w, right);
+    assert(p.x == (70 - PLAYER_W) * SUBCELL && p.y == 52 * SUBCELL);
+    rigid_close(w);
 }
 
 static void water(World *w) {
@@ -261,6 +323,8 @@ int main(void) {
     assert(s);
     motion(&s->world);
     dune(&s->world);
+    ramp(&s->world);
+    uneven_prop(&s->world);
     water(&s->world);
     flight(s);
     interaction(s);

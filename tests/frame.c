@@ -26,6 +26,8 @@ int main(void) {
     uint8_t corner[] = {8, 7, 6, 5, 4, 3, 2, 1, 16, 64, 1, 0, 1, 3, 2, 4, 3, 2, 1, 0};
     fixture((Frame){UINT64_C(0x0102030405060708), {[4] = {320, 256, BUILD_ROCK, 2, 0x01020304, 0}}},
             corner, sizeof corner);
+    uint8_t boat[] = {2, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, 17, 16, 3, 0, 0, 0, 0};
+    fixture((Frame){2, {{64, 32, SPAWN_BOAT, MAX_RADIUS, 3, 0}}}, boat, sizeof boat);
     Frame f;
     const int offsets[] = {8, 10, 12, 13, 14, 19};
     for (size_t i = 0; i < sizeof offsets / sizeof *offsets; ++i) {
@@ -48,6 +50,11 @@ int main(void) {
     assert(!frame_valid_slot((Input){.radius = 1, .controls = WALK_LEFT | WALK_RIGHT}));
     assert(!frame_valid_slot((Input){.radius = 1, .controls = MOVE_UP | MOVE_DOWN}));
     assert(!frame_valid_slot((Input){.radius = 1, .tool = TOGGLE_FLIGHT}));
+    assert(!frame_valid_slot((Input){.radius = 1, .tool = SPAWN_BEAM}));
+    assert(!frame_valid_slot((Input){.radius = 1, .tool = SPAWN_BOAT}));
+    assert(!frame_valid_slot((Input){.radius = 1, .tool = GRAB}));
+    assert(!frame_valid_slot((Input){.radius = 1, .tool = TOSS}));
+    assert(!frame_valid_slot((Input){.radius = 1, .tool = DRAG, .action = 1}));
     assert(!frame_valid_slot((Input){.radius = 1, .tool = DIG}));
     assert(!frame_valid_slot((Input){.radius = 1, .tool = JUMP}));
     assert(!frame_valid_slot((Input){.radius = 1, .action = 1}));

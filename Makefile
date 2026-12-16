@@ -4,7 +4,9 @@
 CFLAGS ?= -O2 -g
 WARNINGS := -std=c17 -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -Isrc
-CORE := src/hourglass.c src/frame.c src/sim.c src/player.c src/session.c
+RIGID_FLAGS = -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
+RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
+CORE := src/rigid.c src/particle.c src/hourglass.c src/frame.c src/sim.c src/player.c src/session.c
 APP := src/main.c src/view.c src/hourglass_view.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
@@ -27,8 +29,8 @@ build/:
 	mkdir -p $@
 
 build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $$(pkg-config --cflags sdl3 vulkan libenet libzstd) \
-		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 vulkan libenet libzstd) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags sdl3 vulkan libenet libzstd) \
+		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 vulkan libenet libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
 
 build/test-link: tests/net/link.c tests/net/link.h
 
@@ -36,10 +38,10 @@ build/relay: tests/net/relay.c tests/net/link.c tests/net/link.h Makefile | buil
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $@
 
 build/test-%: tests/%.c $(CORE) $(HEADERS) Makefile | build/
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(RIGID_LIBS) $(LDLIBS) -o $@
 
 build/room: experiments/room.c $(CORE) $(HEADERS) Makefile | build/
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(filter %.c,$^) $(LDFLAGS) -lzstd $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) -lzstd $(RIGID_LIBS) $(LDLIBS) -o $@
 
 bench-room: build/room ## Compare simulation and replication methods on identical edits
 	./$<

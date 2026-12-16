@@ -21,6 +21,8 @@ int view_hourglass(void);
 // A NULL callback disables edits during replay and connection setup.
 typedef bool (*Stamp)(void *context, Input input);
 bool view_poll(View *view, Input *held, Stamp stamp, void *context, bool *quit);
+// True while a room button is down, including after a single prop placement.
+bool view_holding(const View *view);
 // Snapshot and stats are borrowed for this call only. False on SDL failure.
 bool view_draw(View *view, const Snapshot *snapshot, Input cursor, const Stats *stats);
 

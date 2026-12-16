@@ -27,6 +27,23 @@
           pkgs = nixpkgs.legacyPackages.${system};
         in
         {
+          box2d = pkgs.stdenv.mkDerivation {
+            pname = "box2d";
+            version = "3.2.0";
+            src = pkgs.fetchzip {
+              url = "https://codeload.github.com/erincatto/box2d/tar.gz/178495ba35695aefe9c321e569d2277f06db3b90";
+              extension = "tar.gz";
+              hash = "sha256-q+7YbDq+BUQklfduc7+Nfgy6XeAWouehfm8Ct7e++os=";
+            };
+            nativeBuildInputs = [ pkgs.cmake ];
+            env.NIX_CFLAGS_COMPILE = "-fno-fast-math -ffp-contract=off";
+            cmakeFlags = [
+              "-DBOX2D_SAMPLES=OFF"
+              "-DBOX2D_UNIT_TESTS=OFF"
+              "-DBOX2D_DISABLE_SIMD=ON"
+              "-DBOX2D_DOUBLE_PRECISION=OFF"
+            ];
+          };
           default = pkgs.stdenv.mkDerivation {
             pname = "pixelfall";
             version = "unstable";
@@ -41,6 +58,7 @@
             };
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = with pkgs; [
+              self.packages.${system}.box2d
               sdl3
               enet
               vulkan-headers

@@ -1,0 +1,856 @@
+#include "rigid.h"
+
+#include <assert.h>
+#include <inttypes.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static World *empty(void) {
+    World *w = calloc(1, sizeof *w);
+    assert(w && sim_restore(w, 123, 0) && rigid_open(w));
+    return w;
+}
+
+static void release(World *w) {
+    rigid_close(w);
+    free(w);
+}
+
+static PieceInfo piece(const World *w, int i) {
+    PieceInfo info;
+    assert(rigid_piece(w, i, &info));
+    return info;
+}
+
+static RigidStats step(World *w, Input in) {
+    Frame f = {w->tick + 1, {in}};
+    assert(sim_step(w, &f, false));
+    return rigid_stats(w);
+}
+
+static void seams(void) {
+    World *w = empty();
+    assert(!rigid_open(w) && !rigid_add(w, -1, 0, 32, 4, 0, 0));
+    assert(!rigid_add(w, 0, 0, 0, 4, 0, 0) && !rigid_add(w, 0, 0, 32, 4, NAN, 0));
+    // Only two cells on either side of the corner hold up this beam.
+    sim_write(w, 63, 64, ROCK);
+    sim_write(w, 64, 64, ROCK);
+    assert(rigid_add(w, 48, 58, 32, 6, 0, 0));
+    assert(!rigid_add(w, 48, 63, 32, 6, 0, 0));
+    RigidStats stats = step(w, (Input){0});
+    assert(stats.builds == TILES && stats.points >= 2);
+    for (int i = 0; i < 90; ++i) {
+        stats = step(w, (Input){0});
+        assert(!stats.builds);
+    }
+    assert(!stats.awake && piece(w, 0).pixels == 192);
+    // Neither changing a timer nor moving liquid invalidates fixtures.
+    for (int i = 0; i < 10; ++i) {
+        Input input = {30, 30, i % 2 ? IGNITE : POUR_WATER, 1, 0, 0};
+        stats = step(w, input);
+        assert(!stats.builds && !stats.awake);
+    }
+    Frame f = {w->tick + 1, {{63, 65, ERASE, 1, 0, 0}, {64, 65, ERASE, 1, 0, 0}}};
+    assert(sim_step(w, &f, false));
+    stats = rigid_stats(w);
+    assert(stats.builds == 4 && stats.awake == 1 && piece(w, 0).vy > 0);
+    for (int i = 0; i < 20; ++i)
+        step(w, (Input){0});
+    assert(piece(w, 0).y > 70);
+    release(w);
+}
+
+static void sand_bed(void) {
+    World *w = empty();
+    // The beam and the one-cell edge hit at maximum speed. Both span
+    // tile boundaries between their contact and the bottom of the bed.
+    for (int x = 0; x <= 208; ++x)
+        for (int y = ROOM_H - 72; y < ROOM_H; ++y)
+            sim_write(w, x, y, x == 208 ? ROCK : GRAIN);
+    assert(rigid_add(w, 40, 240, 48, 6, 80, 0));
+    assert(rigid_add(w, 160, 250, 1, 16, 80, 0));
+    for (int i = 0; i < 180; ++i) {
+        RigidStats a = step(w, (Input){0});
+        assert(!a.airborne && !w->transfers.ejected);
+        if (i >= 120)
+            assert(!a.builds && !a.awake);
+        for (int x = 0; x < 208; ++x)
+            assert(sim_at(w, x, ROOM_H - 72) == GRAIN);
+    }
+    assert(!rigid_stats(w).awake && rigid_at(w, 64, ROOM_H - 73));
+    // Removal far below the sleeping beam breaks support across the seam.
+    for (int x = 0; x < 208; ++x)
+        for (int y = ROOM_H - 12; y < ROOM_H; ++y)
+            sim_write(w, x, y, AIR);
+    assert(step(w, (Input){0}).awake && piece(w, 0).vy > 0);
+    for (int i = 0; i < 120; ++i)
+        step(w, (Input){0});
+    assert(!piece(w, 0).awake && rigid_at(w, 64, ROOM_H - 61));
+    release(w);
+}
+
+static void sand_slope(void) {
+    World *w = empty();
+    for (int x = 42; x <= 188; ++x) {
+        sim_write(w, x, 150, ROCK);
+        for (int y = 78 + abs(x - 115); y < 150; ++y)
+            sim_write(w, x, y, GRAIN);
+    }
+    assert(rigid_add(w, 65, 20, 48, 6, 0, 0));
+    for (int t = 0; t < 180; ++t) {
+        RigidStats a = step(w, (Input){0});
+        assert(!a.airborne && !w->transfers.ejected);
+        for (int x = 44; x <= 186; ++x)
+            assert(sim_at(w, x, 78 + abs(x - 115)) == GRAIN);
+    }
+    PieceInfo beam = piece(w, 0);
+    assert(!beam.awake && fabsf(beam.sine + 0.7071f) < 0.02f);
+    release(w);
+}
+
+static void falling_sand(void) {
+    World *w = empty();
+    assert(rigid_add(w, 90, 29, 50, 4, 80, 0));
+    for (int x = 90; x < 140; ++x)
+        for (int y = 65; y < 78; ++y)
+            sim_write(w, x, y, GRAIN);
+    // A falling sheet cannot suspend a prop in midair or launch spray.
+    for (int i = 0; i < 4; ++i) {
+        RigidStats a = step(w, (Input){0});
+        assert(!a.airborne && !w->transfers.ejected && (!i || !a.builds));
+        assert(w->active == 50 * 13);
+    }
+    assert(piece(w, 0).y > 100);
+    release(w);
+}
+
+static void swept(void) {
+    World *w = empty();
+    for (int x = 0; x < ROOM_W; ++x)
+        sim_write(w, x, 64, ROCK);
+    // No final coverage of the droplet or the initial footprint. The
+    // sweep must eject the falling droplet on its way to the thin floor.
+    sim_write(w, 64, 51, WATER);
+    assert(rigid_add(w, 60, 43, 10, 2, 80, 0));
+    RigidStats a = step(w, (Input){0});
+    assert(a.airborne == 1 && w->transfers.ejected == 1 && !w->transfers.landed);
+    assert(sim_at(w, 64, 52) == AIR && piece(w, 0).y > 53 && piece(w, 0).y < 63);
+    for (int i = 0; i < 120; ++i) {
+        a = step(w, (Input){0});
+        assert(piece(w, 0).y < 63 && sim_at(w, 64, 64) == ROCK);
+    }
+    int water = 0;
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < ROOM_W; ++x)
+            water += sim_at(w, x, y) == WATER;
+    assert(!a.airborne && water == 1);
+    release(w);
+}
+
+// Fill around the initial mask so even the first tick can start at depth.
+static void fill_tank(World *w, int left, int right, int rim, uint8_t liquid) {
+    for (int x = left; x <= right; ++x) {
+        sim_write(w, x, 130, ROCK);
+        for (int y = rim; y < 130; ++y) {
+            if (x == left || x == right)
+                sim_write(w, x, y, ROCK);
+            else if (y >= 70 && !rigid_at(w, x, y))
+                sim_write(w, x, y, liquid);
+        }
+    }
+}
+
+static void submerged_sand(void) {
+    World *w = empty();
+    fill_tank(w, 39, 120, 40, OIL);
+    for (int x = 40; x < 120; ++x)
+        for (int y = 110; y < 130; ++y)
+            sim_write(w, x, y, GRAIN);
+    assert(rigid_add(w, 74, 42, 12, 12, 0, 0));
+    // Sink through oil, then try to drag the block through the sand.
+    for (int t = 1; t <= 240; ++t) {
+        Input in = {0};
+        if (t == 100) {
+            assert(!piece(w, 0).awake && rigid_at(w, 80, 109));
+            in = (Input){80, 104, GRAB, 1, 1, 0};
+        } else if (t > 100 && t < 150)
+            in = (Input){80, 200, DRAG, 1, 0, 0};
+        else if (t == 150)
+            in = (Input){80, 200, TOSS, 1, 2, 0};
+        RigidStats a = step(w, in);
+        int oil = a.airborne;
+        for (int x = 40; x < 120; ++x)
+            for (int y = 40; y < 130; ++y) {
+                uint8_t c = sim_at(w, x, y);
+                assert((c == GRAIN) == (y >= 110));
+                oil += c == OIL;
+            }
+        assert(oil == 80 * 40);
+    }
+    assert(!piece(w, 0).awake && rigid_at(w, 80, 109));
+    // Flood the bed with water. Contact with sand must allow lift.
+    for (int x = 40; x < 120; ++x)
+        for (int y = 40; y < 110; ++y)
+            if (sim_at(w, x, y) == OIL)
+                sim_write(w, x, y, WATER);
+    step(w, (Input){0});
+    assert(piece(w, 0).vy < 0);
+    for (int t = 0; t < 150; ++t)
+        step(w, (Input){0});
+    assert(piece(w, 0).y < 70 && sim_at(w, 80, 110) == GRAIN);
+    release(w);
+}
+
+static World *tank(int y, float vy, float omega) {
+    World *w = empty();
+    assert(rigid_add(w, 64, y, 32, 6, vy, omega));
+    fill_tank(w, 39, 120, 70, WATER);
+    return w;
+}
+
+static void layered_tank(int radius, int half_width) {
+    World *w = empty();
+    int left = 120 - half_width, right = 120 + half_width;
+    int width = 8 * radius;
+    // Start within the oil so the beam crosses only the internal interface.
+    assert(rigid_add(w, 120 - width / 2, 74, width, radius, 0, 0));
+    fill_tank(w, left, right, 40, WATER);
+    for (int x = left + 1; x < right; ++x)
+        for (int y = 65; y < 85; ++y)
+            if (!rigid_at(w, x, y))
+                sim_write(w, x, y, OIL);
+
+    int columns = right - left - 1;
+    for (int tick = 1; tick <= 600; ++tick) {
+        RigidStats stats = step(w, (Input){0});
+        assert(!stats.airborne && !w->transfers.ejected);
+        int water = 0, oil = 0;
+        for (int x = left + 1; x < right; ++x)
+            for (int y = 40; y < 130; ++y) {
+                uint8_t cell = sim_at(w, x, y);
+                if (cell == WATER) {
+                    // Displaced water used to appear at the top of the oil.
+                    assert(y >= 85 - radius - 2);
+                    ++water;
+                }
+                oil += cell == OIL;
+            }
+        assert(water == columns * 45 && oil == columns * 20 - width * radius);
+        if (tick >= 300)
+            assert(!stats.awake);
+    }
+    PieceInfo beam = piece(w, 0);
+    assert(beam.y >= 85 - 2 * radius && beam.y <= 85);
+    // Removing the supporting layer must wake the beam even under oil.
+    for (int x = left + 1; x < right; ++x)
+        for (int y = 40; y < 130; ++y)
+            if (sim_at(w, x, y) == WATER)
+                sim_write(w, x, y, OIL);
+    step(w, (Input){0});
+    assert(piece(w, 0).vy > 0);
+    release(w);
+}
+
+static void buoyancy(void) {
+    World *w = tank(94, 0, 0);
+    step(w, (Input){0});
+    assert(piece(w, 0).vy < 0);
+    for (int i = 0; i < 240; ++i)
+        step(w, (Input){0});
+    PieceInfo beam = piece(w, 0);
+    assert(beam.y > 65 && beam.y < 71 && fabsf(beam.vy) < 0.5f);
+    release(w);
+
+    // Water running down both ends of the widest beam must stop
+    // lifting it once the underside clears the pool.
+    w = empty();
+    assert(rigid_add(w, 56, 20, 128, 16, 0, 0));
+    fill_tank(w, 20, 220, 45, WATER);
+    for (int i = 0; i < 360; ++i) {
+        step(w, (Input){0});
+        if (i >= 80)
+            assert(piece(w, 0).y > 50);
+    }
+    assert(piece(w, 0).y < 65);
+    release(w);
+
+    // A block dropped in oil settles on the floor. Flood the sleeping
+    // block with water, then drain the tank after it reaches the surface.
+    w = empty();
+    assert(rigid_add(w, 74, 42, 12, 12, 0, 0));
+    fill_tank(w, 39, 120, 40, OIL);
+    for (int i = 0; i < 150; ++i)
+        step(w, (Input){0});
+    assert(!piece(w, 0).awake && piece(w, 0).y > 117);
+    for (int y = 40; y < 130; ++y)
+        for (int x = 40; x < 120; ++x)
+            if (sim_at(w, x, y) == OIL)
+                sim_write(w, x, y, WATER);
+    step(w, (Input){0});
+    assert(piece(w, 0).vy < 0);
+    for (int i = 0; i < 300; ++i)
+        step(w, (Input){0});
+    PieceInfo block = piece(w, 0);
+    assert(block.y > 62 && block.y < 69 && fabsf(block.vy) < 0.5f);
+    for (int y = 40; y < 100; ++y)
+        for (int x = 40; x < 120; ++x)
+            if (sim_at(w, x, y) == WATER)
+                sim_write(w, x, y, AIR);
+    step(w, (Input){0});
+    assert(piece(w, 0).vy > 0);
+    for (int i = 0; i < 240; ++i)
+        step(w, (Input){0});
+    assert(piece(w, 0).y > 90 && piece(w, 0).y < 100);
+    release(w);
+}
+
+// Pour through the normal brush, then lift the floor through the load
+// and let it settle again. Count cargo above the mask separately from
+// the tank, even when both contain water.
+static void cargo(Tool tool, uint8_t material, bool carved) {
+    World *w = empty();
+    int half_width = carved ? 28 : 24;
+    fill_tank(w, 20, 220, 28, WATER);
+    if (carved) {
+        assert(rigid_add(w, 92, 61, 56, 9, 0, 0));
+        for (int x = 97; x < 143; ++x)
+            for (int y = 61; y < 66; ++y)
+                rigid_edit(w, x, y, ERASE);
+        step(w, (Input){0});
+    } else {
+        step(w, (Input){120, 67, SPAWN_BOAT, 6, 1, 0});
+    }
+    int grip = 0;
+    for (int t = 1; t <= 480; ++t) {
+        Input in = {0};
+        if (t == 120)
+            in = (Input){120, 45, tool, 3, 0, 0};
+        if (t == 265) {
+            grip = 50;
+            while (grip < 75 && !rigid_at(w, 120, grip))
+                ++grip;
+            assert(grip < 75);
+            in = (Input){120, grip, GRAB, 1, 2, 0};
+        }
+        if (t > 265 && t < 305)
+            in = (Input){120, grip - 4, DRAG, 1, 0, 0};
+        if (t == 305)
+            in = (Input){120, grip - 4, TOSS, 1, 3, 0};
+        RigidStats stats = step(w, in);
+        assert(stats.bodies == 1 && !stats.airborne && !w->transfers.ejected);
+        if (t == 119 || t == 264 || t >= 430)
+            assert(!stats.awake);
+        if (t == 300)
+            assert(rigid_at(w, 120, grip - 3));
+        int carried = 0, pool = 0;
+        for (int x = 21; x < 220; ++x) {
+            bool aboard = x >= 120 - half_width && x < 120 + half_width;
+            for (int y = 28; y < 130; ++y) {
+                uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
+                if (rigid_at(w, x, y)) {
+                    assert(c == AIR);
+                    aboard = false;
+                } else if (c != AIR) {
+                    assert(c == (aboard ? material : WATER));
+                    if (aboard)
+                        ++carried;
+                    else
+                        ++pool;
+                }
+            }
+        }
+        assert(carried == (t < 120 ? 0 : 29) && pool == 199 * 60);
+    }
+    release(w);
+}
+
+// A rising shelf moves one row into a full layer. Its old row is empty
+// and closer than the free surface, but on the wrong side of the shelf.
+static void thin_shelf(uint8_t material) {
+    World *w = empty();
+    assert(rigid_add(w, 48, 65, 32, 1, -3, 0));
+    for (int x = 48; x < 80; ++x)
+        for (int y = 62; y <= 64; ++y)
+            sim_write(w, x, y, material);
+    for (int y = 60; y < 66; ++y) {
+        sim_write(w, 47, y, ROCK);
+        sim_write(w, 80, y, ROCK);
+    }
+    RigidStats stats = step(w, (Input){0});
+    assert(!stats.airborne && !w->transfers.ejected);
+    for (int x = 48; x < 80; ++x) {
+        assert(sim_at(w, x, 65) == AIR && rigid_at(w, x, 64) == WOOD);
+        for (int y = 61; y <= 63; ++y)
+            assert(sim_at(w, x, y) == material);
+    }
+    release(w);
+}
+
+// A fast lift can skip the entire load between successive raster poses.
+// Leave room around the load so the shelf can move freely past the walls.
+static void fast_lift(uint8_t material, int speed) {
+    World *w = empty();
+    assert(rigid_add(w, 32, 65, 64, 1, -speed, 0));
+    for (int x = 55; x < 73; ++x)
+        for (int y = 62; y <= 64; ++y)
+            sim_write(w, x, y, material);
+    RigidStats stats = step(w, (Input){0});
+    int floor = (int)roundf(piece(w, 0).y);
+    assert(floor <= 63 && rigid_at(w, 64, floor));
+    int carried = 0;
+    for (int x = 32; x < 96; ++x)
+        for (int y = 0; y < floor; ++y)
+            carried += sim_at(w, x, y) == material;
+    assert(!stats.airborne && carried == 54 && w->active == 54);
+    release(w);
+}
+
+static void submerged_lift(uint8_t material, int thickness) {
+    World *w = empty();
+    assert(rigid_add(w, 64, 110, 32, thickness, -25, 0));
+    fill_tank(w, 39, 120, 35, material);
+    RigidStats stats = step(w, (Input){0});
+    assert(piece(w, 0).y < 105 && !stats.airborne);
+    for (int x = 40; x < 120; ++x) {
+        assert(sim_at(w, x, 69) == AIR);
+        for (int y = 70; y < 130; ++y)
+            assert(rigid_at(w, x, y) || sim_at(w, x, y) == material);
+    }
+    release(w);
+}
+
+static void boats(void) {
+    World *w = empty();
+    // A cell inside the cavity allows placement. A cell in a side blocks it.
+    sim_write(w, 120, 18, ROCK);
+    sim_write(w, 104, 18, ROCK);
+    Input place = {120, 20, SPAWN_BOAT, 4, 1, 0};
+    assert(rigid_spawn(w, place) && !rigid_stats(w).bodies);
+    sim_write(w, 104, 18, AIR);
+    assert(rigid_spawn(w, place) && piece(w, 0).pixels == 72);
+    assert(w->transfers.added == 72 && sim_at(w, 120, 18) == ROCK);
+    release(w);
+
+    enum { WATER_ONLY, OIL_ONLY, LAYERED };
+    for (int mode = WATER_ONLY; mode <= LAYERED; ++mode) {
+        w = empty();
+        fill_tank(w, 20, 220, 40, mode == OIL_ONLY ? OIL : WATER);
+        if (mode == LAYERED)
+            for (int y = 55; y < 70; ++y)
+                for (int x = 21; x < 220; ++x)
+                    sim_write(w, x, y, OIL);
+        step(w, (Input){120, 42, SPAWN_BOAT, 6, 1, 0});
+        for (int i = 0; i < 300; ++i)
+            step(w, (Input){0});
+        PieceInfo boat = piece(w, 0);
+        assert(boat.pixels == 162 && fabsf(boat.sine) < 0.05f);
+        if (mode == OIL_ONLY)
+            assert(boat.y > 123 && !boat.awake);
+        else
+            assert(boat.y > 64 && boat.y < 69 && fabsf(boat.vy) < 0.5f);
+        if (mode == LAYERED)
+            assert(!boat.awake);
+        release(w);
+    }
+}
+
+typedef struct {
+    int left, right, top;
+} Spray;
+
+static Spray water_step(World *w, Input input, int units) {
+    RigidStats stats = step(w, input);
+    Grid *overlay = calloc(1, sizeof *overlay);
+    RigidOverlay *marks = malloc(sizeof *marks);
+    assert(overlay && marks);
+    rigid_draw(w, *overlay, marks);
+    Spray spray = {ROOM_W, -1, ROOM_H};
+    int total = stats.airborne;
+    for (int y = 0; y < ROOM_H; ++y)
+        for (int x = 0; x < ROOM_W; ++x) {
+            int t = sim_tile(x, y), i = sim_index(x, y);
+            if (w->cells[t][i] == WATER) {
+                assert(!rigid_at(w, x, y));
+                ++total;
+            }
+            assert(rigid_marked(marks->airborne, x, y) == ((*overlay)[t][i] == WATER));
+            if ((*overlay)[t][i] != WATER)
+                continue;
+            if (x < spray.left)
+                spray.left = x;
+            if (x > spray.right)
+                spray.right = x;
+            if (y < spray.top)
+                spray.top = y;
+        }
+    assert(total == units);
+    free(marks);
+    free(overlay);
+    return spray;
+}
+
+static void splashes(void) {
+    enum { FULL = 80 * 60 };
+    World *w = tank(64, 2, 0);
+    // Subcell motion still crosses a raster boundary. The water rises
+    // around the beam without appearing on top of its dry face.
+    water_step(w, (Input){0}, FULL);
+    assert(rigid_at(w, 80, 70) && !w->transfers.ejected);
+    assert(sim_at(w, 63, 69) == WATER && sim_at(w, 80, 64) == AIR);
+    release(w);
+
+    w = tank(94, 20, 0);
+    for (int i = 0; i < 4; ++i) {
+        water_step(w, (Input){0}, FULL - 32 * 6);
+        assert(!w->transfers.ejected && !rigid_stats(w).airborne);
+        assert(sim_at(w, 80, 94) == WATER && sim_at(w, 80, 69) == AIR);
+    }
+    assert(piece(w, 0).y > 110);
+    release(w);
+
+    w = tank(64, 12, 0);
+    Spray start = water_step(w, (Input){0}, FULL);
+    Spray slow = water_step(w, (Input){0}, FULL);
+    assert(start.left < 64 && start.right >= 96 && start.top < 70);
+    assert(slow.left < start.left && slow.right > start.right && slow.top < start.top);
+    release(w);
+
+    w = tank(64, 30, 0);
+    water_step(w, (Input){0}, FULL);
+    Spray fast = water_step(w, (Input){0}, FULL);
+    assert(fast.top < slow.top && fast.left < slow.left && fast.right > slow.right);
+    release(w);
+
+    for (int side = -1; side <= 1; side += 2) {
+        // The center barely moves. Only the descending tip makes spray.
+        w = tank(64, 0, 10 * side);
+        Spray tip = water_step(w, (Input){0}, FULL);
+        Spray next = water_step(w, (Input){0}, FULL);
+        assert(tip.top < 70 && next.top < tip.top);
+        if (side < 0)
+            assert(tip.right < 64 && next.right < tip.right);
+        else
+            assert(tip.left >= 96 && next.left > tip.left);
+        release(w);
+
+        w = tank(66, 0, 0);
+        water_step(w, (Input){80, 69, GRAB, 1, 1, 0}, FULL - 32 * 2);
+        assert(!w->transfers.ejected);
+        Spray skim = water_step(w, (Input){80 + side * 60, 69, DRAG, 1, 0, 0}, FULL - 32 * 2);
+        assert(skim.top < 70 && (side < 0 ? skim.right < 64 : skim.left >= 96));
+        release(w);
+    }
+}
+
+static void fire_contact(void) {
+    // Even the last tick of a flame must light a passing dry edge,
+    // regardless of the grid's staggered ignition phase.
+    for (int i = 0; i < 6; ++i) {
+        World *w = empty();
+        assert(rigid_add(w, 60, 40, 10, 2, 0, 0));
+        sim_write(w, 62 + i, 39, FIRE);
+        RigidStats a = step(w, (Input){0});
+        assert(a.burning == 1 && rigid_at(w, 62 + i, 40) >= FIRE);
+        assert(sim_at(w, 62 + i, 39) == NEW_SMOKE);
+        release(w);
+    }
+
+    // Both endpoints miss the flame. Only the swept mask sees it.
+    World *w = empty();
+    assert(rigid_add(w, 60, 40, 10, 2, 80, 0));
+    sim_write(w, 65, 50, NEW_FIRE);
+    RigidStats a = step(w, (Input){0});
+    assert(piece(w, 0).y > 50 && sim_at(w, 65, 50) == AIR);
+    assert(a.burning == 1 && w->transfers.converted == 1 && w->transfers.removed == 1);
+    release(w);
+
+    // Fire can cross a contact between pieces, but cannot cascade into a
+    // third piece on the same tick or jump an air gap.
+    w = empty();
+    for (int x = 60; x <= 64; ++x)
+        if (x != 63)
+            assert(rigid_add(w, x, 40, 1, 1, 0, 0));
+    sim_write(w, 59, 40, EMBER);
+    assert(step(w, (Input){0}).burning == 1);
+    assert(step(w, (Input){0}).burning == 1);
+    assert(step(w, (Input){0}).burning == 2);
+    assert(step(w, (Input){0}).burning == 3);
+    assert(step(w, (Input){0}).burning == 3);
+    release(w);
+}
+
+static void burning_prop(void) {
+    // Heat crosses the tile seam in both directions. The oil arms once,
+    // the wood waits until the next heat pass, and water wins over both.
+    for (int wet = 0; wet <= 1; ++wet) {
+        World *w = empty();
+        for (int x = 55; x <= 70; ++x)
+            sim_write(w, x, 65, ROCK);
+        assert(rigid_add(w, 63, 64, 1, 1, 0, 0));
+        sim_write(w, 64, 63, ROCK); // Keep water from swapping diagonally with the oil.
+        sim_write(w, 62, 64, WOOD);
+        sim_write(w, 61, 64, OIL);
+        sim_write(w, 64, 64, OIL);
+        rigid_edit(w, 63, 64, IGNITE);
+        step(w, (Input){0});
+        assert(sim_at(w, 64, 64) == OIL && sim_at(w, 62, 64) == WOOD);
+        if (wet)
+            sim_write(w, 63, 63, WATER);
+        step(w, (Input){0});
+        assert(sim_at(w, 61, 64) == OIL);
+        assert(sim_at(w, 64, 64) == (wet ? OIL : FUSE));
+        assert(sim_at(w, 62, 64) == (wet ? WOOD : NEW_FIRE));
+        assert(w->transfers.converted == (wet ? 1u : 2u));
+        step(w, (Input){0});
+        assert(sim_at(w, 64, 65) == (wet ? ROCK : AIR));
+        release(w);
+    }
+}
+
+static void fire_spread(void) {
+    World *w = empty();
+    assert(rigid_add(w, 60, 40, 11, 1, 0, 4));
+    rigid_edit(w, 65, 40, IGNITE);
+    // A rotating, one-pixel strip must spread symmetrically in local
+    // coordinates even when a pixel is skipped or sampled twice.
+    for (int t = 1; t <= 90; ++t) {
+        RigidStats a = step(w, (Input){0});
+        if (t <= 31)
+            assert(a.burning == 1 + 2 * ((t - 1) / 6));
+        if (t == 60)
+            assert(a.bodies == 2 && a.burning == 10 && w->transfers.removed == 1);
+        if (t == 90)
+            assert(!a.bodies && !a.burning);
+    }
+    release(w);
+}
+
+static void heat(void) {
+    World *w = empty();
+    for (int x = 48; x < 80; ++x)
+        sim_write(w, x, 64, ROCK);
+    assert(rigid_add(w, 48, 58, 32, 6, 0, 0));
+    // A submerged burning pixel cools without consuming a grid or body
+    // unit. Its dry neighbors burn out and invalidate only the mask.
+    sim_write(w, 60, 57, WATER);
+    RigidStats a = step(w, (Input){60, 59, IGNITE, 1, 0, 0});
+    assert(a.burning == 4 && w->transfers.converted == 6 && rigid_at(w, 60, 58) == WOOD);
+    assert(sim_at(w, 60, 57) == WATER && sim_at(w, 60, 58) == ROCK);
+    for (int t = 2; t <= 59; ++t) {
+        a = step(w, (Input){0});
+        assert(a.burning >= 4 && !a.builds);
+        if (t == 7)
+            assert(a.burning > 4);
+    }
+    a = step(w, (Input){0});
+    assert(a.burning > 0 && a.builds == 1 && w->transfers.removed == 4 &&
+           piece(w, 0).pixels == 188);
+    release(w);
+
+    // A water-cooled pixel interrupts a narrow path even when repeatedly
+    // exposed to both its burning neighbor and an adjacent ember.
+    w = empty();
+    assert(rigid_add(w, 60, 60, 3, 1, 0, 0));
+    for (int x = 60; x <= 62; ++x)
+        sim_write(w, x, 61, x == 61 ? EMBER : ROCK);
+    sim_write(w, 60, 59, ROCK);
+    sim_write(w, 62, 59, ROCK);
+    sim_write(w, 61, 59, WATER);
+    rigid_edit(w, 60, 60, IGNITE);
+    for (int t = 1; t <= 30; ++t) {
+        a = step(w, (Input){0});
+        assert(a.burning == 1 && rigid_at(w, 61, 60) == WOOD && rigid_at(w, 62, 60) == WOOD);
+    }
+    release(w);
+}
+
+static void topology(void) {
+    World *w = empty();
+    assert(rigid_add(w, 40, 40, 9, 1, 0, 2));
+    // Equal fragments keep the left ID. Their center speeds differ by
+    // omega times the center separation (six cells at 16 cells/metre).
+    RigidStats a = step(w, (Input){44, 40, ERASE, 1, 0, 0});
+    PieceInfo l = piece(w, 0), r = piece(w, 1);
+    assert(a.bodies == 2 && l.id == 1 && r.id == 2 && l.pixels == 3 && r.pixels == 3);
+    assert(l.omega == 2 && r.omega == 2 && fabsf(r.vy - l.vy - 0.75f) < 0.00001f);
+    assert(w->transfers.removed == 3);
+    assert(step(w, (Input){44, 40, CUT, 1, 1, 0}).bodies == 0);
+    release(w);
+
+    w = empty();
+    assert(rigid_add(w, 60, 60, 2, 2, 0, 0));
+    // Erase opposite corners, leaving two diagonal pixels. A simultaneous
+    // cut and ignition of the same local pixel must not resurrect it.
+    // The flame in the cleared cell touches both surviving pixels.
+    Frame f = {1, {{59, 60, ERASE, 1, 0, 0}, {62, 61, ERASE, 1, 0, 0}, {60, 59, IGNITE, 1, 0, 0}}};
+    assert(sim_step(w, &f, false));
+    a = rigid_stats(w);
+    assert(a.bodies == 2 && piece(w, 0).pixels == 1 && piece(w, 1).pixels == 1);
+    assert(rigid_at(w, 60, 60) == AIR && sim_at(w, 60, 60) >= FIRE && a.burning == 2);
+    release(w);
+}
+
+// Keep only the far corner of a large, spinning mask. Its local coordinates
+// stay far from the origin through every quadrant of the rotation.
+static void corner_fragment(void) {
+    World *w = empty();
+    assert(rigid_add(w, 180, 150, 128, 16, -38, 10));
+    for (int y = 150; y < 166; ++y)
+        for (int x = 180; x < 308; ++x)
+            if (x < 302 || y < 160)
+                rigid_edit(w, x, y, ERASE);
+    RigidProfile profile = {0};
+    for (int tick = 1; tick <= 40; ++tick) {
+        RigidStats stats = step(w, (Input){0});
+        rigid_accumulate(w, &profile);
+        assert(stats.bodies == 1 && piece(w, 0).pixels == 36);
+        int visible = 0;
+        for (int y = 0; y < ROOM_H; ++y)
+            for (int x = 0; x < ROOM_W; ++x)
+                visible += rigid_at(w, x, y) == WOOD;
+        // A rotated six-cell square always contains a four-cell square.
+        assert(visible >= 16);
+    }
+    assert(profile.builds == TILES + 1);
+    release(w);
+}
+
+enum { CONTINUE = 5000, SPLASH = 25 };
+typedef struct {
+    uint64_t digest;
+    RigidStats rigid;
+    int queued;
+} Tick;
+
+static Tick observe(const World *w) {
+    Tick t = {.digest = w->digest, .rigid = rigid_stats(w)};
+    for (int i = 0; i < TILES; ++i)
+        t.queued += w->tiles[i].fuses;
+    return t;
+}
+
+static void compare(Tick a, Tick b) {
+    assert(a.rigid.solver == b.rigid.solver);
+    assert(a.rigid.contacts == b.rigid.contacts && a.rigid.points == b.rigid.points);
+    assert(a.rigid.impulses == b.rigid.impulses);
+    assert(a.rigid.masks == b.rigid.masks && a.rigid.coverage == b.rigid.coverage);
+    assert(a.rigid.particles == b.rigid.particles && a.rigid.airborne == b.rigid.airborne);
+    assert(a.queued == b.queued && a.rigid.awake == b.rigid.awake);
+    assert(a.digest == b.digest);
+}
+
+static void continuation(void) {
+    World *w = empty();
+    for (int x = 50; x < 78; ++x)
+        sim_write(w, x, 128, ROCK);
+    for (int y = 112; y >= 96; y -= 8)
+        assert(rigid_add(w, 56, y, 16, 8, 0, 0));
+    for (int x = 150; x < 232; ++x) {
+        sim_write(w, x, 128, ROCK);
+        for (int y = 100; y < 128; ++y)
+            sim_write(w, x, y, x == 150 || x == 231 ? ROCK : WATER);
+    }
+    sim_write(w, 160, 76, ROCK);
+    sim_write(w, 220, 76, ROCK);
+    assert(rigid_add(w, 159, 68, 64, 8, 0, 0));
+    for (int i = 0; i < 120; ++i)
+        step(w, (Input){0});
+    Tick rest = observe(w);
+    assert(rest.rigid.bodies == 4 && !rest.rigid.awake && rest.rigid.points > 0);
+    RigidSave *stack = rigid_save(w);
+    assert(stack);
+    World *other = empty();
+    assert(!rigid_restore(other, stack));
+    release(other);
+    Tick *trace = calloc(CONTINUE + SPLASH + 1, sizeof *trace);
+    assert(trace);
+    RigidSave *splash = NULL;
+    int saved = 0;
+    uint64_t hash = 0;
+    for (int pass = 0; pass < 3; ++pass) {
+        if (pass == 1) {
+            assert(rigid_restore(w, stack));
+            compare(rest, observe(w));
+        } else if (pass == 2) {
+            assert(saved && splash && rigid_restore(w, splash));
+            compare(trace[saved], observe(w));
+        }
+        for (int i = pass == 2 ? saved + 1 : 1; i <= CONTINUE + SPLASH; ++i) {
+            Frame f = {.tick = w->tick + 1};
+            if (i == 1)
+                f.slots[0] = (Input){195, 70, CUT, 1, 1, 0};
+            if (i == 10) {
+                f.slots[0] = (Input){160, 77, ERASE, 2, 0, 0};
+                f.slots[1] = (Input){220, 77, ERASE, 2, 0, 0};
+            }
+            if (i == SPLASH) {
+                f.slots[0] = (Input){350, 60, POUR_OIL, 1, 0, 0};
+                f.slots[1] = (Input){350, 60, IGNITE, 1, 0, 0};
+            }
+            if (i == 100)
+                f.slots[0] = (Input){64, 128, CUT, 1, 2, 0};
+            assert(sim_step(w, &f, false));
+            Tick got = observe(w);
+            if (pass == 0) {
+                trace[i] = got;
+                hash = sim_mix(hash, got.digest);
+                if (i == 1)
+                    assert(got.rigid.bodies == 5 && got.rigid.awake >= 2);
+                if (i == SPLASH) {
+                    assert(got.queued > 0 && got.rigid.airborne > 0);
+                    saved = i;
+                    splash = rigid_save(w);
+                }
+                if (i == 100)
+                    assert(got.rigid.awake >= 3);
+            } else
+                compare(trace[i], got);
+        }
+    }
+    printf("Restored stack and breaking beam: %d ticks %016" PRIx64 "\n", CONTINUE, hash);
+    free(trace);
+    free(splash);
+    free(stack);
+    release(w);
+}
+
+int main(void) {
+    seams();
+    sand_bed();
+    sand_slope();
+    falling_sand();
+    submerged_sand();
+    swept();
+    buoyancy();
+    boats();
+    cargo(POUR_SAND, GRAIN, false);
+    cargo(POUR_WATER, WATER, false);
+    cargo(POUR_OIL, OIL, false);
+    cargo(POUR_SAND, GRAIN, true);
+    cargo(POUR_WATER, WATER, true);
+    cargo(POUR_OIL, OIL, true);
+    thin_shelf(GRAIN);
+    thin_shelf(WATER);
+    thin_shelf(OIL);
+    for (int material = GRAIN; material <= OIL; ++material) {
+        fast_lift(material, 7);
+        fast_lift(material, 31);
+    }
+    for (int material = WATER; material <= OIL; ++material) {
+        submerged_lift(material, 1);
+        submerged_lift(material, 6);
+    }
+    layered_tank(6, 100);
+    layered_tank(4, 40);
+    splashes();
+    fire_contact();
+    burning_prop();
+    fire_spread();
+    heat();
+    topology();
+    corner_fragment();
+    continuation();
+    return 0;
+}

@@ -1,5 +1,6 @@
 #include "net_enet.h"
 #include "view.h"
+#include "rigid.h"
 
 #include <SDL3/SDL.h>
 #include <inttypes.h>
@@ -10,7 +11,7 @@ typedef struct {
     const char *ip, *replay, *record;
     uint16_t port;
     uint64_t ticks;
-    bool headless, demo, loss;
+    bool headless, demo, loss, beam, beam_test;
 } Options;
 
 static unsigned number(const char *s, unsigned max) {
@@ -40,6 +41,10 @@ static bool parse(Options *o, int argc, char **argv) {
                 return false;
         } else if (!strcmp(arg, "--solo"))
             solo = true;
+        else if (!strcmp(arg, "--beam"))
+            o->beam = true;
+        else if (!strcmp(arg, "--beam-test"))
+            o->beam_test = o->beam = true;
         else if (!strcmp(arg, "--record") || !strcmp(arg, "--replay")) {
             const char **path = !strcmp(arg, "--record") ? &o->record : &o->replay;
             if (*path || ++i >= argc || !*argv[i] || !strncmp(argv[i], "--", 2))
@@ -57,15 +62,20 @@ static bool parse(Options *o, int argc, char **argv) {
         else
             return false;
     }
+    if (o->beam_test && o->demo) {
+        fprintf(stderr, "--beam-test runs a read-only script and cannot use --demo.\n");
+        return false;
+    }
     return !(solo && (o->port || o->replay)) && !(o->record && o->ip) &&
-           !(o->replay && (o->record || o->port || o->demo)) && !(o->loss && (!o->port || o->ip)) &&
-           (!o->headless || o->ticks || o->port || o->replay);
+           !(o->replay && (o->record || o->port || o->demo || o->beam)) &&
+           !(o->loss && (!o->port || o->ip)) && (!o->headless || o->ticks || o->port || o->replay);
 }
 
 enum { QUEUE = 32, CLOSE_TIMEOUT_MS = 2500 };
 typedef struct {
     Input cursor, items[QUEUE];
     uint32_t sent, accepted;
+    uint64_t demo_cycle;
     bool demo, flight_selected;
 } LocalPlayer;
 
@@ -96,15 +106,20 @@ static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t) {
     Input in = player->cursor;
     if (!in.radius) // Headless spectator.
         return true;
-    if (player->demo && in.tool == IDLE) {
+    if (player->demo) {
         in.controls &= ~HIDE_CURSOR;
         int slot = net->slot;
         in.x = (t * 2 + slot * 107) % ROOM_W;
         in.y = 50 + slot * 48;
         in.tool = (t / 80 + slot) % POUR_OIL + 1;
-        if (t / 180 + 1 > player->sent &&
-            !stamp(player, (Input){slot % 2 ? 380 : 260, 127, CUT, 8, 0, 0}))
-            return false;
+        // Manual edits share the action queue but don't count as scripted cuts.
+        // After a long takeover, resume with only the current cycle's cut.
+        uint64_t cycle = t / (3 * HZ) + 1;
+        if (cycle != player->demo_cycle && player->sent == player->accepted) {
+            if (!stamp(player, (Input){slot % 2 ? 380 : 260, 127, CUT, 8, 0, 0}))
+                return false;
+            player->demo_cycle = cycle;
+        }
     }
     if (player->accepted < player->sent) {
         in = player->items[player->accepted % QUEUE];
@@ -114,17 +129,23 @@ static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t) {
 }
 
 static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file) {
-    LocalPlayer player = {.cursor.radius = view || o->demo ? 6 : 0, .demo = o->demo};
+    LocalPlayer player = {.cursor.radius = view || o->demo ? 6 : 0};
     uint64_t start = SDL_GetTicksNS(), draw = 0, steps = 0, traffic = start, previous = 0;
     uint64_t arrival = start, estimate = 0, closing = 0;
+    bool script = o->beam_test;
     Stats stats = {.demo = o->demo,
-                   .mode = o->replay     ? "REPLAY"
+                   .mode = script        ? "BEAM TEST"
+                           : o->replay   ? "REPLAY"
                            : net->server ? "JOIN"
                            : o->port     ? "HOST"
                                          : "SOLO"};
+    RigidProfile profile = {0};
+    uint64_t ejected = 0, landed = 0, spills = 0, trace = 0;
     bool quit = false, fast = o->headless && !o->port;
+    bool waiting = o->beam && o->port && !net->server;
     while (!quit && (!o->ticks || s->world.tick < o->ticks)) {
-        bool can_edit = !closing && !o->replay && (!net->server || (net->slot && !net->ending));
+        bool can_edit = !waiting && !script && !closing && !o->replay &&
+                        (!net->server || (net->slot && !net->ending));
         if (can_edit && player.sent == player.accepted)
             player.flight_selected = s->world.players[net->slot].flying;
         if (view && !view_poll(view, &player.cursor, can_edit ? stamp : NULL, &player, &quit))
@@ -132,21 +153,22 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
         // A tap and Escape can be delivered in the same event poll. Give already
         // queued stamps a chance to appear in a verified frame before closing.
         if (quit && !closing && player.accepted < player.sent) {
-            player.demo = false;
             closing = SDL_GetTicks() + CLOSE_TIMEOUT_MS;
             quit = false;
         }
+        // Placement sends just one stamp. Keep the automatic brush paused
+        // until release even though subsequent held samples are idle.
+        player.demo = o->demo && !closing && (!view || !view_holding(view));
         uint64_t before = s->latest;
         if (net->host && !net_pump(net, s))
             return false;
         uint64_t now = SDL_GetTicksNS();
+        if (waiting) {
+            waiting = !net_has_peer(net);
+            start = now;
+        }
         uint64_t target = fast ? steps + 8 : (now - start) * HZ / SDL_NS_PER_SECOND;
         if (net->server) {
-            if (o->ticks && s->start > o->ticks) {
-                fprintf(stderr, "Joined at tick %" PRIu64 ", past requested tick %" PRIu64 "\n",
-                        s->start, o->ticks);
-                return false;
-            }
             if (!net->slot && now - start > 10 * SDL_NS_PER_SECOND) {
                 fprintf(stderr,
                         "Connection timed out on UDP %u. The room may be full or the port in use "
@@ -157,7 +179,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
             if (!quit && net->slot && target > steps && !net->ending &&
                 (!o->ticks || s->world.tick < o->ticks)) {
                 steps = target;
-                if (!sample(s, net, &player, steps))
+                if (!script && !sample(s, net, &player, steps))
                     return false;
             }
         }
@@ -182,7 +204,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
                         return false;
                     }
                 } else {
-                    if (!sample(s, net, &player, steps))
+                    if (!(script ? session_beam_demo(s) : sample(s, net, &player, steps)))
                         return false;
                     if (!session_seal(s))
                         return false;
@@ -194,6 +216,14 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
                     if (net->host && !net_broadcast(net, s))
                         return false;
                 }
+            }
+            if (s->world.rigid && !quit) {
+                rigid_accumulate(&s->world, &profile);
+                Transfers a = s->world.transfers;
+                ejected += a.ejected;
+                landed += a.landed;
+                spills += a.spills;
+                trace = sim_mix(trace, s->world.digest);
             }
             stats.step_us = (SDL_GetTicksNS() - begin) / 1000;
             if (closing && player.accepted == player.sent)
@@ -223,14 +253,15 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
                 traffic = now;
                 previous = net->bytes;
             }
-            stats.slot = o->replay || (net->server && !net->slot) ? -1 : net->slot;
+            stats.slot =
+                waiting || script || o->replay || (net->server && !net->slot) ? -1 : net->slot;
             stats.latest = s->latest;
             stats.verified = s->world.tick;
             stats.digest = s->world.digest;
             stats.active = s->world.active;
             stats.rtt = net->host ? net_rtt(net) : 0;
-            stats.waiting =
-                closing || (net->server && (!net->slot || estimate > s->world.tick + DELAY));
+            stats.waiting = waiting || closing ||
+                            (net->server && (!net->slot || estimate > s->world.tick + DELAY));
             if (!view_draw(view, session_view(s, finished ? UINT64_MAX : estimate), player.cursor,
                            &stats)) {
                 SDL_Log("Draw failed: %s", SDL_GetError());
@@ -258,6 +289,10 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
             SDL_Delay(1);
         }
     }
+    if (s->world.rigid)
+        printf("beam trace=%016" PRIx64 " ejected=%" PRIu64 " landed=%" PRIu64 " spills=%" PRIu64
+               " builds=%" PRIu64 " collider_ms=%.3f solver_ms=%.3f\n",
+               trace, ejected, landed, spills, profile.builds, profile.build_ms, profile.step_ms);
     printf("tick=%" PRIu64 " digest=%016" PRIx64 " repairs=%" PRIu64 " dropped=%" PRIu64
            " tx=%" PRIu64 " missed=%" PRIu64 " actions=%u\n",
            s->world.tick, s->world.digest, net->repairs, net->dropped, net->bytes, stats.misses,
@@ -265,16 +300,35 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
     return true;
 }
 
+static void usage(FILE *file) {
+    fputs(
+        "Usage: pixelfall [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
+        "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
+        "  pixelfall --hourglass\n"
+        "  With no arguments, host or join a local room on UDP 24680 (PIXELFALL_PORT).\n"
+        "  --solo       Play an independent room.\n"
+        "  --beam       Start with a beam over the tank. Network hosts wait for a peer.\n"
+        "  --demo       Auto-paint when idle. You can still move and edit.\n"
+        "  --beam-test  Run the read-only two-player beam script. Includes --beam.\n"
+        "  --record     Save the solo or host session. --replay plays it read-only.\n"
+        "  --headless   Skip the window. --ticks N stops at tick N.\n"
+        "  --loss-test  Drop selected host updates to exercise repair.\n"
+        "  4 paints wood. 7 places rigid beams or Shift-click for boxes. 9 places boats.\n"
+        "  Scroll to resize a prop before placing it.\n"
+        "  8 or middle mouse grabs a prop. Drag and release to throw.\n",
+        file);
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+        usage(stdout);
+        return EXIT_SUCCESS;
+    }
     if (argc == 2 && !strcmp(argv[1], "--hourglass"))
         return view_hourglass();
     Options options = {0};
     if (!parse(&options, argc, argv)) {
-        fprintf(stderr,
-                "Usage: pixelfall [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
-                "  [--record FILE] [--headless] [--ticks N] [--demo] [--loss-test]\n"
-                "  pixelfall --hourglass\n"
-                "  No arguments: host or join a local room on UDP 24680 (PIXELFALL_PORT).\n");
+        usage(stderr);
         return EXIT_FAILURE;
     }
     Session *s = malloc(sizeof *s);
@@ -287,7 +341,12 @@ int main(int argc, char **argv) {
     Net net = {0};
     FILE *file = NULL;
     View *view = NULL;
-    if (options.port && !net_open(&net, options.ip, options.port, options.loss, argc == 1)) {
+    if (options.beam && !session_beam(s)) {
+        fprintf(stderr, "Cannot initialize beam scene\n");
+        goto done;
+    }
+    if (options.port &&
+        !net_open(&net, options.ip, options.port, options.loss, argc == 1, options.beam_test)) {
         fprintf(stderr, "Cannot open ENet on port %u\n", options.port);
         goto done;
     }
@@ -308,11 +367,16 @@ int main(int argc, char **argv) {
             goto done;
         }
     }
-    if (net.server)
+    if (net.server) {
+        net.join_limit = options.ticks;
         fprintf(stderr, "Joining %s on UDP %u\n", options.ip ? options.ip : "127.0.0.1",
                 options.port);
-    else if (options.port)
+    } else if (options.port) {
         fprintf(stderr, "Listening on UDP %u\n", options.port);
+        if (options.beam)
+            fprintf(stderr, "Waiting for a peer using %s\n",
+                    options.beam_test ? "--beam-test" : "--beam");
+    }
     ok = loop(&options, s, &net, view, file);
 done:
     if (file && fclose(file)) {
@@ -325,6 +389,7 @@ done:
         view_close(view);
     if (net.host)
         net_close(&net);
+    rigid_close(&s->world);
     free(s);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

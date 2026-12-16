@@ -1,0 +1,251 @@
+#include "session.h"
+#include "rigid.h"
+
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void join_room(const Session *host, Session *peer) {
+    size_t size;
+    uint8_t *data = session_checkpoint(host, &size);
+    assert(data && size <= CHECKPOINT_LIMIT);
+    uint64_t prior = peer->world.digest;
+    assert(!session_join(peer, data, size - 1));
+    assert(!session_join(peer, data, CHECKPOINT_LIMIT + 1));
+    data[size - 1] ^= 1;
+    assert(!session_join(peer, data, size));
+    assert(peer->world.digest == prior && peer->verified == peer->world.tick);
+    data[size - 1] ^= 1;
+    // A valid byte stream with the wrong world digest must discard even a
+    // fully constructed solver without replacing the previous verified view.
+    uint64_t seed = peer->world.seed;
+    peer->world.seed ^= 1;
+    assert(!session_join(peer, data, size));
+    peer->world.seed = seed;
+    assert(peer->world.digest == prior &&
+           session_view(peer, UINT64_MAX)->frame.tick == peer->verified);
+    assert(session_join(peer, data, size));
+    free(data);
+    assert(peer->world.digest == host->world.digest && peer->start == host->world.tick);
+    const Snapshot *a = session_view(host, UINT64_MAX), *b = session_view(peer, UINT64_MAX);
+    assert(!memcmp(a->cells, b->cells, CELLS));
+    assert(!memcmp(&a->overlay, &b->overlay, sizeof a->overlay));
+    // Until the first live frame arrives, avatars and drag lines must be
+    // drawn from the checkpoint without applying any of its actions again.
+    uint8_t left[FRAME_BYTES], right[FRAME_BYTES];
+    size_t n = frame_encode(left, sizeof left, &a->frame);
+    assert(n && frame_encode(right, sizeof right, &b->frame) == n && !memcmp(left, right, n));
+    for (int i = 0; i < PLAYERS; ++i) {
+        assert(a->grips[i].id == b->grips[i].id);
+        if (a->grips[i].id)
+            assert(a->grips[i].x == b->grips[i].x && a->grips[i].y == b->grips[i].y);
+    }
+}
+
+static void advance(Session *host, Session *peer) {
+    const Record *r = session_seal(host);
+    assert(r && session_receive(peer, r->bytes, r->bytes[0] + 9) && session_advance(peer));
+    assert(host->world.digest == peer->world.digest);
+}
+
+// Check the mapping independently of the transport checksum. Two valid
+// solver handles can still be assigned to the wrong terrain tiles.
+static void body_mapping(const World *source) {
+    size_t size = rigid_checkpoint_size(source);
+    uint8_t *data = malloc(size);
+    World *staged = calloc(1, sizeof *staged);
+    assert(data && staged && rigid_encode(source, data, size));
+    memcpy(staged->cells, source->cells, CELLS);
+    memcpy(staged->players, source->players, sizeof staged->players);
+    assert(sim_restore(staged, source->seed, source->tick));
+
+    // The rigid header and grip records precede the fixed-width tile records.
+    enum { FIRST_TILE = 44 + 10 * PLAYERS, TILE_BYTES = 9 + 8 * TILE };
+    uint8_t *a = data + FIRST_TILE, *b = a + TILE_BYTES;
+    uint64_t first = frame_get(a, 8), second = frame_get(b, 8);
+    assert(first != second);
+    frame_put(a, second, 8);
+    frame_put(b, first, 8);
+    assert(!rigid_decode(staged, data, size) && !staged->rigid);
+    frame_put(a, first, 8);
+    frame_put(b, second, 8);
+
+    // Stale collider rows change which tiles get rebuilt on the next tick.
+    // The verified digest must catch this even away from visible props.
+    a[9] ^= 1;
+    assert(rigid_decode(staged, data, size));
+    assert(staged->digest != source->digest);
+    rigid_close(staged);
+    a[9] ^= 1;
+
+    // After fracture there are two body records and no airborne particles.
+    // A duplicated reference must not give two pieces the same solver body.
+    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, PIECE_BYTES = 26 + 128 * 16 };
+    assert(size > FIRST_PIECE + 2 * PIECE_BYTES);
+    assert(frame_get(data, 4) == 2 && !frame_get(data + 8, 4));
+    a = data + FIRST_PIECE;
+    b = a + PIECE_BYTES;
+    second = frame_get(b, 8);
+    memcpy(b, a, 8);
+    assert(!rigid_decode(staged, data, size) && !staged->rigid);
+    frame_put(b, second, 8);
+    // Even valid local anchors can't give two players the same piece.
+    uint8_t *grip = data + 44;
+    int local = 0;
+    while (local < 128 * 16 && !a[26 + local])
+        ++local;
+    assert(local < 128 * 16);
+    frame_put(grip, frame_get(a + 8, 4), 4);
+    frame_put(grip + 4, local, 2);
+    memcpy(grip + 10, grip, 10);
+    assert(!rigid_decode(staged, data, size) && !staged->rigid);
+    memset(grip, 0, 20);
+    assert(rigid_decode(staged, data, size) && staged->digest == source->digest);
+    rigid_close(staged);
+    free(staged);
+    free(data);
+}
+
+static void sleeping_box(Session *host, Session *peer) {
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    for (int x = 300; x <= 340; ++x)
+        sim_write(&host->world, x, 40, ROCK);
+    assert(session_input(host, 0, (Input){320, 36, SPAWN_BOX, 8, 1, 0}));
+    for (int i = 0; i < 120; ++i)
+        assert(session_seal(host));
+    RigidStats rest = rigid_stats(&host->world);
+    assert(rest.bodies == 1 && !rest.awake && rest.points);
+    join_room(host, peer);
+    assert(!rigid_stats(&peer->world).awake);
+    // Remove the box completely. A subsequent join still needs the solver
+    // and its ID pools, including the last assigned Pixelfall piece ID.
+    assert(session_input(host, 0, (Input){320, 36, CUT, 8, 2, 0}));
+    advance(host, peer);
+    assert(!rigid_stats(&host->world).bodies);
+    join_room(host, peer);
+    assert(session_input(host, 0, (Input){320, 30, SPAWN_BOX, 8, 3, 0}));
+    advance(host, peer);
+    PieceInfo info;
+    assert(rigid_piece(&peer->world, 0, &info) && info.id == 2);
+    rigid_close(&host->world);
+    rigid_close(&peer->world);
+}
+
+// A burning prop can remove a static collider after the solver has stepped.
+// Restore both the old collider and its pending refit, plus the queued blast.
+static void burning_box(Session *host, Session *peer) {
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    World *w = &host->world;
+    for (int x = 310; x < 330; ++x)
+        sim_write(w, x, 40, ROCK);
+    sim_write(w, 318, 39, WOOD);
+    sim_write(w, 320, 39, OIL);
+    // Shield both fuels from the brush, leaving the box exposed from above.
+    sim_write(w, 318, 38, ROCK);
+    sim_write(w, 320, 38, ROCK);
+    assert(session_input(host, 0, (Input){319, 39, SPAWN_BOX, 1, 1, 0}));
+    assert(session_seal(host));
+    assert(session_input(host, 0, (Input){319, 38, IGNITE, 1, 2, 0}));
+    assert(session_seal(host) && session_seal(host));
+    assert(sim_at(w, 318, 39) == NEW_FIRE && sim_at(w, 320, 39) == FUSE);
+    join_room(host, peer);
+    advance(host, peer);
+    assert(sim_at(&peer->world, 320, 40) == AIR);
+    rigid_close(w);
+    rigid_close(&peer->world);
+}
+
+// A rotating tip overlaps a wood cell on the tick it catches fire. The
+// solved terrain still owns that cell until the next collider rebuild.
+static void burning_overlap(Session *host, Session *peer) {
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    World *w = &host->world;
+    memset(w->cells, AIR, CELLS);
+    assert(sim_restore(w, ROOM_SEED, 0) && rigid_open(w));
+    for (int x = 30; x < 120; ++x) {
+        sim_write(w, x, 80, ROCK);
+        sim_write(w, x, 79, WOOD);
+    }
+    assert(rigid_add(w, 50, 59, 32, 1, 0, 6));
+    for (int x = 50; x < 82; ++x)
+        rigid_edit(w, x, 59, IGNITE);
+    for (int i = 0; i < 12; ++i)
+        assert(session_seal(host));
+    assert(rigid_stats(w).overlaps && sim_at(w, 72, 79) == NEW_FIRE);
+    join_room(host, peer);
+    RigidSave *save = rigid_save(w);
+    assert(save && rigid_restore(w, save));
+    free(save);
+    for (int i = 0; i < 60; ++i)
+        advance(host, peer);
+    rigid_close(w);
+    rigid_close(&peer->world);
+}
+
+static void held_beam(Session *host, Session *peer) {
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    size_t size;
+    assert(!session_checkpoint(host, &size) && !size);
+    assert(session_seal(host));
+    join_room(host, peer);
+    assert(session_input(host, 0, (Input){320, 30, SPAWN_BEAM, 8, 1, 0}));
+    assert(session_seal(host));
+    join_room(host, peer);
+    assert(session_input(host, 0, (Input){346, 30, GRAB, 6, 2, 0}));
+    advance(host, peer);
+    assert(session_view(host, UINT64_MAX)->grips[0].id);
+    join_room(host, peer);
+    uint8_t *old = session_checkpoint(host, &size);
+    assert(old && session_input(host, 0, (Input){355, 12, DRAG, 6, 0, WALK_LEFT}));
+    advance(host, peer);
+    assert(!session_join(peer, old, size));
+    assert(peer->world.digest == host->world.digest);
+    free(old);
+    assert(session_input(host, 0, (Input){400, 12, TOSS, 6, 3, 0}));
+    for (int i = 0; i < 120; ++i)
+        advance(host, peer);
+    rigid_close(&peer->world);
+    rigid_close(&host->world);
+}
+
+static void breaking_beam(Session *host, Session *peer) {
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    assert(session_beam(host) && session_beam(peer));
+    for (int i = 1; i <= HISTORY + 120; ++i) {
+        assert(session_beam_demo(host));
+        if (i == 80 || i == 110 || i == 326 || i == HISTORY + 1) {
+            assert(session_seal(host));
+            if (i == 80)
+                body_mapping(&host->world);
+            if (i == 110)
+                assert(rigid_stats(&host->world).airborne && rigid_stats(&host->world).burning);
+            if (i == 326)
+                assert(rigid_stats(&host->world).airborne == 1);
+            join_room(host, peer);
+        } else {
+            advance(host, peer);
+            if (i == 327)
+                assert(peer->world.transfers.landed == 1 && sim_at(&peer->world, 484, 69) == WATER);
+        }
+    }
+    rigid_close(&peer->world);
+    rigid_close(&host->world);
+}
+
+int main(void) {
+    Session *host = malloc(sizeof *host), *peer = malloc(sizeof *peer);
+    assert(host && peer);
+    sleeping_box(host, peer);
+    burning_box(host, peer);
+    burning_overlap(host, peer);
+    held_beam(host, peer);
+    breaking_beam(host, peer);
+    free(peer);
+    free(host);
+    return 0;
+}

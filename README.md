@@ -24,7 +24,8 @@ a different local port.
 
 Automatic sharing applies only when you pass no arguments. Use
 `make run ARGS="--solo"` for an independent room. You can combine `--solo` with
-options such as `--record` and `--demo`.
+options such as `--record` and `--demo`. Run `build/pixelfall --help` for all
+options.
 
 Pass Pixelfall options through `ARGS`. For example,
 `make run ARGS="--host 24680"` starts a host and
@@ -34,7 +35,8 @@ a window.
 The arrow marks your player. You start on the wooden gate and float up to the
 surface. Use **A** and **D** to move, **W** to jump from land or water, and
 **E** to dig under your feet. Hold **S** to dive back to the gate. Release it to
-float up again. You can walk up and down sand slopes one cell at a time.
+float up again. You can walk up and down sand slopes and tilted props one cell
+at a time.
 
 Press **F** to toggle free flight. Use **WASD** to fly and release the keys to
 hover, even underwater. Rock, wood, sand and the room edges still block
@@ -54,6 +56,26 @@ The viewer needs a Wayland or X11 session and a Vulkan driver. Use
 `vulkaninfo --summary` to inspect devices. For software rendering in the shell,
 run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
 
+## Spawn and throw props
+
+**4** paints individual wood cells. **7** places wooden beams and boxes. **9**
+places a wooden boat with a flat floor and short sides. These props share the
+physics of the starting beam in `--beam`. Wood floats in water and sinks through
+oil. Props rest on settled sand, even after a hard throw. Dig away their support
+and they fall with the pile. A burning prop can light oil or painted wood on
+contact. Water cools the touching part of the prop before the fire can spread.
+
+1. Select **7** for a beam, or hold **Shift** with **7** selected for a square
+   block. Select **9** or click **9 BOAT** for a boat. Scroll to resize the
+   outline and left-click to place it. A red outline means the prop won't fit.
+   Inside the room, stripes show which cells are in the way.
+1. Select **8** to outline available props in your player color. When the status
+   bar reads **READY**, hold the **left button** to grab. You can also hold the
+   **middle mouse button** with any tool. Grab near the center to lift a prop or
+   near an end to swing it.
+1. Drag and release while moving to throw. Hold still first for a gentle drop.
+   Try cutting a beam with **Space** and throwing the pieces separately.
+
 ## Share the room
 
 Build with `make build` on each machine using the same revision. The host runs
@@ -70,12 +92,61 @@ protocol has no authentication or encryption.
 build/pixelfall --join 192.168.1.20 24680
 ```
 
-Joining loads the current room. **F3** shows the latest host tick, verified tick
-and hash, displayed tick, active cell count, step time, round trip time,
-estimated missed deadlines and outgoing application bytes per second. Compare
-hashes at the same verified tick. The cursor moves immediately. The room trails
-by two ticks and holds during a gap. Restart the client to rejoin after a
-disconnect, expired history or verification failure. Closing the host ends play.
+You can join or reconnect after someone places a prop. The host sends a
+compressed snapshot of the current room, including the physics solver. Only join
+a trusted host using the same build. If the snapshot exceeds 16 MiB before
+compression, the host declines the join and keeps the game running. The host
+keeps ten seconds of commands for packet repair. Only `--record` saves a full
+replay.
+
+**F3** shows the latest host tick, verified tick and hash, displayed tick,
+active cell count, step time, round trip time, estimated missed deadlines and
+outgoing application bytes per second. Compare hashes at the same verified tick.
+The cursor moves immediately. The room trails by two ticks and holds during a
+gap. Restart the client to rejoin after a disconnect, expired history or
+verification failure.
+
+## Break a burning beam
+
+Run `make run ARGS="--solo --beam"` to start with a beam. Adding `--demo` turns
+on the automatic brush and keeps your controls active. A wooden beam rests on
+two short rock supports above the full tank on the right. Ignite the wood with
+**5**, cut through its middle with **Space** and erase the supports. Watch the
+pieces turn as they fall, splash and float back up. The center gate and hearth
+still work.
+
+Use `make run ARGS="--solo --beam-test"` to watch the read-only two-player
+script. It supplies both players' inputs and cannot be combined with `--demo`.
+
+For the 30-minute agreement test, use the same build on both machines. Run the
+host first. It waits for the first peer at tick zero. Later peers load a
+snapshot at the current tick.
+
+```sh
+build/pixelfall --host 24680 --beam-test --ticks 108000 --record build/beam.pfr
+```
+
+On the peer, substitute the host's IPv4 address. Use `127.0.0.1` on one
+computer.
+
+```sh
+build/pixelfall --join 192.168.1.20 24680 --beam-test
+```
+
+The host runs both scripted players even if a viewer leaves. For interactive
+play, use `--beam` on both sides. The host enables controls when the first peer
+joins. Add `--headless` on either side to skip rendering.
+
+Compare `tick=108000`, `digest`, the rolling `beam trace` over all ticks and the
+transfer counts. On late joins the trace and counts start at the checkpoint, so
+compare only the tick and digest with the host. The collider and solver times
+are separate totals in milliseconds and will vary by machine. Gap repairs resend
+commands. A state mismatch stops play.
+
+Replay the capture with `build/pixelfall --headless --replay build/beam.pfr`.
+The recording selects the scene. See the
+[beam trace](docs/pixelfall-architecture.md#beam-trace) for expected events and
+the local restore test.
 
 ## Record and replay
 
@@ -84,19 +155,22 @@ writing. Pixelfall waits up to 2.5 seconds for confirmation of pending edits,
 jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
-Use the same build for recording and playback. Protocol 2 adds player controls
-and rejects older recordings. Playback is read-only. **F3** toggles the metrics
-and **Esc** exits. Replay stops at the first mismatch. Add `--headless` to check
-a replay at full speed without a display.
+Use the same build for recording and playback. The current rules revision is 19.
+Recordings from earlier revisions will not load. Recording version 2 selects the
+ordinary room and version 3 selects the beam. Playback is read-only. **F3**
+toggles the metrics and **Esc** exits. Replay stops at the first mismatch. Add
+`--headless` to check a replay at full speed without a display.
 
 ```sh
 build/pixelfall --replay build/game.pfr
 build/pixelfall --headless --replay build/game.pfr
 ```
 
-For a scripted session, add `--demo` to any player. The **AUTO** cursor shows
-the scripted brush. Hold a mouse button to take over until you release it.
-Without `--demo`, a headless client watches without sending brush input.
+For automatic painting, add `--demo` to any player. The **AUTO** cursor shows
+the scripted brush. It cuts the gate at the start and every three seconds. Hold
+a mouse button to take over until you release it. The demo resumes without
+repeating missed cuts from earlier intervals. Without `--demo`, a headless
+client watches without sending brush input.
 
 `--ticks N` stops at world tick N. A client joining after that tick reports an
 error. A headless solo run requires a tick limit. A headless host runs at 60 Hz.
@@ -107,8 +181,9 @@ Add `--loss-test` to the host to suppress isolated and burst frame sends.
 Outside the shell, `nix build` produces `result/bin/pixelfall` and `nix run`
 launches it. For direnv, put `use flake` in a local `.envrc` and run
 `direnv allow`. The shell supplies GCC, SDL3, Vulkan headers, the loader and
-validation layers, glslang, SPIR-V tools, ENet and Zstandard. Entering it
-installs Git hooks. Use `make commit` for the Commitizen prompt.
+validation layers, glslang, SPIR-V tools, ENet, Zstandard and the pinned scalar
+Box2D 3.2.0 build. Entering it installs Git hooks. Use `make commit` for the
+Commitizen prompt.
 
 Run `make fmt` to format sources and `make check` before committing. The full
 check builds the viewer, checks formatting and spelling, runs linters and Git
@@ -117,17 +192,23 @@ hooks, and runs these tests without a physical display or GPU.
 - `make test-unit` covers frame bytes, material movement and reactions, tile
   seams, movement, digging, oil chains, input ordering, history, replay and the
   hourglass. It prints the gate trace and compares all five players on the host,
-  peer and replay for 250 ticks.
-- `make test-network` checks spectator recordings, late joins and recovery from
-  missing frames. It also runs four clients over
-  [simulated Wi-Fi](#simulate-wi-fi) and checks their edits and final digests
-  against a headless replay.
+  peer and replay for 250 ticks. It checks the beam trace for 360 ticks and
+  compares 5,000 ticks after restoring a sleeping stack and a breaking beam. The
+  checkpoint tests restore held, sleeping and burning props in a separate world
+  and reject incomplete or inconsistent snapshots.
+- `make test-network` checks spectator recordings and recovery from missing
+  frames. A late peer joins after the first 600 ticks expire from the repair
+  buffer and verifies the final state over a delayed, lossy connection. It also
+  runs four clients over [simulated Wi-Fi](#simulate-wi-fi) and checks their
+  edits and final digests against a headless replay.
 - `make test-window` checks the hourglass, automatic local sharing, toolbar
   edits, floating, flight, digging, cuts after resizing, edits at shutdown, demo
   controls and read-only playback under Xvfb with Lavapipe and Vulkan
-  validation. Inspect the screenshots and logs in `build/` for `window`, `room`,
-  `join` and `demo`, plus `hover.png`, `ceiling.png`, `flight.png`, `dig.png`,
-  `resized.png`, `cut.png` and `replay-window.log`.
+  validation. It also checks a peer placing a box, blocked placements, a third
+  player joining and editing after placement, lifting a beam and placing a boat.
+  Inspect screenshots and logs in `build/`, including `room.png`, `join.png`,
+  `blocked.png`, `join-box.png`, `grab-ready.png`, `grab.png`,
+  `boat-preview.png` and `replay-window.log`.
 - `make test-probe` compares the standalone
   [replication probe](docs/pixelfall-probe.c) with its expected digests.
 

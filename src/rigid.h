@@ -1,0 +1,107 @@
+#ifndef PIXELFALL_RIGID_H
+#define PIXELFALL_RIGID_H
+
+#include "sim.h"
+
+// Diagnostics for the last tick. Timing is excluded from simulation state.
+typedef struct {
+    uint64_t solver, masks, contacts, impulses, particles, coverage;
+    int bodies, awake, points, airborne, builds, overlaps, burning;
+    float build_ms, step_ms;
+} RigidStats;
+
+typedef struct {
+    uint64_t builds;
+    double build_ms, step_ms;
+} RigidProfile;
+
+typedef struct {
+    unsigned id, pixels, revision;
+    float x, y, sine, vx, vy, omega; // local origin in cells, velocity in m/s and rad/s
+    bool awake;
+} PieceInfo;
+
+typedef struct {
+    int x, y, width, height;
+} PropRect;
+
+typedef struct {
+    PropRect bounds;
+    int rim; // Boat floor thickness, side thickness and side height, or zero for solid props.
+} PropShape;
+
+// Center the shape on a valid placement input. Test pixels in local coordinates
+// within its bounds. No solver required.
+PropShape rigid_shape(Input input);
+static inline bool rigid_filled(PropShape shape, int x, int y) {
+    return y >= shape.rim || x < shape.rim || x >= shape.bounds.width - shape.rim;
+}
+
+// Blocked placements are no-ops. False on solver setup or storage failure.
+bool rigid_spawn(World *w, Input input);
+// Return the held piece ID, or zero. Write the anchor in room cells when held.
+unsigned rigid_grip(const World *w, int slot, int *x, int *y);
+// If still held, resume dragging toward the last pointer target after a hotkey.
+bool rigid_resume_drag(const World *w, int slot, Input *input);
+
+// Attach to an initialized grid. The world owns the solver until rigid_close.
+// Add non-overlapping rectangles before tick one. Origin is the top left
+// cell, maximum dimensions 128 x 16. Speeds are limited to 80 m/s
+// vertically (positive down) and 20 rad/s (positive clockwise).
+// False on invalid dimensions, overlap or storage failure.
+bool rigid_open(World *w);
+bool rigid_add(World *w, int x, int y, int width, int height, float vy, float omega);
+void rigid_close(World *w);
+RigidStats rigid_stats(const World *w);
+// Add the last tick's work to a running total without hashing the solver again.
+void rigid_accumulate(const World *w, RigidProfile *profile);
+// Index in ascending stable ID order. Returns false for an absent piece.
+bool rigid_piece(const World *w, int index, PieceInfo *info);
+
+// Grid integration requires an open solver. Cell coordinates are in bounds,
+// except a dig brush center may extend below the room. The brush radius is
+// at most MAX_RADIUS. Coverage is never grid mass. Draw into a view copy.
+uint8_t rigid_at(const World *w, int x, int y);
+// Are both in-bounds row-major cell indices covered by the same piece?
+bool rigid_same_piece(const World *w, int a, int b);
+// During displacement, must this material avoid the previous footprint?
+bool rigid_blocks_wake(const World *w, int x, int y, uint8_t material);
+// Retain hit testing for the displayed tick. Airborne drops are visible but
+// don't block placement. Only free props can be picked up.
+typedef struct {
+    uint64_t pickable[CELLS / 64], airborne[CELLS / 64];
+    // One-based position in a repeating 16 x 8 wood texture. Zero off props.
+    uint8_t grain[CELLS];
+} RigidOverlay;
+static inline bool rigid_marked(const uint64_t bits[CELLS / 64], int x, int y) {
+    int pos = y * ROOM_W + x;
+    return (bits[pos / 64] >> (pos % 64)) & 1;
+}
+void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay);
+void rigid_edit(World *w, int x, int y, Tool tool);
+void rigid_cut(World *w, int x, int y, int radius);
+// Mirror in-bounds changes to sand and solid terrain before the next solve.
+void rigid_update_cell(World *w, int x, int y, uint8_t cell);
+// Repair cut masks before the cell passes, then couple and advance once.
+// Failure (capacity exceeded) stops the session before publication.
+void rigid_begin(World *w);
+bool rigid_prepare(World *w, const Frame *frame);
+bool rigid_step(World *w);
+uint64_t rigid_digest(const World *w);
+
+// Cross-world checkpoint for a trusted host with the same Box2D build.
+// At a completed tick, query the byte count (zero on failure), then encode
+// into exactly that much storage. Decode into a restored grid-only staging
+// world. On success the world owns the new solver until rigid_close.
+// On failure the staging world remains grid-only.
+size_t rigid_checkpoint_size(const World *w);
+bool rigid_encode(const World *w, uint8_t *data, size_t size);
+bool rigid_decode(World *w, const uint8_t *data, size_t size);
+
+// Trusted local tick boundary only. Restore into the same live solver.
+// Caller owns the returned image and releases it with free. On failure stop.
+typedef struct RigidSave RigidSave;
+RigidSave *rigid_save(const World *w);
+bool rigid_restore(World *w, const RigidSave *save);
+
+#endif

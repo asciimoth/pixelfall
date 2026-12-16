@@ -1,10 +1,10 @@
 #ifndef PIXELFALL_SESSION_H
 #define PIXELFALL_SESSION_H
 
-#include "sim.h"
+#include "rigid.h"
 #include <stdio.h>
 
-enum { HISTORY = 600, DELAY = 2, RECORD_BYTES = 1 + FRAME_BYTES + 8, PROTOCOL = 2 };
+enum { HISTORY = 600, DELAY = 2, RECORD_BYTES = 1 + FRAME_BYTES + 8 };
 #define ROOM_SEED UINT64_C(57017)
 
 // A length-prefixed frame followed by its expected post-step digest.
@@ -15,8 +15,13 @@ typedef struct {
 
 typedef struct {
     Grid cells;
+    RigidOverlay overlay;
     Player players[PLAYERS];
     Frame frame;
+    struct {
+        int x, y;
+        unsigned id;
+    } grips[PLAYERS];
 } Snapshot;
 
 typedef struct {
@@ -36,8 +41,22 @@ typedef struct {
 } Session;
 
 void session_init(Session *s, uint64_t seed);
-// Publish an independently validated join snapshot from s->world.
+// Publish an independently validated world without a prior input frame.
 void session_start(Session *s);
+// Upgrade a fresh room to the solver scene. False if the solver could not start.
+// This scene, prop placement and replay can all attach a solver. Release with
+// rigid_close(&s->world) before reinitialization or destruction.
+bool session_beam(Session *s);
+// Submit both players' scripted controls for the next frame at the host.
+bool session_beam_demo(Session *s);
+
+enum { CHECKPOINT_LIMIT = 16 * 1024 * 1024 };
+// Capture a verified tick after tick zero. Caller frees the uncompressed
+// bytes. Returns NULL and sets *size to zero on failure or size limit.
+uint8_t *session_checkpoint(const Session *s, size_t *size);
+// Accept only a trusted host with the same build and initial room. The
+// session takes ownership of any restored solver. False leaves s intact.
+bool session_join(Session *s, const uint8_t *data, size_t size);
 // Supply a valid sample at the host, with sequential action IDs per connection.
 // False for an invalid sample or out-of-order action. Retries update movement only.
 bool session_input(Session *s, int slot, Input input);

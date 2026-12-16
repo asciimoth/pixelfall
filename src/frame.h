@@ -27,8 +27,18 @@ typedef enum {
     CUT,
     DIG,
     JUMP,
-    TOGGLE_FLIGHT
+    TOGGLE_FLIGHT,
+    SPAWN_BEAM,
+    SPAWN_BOX,
+    GRAB,
+    TOSS,
+    DRAG,
+    SPAWN_BOAT
 } Tool;
+
+static inline bool frame_places_prop(Tool tool) {
+    return tool == SPAWN_BEAM || tool == SPAWN_BOX || tool == SPAWN_BOAT;
+}
 
 enum {
     WALK_LEFT = 1,

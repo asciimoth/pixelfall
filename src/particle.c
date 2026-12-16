@@ -1,0 +1,248 @@
+#include "particle.h"
+#include "rigid.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+enum { TRAPPED = UINT8_MAX };
+
+bool particle_eject(World *w, Particles *p, int x, int y, Drop launch) {
+    if (p->count == DROPS || p->next == UINT64_MAX)
+        return false;
+    launch.id = ++p->next;
+    launch.material = w->cells[sim_tile(x, y)][sim_index(x, y)];
+    launch.retries = 0;
+    p->items[p->count++] = launch;
+    sim_write(w, x, y, AIR);
+    ++w->transfers.ejected;
+    return true;
+}
+
+static bool deposit(World *w, const Drop *d, int x, int y) {
+    if (sim_at(w, x, y) != AIR)
+        return false;
+    sim_write(w, x, y, d->material);
+    return true;
+}
+
+static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
+
+// Batch contiguous material covered by the new mask. These cells seed one
+// pressure search, even if a wide beam pushes hundreds of cells at once.
+static int covered(World *w, int x, int y, uint8_t material) {
+    int start = y * ROOM_W + x;
+    w->component[0] = start;
+    w->visited[start] = 1;
+    int count = 1;
+    for (int i = 0; i < count; ++i) {
+        int pos = w->component[i];
+        for (int k = 0; k < 4; ++k) {
+            int a = pos % ROOM_W + dx[k], b = pos / ROOM_W + dy[k];
+            int q = b * ROOM_W + a;
+            if ((unsigned)a < ROOM_W && (unsigned)b < ROOM_H && !w->visited[q] &&
+                w->cells[sim_tile(a, b)][sim_index(a, b)] == material &&
+                rigid_same_piece(w, start, q)) {
+                w->visited[q] = 1;
+                w->component[count++] = q;
+            }
+        }
+    }
+    return count;
+}
+
+enum Search { POOL, CAVITY, RETRY };
+enum Mark { VISITED = 1, EXCHANGE };
+
+// Pressure can reach air through the other liquid. Put displaced water
+// in the lowest available cells (oil in the highest), moving the other
+// liquid into the remaining openings. Only newly filled air and the other
+// liquid in this search participate. Break ties in queue order.
+static void settle_layers(World *w, int count, int surface, int rows[ROOM_H], uint8_t material,
+                          int units) {
+    for (int i = 0; i < ROOM_H; ++i) {
+        int y = material == WATER ? ROOM_H - 1 - i : i;
+        if (rows[y] > units)
+            rows[y] = units;
+        units -= rows[y];
+    }
+    uint8_t other = material == WATER ? OIL : WATER;
+    for (int i = 0; i < count + surface; ++i) {
+        int pos = i < count ? w->component[i] : w->component[CELLS - 1 - (i - count)];
+        if (w->visited[pos] != EXCHANGE)
+            continue;
+        int y = pos / ROOM_W;
+        sim_write(w, pos % ROOM_W, y, rows[y] ? material : other);
+        if (rows[y])
+            --rows[y];
+    }
+}
+
+// Search from the first n positions in up, left, right, down order.
+// Put newly filled sites at the opposite end of the scratch array so
+// pressure spreads along the surface before building a second layer.
+// Return the number of units still looking for space.
+static int spread(World *w, int n, int units, uint8_t material, enum Search search) {
+    int count = n, surface = 0;
+    int head = 0, layer = 0;
+    int rows[ROOM_H] = {0};
+    bool mixed = false;
+    while (units && (head < count || layer < surface)) {
+        int pos = head < count ? w->component[head++] : w->component[CELLS - 1 - layer++];
+        bool covered_now = w->rigid && rigid_at(w, pos % ROOM_W, pos / ROOM_W);
+        for (int k = 0; k < 4 && units; ++k) {
+            int x = pos % ROOM_W + dx[k], y = pos / ROOM_W + dy[k];
+            if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H)
+                continue;
+            int q = y * ROOM_W + x;
+            if (w->visited[q])
+                continue;
+            // Initial displacement stays on the leading face. A queued
+            // drop inside a piece can search through its interior, even
+            // after it stops moving. The vacated wake stays off limits.
+            if (covered_now && rigid_blocks_wake(w, x, y, material) &&
+                !(search == RETRY && rigid_same_piece(w, pos, q)))
+                continue;
+            uint8_t cell = sim_at(w, x, y);
+            if (cell == AIR) {
+                sim_write(w, x, y, material);
+                --units;
+                // Fill a submerged wake before raising the free surface.
+                if (sim_at(w, x, y - 1) == material)
+                    w->component[count++] = q;
+                else
+                    w->component[CELLS - 1 - surface++] = q;
+            } else {
+                if (cell == ROCK || cell == WOOD) {
+                    // A moving wall can overtake a drop by several cells.
+                    // Escape through that piece only, never a neighboring wall.
+                    if (search == POOL || !covered_now || !rigid_same_piece(w, pos, q))
+                        continue;
+                }
+                if (search == POOL && cell != material &&
+                    (material == GRAIN || (cell != WATER && cell != OIL)))
+                    continue;
+                w->component[count++] = q;
+            }
+            w->visited[q] = VISITED;
+            if (search == POOL && cell != material) {
+                mixed |= cell != AIR;
+                w->visited[q] = EXCHANGE;
+                ++rows[y];
+            }
+        }
+    }
+    // Later landings only consume air. Cache sealed cavities for this pass.
+    if (search == RETRY && units)
+        return units;
+    if (search == POOL && mixed && n > units)
+        settle_layers(w, count, surface, rows, material, n - units);
+    for (int i = 0; i < count; ++i)
+        w->visited[w->component[i]] = 0;
+    for (int i = 0; i < surface; ++i)
+        w->visited[w->component[CELLS - 1 - i]] = 0;
+    return units;
+}
+
+static bool relocate(World *w, const Drop *d) {
+    int pos = d->y * ROOM_W + d->x;
+    if (w->visited[pos])
+        return false;
+    w->component[0] = pos;
+    w->visited[pos] = 1;
+    // Prefer an outlet on the struck face before crossing the interior.
+    // Otherwise a partly submerged beam can send a drop onto its dry top.
+    if (w->rigid && rigid_at(w, d->x, d->y)) {
+        if (!spread(w, 1, 1, d->material, CAVITY))
+            return true;
+        w->visited[pos] = 1;
+    }
+    return spread(w, 1, 1, d->material, RETRY) == 0;
+}
+
+bool particle_displace(World *w, Particles *p, int x, int y) {
+    uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
+    int n = covered(w, x, y, c);
+    // Route pressure through the pool first. Going straight through a
+    // partly immersed plank would deposit water on its dry top.
+    int left = spread(w, n, n, c, POOL);
+    // An isolated pocket may push through other loose material.
+    if (left) {
+        for (int i = 0; i < n; ++i)
+            w->visited[w->component[i]] = 1;
+        left = spread(w, n, left, c, CAVITY);
+    }
+    for (int i = n - 1; i >= 0; --i) {
+        int pos = w->component[i];
+        int a = pos % ROOM_W, b = pos / ROOM_W;
+        if (i >= left) {
+            sim_write(w, a, b, AIR);
+            continue;
+        }
+        if (!particle_eject(w, p, a, b, (Drop){.x = a, .y = b}))
+            return false;
+        p->items[p->count - 1].retries = TRAPPED;
+    }
+    return true;
+}
+
+static bool spill(World *w, Drop *d) {
+    if (++d->retries < 3)
+        return false;
+    d->retries = 0;
+    ++w->transfers.spills;
+    return relocate(w, d);
+}
+
+// Cross grid boundaries in parametric order. At an exact corner either
+// occupied side blocks passage. A collision deposits at the last free cell.
+static bool advance(World *w, Drop *d) {
+    if (w->rigid && rigid_at(w, d->x, d->y))
+        return relocate(w, d);
+    if (d->retries == TRAPPED)
+        return deposit(w, d, d->x, d->y) || relocate(w, d);
+    int ax = abs(d->vx), ay = abs(d->vy);
+    int sx = d->vx > 0 ? 1 : -1, sy = d->vy > 0 ? 1 : -1;
+    int i = 0, j = 0;
+    while (i < ax || j < ay) {
+        int a = (2 * i + 1) * ay, b = (2 * j + 1) * ax;
+        int x = d->x + (a <= b ? sx : 0), y = d->y + (b <= a ? sy : 0);
+        if (sim_at(w, x, y) != AIR ||
+            (a == b && (sim_at(w, x, d->y) != AIR || sim_at(w, d->x, y) != AIR)))
+            return deposit(w, d, d->x, d->y) || spill(w, d);
+        d->x = x;
+        d->y = y;
+        i += a <= b;
+        j += b <= a;
+    }
+    if (d->vy < 8)
+        ++d->vy;
+    return false;
+}
+
+void particle_step(World *w, Particles *p, int n) {
+    if (!n)
+        return;
+    memset(w->visited, 0, sizeof w->visited);
+    int kept = 0;
+    for (int i = 0; i < n; ++i)
+        if (!advance(w, &p->items[i]))
+            p->items[kept++] = p->items[i];
+    memmove(p->items + kept, p->items + n, (size_t)(p->count - n) * sizeof *p->items);
+    w->transfers.landed += n - kept;
+    p->count -= n - kept;
+}
+
+uint64_t particle_digest(const Particles *p) {
+    uint64_t hash = sim_mix(p->next, p->count);
+    for (int i = 0; i < p->count; ++i) {
+        const Drop *d = &p->items[i];
+        hash = sim_mix(hash, d->id);
+        hash = sim_mix(hash, d->x);
+        hash = sim_mix(hash, d->y);
+        hash = sim_mix(hash, d->vx);
+        hash = sim_mix(hash, d->vy);
+        hash = sim_mix(hash, d->material);
+        hash = sim_mix(hash, d->retries);
+    }
+    return hash;
+}

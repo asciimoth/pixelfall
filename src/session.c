@@ -1,27 +1,76 @@
 #include "session.h"
+#include "player.h"
+#include "rigid.h"
 
 #include <inttypes.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void publish(Session *s, const Frame *frame) {
     Snapshot *v = &s->views[frame->tick % (DELAY + 1)];
     memcpy(v->cells, s->world.cells, sizeof v->cells);
+    rigid_draw(&s->world, v->cells, &v->overlay);
+    for (int i = 0; i < PLAYERS; ++i)
+        v->grips[i].id = rigid_grip(&s->world, i, &v->grips[i].x, &v->grips[i].y);
     memcpy(v->players, s->world.players, sizeof v->players);
     v->frame = *frame;
     s->verified = frame->tick;
 }
 
-void session_start(Session *s) {
+static void start(Session *s, const Frame *frame) {
     s->latest = s->start = s->world.tick;
     memset(s->records, 0, sizeof s->records);
     memset(s->controls, 0, sizeof s->controls);
-    publish(s, &(Frame){.tick = s->start});
+    publish(s, frame);
+}
+
+void session_start(Session *s) {
+    start(s, &(Frame){.tick = s->world.tick});
 }
 
 void session_init(Session *s, uint64_t seed) {
     sim_init(&s->world, seed);
     s->initial = s->world.digest;
     session_start(s);
+}
+
+bool session_beam(Session *s) {
+    World *w = &s->world;
+    if (w->tick || !rigid_open(w))
+        return false;
+    for (int y = 71; y < 84; ++y)
+        for (int x = 465; x < 600; ++x)
+            sim_write(w, x, y, WATER);
+    for (int y = 38; y < 44; ++y)
+        for (int x = 480; x < 486; ++x) {
+            sim_write(w, x, y, ROCK);
+            sim_write(w, x + 98, y, ROCK);
+        }
+    if (!rigid_add(w, 480, 28, 104, 10, 0, 0)) {
+        rigid_close(w);
+        return false;
+    }
+    s->initial = w->digest;
+    session_start(s);
+    return true;
+}
+
+bool session_beam_demo(Session *s) {
+    uint64_t tick = s->world.tick + 1;
+    for (int slot = 0; slot < 2; ++slot) {
+        Input in = {.radius = 4, .controls = MOVE_DOWN | HIDE_CURSOR};
+        if (tick == 2)
+            in = (Input){slot ? 380 : 260, 127, CUT, 4, 1, MOVE_DOWN};
+        if (!slot && tick == 75)
+            in = (Input){507, 33, IGNITE, 4, 2, MOVE_DOWN};
+        if (!slot && tick == 80)
+            in = (Input){536, 31, CUT, 4, 3, MOVE_DOWN};
+        if (tick == 92)
+            in = (Input){slot ? 581 : 482, 41, ERASE, 5, slot ? 2 : 4, MOVE_DOWN};
+        if (!session_input(s, slot, in))
+            return false;
+    }
+    return true;
 }
 
 const Snapshot *session_view(const Session *s, uint64_t estimate) {
@@ -40,11 +89,17 @@ bool session_input(Session *s, int slot, Input input) {
     if (input.action) {
         if (input.action < c->accepted || input.action < c->latest.action)
             return true;
-        // A sequenced retry carries current movement even after its one-shot
-        // has fired. Never replay the tool while waiting for confirmation.
+        // A retry carries fresh movement. Keep a live drag at its last target
+        // without replaying the action or picking up a released piece.
         if (input.action == c->accepted) {
-            input.action = 0;
-            input.tool = IDLE;
+            if (c->latest.tool == DRAG) {
+                uint8_t controls = input.controls;
+                input = c->latest;
+                input.controls = controls;
+            } else {
+                input.action = 0;
+                input.tool = IDLE;
+            }
         } else if (input.action != c->accepted + 1)
             return false;
     }
@@ -136,32 +191,118 @@ const Record *session_seal(Session *s) {
         if (s->world.tick - c->sampled > 2)
             c->latest = (Input){0};
         f.slots[i] = c->latest;
-        if (c->latest.action) {
-            c->accepted = c->latest.action;
-            c->latest.action = 0;
-            c->latest.tool = IDLE;
-        }
     }
     Record *r = &s->records[f.tick % HISTORY];
     r->tick = f.tick;
     r->bytes[0] = frame_encode(r->bytes + 1, FRAME_BYTES, &f);
     if (!r->bytes[0] || !advance(s, r, true, NULL))
         return NULL;
+    // A keyboard action can interrupt a drag for one frame. Resume it only
+    // if the anchor survived all players' edits and the ensuing fracture.
+    for (int i = 0; i < PLAYERS; ++i) {
+        Control *c = &s->controls[i];
+        if (c->latest.action) {
+            c->accepted = c->latest.action;
+            c->latest.action = 0;
+            if (!rigid_resume_drag(&s->world, i, &c->latest))
+                c->latest.tool = IDLE;
+        }
+    }
     s->latest = f.tick;
     return r;
 }
 
+enum { GRID_OFFSET = 16 + PLAYERS * PLAYER_BYTES, FRAME_LENGTH = GRID_OFFSET + CELLS };
+
+// Check the complete byte stream before passing an opaque image to Box2D.
+// This detects accidental corruption. It does not authenticate the host.
+static uint64_t checksum(const uint8_t *data, size_t size) {
+    uint64_t hash = size;
+    for (size_t i = 0; i < size; i += 8)
+        hash = sim_mix(hash, frame_get(data + i, size - i < 8 ? size - i : 8));
+    return hash;
+}
+
+uint8_t *session_checkpoint(const Session *s, size_t *size) {
+    const World *w = &s->world;
+    *size = 0;
+    if (!w->tick || s->verified != w->tick)
+        return NULL;
+    uint8_t frame[FRAME_BYTES];
+    size_t n = frame_encode(frame, sizeof frame, &session_view(s, UINT64_MAX)->frame);
+    size_t base = FRAME_LENGTH + 1 + n;
+    size_t extra = rigid_checkpoint_size(w);
+    if (!n || (w->rigid && !extra) || extra > CHECKPOINT_LIMIT - base)
+        return NULL;
+    uint8_t *data = malloc(base + extra);
+    if (!data)
+        return NULL;
+    frame_put(data + 8, w->digest, 8);
+    for (int i = 0; i < PLAYERS; ++i)
+        player_encode(data + 16 + i * PLAYER_BYTES, PLAYER_BYTES, &w->players[i]);
+    memcpy(data + GRID_OFFSET, w->cells, CELLS);
+    data[FRAME_LENGTH] = n;
+    memcpy(data + FRAME_LENGTH + 1, frame, n);
+    if (extra && !rigid_encode(w, data + base, extra)) {
+        free(data);
+        return NULL;
+    }
+    *size = base + extra;
+    frame_put(data, checksum(data + 8, *size - 8), 8);
+    return data;
+}
+
+bool session_join(Session *s, const uint8_t *data, size_t size) {
+    if (size <= FRAME_LENGTH || size > CHECKPOINT_LIMIT ||
+        frame_get(data, 8) != checksum(data + 8, size - 8))
+        return false;
+    Frame frame;
+    size_t n = data[FRAME_LENGTH], base = FRAME_LENGTH + 1 + n;
+    if (base > size || !frame_decode(&frame, data + FRAME_LENGTH + 1, n) ||
+        frame.tick > UINT64_MAX - HISTORY || frame.tick < s->verified ||
+        (s->world.rigid && size == base))
+        return false;
+    World *staged = calloc(1, sizeof *staged);
+    if (!staged)
+        return false;
+    bool ok = false;
+    for (int i = 0; i < PLAYERS; ++i)
+        if (!player_decode(&staged->players[i], data + 16 + i * PLAYER_BYTES, PLAYER_BYTES))
+            goto done;
+    memcpy(staged->cells, data + GRID_OFFSET, CELLS);
+    if (!sim_restore(staged, s->world.seed, frame.tick) ||
+        (size > base && !rigid_decode(staged, data + base, size - base)) ||
+        staged->digest != frame_get(data + 8, 8))
+        goto done;
+    rigid_close(&s->world);
+    s->world = *staged;
+    staged->rigid = NULL;
+    // The checkpoint is already the result of this frame. Publish it once
+    // for the viewer without replaying its edits or inheriting held inputs.
+    start(s, &frame);
+    ok = true;
+done:
+    rigid_close(staged);
+    free(staged);
+    return ok;
+}
+
 bool session_header(Session *s, FILE *file, bool write) {
-    uint8_t header[28] = {'P', 'F', 'R', PROTOCOL};
+    enum { GRID_RECORDING = 2, BEAM_RECORDING = 3 };
+    uint8_t header[28] = {'P', 'F', 'R', s->world.rigid ? BEAM_RECORDING : GRID_RECORDING};
     frame_put(header + 4, sim_fingerprint(), 8);
     frame_put(header + 12, s->world.seed, 8);
     frame_put(header + 20, s->world.digest, 8);
     if (write)
         return !s->world.tick && fwrite(header, 1, sizeof header, file) == sizeof header;
     uint8_t read[sizeof header];
-    if (fread(read, 1, sizeof read, file) != sizeof read || memcmp(header, read, 12))
+    if (fread(read, 1, sizeof read, file) != sizeof read || memcmp(header, read, 3) ||
+        (read[3] != GRID_RECORDING && read[3] != BEAM_RECORDING) || memcmp(header + 4, read + 4, 8))
         return false;
+    rigid_close(&s->world);
     session_init(s, frame_get(read + 12, 8));
+    if (read[3] == BEAM_RECORDING && !session_beam(s))
+        return false;
     return s->world.digest == frame_get(read + 20, 8);
 }
 

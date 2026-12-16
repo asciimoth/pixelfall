@@ -22,8 +22,9 @@ bool frame_valid_slot(Input input) {
     if ((input.controls & MOVE_UP) && (input.controls & MOVE_DOWN))
         return false;
     return input.x < ROOM_W && input.y < ROOM_H && input.radius <= MAX_RADIUS &&
-           input.tool <= TOGGLE_FLIGHT && (input.tool < CUT || input.action) &&
-           (input.tool != IDLE || !input.action);
+           input.tool <= SPAWN_BOAT &&
+           (input.tool == DRAG || input.tool == IDLE ? !input.action
+                                                     : input.tool < CUT || input.action);
 }
 
 bool frame_write_input(uint8_t *dst, size_t size, Input input) {
