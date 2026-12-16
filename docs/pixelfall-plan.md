@@ -101,4 +101,3 @@ A low average RTT is insufficient. Inspect the worst bursts on the actual LAN. N
 ## Defer until qualification
 
 Production Vulkan renderer, GPU simulation, general contour decomposition beyond the test pieces, full Flecs integration, Lua gameplay API, elaborate generation, progression, inventory, public lobbies, WAN behavior and host migration can wait. Begin content work only after the replicated room and split-world tests pass. Keep their replays as regression tests for every new material and script binding.
-
