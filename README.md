@@ -102,9 +102,10 @@ hooks, and runs these tests without a physical display or GPU.
 
 - `make test-unit` covers frame bytes, material movement and reactions, tile
   seams, input ordering, history, replay and the hourglass.
-- `make test-network` checks spectator recordings and late joins, then runs a
-  host and four loopback clients with forced loss, verifies repairs and compares
-  the last digest with a headless replay.
+- `make test-network` checks spectator recordings, late joins and recovery from
+  missing frames. It also runs four clients over
+  [simulated Wi-Fi](#simulate-wi-fi) and checks their edits and final digests
+  against a headless replay.
 - `make test-window` checks the hourglass, automatic local sharing, toolbar
   edits, cuts after resizing, edits at shutdown, demo controls and read-only
   playback under Xvfb with Lavapipe and Vulkan validation. Inspect the
@@ -121,3 +122,29 @@ experiments.
 See the [engineering practices](CONTRIBUTING.md), the
 [architecture and measurements](docs/pixelfall-architecture.md) and the
 [implementation plan](docs/pixelfall-plan.md).
+
+### Simulate Wi-Fi
+
+`make test-network` runs on one machine without special privileges. Each client
+uses a separate loopback UDP relay. Three links model 5, 10 and 20 ms base round
+trips with 0%, 0.1% and 1% loss respectively. The fourth uses 20 ms and 2% loss
+plus reordering, duplication, a six-packet burst loss and a 250 ms outage during
+a cut. All links add up to 5 ms of jitter each way. See
+`build/network/*-link.log` for packet counts and `build/network/wifi.pfr` for
+the recording.
+
+To try your own settings, start a host on port 24680 and run the following in
+another terminal.
+
+```sh
+make build/relay
+build/relay 24680 20 5 10
+```
+
+The arguments are the host port, base round trip in milliseconds, maximum added
+one-way jitter in milliseconds and loss per thousand packets. Append `--disrupt`
+for the fourth link's scripted faults. Join with
+`build/pixelfall --join 127.0.0.1 PORT`, replacing `PORT` with the port printed
+by the relay. Use one relay per client and press Ctrl+C to stop it. Fixed seeds
+repeat the impairment choices by packet number. Timing and packet counts can
+vary between runs.

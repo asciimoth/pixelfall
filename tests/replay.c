@@ -1,6 +1,7 @@
 #include "session.h"
 
 #include <assert.h>
+#include <inttypes.h>
 #include <stdlib.h>
 
 static void flip_byte(FILE *file, long offset) {
@@ -14,9 +15,52 @@ static void flip_byte(FILE *file, long offset) {
     rewind(file);
 }
 
-int main(void) {
+// Client confirmations alone cannot detect a stamp applied twice by the host.
+// The four-peer Wi-Fi demo issues two numbered cuts per player.
+static bool check_demo(Session *s, FILE *file) {
+    uint32_t actions[PLAYERS] = {0};
+    session_init(s, ROOM_SEED);
+    if (!session_header(s, file, false))
+        return false;
+    for (;;) {
+        bool done;
+        if (!session_load(s, file, &done))
+            return false;
+        if (done)
+            break;
+        const Frame *frame = &session_view(s, UINT64_MAX)->frame;
+        for (int i = 0; i < PLAYERS; ++i) {
+            Input in = frame->slots[i];
+            if (!in.action)
+                continue;
+            ++actions[i];
+            if (in.tool != CUT || in.action != actions[i]) {
+                fprintf(stderr, "Unexpected action %u for player %d at tick %" PRIu64 "\n",
+                        in.action, i + 1, frame->tick);
+                return false;
+            }
+        }
+    }
+    for (int i = 0; i < PLAYERS; ++i) {
+        if (actions[i] != 2) {
+            fprintf(stderr, "Expected two cuts for player %d, got %u\n", i + 1, actions[i]);
+            return false;
+        }
+    }
+    return true;
+}
+
+int main(int argc, char **argv) {
     int ticks = getenv("PIXELFALL_LONG_TEST") ? 10000 : 200;
     Session *s = malloc(sizeof *s);
+    if (argc == 2) {
+        FILE *demo = fopen(argv[1], "rb");
+        bool ok = s && demo && check_demo(s, demo);
+        if (demo)
+            fclose(demo);
+        free(s);
+        return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     FILE *file = tmpfile();
     assert(file && s);
     session_init(s, 72);

@@ -218,6 +218,18 @@ estimated deadline misses and agreed with the host and file replay. A separate c
 with the sand and water brushes exchanged was refused before play. These are
 local protocol checks. The physical Wi-Fi run in the plan remains open.
 
+The [simulated Wi-Fi test](../README.md#simulate-wi-fi) routes each client's
+UDP traffic through a separate loopback socket. Applying faults below ENet
+exercises its sequencing and retransmission as well as the game's gap repair.
+Each direction has a fixed random stream indexed by datagram arrival order.
+The disrupted link also drops traffic from 2.9 to 3.15 seconds after its first
+datagram, spanning the second scripted cut. The run requires observed loss
+and reordering, repair after missed deadlines, two confirmed cuts per player
+and the same tick-240 digest on host, clients and replay. Reading the recorded
+frames checks that each cut appeared exactly once. These checks cover recovery
+on a shared machine. Radio contention and presentation latency still need the
+physical tests in the [plan](pixelfall-plan.md).
+
 ### How to falsify the recommendation
 
 Use recordings from the same busy room for the next comparison. Keep a counterfactual encoder alongside the command stream in the test harness. Feed it a detached copy of the visible material and collision fields, use the true acknowledged baseline at that peer’s RTT, and account for fragmented packets and resends. If this stays inside the measured link budget at p99 while the replicated CPU step misses on a target laptop, a host stream becomes an attractive primary design for that hardware. Keep the benchmark even after choosing a model.

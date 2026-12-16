@@ -31,7 +31,8 @@ Measure early. A real two-computer test happens at A. Make each stop independent
 - [x] Connect by IP and port with ENet. Exchange protocol and content fingerprints, assign slots and agree on tick zero. Start from the same room and verify its digest. Reject a deliberately modified material table.
 - [x] Send held controls plus numbered discrete actions. The host closes each tick on its clock. Repeat the last two sealed frames with the latest. Implement a small history, gap request and resend. Hold the last verified view when a frame is missing.
 - [x] Render the host’s own view with the same target tick delay as the peer. Show the cursor immediately. Overlay host tick, local verified tick, displayed tick, digest, active cells, step time, RTT, missed deadlines and application bytes/s.
-- [ ] Run two processes with an injected loss trace. Then run two physical machines on the access point. Both players dig, fill and erase while a pool crosses tile edges. Play back the captured log headlessly.
+- [x] Run a host and four clients with [injected UDP delays and loss](../README.md#simulate-wi-fi). Check recovery, exactly-once cuts and headless replay.
+- [ ] Run two physical machines on the access point. Both players dig, fill and erase while a pool crosses tile edges. Play back the captured log headlessly.
 
 **Pass A** — Ten minutes at 60 Hz gives 36,000 comparable ticks per peer. Every applied frame matches. Dropping a packet cannot duplicate an edit or silently skip a tick. Delaying one peer does not stop the host. Measure visible holds separately. For gaps beyond retained history, report a clean session restart until D exists.
 

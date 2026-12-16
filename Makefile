@@ -8,7 +8,7 @@ CORE := src/hourglass.c src/frame.c src/sim.c src/session.c
 APP := src/main.c src/view.c src/hourglass_view.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
-SOURCES := $(wildcard src/*.c tests/*.c experiments/*.c shaders/*.vert shaders/*.frag shaders/*.comp shaders/*.glsl) $(HEADERS)
+SOURCES := $(wildcard src/*.c tests/*.c tests/net/*.c tests/net/*.h experiments/*.c shaders/*.vert shaders/*.frag shaders/*.comp shaders/*.glsl) $(HEADERS)
 NIX_SOURCES := flake.nix $(wildcard nix/*.nix)
 
 .PHONY: test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room
@@ -29,6 +29,11 @@ build/:
 build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $$(pkg-config --cflags sdl3 vulkan libenet libzstd) \
 		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 vulkan libenet libzstd) $(LDLIBS) -o $@
+
+build/test-link: tests/net/link.c tests/net/link.h
+
+build/relay: tests/net/relay.c tests/net/link.c tests/net/link.h Makefile | build/
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $@
 
 build/test-%: tests/%.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $@
@@ -54,8 +59,8 @@ test-unit: $(TESTS) ## Run C unit tests without a display
 test-replay: build/test-replay ## Verify 10,000 ticks twice at different draw rates
 	PIXELFALL_LONG_TEST=1 ./$<
 
-test-network: build/pixelfall ## Join four ENet peers, lose live frames and check replay
-	timeout 20s bash tests/network.sh ./$<
+test-network: build/pixelfall build/relay build/test-replay ## Test ENet loss recovery, simulated Wi-Fi and replay
+	timeout 30s bash tests/network.sh ./$< ./build/relay ./build/test-replay
 
 test-window: build/pixelfall ## Test Vulkan presentation and shutdown under Xvfb
 	timeout 30s xvfb-run -a -s "-screen 0 1280x880x24" bash tests/window.sh ./$<
