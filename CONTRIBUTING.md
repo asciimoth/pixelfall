@@ -1,19 +1,21 @@
 # Pixelfall engineering practices
 
-Start with a small change you can demonstrate. The hourglass is the working
-viewer. The [implementation plan](docs/pixelfall-plan.md) describes future
-milestones. Add a subsystem when its first caller and test need it.
+Start with a small change you can demonstrate. The shared room is the default
+viewer. Run `make run ARGS="--hourglass"` for the original demo. The
+[implementation plan](docs/pixelfall-plan.md) tracks the milestones. Add a
+subsystem when its first caller and test need it.
 
 ## Keep simulation independent of presentation
 
 - Pass world state explicitly. Two worlds in one process must advance
   independently. Avoid mutable globals and shared random streams.
 - Keep the clock, SDL events, and rendering in the application. One call to
-  `hourglass_step` advances one fixed tick. A slow redraw may require several
-  ticks. Camera position, frame rate, and wall time must never change a tick.
-- Keep CPU modules usable from a headless test. The Makefile currently links
-  every `src/*.c` except `main.c` into each unit test. When extracting a viewer
-  or network backend, separate its sources and libraries in the Makefile.
+  `sim_step` or `hourglass_step` advances one fixed tick. A slow redraw may
+  require several ticks. Camera position, frame rate, and wall time must never
+  change a tick.
+- Keep CPU modules usable from a headless test. The Makefile links `CORE`
+  into every unit test. Keep the viewer and network backend in `APP` so CPU
+  tests can run without SDL, Vulkan, ENet or Zstandard.
 - Keep [SDL presentation][sdl] on the main thread. Treat the physical device
   queried from the SDL renderer as borrowed. If you add explicit GPU uploads,
   identify the completion signal that makes each buffer safe to reuse.
@@ -85,11 +87,12 @@ cc -std=c17 -O1 -g -Isrc -fno-omit-frame-pointer \
 ```
 
 Run `make check` before submitting. For visual changes, inspect
-`build/window.png` and try `make run`. For replay differences, find the first
-divergent tick and field before updating expected digests. For performance
-claims, compare the same workload and build flags on the same machine.
-`make bench` measures the synthetic probe only. Report checks actually run
-and any remaining gaps.
+`build/room.png`, `build/join.png` and `build/window.png`, then try `make run`.
+For replay differences, find the first divergent tick and field before updating
+expected digests. For performance claims, compare the same workload and build
+flags on the same machine. Use `make bench-room` for the shared room and
+`make bench` for the synthetic probe. Report checks actually run and any
+remaining gaps.
 
 ## Put documentation where readers need it
 

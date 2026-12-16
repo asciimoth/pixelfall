@@ -1,10 +1,10 @@
 # pixelfall
 
-Pixelfall is a C17 experiment in shared, destructible pixel worlds. The current
-demo runs a small sand hourglass at 60 ticks per second on the CPU and displays
-a palette-indexed image with SDL3's Vulkan renderer. See the
-[architecture](docs/pixelfall-architecture.md) and
-[implementation plan](docs/pixelfall-plan.md) for the multiplayer design.
+Cut both ends of the wooden gate above the fire. The plank falls, the tank
+drains and the water puts out the flames. Pixelfall runs this 640 × 384 room at
+60 ticks per second on the CPU. Play alone or with up to four friends on a
+trusted LAN. Every machine simulates the same edits and checks each tick against
+the host.
 
 ## Run
 
@@ -17,36 +17,107 @@ make help
 make run
 ```
 
-Press **Esc** or close the window to quit. The viewer needs a Wayland or X11
-session and a Vulkan driver. Use `vulkaninfo --summary` to inspect devices. For
-software rendering in the shell, run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
+Run `make run` again in another terminal to join the same world. The first
+window hosts on `127.0.0.1:24680`. Up to four more windows can join. Closing the
+host ends the session for everyone. Set `PIXELFALL_PORT` in each terminal to use
+a different local port.
 
-Outside the shell, `nix build` produces `result/bin/pixelfall` and `nix run`
-launches it. For direnv, put `use flake` in a local `.envrc` and run
-`direnv allow`.
+Automatic sharing applies only when you pass no arguments. Use
+`make run ARGS="--solo"` for an independent room. You can combine `--solo` with
+options such as `--record` and `--demo`.
+
+Pass Pixelfall options through `ARGS`. For example,
+`make run ARGS="--host 24680"` starts a host and
+`make run ARGS="--headless --demo --ticks 120"` runs a short simulation without
+a window.
+
+Pick a brush on the toolbar or use **1** sand, **2** water, **3** rock, **4**
+wood or **5** fire. Hold the left button to paint, the right to erase. Scroll to
+resize the brush. **Space** cuts a circle of radius 16 when the cursor is in the
+room. Try it at each end of the wooden gate under the center tank. **Esc**
+quits. Run `build/pixelfall --hourglass` for the original demo.
+
+The viewer needs a Wayland or X11 session and a Vulkan driver. Use
+`vulkaninfo --summary` to inspect devices. For software rendering in the shell,
+run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
+
+## Share the room
+
+Build with `make build` on each machine using the same revision. The host runs
+
+```sh
+build/pixelfall --host 24680 --record build/game.pfr
+```
+
+Each friend runs the following with the host's IPv4 address. Use 127.0.0.1 for a
+second window on the same computer. The chosen UDP port must be reachable. The
+protocol has no authentication or encryption.
+
+```sh
+build/pixelfall --join 192.168.1.20 24680
+```
+
+Joining loads the current room. **F3** shows the latest host tick, verified tick
+and hash, displayed tick, active cell count, step time, round trip time,
+estimated missed deadlines and outgoing application bytes per second. Compare
+hashes at the same verified tick. The cursor moves immediately. The room trails
+by two ticks and holds during a gap. Restart the client to rejoin after a
+disconnect, expired history or verification failure. Closing the host ends play.
+
+## Record and replay
+
+`--record FILE` is optional in solo and host modes. Press **Esc** to finish
+writing. If you just clicked or cut, Pixelfall waits up to 2.5 seconds for
+confirmation. Press **Esc** again to skip the wait. The terminal reports any
+unconfirmed edits.
+
+Playback is read-only. **F3** toggles the metrics and **Esc** exits. Replay
+stops at the first mismatch. Add `--headless` to check a replay at full speed
+without a display.
+
+```sh
+build/pixelfall --replay build/game.pfr
+build/pixelfall --headless --replay build/game.pfr
+```
+
+For a scripted session, add `--demo` to any player. The **AUTO** cursor shows
+the scripted brush. Hold a mouse button to take over until you release it.
+Without `--demo`, a headless client watches without sending brush input.
+
+`--ticks N` stops at world tick N. A client joining after that tick reports an
+error. A headless solo run requires a tick limit. A headless host runs at 60 Hz.
+Add `--loss-test` to the host to suppress isolated and burst frame sends.
 
 ## Development
 
-See [Engineering practices](CONTRIBUTING.md) for C conventions, memory
-ownership, simulation rules, and where to document changes.
-
-The shell supplies GCC, SDL3, Vulkan headers, the loader and validation layers,
-glslang, SPIR-V tools, ENet and Zstandard. Entering it installs Git hooks and
-generates the local pre-commit configuration. Use `make commit` for the
-Commitizen prompt. The commit message hook checks messages such as
-`feat(view): show the sand texture`.
+Outside the shell, `nix build` produces `result/bin/pixelfall` and `nix run`
+launches it. For direnv, put `use flake` in a local `.envrc` and run
+`direnv allow`. The shell supplies GCC, SDL3, Vulkan headers, the loader and
+validation layers, glslang, SPIR-V tools, ENet and Zstandard. Entering it
+installs Git hooks. Use `make commit` for the Commitizen prompt.
 
 Run `make fmt` to format sources and `make check` before committing. The full
 check builds the viewer, checks formatting and spelling, runs linters and Git
 hooks, and runs these tests without a physical display or GPU.
 
-- `make test-unit` checks that all grains pass through the hourglass without
-  loss or duplication.
-- `make test-window` runs the viewer under Xvfb with Lavapipe and Vulkan
-  validation, checks the rendered image and sends Escape. Inspect
-  `build/window.png` and `build/window.log` for diagnostics.
-- `make test-probe` compares the three replay digests from the standalone
-  [replication probe](docs/pixelfall-probe.c) with the documented values.
+- `make test-unit` covers frame bytes, material movement and reactions, tile
+  seams, input ordering, history, replay and the hourglass.
+- `make test-network` checks spectator recordings and late joins, then runs a
+  host and four loopback clients with forced loss, verifies repairs and compares
+  the last digest with a headless replay.
+- `make test-window` checks the hourglass, automatic local sharing, toolbar
+  edits, cuts after resizing, edits at shutdown, demo controls and read-only
+  playback under Xvfb with Lavapipe and Vulkan validation. Inspect the
+  screenshots and logs in `build/` for `window`, `room`, `join` and `demo`, plus
+  `resized.png`, `cut.png` and `replay-window.log`.
+- `make test-probe` compares the standalone
+  [replication probe](docs/pixelfall-probe.c) with its expected digests.
 
-Use `make probe` to see the full experiment output and `make bench` for the
-one-room and five-room CPU timings. The probe is separate from the viewer.
+For longer checks run `make test-replay` (10,000 ticks replayed twice) and
+`make bench-room` (tile skipping versus full scans and commands versus
+compressed state). `make probe` and `make bench` run the separate synthetic
+experiments.
+
+See the [engineering practices](CONTRIBUTING.md), the
+[architecture and measurements](docs/pixelfall-architecture.md) and the
+[implementation plan](docs/pixelfall-plan.md).

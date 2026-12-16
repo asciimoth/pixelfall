@@ -4,13 +4,14 @@
 CFLAGS ?= -O2 -g
 WARNINGS := -std=c17 -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -Isrc
-CORE := $(filter-out src/main.c,$(wildcard src/*.c))
+CORE := src/hourglass.c src/frame.c src/sim.c src/session.c
+APP := src/main.c src/view.c src/hourglass_view.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
-SOURCES := $(wildcard src/*.c tests/*.c shaders/*.vert shaders/*.frag shaders/*.comp shaders/*.glsl) $(HEADERS)
+SOURCES := $(wildcard src/*.c tests/*.c experiments/*.c shaders/*.vert shaders/*.frag shaders/*.comp shaders/*.glsl) $(HEADERS)
 NIX_SOURCES := flake.nix $(wildcard nix/*.nix)
 
-.PHONY: help build run test test-unit test-window test-probe probe bench
+.PHONY: test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room
 .PHONY: check fmt fmt-check lint typos hooks commit clean
 
 help: ## List available commands
@@ -19,18 +20,24 @@ help: ## List available commands
 
 build: build/pixelfall ## Build the C17 viewer
 
-run: build/pixelfall ## Open the Vulkan window (Esc to quit)
-	./$<
+run: build/pixelfall ## Run Pixelfall with optional ARGS="--host 24680"
+	./$< $(ARGS)
 
 build/:
 	mkdir -p $@
 
-build/pixelfall: src/main.c $(CORE) $(HEADERS) Makefile | build/
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $$(pkg-config --cflags sdl3 vulkan) \
-		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 vulkan) $(LDLIBS) -o $@
+build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $$(pkg-config --cflags sdl3 vulkan libenet libzstd) \
+		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 vulkan libenet libzstd) $(LDLIBS) -o $@
 
 build/test-%: tests/%.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $@
+
+build/room: experiments/room.c $(CORE) $(HEADERS) Makefile | build/
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(filter %.c,$^) $(LDFLAGS) -lzstd $(LDLIBS) -o $@
+
+bench-room: build/room ## Compare simulation and replication methods on identical edits
+	./$<
 
 build/probe: docs/pixelfall-probe.c Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) -O3 $(WARNINGS) $< $(LDFLAGS) -lzstd $(LDLIBS) -o $@
@@ -44,14 +51,20 @@ bench: build/probe ## Measure one and five rooms in the CPU probe
 test-unit: $(TESTS) ## Run C unit tests without a display
 	@set -e; for test in $(TESTS); do ./$$test; done
 
+test-replay: build/test-replay ## Verify 10,000 ticks twice at different draw rates
+	PIXELFALL_LONG_TEST=1 ./$<
+
+test-network: build/pixelfall ## Join four ENet peers, lose live frames and check replay
+	timeout 20s bash tests/network.sh ./$<
+
 test-window: build/pixelfall ## Test Vulkan presentation and shutdown under Xvfb
-	timeout 30s xvfb-run -a -s "-screen 0 1280x800x24" bash tests/window.sh ./$<
+	timeout 30s xvfb-run -a -s "-screen 0 1280x880x24" bash tests/window.sh ./$<
 
 test-probe: build/probe ## Compare all three replay digests with the documented values
 	./$< > build/probe.log
 	grep '^final digest ' build/probe.log | diff -u tests/probe.expected -
 
-test: test-unit test-window test-probe ## Run all tests
+test: test-unit test-network test-window test-probe ## Run all tests
 
 fmt: ## Format C, shaders, Nix and the README
 	clang-format -i $(SOURCES)
@@ -64,7 +77,7 @@ fmt-check: ## Verify formatting without rewriting files
 	mdformat --check --wrap 80 README.md
 
 lint: ## Analyze C, shell, Nix and the README
-	cppcheck --std=c17 --enable=warning,performance,portability --error-exitcode=1 -Isrc src tests
+	cppcheck --std=c17 --enable=warning,performance,portability --error-exitcode=1 -Isrc src tests experiments
 	shellcheck tests/*.sh
 	deadnix --fail $(NIX_SOURCES)
 	statix check .

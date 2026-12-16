@@ -104,6 +104,120 @@ cc -std=c17 -O3 -Wall -Wextra -Wpedantic pixelfall-probe.c -lzstd -o probe
 
 Install the Zstandard development headers and library for the build. With unchanged source, the diagnostic grid digests in scene order are `778425f6448d3225`, `9e124464feed42e1` and `c1adf54bf9210009`. Timing varies. The code is a test fixture. Its fixed buffers, simplified particles, ideal repair channel and limited bounds are specific to this workload.
 
+### Shared room experiment
+
+The playable prototype uses host-sealed commands and a single CPU worker.
+Run `make bench-room` in the development shell to compare implementations on
+the actual room. Both worlds receive the same 600 decoded frames with five
+moving brushes. The harness alternates execution order, compares the material
+bytes and digest after every tick and verifies every compression round trip.
+
+| Step and hash | p50 CPU ms | p95 | p99 |
+|---|---:|---:|---:|
+| Scan every tile in every pass and rehash all cells | 1.789 | 2.190 | 2.241 |
+| Skip tiles without relevant materials and rehash modified tiles | 1.320 | 1.684 | 1.711 |
+
+One x86-64 run on an i7-12800H with GCC 16.2.0, `-O2 -g` and Zstandard 1.5.7.
+The table excludes view extraction, rendering, compression and sockets. Keeping
+per-tile counts lets the engine skip empty work while retaining the same
+traversal order. Every write updates the destination counts immediately, even
+across seams. This also avoids having to serialize sleep or wake queues.
+
+| Live application payload for four peers | Aggregate Mbit/s |
+|---|---:|
+| 30 Hz Zstandard level 1, smaller of full grid and XOR against previous sample | 3.084 |
+| 60 Hz commands with two redundant frames | 0.393 |
+
+These are encoded sizes for this workload. The state alternative gets a perfect
+baseline, with no metadata or fragmentation charges. Both omit startup, repairs,
+uplink and transport overhead. The command stream stays small through the busy
+scene and the measured CPU cost fits the one-room budget. Keep the compressed
+grid for joining. Repeat on target machines before extrapolating to five regions.
+
+**Current tick contract.** Apply circular edits in ascending slot order.
+Placement needs air, ignition also accepts wood, and erasure always clears.
+Flood-fill four-connected wood. A piece touching rock or resting on non-gaseous material
+stays put. Otherwise it falls one row. A piece that meets wood already moved
+this tick waits. This grid model has no rotation, momentum or displaced-water
+particles. A falling plank disperses smoke on impact.
+
+Scan whole world rows bottom up, left to right on odd ticks and right to left
+on even ticks. Sand and water try straight down, then diagonals in an order
+determined by the seed, tick and row parity. Rock and wood seal touching
+corners. Sand displaces water and both displace smoke. Water drag delays
+roughly one in four attempted sand swaps. A hash of seed, tick and destination
+staggers the grains so broad sheets break up as they sink. Mark both ends of swaps.
+Before scanning the row above, spread water at open edges. Follow the connected
+row inward to find water with another layer above it. Shift the row toward the
+edge by changing just the two endpoints. Reserve the vacancy for the next row.
+Each edge advances up to five cells, stopping at a drop. A single layer on a
+flat floor rests unless shifting one cell brings its front back to a drain lip.
+
+Water beneath a rock or wood overhang can connect pools with different
+surface heights. Flood-fill each such four-connected region of stationary
+water once, reusing the plank queue and excluding cells moved during the fall.
+If free surfaces differ by at least two rows, transfer up to 12 units per
+region from the highest surface to just above the lowest. Visit neighbors
+in up, left, right, down order and break ties by discovery order. This cap
+controls the leveling speed independently of pipe width. A test with two
+connected tanks retained a 78-cell difference after 1,200 ticks with row flow
+alone. Adding this pass reduced the difference to one cell. A separate
+one-cell drain emptied all 632 units from a shallow shelf in the same run.
+
+Smoke rises in a top-down pass, then heat reacts.
+Water turns to vapor on contact with fire or embers. Freshly ignited
+neighbors wait a tick before spreading. One byte stores material and remaining
+life. The canonical 64-bit diagnostic digest folds the rules fingerprint,
+seed, tick and tile hashes in row-major tile order. Each tile hash consumes
+little-endian eight-byte words. Presentation and network queues are private.
+
+**Tile boundary experiment.** A 120 × 60 water block centered on a 640-cell
+floor at y = 320 formed vertical faces at x = 256 and 384 in the four-phase
+tile scan. After 800 ticks column depths ranged from 0 to 50. Scanning whole
+rows removed the seams, but alternating one-cell sideways moves still left
+a mound. With connected-row flow, depths reached 11–12 by tick 410 and all
+7,200 cells survived. The regression tests translate the same pile across
+tile corners and compare every cell on every tick.
+
+Noita uses bottom-up updates, density swaps and a checkerboard schedule for
+parallel workers. The Powder Toy searches for liquid outlets beyond immediate
+neighbors. Pixelfall uses one worker and can follow a connected row across
+multiple tiles. A future parallel scheduler must account for that dependency.
+[Petri Purho interview](https://80.lv/articles/noita-a-game-based-on-falling-sand-simulation)
+and [The Powder Toy movement code](https://github.com/The-Powder-Toy/The-Powder-Toy/blob/master/src/simulation/Simulation.cpp#L3048-L3093).
+
+**Current wire contract.** ENet connections scope slot identity and action
+counters. The connection exchanges a protocol revision, rules fingerprint and
+tick-zero digest. A fresh client checks a compressed grid, tick and digest
+before indicating readiness. The fixed seed is part of the initial digest.
+A frame starts with a little-endian 64-bit tick and a one-byte slot mask.
+Present slots carry two 16-bit coordinates, a tool byte, radius byte and
+32-bit action number. A record adds a one-byte frame length and eight-byte
+post-step digest. Recordings add tile hashes for diagnostics and an explicit
+end marker. All participants consume the decoded frame, including the host.
+
+The host takes the last received held sample at cutoff and retains it for
+two missed ticks. On the third it clears the slot, including the cursor.
+Leaving the room sends one idle sample to release the brush immediately.
+A player repeats the oldest queued stamp until it appears in a verified frame.
+The host accepts its number once per connection. Queue overflow stops the
+session with a diagnostic. On normal exit the player waits up to 2.5 seconds
+for outstanding stamps before reporting any unconfirmed edits.
+Three-frame batches use sequenced
+unreliable delivery. A gap requests up to twelve records on a separate reliable
+channel. Keep 600 ticks and stop on expired history, conflicting records or
+divergence. Rejoin for a fresh snapshot. Playout estimates deadlines by
+extrapolating from the newest tick's local arrival time. A synchronized clock,
+stale sample age limits and live checkpoint repair remain future work.
+
+`make test-network` starts four clients at staggered times. The host omits
+one isolated send and six consecutive sends per second. The run ends at tick
+149 during a burst, so clients must use the final tick announcement to detect
+the last gap. All four loopback clients recovered missing frames, reported
+estimated deadline misses and agreed with the host and file replay. A separate client compiled
+with the sand and water brushes exchanged was refused before play. These are
+local protocol checks. The physical Wi-Fi run in the plan remains open.
+
 ### How to falsify the recommendation
 
 Use recordings from the same busy room for the next comparison. Keep a counterfactual encoder alongside the command stream in the test harness. Feed it a detached copy of the visible material and collision fields, use the true acknowledged baseline at that peer’s RTT, and account for fragmented packets and resends. If this stays inside the measured link budget at p99 while the replicated CPU step misses on a target laptop, a host stream becomes an attractive primary design for that hardware. Keep the benchmark even after choosing a model.
@@ -193,7 +307,7 @@ Use a pinned [Box2D C release](https://github.com/erincatto/box2d/releases) with
 
 ### Making parallelism safe
 
-Start serial with the final traversal order, then parallelize equivalent work. For 64 × 64 tiles use four fixed phases indexed by `(floor_mod(tx, 2), floor_mod(ty, 2))`. Same-phase tile origins are at least 128 cells apart along one axis. A per-task footprint extended by up to 32 cells on each side is disjoint under half-open bounds. This applies to **all reads, writes and auxiliary memory**. A 32-cell move followed by another neighbor read may already exceed it. Begin with a much smaller bound.
+Keep the serial world-row scan as the reference. For independent, bounded tasks on 64 × 64 tiles, consider four fixed phases indexed by `(floor_mod(tx, 2), floor_mod(ty, 2))`. Same-phase tile origins are at least 128 cells apart along one axis. A per-task footprint extended by up to 32 cells on each side is disjoint under half-open bounds. This applies to **all reads, writes and auxiliary memory**. A 32-cell move followed by another neighbor read may already exceed it. Connected water rows need separate scheduling.
 
 Freeze the phase work list. Give each task private wakeup lists, dirty bounds, particle proposals and impact sums. Merge by tile and source ID at barriers. Avoid racing on packed flags, adjacent row words, allocator order or shared metadata. Large explosions are a separate span pass. Long travel uses the particle path. Random choices use a counter-based function of seed, tick, global position, rule ID and draw index. Specify unsigned overflow, fixed-point rounding and ties. Test 1, 2, 4 and 8 workers with shuffled job submission. Serial and parallel digests must agree.
 

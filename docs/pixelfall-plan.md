@@ -2,7 +2,7 @@
 
 **First goal** — Two computers on Wi-Fi can cut the same support, release water onto fire and agree on the falling pieces. **Capacity goal** — One host and four remote players can repeat the experiment together, in five distant regions, and after reuniting.
 
-Build a C17 simulation that accepts one ordered command frame per fixed 60 Hz tick. A player-hosted server decides the frame. Every participant simulates all active regions, verifies the same tick and shows a buffered view. The host follows the same presentation schedule. See **pixelfall-architecture.md** for the research, protocol and alternatives. **pixelfall-probe.c** is a reproducible cost experiment, separate from the planned engine. The checkboxes below describe future work. No production network session or solver integration is assumed.
+Build a C17 simulation that accepts one ordered command frame per fixed 60 Hz tick. A player-hosted server decides the frame. Every participant simulates all active regions, verifies the same tick and shows a buffered view. The host follows the same presentation schedule. See **pixelfall-architecture.md** for the research, protocol and alternatives. **pixelfall-probe.c** is a reproducible cost experiment, separate from the planned engine. The shared-room prototype now runs on ENet. See the [run instructions](../README.md) and [room measurements](pixelfall-architecture.md#shared-room-experiment). Physical LAN qualification and solver integration remain open.
 
 ## Build order
 
@@ -20,17 +20,17 @@ Measure early. A real two-computer test happens at A. Make each stop independent
 
 ### A1 · One executable and a reproducible room
 
-- [ ] Create a small C17 build with a headless path and a temporary palette-texture viewer. Use one binary with host, join and replay modes. Keep each world in its own allocation so tests can run multiple instances.
-- [ ] Split files by current need. Begin with `sim.c`, `frame.c`, `session.c`, `net_enet.c`, `view.c` and `test_replay.c`. Add a solver adapter and a checkpoint codec when their first tests exist.
-- [ ] Hard-code a 640 × 384 room, two visible player cursors, a platform, sand and water. Add place and erase tools. Use 64 × 64 tiles in a fixed array, integer updates, a per-tick visited bit and a fixed four-phase traversal with one worker.
-- [ ] Define the frame encoder and decoder first. Write canonical byte fixtures for a no-op, simultaneous edits to the same pixel and an edit crossing four tiles. The host must step the decoded frame just as a client does.
-- [ ] Save the seed, initial state fingerprint, frames and post-step digests. Replay 10,000 ticks twice at different display rates. Compare every tick. On mismatch, print the first tile and field.
+- [x] Create a small C17 build with a headless path and a temporary palette-texture viewer. Use one binary with host, join and replay modes. Keep each world in its own allocation so tests can run multiple instances.
+- [x] Split files by current need. Begin with `sim.c`, `frame.c`, `session.c`, `net_enet.c`, `view.c` and `tests/replay.c`. Add a solver adapter and a checkpoint codec when their first tests exist.
+- [x] Hard-code a 640 × 384 room, two visible player cursors, a platform, sand and water. Add place and erase tools. Use 64 × 64 tiles in a fixed array, integer updates, per-pass visited marks and a continuous world-row traversal with one worker.
+- [x] Define the frame encoder and decoder first. Write canonical byte fixtures for a no-op, simultaneous edits to the same pixel and an edit crossing four tiles. The host must step the decoded frame just as a client does.
+- [x] Save the seed, initial state fingerprint, frames and post-step digests. Replay 10,000 ticks twice at different display rates. Compare every tick. On mismatch, print the first tile and field.
 
 ### A2 · One host, one peer, immediately
 
-- [ ] Connect by IP and port with ENet. Exchange protocol and content fingerprints, assign slots and agree on tick zero. Start from the same room and verify its digest. Reject a deliberately modified material table.
-- [ ] Send held controls plus numbered discrete actions. The host closes each tick on its clock. Repeat the last two sealed frames with the latest. Implement a small history, gap request and resend. Hold the last verified view when a frame is missing.
-- [ ] Render the host’s own view with the same target tick delay as the peer. Show the cursor immediately. Overlay host tick, local verified tick, displayed tick, digest, active cells, step time, RTT, missed deadlines and application bytes/s.
+- [x] Connect by IP and port with ENet. Exchange protocol and content fingerprints, assign slots and agree on tick zero. Start from the same room and verify its digest. Reject a deliberately modified material table.
+- [x] Send held controls plus numbered discrete actions. The host closes each tick on its clock. Repeat the last two sealed frames with the latest. Implement a small history, gap request and resend. Hold the last verified view when a frame is missing.
+- [x] Render the host’s own view with the same target tick delay as the peer. Show the cursor immediately. Overlay host tick, local verified tick, displayed tick, digest, active cells, step time, RTT, missed deadlines and application bytes/s.
 - [ ] Run two processes with an injected loss trace. Then run two physical machines on the access point. Both players dig, fill and erase while a pool crosses tile edges. Play back the captured log headlessly.
 
 **Pass A** — Ten minutes at 60 Hz gives 36,000 comparable ticks per peer. Every applied frame matches. Dropping a packet cannot duplicate an edit or silently skip a tick. Delaying one peer does not stop the host. Measure visible holds separately. For gaps beyond retained history, report a clean session restart until D exists.
@@ -57,7 +57,7 @@ Measure early. A real two-computer test happens at A. Make each stop independent
 - [ ] Before streaming, create five fixed rooms separated by empty coordinate ranges. Run one tool and one moving body in each. Measure one process doing the union versus a shared room. Then run a host plus four independent peers. Record the worst machine’s p50, p95, p99 and maximum tick costs.
 - [ ] Replace the array with sparse, signed tile coordinates. Keep a fixed player-centered activity radius, two-tile starting guard, bounded off-screen grace period and explicit transfer wakeups. Global tile IDs survive travel. Render only the local camera.
 - [ ] Add deterministic dirty rectangles and tile sleep. Check against an always-scanned reference on the same scenes. A newly opened outlet must wake the water above it. Track the difference between changed cells, tested cells and tiles whose colliders changed.
-- [ ] Parallelize only if the timing budget needs it. Keep the four phase barriers, bound all reads and writes, use private job outputs, sort merges and test shuffled schedules. Compare one worker against 2, 4 and 8 on the same logs.
+- [ ] Parallelize only if the timing budget needs it. Preserve dependencies across connected rows, bound all reads and writes, use private job outputs, sort merges and test shuffled schedules. Compare one worker against 2, 4 and 8 on the same logs.
 - [ ] Put players in one group, then two groups of two and three, then five independent regions. Cross x = −1 and tile corners. Walk toward each other while water crosses an edge and a beam spans two active rectangles. Leave an ignited room and revisit after the freeze threshold. Test a remote activation and a teleport.
 - [ ] Add cold page persistence only after the resident test passes. Start with a memory-backed page store. Restore sleeping timers, edited terrain and bodies. Delay one peer’s load artificially. Verify that wall time and camera position never decide when cells become active.
 

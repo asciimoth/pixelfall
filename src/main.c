@@ -1,79 +1,328 @@
-#include "hourglass.h"
+#include "net_enet.h"
+#include "view.h"
 
 #include <SDL3/SDL.h>
-#include <vulkan/vulkan.h>
-#include <stdio.h>
+#include <inttypes.h>
 #include <stdlib.h>
+#include <string.h>
 
-static bool draw(SDL_Renderer *renderer, SDL_Texture *texture, const Hourglass *glass) {
-    static const uint32_t palette[PIXEL_COUNT] = {
-        [SKY] = 0xff101729,   [GLASS] = 0xff23405c, [RIM] = 0xff82e0e2,
-        [FRAME] = 0xffe47650, [SAND] = 0xfff6b84e,  [GOLD] = 0xffffe59a,
-    };
-    uint32_t pixels[HEIGHT][WIDTH];
-    for (int y = 0; y < HEIGHT; ++y)
-        for (int x = 0; x < WIDTH; ++x)
-            pixels[y][x] = palette[glass->pixels[y][x]];
+typedef struct {
+    const char *ip, *replay, *record;
+    uint16_t port;
+    uint64_t ticks;
+    bool headless, demo, loss;
+} Options;
 
-    return SDL_UpdateTexture(texture, NULL, pixels, sizeof pixels[0]) &&
-           SDL_RenderClear(renderer) && SDL_RenderTexture(renderer, texture, NULL, NULL) &&
-           SDL_RenderPresent(renderer);
+static unsigned number(const char *s, unsigned max) {
+    if (!*s || strspn(s, "0123456789") != strlen(s))
+        return 0;
+    unsigned long value = strtoul(s, NULL, 10);
+    return value > max ? 0 : (unsigned)value;
 }
 
-static bool run(SDL_Renderer *renderer, SDL_Texture *texture) {
-    VkPhysicalDevice device =
-        SDL_GetPointerProperty(SDL_GetRendererProperties(renderer),
-                               SDL_PROP_RENDERER_VULKAN_PHYSICAL_DEVICE_POINTER, NULL);
-    if (!device)
-        return SDL_SetError("Missing Vulkan physical device");
-    VkPhysicalDeviceProperties properties;
-    vkGetPhysicalDeviceProperties(device, &properties);
-    SDL_Log("Vulkan device: %s", properties.deviceName);
-
-    Hourglass glass;
-    hourglass_init(&glass);
-    uint64_t start = SDL_GetTicks();
-    uint64_t tick = 0;
-    for (;;) {
-        SDL_Event event;
-        while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_EVENT_QUIT ||
-                (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE))
-                return true;
-        }
-
-        uint64_t target = (SDL_GetTicks() - start) * 60 / 1000;
-        while (tick < target) {
-            if (!hourglass_step(&glass))
-                hourglass_init(&glass);
-            ++tick;
-        }
-        if (!draw(renderer, texture, &glass))
-            return false;
-        SDL_Delay(16);
+static bool parse(Options *o, int argc, char **argv) {
+    if (argc == 1) {
+        const char *port = getenv("PIXELFALL_PORT");
+        o->port = port ? number(port, 65535) : 24680;
+        if (!o->port)
+            fprintf(stderr, "PIXELFALL_PORT must be between 1 and 65535\n");
+        return o->port != 0;
     }
+    bool solo = false;
+    for (int i = 1; i < argc; ++i) {
+        const char *arg = argv[i];
+        if (!strcmp(arg, "--host") || !strcmp(arg, "--join")) {
+            if (o->port)
+                return false;
+            if (!strcmp(arg, "--join") && ++i < argc)
+                o->ip = argv[i];
+            if (++i >= argc || !(o->port = number(argv[i], 65535)))
+                return false;
+        } else if (!strcmp(arg, "--solo"))
+            solo = true;
+        else if (!strcmp(arg, "--record") || !strcmp(arg, "--replay")) {
+            const char **path = !strcmp(arg, "--record") ? &o->record : &o->replay;
+            if (*path || ++i >= argc || !*argv[i] || !strncmp(argv[i], "--", 2))
+                return false;
+            *path = argv[i];
+        } else if (!strcmp(arg, "--ticks") && !o->ticks && ++i < argc) {
+            if (!(o->ticks = number(argv[i], 1000000000)))
+                return false;
+        } else if (!strcmp(arg, "--demo"))
+            o->demo = true;
+        else if (!strcmp(arg, "--headless"))
+            o->headless = true;
+        else if (!strcmp(arg, "--loss-test"))
+            o->loss = true;
+        else
+            return false;
+    }
+    return !(solo && (o->port || o->replay)) && !(o->record && o->ip) &&
+           !(o->replay && (o->record || o->port || o->demo)) && !(o->loss && (!o->port || o->ip)) &&
+           (!o->headless || o->ticks || o->port || o->replay);
 }
 
-int main(void) {
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
-        fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+enum { QUEUE = 32, CLOSE_TIMEOUT_MS = 2500 };
+typedef struct {
+    Input cursor, items[QUEUE];
+    uint32_t sent, accepted;
+    bool aiming, visible, demo;
+} LocalPlayer;
+
+static bool stamp(void *context, Input in) {
+    LocalPlayer *player = context;
+    if (player->sent == UINT32_MAX || player->sent - player->accepted >= QUEUE) {
+        fprintf(stderr, "Action queue full. Stopping before losing an edit.\n");
+        return false;
+    }
+    in.action = player->sent + 1;
+    player->items[player->sent++ % QUEUE] = in;
+    return true;
+}
+
+static void confirm(LocalPlayer *player, const Session *s, int slot) {
+    const Snapshot *v = session_view(s, UINT64_MAX);
+    if (player->sent > player->accepted && v->frame.slots[slot].action == player->accepted + 1)
+        ++player->accepted;
+}
+
+static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t) {
+    Input in = player->cursor;
+    bool aiming = player->aiming;
+    if (player->demo && in.tool == IDLE) {
+        aiming = true;
+        int slot = net->slot;
+        in.x = (t * 2 + slot * 107) % ROOM_W;
+        in.y = 50 + slot * 48;
+        in.tool = (t / 80 + slot) % 5 + 1;
+        if (t / 180 + 1 > player->sent &&
+            !stamp(player, (Input){slot % 2 ? 380 : 260, 127, CUT, 8, 0}))
+            return false;
+    }
+    if (player->accepted < player->sent) {
+        in = player->items[player->accepted % QUEUE];
+        aiming = true;
+    } else if (!aiming) {
+        // Release immediately on leaving the room, then let the cursor expire.
+        if (!player->visible)
+            return true;
+        in.tool = IDLE;
+    }
+    player->visible = aiming;
+    return net->server ? net_input(net, in) : session_input(s, 0, in);
+}
+
+static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file) {
+    LocalPlayer player = {.cursor.radius = 6, .demo = o->demo};
+    uint64_t start = SDL_GetTicksNS(), draw = 0, steps = 0, traffic = start, previous = 0;
+    uint64_t arrival = start, estimate = 0, closing = 0;
+    Stats stats = {.demo = o->demo,
+                   .mode = o->replay     ? "REPLAY"
+                           : net->server ? "JOIN"
+                           : o->port     ? "HOST"
+                                         : "SOLO"};
+    bool quit = false, fast = o->headless && !o->port;
+    while (!quit && (!o->ticks || s->world.tick < o->ticks)) {
+        bool can_edit = !closing && !o->replay && (!net->server || (net->slot && !net->ending));
+        if (view && !view_poll(view, &player.cursor, can_edit ? stamp : NULL, &player, &quit))
+            return false;
+        // A tap and Escape can be delivered in the same event poll. Give already
+        // queued stamps a chance to appear in a verified frame before closing.
+        if (quit && !closing && player.accepted < player.sent) {
+            player.demo = false;
+            closing = SDL_GetTicks() + CLOSE_TIMEOUT_MS;
+            quit = false;
+        }
+        player.aiming = view && view_aiming(view);
+        uint64_t before = s->latest;
+        if (net->host && !net_pump(net, s))
+            return false;
+        uint64_t now = SDL_GetTicksNS();
+        uint64_t target = fast ? steps + 8 : (now - start) * HZ / SDL_NS_PER_SECOND;
+        if (net->server) {
+            if (o->ticks && s->start > o->ticks) {
+                fprintf(stderr, "Joined at tick %" PRIu64 ", past requested tick %" PRIu64 "\n",
+                        s->start, o->ticks);
+                return false;
+            }
+            if (!net->slot && now - start > 10 * SDL_NS_PER_SECOND) {
+                fprintf(stderr,
+                        "Connection timed out on UDP %u. The room may be full or the port in use "
+                        "by another application.\n",
+                        o->port);
+                return false;
+            }
+            if (!quit && net->slot && target > steps && !net->ending &&
+                (!o->ticks || s->world.tick < o->ticks)) {
+                steps = target;
+                if (!sample(s, net, &player, steps))
+                    return false;
+            }
+        }
+        for (int i = 0; i < 8 && !quit; ++i) {
+            if (o->ticks && s->world.tick >= o->ticks)
+                break;
+            uint64_t begin = SDL_GetTicksNS();
+            if (net->server) {
+                if (!session_find(s, s->world.tick + 1))
+                    break;
+                if (!session_advance(s))
+                    return false;
+                confirm(&player, s, net->slot);
+            } else {
+                if (steps >= target)
+                    break;
+                ++steps;
+                if (o->replay) {
+                    if (!session_load(s, file, &quit)) {
+                        fprintf(stderr, "%s: invalid or incomplete replay after tick %" PRIu64 "\n",
+                                o->replay, s->verified);
+                        return false;
+                    }
+                } else {
+                    if (!sample(s, net, &player, steps))
+                        return false;
+                    if (!session_seal(s))
+                        return false;
+                    confirm(&player, s, 0);
+                    if (o->record && !session_save(s, file)) {
+                        perror(o->record);
+                        return false;
+                    }
+                    if (net->host && !net_broadcast(net, s))
+                        return false;
+                }
+            }
+            stats.step_us = (SDL_GetTicksNS() - begin) / 1000;
+            if (closing && player.accepted == player.sent)
+                quit = true;
+        }
+        if (closing && SDL_GetTicks() >= closing)
+            quit = true;
+        if (net->ending && net->end_tick == s->world.tick)
+            quit = true;
+        // Keep draining the two verified views during silence. Extrapolate only
+        // the display deadline, never the input stream or simulation.
+        if (before != s->latest)
+            arrival = now;
+        uint64_t clock_tick = s->latest;
+        if (net->slot && !net->ending)
+            clock_tick += (now - arrival) * HZ / SDL_NS_PER_SECOND;
+        if (clock_tick > estimate) {
+            uint64_t available = s->world.tick + DELAY;
+            if (clock_tick > available)
+                stats.misses += clock_tick - (estimate > available ? estimate : available);
+            estimate = clock_tick;
+        }
+        bool finished = quit || (o->ticks && s->world.tick >= o->ticks);
+        if (view && (now >= draw || finished)) {
+            if (now - traffic >= SDL_NS_PER_SECOND) {
+                stats.bytes_sec = (net->bytes - previous) * SDL_NS_PER_SECOND / (now - traffic);
+                traffic = now;
+                previous = net->bytes;
+            }
+            stats.slot = o->replay || (net->server && !net->slot) ? -1 : net->slot;
+            stats.latest = s->latest;
+            stats.verified = s->world.tick;
+            stats.digest = s->world.digest;
+            stats.active = s->world.active;
+            stats.rtt = net->host ? net_rtt(net) : 0;
+            stats.waiting =
+                closing || (net->server && (!net->slot || estimate > s->world.tick + DELAY));
+            if (!view_draw(view, session_view(s, finished ? UINT64_MAX : estimate), player.cursor,
+                           &stats)) {
+                SDL_Log("Draw failed: %s", SDL_GetError());
+                return false;
+            }
+            draw = now + SDL_NS_PER_SECOND / HZ;
+        }
+        if (!fast)
+            SDL_Delay(1);
+    }
+    if (player.accepted < player.sent)
+        fprintf(stderr, "Session ended with %u unconfirmed edits.\n",
+                player.sent - player.accepted);
+    if (o->record && !session_finish(file)) {
+        perror(o->record);
+        return false;
+    }
+    if (net->host && !net->server) {
+        if (!net_finish(net, s->world.tick))
+            return false;
+        uint64_t deadline = SDL_GetTicks() + CLOSE_TIMEOUT_MS;
+        while (net->host->connectedPeers && SDL_GetTicks() < deadline) {
+            if (!net_pump(net, s))
+                return false;
+            SDL_Delay(1);
+        }
+    }
+    printf("tick=%" PRIu64 " digest=%016" PRIx64 " repairs=%" PRIu64 " dropped=%" PRIu64
+           " tx=%" PRIu64 " missed=%" PRIu64 " actions=%u\n",
+           s->world.tick, s->world.digest, net->repairs, net->dropped, net->bytes, stats.misses,
+           player.accepted);
+    return true;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--hourglass"))
+        return view_hourglass();
+    Options options = {0};
+    if (!parse(&options, argc, argv)) {
+        fprintf(stderr,
+                "Usage: pixelfall [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
+                "  [--record FILE] [--headless] [--ticks N] [--demo] [--loss-test]\n"
+                "  pixelfall --hourglass\n"
+                "  No arguments: host or join a local room on UDP 24680 (PIXELFALL_PORT).\n");
         return EXIT_FAILURE;
     }
-    SDL_Window *window = SDL_CreateWindow("Pixelfall", WIDTH * 6, HEIGHT * 6,
-                                          SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
-    SDL_Renderer *renderer = window ? SDL_CreateRenderer(window, "vulkan") : NULL;
-    SDL_Texture *texture = renderer ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
-                                                        SDL_TEXTUREACCESS_STREAMING, WIDTH, HEIGHT)
-                                    : NULL;
-    bool ok = texture && SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST) &&
-              SDL_SetRenderLogicalPresentation(renderer, WIDTH, HEIGHT,
-                                               SDL_LOGICAL_PRESENTATION_LETTERBOX) &&
-              run(renderer, texture);
+    Session *s = malloc(sizeof *s);
+    if (!s) {
+        perror("Cannot allocate session");
+        return EXIT_FAILURE;
+    }
+    session_init(s, ROOM_SEED);
+    bool ok = false;
+    Net net = {0};
+    FILE *file = NULL;
+    View *view = NULL;
+    if (options.port && !net_open(&net, options.ip, options.port, options.loss, argc == 1)) {
+        fprintf(stderr, "Cannot open ENet on port %u\n", options.port);
+        goto done;
+    }
+    if (!options.headless && !(view = view_open()))
+        goto done;
+    if (options.record || options.replay) {
+        const char *path = options.record ? options.record : options.replay;
+        file = fopen(path, options.record ? "wb" : "rb");
+        if (!file) {
+            perror(path);
+            goto done;
+        }
+        if (!session_header(s, file, options.record != NULL)) {
+            if (ferror(file))
+                perror(path);
+            else
+                fprintf(stderr, "%s: invalid or incompatible recording header\n", path);
+            goto done;
+        }
+    }
+    if (net.server)
+        fprintf(stderr, "Joining %s on UDP %u\n", options.ip ? options.ip : "127.0.0.1",
+                options.port);
+    else if (options.port)
+        fprintf(stderr, "Listening on UDP %u\n", options.port);
+    ok = loop(&options, s, &net, view, file);
+done:
+    if (file && fclose(file)) {
+        perror(options.record ? options.record : options.replay);
+        ok = false;
+    }
     if (!ok)
-        fprintf(stderr, "Pixelfall: %s\n", SDL_GetError());
-    SDL_DestroyTexture(texture);
-    SDL_DestroyRenderer(renderer);
-    SDL_DestroyWindow(window);
-    SDL_Quit();
+        fprintf(stderr, "Session failed at tick %" PRIu64 "\n", s->world.tick);
+    if (view)
+        view_close(view);
+    if (net.host)
+        net_close(&net);
+    free(s);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

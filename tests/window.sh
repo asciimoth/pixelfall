@@ -8,32 +8,129 @@ export MESA_SHADER_CACHE_DISABLE=true
 test -r "$VK_LAYER_PATH/VkLayer_khronos_validation.json"
 
 log=build/window.log
-"$1" >"$log" 2>&1 &
+"$1" --hourglass >"$log" 2>&1 &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true; cat "$log"' EXIT
-window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
-
-# Wait for sand below the neck, with the dark background and coral top rail visible.
-presented=false
-for _ in {1..50}; do
-    kill -0 "$pid"
-    magick import -window "$window" build/window.png
-    if [[ $(magick build/window.png -format '%[fx:
-        p{10,10}.r < 0.15 && p{480,66}.r > 0.8 && p{480,66}.b < 0.5 &&
-        p{483,330}.r > 0.9 && p{483,330}.g > 0.6
-    ]' info:) == 1 ]]; then
-        presented=true
-        break
+cleanup() {
+    kill "$pid" 2>/dev/null || true
+    if [[ -n ${peer:-} ]]; then
+        kill "$peer" 2>/dev/null || true
+        cat build/join.log
     fi
-    sleep 0.1
-done
-if [[ $presented != true ]]; then
-    echo "Expected the hourglass in build/window.png" >&2
-    exit 1
-fi
+    cat "$log"
+}
+trap cleanup EXIT
+# Poll the rendered result so slower software drivers can finish presenting.
+wait_for_frame() {
+    local process=$1 id=$2 path=$3 condition=$4
+    for _ in {1..50}; do
+        kill -0 "$process"
+        magick import -window "$id" "$path"
+        if [[ $(magick "$path" -format "%[fx:$condition]" info:) == 1 ]]; then
+            return
+        fi
+        sleep 0.1
+    done
+    echo "Expected frame did not appear in $path" >&2
+    return 1
+}
+
+window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
+# Wait for sand below the neck, with the dark background and coral top rail visible.
+wait_for_frame "$pid" "$window" build/window.png '
+    p{10,10}.r < 0.15 && p{480,66}.r > 0.8 && p{480,66}.b < 0.5 &&
+    p{483,330}.r > 0.9 && p{483,330}.g > 0.6'
 xdotool windowfocus "$window" key Escape
 wait "$pid"
 grep -q 'Vulkan device:' "$log"
+if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
+    exit 1
+fi
+
+# Exercise real coordinate conversion, a numbered stamp and the shared room HUD.
+log=build/room.log
+# Keep the test independent of a running local game.
+export PIXELFALL_PORT=$((20000 + RANDOM))
+"$1" >"$log" 2>&1 &
+pid=$!
+window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
+xdotool windowfocus "$window"
+sleep 0.4
+grep -q "Listening on UDP $PIXELFALL_PORT" "$log"
+# Select rock on the toolbar. Space outside the room must not stamp an edit.
+xdotool mousemove --window "$window" 340 830 click 1 key space
+xdotool mousemove --window "$window" 800 180 click 1
+xdotool mousemove --window "$window" 640 420
+wait_for_frame "$pid" "$window" build/room.png '
+    p{200,260}.r > 0.8 && p{560,220}.b > 0.65 &&
+    p{800,168}.b > 0.65 && p{800,168}.r > 0.52'
+
+# Start another flagless viewer after the host edit. Check the snapshot, then
+# send an edit back and compare both worlds after the host ends the session.
+"$1" >build/join.log 2>&1 &
+peer=$!
+joined=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$peer" --name '^Pixelfall$')
+xdotool windowfocus "$joined"
+for _ in {1..50}; do
+    kill -0 "$peer"
+    if grep -q 'Joined as player 2' build/join.log; then break; fi
+    sleep 0.1
+done
+grep -q 'Joined as player 2' build/join.log
+wait_for_frame "$peer" "$joined" build/join.png '
+    p{800,168}.b > 0.65 && p{800,168}.r > 0.52'
+
+# With a 960 x 720 window the room is letterboxed. The host's rock is now
+# under the stationary pointer at (600,171). Space must use the new mapping.
+xdotool mousemove --window "$joined" 600 171 windowsize --sync "$joined" 960 720
+wait_for_frame "$peer" "$joined" build/resized.png '
+    p{600,162}.r > 0.9 && p{600,169}.g > 0.25'
+xdotool key space mousemove --window "$joined" 500 200
+wait_for_frame "$peer" "$joined" build/cut.png '
+    p{600,169}.g < 0.25 && p{600,169}.b > 0.3'
+
+# Exit immediately after two taps. Both must be sealed and reach the peer.
+xdotool windowfocus "$window" mousemove --window "$window" 1140 210 key F3
+xdotool key --delay 0 space mousedown 3 mouseup 3 key --delay 0 Escape
+wait "$pid"
+wait "$peer"
+grep -q 'actions=3$' "$log"
+grep -q 'actions=1$' build/join.log
+result=$(awk '/^tick=/ { print $1, $2 }' "$log")
+test -n "$result"
+grep -Fq "$result " build/join.log
+if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log" build/join.log; then
+    exit 1
+fi
+
+# Holding the brush takes over from the demo. Check both the initial tap
+# and the rock painted after moving with the mouse button still down.
+peer=
+log=build/demo.log
+"$1" --solo --demo --ticks 150 --record build/window.pfr >"$log" 2>&1 &
+pid=$!
+window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
+xdotool windowfocus "$window" mousemove --window "$window" 800 180 key 3 mousedown 1
+xdotool mousemove --window "$window" 830 180
+wait_for_frame "$pid" "$window" build/demo.png '
+    p{800,168}.b > 0.65 && p{800,168}.r > 0.52 &&
+    p{830,174}.g > 0.25 && p{830,174}.g < 0.4'
+xdotool mouseup 1
+wait "$pid"
+result=$(awk '/^tick=150 / {print $1, $2}' "$log")
+test -n "$result"
+if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
+    exit 1
+fi
+
+# Replay must ignore edits, even more than the live action queue can hold.
+log=build/replay-window.log
+"$1" --replay build/window.pfr >"$log" 2>&1 &
+pid=$!
+window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
+xdotool windowfocus "$window" mousemove --window "$window" 640 420
+xdotool key --repeat 36 --delay 10 space
+wait "$pid"
+grep -Fq "$result " "$log"
 if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
     exit 1
 fi

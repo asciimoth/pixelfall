@@ -42,6 +42,7 @@
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = with pkgs; [
               sdl3
+              enet
               vulkan-headers
               vulkan-loader
               zstd
@@ -119,7 +120,6 @@
               [
                 clang-tools
                 cppcheck
-                enet
                 git
                 glslang
                 spirv-tools
