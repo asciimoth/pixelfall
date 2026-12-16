@@ -16,6 +16,8 @@ Build a C17 simulation that accepts one ordered command frame per fixed 60 Hz ti
 
 Measure early. A real two-computer test happens at A. Make each stop independently runnable before adding another subsystem. Run short five-process tests as soon as A works.
 
+The next milestone check is A2 on two physical Wi-Fi machines. The next code change is the B1 player controller. Use the existing gate scene to test that removing a floor changes grounded state on the same tick for host, peer and replay.
+
 ## A · First network session
 
 ### A1 · One executable and a reproducible room
@@ -40,9 +42,11 @@ Measure early. A real two-computer test happens at A. Make each stop independent
 
 ### B1 · Burning material and a cuttable support
 
-- [ ] Add wood, oil, fire, steam or smoke, fuel timers, extinguishing and a circular destructive edit. Use an explicit reaction pass and defer secondary detonations into a stable queue. Keep timers awake. Give simultaneous edits a stable priority.
+- [x] Add wood, timed fire and smoke, water extinguishing and a circular destructive edit. Use an explicit reaction pass, keep active timers updating and apply simultaneous edits in player-slot order.
 - [ ] Add a small kinematic player controller with integer or fixed-point movement. Track grounded state, subcell position, contact damage and one interaction action. Confirm that a removed floor affects every player on the same tick.
-- [ ] Place a wooden gate above a pool. Each player can cut a different end while it burns. Record water movement, the first exposed cell and the player contact event. Include a repeatable case where both cuts land on the same tick.
+- [x] Add a wooden gate to the room above the hearth and below the water tank. Test both players cutting opposite ends on the same tick, followed by the gate falling and water extinguishing the hearth.
+- [ ] Record water movement, the first exposed cell and the player contact event in the gate scenario.
+- [ ] Add oil and defer secondary detonations into a stable queue.
 
 ### B2 · Put the solver behind the replay test
 
@@ -55,6 +59,8 @@ Measure early. A real two-computer test happens at A. Make each stop independent
 
 ## C · Five players and a moving active area
 
+The fixed room already skips tile spans using per-material counts and checks the result against a full scan. Dirty rectangles and tile sleep for the moving active area remain open.
+
 - [ ] Before streaming, create five fixed rooms separated by empty coordinate ranges. Run one tool and one moving body in each. Measure one process doing the union versus a shared room. Then run a host plus four independent peers. Record the worst machine’s p50, p95, p99 and maximum tick costs.
 - [ ] Replace the array with sparse, signed tile coordinates. Keep a fixed player-centered activity radius, two-tile starting guard, bounded off-screen grace period and explicit transfer wakeups. Global tile IDs survive travel. Render only the local camera.
 - [ ] Add deterministic dirty rectangles and tile sleep. Check against an always-scanned reference on the same scenes. A newly opened outlet must wake the water above it. Track the difference between changed cells, tested cells and tiles whose colliders changed.
@@ -66,7 +72,10 @@ Measure early. A real two-computer test happens at A. Make each stop independent
 
 ## D · Repair and join
 
-- [ ] Retain 600 sealed frames initially. Backfill a short loss from that history. Preserve the last verified state and the first bad tick if a digest differs. Compare subsystem hashes, then tile and body records.
+- [x] Retain 600 sealed frames and backfill a short loss from that history.
+- [x] Hold the last verified view on a digest mismatch and report the first bad tick. File replay also reports the first differing tile when its hash differs.
+- [x] Join a running finite room from a compressed grid snapshot. Validate the grid and digest before showing it.
+- [ ] Preserve the full last verified simulation state and first bad tick for repair. Compare subsystem hashes, then tile and body records.
 - [ ] Start with a coordinated pause and full checkpoint. Include active cells, cold page roots and data, work queues, body masks, solver continuation, particles, stable IDs and scheduled actions. Stage and verify the checkpoint before replacing a live world.
 - [ ] Force a changed fuel byte, missing page, altered body mask and stale packet from an earlier session. Reject an incomplete checkpoint. Confirm the old view remains usable and the bad state is never presented.
 - [ ] Allow transfer during play once paused restore works. Pace bulk blocks. Buffer the frame suffix, catch up at greater than 60 steps/s, verify, then schedule admission. Cancel and reseed if the suffix exceeds retention or staging memory limits.
