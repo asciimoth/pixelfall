@@ -27,6 +27,9 @@ launches it. For direnv, put `use flake` in a local `.envrc` and run
 
 ## Development
 
+See [Engineering practices](CONTRIBUTING.md) for C conventions, memory
+ownership, simulation rules, and where to document changes.
+
 The shell supplies GCC, SDL3, Vulkan headers, the loader and validation layers,
 glslang, SPIR-V tools, ENet and Zstandard. Entering it installs Git hooks and
 generates the local pre-commit configuration. Use `make commit` for the
