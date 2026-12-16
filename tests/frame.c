@@ -19,14 +19,15 @@ static void fixture(Frame frame, const uint8_t *bytes, size_t n) {
 int main(void) {
     uint8_t empty[] = {1, 0, 0, 0, 0, 0, 0, 0, 0};
     fixture((Frame){.tick = 1}, empty, sizeof empty);
-    uint8_t conflict[] = {0xa4, 1, 0, 0, 0,  0, 0,  0, 3, 63, 0, 64, 0, 7, 4,
-                          1,    0, 0, 0, 63, 0, 64, 0, 5, 3,  0, 0,  0, 0};
-    fixture((Frame){420, {{63, 64, CUT, 4, 1}, {63, 64, IGNITE, 3, 0}}}, conflict, sizeof conflict);
-    uint8_t corner[] = {8, 7, 6, 5, 4, 3, 2, 1, 16, 64, 1, 0, 1, 3, 2, 4, 3, 2, 1};
-    fixture((Frame){UINT64_C(0x0102030405060708), {[4] = {320, 256, BUILD_ROCK, 2, 0x01020304}}},
+    uint8_t conflict[] = {0xa4, 1, 0, 0, 0,  0, 0,  0, 3, 63, 0, 64, 0, 8, 4, 1,
+                          0,    0, 0, 2, 63, 0, 64, 0, 5, 3,  0, 0,  0, 0, 0};
+    fixture((Frame){420, {{63, 64, CUT, 4, 1, WALK_RIGHT}, {63, 64, IGNITE, 3, 0, 0}}}, conflict,
+            sizeof conflict);
+    uint8_t corner[] = {8, 7, 6, 5, 4, 3, 2, 1, 16, 64, 1, 0, 1, 3, 2, 4, 3, 2, 1, 0};
+    fixture((Frame){UINT64_C(0x0102030405060708), {[4] = {320, 256, BUILD_ROCK, 2, 0x01020304, 0}}},
             corner, sizeof corner);
     Frame f;
-    const int offsets[] = {8, 10, 12, 13, 14};
+    const int offsets[] = {8, 10, 12, 13, 14, 19};
     for (size_t i = 0; i < sizeof offsets / sizeof *offsets; ++i) {
         uint8_t old = corner[offsets[i]];
         corner[offsets[i]] = 255;
@@ -37,13 +38,19 @@ int main(void) {
     assert(!frame_decode(&f, empty, sizeof empty));
     conflict[15] = 0;
     assert(!frame_decode(&f, conflict, sizeof conflict));
-    // A hidden slot has no encoded input. An explicit zero sample isn't canonical.
+    // An absent slot has no encoded input. An explicit zero sample isn't canonical.
     uint8_t bytes[INPUT_BYTES] = {0};
     assert(frame_valid_slot((Input){0}));
     assert(!frame_read_input(&f.slots[0], bytes, sizeof bytes));
     assert(!frame_write_input(bytes, sizeof bytes, (Input){0}));
     assert(!frame_valid_slot((Input){.tool = ERASE}));
+    assert(!frame_valid_slot((Input){.controls = WALK_RIGHT}));
+    assert(!frame_valid_slot((Input){.radius = 1, .controls = WALK_LEFT | WALK_RIGHT}));
+    assert(!frame_valid_slot((Input){.radius = 1, .controls = MOVE_UP | MOVE_DOWN}));
+    assert(!frame_valid_slot((Input){.radius = 1, .tool = TOGGLE_FLIGHT}));
+    assert(!frame_valid_slot((Input){.radius = 1, .tool = DIG}));
+    assert(!frame_valid_slot((Input){.radius = 1, .tool = JUMP}));
     assert(!frame_valid_slot((Input){.radius = 1, .action = 1}));
-    assert(frame_valid_slot((Input){ROOM_W - 1, ROOM_H - 1, CUT, MAX_RADIUS, UINT32_MAX}));
+    assert(frame_valid_slot((Input){ROOM_W - 1, ROOM_H - 1, CUT, MAX_RADIUS, UINT32_MAX, 0}));
     return 0;
 }

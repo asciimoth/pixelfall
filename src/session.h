@@ -4,7 +4,7 @@
 #include "sim.h"
 #include <stdio.h>
 
-enum { HISTORY = 600, DELAY = 2, RECORD_BYTES = 1 + FRAME_BYTES + 8, PROTOCOL = 1 };
+enum { HISTORY = 600, DELAY = 2, RECORD_BYTES = 1 + FRAME_BYTES + 8, PROTOCOL = 2 };
 #define ROOM_SEED UINT64_C(57017)
 
 // A length-prefixed frame followed by its expected post-step digest.
@@ -15,6 +15,7 @@ typedef struct {
 
 typedef struct {
     Grid cells;
+    Player players[PLAYERS];
     Frame frame;
 } Snapshot;
 
@@ -38,7 +39,7 @@ void session_init(Session *s, uint64_t seed);
 // Publish an independently validated join snapshot from s->world.
 void session_start(Session *s);
 // Supply a valid sample at the host, with sequential action IDs per connection.
-// False for an invalid sample or out-of-order action. Duplicates cannot fire twice.
+// False for an invalid sample or out-of-order action. Retries update movement only.
 bool session_input(Session *s, int slot, Input input);
 // Seal, decode and apply one tick locally. Returns NULL on failure.
 const Record *session_seal(Session *s);

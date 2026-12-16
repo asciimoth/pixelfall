@@ -21,8 +21,6 @@ int view_hourglass(void);
 // A NULL callback disables edits during replay and connection setup.
 typedef bool (*Stamp)(void *context, Input input);
 bool view_poll(View *view, Input *held, Stamp stamp, void *context, bool *quit);
-// True while the pointer is over a room cell, outside the toolbar and letterbox.
-bool view_aiming(const View *view);
 // Snapshot and stats are borrowed for this call only. False on SDL failure.
 bool view_draw(View *view, const Snapshot *snapshot, Input cursor, const Stats *stats);
 

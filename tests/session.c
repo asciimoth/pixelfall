@@ -8,19 +8,40 @@ static bool deliver(Session *peer, const Record *record) {
     return session_receive(peer, record->bytes, record->bytes[0] + 9);
 }
 
+// The caller retries a discrete action with fresh movement until it sees the
+// verified frame. Changing direction during that wait must not stall the peer.
+static void retry_movement(Session *host, Session *peer) {
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
+    assert(session_input(host, 1, toggle));
+    for (int t = 1; t <= 6; ++t) {
+        toggle.controls = t <= 4 ? MOVE_UP : t == 5 ? MOVE_DOWN : 0;
+        assert(session_input(host, 1, toggle));
+        const Record *r = session_seal(host);
+        assert(r && deliver(peer, r) && session_advance(peer));
+        const Snapshot *v = session_view(peer, UINT64_MAX);
+        const Player *p = &v->players[1];
+        assert(v->frame.slots[1].action == (t == 1));
+        assert(v->frame.slots[1].controls == toggle.controls);
+        assert(p->flying && p->vy == (t <= 4 ? -24 : t == 5 ? 24 : 0));
+    }
+}
+
 int main(void) {
     Session *host = malloc(sizeof *host), *peer = malloc(sizeof *peer);
     assert(host && peer);
+    retry_movement(host, peer);
     session_init(host, ROOM_SEED);
     session_init(peer, ROOM_SEED);
-    Input cut = {260, 128, CUT, 1, 1};
+    Input cut = {260, 128, CUT, 1, 1, 0};
     assert(!session_input(host, -1, cut));
     assert(!session_input(host, PLAYERS, cut));
-    assert(!session_input(host, 0, (Input){ROOM_W, 0, CUT, 1, 1}));
+    assert(!session_input(host, 0, (Input){ROOM_W, 0, CUT, 1, 1, 0}));
     assert(!session_input(host, 0, (Input){0}));
     assert(session_input(host, 0, cut));
-    assert(session_input(host, 1, (Input){64, 10, POUR_WATER, 1, 0}));
-    assert(!session_input(host, 2, (Input){64, 10, CUT, 1, 4}));
+    assert(session_input(host, 1, (Input){64, 10, POUR_WATER, 1, 0, 0}));
+    assert(!session_input(host, 2, (Input){64, 10, CUT, 1, 4, 0}));
     for (int i = 1; i <= 6; ++i) {
         const Record *r = session_seal(host);
         assert(r && session_input(host, 0, cut));

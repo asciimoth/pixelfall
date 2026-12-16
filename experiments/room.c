@@ -41,7 +41,7 @@ int main(void) {
         for (int i = 0; i < PLAYERS; ++i)
             frame.slots[i] =
                 (Input){(t * 3 + i * 127) % ROOM_W, 40 + (i * 41 + t / 4) % 250,
-                        (uint8_t[]){POUR_SAND, POUR_WATER, ERASE, BUILD_WOOD, IGNITE}[i], 6, 0};
+                        (uint8_t[]){POUR_SAND, POUR_WATER, ERASE, BUILD_WOOD, IGNITE, 0}[i], 6, 0};
         uint8_t bytes[FRAME_BYTES];
         size_t n = frame_encode(bytes, sizeof bytes, &frame);
         if (!frame_decode(&frame, bytes, n))

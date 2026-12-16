@@ -5,7 +5,7 @@
 #include <inttypes.h>
 #include <stdlib.h>
 
-enum { TOP = 20, BAR = 28, HEIGHT_PX = TOP + ROOM_H + BAR, BUTTON = 68 };
+enum { TOP = 20, BAR = 28, HEIGHT_PX = TOP + ROOM_H + BAR, BUTTON = 64 };
 struct View {
     SDL_Window *window;
     SDL_Renderer *renderer;
@@ -16,8 +16,8 @@ struct View {
 };
 
 static const uint32_t players[] = {0x72ffdf, 0xff83c5, 0xffed71, 0xa7a3ff, 0xff995b};
-static const uint32_t swatch[] = {0, 0xffcc72, 0x61d4ff, 0xc0cce0, 0xeea16a, 0xff8264};
-static const char *const tools[] = {"", "1 SAND", "2 WATER", "3 ROCK", "4 WOOD", "5 FIRE"};
+static const uint32_t swatch[] = {0, 0xffcc72, 0x61d4ff, 0xc0cce0, 0xeea16a, 0xff8264, 0xd6cf69};
+static const char *const tools[] = {"", "1 SAND", "2 WATER", "3 ROCK", "4 WOOD", "5 FIRE", "6 OIL"};
 
 static unsigned noise(unsigned x, unsigned y) {
     unsigned v = x * 32531u + y * 9176u;
@@ -112,13 +112,10 @@ void view_close(View *v) {
     free(v);
 }
 
-bool view_aiming(const View *v) {
-    return v->in_room;
-}
-
 static void aim(View *v, Input *in, float x, float y) {
-    v->hover =
-        y >= TOP + ROOM_H && y < HEIGHT_PX && x >= 0 && x < 5 * BUTTON ? 1 + (int)x / BUTTON : 0;
+    v->hover = y >= TOP + ROOM_H && y < HEIGHT_PX && x >= 0 && x < POUR_OIL * BUTTON
+                   ? 1 + (int)x / BUTTON
+                   : 0;
     v->in_room = x >= 0 && x < ROOM_W && y >= TOP && y < TOP + ROOM_H;
     if (v->in_room) {
         in->x = (int)x;
@@ -162,14 +159,31 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             continue;
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
             SDL_Keycode key = e.key.key;
-            if (key >= SDLK_1 && key <= SDLK_5)
+            if (key >= SDLK_1 && key <= SDLK_6)
                 v->tool = key - SDLK_1 + 1;
-            if (key == SDLK_SPACE && v->in_room) {
-                Input cut = *held;
-                cut.tool = CUT;
-                if (!stamp(context, cut))
-                    return false;
+            // Keep one physical layout for both held movement and actions.
+            Input action = *held;
+            switch (e.key.scancode) {
+            case SDL_SCANCODE_SPACE:
+                if (!v->in_room)
+                    continue;
+                action.tool = CUT;
+                break;
+            case SDL_SCANCODE_W:
+                action.tool = JUMP;
+                break;
+            case SDL_SCANCODE_E:
+                action.tool = DIG;
+                break;
+            case SDL_SCANCODE_F:
+                action.tool = TOGGLE_FLIGHT;
+                break;
+            default:
+                continue;
             }
+            action.controls = v->in_room ? 0 : HIDE_CURSOR;
+            if (!stamp(context, action))
+                return false;
         }
         if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y != 0)
             held->radius = SDL_clamp(held->radius + (e.wheel.y > 0 ? 1 : -1), 1, MAX_RADIUS);
@@ -186,11 +200,18 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
                 continue;
             v->button = e.button.button;
             Input tap = *held;
+            tap.controls = 0;
             tap.tool = v->button == SDL_BUTTON_RIGHT ? ERASE : v->tool;
             if (!stamp(context, tap))
                 return false;
         }
     }
+    const bool *keys = SDL_GetKeyboardState(NULL);
+    held->controls = v->in_room ? 0 : HIDE_CURSOR;
+    if (stamp && keys[SDL_SCANCODE_A] != keys[SDL_SCANCODE_D])
+        held->controls |= keys[SDL_SCANCODE_A] ? WALK_LEFT : WALK_RIGHT;
+    if (stamp && keys[SDL_SCANCODE_W] != keys[SDL_SCANCODE_S])
+        held->controls |= keys[SDL_SCANCODE_W] ? MOVE_UP : MOVE_DOWN;
     held->tool = !v->button ? IDLE : v->button == SDL_BUTTON_RIGHT ? ERASE : v->tool;
     bool brush = stamp && v->in_room;
     if (brush == SDL_CursorVisible() && !(brush ? SDL_HideCursor() : SDL_ShowCursor()))
@@ -235,6 +256,10 @@ static uint32_t shade(const View *v, const Snapshot *s, int x, int y) {
         if (above == AIR && (y < 2 || pixel(s, x, y - 2) != WATER))
             return 0x90faff;
         return blend(bg, (n + s->frame.tick / 4) % 99 == 0 ? 0x59d3ff : 0x118adc, 3, 4);
+    case OIL:
+        return surface ? 0xece274 : n % 7 ? 0x5e5529 : 0x918036;
+    case FUSE:
+        return 0xfff4ae;
     case WOOD:
         return surface ? 0xffca80
                        : (x % 14 < 2            ? 0x713640
@@ -259,7 +284,7 @@ static void color(SDL_Renderer *r, uint32_t rgb) {
 
 static void cursor(SDL_Renderer *r, Input in, int slot, bool automated) {
     int radius = in.tool == CUT ? MAX_RADIUS : in.radius;
-    if (!radius)
+    if (!radius || (in.controls & HIDE_CURSOR))
         return;
     int x = in.x, y = in.y + TOP;
     for (int border = 1; border >= 0; --border) {
@@ -291,6 +316,52 @@ static void cursor(SDL_Renderer *r, Input in, int slot, bool automated) {
     SDL_RenderDebugText(r, left, top, label);
 }
 
+static void avatar(SDL_Renderer *r, const Snapshot *s, int slot, bool local) {
+    const Player *p = &s->players[slot];
+    int x = p->x / SUBCELL, y = p->y / SUBCELL + TOP;
+    uint8_t move = s->frame.slots[slot].controls;
+    int stride = (move & (WALK_LEFT | WALK_RIGHT)) && (s->frame.tick / 6) % 2;
+    uint32_t suit = p->burning ? 0xff693b : players[slot];
+
+    // Keep the local marker on screen even when hovering at the ceiling.
+    if (local) {
+        int side = y < TOP + 8 ? 1 : -1;
+        int tip = side > 0 ? y + PLAYER_H + 5 : y - 3;
+        color(r, 0x10162c);
+        for (int i = 0; i < 3; ++i)
+            SDL_RenderFillRect(r, &(SDL_FRect){x + 1 - i, tip + side * i - 1, 4 + i * 2, 3});
+        color(r, players[slot]);
+        for (int i = 0; i < 3; ++i)
+            SDL_RenderFillRect(r, &(SDL_FRect){x + 2 - i, tip + side * i, 2 + i * 2, 1});
+    }
+
+    color(r, 0x10162c);
+    SDL_RenderFillRect(r, &(SDL_FRect){x - 1, y - 1, PLAYER_W + 2, PLAYER_H + 1});
+    color(r, suit);
+    SDL_RenderFillRect(r, &(SDL_FRect){x, y, PLAYER_W, 5});
+    SDL_RenderFillRect(r, &(SDL_FRect){x + 1, y + 5, 4, 3});
+    SDL_RenderFillRect(r, &(SDL_FRect){x, y + 8, 2, 2 - stride});
+    SDL_RenderFillRect(r, &(SDL_FRect){x + 4, y + 8, 2, p->grounded ? 2 : 1 + stride});
+    color(r, 0x10162c);
+    SDL_RenderFillRect(r, &(SDL_FRect){x + 1, y + 2, 4, 2});
+    color(r, 0xffffff);
+    SDL_RenderPoint(r, x + (move & WALK_LEFT ? 1 : 4), y + 2);
+    if (p->flying && !p->grounded) {
+        // Short thruster trails distinguish hovering players in a replay.
+        int length = 1 + (s->frame.tick / 4) % 2;
+        color(r, suit);
+        SDL_RenderFillRect(r, &(SDL_FRect){x, y + 11, 1, length});
+        SDL_RenderFillRect(r, &(SDL_FRect){x + 5, y + 11, 1, length});
+    }
+}
+
+static void hint(SDL_Renderer *r, int x, int y, const char *key, const char *label) {
+    color(r, 0xeaf1ff);
+    SDL_RenderDebugText(r, x, y, key);
+    color(r, 0x99abc9);
+    SDL_RenderDebugText(r, x + 8 * (int)SDL_strlen(key) + 4, y, label);
+}
+
 // Short flickering tips above exposed fire are cosmetic. Never obscure material.
 static void flames(View *v, const Snapshot *s, int x, int y) {
     unsigned t = s->frame.tick / 5;
@@ -320,6 +391,12 @@ bool view_draw(View *v, const Snapshot *s, Input in, const Stats *stats) {
         !SDL_RenderClear(r) || !SDL_RenderTexture(r, v->texture, NULL, &room))
         return false;
     SDL_SetRenderClipRect(r, &(SDL_Rect){0, TOP, ROOM_W, ROOM_H});
+    // Draw the local suit last when players share a cell.
+    for (int i = 0; i < PLAYERS; ++i)
+        if (i != stats->slot && s->frame.slots[i].radius)
+            avatar(r, s, i, false);
+    if (stats->slot >= 0 && s->frame.slots[stats->slot].radius)
+        avatar(r, s, stats->slot, true);
     for (int i = 0; i < PLAYERS; ++i) {
         Input sample = s->frame.slots[i];
         if (i != stats->slot)
@@ -339,22 +416,40 @@ bool view_draw(View *v, const Snapshot *s, Input in, const Stats *stats) {
     if (stats->slot >= 0) {
         color(r, players[stats->slot]);
         const char *tool = in.tool == ERASE ? "ERASE" : tools[v->tool] + 2;
-        SDL_RenderDebugTextFormat(r, 360, 6, "P%d  %s  R%d", stats->slot + 1, tool, in.radius);
+        const Player *p = &s->players[stats->slot];
+        const char *state = p->flying ? "FLY" : p->grounded ? "LAND" : p->swimming ? "SWIM" : "AIR";
+        SDL_RenderDebugTextFormat(r, 292, 6, "P%d %s", stats->slot + 1, state);
+        color(r, 0xc2cae0);
+        SDL_RenderDebugTextFormat(r, 364, 6, "%s R%d", tool, in.radius);
+        color(r, p->burning ? 0xff8264 : 0x99abc9);
+        SDL_RenderDebugTextFormat(r, 446, 6, "DMG %u", p->damage);
     }
     color(r, stats->waiting ? 0xffc662 : 0x99abc9);
     SDL_RenderDebugText(r, 526, 6, stats->waiting ? "WAITING..." : "F3  METRICS");
     int bar = TOP + ROOM_H;
-    for (int i = 1; stats->slot >= 0 && i <= 5; ++i) {
+    for (int i = 1; stats->slot >= 0 && i <= POUR_OIL; ++i) {
         int left = (i - 1) * BUTTON;
         bool selected = i == v->tool && in.tool != ERASE;
         color(r, selected ? swatch[i] : i == v->hover ? 0x324363 : 0x1b253d);
         SDL_RenderFillRect(r, &(SDL_FRect){left + 3, bar + 4, BUTTON - 4, 20});
         color(r, selected ? 0x10162c : swatch[i]);
-        SDL_RenderDebugText(r, left + 8, bar + 10, tools[i]);
+        int width = (int)SDL_strlen(tools[i]) * 8;
+        SDL_RenderDebugText(r, left + 1 + (BUTTON - width) / 2, bar + 10, tools[i]);
     }
     color(r, 0xbccbe2);
     if (stats->slot >= 0) {
-        SDL_RenderDebugText(r, 349, bar + 10, "RMB ERASE   SPACE CUT   WHEEL SIZE");
+        if (s->players[stats->slot].flying) {
+            hint(r, 392, bar + 5, "WASD", "FLY");
+            hint(r, 472, bar + 5, "F", "END FLIGHT");
+        } else {
+            hint(r, 392, bar + 5, "A/D", "MOVE");
+            hint(r, 462, bar + 5, "W", "JUMP");
+            hint(r, 524, bar + 5, "S", "DIVE");
+            hint(r, 592, bar + 5, "F", "FLY");
+        }
+        hint(r, 392, bar + 16, "E", "DIG");
+        hint(r, 462, bar + 16, "RMB", "ERASE");
+        hint(r, 556, bar + 16, "SPACE", "CUT");
     } else {
         SDL_RenderDebugText(r, 8, bar + 10, stats->waiting ? "CONNECTING..." : "READ ONLY");
         SDL_RenderDebugText(r, 566, bar + 10, "ESC EXIT");

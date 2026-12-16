@@ -14,9 +14,15 @@ uint64_t frame_get(const uint8_t *src, size_t n) {
 
 bool frame_valid_slot(Input input) {
     if (!input.radius)
-        return !input.x && !input.y && !input.tool && !input.action;
+        return !input.x && !input.y && !input.tool && !input.action && !input.controls;
+    if (input.controls & ~(MOVEMENT | HIDE_CURSOR))
+        return false;
+    if ((input.controls & WALK_LEFT) && (input.controls & WALK_RIGHT))
+        return false;
+    if ((input.controls & MOVE_UP) && (input.controls & MOVE_DOWN))
+        return false;
     return input.x < ROOM_W && input.y < ROOM_H && input.radius <= MAX_RADIUS &&
-           input.tool <= CUT && (input.tool != CUT || input.action) &&
+           input.tool <= TOGGLE_FLIGHT && (input.tool < CUT || input.action) &&
            (input.tool != IDLE || !input.action);
 }
 
@@ -28,14 +34,15 @@ bool frame_write_input(uint8_t *dst, size_t size, Input input) {
     dst[4] = input.tool;
     dst[5] = input.radius;
     frame_put(dst + 6, input.action, 4);
+    dst[10] = input.controls;
     return true;
 }
 
 bool frame_read_input(Input *input, const uint8_t *src, size_t size) {
     if (size != INPUT_BYTES)
         return false;
-    *input =
-        (Input){frame_get(src, 2), frame_get(src + 2, 2), src[4], src[5], frame_get(src + 6, 4)};
+    *input = (Input){
+        frame_get(src, 2), frame_get(src + 2, 2), src[4], src[5], frame_get(src + 6, 4), src[10]};
     return input->radius && frame_valid_slot(*input);
 }
 

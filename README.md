@@ -31,11 +31,24 @@ Pass Pixelfall options through `ARGS`. For example,
 `make run ARGS="--headless --demo --ticks 120"` runs a short simulation without
 a window.
 
+The arrow marks your player. You start on the wooden gate and float up to the
+surface. Use **A** and **D** to move, **W** to jump from land or water, and
+**E** to dig under your feet. Hold **S** to dive back to the gate. Release it to
+float up again. You can walk up and down sand slopes one cell at a time.
+
+Press **F** to toggle free flight. Use **WASD** to fly and release the keys to
+hover, even underwater. Rock, wood, sand and the room edges still block
+movement. Fire and embers turn your player orange in either mode. **DMG** counts
+ticks of contact, up to 65,535.
+
 Pick a brush on the toolbar or use **1** sand, **2** water, **3** rock, **4**
-wood or **5** fire. Hold the left button to paint, the right to erase. Scroll to
-resize the brush. **Space** cuts a circle of radius 16 when the cursor is in the
-room. Try it at each end of the wooden gate under the center tank. **Esc**
-quits. Run `build/pixelfall --hourglass` for the original demo.
+wood, **5** fire or **6** oil. Oil floats on water. Pour more water on top and
+it sinks through the oil, then spreads beneath it. Light the oil with fire to
+start a chain reaction. Each blast can ignite nearby oil for the next tick. Hold
+the left button to paint, the right to erase. Scroll to resize the brush.
+**Space** cuts a circle of radius 16 when the cursor is in the room. Try it at
+each end of the wooden gate under the center tank. **Esc** quits. Run
+`build/pixelfall --hourglass` for the original demo.
 
 The viewer needs a Wayland or X11 session and a Vulkan driver. Use
 `vulkaninfo --summary` to inspect devices. For software rendering in the shell,
@@ -67,13 +80,14 @@ disconnect, expired history or verification failure. Closing the host ends play.
 ## Record and replay
 
 `--record FILE` is optional in solo and host modes. Press **Esc** to finish
-writing. If you just clicked or cut, Pixelfall waits up to 2.5 seconds for
-confirmation. Press **Esc** again to skip the wait. The terminal reports any
-unconfirmed edits.
+writing. Pixelfall waits up to 2.5 seconds for confirmation of pending edits,
+jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
+reports any unconfirmed edits.
 
-Playback is read-only. **F3** toggles the metrics and **Esc** exits. Replay
-stops at the first mismatch. Add `--headless` to check a replay at full speed
-without a display.
+Use the same build for recording and playback. Protocol 2 adds player controls
+and rejects older recordings. Playback is read-only. **F3** toggles the metrics
+and **Esc** exits. Replay stops at the first mismatch. Add `--headless` to check
+a replay at full speed without a display.
 
 ```sh
 build/pixelfall --replay build/game.pfr
@@ -101,15 +115,18 @@ check builds the viewer, checks formatting and spelling, runs linters and Git
 hooks, and runs these tests without a physical display or GPU.
 
 - `make test-unit` covers frame bytes, material movement and reactions, tile
-  seams, input ordering, history, replay and the hourglass.
+  seams, movement, digging, oil chains, input ordering, history, replay and the
+  hourglass. It prints the gate trace and compares all five players on the host,
+  peer and replay for 250 ticks.
 - `make test-network` checks spectator recordings, late joins and recovery from
   missing frames. It also runs four clients over
   [simulated Wi-Fi](#simulate-wi-fi) and checks their edits and final digests
   against a headless replay.
 - `make test-window` checks the hourglass, automatic local sharing, toolbar
-  edits, cuts after resizing, edits at shutdown, demo controls and read-only
-  playback under Xvfb with Lavapipe and Vulkan validation. Inspect the
-  screenshots and logs in `build/` for `window`, `room`, `join` and `demo`, plus
+  edits, floating, flight, digging, cuts after resizing, edits at shutdown, demo
+  controls and read-only playback under Xvfb with Lavapipe and Vulkan
+  validation. Inspect the screenshots and logs in `build/` for `window`, `room`,
+  `join` and `demo`, plus `hover.png`, `ceiling.png`, `flight.png`, `dig.png`,
   `resized.png`, `cut.png` and `replay-window.log`.
 - `make test-probe` compares the standalone
   [replication probe](docs/pixelfall-probe.c) with its expected digests.

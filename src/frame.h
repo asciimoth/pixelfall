@@ -11,16 +11,39 @@ enum {
     PLAYERS = 5,
     HZ = 60,
     MAX_RADIUS = 16,
-    INPUT_BYTES = 10,
+    INPUT_BYTES = 11,
     FRAME_BYTES = 9 + PLAYERS * INPUT_BYTES
 };
 
-typedef enum { IDLE, POUR_SAND, POUR_WATER, BUILD_ROCK, BUILD_WOOD, IGNITE, ERASE, CUT } Tool;
+typedef enum {
+    IDLE,
+    POUR_SAND,
+    POUR_WATER,
+    BUILD_ROCK,
+    BUILD_WOOD,
+    IGNITE,
+    POUR_OIL,
+    ERASE,
+    CUT,
+    DIG,
+    JUMP,
+    TOGGLE_FLIGHT
+} Tool;
+
+enum {
+    WALK_LEFT = 1,
+    WALK_RIGHT = 2,
+    HIDE_CURSOR = 4,
+    MOVE_UP = 8,
+    MOVE_DOWN = 16,
+    MOVEMENT = WALK_LEFT | WALK_RIGHT | MOVE_UP | MOVE_DOWN
+};
 
 typedef struct {
     uint16_t x, y;
-    uint8_t tool, radius; // radius zero hides this slot
+    uint8_t tool, radius; // radius zero means absent
     uint32_t action;      // nonzero for a single stamp, zero for held input
+    uint8_t controls;     // held direction and cursor visibility
 } Input;
 
 typedef struct {

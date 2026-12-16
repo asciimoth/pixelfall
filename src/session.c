@@ -6,6 +6,7 @@
 static void publish(Session *s, const Frame *frame) {
     Snapshot *v = &s->views[frame->tick % (DELAY + 1)];
     memcpy(v->cells, s->world.cells, sizeof v->cells);
+    memcpy(v->players, s->world.players, sizeof v->players);
     v->frame = *frame;
     s->verified = frame->tick;
 }
@@ -37,15 +38,23 @@ bool session_input(Session *s, int slot, Input input) {
         return false;
     Control *c = &s->controls[slot];
     if (input.action) {
-        if (input.action <= c->accepted)
+        if (input.action < c->accepted || input.action < c->latest.action)
             return true;
-        if (input.action != c->accepted + 1)
+        // A sequenced retry carries current movement even after its one-shot
+        // has fired. Never replay the tool while waiting for confirmation.
+        if (input.action == c->accepted) {
+            input.action = 0;
+            input.tool = IDLE;
+        } else if (input.action != c->accepted + 1)
             return false;
     }
-    if (!c->latest.action) {
+    if (c->latest.action) {
+        // Preserve the original tap location until the host seals it.
+        c->latest.controls = (c->latest.controls & HIDE_CURSOR) | (input.controls & MOVEMENT);
+    } else {
         c->latest = input;
-        c->sampled = s->world.tick;
     }
+    c->sampled = s->world.tick;
     return true;
 }
 

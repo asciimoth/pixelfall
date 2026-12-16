@@ -1,0 +1,175 @@
+#include "player.h"
+
+enum { WALK = 24, GRAVITY = 4, SPEED_LIMIT = 64, FLOAT_DEPTH = 6 * SUBCELL };
+
+static uint8_t cell(const World *w, int x, int y) {
+    return w->cells[sim_tile(x, y)][sim_index(x, y)];
+}
+
+// Check each newly entered row or column, even at terminal speed. Only the
+// leading edge blocks motion so players can walk out of newly painted rock.
+static uint8_t obstacle(const World *w, const Player *p, bool vertical, int sign) {
+    int along = vertical ? p->y : p->x;
+    int extent = vertical ? PLAYER_H : PLAYER_W;
+    int limit = vertical ? ROOM_H : ROOM_W;
+    if (along % SUBCELL)
+        return AIR;
+    int edge = along / SUBCELL + (sign > 0 ? extent : -1);
+    if (edge < 0 || edge >= limit)
+        return ROCK;
+    int across = vertical ? p->x : p->y;
+    int last = (across + SUBCELL - 1) / SUBCELL + (vertical ? PLAYER_W : PLAYER_H) - 1;
+    uint8_t result = AIR;
+    for (int i = across / SUBCELL; i <= last; ++i) {
+        uint8_t c = vertical ? cell(w, i, edge) : cell(w, edge, i);
+        if (c == ROCK || c == WOOD)
+            return c;
+        if (c == GRAIN)
+            result = GRAIN;
+    }
+    return result;
+}
+
+// A settled dune rises at most one cell per column. Check both the head
+// clearance and the raised leading edge before committing to a step.
+static bool step_up(Player *p, const World *w, int sign) {
+    if (!obstacle(w, p, true, 1) || obstacle(w, p, true, -1))
+        return false;
+    Player raised = *p;
+    raised.y -= SUBCELL;
+    if (obstacle(w, &raised, false, sign))
+        return false;
+    p->y = raised.y;
+    return true;
+}
+
+static void travel(Player *p, const World *w, bool vertical, int distance) {
+    int sign = distance > 0 ? 1 : -1;
+    int *pos = vertical ? &p->y : &p->x;
+    bool walking = !vertical && !p->flying;
+    while (distance) {
+        uint8_t hit = obstacle(w, p, vertical, sign);
+        if (hit && !(walking && hit == GRAIN && step_up(p, w, sign))) {
+            if (vertical)
+                p->vy = 0;
+            break;
+        }
+        // The trailing foot loses support only on a whole-cell boundary.
+        bool leaving_sand =
+            walking && (*pos + sign) % SUBCELL == 0 && obstacle(w, p, true, 1) == GRAIN;
+        *pos += sign;
+        distance -= sign;
+        if (leaving_sand && !obstacle(w, p, true, 1)) {
+            Player lower = *p;
+            lower.y += SUBCELL;
+            if (obstacle(w, &lower, true, 1))
+                p->y = lower.y;
+        }
+    }
+}
+
+static bool hot(const World *w, const Player *p) {
+    for (int y = p->y / SUBCELL; y < PLAYER_H + (p->y + SUBCELL - 1) / SUBCELL; ++y)
+        for (int x = p->x / SUBCELL; x < PLAYER_W + (p->x + SUBCELL - 1) / SUBCELL; ++x) {
+            uint8_t c = cell(w, x, y);
+            if (c == EMBER || c >= FIRE)
+                return true;
+        }
+    return false;
+}
+
+// Count the submerged height in subcells. Sample column centers, requiring
+// half a row of water so stray drops cannot lift the player. Clip the top
+// and bottom rows so a fractional approach settles exactly at the surface.
+static int submerged(const World *w, const Player *p) {
+    int left = (p->x + SUBCELL / 2) / SUBCELL;
+    int bottom = p->y + PLAYER_H * SUBCELL;
+    int depth = 0;
+    for (int top = p->y; top < bottom;) {
+        int row = top / SUBCELL;
+        int next = (row + 1) * SUBCELL;
+        if (next > bottom)
+            next = bottom;
+        int water = 0;
+        for (int x = left; x < left + PLAYER_W; ++x)
+            water += cell(w, x, row) == WATER;
+        if (2 * water >= PLAYER_W)
+            depth += next - top;
+        top = next;
+    }
+    return depth;
+}
+
+static int vertical_speed(const World *w, const Player *p, Input in) {
+    if (p->flying)
+        return in.controls & MOVE_UP ? -WALK : in.controls & MOVE_DOWN ? WALK : 0;
+    // The tank surface can move a row between ticks. Allow a jump within
+    // one buoyancy step of the waterline, even while following a draining pool.
+    int depth = submerged(w, p);
+    bool surface = depth >= FLOAT_DEPTH - WALK && depth <= FLOAT_DEPTH + WALK;
+    if (in.tool == JUMP && (obstacle(w, p, true, 1) || surface))
+        return -SPEED_LIMIT;
+    int falling = p->vy + GRAVITY;
+    if (falling > SPEED_LIMIT)
+        falling = SPEED_LIMIT;
+    // Keep the impulse of a jump out of the water. Holding down lets gravity
+    // pull the player through water all the way to the floor.
+    if (depth && !(in.controls & MOVE_DOWN) && p->vy >= -WALK) {
+        int correction = FLOAT_DEPTH - depth;
+        if (correction > 0 && correction > falling)
+            return falling;
+        return correction < -WALK ? -WALK : correction > WALK ? WALK : correction;
+    }
+    return falling;
+}
+
+void player_step(Player *p, const World *w, Input in) {
+    if (in.tool == TOGGLE_FLIGHT) {
+        p->flying = !p->flying;
+        p->vy = 0;
+    }
+    int walk = in.controls & WALK_LEFT ? -WALK : in.controls & WALK_RIGHT ? WALK : 0;
+    travel(p, w, false, walk);
+    p->vy = vertical_speed(w, p, in);
+    travel(p, w, true, p->vy);
+    p->grounded = obstacle(w, p, true, 1);
+    if (p->grounded)
+        p->vy = 0;
+    p->swimming = !p->flying && !p->grounded && submerged(w, p) >= FLOAT_DEPTH / 2;
+    p->burning = hot(w, p);
+    if (p->burning && p->damage < UINT16_MAX)
+        ++p->damage;
+}
+
+bool player_encode(uint8_t *dst, size_t size, const Player *p) {
+    if (size != PLAYER_BYTES)
+        return false;
+    frame_put(dst, p->x, 2);
+    frame_put(dst + 2, p->y, 2);
+    dst[4] = p->vy + SPEED_LIMIT;
+    frame_put(dst + 5, p->damage, 2);
+    dst[7] =
+        p->spawned | (p->grounded << 1) | (p->burning << 2) | (p->flying << 3) | (p->swimming << 4);
+    return true;
+}
+
+bool player_decode(Player *p, const uint8_t *src, size_t size) {
+    if (size != PLAYER_BYTES)
+        return false;
+    Player next = {.x = frame_get(src, 2),
+                   .y = frame_get(src + 2, 2),
+                   .vy = src[4] - SPEED_LIMIT,
+                   .damage = frame_get(src + 5, 2),
+                   .spawned = src[7] & 1,
+                   .grounded = src[7] & 2,
+                   .burning = src[7] & 4,
+                   .flying = src[7] & 8,
+                   .swimming = src[7] & 16};
+    if (next.x > (ROOM_W - PLAYER_W) * SUBCELL || next.y > (ROOM_H - PLAYER_H) * SUBCELL ||
+        next.vy > SPEED_LIMIT || src[7] > 31 || (next.grounded && next.vy) ||
+        (next.swimming && (next.grounded || next.flying)) ||
+        (!next.spawned && (next.x || next.y || next.vy || next.damage || src[7])))
+        return false;
+    *p = next;
+    return true;
+}

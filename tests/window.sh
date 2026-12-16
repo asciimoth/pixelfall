@@ -62,7 +62,13 @@ xdotool mousemove --window "$window" 800 180 click 1
 xdotool mousemove --window "$window" 640 420
 wait_for_frame "$pid" "$window" build/room.png '
     p{200,260}.r > 0.8 && p{560,220}.b > 0.65 &&
+    p{608,168}.g > 0.9 && p{614,170}.r > 0.95 &&
     p{800,168}.b > 0.65 && p{800,168}.r > 0.52'
+
+# The join snapshot must include the host's flight mode.
+xdotool key f
+wait_for_frame "$pid" "$window" build/hover.png '
+    p{606,188}.g > 0.95 && p{616,188}.g > 0.95'
 
 # Start another flagless viewer after the host edit. Check the snapshot, then
 # send an edit back and compare both worlds after the host ends the session.
@@ -77,7 +83,24 @@ for _ in {1..50}; do
 done
 grep -q 'Joined as player 2' build/join.log
 wait_for_frame "$peer" "$joined" build/join.png '
-    p{800,168}.b > 0.65 && p{800,168}.r > 0.52'
+    p{800,168}.b > 0.65 && p{800,168}.r > 0.52 &&
+    p{608,168}.g > 0.9 && p{664,168}.r > 0.9 && p{670,170}.g > 0.95'
+
+# W after a flight toggle is continuous movement, even before confirmation.
+# Ascend to the ceiling and then fly down to the gate.
+xdotool key f keydown w
+wait_for_frame "$peer" "$joined" build/ceiling.png '
+    p{664,42}.r > 0.9 && p{670,44}.g > 0.95'
+xdotool keyup w keydown s
+wait_for_frame "$peer" "$joined" build/flight.png '
+    p{664,268}.r > 0.9 && p{670,270}.g > 0.95'
+xdotool keyup s
+
+# Dig under P2 while the pointer is elsewhere. The gate opens at the avatar.
+xdotool key e
+wait_for_frame "$peer" "$joined" build/dig.png '
+    p{668,294}.r < 0.5 && p{610,294}.r > 0.55 && p{664,268}.r > 0.9'
+xdotool key f
 
 # With a 960 x 720 window the room is letterboxed. The host's rock is now
 # under the stationary pointer at (600,171). Space must use the new mapping.
@@ -93,8 +116,8 @@ xdotool windowfocus "$window" mousemove --window "$window" 1140 210 key F3
 xdotool key --delay 0 space mousedown 3 mouseup 3 key --delay 0 Escape
 wait "$pid"
 wait "$peer"
-grep -q 'actions=3$' "$log"
-grep -q 'actions=1$' build/join.log
+grep -q 'actions=4$' "$log"
+grep -q 'actions=4$' build/join.log
 result=$(awk '/^tick=/ { print $1, $2 }' "$log")
 test -n "$result"
 grep -Fq "$result " build/join.log

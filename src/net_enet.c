@@ -1,4 +1,5 @@
 #include "net_enet.h"
+#include "player.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -8,7 +9,7 @@
 enum Channel { CONTROL, INPUT, LIVE, REPAIR, CHANNELS };
 enum Message { HELLO, JOIN, READY, SAMPLE, BATCH, GAP, BACKFILL, END };
 enum { BAD_VERSION = 1, BAD_PACKET, EXPIRED, STOPPING };
-enum { MAX_BATCH = 12, SNAP_HEADER = 17 };
+enum { MAX_BATCH = 12, SNAP_HEADER = 17 + PLAYERS * PLAYER_BYTES };
 
 static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *data, size_t size) {
     bool reliable = channel == CONTROL || channel == REPAIR;
@@ -102,6 +103,8 @@ static bool welcome(Net *net, ENetPeer *peer, const World *w) {
     data[0] = JOIN;
     frame_put(data + 1, w->tick, 8);
     frame_put(data + 9, w->digest, 8);
+    for (int i = 0; i < PLAYERS; ++i)
+        player_encode(data + 17 + i * PLAYER_BYTES, PLAYER_BYTES, &w->players[i]);
     size_t n = ZSTD_compress(data + SNAP_HEADER, capacity, w->cells, CELLS, 1);
     bool ok = !ZSTD_isError(n) && send_packet(net, peer, CONTROL, data, SNAP_HEADER + n);
     free(data);
@@ -204,6 +207,9 @@ static bool receive_server(Net *net, Session *s, const uint8_t *data, size_t n, 
             return false;
         uint64_t tick = frame_get(data + 1, 8);
         // This is a fresh session. Nothing is presented before validation.
+        for (int i = 0; i < PLAYERS; ++i)
+            if (!player_decode(&s->world.players[i], data + 17 + i * PLAYER_BYTES, PLAYER_BYTES))
+                return false;
         if (tick > UINT64_MAX - HISTORY ||
             ZSTD_decompress(s->world.cells, CELLS, data + SNAP_HEADER, n - SNAP_HEADER) != CELLS ||
             !sim_restore(&s->world, ROOM_SEED, tick) || s->world.digest != frame_get(data + 9, 8))

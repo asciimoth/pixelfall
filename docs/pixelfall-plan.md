@@ -16,7 +16,7 @@ Build a C17 simulation that accepts one ordered command frame per fixed 60 Hz ti
 
 Measure early. A real two-computer test happens at A. Make each stop independently runnable before adding another subsystem. Run short five-process tests as soon as A works.
 
-The next milestone check is A2 on two physical Wi-Fi machines. The next code change is the B1 player controller. Use the existing gate scene to test that removing a floor changes grounded state on the same tick for host, peer and replay.
+The next milestone check is A2 on two physical Wi-Fi machines. The [B1 gate trace](pixelfall-architecture.md#gate-trace) now checks host, peer and replay. The next code change is B2 solver integration.
 
 ## A · First network session
 
@@ -43,10 +43,10 @@ The next milestone check is A2 on two physical Wi-Fi machines. The next code cha
 ### B1 · Burning material and a cuttable support
 
 - [x] Add wood, timed fire and smoke, water extinguishing and a circular destructive edit. Use an explicit reaction pass, keep active timers updating and apply simultaneous edits in player-slot order.
-- [ ] Add a small kinematic player controller with integer or fixed-point movement. Track grounded state, subcell position, contact damage and one interaction action. Confirm that a removed floor affects every player on the same tick.
+- [x] Add a small kinematic player controller with integer or fixed-point movement. Track grounded state, subcell position, contact damage and one interaction action. Confirm that a removed floor affects every player on the same tick.
 - [x] Add a wooden gate to the room above the hearth and below the water tank. Test both players cutting opposite ends on the same tick, followed by the gate falling and water extinguishing the hearth.
-- [ ] Record water movement, the first exposed cell and the player contact event in the gate scenario.
-- [ ] Add oil and defer secondary detonations into a stable queue.
+- [x] Record water movement, the first exposed cell and the player contact event in the gate scenario.
+- [x] Add oil and defer secondary detonations into a stable queue.
 
 ### B2 · Put the solver behind the replay test
 

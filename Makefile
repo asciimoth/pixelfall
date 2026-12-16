@@ -4,7 +4,7 @@
 CFLAGS ?= -O2 -g
 WARNINGS := -std=c17 -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -Isrc
-CORE := src/hourglass.c src/frame.c src/sim.c src/session.c
+CORE := src/hourglass.c src/frame.c src/sim.c src/player.c src/session.c
 APP := src/main.c src/view.c src/hourglass_view.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))

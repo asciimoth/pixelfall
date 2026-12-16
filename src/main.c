@@ -66,15 +66,21 @@ enum { QUEUE = 32, CLOSE_TIMEOUT_MS = 2500 };
 typedef struct {
     Input cursor, items[QUEUE];
     uint32_t sent, accepted;
-    bool aiming, visible, demo;
+    bool demo, flight_selected;
 } LocalPlayer;
 
 static bool stamp(void *context, Input in) {
     LocalPlayer *player = context;
+    // W already drives vertical movement in flight. Follow queued toggles so
+    // pressing F then W in one poll does not interrupt a held brush.
+    if (in.tool == JUMP && player->flight_selected)
+        return true;
     if (player->sent == UINT32_MAX || player->sent - player->accepted >= QUEUE) {
         fprintf(stderr, "Action queue full. Stopping before losing an edit.\n");
         return false;
     }
+    if (in.tool == TOGGLE_FLIGHT)
+        player->flight_selected = !player->flight_selected;
     in.action = player->sent + 1;
     player->items[player->sent++ % QUEUE] = in;
     return true;
@@ -88,32 +94,27 @@ static void confirm(LocalPlayer *player, const Session *s, int slot) {
 
 static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t) {
     Input in = player->cursor;
-    bool aiming = player->aiming;
+    if (!in.radius) // Headless spectator.
+        return true;
     if (player->demo && in.tool == IDLE) {
-        aiming = true;
+        in.controls &= ~HIDE_CURSOR;
         int slot = net->slot;
         in.x = (t * 2 + slot * 107) % ROOM_W;
         in.y = 50 + slot * 48;
-        in.tool = (t / 80 + slot) % 5 + 1;
+        in.tool = (t / 80 + slot) % POUR_OIL + 1;
         if (t / 180 + 1 > player->sent &&
-            !stamp(player, (Input){slot % 2 ? 380 : 260, 127, CUT, 8, 0}))
+            !stamp(player, (Input){slot % 2 ? 380 : 260, 127, CUT, 8, 0, 0}))
             return false;
     }
     if (player->accepted < player->sent) {
         in = player->items[player->accepted % QUEUE];
-        aiming = true;
-    } else if (!aiming) {
-        // Release immediately on leaving the room, then let the cursor expire.
-        if (!player->visible)
-            return true;
-        in.tool = IDLE;
+        in.controls = (in.controls & HIDE_CURSOR) | (player->cursor.controls & MOVEMENT);
     }
-    player->visible = aiming;
     return net->server ? net_input(net, in) : session_input(s, 0, in);
 }
 
 static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file) {
-    LocalPlayer player = {.cursor.radius = 6, .demo = o->demo};
+    LocalPlayer player = {.cursor.radius = view || o->demo ? 6 : 0, .demo = o->demo};
     uint64_t start = SDL_GetTicksNS(), draw = 0, steps = 0, traffic = start, previous = 0;
     uint64_t arrival = start, estimate = 0, closing = 0;
     Stats stats = {.demo = o->demo,
@@ -124,6 +125,8 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
     bool quit = false, fast = o->headless && !o->port;
     while (!quit && (!o->ticks || s->world.tick < o->ticks)) {
         bool can_edit = !closing && !o->replay && (!net->server || (net->slot && !net->ending));
+        if (can_edit && player.sent == player.accepted)
+            player.flight_selected = s->world.players[net->slot].flying;
         if (view && !view_poll(view, &player.cursor, can_edit ? stamp : NULL, &player, &quit))
             return false;
         // A tap and Escape can be delivered in the same event poll. Give already
@@ -133,7 +136,6 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
             closing = SDL_GetTicks() + CLOSE_TIMEOUT_MS;
             quit = false;
         }
-        player.aiming = view && view_aiming(view);
         uint64_t before = s->latest;
         if (net->host && !net_pump(net, s))
             return false;

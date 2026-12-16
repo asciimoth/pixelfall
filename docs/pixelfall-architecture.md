@@ -117,7 +117,8 @@ bytes and digest after every tick and verifies every compression round trip.
 | Scan every tile in every pass and rehash all cells | 1.789 | 2.190 | 2.241 |
 | Skip tiles without relevant materials and rehash modified tiles | 1.320 | 1.684 | 1.711 |
 
-One x86-64 run on an i7-12800H with GCC 16.2.0, `-O2 -g` and Zstandard 1.5.7.
+Both tables report a run before the player controller on an i7-12800H with
+GCC 16.2.0, `-O2 -g` and Zstandard 1.5.7.
 The table excludes view extraction, rendering, compression and sockets. Keeping
 per-tile counts lets the engine skip empty work while retaining the same
 traversal order. Every write updates the destination counts immediately, even
@@ -134,30 +135,39 @@ uplink and transport overhead. The command stream stays small through the busy
 scene and the measured CPU cost fits the one-room budget. Keep the compressed
 grid for joining. Repeat on target machines before extrapolating to five regions.
 
-**Current tick contract.** Apply circular edits in ascending slot order.
-Placement needs air, ignition also accepts wood, and erasure always clears.
+**Current tick contract.** Resolve pending oil blasts, then apply circular
+edits in ascending slot order. Placement needs air, ignition also accepts wood
+and oil, and erasure always clears. Dig uses a six-cell radius centered four
+cells below the player's feet at the start of the tick.
 Flood-fill four-connected wood. A piece touching rock or resting on non-gaseous material
 stays put. Otherwise it falls one row. A piece that meets wood already moved
 this tick waits. This grid model has no rotation, momentum or displaced-water
 particles. A falling plank disperses smoke on impact.
 
 Scan whole world rows bottom up, left to right on odd ticks and right to left
-on even ticks. Sand and water try straight down, then diagonals in an order
+on even ticks. Sand, water and oil try straight down, then diagonals in an order
 determined by the seed, tick and row parity. Rock and wood seal touching
-corners. Sand displaces water and both displace smoke. Water drag delays
+corners. Sand displaces water, both displace oil and all three displace smoke. Water drag delays
 roughly one in four attempted sand swaps. A hash of seed, tick and destination
 staggers the grains so broad sheets break up as they sink. Mark both ends of swaps.
-Before scanning the row above, spread water at open edges. Follow the connected
-row inward to find water with another layer above it. Shift the row toward the
-edge by changing just the two endpoints. Reserve the vacancy for the next row.
-Each edge advances up to five cells, stopping at a drop. A single layer on a
-flat floor rests unless shifting one cell brings its front back to a drain lip.
+Before scanning the row above, spread liquid at each edge. At an air gap,
+follow the connected row inward to a cell under the same or a lighter liquid.
+Move that cell to the gap and reserve the vacancy for the next row. This lets
+a thin film of oil spread along a pool with an uneven waterline. At a submerged
+edge, follow the water row to a second layer of water. Swap a unit from that
+upper layer with the oil at the edge. Each exchange raises oil and lowers
+water, so the interface levels even in a full tank. Each edge advances up to
+five cells, stopping at a drop. A single layer on a flat floor rests unless
+shifting one cell brings its front back to a drain lip.
 
-Water beneath a rock or wood overhang can connect pools with different
-surface heights. Flood-fill each such four-connected region of stationary
-water once, reusing the plank queue and excluding cells moved during the fall.
-If free surfaces differ by at least two rows, transfer up to 12 units per
-region from the highest surface to just above the lowest. Visit neighbors
+Liquid beneath a rock or wood overhang can connect pools with different
+surface heights. Flood-fill each such four-connected region of one stationary
+liquid once, reusing the plank queue and excluding cells moved during the fall.
+Compare column pressures at a common depth using relative weights of five for
+water and four for oil. Count oil above water and raise or lower that oil
+in its own column as water moves through the passage. If pressures differ by
+more than one cell of the connected liquid, transfer up to 12 units per region
+from the highest pressure to the lowest. Visit neighbors
 in up, left, right, down order and break ties by discovery order. This cap
 controls the leveling speed independently of pipe width. A test with two
 connected tanks retained a 78-cell difference after 1,200 ticks with row flow
@@ -165,11 +175,43 @@ alone. Adding this pass reduced the difference to one cell. A separate
 one-cell drain emptied all 632 units from a shallow shelf in the same run.
 
 Smoke rises in a top-down pass, then heat reacts.
-Water turns to vapor on contact with fire or embers. Freshly ignited
-neighbors wait a tick before spreading. One byte stores material and remaining
-life. The canonical 64-bit diagnostic digest folds the rules fingerprint,
-seed, tick and tile hashes in row-major tile order. Each tile hash consumes
-little-endian eight-byte words. Presentation and network queues are private.
+Water turns to vapor on contact with fire or embers. This takes priority over
+lighting adjacent oil. Freshly ignited wood waits a tick before spreading.
+Direct ignition, heat and blasts mark oil with a stationary fuse. At the next
+tick, collect all fuses in world row order, left to right, before resolving
+any. Each radius-four blast removes rock and sand, ignites air and wood,
+and arms more oil for the following tick. The fuse byte deduplicates hits
+and travels in the grid snapshot. Even a full room fits the existing
+one-entry-per-cell scratch queue.
+
+Each slot spawns on its first input. Neutral slots still simulate movement
+and contact damage. A returning player resumes that slot. After heat, move each 6 × 10
+player horizontally, then vertically, checking the leading edge against
+rock, wood, sand and room bounds at every cell crossing. This lets players leave a
+newly painted wall. A grounded walker can climb one cell of sand per column
+when the head and raised leading edge are clear. When the trailing foot
+leaves sand, follow a one-cell drop to keep contact on the descent. Larger
+drops use gravity. In sixteenths of a cell per tick, walking speed is 24,
+jump speed is 64 upward and gravity adds 4 up to 64 downward. Check support
+on the updated grid for both jumping and landing. Overlap with fire or embers
+adds one point of damage per tick, saturating at 65,535. Players leave the grid
+unchanged except through actions.
+
+Water supports the bottom six cells of a player at rest. Measure immersion
+after horizontal motion, counting the vertical overlap of each row with water
+at three or more of the six column centers. Correct the depth by up to 24
+subcells per tick. Allow a jump within 24 subcells of the target depth so a
+player can jump as the gate drains. A jump keeps its upward impulse. The HUD
+shows SWIM for an unsupported player immersed by at least three cells.
+Diving disables buoyancy until released. A numbered flight toggle clears vertical
+speed and switches between normal physics and direct movement at 24 subcells
+per axis per tick. Flight ignores gravity and water, retaining collisions and
+heat damage. With no direction held, the player hovers.
+
+The canonical 64-bit diagnostic digest folds the rules fingerprint, seed,
+tick, tile hashes in row-major tile order and players in slot order. Each tile
+hash consumes little-endian eight-byte words. Presentation and network queues
+are private.
 
 **Tile boundary experiment.** A 120 × 60 water block centered on a 640-cell
 floor at y = 320 formed vertical faces at x = 256 and 384 in the four-phase
@@ -186,21 +228,44 @@ multiple tiles. A future parallel scheduler must account for that dependency.
 [Petri Purho interview](https://80.lv/articles/noita-a-game-based-on-falling-sand-simulation)
 and [The Powder Toy movement code](https://github.com/The-Powder-Toy/The-Powder-Toy/blob/master/src/simulation/Simulation.cpp#L3048-L3093).
 
-**Current wire contract.** ENet connections scope slot identity and action
+#### Gate trace
+
+Run `make test-unit` to reproduce [the gate test](../tests/gate.c) with seed
+57017. All five slots hold dive to stand on the gate at tick 1. P1 and P2 cut opposite
+ends at tick 2. The test compares the following observations and all player
+fields on every tick through 250 across the host, peer and file replay.
+
+| Tick | Observation |
+|---|---|
+| 2 | The first exposed cell from the left on the gate's top row is (260, 123). All five players lose support and fall a quarter cell. |
+| 11 | Water first crosses below the original gate at (276, 132). |
+| 66 | Water in the fall area (250 ≤ x < 390, 132 ≤ y < 313) first peaks at 6,462 cells. |
+| 207, 210, 217 | P4 takes the first heat damage, followed by P1, P2 and P3 together, then P5. |
+| 238 | The last hearth ember goes out. |
+
+#### Current wire contract
+
+ENet connections scope slot identity and action
 counters. The connection exchanges a protocol revision, rules fingerprint and
-tick-zero digest. A fresh client checks a compressed grid, tick and digest
-before indicating readiness. The fixed seed is part of the initial digest.
+tick-zero digest. In protocol 2 a fresh client checks a
+compressed grid, players, tick and digest before indicating readiness.
+Each eight-byte player record contains 16-bit x and y, vertical speed biased
+by 64 in one byte, 16-bit damage and one byte of spawn, ground, heat, flight and swimming flags.
+The fixed seed is part of the initial digest.
 A frame starts with a little-endian 64-bit tick and a one-byte slot mask.
 Present slots carry two 16-bit coordinates, a tool byte, radius byte and
-32-bit action number. A record adds a one-byte frame length and eight-byte
+32-bit action number followed by one byte for movement and cursor visibility.
+A record adds a one-byte frame length and eight-byte
 post-step digest. Recordings add tile hashes for diagnostics and an explicit
 end marker. All participants consume the decoded frame, including the host.
 
 The host takes the last received held sample at cutoff and retains it for
 two missed ticks. On the third it clears the slot, including the cursor.
-Leaving the room sends one idle sample to release the brush immediately.
+Moving the pointer outside the room hides the cursor and releases the brush
+while keeping keyboard input live.
 A player repeats the oldest queued stamp until it appears in a verified frame.
-The host accepts its number once per connection. Queue overflow stops the
+The host accepts its number once per connection. Retries carry the latest
+movement keys so steering continues during confirmation. Queue overflow stops the
 session with a diagnostic. On normal exit the player waits up to 2.5 seconds
 for outstanding stamps before reporting any unconfirmed edits.
 Three-frame batches use sequenced

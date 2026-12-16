@@ -36,7 +36,7 @@ static void level_pool(World *w) {
         assert(CELL(w, x, 70) == WATER && CELL(w, x, 71) == WATER);
 
     // Open the floor on the seam. The pool must start draining immediately.
-    Frame drain = {121, {{64, 73, ERASE, 1, 1}}};
+    Frame drain = {121, {{64, 73, ERASE, 1, 1, 0}}};
     assert(sim_step(w, &drain, false));
     assert(CELL(w, 64, 72) == WATER && total(w, WATER) == 192);
     for (int i = 122; i <= 460; ++i) {
@@ -90,7 +90,7 @@ static void displace_smoke(World *w, uint8_t material) {
     assert(CELL(w, 64, 64) == material && total(w, material) == 1);
 }
 
-static void connected_tanks(World *w) {
+static void connected_tanks(World *w, uint8_t liquid) {
     // A full left tank touches the world ceiling. The divider straddles a seam.
     memset(w->cells, 0, CELLS);
     for (int x = 46; x <= 81; ++x) {
@@ -98,25 +98,127 @@ static void connected_tanks(World *w) {
             if (x == 46 || x == 81 || x == 63 || x == 64 || y == 32)
                 CELL(w, x, y) = ROCK;
             else if (x < 63)
-                CELL(w, x, y) = WATER;
+                CELL(w, x, y) = liquid;
         }
     }
     assert(sim_restore(w, 1, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
-    assert(CELL(w, 47, 0) == WATER && CELL(w, 65, 31) == AIR);
+    assert(CELL(w, 47, 0) == liquid && CELL(w, 65, 31) == AIR);
 
-    // Cut through the divider near the bottom, leaving the water intact.
-    Frame open = {2, {{64, 30, ERASE, 1, 1}}};
+    // Cut through the divider near the bottom, leaving the liquid intact.
+    Frame open = {2, {{64, 30, ERASE, 1, 1, 0}}};
     assert(sim_step(w, &open, false));
-    assert(total(w, WATER) == 512);
+    assert(total(w, liquid) == 512);
     for (int i = 3; i <= 160; ++i) {
         assert(sim_step(w, &(Frame){.tick = i}, false));
-        assert(total(w, WATER) == 512);
+        assert(total(w, liquid) == 512);
     }
     for (int x = 47; x <= 80; ++x) {
         if (x == 63 || x == 64)
             continue;
-        assert(CELL(w, x, 15) == AIR && CELL(w, x, 17) == WATER);
+        assert(CELL(w, x, 15) == AIR && CELL(w, x, 17) == liquid);
+    }
+}
+
+static void capped_tanks(World *w, int left) {
+    // Ten rows of oil on the left. The submerged passage admits water,
+    // but the oil must stay in its original tank as the level falls or rises.
+    memset(w, 0, sizeof *w);
+    for (int x = 47; x <= 81; ++x)
+        for (int y = 0; y <= 32; ++y) {
+            if (x == 47 || x == 81 || (x == 64 && y < 30) || y == 32)
+                CELL(w, x, y) = ROCK;
+            else if (y >= (x < 64 ? left : 32 - left))
+                CELL(w, x, y) = WATER;
+            else if (x < 64 && y >= left - 10)
+                CELL(w, x, y) = OIL;
+        }
+    assert(sim_restore(w, 1, 0));
+    for (int t = 1; t <= 100; ++t) {
+        assert(sim_step(w, &(Frame){.tick = t}, false));
+        assert(total(w, OIL) == 160 && total(w, WATER) == 514);
+    }
+    // Ten rows of oil weigh eight rows of water.
+    for (int x = 48; x < 64; ++x)
+        for (int y = 0; y < 32; ++y) {
+            uint8_t cap = y < 10 ? AIR : OIL;
+            assert(CELL(w, x, y) == (y < 20 ? cap : WATER));
+            assert(CELL(w, x + 17, y) == (y < 12 ? AIR : WATER));
+        }
+}
+
+// A partial last row can leave one cell of variation at each interface.
+static void check_layers(const World *w, int water, int depth) {
+    for (int x = 16; x < 112; ++x) {
+        int y = 96;
+        while (y && CELL(w, x, y - 1) == WATER)
+            --y;
+        assert(96 - y == water || 96 - y == water + 1);
+        while (y && CELL(w, x, y - 1) == OIL)
+            --y;
+        assert(96 - y == depth || 96 - y == depth + 1);
+        for (int row = 0; row < y; ++row)
+            assert(CELL(w, x, row) == AIR);
+    }
+}
+
+static void layers(World *w, World *other) {
+    // Pour oil over water, let it settle, then pour fresh water off center.
+    memset(w->cells, 0, CELLS);
+    for (int x = 15; x <= 112; ++x)
+        for (int y = 0; y <= 96; ++y) {
+            if (x == 15 || x == 112 || y == 96)
+                CELL(w, x, y) = ROCK;
+            else if (y >= 88)
+                CELL(w, x, y) = WATER;
+        }
+    assert(sim_restore(w, 1, 0));
+    for (int t = 1; t <= 320; ++t) {
+        Frame f = {.tick = t};
+        if (t == 1)
+            f.slots[0] = (Input){64, 38, POUR_OIL, 16, 0, 0};
+        if (t == 151)
+            f.slots[0] = (Input){49, 38, POUR_WATER, 13, 0, 0};
+        assert(sim_step(w, &f, false));
+        assert(total(w, WATER) == (t <= 150 ? 768 : 1297) && total(w, OIL) == 797);
+        if (t == 150)
+            check_layers(w, 8, 16);
+    }
+    check_layers(w, 13, 21);
+
+    // A thin film on a one-cell step needs to spread across a mixed row.
+    for (int x = 16; x < 112; ++x) {
+        for (int y = 72; y < 94; ++y)
+            CELL(w, x, y) = AIR;
+        CELL(w, x, 95) = WATER;
+        CELL(w, x, 94) = x < 64 ? WATER : x < 88 ? OIL : AIR;
+        if (x < 40)
+            CELL(w, x, 93) = OIL;
+    }
+    assert(sim_restore(w, 1, 0));
+    for (int t = 1; t <= 60; ++t) {
+        assert(sim_step(w, &(Frame){.tick = t}, false));
+        assert(total(w, WATER) == 144 && total(w, OIL) == 48);
+    }
+    check_layers(w, 1, 2);
+
+    // Even without an air gap, a mixed tank must separate into flat layers.
+    for (int x = 16; x < 112; ++x) {
+        CELL(w, x, 71) = ROCK;
+        for (int y = 72; y < 96; ++y)
+            CELL(w, x, y) = x % 2 ? WATER : OIL;
+    }
+    assert(sim_restore(w, 1, 0));
+    *other = *w;
+    for (int t = 1; t <= 96; ++t) {
+        Frame f = {.tick = t};
+        assert(sim_step(w, &f, false) && sim_step(other, &f, true));
+        assert(w->digest == other->digest);
+        assert(total(w, WATER) == 1152 && total(w, OIL) == 1152);
+        if (t >= 80)
+            for (int x = 16; x < 112; ++x)
+                for (int y = 72; y < 96; ++y)
+                    assert(CELL(w, x, y) == (y < 84 ? OIL : WATER));
     }
 }
 
@@ -152,10 +254,16 @@ int main(void) {
     assert(w && other);
     compare_seams(w, GRAIN);
     compare_seams(w, WATER);
+    compare_seams(w, OIL);
     displace_smoke(w, GRAIN);
     displace_smoke(w, WATER);
+    displace_smoke(w, OIL);
     level_pool(w);
-    connected_tanks(w);
+    connected_tanks(w, WATER);
+    connected_tanks(w, OIL);
+    capped_tanks(w, 16);
+    capped_tanks(w, 24);
+    layers(w, other);
     sinking_sheet(w);
     memset(w->cells, 0, CELLS);
     // A falling sheet must stay contiguous through a four-tile corner.
@@ -196,8 +304,8 @@ int main(void) {
     assert(!sim_restore(w, 0, 0));
 
     sim_init(w, 1);
-    Frame edits = {1, {{64, 64, BUILD_ROCK, 2, 0}, {64, 64, POUR_WATER, 2, 0}}};
-    edits.slots[PLAYERS - 1] = (Input){0, 0, CUT + 1, 1, 0};
+    Frame edits = {1, {{64, 64, BUILD_ROCK, 2, 0, 0}, {64, 64, POUR_WATER, 2, 0, 0}}};
+    edits.slots[PLAYERS - 1] = (Input){0, 0, TOGGLE_FLIGHT + 1, 1, 0, 0};
     uint64_t initial = w->digest;
     assert(!sim_step(w, &edits, false));
     assert(!w->tick && w->digest == initial && CELL(w, 64, 64) == AIR);
@@ -206,11 +314,12 @@ int main(void) {
     for (int y = 63; y <= 65; ++y)
         for (int x = 63; x <= 65; ++x)
             assert(CELL(w, x, y) == ROCK);
-    Frame cuts = {2, {{260, 127, CUT, 4, 1}, {380, 127, CUT, 4, 1}}};
+    Frame cuts = {2, {{260, 127, CUT, 4, 1, 0}, {380, 127, CUT, 4, 1, 0}}};
     assert(sim_step(w, &cuts, false));
     assert(CELL(w, 320, 132) == WOOD && CELL(w, 320, 123) == WATER);
     int wood = total(w, WOOD);
     memcpy(other->cells, w->cells, CELLS);
+    memcpy(other->players, w->players, sizeof w->players);
     assert(sim_restore(other, w->seed, w->tick) && other->digest == w->digest);
     for (int i = 3; i <= 400; ++i) {
         Frame f = {.tick = i};
