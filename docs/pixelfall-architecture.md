@@ -1,0 +1,305 @@
+# pixelfall
+## Architecture for a shared, destructible pixel world
+
+**Decision record · 16 December 2026 · Experimental C17 engine · 2–5 players on a trusted LAN**
+
+Start with **one listen server that seals a command frame for each 60 Hz tick**. The host plays too. Each machine runs the same CPU simulation of the union of active regions. The host sends the decisions that enter the simulation, plus a digest of the result. Clients verify each tick before showing it. Terrain snapshots are for startup and recovery. Render only the local view.
+
+The first playable test is a room with a water tank, burning supports and a cuttable beam. Two people work on it at once. Both must see the beam split, the same fragments fall, the same water escape and the same exit open. Then put all five players in separate rooms, keep every room busy, and bring everyone back together. This second test determines whether the architecture survives.
+
+**Main risk.** The slowest participating CPU has to simulate all five active areas. A second risk is one inconsistent rigid contact contaminating thousands of subsequent cell moves. Test both before developing an engine framework. If either fails, there are two different fallbacks in §8.
+
+**Assumptions to verify.** One of five players hosts, identical executable and content at first, 60 simulation ticks/s, approximately 640 × 384 visible cells, and finite activity around players. A distant, unattended region can eventually freeze with its contents saved. The design handles simultaneous activity at opposite ends of a world. Unbounded real-time simulation of every abandoned region would require a different resource budget. All timing and capacity targets below are proposed experiments.
+
+### Navigation
+
+1. [What the references establish](#1-what-the-references-establish)
+2. [Choosing a replication model](#2-choosing-a-replication-model)
+3. [What the probe measured](#3-what-the-probe-measured)
+4. [Engine boundaries](#4-engine-boundaries)
+5. [Pixels, rigid bodies and tick order](#5-pixels-rigid-bodies-and-tick-order)
+6. [Five cameras in one world](#6-five-cameras-in-one-world)
+7. [Wire protocol, playout and recovery](#7-wire-protocol-playout-and-recovery)
+8. [Failure modes and alternatives](#8-failure-modes-and-alternatives)
+
+The companion **pixelfall-plan.md** is an ordered build checklist. **pixelfall-probe.c** reproduces the synthetic experiments in §3.
+
+## 1. What the references establish
+
+### Noita, in writing
+
+Petri Purho’s [GDC talk](https://www.youtube.com/watch?v=prXuyMCgbTc) has a **Show transcript** control under the expanded YouTube description. I checked the transcript, including the Q&A. The [GDC Vault entry](https://www.gdcvault.com/play/1025695/Exploring-the-Tech-and-Design) describes the session. The best separate English text I found is [Purho’s 80 Level interview](https://80.lv/articles/noita-a-game-based-on-falling-sand-simulation). [DTF’s illustrated Russian summary](https://dtf.ru/gamedev/99958-tehnologii-i-geimdizain-v-noita-igre-s-simulyaciei-fiziki-kazhdogo-pikselya) follows the talk. Both summarize or expand on the ideas in their own words.
+
+| Jump into the talk | Method described by Purho | Consequence for pixelfall |
+|---|---|---|
+| [02:48](https://www.youtube.com/watch?v=prXuyMCgbTc&t=168s) | Grains try down and diagonals. Liquids can spread sideways. Gases rise. | Start with local rules whose order is specified. Reserve solver objects for rigid pieces. |
+| [04:32](https://www.youtube.com/watch?v=prXuyMCgbTc&t=272s) | A displaced liquid cell becomes a moving particle, then returns to the grid on impact. | Separate ballistic transport from short-range cell updates. Lost droplets are a conservation bug. |
+| [05:54](https://www.youtube.com/watch?v=prXuyMCgbTc&t=354s) | Moving masks become contours, simplified outlines and triangles for Box2D. Pixels keep body-local coordinates. | The material mask is durable. Collision geometry can be regenerated. |
+| [07:23](https://www.youtube.com/watch?v=prXuyMCgbTc&t=443s) | Lift body pixels, advance the two simulations, place bodies back, eject displaced material. | A falling beam should move water. Rendering the beam on top of water misses the interaction. |
+| [08:28](https://www.youtube.com/watch?v=prXuyMCgbTc&t=508s) | Recompute damaged shapes. Static terrain needs outlines near current or impending contacts. | Rebuild on changes to supporting solids and on approaching bodies. |
+| [10:29](https://www.youtube.com/watch?v=prXuyMCgbTc&t=629s) | 64 × 64 simulation tiles track dirty rectangles. Four passes allow bounded concurrent in-place work. | Separate the set of cells requiring work from the set whose appearance changed. |
+| [13:06](https://www.youtube.com/watch?v=prXuyMCgbTc&t=786s) | The world streams larger 512 × 512 areas. The example keeps about twelve around. | Work scheduling, world storage and packetization have different units. |
+| [24:42](https://www.youtube.com/watch?v=prXuyMCgbTc&t=1482s) | Danger reads fairly when a visible material reaction precedes its consequence. | Present heat, fracture, fluid release and damage on a coherent timeline. |
+| [28:04](https://www.youtube.com/watch?v=prXuyMCgbTc&t=1684s) | Single buffering simplifies occupation conflicts. | Make cell movement order part of the simulation contract. |
+
+Additional primary material includes [Purho’s Game Developer interview](https://www.gamedeveloper.com/game-platforms/road-to-the-igf-nolla-games-i-noita-i-) on Box2D, Lua and design experiments, [his developer Q&A](https://www.reddit.com/r/gamedev/comments/d93op6/) on CPU simulation, updating distant activity and disk streaming, and the earlier [Fantastic Arcade 2018 presentation](https://www.youtube.com/watch?v=kZsMZjzT0ZM). The [official FAQ](https://noitagame.com/) describes interactions among materials. These sources explain an approach. They do not publish a reproducible worst-case benchmark for five players.
+
+### What the co-op projects actually synchronize
+
+**[Entangled Worlds](https://github.com/IntQuant/noita_entangled_worlds)** is the relevant mod. It handles grid state and many classes of game entities. At revision [b4f12cd0](https://github.com/IntQuant/noita_entangled_worlds/tree/b4f12cd0) the [Lua scheduler](https://github.com/IntQuant/noita_entangled_worlds/blob/b4f12cd0/quant.ew/files/system/world_sync/world_sync.lua) scans 128 × 128 areas with staggered rings and priorities. Its [Rust encoder](https://github.com/IntQuant/noita_entangled_worlds/blob/b4f12cd0/ewext/src/noita.rs) builds runs of material IDs and flags. [Explosion cuts](https://github.com/IntQuant/noita_entangled_worlds/blob/b4f12cd0/quant.ew/files/system/explosion_cuts/explosion_cuts.lua) also send geometric operations to the proxy. These are mod-to-proxy details. They do not imply every area is transmitted verbatim to every peer. [This secondary architecture index](https://deepwiki.com/IntQuant/noita_entangled_worlds/3.2-world-synchronization) describes chunk authority.
+
+Two later changes are especially useful. [PR 507](https://github.com/IntQuant/noita_entangled_worlds/pull/507) describes removing repeated lookups and atomics from pixel processing. [PR 513](https://github.com/IntQuant/noita_entangled_worlds/pull/513) describes the frame spike when queued areas all decode through Lua at once, and a native path. Borrow geometric operations, contiguous data and bounded decode work. A new engine owns the simulation order and can avoid transferring authority between players.
+
+**[Noita Together](https://github.com/Noita-Together/noita-together)** explicitly keeps separate worlds. Its [changelog](https://github.com/Noita-Together/noita-together/blob/main/CHANGELOG.md) covers player ghosts and an item bank. Those are useful examples for social features. They give no evidence that the same pool, wall or falling body can be kept in sync.
+
+### Closest comparisons, ranked by evidence
+
+| Project | Evidence worth using | Limit of the comparison |
+|---|---|---|
+| **Signs of Danger** · [colliders and rollback](https://www.slowrush.dev/news/rollback-performance/) · [network tests](https://www.slowrush.dev/news/bad-networks/) · [later multithreading work](https://www.slowrush.dev/news/porting-performance-and-playback/) | Closest direct engineering account. The developer reports 3.6 to 0.9 ms average in one optimization pass, with collider reuse and sleeping important. They tested four clients with artificial delay and loss, and later added multithreaded cells. | Developer measurements from different builds. The [FAQ](https://www.slowrush.dev/signs-of-danger-faq/) describes a constrained camera and four officially supported players. No proof of five distant active regions. |
+| **Sandustry** · [game](https://store.steampowered.com/app/2764460/) · [playable project](https://lanttogames.itch.io/sandustry) | A useful prolonged workload. Production feeds, heat, phase changes and transport keep materials moving after an initial event. | Product evidence for interactions. No comparable five-player networking measurements. |
+| **The Powder Toy** · [source](https://github.com/The-Powder-Toy/The-Powder-Toy) · [benchmark suite](https://github.com/The-Powder-Toy/tpt-bench) | Open reference for material and field interactions. Copy the practice of replaying stress scenes and recording frame times. | Its [multiplayer script](https://powdertoy.co.uk/Discussions/Thread/View.html?Thread=25400) includes manual resynchronization. A shared sandbox is a different guarantee from verified shared terrain. |
+| **Pyxis** · [author’s pipeline and demo](https://mrjones16.github.io/Portfolio/projects/pyxisgame.html) | Two clients, deformable Box2D shapes, pixel-preserving rotation and direct LAN support. Useful for mask rotation experiments. | The author lists multithreading as planned. No comparable heavy-load trace. |
+| **Sandspiel** · [author’s write-up](https://maxbittker.com/making-sandspiel/) | A compact example for cell representation, rule design and presentation. | A reference for individual methods. No basis for a world-scale co-op performance claim. |
+
+**A useful comparison outside 2D** is [Dennis Gustafsson’s Teardown multiplayer post](https://blog.voxagon.se/2026/03/13/teardown-multiplayer.html). Sending changed voxels failed under heavy destruction. The team ordered deterministic structural commands and budgeted motion updates separately. There is a critical difference here. A one-cell error in a beam pose can redirect water, change what ignites and ultimately kill a player. Any pose used by the grid must be identical at the moment of interaction.
+
+## 2. Choosing a replication model
+
+| Model | Cost grows with | Failure mode in this game | Decision |
+|---|---|---|---|
+| Host sends visible state and deltas | Area changed, update rate, client count and entropy | Fire, water and debris move at once. Bursts arrive precisely when the deadline is tightest. | Keep a measured fallback for constrained views and a checkpoint codec. |
+| Every peer waits for every input | Small input stream, slowest peer’s delivery time | One missing packet stalls everyone. | Centralize final input selection. |
+| **Host seals commands, peers replay** | Inputs, external decisions, sum of active CPU work on each peer | A slow client falls behind. Any nondeterministic branch can spread. | **First experiment.** Fixed playout delay and mandatory digest checks. |
+| Predict and roll back the whole world | Dirty history, rollback depth and mistake frequency | A correction during collapse pays for multiple expensive ticks and solver restores. | Defer until real LAN latency measurements justify it. |
+| Peers own nearby areas | Ownership transitions, boundaries, shared contacts | Two players meet as a body spans regions. The engine must reconcile histories. | Avoid multiplayer ownership transfer. |
+
+[Factorio’s server-selected inputs](https://factorio.com/blog/post/fff-147) are a strong model for letting the host advance through a late client. [Fiedler’s lockstep analysis](https://gafferongames.com/post/deterministic_lockstep/) motivates redundant small packets. [GGPO](https://github.com/pond3r/ggpo) and the Signs of Danger experiments show what speculative simulation buys when latency matters. On a LAN try two or three ticks of buffering before accepting the cost of frequent full-world replay.
+
+**Why this contract works.** Let `S[t] = step(S[t−1], F[t])`. All machines start at the same verified state, then execute the same sealed frame once in order. If the step is deterministic, equality follows tick by tick. The digest detects a violation with high probability. It cannot create determinism, prove equality mathematically or guarantee delivery on time. No peer may infer a missing frame from a quiet network.
+
+## 3. What the probe measured
+
+The supplied C17 program runs a small integer cellular automaton. Each scene lasts 600 ticks, with one host and four independent in-process replicas. The grid is 640 × 384, one material byte per cell. This intentionally gives a state-streaming design a small representation. It excludes hidden temperature, velocity, solver history, entities and mesh data.
+
+| Scene | Material cells changed per 30 Hz sample, mean | Compressed state, aggregate Mbit/s | State p95 bytes per peer per sample | 60 Hz commands, aggregate Mbit/s |
+|---|---:|---:|---:|---:|
+| Narrow water stream | 62 · 0.025% | 0.234 | 461 | 0.288 |
+| Five moving tools | 12,443 · 5.063% | 14.547 | 19,591 | 0.288 |
+| Same tools in a dense mixture | 22,645 · 9.214% | 22.148 | 39,300 | 0.288 |
+
+**How to interpret the comparison.** Every other tick, take the smaller of Zstandard level 1 on the full grid or its bytewise XOR against the previous sample. The baseline is always available in this test. Check every compression round trip. Other codecs, spatial prediction, acknowledged baseline lag and real materials will change the result. The quiet scene actually favors state updates. The dense scene’s p95 sample would need at least 33 pieces at 1,200 bytes per piece before overhead. Treat a whole-frame delta carried by one fragmented message as a poor live transport choice.
+
+The command side packs five six-byte edits, an eight-byte tick and an eight-byte diagnostic hash. A 12-byte header plus three frames reaches 150 bytes. Four unicast copies at 60 Hz give **150 × 4 × 60 × 8 = 288,000 bit/s** after startup. Both columns omit IP, transport, radio overhead, uplink, repairs and startup. Command size stays constant by construction. Actual game frames will need larger coordinates, actions, script commands and repair traffic. These are neither Wi-Fi measurements nor predictions of the full engine’s throughput.
+
+**Integrity versus timing.** Each run sends 2,400 model packets, with a repeatable roughly 2% drop rule, one or two ticks of delivery delay and four consecutive sends suppressed for peer one. A gap at the two-tick deadline triggers an idealized repair one tick later, held during the forced outage. There is no limit on catch-up steps in this model. The same impairment trace repeats in each scene. Per scene, 50 packets dropped, six frames came from repairs, 12 of 2,400 peer ticks missed their deadline and the maximum miss was two ticks. Across all scenes **7,200/7,200 hashes matched**, with byte-identical final grids. That still leaves **36 missed tick deadlines**. Several consecutive misses can share a single visible freeze. It is a reason to test jitter and loss separately from correctness.
+
+**Cost of separating.** A second run measures one machine doing the grid step and digest, with all five tools in one dense room or one tool in each of five independent dense rooms. The median of three runs’ p50/p95/p99 times was **0.85/1.39/1.87 ms** together and **4.63/7.13/8.79 ms** split. These are single-worker full scans of 245,760 versus 1,228,800 cells, including the changing mix as the scene settles. Hardware was a virtualized x86-64 AMD EPYC 9V74, GCC 14.2, `-O3`, Zstandard 1.5.7. The five-room p99 ranged from 7.65 to 9.57 ms. No guard bands, physics solver, rendering, network or target laptops were measured. The result justifies an early split-room test.
+
+```sh
+cc -std=c17 -O3 -Wall -Wextra -Wpedantic pixelfall-probe.c -lzstd -o probe
+./probe
+./probe --cpu
+```
+
+Install the Zstandard development headers and library for the build. With unchanged source, the diagnostic grid digests in scene order are `778425f6448d3225`, `9e124464feed42e1` and `c1adf54bf9210009`. Timing varies. The code is a test fixture. Its fixed buffers, simplified particles, ideal repair channel and limited bounds are specific to this workload.
+
+### How to falsify the recommendation
+
+Use recordings from the same busy room for the next comparison. Keep a counterfactual encoder alongside the command stream in the test harness. Feed it a detached copy of the visible material and collision fields, use the true acknowledged baseline at that peer’s RTT, and account for fragmented packets and resends. If this stays inside the measured link budget at p99 while the replicated CPU step misses on a target laptop, a host stream becomes an attractive primary design for that hardware. Keep the benchmark even after choosing a model.
+
+## 4. Engine boundaries
+
+Keep one reusable simulation library. A replay file, a test harness and the live session all supply the same input to it. The listen server runs the simulation once and retains verified output for its own delayed view. It does not need a second local copy.
+
+```mermaid
+flowchart TD
+    A["Player inputs and one-shot actions"] --> H["Host selects frame t"]
+    L["Host Lua decisions from t−1"] --> H
+    H --> S["Host CPU step"]
+    S --> F["Sealed frame and digest"]
+    F --> R["Client CPU step in tick order"]
+    R --> V{"Digest matches?"}
+    V -->|Yes| P["Present verified tick"]
+    V -->|No| C["Hold last view and restore checkpoint"]
+    C --> R
+    S --> P
+    S --> L
+```
+
+| Component | Owns | Boundary to enforce |
+|---|---|---|
+| `pf_sim` in C17 | World pages, tiles, cells, deterministic queues, players, body masks and particles | Only a fixed tick and an ordered frame change the world. No sockets, real time, GPU or script callbacks in the cell loop. |
+| `pf_rigid` | Box2D adapter, collider cache, shape generation, stable body IDs | Build and mutate solver objects in stable order. Keep the solver behind a small interface so recorded body effects can replace it. |
+| `pf_session` | Authority, tick clock, input policy, history, checksums and checkpoint lifecycle | The same frame bytes feed replay, network and desync traces. |
+| `pf_net` | Datagram transport, pacing, repair requests and bulk transfers | Explicit byte encoding and bounded queues. The network thread never mutates a tile. |
+| `pf_view` | Local camera, textures, sound, cursor, optional presentation prediction | Reads immutable snapshots. Cosmetic randomness never affects simulation. |
+| Later, `pf_game` | Gameplay objects in [Flecs](https://github.com/SanderMertens/flecs), scripted decisions in [Lua](https://www.lua.org/manual/5.4/) | Give actors stable game IDs. Collect and sort system outputs. Only the host runs state-changing scripts. |
+
+A small interface is enough to get two processes going. An implementation may use arenas internally.
+
+```c
+/* Sketch. All types are engine-owned. Wire encoding is separate. */
+bool pf_seal(PfAuthority *, uint64_t tick, PfFrame *out);
+bool pf_step(PfWorld *, const PfFrame *, PfEvents *out);
+PfDigest pf_digest(const PfWorld *);
+bool pf_checkpoint(const PfWorld *, PfWriter *);
+bool pf_restore(PfReader *, PfWorld *staging);
+void pf_extract_view(const PfWorld *, PfRect view, PfView *out);
+```
+
+**Rendering.** First display a palette-indexed CPU texture in the simplest window available. For Vulkan, upload dirty rectangles through a ring of staging buffers, transition the sampled image correctly, and fence reuse of buffers still in flight. Keep a full-refresh path on camera jumps and recovery. For a 640 × 384 one-byte image, a full 60 Hz refresh is just 14.75 MB/s of local upload before padding. Profile this before building a tile atlas. See [Khronos synchronization examples](https://docs.vulkan.org/guide/latest/synchronization_examples.html).
+
+**Compute.** Start on the CPU to keep collision data, command execution, hashing and debugging in one place. A GPU [block cellular automaton](https://github.com/GelamiSalami/GPU-Falling-Sand-CA) can be an interesting later experiment. A different update order changes results. Compare identical rules or explicitly version the new rules, and include transfers, body interaction, checkpointing and verification in any speed comparison. Lighting and purely visual embers are lower-risk compute work.
+
+**Scripting.** After the networked prototype, let host Lua read a snapshot of tick t and emit bounded, typed commands for t+1 or later. Every simulation, including the host, consumes those commands exactly once. Restrict direct world writes. A script choosing to ignite oil emits one command. The C rules determine which adjacent cells catch fire. Store future scheduled simulation commands in shared state. Private script state belongs in a host save, outside the replica digest. UI scripts may run locally.
+
+## 5. Pixels, rigid bodies and tick order
+
+### Data and update rules
+
+Use signed world-cell coordinates with explicit floor division and positive local remainders. For example, x = −1 belongs to tile −1 at local x = 63. Start with a compact array per tile and one static material table. A four-byte trial cell has an 8-bit material, 8-bit flags, 8-bit temperature bucket and 8-bit material-specific life or fuel. Widen only the field that needs it. Use explicit byte order in files and hashes. Optional hot fields can live in separate arrays.
+
+| Representation | Owns actual material | Derived or temporary storage |
+|---|---|---|
+| Static terrain and loose cells | Tile array, one cell per coordinate | Dirty rectangles, material lookup tables, tick-local visited flags |
+| Fast droplets, sparks and debris | Sparse records with stable ID, material, fixed-point position, velocity and remaining life | Swept grid traversal and proposed deposit positions |
+| Rigid piece | Local material mask, stable ID and generation, pose, velocity, topology version and solver state | Raster occupancy mapping world cells to body ID and local pixel, mesh and render cache |
+| Actor | Stable ID, controller state, velocity, health and status | Render state, input samples and cosmetic effects |
+
+A material unit has **one owner**. Moving a droplet out of the grid clears its old cell. Rasterizing a body creates coverage information. It does not mint grid mass. Keep explicit counters for material added, converted, removed and displaced. Reset frame-local marks on every tick or use an epoch that cannot alias a sleeping tile on wrap. If skipping a dirty rectangle can change a future decision, that scheduling state must survive a restore.
+
+### One canonical tick
+
+1. **Fix the work set.** Resolve queued wakeups, deterministic active regions, staged page activations and sorted player actions. Take all inputs in the host’s declared order. Resolve simultaneous writes by a documented rule, e.g. first successful claim wins. Use previous confirmed body coverage for picking.
+2. **Apply edits.** Convert brush commands and explosions into clipped integer spans. A hit on a body maps to a local mask coordinate. Deduplicate multiple world hits on a single local pixel. Collect split requests. Queue secondary chains for the following tick in stable order to bound recursion.
+3. **Repair topology before it is used.** Split cut masks by four-neighbor connectivity. Mark terrain tiles whose load-bearing bits changed, including adjacent seams. Replace stale occupancy with coverage of the edited masks at the old poses. Store changes produced later in this tick that require another topology pass in an explicit next-tick queue.
+4. **Run cells.** Treat old body coverage as blocking while ordinary materials move. Scan solids and liquids bottom-up, gases top-down, with an alternating horizontal sweep. Move or swap exactly once, tagging both endpoints. Evaluate reactions in a specified pass, with deterministic conflict reduction. A continuing fire or timer must stay awake even if its picture is unchanged.
+5. **Couple to bodies.** Refresh required terrain colliders from the current solid field near swept body bounds. Sum drag, buoyancy and impact contributions in stable order. Advance Box2D once at fixed dt and fixed substep count. Rasterize new coverage. Displace newly covered loose cells into free neighbors or ballistic records. Keep static terrain intact on numerical overlap, record a diagnostic and resolve through collision handling.
+6. **Advance existing particles.** Trace a segment through crossed cells to avoid tunneling. Deposit at the last valid free cell, with stable ID order for collisions. Retain a blocked particle for a bounded retry and then use a specified fallback, such as a deterministic nearest-free search or a persistent spill queue. Start newly emitted particles next tick.
+7. **Commit.** Apply actor consequences, emit sorted events, close dirty sets and store all deferred work. Compute the digest before publishing. The host’s script layer may now read the completed result.
+
+The old coverage layer in step 4 is a proposed simplification of Purho’s lift-and-reinsert sequence. It prevents artificial leakage through stationary bodies. Test splashes, thin walls, rotating pieces and transient coverage holes. Keep visual interpolation out of collision queries.
+
+### Rigid bodies in a pixel world
+
+Use a pinned [Box2D C release](https://github.com/erincatto/box2d/releases) with the [3.2 snapshot API](https://box2d.org/documentation/group__snapshot.html) available for evaluation. Start with a single world and one solver worker. Choose a fixed world scale, e.g. 16 cells per metre, and test the minimum viable feature size. Route tiny components into particles. The first prototype needs a rectangle and a cut through its middle. Merged rectangles are simple collision shapes for this case.
+
+- **Fracture.** Flood-fill the remaining local mask. Order components by their first occupied local coordinate. Retain the old ID on the largest piece, with a fixed tie-break. Assign other IDs monotonically. Recompute mass, centroid and inertia. A fragment starts with parent angular velocity and linear velocity `v_parent + ω × (centre_fragment − centre_parent)`, before any explicit impulse. Reattach or drop constraints by the surviving local anchor. Test material accounting and momentum separately.
+- **General shapes.** Later trace contours with a fixed policy for diagonals and holes, simplify with a bounded tolerance, triangulate the filled region, then merge convex pieces within solver limits. Preserve the unsimplified material mask. Use neighbor samples and one owner per shared terrain edge. [Slow Rush’s contour experiments](https://www.slowrush.dev/news/bridging-physics-worlds/) show why this needs real collision tests.
+- **Rasterization.** Use fixed rounding for quantized pose-to-grid conversion, cell-center tests and stable tie-breaks. Separate what the solver owns from what the grid samples. If several masks cover a cell, resolve coverage by stable ID and log penetration. Never resample an already rotated mask to produce its next pose.
+- **Cache.** Invalidate terrain geometry on a changed solid bit, including support removed beneath sleeping bodies. Wake affected bodies. Keep a conservative fast-motion margin. Fire shading and moving water alone should not remesh terrain. Defer only geometry outside the reachable contact set.
+- **Replay.** Solver object creation order, floating-point settings, contact callbacks, event reduction and all mesh inputs must match. Disable fast math and contraction, pin precision, test builds against saved traces and keep one worker initially. Read [Catto on determinism](https://box2d.org/posts/2024/08/determinism/) alongside the newer [recording and replay documentation](https://box2d.org/documentation/recording.html). The latter includes internal solver state and has layout restrictions. Treat its snapshot support as experimental. A position/velocity dump alone loses contact and sleep history.
+
+### Making parallelism safe
+
+Start serial with the final traversal order, then parallelize equivalent work. For 64 × 64 tiles use four fixed phases indexed by `(floor_mod(tx, 2), floor_mod(ty, 2))`. Same-phase tile origins are at least 128 cells apart along one axis. A per-task footprint extended by up to 32 cells on each side is disjoint under half-open bounds. This applies to **all reads, writes and auxiliary memory**. A 32-cell move followed by another neighbor read may already exceed it. Begin with a much smaller bound.
+
+Freeze the phase work list. Give each task private wakeup lists, dirty bounds, particle proposals and impact sums. Merge by tile and source ID at barriers. Avoid racing on packed flags, adjacent row words, allocator order or shared metadata. Large explosions are a separate span pass. Long travel uses the particle path. Random choices use a counter-based function of seed, tick, global position, rule ID and draw index. Specify unsigned overflow, fixed-point rounding and ties. Test 1, 2, 4 and 8 workers with shuffled job submission. Serial and parallel digests must agree.
+
+## 6. Five cameras in one world
+
+**Simulation activity and camera visibility are separate.** Each replica derives activity from the same committed player positions and scheduled effects. Camera shake, monitor resolution, zoom, packet arrival and how fast the local disk loads are irrelevant to physics.
+
+1. Give each player a fixed simulation footprint with a guard band. Start with a tile-aligned 10 × 6 tile core and two tiles on each side. If a freely moving view straddles one more tile, reserve it or reduce the guaranteed visible area. The guard must cover the remaining camera offset, motion before the next activation and the longest permitted interaction. Add explicit swept paths for exceptional fast effects.
+2. Union all footprints, pending transfers, material fronts still allowed to run and reachable body bounds. Deduplicate by global tile coordinate. Assign no player ownership. A body that spans three tiles is still one object stepped once. Splitting and rejoining player groups simply changes this union.
+3. Use a resident 512 × 512 page as an optional storage unit containing 8 × 8 simulation tiles. Generate pristine pages from a versioned coordinate seed. Store changed pages in a keyed backing store with a revision and digest. Begin with a finite resident map. For huge coordinates, evaluate [Box2D large-world support](https://box2d.org/documentation/large-worlds.html) before adding multiple solver worlds.
+4. Wake the destination **before** a transfer across an active edge. For an unloaded page, stage its data and schedule an activation frame once ready. Hold the crossing consistently until activation. Never treat one machine’s missing data as empty cells. Large teleports use a ready barrier. Regular motion should prefetch well in advance.
+5. Keep abandoned hot tiles awake for a fixed grace period, e.g. 120 ticks. Sleep settled material immediately when safe. Beyond the grace period, freeze complete interactions together at a deterministic boundary, including pending particles and body dependencies. Close the frozen frontier to transfers until woken. Persist timers as remaining duration. A spreading fire can pause far away. Make this visible in the debug overlay. If uninterrupted off-screen propagation is required, benchmark an explicit additional frontier budget.
+6. Use the same deterministic priority and tie-break for optional distant work on every peer. Never throttle a particular replica’s nearby fire to save its frame rate. If the mandatory union cannot fit, fail the capacity test and change the architecture or a globally negotiated setting.
+
+**Capacity arithmetic.** One 14 × 10 tile footprint is 573,440 cells. Five disjoint footprints are 700 tiles or 2,867,200 cells. A four-byte array costs 10.94 MiB, an eight-byte array 21.88 MiB. A full sweep at 60 Hz is 172 million cell visits/s. This excludes padding for resident pages, extra activity, sparse records, solver data and history. A 512² page at four bytes per cell is 1 MiB. Even two identical active arrays can understate total memory substantially. Count active cells, touched cells, loaded bytes and checkpoint bytes separately.
+
+## 7. Wire protocol, playout and recovery
+
+### Authority and input
+
+Use a star with a listen server and up to four remote peers. Direct IP and port are sufficient. Start with [ENet](https://github.com/lsalzman/enet) and its [independently sequenced channels](https://github.com/lsalzman/enet/blob/master/docs/design.dox). No encryption, matchmaking, accounts, host migration or relay are in scope. On host departure, end the session cleanly. Check packet sizes, tick ranges, IDs, counts and decompressed lengths even on a trusted network.
+
+- Negotiate protocol revision, simulation build fingerprint, material and script hashes, world generation version, tick rate, solver build and precision, seed and session epoch. Reject incompatible peers before allocating world state. Assign each player a stable slot plus generation.
+- For tick t the host accepts inputs until a fixed deadline. It runs its own player through the same policy. Use the freshest eligible continuous sample for each slot, keep the previous held state for at most two missed ticks, then neutralize. Never synthesize a new jump, cut or cast from a repeated held state.
+- One-shot actions carry a monotonically increasing ID per slot generation. Retain until explicitly accepted or rejected. Deduplicate both original and retransmitted copies, and move a late valid first arrival to the next open tick if within the agreed age limit. Reject stale actions explicitly. Resolve simultaneous actions in slot, then action-ID order. Host decisions never rewrite a sealed past.
+- A host frame contains all effective inputs, accepted actions, host-only commands and ordered lifecycle changes. Deterministic simulation results such as fire spread do not also arrive as commands. For a chain reaction, choose a single owner of the decision. Log frame t even if empty.
+
+### Logical messages
+
+Use little-endian fixed-width fields with explicit lengths, a session epoch and monotonic sequence numbers. Keep simulation ticks 64-bit, use slot generations for reconnects and reject stale epochs. The table specifies semantics for the engine, separate from the compact probe format.
+
+| Channel | Typical payload | Delivery |
+|---|---|---|
+| 0 · control | Hello, readiness, roster assignment, clock samples, pause or resume negotiation | Reliable ordered for lifecycle. Time-sensitive probes may use a dedicated unreliable path. Physics changes still require a tick frame. |
+| 1 · input | Target tick, sample sequence, quantized axes and aim, held bits, unacknowledged action IDs, highest contiguous verified tick | Unreliable sequenced at 60 Hz with recent samples repeated. Retry outstanding one-shots until resolved. |
+| 2 · frames | Latest sealed frames, tick, selected input sequences, effective actions, extra commands and post-step digest | Unreliable sequenced with rolling redundancy. Begin with current plus previous two complete frames. Process embedded ticks in ascending order. |
+| 3 · repairs | Missing range request, exact immutable frames, larger command blocks and their content IDs | Reliable delivery independent of checkpoints. Reject conflicting copies. |
+| 4 · bulk | Checkpoint manifest, compressed blocks, changed page revisions, integrity data | Reliable, split into bounded blocks and paced below live traffic. Include an epoch and checkpoint ID on every block. |
+
+Independent channels still compete for link capacity. Give fresh frames and input a reserved send budget. Aim for datagrams around or below 1,200 bytes **including transport framing**, measure actual packets and avoid IP fragmentation. Serialize a whole new frame first, then only as much redundancy as fits. Put oversize content on the repair path by ID, reserve an activation tick and stage in advance where possible. A client missing any constituent waits for completion. Enforce per-tick script budgets and deterministic overflow queues. Avoid relying on a large all-or-nothing unreliable payload. See [packet fragmentation and reassembly](https://gafferongames.com/post/packet_fragmentation_and_reassembly/).
+
+As an engineering allowance, a 24-byte envelope and three 128-byte frames cost 408 bytes per peer per tick. Four copies at 60 Hz cost about 0.78 Mbit/s application downlink. A 64-byte uplink per peer per tick adds 0.12 Mbit/s. Record repairs, headers and checkpoints separately. The measured radio path, especially with a wireless host, matters more than nominal router speed.
+
+### Timing and perceived latency
+
+Call the host cutoff for simulation tick t **H(t)**. Its period is 16.67 ms. Estimate the host clock with repeated ping/echo timestamps and smooth the offset using low-RTT samples. Never vary the physics timestep to track the clock. Initial settings are one tick of input lead and two ticks of presentation delay.
+
+| Time relative to H(t) | Work |
+|---|---|
+| About −16.7 ms | Sample and send input for t. Update the local cursor and aim immediately. |
+| 0 | Close t, decide missing input, advance the host. |
+| Example +8 ms | Host finishes, hashes, stores and transmits the sealed result. |
+| Example +13 ms | A receiving peer has the frame after 5 ms of one-way transit. It simulates and verifies immediately. |
+| Example +21 ms | Client has finished an 8 ms step, leaving about 12 ms of slack. |
+| +33.3 ms | All displays, host included, target t. Present only if verified. |
+
+This schedule costs roughly **50–67 ms from input to the scheduled view**, depending on sample phase, plus display latency and any misses. The numbers above illustrate one tick. At 12 ms per machine and 10 ms transit the same schedule already misses. Measure the joint distribution `host step + send queue + delivery + client step`. If it is too tight, send the finalized input vector at cutoff while the host simulates, then a small verification digest on completion. Clients may compute in parallel, but still wait for the digest before publish.
+
+For missing t, buffer future frames, request the gap as soon as it becomes evident, and retry before the history expires. Do not block the host on that client. Hold its last verified view for a short gap. Catch up by stepping every frame in order with a bounded work allowance and omitting intermediate draws. For a longer gap show an explicit resync state and neutralize the affected player. Never let an unverified client commit interactions. Consider a coordinated pause on sustained overload during private co-op.
+
+If needed, use [player-only prediction and reconciliation](https://www.gabrielgambetta.com/client-side-prediction-server-reconciliation.html) for the local avatar against the last confirmed collision field. Keep the prediction in a presentation copy. Predicting a hole, a fragment, an item pickup or a flame that can damage someone would undermine the consistency goal. [Interpolate](https://gafferongames.com/post/snapshot_interpolation/) remote actors only between compatible verified states. A topology change is a hard boundary. At fracture, display the matching masks and terrain atomically.
+
+### A concrete collision between inputs
+
+At tick 419 the beam straddles x = 63 and 64, a tile seam. Player two cuts the only pixel connecting its two halves at x = 63. Player four ignites the same pixel. The host accepts both attempts in slot order for tick 420. The cut removes the connection. Ignition sees air and has no effect. The fracture pass creates two pieces once. The solver steps them, displaced water enters the droplet queue and everyone hashes the resulting state.
+
+One peer misses the tick 420 packet. The packet for 421 contains both frames. It first executes 420 locally, checks its digest, then executes 421. A repeated cut with the same action ID causes no second edit. If 420 is still unavailable at its deadline, that peer briefly holds 419. A peer that substitutes a guessed ignition could create a permanent, spreading discrepancy. Include this sequence as a regression fixture.
+
+### Verification and repair
+
+**Hash what affects the future.** Start with a full canonical serialization in tests. For production, update digests for changed tiles and fold them into a stable tree keyed by world coordinate. Include cold page revision roots, player state, sorted bodies and masks, solver continuation state, particles, queue order, pending commands, dirty work that affects outcomes, counters, allocator IDs and RNG state. Exclude pointers, padding, cosmetic data, local clocks, network acknowledgments and render caches. Compare matching tick numbers. Periodically recompute from scratch to catch missed invalidations. A fast 128-bit digest is sufficient for diagnostics. Maintain subsystem and per-tile digests to locate the first difference.
+
+**Fast repair** uses the exact missing frames from a bounded host history, initially 600 ticks. A newer frame never substitutes for a gap. When a duplicate has the same tick and different bytes, preserve both versions and fail the session test.
+
+**For divergence, late join or expired history**, use a consistent checkpoint and subsequent frames, as in [Factorio’s background catch-up](https://factorio.com/blog/post/fff-149). For the first finite-room prototype allow a short explicit group pause.
+
+1. After completing tick K, capture the entire necessary world state at one boundary. Include schema, build, seed, K, page manifest, active and frozen contents or verified content references, pending effects, stable ID mappings and a compatible solver snapshot. A local camera crop is insufficient. Initially copy a finite world. Later use immutable page versions and asynchronous compression.
+2. Transfer individually checked, bounded blocks. Buffer frames K+1 onward while receiving. New clients remain spectators. Pin the needed log or abandon that attempt and issue a newer checkpoint if budget is exceeded.
+3. Restore into a separate staging world. Reinstall host-independent callbacks, task hooks and body mappings. Box2D snapshots are layout-specific and omit application user data. Validate the solver and complete digest at K. Discard the staging world on any restore error.
+4. Replay the contiguous suffix faster than real time until caught up. Verify, atomically swap, then schedule a future activation frame. If the machine cannot catch up, pause together or decline admission. If the same trace fails twice at the same tick, stop retrying and preserve a reproducible failure case.
+
+Retain recent frames, the first differing tick, build flags, page and body digests, scene seed and the first mismatching field. A single-tile patch at the present tick is unsafe after a divergence has already moved a neighboring body. Repair the complete dependent state or replay from an earlier clean boundary.
+
+## 8. Failure modes and alternatives
+
+| Failed experiment | First action | Larger change only if required |
+|---|---|---|
+| Same replay, different results | Find the first differing phase. Check a missing wakeup, unordered iteration, RNG consumption, float settings, collider order or ID reuse. | If isolated to the solver, adopt the host-owned rigid bridge below. |
+| Only separated players miss deadlines | Profile active counts, tile cost, hash time, contact rebuilds and actor update time. Exploit disjoint jobs and sleep. | Move to regional replicas if the host can still simulate the union. |
+| Host also misses the five-region budget | Reduce unnecessary work, simplify contacts, bound far-off activity and test the revised workload. | Negotiate a lower common tick rate or smaller activity radius openly. Moving work off clients alone cannot fix host overload. |
+| Correct hashes but visible freezes | Plot arrival slack, burst lengths, airtime, queue delay and solver spikes. Pace repairs, send inputs ahead of digest and tune the playout buffer. | Add limited presentation prediction. Full rollback needs measured save, restore and replay headroom. |
+| Frequent giant frames | Replace per-cell script edits with compact typed operations, pre-stage new masks, inspect one-shot retries. | Compare a budgeted state stream for the affected subsystem. |
+
+### Escape route A · Host-owned rigid solver
+
+Keep the exact integer grid on every replica. Run Box2D only on the host. At the defined coupling barrier the host produces an ordered record of every grid-relevant body change, including topology version, mask edits or split membership, quantized pose, occupancy conflict consequences and impulses or ejection decisions that clients cannot derive. Feed the host grid through **the same encoded and decoded records**. Include previous pose and velocities when a swept interaction depends on them. Clients cannot use interpolated geometry for any material decision.
+
+Choose one producer for each consequence. If identical stamped poses and masks derive displaced cells deterministically, omit the explicit displacement list. Otherwise transmit it and disable local derivation. Remove private solver internals from the shared digest and keep them in the host save. At 100 changed bodies × 24 bytes × 60 Hz × 4 clients the raw motion alone is 4.61 Mbit/s before redundancy, masks and bursts. Treat this as a budget test. Pose deltas, sleep and compact IDs matter.
+
+### Escape route B · Regional replication
+
+If only clients fail the CPU test, keep the host authoritative over all active tiles. First partition only **provably isolated** groups. A closed simulation island here means no cross-boundary reads, writes, sweeps, pending effects or interacting bodies during the guaranteed interval. Each subscriber receives the entire island’s checkpoint, commands and hashes. Unsubscribed regions continue on the host. Keep global effects and player metadata in a separate ordered stream.
+
+Before islands can interact, prefetch their union at a common tick and replay to a scheduled merge barrier. A body crossing the seam, fast particle or remote terrain operation invalidates isolation. Guard width must cover maximum propagation over the preload interval plus the read halo. For unbounded operations schedule a barrier or deliver exact host state. If preparation fails, hold the crossing coherently. Camera cropping alone is incorrect for a continuous fluid.
+
+For less capable clients, a separate fallback is host-simulated, view-specific state streaming. Send material, collision-relevant flags, visual heat and compatible entity/mask versions for one presentation tick. Encode changed subtiles with a bitmap, runs, XOR or full replacement, selected by measured size. Delta against a **per-peer acknowledged baseline** with a base revision and target revision. Replace stale baselines, repeat final changes until acknowledged, and stage related body/terrain changes as one transaction. Prioritize hazards and contact zones, then age other updates to avoid starvation. See [snapshot compression](https://gafferongames.com/post/snapshot_compression/) and [state synchronization](https://gafferongames.com/post/state_synchronization/). Re-run the busy-scene bandwidth and latency gates before adopting it.
+
+**Recommendation.** Build the shared command path first. It produces useful debugging infrastructure under every fallback. The decisive capacity test is the five-region replay with a breaking body on the slowest intended machine. If it passes, distributed region ownership and continuous pixel streaming have bought nothing essential for this LAN game.
+
