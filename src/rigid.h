@@ -18,7 +18,7 @@ typedef struct {
 typedef struct {
     unsigned id, pixels, revision;
     float x, y, sine, vx, vy, omega; // local origin in cells, velocity in m/s and rad/s
-    bool awake;
+    bool awake, background;
 } PieceInfo;
 
 typedef struct {
@@ -27,6 +27,7 @@ typedef struct {
 
 typedef struct {
     PropRect bounds;
+    bool background;
     int rim; // Boat floor thickness, side thickness and side height, or zero for solid props.
 } PropShape;
 
@@ -35,6 +36,12 @@ typedef struct {
 PropShape rigid_shape(Input input);
 static inline bool rigid_filled(PropShape shape, int x, int y) {
     return y >= shape.rim || x < shape.rim || x >= shape.bounds.width - shape.rim;
+}
+
+// Placement checks use the same grid rules in the viewer and the solver.
+// The caller checks overlap with other props separately.
+static inline bool rigid_can_place(PropShape shape, uint8_t cell) {
+    return cell == AIR || (shape.background && (cell == WATER || cell == OIL));
 }
 
 // Blocked placements are no-ops. False on solver setup or storage failure.
@@ -61,7 +68,12 @@ bool rigid_piece(const World *w, int index, PieceInfo *info);
 // Grid integration requires an open solver. Cell coordinates are in bounds,
 // except a dig brush center may extend below the room. The brush radius is
 // at most MAX_RADIUS. Coverage is never grid mass. Draw into a view copy.
+// Players and liquids see foreground only. rigid_at includes both layers.
+uint8_t rigid_foreground_at(const World *w, int x, int y);
 uint8_t rigid_at(const World *w, int x, int y);
+static inline uint8_t rigid_at_for(const World *w, int x, int y, uint8_t material) {
+    return material == GRAIN || material == WOOD ? rigid_at(w, x, y) : rigid_foreground_at(w, x, y);
+}
 // Are both in-bounds row-major cell indices covered by the same piece?
 bool rigid_same_piece(const World *w, int a, int b);
 // During displacement, must this material avoid the previous footprint?
@@ -69,8 +81,9 @@ bool rigid_blocks_wake(const World *w, int x, int y, uint8_t material);
 // Retain hit testing for the displayed tick. Airborne drops are visible but
 // don't block placement. Only free props can be picked up.
 typedef struct {
-    uint64_t pickable[CELLS / 64], airborne[CELLS / 64];
-    // One-based position in a repeating 16 x 8 wood texture. Zero off props.
+    uint64_t pickable[CELLS / 64], airborne[CELLS / 64], background[CELLS / 64];
+    // One-based position in a repeating 16 x 8 wood texture on either layer.
+    // A marked background pixel with zero grain is burning.
     uint8_t grain[CELLS];
 } RigidOverlay;
 static inline bool rigid_marked(const uint64_t bits[CELLS / 64], int x, int y) {

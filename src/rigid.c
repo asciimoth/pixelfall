@@ -27,7 +27,7 @@ typedef struct {
     uint8_t mask[PIXELS];
     // Half-open bounds of surviving pixels in the original local frame.
     int left, top, right, bottom;
-    bool dirty;
+    bool dirty, background;
     int draft, torque; // Support and moment at the last solve, for waking on changes.
     // Tick scratch, overwritten before each solve.
     b2WorldTransform previous;
@@ -64,6 +64,7 @@ struct Rigid {
     RigidStats stats;
     // Zero or 1 + piece index * PIXELS + local pixel. Only clear touched cells.
     int map[CELLS], touched[CELLS], used;
+    int foreground; // Foreground samples precede all background samples in touched[].
     // Positive owner (index + 1) at the old pose, negative on the swept path.
     int path[CELLS];
     // First swept pixel to touch each exposed mobile cell this tick.
@@ -71,9 +72,14 @@ struct Rigid {
     b2ContactData contacts[CONTACTS];
 };
 
-static void rectangle(b2BodyId body, int x, int y, int width, int height) {
+enum { TERRAIN = 1, FOREGROUND = 2, BACKGROUND = 4 };
+
+static void rectangle(b2BodyId body, int x, int y, int width, int height, int category) {
     b2ShapeDef def = b2DefaultShapeDef();
     def.updateBodyMass = false;
+    def.filter.categoryBits = category;
+    if (category == BACKGROUND)
+        def.filter.maskBits = TERRAIN;
     b2Vec2 center = {(x + 0.5f * width) / SCALE, (y + 0.5f * height) / SCALE};
     b2Polygon box =
         b2MakeOffsetBox(0.5f * width / SCALE, 0.5f * height / SCALE, center, b2Rot_identity);
@@ -82,7 +88,7 @@ static void rectangle(b2BodyId body, int x, int y, int width, int height) {
 
 // Consume maximal horizontal runs, extending down through complete rows.
 // Both terrain and body masks use this exact fixture creation order.
-static void fit(b2BodyId body, bool *solid, int width, int height) {
+static void fit(b2BodyId body, bool *solid, int width, int height, int category) {
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x) {
             if (!solid[y * width + x])
@@ -101,7 +107,7 @@ static void fit(b2BodyId body, bool *solid, int width, int height) {
                     solid[bottom * width + col] = false;
                 ++bottom;
             }
-            rectangle(body, x, y, end - x, bottom - y);
+            rectangle(body, x, y, end - x, bottom - y, category);
         }
 }
 
@@ -144,10 +150,10 @@ bool rigid_open(World *w) {
     // The grid has implicit rock beyond all four room boundaries.
     b2BodyDef wall = b2DefaultBodyDef();
     b2BodyId bounds = b2CreateBody(r->solver, &wall);
-    rectangle(bounds, -1, 0, 1, ROOM_H);
-    rectangle(bounds, ROOM_W, 0, 1, ROOM_H);
-    rectangle(bounds, 0, -1, ROOM_W, 1);
-    rectangle(bounds, 0, ROOM_H, ROOM_W, 1);
+    rectangle(bounds, -1, 0, 1, ROOM_H, TERRAIN);
+    rectangle(bounds, ROOM_W, 0, 1, ROOM_H, TERRAIN);
+    rectangle(bounds, 0, -1, ROOM_W, 1, TERRAIN);
+    rectangle(bounds, 0, ROOM_H, ROOM_W, 1, TERRAIN);
     init_terrain(r, w);
     w->rigid = r;
     return true;
@@ -190,7 +196,7 @@ static void create(Rigid *r, Piece *p, b2WorldTransform pose, b2Vec2 v, float om
     piece_bounds(p);
     for (int i = 0; i < p->width * p->height; ++i)
         solid[i] = p->mask[i] != AIR;
-    fit(p->body, solid, p->width, p->height);
+    fit(p->body, solid, p->width, p->height, p->background ? BACKGROUND : FOREGROUND);
     b2Body_UpdateMassFromShapes(p->body);
     b2Body_SetLinearVelocity(p->body, v);
     b2Body_SetAngularVelocity(p->body, omega);
@@ -266,7 +272,7 @@ static void terrain(World *w) {
         bool solid[TILE * TILE];
         for (int i = 0; i < TILE * TILE; ++i)
             solid[i] = (tile->solid[i / TILE] >> (i % TILE)) & 1;
-        fit(tile->body, solid, TILE, TILE);
+        fit(tile->body, solid, TILE, TILE, TERRAIN);
         ++r->stats.builds;
     }
 }
@@ -281,6 +287,17 @@ uint8_t rigid_at(const World *w, int x, int y) {
     return c ? *c : AIR;
 }
 
+static int foreground_code(const Rigid *r, int pos) {
+    int code = r->map[pos];
+    return code && r->pieces[(code - 1) / PIXELS].background ? 0 : code;
+}
+
+uint8_t rigid_foreground_at(const World *w, int x, int y) {
+    const Rigid *r = w->rigid;
+    int code = foreground_code(r, y * ROOM_W + x) - 1;
+    return code < 0 ? AIR : r->pieces[code / PIXELS].mask[code % PIXELS];
+}
+
 bool rigid_same_piece(const World *w, int a, int b) {
     const int *map = w->rigid->map;
     return map[a] && map[b] && (map[a] - 1) / PIXELS == (map[b] - 1) / PIXELS;
@@ -289,7 +306,10 @@ bool rigid_same_piece(const World *w, int a, int b) {
 bool rigid_blocks_wake(const World *w, int x, int y, uint8_t material) {
     const Rigid *r = w->rigid;
     int owner = r->path[y * ROOM_W + x];
-    return owner > 0 && r->pieces[owner - 1].surrounding != material;
+    if (owner <= 0)
+        return false;
+    const Piece *p = &r->pieces[owner - 1];
+    return p->background ? material == GRAIN : p->surrounding != material;
 }
 
 static bool taken(const State *s, unsigned id) {
@@ -299,11 +319,25 @@ static bool taken(const State *s, unsigned id) {
     return false;
 }
 
+// The grab outline and the host's hit test agree on which cells reveal a prop.
+static bool visible(const Piece *p, uint8_t cell) {
+    return !p->background || cell == AIR || cell == WATER;
+}
+
 void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
     const Rigid *r = w->rigid;
     memset(overlay, 0, sizeof *overlay);
     if (!r)
         return;
+    for (int i = 0; i < r->state.drops.count; ++i) {
+        const Drop *d = &r->state.drops.items[i];
+        uint8_t *c = &cells[sim_tile(d->x, d->y)][sim_index(d->x, d->y)];
+        if (*c == AIR && !rigid_foreground_at(w, d->x, d->y)) {
+            int pos = d->y * ROOM_W + d->x;
+            overlay->airborne[pos / 64] |= UINT64_C(1) << (pos % 64);
+            *c = d->material;
+        }
+    }
     // Rasterization groups the touched cells by piece.
     unsigned previous = 0;
     bool pickable = false;
@@ -311,25 +345,26 @@ void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
         int pos = r->touched[i], x = pos % ROOM_W, y = pos / ROOM_W;
         int code = r->map[pos] - 1;
         const Piece *p = &r->pieces[code / PIXELS];
+        uint8_t *cell = &cells[sim_tile(x, y)][sim_index(x, y)];
+        if (!visible(p, *cell))
+            continue;
         if (previous != p->id) {
             previous = p->id;
             pickable = !taken(&r->state, p->id);
         }
         if (pickable)
             overlay->pickable[pos / 64] |= UINT64_C(1) << (pos % 64);
-        // The original mask coordinates survive both rotation and fracture.
         int local = code % PIXELS;
-        overlay->grain[pos] = 1 + (local % p->width) % 16 + (local / p->width) % 8 * 16;
-        cells[sim_tile(x, y)][sim_index(x, y)] = p->mask[local];
-    }
-    for (int i = 0; i < r->state.drops.count; ++i) {
-        const Drop *d = &r->state.drops.items[i];
-        uint8_t *c = &cells[sim_tile(d->x, d->y)][sim_index(d->x, d->y)];
-        if (*c == AIR) {
-            int pos = d->y * ROOM_W + d->x;
-            overlay->airborne[pos / 64] |= UINT64_C(1) << (pos % 64);
-            *c = d->material;
+        if (p->background) {
+            // Keep the liquid in the view grid so it can be blended over this pixel.
+            overlay->background[pos / 64] |= UINT64_C(1) << (pos % 64);
+            if (p->mask[local] >= FIRE)
+                continue;
+        } else {
+            *cell = p->mask[local];
         }
+        // The original mask coordinates survive both rotation and fracture.
+        overlay->grain[pos] = 1 + (local % p->width) % 16 + (local / p->width) % 8 * 16;
     }
 }
 
@@ -408,9 +443,9 @@ enum RasterPass { BEFORE_STEP, SWEEP, FINAL_POSE, RESTORE };
 // pixels. Never rotate a raster from the preceding tick.
 static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass pass) {
     bool final = pass != SWEEP;
-    bool sweep = pass == SWEEP || pass == FINAL_POSE;
     Rigid *r = w->rigid;
     Piece *p = &r->pieces[index];
+    bool sweep = !p->background && (pass == SWEEP || pass == FINAL_POSE);
     enum { Q = 256, ROT = 16384 };
     int ox = (int)roundf(pose.p.x * SCALE * Q), oy = (int)roundf(pose.p.y * SCALE * Q);
     int c = (int)roundf(pose.q.c * ROT), s = (int)roundf(pose.q.s * ROT);
@@ -439,14 +474,19 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
             uint8_t cell = w->cells[sim_tile(x, y)][sim_index(x, y)];
             // After the solve, heat_grid can turn overlapping wood into fire.
             // Restore its original priority until the next terrain refit.
-            if (cell == ROCK || cell == WOOD || cell == FUSE || r->map[pos] ||
+            if (cell == ROCK || cell == WOOD || (cell == FUSE && !p->background) || r->map[pos] ||
                 ((cell == GRAIN || pass == RESTORE) && terrain_at(r, x, y))) {
-                r->stats.overlaps += final;
+                // Overlap between layers or two background props is intentional.
+                r->stats.overlaps += final && !(p->background && r->map[pos]);
                 continue;
             }
             int code = 1 + index * PIXELS + local;
-            if (!final && !r->path[pos])
-                r->path[pos] = -(index + 1);
+            if (!final) {
+                // A foreground sweep can carry liquid through an old background pose.
+                int old = r->path[pos];
+                if (!old || (old > 0 && !p->background && r->pieces[old - 1].background))
+                    r->path[pos] = -(index + 1);
+            }
             if (sweep && cell && cell != GRAIN) {
                 if (cell == WATER || cell == OIL) {
                     if (!r->impact[pos] && exposed(w, x, y)) {
@@ -468,11 +508,41 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
         }
 }
 
+static void sweep_piece(World *w, int i, b2WorldTransform b) {
+    const Piece *p = &w->rigid->pieces[i];
+    b2WorldTransform a = p->previous;
+    // Background sweeps only need the path for lifting loose sand.
+    if (p->background && b.p.y >= a.p.y && a.q.s == b.q.s && a.q.c == b.q.c)
+        return;
+    // In addition to solver CCD against solid fixtures, sample the
+    // moving mask along its translation and rotation for loose matter.
+    float travel = b2Distance(a.p, b.p) * SCALE;
+    float turn = fabsf(a.q.c - b.q.c) + fabsf(a.q.s - b.q.s);
+    int steps = 1 + (int)(2 * travel + 4 * turn * (p->width + p->height));
+    for (int k = 1; k < steps; ++k) {
+        float t = (float)k / steps;
+        b2WorldTransform pose = {b2LerpPos(a.p, b.p, t), b2NLerp(a.q, b.q, t)};
+        raster(w, i, pose, SWEEP);
+    }
+}
+
 static void stamp(World *w, enum RasterPass pass) {
     Rigid *r = w->rigid;
     clear_map(r);
-    for (int i = 0; i < r->state.count; ++i)
-        raster(w, i, b2Body_GetTransform(r->pieces[i].body), pass);
+    // One map serves both layers. Foreground wins even when spawned later.
+    for (int layer = 0; layer < 2; ++layer) {
+        for (int i = 0; i < r->state.count; ++i) {
+            Piece *p = &r->pieces[i];
+            if (p->background != layer)
+                continue;
+            b2WorldTransform pose = b2Body_GetTransform(p->body);
+            if (pass == FINAL_POSE)
+                sweep_piece(w, i, pose);
+            raster(w, i, pose, pass);
+        }
+        if (!layer)
+            r->foreground = r->used;
+    }
 }
 
 PropShape rigid_shape(Input input) {
@@ -480,7 +550,9 @@ PropShape rigid_shape(Input input) {
     int rim = input.tool == SPAWN_BOAT ? (radius + 1) / 2 : 0;
     int width = input.tool == SPAWN_BOX ? radius : 8 * radius;
     int height = rim ? 2 * rim : radius;
-    return (PropShape){{input.x - width / 2, input.y - height / 2, width, height}, rim};
+    return (PropShape){{input.x - width / 2, input.y - height / 2, width, height},
+                       (input.controls & BACKGROUND_PROP) != 0,
+                       rim};
 }
 
 static bool fits(const World *w, PropShape shape) {
@@ -489,9 +561,15 @@ static bool fits(const World *w, PropShape shape) {
         b.x > ROOM_W - b.width || b.y < 0 || b.y > ROOM_H - b.height)
         return false;
     for (int y = 0; y < b.height; ++y)
-        for (int x = 0; x < b.width; ++x)
-            if (rigid_filled(shape, x, y) && sim_at(w, b.x + x, b.y + y) != AIR)
+        for (int x = 0; x < b.width; ++x) {
+            if (!rigid_filled(shape, x, y))
+                continue;
+            int col = b.x + x, row = b.y + y;
+            uint8_t cell = shape.background ? w->cells[sim_tile(col, row)][sim_index(col, row)]
+                                            : sim_at(w, col, row);
+            if (!rigid_can_place(shape, cell))
                 return false;
+        }
     return true;
 }
 
@@ -530,7 +608,10 @@ static Piece *add(World *w, PropShape shape, float vy, float omega) {
         return NULL;
     PropRect b = shape.bounds;
     Piece *p = &r->pieces[r->state.count++];
-    *p = (Piece){.width = b.width, .height = b.height, .id = ++r->state.next};
+    *p = (Piece){.width = b.width,
+                 .height = b.height,
+                 .id = ++r->state.next,
+                 .background = shape.background};
     for (int y = 0; y < b.height; ++y)
         for (int x = 0; x < b.width; ++x)
             if (rigid_filled(shape, x, y)) {
@@ -559,7 +640,7 @@ bool rigid_spawn(World *w, Input input) {
 }
 
 bool rigid_add(World *w, int x, int y, int width, int height, float vy, float omega) {
-    PropShape shape = {{x, y, width, height}, 0};
+    PropShape shape = {.bounds = {x, y, width, height}};
     if (!w->rigid || w->tick || !fits(w, shape) || !(fabsf(vy) <= MAX_SPEED && fabsf(omega) <= 20))
         return false;
     if (!add(w, shape, vy, omega))
@@ -619,6 +700,7 @@ static bool fracture(Rigid *r, int index) {
         Piece *child = k == largest ? p : &r->pieces[s->count++];
         *child = (Piece){.width = parent.width,
                          .height = parent.height,
+                         .background = parent.background,
                          .pixels = sizes[k],
                          .id = k == largest ? parent.id : ++s->next,
                          .revision = parent.revision + 1};
@@ -796,7 +878,8 @@ static void pull(const Piece *p, Grip g) {
     b2Body_ApplyLinearImpulse(body, b2MulSV(0.5f * mass, delta), point, true);
 }
 
-static void manipulate(Rigid *r, const Frame *frame) {
+static void manipulate(World *w, const Frame *frame) {
+    Rigid *r = w->rigid;
     State *s = &r->state;
     // Release before picking. A numbered release can include a final flick
     // even when SDL delivered both button events in the same poll.
@@ -822,7 +905,8 @@ static void manipulate(Rigid *r, const Frame *frame) {
         if (code < 0)
             continue;
         const Piece *p = &r->pieces[code / PIXELS];
-        if (!taken(s, p->id)) {
+        uint8_t cell = w->cells[sim_tile(in.x, in.y)][sim_index(in.x, in.y)];
+        if (visible(p, cell) && !taken(s, p->id)) {
             s->grips[i] = (Grip){p->id, code % PIXELS, in.x, in.y};
             pull(p, s->grips[i]);
         }
@@ -852,7 +936,7 @@ bool rigid_prepare(World *w, const Frame *frame) {
     s->count = kept;
     r->stats.build_ms += b2GetMilliseconds(start);
     stamp(w, BEFORE_STEP);
-    manipulate(r, frame);
+    manipulate(w, frame);
     return true;
 }
 
@@ -1020,12 +1104,11 @@ static Support measure_support(const World *w, int index, int start, int end) {
 static void water_force(const World *w) {
     Rigid *r = w->rigid;
     int next = 0;
-    for (int i = 0; i < r->state.count; ++i) {
-        int start = next;
-        while (next < r->used && covers(r, i, r->touched[next]))
+    while (next < r->foreground) {
+        int start = next++;
+        int i = (r->map[r->touched[start]] - 1) / PIXELS;
+        while (next < r->foreground && covers(r, i, r->touched[next]))
             ++next;
-        if (start == next)
-            continue;
         Support s = measure_support(w, i, start, next);
         // A receding pool can still coat both ends of a rising piece.
         int limit = 10 * s.volume * s.supported / s.bottom;
@@ -1109,7 +1192,7 @@ static bool splash(World *w, int pos, int code) {
         int a = x + side * offset, b = y - 1;
         if ((unsigned)a >= ROOM_W || w->cells[sim_tile(a, b)][sim_index(a, b)] != AIR)
             break;
-        int owner = r->map[b * ROOM_W + a];
+        int owner = foreground_code(r, b * ROOM_W + a);
         if (owner && (owner - 1) / PIXELS != code / PIXELS)
             break;
         if (owner || offset < abs(vx) / 2)
@@ -1130,10 +1213,14 @@ static void lift_stack(World *w, int pos) {
     Rigid *r = w->rigid;
     int owner = 1 + (r->map[pos] - 1) / PIXELS;
     int old = pos + ROOM_W;
-    if (old >= CELLS || r->path[old] != -owner || r->map[old])
+    if (old >= CELLS || r->path[old] != -owner)
         return;
-    while (old < CELLS && r->path[old] == -owner && !r->map[old])
+    const Piece *p = &r->pieces[owner - 1];
+    while (old < CELLS && r->path[old] == -owner) {
+        if (p->background ? r->map[old] : foreground_code(r, old))
+            return;
         old += ROOM_W;
+    }
     if (old >= CELLS || r->path[old] != owner)
         return;
     while (pos >= ROOM_W && covers(r, owner - 1, pos - ROOM_W))
@@ -1141,22 +1228,24 @@ static void lift_stack(World *w, int pos) {
     int x = pos % ROOM_W, floor = pos / ROOM_W, from = old / ROOM_W;
     // Liquid surrounding a submerged body can circulate into its wake.
     // Lifting it as cargo would raise the entire column to the surface.
-    uint8_t surrounding = r->pieces[owner - 1].surrounding;
     int top = from;
     while (top > 0) {
-        if (top <= floor && r->map[(top - 1) * ROOM_W + x])
-            break;
         uint8_t c = w->cells[sim_tile(x, top - 1)][sim_index(x, top - 1)];
-        if (c == surrounding || (c != GRAIN && c != WATER && c != OIL))
+        if (top <= floor && rigid_at_for(w, x, top - 1, c))
+            break;
+        bool liquid = c == WATER || c == OIL;
+        if (c == p->surrounding || (c != GRAIN && (!liquid || p->background)))
             break;
         --top;
     }
     if (top == from)
         return;
     int rise = from - floor;
-    for (int y = top - rise; y < top; ++y)
-        if (y < floor && sim_at(w, x, y) != AIR)
+    for (int y = top - rise; y < top && y < floor; ++y) {
+        uint8_t cargo = w->cells[sim_tile(x, y + rise)][sim_index(x, y + rise)];
+        if (sim_at_for(w, x, y, cargo) != AIR)
             return;
+    }
     for (int y = top; y < from; ++y) {
         uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
         r->impact[y * ROOM_W + x] = 0;
@@ -1188,7 +1277,8 @@ static bool displace(World *w) {
     for (int i = 0; i < r->used; ++i) {
         int pos = r->touched[i], x = pos % ROOM_W, y = pos / ROOM_W;
         uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
-        if ((c == WATER || c == OIL || c == GRAIN) && !particle_displace(w, drops, x, y))
+        if ((c == GRAIN || (i < r->foreground && (c == WATER || c == OIL))) &&
+            !particle_displace(w, drops, x, y))
             return false;
     }
     // Displacement can raise the waterline around the impact. Follow only
@@ -1228,22 +1318,7 @@ bool rigid_step(World *w) {
         int pos = r->touched[i];
         r->path[pos] = 1 + (r->map[pos] - 1) / PIXELS;
     }
-    clear_map(r);
-    for (int i = 0; i < s->count; ++i) {
-        const Piece *p = &r->pieces[i];
-        b2WorldTransform a = p->previous, b = b2Body_GetTransform(p->body);
-        // In addition to solver CCD against solid fixtures, sample the
-        // moving mask along its translation and rotation for loose matter.
-        float travel = b2Distance(a.p, b.p) * SCALE;
-        float turn = fabsf(a.q.c - b.q.c) + fabsf(a.q.s - b.q.s);
-        int steps = 1 + (int)(2 * travel + 4 * turn * (p->width + p->height));
-        for (int k = 1; k < steps; ++k) {
-            float t = (float)k / steps;
-            b2WorldTransform pose = {b2LerpPos(a.p, b.p, t), b2NLerp(a.q, b.q, t)};
-            raster(w, i, pose, SWEEP);
-        }
-        raster(w, i, b, FINAL_POSE);
-    }
+    stamp(w, FINAL_POSE);
     if (!displace(w)) {
         fprintf(stderr, "Cannot displace material with %d airborne particles\n", s->drops.count);
         return false;
@@ -1271,7 +1346,8 @@ bool rigid_piece(const World *w, int index, PieceInfo *info) {
                         v.x,
                         v.y,
                         b2Body_GetAngularVelocity(p->body),
-                        b2Body_IsAwake(p->body)};
+                        b2Body_IsAwake(p->body),
+                        p->background};
     return true;
 }
 
@@ -1299,6 +1375,7 @@ RigidStats rigid_stats(const World *w) {
         hash = sim_mix(hash, p->revision);
         hash = sim_mix(hash, p->width);
         hash = sim_mix(hash, p->height);
+        hash = sim_mix(hash, p->background);
         hash = sim_mix(hash, p->draft);
         hash = sim_mix(hash, p->torque);
         for (int j = 0; j < p->width * p->height; ++j) {
@@ -1416,7 +1493,7 @@ enum {
     TILE_BYTES = 9 + TILE * 8,
     GRIP_BYTES = 10,
     DROP_BYTES = 16,
-    PIECE_BYTES = 26 + PIXELS,
+    PIECE_BYTES = 27 + PIXELS,
     STATE_BYTES = STATE_HEADER + PLAYERS * GRIP_BYTES + TILES * TILE_BYTES
 };
 
@@ -1491,7 +1568,8 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         frame_put(data + 20, (int64_t)p->torque - INT32_MIN, 4);
         data[24] = p->width;
         data[25] = p->height;
-        memcpy(data + 26, p->mask, PIXELS);
+        data[26] = p->background;
+        memcpy(data + 27, p->mask, PIXELS);
     }
     return true;
 }
@@ -1516,11 +1594,12 @@ static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsign
                  .draft = (int64_t)frame_get(data + 16, 4) + INT32_MIN,
                  .torque = (int64_t)frame_get(data + 20, 4) + INT32_MIN,
                  .width = data[24],
-                 .height = data[25]};
+                 .height = data[25],
+                 .background = data[26]};
     if (p->id <= previous || p->id > last || !p->width || p->width > WIDTH || !p->height ||
-        p->height > HEIGHT || !decode_body(&p->body, solver, data, b2_dynamicBody))
+        p->height > HEIGHT || data[26] > 1 || !decode_body(&p->body, solver, data, b2_dynamicBody))
         return false;
-    memcpy(p->mask, data + 26, PIXELS);
+    memcpy(p->mask, data + 27, PIXELS);
     for (int j = 0; j < PIXELS; ++j) {
         uint8_t c = p->mask[j];
         if (!c)

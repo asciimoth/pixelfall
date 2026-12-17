@@ -46,6 +46,7 @@ enum {
     HIDE_CURSOR = 4,
     MOVE_UP = 8,
     MOVE_DOWN = 16,
+    BACKGROUND_PROP = 32,
     MOVEMENT = WALK_LEFT | WALK_RIGHT | MOVE_UP | MOVE_DOWN
 };
 
@@ -53,7 +54,7 @@ typedef struct {
     uint16_t x, y;
     uint8_t tool, radius; // radius zero means absent
     uint32_t action;      // nonzero for a single stamp, zero for held input
-    uint8_t controls;     // held direction and cursor visibility
+    uint8_t controls;     // movement, cursor visibility and placement layer
 } Input;
 
 typedef struct {

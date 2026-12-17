@@ -68,9 +68,11 @@ typedef struct {
     int component[CELLS];
 } World;
 
-// Read the collision field (including masks), returning ROCK beyond the room.
+// Read grid and foreground masks, returning ROCK beyond the room.
 // Transfers use sim_write on in-bounds grid coordinates and account separately.
 uint8_t sim_at(const World *w, int x, int y);
+// Sand and grid wood also collide with background props.
+uint8_t sim_at_for(const World *w, int x, int y, uint8_t material);
 void sim_write(World *w, int x, int y, uint8_t c);
 // Refresh the tick digest after scene setup or a restore. Full recomputes every tile.
 void sim_commit(World *w, bool full);

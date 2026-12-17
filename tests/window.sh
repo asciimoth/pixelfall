@@ -114,6 +114,11 @@ xdotool mousemove --window "$joined" 1100 208
 wait_for_frame "$peer" "$joined" build/blocked.png '
     p{1094,202}.r > 0.95 && p{1094,202}.g < 0.5 && p{1094,202}.b < 0.5 &&
     p{1102,210}.r > 0.72 && p{1102,210}.b < 0.6 && p{1100,204}.r < 0.5'
+# With Ctrl and Shift held the same box fits. The water loses its red hatching.
+xdotool keydown Control_L
+wait_for_frame "$peer" "$joined" build/background-preview.png '
+    p{1094,202}.r > 0.95 && p{1094,202}.b > 0.7 && p{1102,210}.r < 0.5'
+xdotool keyup Control_L
 
 # Select Box without a number shortcut. The next arrow stops on the last page.
 xdotool keyup Shift_L mousemove --window "$joined" 1240 820 click --repeat 2 1
@@ -131,6 +136,27 @@ xdotool mousemove --window "$joined" 1120 646 click 1 mousemove --window "$joine
 wait_for_frame "$peer" "$joined" build/join-box.png '
     p{1116,646}.r > 0.6 && p{1116,646}.g < 0.55 && p{1096,646}.r < 0.5 &&
     p{290,820}.r > 0.09 && p{290,820}.r < 0.2'
+# A Ctrl-click places a dim beam. A regular beam can overlap its right end.
+xdotool key 7 keydown Control_L mousemove --window "$joined" 836 486 click 1 keyup Control_L
+xdotool mousemove --window "$joined" 900 486 click 1 mousemove --window "$joined" 800 400
+wait_for_frame "$peer" "$joined" build/background.png '
+    p{800,480}.r > 0.65 && p{800,480}.r < 0.72 &&
+    p{854,480}.r > 0.95 && p{920,480}.r > 0.95'
+# The right tank stays blue over the submerged beam, with the wood tint visible.
+xdotool keydown Control_L mousemove --window "$joined" 1100 232 click 1 keyup Control_L
+xdotool mousemove --window "$joined" 800 400
+wait_for_frame "$peer" "$joined" build/background-water.png '
+    p{1100,252}.r > p{1160,252}.r + 0.14 &&
+    p{1100,252}.b > 0.6 && p{1100,252}.b > p{1100,252}.r + 0.18'
+# Grab mode outlines the submerged beam and the edge between the two dry beams.
+xdotool key 8 mousemove --window "$joined" 1100 258
+wait_for_frame "$peer" "$joined" build/background-grab.png '
+    p{1064,252}.r > 0.95 && p{1064,252}.b > 0.7 &&
+    p{852,486}.b > 0.7 && p{850,486}.b < 0.5'
+xdotool mousedown 1 mousemove --window "$joined" 1100 160
+wait_for_frame "$peer" "$joined" build/background-lift.png '
+    p{1070,160}.r > 0.48 && p{1070,160}.b < 0.4 && p{1100,252}.r < 0.3'
+xdotool mouseup 1
 xdotool mousemove --window "$joined" 1240 820 click 1 key 1
 
 # A third player joins after the box exists, makes a cut and stays through
@@ -163,7 +189,7 @@ wait "$late"
 grep -Eq 'actions=[1-9][0-9]*$' build/late-prop.log
 late=
 grep -q 'actions=4$' "$log"
-grep -q 'actions=5$' build/join.log
+grep -q 'actions=10$' build/join.log
 trace=$(awk '/^beam / {print $2}' "$log")
 test -n "$trace"
 grep -Fq "beam $trace " build/join.log

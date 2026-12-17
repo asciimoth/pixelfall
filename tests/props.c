@@ -173,6 +173,57 @@ static void boat(Session *host, Session *peer) {
     verify_replay(host, peer, file);
 }
 
+static void background(Session *host, Session *peer) {
+    FILE *file = tmpfile();
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    assert(file && session_header(host, file, true));
+    World *w = &host->world;
+    Input beam = {320, 30, SPAWN_BEAM, 8, 1, BACKGROUND_PROP};
+    assert(session_input(host, 0, beam));
+    // Updating movement before sealing cannot change the layer of a queued tap.
+    const Snapshot *v = step(host, peer, file, (Input){.radius = 1, .controls = WALK_RIGHT});
+    assert(v->frame.slots[0].controls == (BACKGROUND_PROP | WALK_RIGHT));
+    assert(rigid_marked(v->overlay.background, 320, 30));
+    assert(rigid_marked(v->overlay.pickable, 320, 30));
+    v = step(host, peer, file, beam);
+    assert(!v->frame.slots[0].controls && rigid_stats(w).bodies == 1);
+    v = step(host, peer, file, (Input){320, 30, CUT, 1, 2, 0});
+    PieceInfo p;
+    assert(rigid_piece(w, 0, &p) && p.background);
+    assert(rigid_piece(w, 1, &p) && p.background);
+    assert(rigid_marked(v->overlay.background, 344, 30));
+    v = step(host, peer, file, (Input){344, 30, GRAB, 1, 3, 0});
+    assert(v->grips[0].id == p.id);
+    // A newer foreground box wins both drawing and picking.
+    v = step(host, peer, file, (Input){344, 30, SPAWN_BOX, 8, 4, 0});
+    assert(rigid_piece(w, 2, &p) && !p.background);
+    assert(!rigid_marked(v->overlay.background, 344, 30));
+    v = step(host, peer, file, (Input){344, 30, GRAB, 1, 5, 0});
+    assert(v->grips[0].id == p.id);
+    // Background placement is also legal inside an existing foreground prop or water.
+    step(host, peer, file, (Input){344, 30, SPAWN_BOX, 4, 6, BACKGROUND_PROP});
+    v = step(host, peer, file, (Input){530, 98, SPAWN_BOAT, 6, 7, BACKGROUND_PROP});
+    assert(rigid_stats(w).bodies == 5 && rigid_at(w, 530, 99));
+    assert(v->cells[sim_tile(530, 99)][sim_index(530, 99)] == WATER);
+    assert(rigid_marked(v->overlay.background, 530, 99));
+    assert(v->overlay.grain[99 * ROOM_W + 530]);
+    assert(rigid_marked(v->overlay.pickable, 530, 99));
+    v = step(host, peer, file, (Input){530, 99, GRAB, 1, 8, 0});
+    assert(rigid_piece(w, 4, &p) && v->grips[0].id == p.id);
+    assert(!rigid_marked(v->overlay.pickable, 530, 99));
+    v = step(host, peer, file, (Input){530, 70, DRAG, 1, 0, 0});
+    assert(v->grips[0].id == p.id && v->grips[0].y < 99);
+
+    // Burning background pixels lose their grain but stay behind the grid.
+    step(host, peer, file, (Input){125, 30, SPAWN_BOX, 8, 9, BACKGROUND_PROP});
+    v = step(host, peer, file, (Input){125, 30, IGNITE, 1, 0, 0});
+    assert(rigid_at(w, 125, 30) >= FIRE && rigid_marked(v->overlay.background, 125, 30));
+    assert(v->cells[sim_tile(125, 30)][sim_index(125, 30)] == AIR);
+    assert(!v->overlay.grain[30 * ROOM_W + 125] && v->overlay.grain[30 * ROOM_W + 128]);
+    verify_replay(host, peer, file);
+}
+
 static void growth(Session *host, Session *peer) {
     FILE *file = tmpfile();
     session_init(host, ROOM_SEED);
@@ -217,6 +268,7 @@ int main(void) {
     boat(host, peer);
     retry_while_holding(host, peer);
     release(host);
+    background(host, peer);
     growth(host, peer);
     free(peer);
     free(host);

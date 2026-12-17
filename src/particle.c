@@ -19,7 +19,7 @@ bool particle_eject(World *w, Particles *p, int x, int y, Drop launch) {
 }
 
 static bool deposit(World *w, const Drop *d, int x, int y) {
-    if (sim_at(w, x, y) != AIR)
+    if (sim_at_for(w, x, y, d->material) != AIR)
         return false;
     sim_write(w, x, y, d->material);
     return true;
@@ -88,7 +88,7 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
     bool mixed = false;
     while (units && (head < count || layer < surface)) {
         int pos = head < count ? w->component[head++] : w->component[CELLS - 1 - layer++];
-        bool covered_now = w->rigid && rigid_at(w, pos % ROOM_W, pos / ROOM_W);
+        bool covered_now = w->rigid && rigid_at_for(w, pos % ROOM_W, pos / ROOM_W, material);
         for (int k = 0; k < 4 && units; ++k) {
             int x = pos % ROOM_W + dx[k], y = pos / ROOM_W + dy[k];
             if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H)
@@ -102,7 +102,7 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
             if (covered_now && rigid_blocks_wake(w, x, y, material) &&
                 !(search == RETRY && rigid_same_piece(w, pos, q)))
                 continue;
-            uint8_t cell = sim_at(w, x, y);
+            uint8_t cell = sim_at_for(w, x, y, material);
             if (cell == AIR) {
                 sim_write(w, x, y, material);
                 --units;
@@ -151,7 +151,7 @@ static bool relocate(World *w, const Drop *d) {
     w->visited[pos] = 1;
     // Prefer an outlet on the struck face before crossing the interior.
     // Otherwise a partly submerged beam can send a drop onto its dry top.
-    if (w->rigid && rigid_at(w, d->x, d->y)) {
+    if (w->rigid && rigid_at_for(w, d->x, d->y, d->material)) {
         if (!spread(w, 1, 1, d->material, CAVITY))
             return true;
         w->visited[pos] = 1;
@@ -196,7 +196,7 @@ static bool spill(World *w, Drop *d) {
 // Cross grid boundaries in parametric order. At an exact corner either
 // occupied side blocks passage. A collision deposits at the last free cell.
 static bool advance(World *w, Drop *d) {
-    if (w->rigid && rigid_at(w, d->x, d->y))
+    if (w->rigid && rigid_at_for(w, d->x, d->y, d->material))
         return relocate(w, d);
     if (d->retries == TRAPPED)
         return deposit(w, d, d->x, d->y) || relocate(w, d);
@@ -206,8 +206,9 @@ static bool advance(World *w, Drop *d) {
     while (i < ax || j < ay) {
         int a = (2 * i + 1) * ay, b = (2 * j + 1) * ax;
         int x = d->x + (a <= b ? sx : 0), y = d->y + (b <= a ? sy : 0);
-        if (sim_at(w, x, y) != AIR ||
-            (a == b && (sim_at(w, x, d->y) != AIR || sim_at(w, d->x, y) != AIR)))
+        if (sim_at_for(w, x, y, d->material) != AIR ||
+            (a == b && (sim_at_for(w, x, d->y, d->material) != AIR ||
+                        sim_at_for(w, d->x, y, d->material) != AIR)))
             return deposit(w, d, d->x, d->y) || spill(w, d);
         d->x = x;
         d->y = y;

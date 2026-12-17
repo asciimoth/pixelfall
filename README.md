@@ -73,6 +73,11 @@ the touching part of the prop before the fire can spread.
    beam selected to place a box. Scroll over the room to resize the outline and
    left-click to place the prop. A red outline means the prop won't fit. Inside
    the room, stripes show which cells are in the way.
+1. Hold **Ctrl** as you left-click to place a dimmer background prop. It falls
+   through water, oil, players and all other props. It still rests on solid
+   walls and sand, and catches falling sand. You can see and grab it through
+   water. Oil hides it. Combine **Ctrl** and **Shift** to place a background box
+   with the beam tool.
 1. Select **8** to outline available props in your player color. When the status
    bar reads **READY**, hold the **left button** to grab. You can also hold the
    **middle mouse button** with any tool. Grab near the center to lift a prop or
@@ -159,7 +164,7 @@ writing. Pixelfall waits up to 2.5 seconds for confirmation of pending edits,
 jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
-Use the same build for recording and playback. The current rules revision is 19.
+Use the same build for recording and playback. The current rules revision is 21.
 Recordings from earlier revisions will not load. Recording version 2 selects the
 ordinary room and version 3 selects the beam. Playback is read-only. **F3**
 toggles the metrics and **Esc** exits. Replay stops at the first mismatch. Add
@@ -211,7 +216,8 @@ hooks, and runs these tests without a physical display or GPU.
   validation. It also checks a peer placing a box, blocked placements, a third
   player joining and editing after placement, lifting a beam and placing a boat.
   Inspect screenshots and logs in `build/`, including `room.png`, `join.png`,
-  `blocked.png`, `join-box.png`, `grab-ready.png`, `grab.png`,
+  `blocked.png`, `join-box.png`, `background.png`, `background-water.png`,
+  `background-grab.png`, `background-lift.png`, `grab-ready.png`, `grab.png`,
   `boat-preview.png` and `replay-window.log`.
 - `make test-probe` compares the standalone
   [replication probe](docs/pixelfall-probe.c) with its expected digests.

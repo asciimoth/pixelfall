@@ -62,6 +62,83 @@ static void seams(void) {
     release(w);
 }
 
+static void background_contacts(void) {
+    World *w = empty();
+    for (int x = 0; x < ROOM_W; ++x) {
+        sim_write(w, x, 100, ROCK);
+        for (int y = 90; y < 100; ++y)
+            sim_write(w, x, y, GRAIN);
+    }
+    // Two background boxes fall through the first one and each other.
+    step(w, (Input){64, 86, SPAWN_BOX, 8, 1, 0});
+    step(w, (Input){64, 30, SPAWN_BOX, 8, 2, BACKGROUND_PROP});
+    step(w, (Input){64, 50, SPAWN_BOX, 8, 3, BACKGROUND_PROP});
+    step(w, (Input){128, 92, SPAWN_BOX, 4, 4, BACKGROUND_PROP});
+    step(w, (Input){128, 102, SPAWN_BOX, 4, 5, BACKGROUND_PROP});
+    assert(rigid_stats(w).bodies == 3);
+    for (int i = 0; i < 120; ++i)
+        step(w, (Input){0});
+    for (int i = 0; i < 3; ++i) {
+        PieceInfo p = piece(w, i);
+        assert(!p.awake && fabsf(p.y - 82) < 0.5f);
+    }
+    release(w);
+
+    w = empty();
+    for (int x = 0; x < ROOM_W; ++x)
+        sim_write(w, x, 100, ROCK);
+    step(w, (Input){64, 96, SPAWN_BEAM, 8, 1, BACKGROUND_PROP});
+    // Loose sand rests on the beam while a player falls to the rock below it.
+    sim_write(w, 44, 80, GRAIN);
+    Player *player = &w->players[0];
+    player->x = 64 * SUBCELL;
+    player->y = 64 * SUBCELL;
+    for (int i = 0; i < 40; ++i)
+        step(w, (Input){0});
+    assert(player->grounded && player->y == (100 - PLAYER_H) * SUBCELL);
+    assert(sim_at(w, 44, 91) == GRAIN && rigid_at(w, 44, 92) == WOOD);
+    // A liquid brush can paint here, and the liquid can fall through the mask.
+    step(w, (Input){64, 94, POUR_WATER, 1, 0, 0});
+    assert(w->transfers.added == 5 && sim_at(w, 64, 96) == WATER);
+    step(w, (Input){76, 94, POUR_OIL, 1, 0, 0});
+    assert(w->transfers.added == 5 && sim_at(w, 76, 96) == OIL);
+    step(w, (Input){84, 94, POUR_SAND, 1, 0, 0});
+    assert(!w->transfers.added);
+    release(w);
+}
+
+static void background_liquid(uint8_t material) {
+    World *w = empty();
+    for (int x = 0; x < ROOM_W; ++x) {
+        sim_write(w, x, 100, ROCK);
+        for (int y = 70; y < 100; ++y)
+            sim_write(w, x, y, material);
+    }
+    // Compare every grid byte during entry and after settling on the tank floor.
+    Grid *pool = malloc(sizeof *pool);
+    assert(pool);
+    memcpy(*pool, w->cells, CELLS);
+    step(w, (Input){80, 30, SPAWN_BEAM, 8, 1, BACKGROUND_PROP});
+    step(w, (Input){180, 80, SPAWN_BOX, 8, 2, BACKGROUND_PROP});
+    for (int i = 0; i < 100; ++i) {
+        RigidStats s = step(w, (Input){0});
+        assert(!s.airborne && !w->transfers.ejected && !memcmp(*pool, w->cells, CELLS));
+    }
+    assert(!rigid_stats(w).awake && rigid_at(w, 80, 99) && rigid_at(w, 180, 99));
+    assert(sim_at(w, 80, 99) == material && sim_at(w, 180, 99) == material);
+    // Only transparent water lets a player pick up the submerged beam.
+    step(w, (Input){80, 96, GRAB, 1, 3, 0});
+    int x, y;
+    assert(rigid_grip(w, 0, &x, &y) == (material == WATER ? 1u : 0u));
+    for (int i = 0; i < 24; ++i) {
+        step(w, (Input){80, 40, DRAG, 1, 0, 0});
+        assert(!w->transfers.ejected && !memcmp(*pool, w->cells, CELLS));
+    }
+    assert((piece(w, 0).y < 60) == (material == WATER));
+    free(pool);
+    release(w);
+}
+
 static void sand_bed(void) {
     World *w = empty();
     // The beam and the one-cell edge hit at maximum speed. Both span
@@ -390,9 +467,12 @@ static void thin_shelf(uint8_t material) {
 
 // A fast lift can skip the entire load between successive raster poses.
 // Leave room around the load so the shelf can move freely past the walls.
-static void fast_lift(uint8_t material, int speed) {
+static void fast_lift(uint8_t material, int speed, bool background) {
     World *w = empty();
     assert(rigid_add(w, 32, 65, 64, 1, -speed, 0));
+    // A background beam in the swept path cannot interrupt a liquid lift.
+    if (background)
+        assert(rigid_spawn(w, (Input){64, 62, SPAWN_BEAM, 4, 1, BACKGROUND_PROP}));
     for (int x = 55; x < 73; ++x)
         for (int y = 62; y <= 64; ++y)
             sim_write(w, x, y, material);
@@ -818,6 +898,9 @@ static void continuation(void) {
 
 int main(void) {
     seams();
+    background_contacts();
+    background_liquid(WATER);
+    background_liquid(OIL);
     sand_bed();
     sand_slope();
     falling_sand();
@@ -835,10 +918,11 @@ int main(void) {
     thin_shelf(WATER);
     thin_shelf(OIL);
     for (int material = GRAIN; material <= OIL; ++material) {
-        fast_lift(material, 7);
-        fast_lift(material, 31);
+        fast_lift(material, 7, false);
+        fast_lift(material, 31, false);
     }
     for (int material = WATER; material <= OIL; ++material) {
+        fast_lift(material, 31, true);
         submerged_lift(material, 1);
         submerged_lift(material, 6);
     }

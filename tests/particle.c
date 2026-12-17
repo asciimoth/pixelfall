@@ -88,6 +88,19 @@ int main(void) {
     particle_step(w, p, 1);
     assert(!p->count && w->transfers.spills == 1);
 
+    // All three particles cross the same background beam. Only sand lands on it.
+    memset(w->cells, AIR, CELLS);
+    assert(sim_restore(w, 0, 0));
+    assert(rigid_spawn(w, (Input){64, 64, SPAWN_BEAM, 2, 1, BACKGROUND_PROP}));
+    for (int i = 0; i < 3; ++i)
+        p->items[i] = (Drop){i + 1, 64 + i, 60, 0, 8, GRAIN + i, 0};
+    p->count = 3;
+    particle_step(w, p, 3);
+    assert(p->count == 2 && sim_at(w, 64, 62) == GRAIN);
+    assert(p->items[0].y == 68 && p->items[1].y == 68);
+    p->count = 0;
+    rigid_close(w);
+
     layers(w, p, -1);
     layers(w, p, 1);
     adjacent_wall(w, p, false);

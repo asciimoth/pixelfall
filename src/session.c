@@ -92,6 +92,7 @@ bool session_input(Session *s, int slot, Input input) {
         // A retry carries fresh movement. Keep a live drag at its last target
         // without replaying the action or picking up a released piece.
         if (input.action == c->accepted) {
+            input.controls &= ~BACKGROUND_PROP;
             if (c->latest.tool == DRAG) {
                 uint8_t controls = input.controls;
                 input = c->latest;
@@ -105,7 +106,7 @@ bool session_input(Session *s, int slot, Input input) {
     }
     if (c->latest.action) {
         // Preserve the original tap location until the host seals it.
-        c->latest.controls = (c->latest.controls & HIDE_CURSOR) | (input.controls & MOVEMENT);
+        c->latest.controls = (c->latest.controls & ~MOVEMENT) | (input.controls & MOVEMENT);
     } else {
         c->latest = input;
     }
@@ -204,6 +205,7 @@ const Record *session_seal(Session *s) {
         if (c->latest.action) {
             c->accepted = c->latest.action;
             c->latest.action = 0;
+            c->latest.controls &= ~BACKGROUND_PROP;
             if (!rigid_resume_drag(&s->world, i, &c->latest))
                 c->latest.tool = IDLE;
         }

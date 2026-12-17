@@ -123,7 +123,7 @@ static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t) {
     }
     if (player->accepted < player->sent) {
         in = player->items[player->accepted % QUEUE];
-        in.controls = (in.controls & HIDE_CURSOR) | (player->cursor.controls & MOVEMENT);
+        in.controls = (in.controls & ~MOVEMENT) | (player->cursor.controls & MOVEMENT);
     }
     return net->server ? net_input(net, in) : session_input(s, 0, in);
 }
@@ -317,6 +317,7 @@ static void usage(FILE *file) {
         "  Use the toolbar arrows or scroll over it for more tools, including Box.\n"
         "  Tab selects the next tool and Shift+Tab selects the previous tool.\n"
         "  Hold Shift with Beam selected for a box. Scroll over the room to resize.\n"
+        "  Hold Ctrl while placing a prop to put it in the background.\n"
         "  8 or middle mouse grabs a prop. Drag and release to throw.\n",
         file);
 }

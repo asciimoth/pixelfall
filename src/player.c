@@ -23,7 +23,7 @@ static Obstacle obstacle(const World *w, const Player *p, bool vertical, int sig
         uint8_t c = sim_at(w, x, y);
         // The grid reports prop coverage as rock. Its stair-stepped outline
         // can be followed like sand, while painted walls still block walking.
-        if (c == GRAIN || (c == ROCK && w->rigid && rigid_at(w, x, y)))
+        if (c == GRAIN || (c == ROCK && w->rigid && rigid_foreground_at(w, x, y)))
             result = STEP;
         else if (c == ROCK || c == WOOD)
             return WALL;
@@ -72,7 +72,7 @@ static bool hot(const World *w, const Player *p) {
     for (int y = p->y / SUBCELL; y < PLAYER_H + (p->y + SUBCELL - 1) / SUBCELL; ++y)
         for (int x = p->x / SUBCELL; x < PLAYER_W + (p->x + SUBCELL - 1) / SUBCELL; ++x) {
             uint8_t c = sim_at(w, x, y);
-            if (c == EMBER || c >= FIRE || (w->rigid && rigid_at(w, x, y) >= FIRE))
+            if (c == EMBER || c >= FIRE || (w->rigid && rigid_foreground_at(w, x, y) >= FIRE))
                 return true;
         }
     return false;

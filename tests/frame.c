@@ -28,6 +28,10 @@ int main(void) {
             corner, sizeof corner);
     uint8_t boat[] = {2, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, 17, 16, 3, 0, 0, 0, 0};
     fixture((Frame){2, {{64, 32, SPAWN_BOAT, MAX_RADIUS, 3, 0}}}, boat, sizeof boat);
+    boat[19] = BACKGROUND_PROP | MOVE_DOWN;
+    fixture((Frame){2, {{64, 32, SPAWN_BOAT, MAX_RADIUS, 3, BACKGROUND_PROP | MOVE_DOWN}}}, boat,
+            sizeof boat);
+    assert(!frame_valid_slot((Input){64, 32, POUR_WATER, 1, 1, BACKGROUND_PROP}));
     Frame f;
     const int offsets[] = {8, 10, 12, 13, 14, 19};
     for (size_t i = 0; i < sizeof offsets / sizeof *offsets; ++i) {

@@ -48,7 +48,7 @@ struct View {
     int button;
     SDL_FPoint pointer;
     Tool held_tool;
-    bool stats, in_room, shift;
+    bool stats, in_room, shift, ctrl;
 };
 
 static const SDL_FRect previous_page = {PREV_X, NAV_Y, NAV_W, NAV_H};
@@ -250,10 +250,13 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             v->pointer = (SDL_FPoint){-1, -1};
             v->button = 0;
         }
-        if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP)
-            v->shift = (e.key.mod & SDL_KMOD_SHIFT) != 0;
-        if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED)
-            v->shift = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
+        if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP ||
+            e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+            SDL_Keymod mods =
+                e.type == SDL_EVENT_WINDOW_FOCUS_GAINED ? SDL_GetModState() : e.key.mod;
+            v->shift = (mods & SDL_KMOD_SHIFT) != 0;
+            v->ctrl = (mods & SDL_KMOD_CTRL) != 0;
+        }
         if (!stamp)
             continue;
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
@@ -323,10 +326,10 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
                 continue;
             v->button = e.button.button;
             Input tap = *held;
-            tap.controls = 0;
             tap.tool = v->button == SDL_BUTTON_RIGHT    ? ERASE
                        : v->button == SDL_BUTTON_MIDDLE ? GRAB
                                                         : selected(v);
+            tap.controls = v->ctrl && frame_places_prop(tap.tool) ? BACKGROUND_PROP : 0;
             v->held_tool = tap.tool == GRAB ? DRAG : frame_places_prop(tap.tool) ? IDLE : tap.tool;
             if (!stamp(context, tap))
                 return false;
@@ -352,11 +355,35 @@ static uint8_t pixel(const Snapshot *snap, int x, int y) {
     return snap->cells[sim_tile(x, y)][sim_index(x, y)];
 }
 
-static uint32_t shade(const View *v, const Snapshot *s, int x, int y) {
-    uint8_t c = pixel(s, x, y);
-    uint32_t bg = v->sky[y][x];
+static uint32_t wood_color(int grain, bool surface, int x, int y) {
+    if (surface)
+        return grain ? 0xffdf96 : 0xffca80;
+    if (!grain)
+        return x % 14 < 2 ? 0x713640 : noise(x / 6, y) % 3 ? 0xae5937 : 0xdd8645;
+    int u = (grain - 1) % 16, row = (grain - 1) / 16;
+    if (!u || row == 7)
+        return 0x864134;
+    if (u == 2 && row == 2)
+        return 0xffdf96;
+    return noise(u / 5, row) % 3 ? 0xc76a39 : 0xe68a48;
+}
+
+static uint32_t fire_color(const Snapshot *s, unsigned n) {
+    return (uint32_t[]){0xff492e, 0xffce53, 0xff7823}[(n + s->frame.tick / 3) % 3];
+}
+
+static uint32_t background_prop(const Snapshot *s, int x, int y) {
+    int pos = y * ROOM_W + x;
+    int grain = s->overlay.grain[pos];
+    bool surface =
+        !y || !rigid_marked(s->overlay.background, x, y - 1) || !s->overlay.grain[pos - ROOM_W];
+    uint32_t rgb = grain ? wood_color(grain, surface, x, y) : fire_color(s, noise(x, y));
+    return blend(rgb, 0x10162c, 1, 3);
+}
+
+static uint32_t shade(const View *v, const Snapshot *s, int x, int y, uint8_t c) {
     if (!c)
-        return bg;
+        return rigid_marked(s->overlay.background, x, y) ? background_prop(s, x, y) : v->sky[y][x];
     unsigned n = noise(x, y);
     uint8_t above = y ? pixel(s, x, y - 1) : AIR;
     bool surface = above != c;
@@ -377,38 +404,33 @@ static uint32_t shade(const View *v, const Snapshot *s, int x, int y) {
             return blend(sand, 0x144a76, 2, 5);
         return sand;
     }
-    case WATER:
+    case WATER: {
         // Skip waterline highlights under single-cell air bubbles.
-        if (above == AIR && (y < 2 || pixel(s, x, y - 2) != WATER))
-            return 0x90faff;
-        return blend(bg, (n + s->frame.tick / 4) % 99 == 0 ? 0x59d3ff : 0x118adc, 2, 3);
+        bool waterline = above == AIR && (y < 2 || pixel(s, x, y - 2) != WATER);
+        uint32_t water = (n + s->frame.tick / 4) % 99 == 0 ? 0x59d3ff : 0x118adc;
+        if (rigid_marked(s->overlay.background, x, y)) {
+            // Retain the wood grain through the blue tint and the bright surface.
+            uint32_t prop = background_prop(s, x, y);
+            return waterline ? blend(prop, 0x90faff, 2, 3) : blend(prop, water, 1, 2);
+        }
+        return waterline ? 0x90faff : blend(v->sky[y][x], water, 2, 3);
+    }
     case OIL:
         return surface ? 0xece274 : n % 7 ? 0x5e5529 : 0x918036;
     case FUSE:
         return 0xfff4ae;
-    case WOOD: {
-        int grain = s->overlay.grain[y * ROOM_W + x];
-        if (surface)
-            return grain ? 0xffdf96 : 0xffca80;
-        if (!grain)
-            return x % 14 < 2 ? 0x713640 : noise(x / 6, y) % 3 ? 0xae5937 : 0xdd8645;
-        int u = (grain - 1) % 16, row = (grain - 1) / 16;
-        if (!u || row == 7)
-            return 0x864134;
-        if (u == 2 && row == 2)
-            return 0xffdf96;
-        return noise(u / 5, row) % 3 ? 0xc76a39 : 0xe68a48;
-    }
+    case WOOD:
+        return wood_color(s->overlay.grain[y * ROOM_W + x], surface, x, y);
     case EMBER:
         return 0xff7530;
     default:
         if (c < FIRE) {
             // Steam rising through water catches the light of the pool.
             if (above == WATER && y + 1 < ROOM_H && pixel(s, x, y + 1) == WATER)
-                return blend(bg, n % 7 ? 0x2798db : 0x72d7ed, 3, 4);
-            return blend(bg, 0xb4b2bf, c, 55);
+                return blend(v->sky[y][x], n % 7 ? 0x2798db : 0x72d7ed, 3, 4);
+            return blend(v->sky[y][x], 0xb4b2bf, c, 55);
         }
-        return (uint32_t[]){0xff492e, 0xffce53, 0xff7823}[(n + s->frame.tick / 3) % 3];
+        return fire_color(s, n);
     }
 }
 
@@ -425,8 +447,9 @@ static bool placement_blocked(View *v, const Snapshot *s, PropShape shape) {
     bool blocked = false;
     for (int y = b.y; y < b.y + b.height; ++y)
         for (int x = b.x; x < b.x + b.width; ++x) {
-            if (!rigid_filled(shape, x - b.x, y - b.y) || pixel(s, x, y) == AIR ||
-                rigid_marked(s->overlay.airborne, x, y))
+            if (!rigid_filled(shape, x - b.x, y - b.y) || rigid_marked(s->overlay.airborne, x, y) ||
+                (shape.background && s->overlay.grain[y * ROOM_W + x]) ||
+                rigid_can_place(shape, pixel(s, x, y)))
                 continue;
             blocked = true;
             uint32_t stripe = (x + y) % 4 < 2 ? 0xff8264 : 0x742f46;
@@ -577,6 +600,8 @@ static void draw_palette(const View *v, Tool tool, bool flying) {
         SDL_RenderDebugText(r, PREV_X + NAV_W + (PAGE_LABEL_W - 8 * length) / 2, NAV_Y + 2, page);
     if (tool == DRAG || tool == GRAB)
         hint(r, PREV_X, BAR_TOP + 16, "LMB/MMB", "DRAG");
+    else if (frame_places_prop(tool) && v->ctrl)
+        hint(r, PREV_X, BAR_TOP + 16, "CTRL", "BACK");
     else if (frame_places_prop(tool))
         hint(r, PREV_X, BAR_TOP + 16, "WHEEL", "RESIZE");
     else
@@ -602,9 +627,15 @@ static bool grab_edge(const Snapshot *s, int x, int y) {
     const uint64_t *bits = s->overlay.pickable;
     if (!rigid_marked(bits, x, y))
         return false;
-    return !x || x == ROOM_W - 1 || !y || y == ROOM_H - 1 || !rigid_marked(bits, x - 1, y) ||
-           !rigid_marked(bits, x + 1, y) || !rigid_marked(bits, x, y - 1) ||
-           !rigid_marked(bits, x, y + 1);
+    if (!x || x == ROOM_W - 1 || !y || y == ROOM_H - 1 || !rigid_marked(bits, x - 1, y) ||
+        !rigid_marked(bits, x + 1, y) || !rigid_marked(bits, x, y - 1) ||
+        !rigid_marked(bits, x, y + 1))
+        return true;
+    // At a shared edge outline the foreground side, which wins the grab.
+    const uint64_t *back = s->overlay.background;
+    return !rigid_marked(back, x, y) &&
+           (rigid_marked(back, x - 1, y) || rigid_marked(back, x + 1, y) ||
+            rigid_marked(back, x, y - 1) || rigid_marked(back, x, y + 1));
 }
 
 bool view_draw(View *v, const Snapshot *s, Input held, const Stats *stats) {
@@ -616,12 +647,15 @@ bool view_draw(View *v, const Snapshot *s, Input held, const Stats *stats) {
     bool ready = picking && v->in_room && rigid_marked(s->overlay.pickable, in.x, in.y);
     for (int y = 0; y < ROOM_H; ++y)
         for (int x = 0; x < ROOM_W; ++x) {
+            uint8_t c = pixel(s, x, y);
             v->pixels[y][x] =
-                picking && grab_edge(s, x, y) ? players[stats->slot] : shade(v, s, x, y);
-            if (pixel(s, x, y) >= FIRE)
+                picking && grab_edge(s, x, y) ? players[stats->slot] : shade(v, s, x, y, c);
+            if (c >= FIRE)
                 flames(v, s, x, y);
         }
     bool placing = frame_places_prop(in.tool);
+    if (placing && v->ctrl)
+        in.controls |= BACKGROUND_PROP;
     PropShape shape = placing ? rigid_shape(in) : (PropShape){0};
     bool blocked = placing && stats->slot >= 0 && v->in_room && placement_blocked(v, s, shape);
     color(r, 0x0e1425);
@@ -691,10 +725,10 @@ bool view_draw(View *v, const Snapshot *s, Input held, const Stats *stats) {
         } else
             SDL_RenderDebugTextFormat(r, 364, 6, "%.6s R%d", tool, in.radius);
         color(r, p->burning ? 0xff8264 : 0x99abc9);
-        SDL_RenderDebugTextFormat(r, 452, 6, "DMG %u", p->damage);
+        SDL_RenderDebugTextFormat(r, 460, 6, "DMG %u", p->damage);
     }
     color(r, stats->waiting ? 0xffc662 : 0x99abc9);
-    SDL_RenderDebugText(r, 526, 6, stats->waiting ? "WAITING..." : "F3  METRICS");
+    SDL_RenderDebugText(r, 544, 6, stats->waiting ? "WAITING..." : "F3  METRICS");
     if (stats->slot >= 0) {
         draw_palette(v, in.tool, s->players[stats->slot].flying);
     } else {

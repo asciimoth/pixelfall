@@ -296,9 +296,23 @@ Retries update movement without reapplying the action.
 The digest and local solver save include active grips. [Prop tests](../tests/props.c)
 exercise the same commands through host, peer, restore and replay.
 
-The buffered view marks free prop pixels and airborne drops in two bitmaps.
-It also stores a position in a repeating 16 × 8 wood texture for each prop
-pixel. Sampling the original mask coordinates keeps the grain attached during
+**Background props.** A placement carries the layer in bit 5 of the controls
+byte. Each piece keeps that flag through fracture, hashing and checkpoints.
+Background fixtures accept only the terrain category in Box2D. They share
+the existing wall and supported sand geometry. Stamp foreground pieces first,
+then background pieces, each in ID order. This gives each cell one owner for
+drawing, picking and sand collision without a second room-sized collision
+map. Liquids, liquid particles and players ignore background samples. Only
+the foreground prefix of the coverage list contributes to buoyancy and
+liquid displacement. A rising background prop still sweeps for sand cargo.
+
+The buffered view uses three bitmaps to mark grabbable pixels, airborne
+drops and visible background props. A background pixel leaves the air or
+water in the grid so the viewer can tint the wood and preserve the waterline.
+Water allows grabbing through it. Oil hides the prop and blocks grabs.
+Both layers share one index per cell into a repeating 16 × 8 wood texture.
+A background pixel with index zero is burning.
+Sampling the original mask coordinates keeps the grain attached during
 rotation and fracture. These display fields stay out of the digest and saves.
 Grab mode outlines available props, excluding grid wood and held pieces.
 Placement previews hatch occupied cells inside the proposed mask, ignoring
@@ -513,7 +527,7 @@ by 64 in one byte, 16-bit damage and one byte of spawn, ground, heat, flight and
 The fixed seed is part of the initial digest.
 A frame starts with a little-endian 64-bit tick and a one-byte slot mask.
 Present slots carry two 16-bit coordinates, a tool byte, radius byte and
-32-bit action number followed by one byte for movement and cursor visibility.
+32-bit action number followed by one byte for movement, cursor visibility and prop layer.
 A record adds a one-byte frame length and eight-byte
 post-step digest. Recordings add tile hashes for diagnostics and an explicit
 end marker. All participants consume the decoded frame, including the host.

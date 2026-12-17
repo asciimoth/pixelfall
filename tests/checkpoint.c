@@ -80,11 +80,14 @@ static void body_mapping(const World *source) {
 
     // After fracture there are two body records and no airborne particles.
     // A duplicated reference must not give two pieces the same solver body.
-    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, PIECE_BYTES = 26 + 128 * 16 };
+    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, PIECE_BYTES = 27 + 128 * 16 };
     assert(size > FIRST_PIECE + 2 * PIECE_BYTES);
     assert(frame_get(data, 4) == 2 && !frame_get(data + 8, 4));
     a = data + FIRST_PIECE;
     b = a + PIECE_BYTES;
+    a[26] = 2;
+    assert(!rigid_decode(staged, data, size) && !staged->rigid);
+    a[26] = 0;
     second = frame_get(b, 8);
     memcpy(b, a, 8);
     assert(!rigid_decode(staged, data, size) && !staged->rigid);
@@ -92,7 +95,7 @@ static void body_mapping(const World *source) {
     // Even valid local anchors can't give two players the same piece.
     uint8_t *grip = data + 44;
     int local = 0;
-    while (local < 128 * 16 && !a[26 + local])
+    while (local < 128 * 16 && !a[27 + local])
         ++local;
     assert(local < 128 * 16);
     frame_put(grip, frame_get(a + 8, 4), 4);
@@ -127,6 +130,11 @@ static void sleeping_box(Session *host, Session *peer) {
     assert(session_input(host, 0, (Input){320, 30, SPAWN_BOX, 8, 3, 0}));
     advance(host, peer);
     PieceInfo info;
+    assert(session_input(host, 0, (Input){320, 30, SPAWN_BOX, 8, 4, BACKGROUND_PROP}));
+    advance(host, peer);
+    join_room(host, peer);
+    advance(host, peer);
+    assert(rigid_piece(&peer->world, 1, &info) && info.background);
     assert(rigid_piece(&peer->world, 0, &info) && info.id == 2);
     rigid_close(&host->world);
     rigid_close(&peer->world);

@@ -20,7 +20,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 19;
+    uint64_t hash = 21;
     const unsigned config[] = {ROOM_W,     ROOM_H,    TILE,          HZ,           PLAYERS,
                                MAX_RADIUS, EMBER,     SMOKE,         NEW_SMOKE,    FIRE,
                                NEW_FIRE,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL,
@@ -100,16 +100,28 @@ static bool inside(int x, int y) {
     return (unsigned)x < ROOM_W && (unsigned)y < ROOM_H;
 }
 
-uint8_t sim_at(const World *w, int x, int y) {
+static inline uint8_t collision_at(const World *w, int x, int y, uint8_t material) {
     if (!inside(x, y))
         return ROCK;
-    if (w->rigid && rigid_at(w, x, y))
+    if (w->rigid && rigid_at_for(w, x, y, material))
         return ROCK;
     return w->cells[sim_tile(x, y)][sim_index(x, y)];
 }
 
+uint8_t sim_at(const World *w, int x, int y) {
+    return collision_at(w, x, y, AIR);
+}
+
+uint8_t sim_at_for(const World *w, int x, int y, uint8_t material) {
+    return collision_at(w, x, y, material);
+}
+
 static bool solid(uint8_t c) {
     return c == ROCK || c == WOOD;
+}
+
+static bool is_liquid(uint8_t c) {
+    return c == WATER || c == OIL;
 }
 
 void sim_write(World *w, int x, int y, uint8_t c) {
@@ -201,23 +213,31 @@ static void edit(World *w, Input in, int slot) {
         in.radius = 6;
     }
     int r = in.tool == CUT ? MAX_RADIUS : in.radius;
+    bool erase = in.tool == CUT || in.tool == ERASE;
+    uint8_t material = paint[in.tool];
     for (int y = in.y - r; y <= in.y + r; ++y)
         for (int x = in.x - r; x <= in.x + r; ++x) {
             int a = x - in.x, b = y - in.y;
             if (!inside(x, y) || a * a + b * b > r * r)
                 continue;
+            uint8_t old = w->cells[sim_tile(x, y)][sim_index(x, y)];
             if (w->rigid && rigid_at(w, x, y)) {
-                rigid_edit(w, x, y, in.tool);
-                continue;
+                // Erase both layers. Liquid brushes pass through background wood,
+                // and an ignition in oil targets the oil in front of the prop.
+                if (erase) {
+                    rigid_edit(w, x, y, in.tool);
+                } else if ((old == AIR && !is_liquid(material)) || rigid_foreground_at(w, x, y)) {
+                    if (in.tool == IGNITE)
+                        rigid_edit(w, x, y, in.tool);
+                    continue;
+                }
             }
-            uint8_t old = sim_at(w, x, y);
             if (old == OIL && in.tool == IGNITE)
                 change(w, x, y, FUSE);
-            else if (old == AIR || in.tool == ERASE || in.tool == CUT ||
-                     (in.tool == IGNITE && old == WOOD))
-                change(w, x, y, paint[in.tool]);
+            else if (old == AIR || erase || (in.tool == IGNITE && old == WOOD))
+                change(w, x, y, material);
         }
-    if (w->rigid && (in.tool == CUT || in.tool == ERASE))
+    if (w->rigid && erase)
         rigid_cut(w, in.x, in.y, r);
 }
 
@@ -241,7 +261,7 @@ static void detonate(World *w, bool full) {
                 int x = cx + a, y = cy + b;
                 if (!inside(x, y) || a * a + b * b > BLAST_RADIUS * BLAST_RADIUS)
                     continue;
-                if (w->rigid && rigid_at(w, x, y)) {
+                if (w->rigid && rigid_foreground_at(w, x, y)) {
                     rigid_edit(w, x, y, IGNITE);
                     continue;
                 }
@@ -292,7 +312,7 @@ static void plank(World *w, int start) {
         int p = w->component[i];
         for (int d = 0; d < 4; ++d) {
             int x = p % ROOM_W + dx[d], y = p / ROOM_W + dy[d];
-            uint8_t c = sim_at(w, x, y);
+            uint8_t c = sim_at_for(w, x, y, WOOD);
             int q = y * ROOM_W + x;
             if (c == ROCK || (c == WOOD && w->visited[q] == 2))
                 anchored = true;
@@ -322,10 +342,6 @@ static void plank(World *w, int start) {
         shift_plank(w, n, 1);
 }
 
-static bool is_liquid(uint8_t c) {
-    return c == WATER || c == OIL;
-}
-
 // Relative weights in integer units, shared by settling and pressure.
 static int density(uint8_t c) {
     return c == WATER ? 5 : c == OIL ? 4 : 0;
@@ -348,12 +364,12 @@ static void move(World *w, int x, int y, uint8_t c, int side) {
     int offsets[] = {0, side, -side, side, -side};
     for (int i = 0; i < (smoke ? 5 : 3); ++i) {
         int a = x + offsets[i], b = y + (i >= 3 ? 0 : smoke ? -1 : 1);
-        uint8_t dest = sim_at(w, a, b);
+        uint8_t dest = sim_at_for(w, a, b, c);
         bool displace = (!smoke && dest >= SMOKE && dest <= NEW_SMOKE) || displaces(c, dest);
         if (dest != AIR && !displace)
             continue;
         // A diagonal gap between two touching solid corners is sealed.
-        if (a != x && b != y && solid(sim_at(w, x, b)) && solid(sim_at(w, a, y)))
+        if (a != x && b != y && solid(sim_at_for(w, x, b, c)) && solid(sim_at_for(w, a, y, c)))
             continue;
         int q = b * ROOM_W + a;
         if (displace && w->visited[q])

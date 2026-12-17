@@ -15,7 +15,9 @@ uint64_t frame_get(const uint8_t *src, size_t n) {
 bool frame_valid_slot(Input input) {
     if (!input.radius)
         return !input.x && !input.y && !input.tool && !input.action && !input.controls;
-    if (input.controls & ~(MOVEMENT | HIDE_CURSOR))
+    if (input.controls & ~(MOVEMENT | HIDE_CURSOR | BACKGROUND_PROP))
+        return false;
+    if ((input.controls & BACKGROUND_PROP) && !frame_places_prop(input.tool))
         return false;
     if ((input.controls & WALK_LEFT) && (input.controls & WALK_RIGHT))
         return false;
