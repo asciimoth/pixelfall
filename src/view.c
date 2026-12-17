@@ -381,7 +381,7 @@ static uint32_t shade(const View *v, const Snapshot *s, int x, int y) {
         // Skip waterline highlights under single-cell air bubbles.
         if (above == AIR && (y < 2 || pixel(s, x, y - 2) != WATER))
             return 0x90faff;
-        return blend(bg, (n + s->frame.tick / 4) % 99 == 0 ? 0x59d3ff : 0x118adc, 3, 4);
+        return blend(bg, (n + s->frame.tick / 4) % 99 == 0 ? 0x59d3ff : 0x118adc, 2, 3);
     case OIL:
         return surface ? 0xece274 : n % 7 ? 0x5e5529 : 0x918036;
     case FUSE:
