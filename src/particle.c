@@ -247,7 +247,7 @@ static bool spill(World *w, Drop *d) {
 
 static bool blocked(World *w, const Drop *d, int x, int y) {
     uint8_t cell = sim_at_for(w, x, y, d->material);
-    if (cell == ROCK && d->material == BLOOD)
+    if (sim_is_solid(cell) && d->material == BLOOD)
         sim_stain(w, x, y);
     return cell != AIR;
 }

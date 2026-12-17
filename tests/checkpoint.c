@@ -479,13 +479,13 @@ static void breaking_beam(Session *host, Session *peer) {
         assert(session_beam_demo(host));
         if (i == 1)
             assert(session_input(host, 2, (Input){490, 32, SPRAY, 1, 1, 0}));
-        if (i == 80 || i == 110 || i == 210 || i == HISTORY + 1) {
+        if (i == 80 || i == 104 || i == 110 || i == HISTORY + 1) {
             assert(session_seal(host));
             if (i == 80)
                 body_mapping(&host->world);
             if (i == 110)
                 assert(rigid_stats(&host->world).airborne && rigid_stats(&host->world).burning);
-            if (i == 210)
+            if (i == 104)
                 assert(rigid_stats(&host->world).airborne == 2);
             join_room(host, peer);
         } else

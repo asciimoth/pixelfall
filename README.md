@@ -1,10 +1,10 @@
 # pixelfall
 
-Cut both ends of the wooden gate above the fire. The plank falls, the tank
-drains and the water puts out the flames. Pixelfall runs this 640 × 384 room at
-60 ticks per second on the CPU. Play alone or with up to four friends on a
-trusted LAN. Every machine simulates the same edits and checks each tick against
-the host.
+Light the wooden house on the lower-right ledge with **5** or cut through the
+gate under the center tank to pour water onto the fire. Pixelfall runs this 640
+× 384 room at 60 ticks per second on the CPU. Play alone or with up to four
+friends on a trusted LAN. Every machine simulates the same edits and checks each
+tick against the host.
 
 ## Run
 
@@ -57,8 +57,8 @@ impacts chip props at the point of contact and can split them apart.
 Fire and embers turn your player orange and add one point per tick in either
 movement mode. Each point of damage sprays a drop of blood. Blood flows and puts
 out fires like water. Red blood particles and blue water particles gradually mix
-by swapping places with their neighbors. Blood leaves red stains on rock and
-foreground props. Stains move with props when you throw or cut them.
+by swapping places with their neighbors. Blood leaves red stains on rock, wood
+and foreground props. Stains move with props when you throw or cut them.
 
 Click a tool on the toolbar. Use its **\<** and **>** arrows or scroll over it
 to browse more tools. Press **Tab** or **Shift+Tab** to select the next or
@@ -77,19 +77,20 @@ The viewer needs a Wayland or X11 session and a Vulkan driver. Use
 `vulkaninfo --summary` to inspect devices. For software rendering in the shell,
 run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
 
-## Paint rock and props
+## Paint rock, wood and props
 
-The house on the lower-right ledge is solid rock, including the windows and
-door. Cut into it with **Space** or erase part of it with the right button.
-Filling the hole with **3** makes plain rock.
+Use **4** to build with wood. Like rock, it stays where you put it, even
+underwater or without support. Cut both ends of the gate and the middle stays in
+place. Wood catches fire, including the roof, windows and door of the house.
+Burning or erasing wood also removes its paint.
 
 To draw freehand, select **PAINT** on the second toolbar page. Hold the left
-button and drag to paint turquoise on rock or wooden props. Scroll over the room
+button and drag to paint turquoise on rock, wood or props. Scroll over the room
 to resize the round brush. Moving onto the toolbar ends the stroke.
 
 Select **SPRAY** and left-click to stamp a neon heart. The preview shows where
-the ink will stick. The stamp is always 13 × 11 pixels and clips to rock and
-visible wooden props, even across their edges.
+the ink will stick. The stamp is always 13 × 11 pixels and clips to rock, wood
+and visible props, even across their edges.
 
 Both tools change only the surface color. You can paint through water, but oil
 and flames block the ink. The paint moves with each piece when you cut or throw
@@ -97,19 +98,19 @@ a prop. Right-click still erases the material underneath.
 
 ## Spawn and throw props
 
-**4** paints individual wood cells. **7** selects wooden beams, and **9**
-selects a wooden boat with a flat floor and short sides. The second toolbar page
-has **BOX** and **BARREL**. A barrel is wood all the way through, including its
-painted metal hoops. Each barrel holds a random supply of water, oil or blood.
-Try nicking a side with a small eraser to see what drips out. Widen the hole for
-a faster stream. If you split a barrel, the pieces share what's left and leak
-from their own cut edges. Erasing a whole piece removes its contents too.
+**7** selects wooden beams, and **9** selects a wooden boat with a flat floor
+and short sides. The second toolbar page has **BOX** and **BARREL**. A barrel is
+wood all the way through, including its painted metal hoops. Each barrel holds a
+random supply of water, oil or blood. Try nicking a side with a small eraser to
+see what drips out. Widen the hole for a faster stream. If you split a barrel,
+the pieces share what's left and leak from their own cut edges. Erasing a whole
+piece removes its contents too.
 
-These props share the physics of the starting beam in `--beam`. Wood floats in
-water and sinks through oil. Props rest on settled sand, even after a hard
-throw. Dig away their support and they fall with the pile. A burning prop can
-light oil or painted wood on contact. Water cools the touching part of the prop
-before the fire can spread.
+These props share the physics of the starting beam in `--beam`. Wooden props
+float in water and sink through oil. Props rest on settled sand, even after a
+hard throw. Dig away their support and they fall with the pile. A burning prop
+can light oil or painted wood on contact. Water cools the touching part of the
+prop before the fire can spread.
 
 1. Select **BEAM**, **BOX**, **BOAT** or **BARREL**. You can also hold **Shift**
    with the beam selected to place a box. Scroll over the room to resize the

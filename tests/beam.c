@@ -81,7 +81,7 @@ int main(void) {
         assert(ejected - landed == (unsigned)a.airborne);
         if (!first && m.ejected)
             first = t;
-        if (!gate && sim_at(w, 276, 132) == WATER)
+        if (!gate && sim_at(w, 275, 132) == WATER)
             gate = t;
         if (t < 80)
             assert(a.bodies == 1);
@@ -108,25 +108,20 @@ int main(void) {
         if (t <= 160)
             for (int x = 465; x < 600; ++x)
                 assert(sim_at(w, x, 121) != WATER); // no spill through the tank floor
-        if (t < 210)
-            assert(!w->players[0].damage && !w->players[1].damage);
-        if (t == 210) {
-            assert(w->players[0].damage == 1 && w->players[1].damage == 1);
-            assert(a.airborne == 2 && m.ejected == 2);
-        }
-        if (t == 239)
+        assert(w->players[0].grounded && w->players[1].grounded);
+        assert(!w->players[0].damage && !w->players[1].damage);
+        if (t == 152)
             assert(!a.airborne && m.landed == 1);
     }
-    unsigned damage = w->players[0].damage + w->players[1].damage;
-    assert(gate == 11 && first == 103 && damage == 51);
-    assert(ejected == 13 + damage && ejected == landed);
+    assert(gate == 11 && first == 103);
+    assert(ejected == 13 && ejected == landed);
     // The surviving left remnant and right fragment float at the surface.
     RigidStats end = rigid_stats(w);
     PieceInfo left, right;
     assert(end.bodies == 2 && !end.burning);
     assert(rigid_piece(w, 0, &left) && left.id == 1 && left.pixels == 47);
     assert(rigid_piece(w, 1, &right) && right.id == 2 && right.pixels == 317);
-    assert(rigid_at(w, 510, 71) == WOOD && rigid_at(w, 570, 71) == WOOD);
+    assert(rigid_at(w, 500, 71) == WOOD && rigid_at(w, 570, 71) == WOOD);
     assert(session_finish(file));
     rewind(file);
     assert(session_header(peer, file, false));
@@ -137,7 +132,7 @@ int main(void) {
     }
     assert(session_load(peer, file, &done) && done);
     compare(host, peer);
-    printf("Beam: gate %d, fracture 80 (1:410 2:320), splash %d, %u landed, heat 210, "
+    printf("Beam: gate %d, fracture 80 (1:410 2:320), splash %d, %u landed, "
            "%u builds %.3f ms, solver %.3f ms, tick %d %016" PRIx64 "\n",
            gate, first, landed, builds, build, step, TICKS, w->digest);
     fclose(file);

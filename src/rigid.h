@@ -87,7 +87,7 @@ size_t rigid_texture_bytes(const World *w);
 uint8_t rigid_foreground_at(const World *w, int x, int y);
 uint8_t rigid_at(const World *w, int x, int y);
 static inline uint8_t rigid_at_for(const World *w, int x, int y, uint8_t material) {
-    return material == GRAIN || material == WOOD ? rigid_at(w, x, y) : rigid_foreground_at(w, x, y);
+    return material == GRAIN ? rigid_at(w, x, y) : rigid_foreground_at(w, x, y);
 }
 // Are both in-bounds row-major cell indices covered by the same piece?
 bool rigid_same_piece(const World *w, int a, int b);
@@ -96,7 +96,8 @@ bool rigid_blocks_wake(const World *w, int x, int y, uint8_t material);
 // Retain hit testing for the displayed tick. Airborne drops are visible but
 // don't block placement. Only free props can be picked up.
 typedef struct {
-    uint64_t pickable[CELLS / 64], airborne[CELLS / 64], background[CELLS / 64];
+    uint64_t pickable[CELLS / 64], airborne[CELLS / 64];
+    uint64_t foreground[CELLS / 64], background[CELLS / 64];
     // Composite wall and visible prop art. Zero on plain cells and burning background pixels.
     Grid texel;
 } RigidOverlay;

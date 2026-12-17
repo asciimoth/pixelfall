@@ -57,6 +57,8 @@ static void play(Session *host, Session *peer) {
     assert(rigid_stats(w).bodies == 1 && rigid_at(w, 320, 30) == WOOD);
     const Snapshot *placed = session_view(host, UINT64_MAX);
     assert(rigid_marked(placed->overlay.pickable, 320, 30));
+    assert(rigid_marked(placed->overlay.foreground, 320, 30));
+    assert(!rigid_marked(placed->overlay.foreground, 587, 298));
     assert(!rigid_marked(placed->overlay.pickable, 300, 126)); // Grid wood.
     assert(!session_texel(placed, 300, 126));
     uint8_t grain = session_texel(placed, 346, 30);
@@ -257,7 +259,7 @@ static void barrel(Session *host, Session *peer) {
     assert(file && session_header(host, file, true));
     World *w = &host->world;
     step(host, peer, file, (Input){600, 300, SPAWN_BARREL, MAX_RADIUS, 1, 0});
-    assert(!w->rigid); // Blocked by the stone house.
+    assert(!w->rigid); // Blocked by the wooden house.
 
     Input in = {320, 30, SPAWN_BARREL, DEFAULT_RADIUS, 2, 0};
     const Snapshot *v = step(host, peer, file, in);

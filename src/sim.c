@@ -29,7 +29,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 36;
+    uint64_t hash = 37;
     const unsigned config[] = {ROOM_W,     ROOM_H,    TILE,          HZ,           PLAYERS,
                                MAX_RADIUS, EMBER,     SMOKE,         NEW_SMOKE,    FIRE,
                                NEW_FIRE,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL,
@@ -60,7 +60,7 @@ void sim_commit(World *w, bool full) {
             tile->dirty = false;
         }
         hash = sim_mix(hash, tile->hash);
-        w->active += tile->mobile + tile->wood + tile->hot + tile->fuses;
+        w->active += tile->mobile + tile->hot + tile->fuses;
     }
     for (int i = 0; i < PLAYERS; ++i) {
         uint8_t bytes[PLAYER_BYTES];
@@ -143,25 +143,21 @@ uint8_t sim_at_for(const World *w, int x, int y, uint8_t material) {
     return collision_at(w, x, y, material);
 }
 
-static bool solid(uint8_t c) {
-    return c == ROCK || c == WOOD;
-}
-
 void sim_write(World *w, int x, int y, uint8_t c) {
     int t = sim_tile(x, y);
     uint8_t *old = &w->cells[t][sim_index(x, y)];
     if (*old == c)
         return;
-    if (w->rigid && (*old == GRAIN || c == GRAIN || solid(*old) != solid(c)))
+    if (w->rigid && (*old == GRAIN || c == GRAIN || sim_is_solid(*old) != sim_is_solid(c)))
         rigid_update_cell(w, x, y, c);
-    if (*old == ROCK)
+    if (sim_is_solid(*old))
         w->wall[t][sim_index(x, y)] = 0;
     count(&w->tiles[t], y % TILE, *old, -1);
     count(&w->tiles[t], y % TILE, c, 1);
     *old = c;
     if (c == BLOOD)
         work_add(&w->stain_rows[t], y % TILE);
-    if (c == ROCK) {
+    if (sim_is_solid(c)) {
         // Building a wall can create a contact in a stationary pool.
         for (int d = 0; d < 4; ++d) {
             int a = x + dx[d], b = y + dy[d];
@@ -192,16 +188,16 @@ static void box(World *w, int x, int y, int width, int height, uint8_t c) {
             sim_write(w, i, j, c);
 }
 
-// The roof, chimney and walls are solid rock regardless of the painted details.
+// The roof, chimney and walls are solid wood regardless of the painted details.
 static void house(World *w, int x, int y) {
     for (int row = 0; row < 19; ++row)
-        box(w, x + 19 - row, y + row, 18 + 2 * row, 1, ROCK);
-    box(w, x + 40, y + 1, 7, 11, ROCK);
-    box(w, x, y + 19, HOUSE_W, 3, ROCK);
-    box(w, x + 4, y + 22, HOUSE_W - 8, HOUSE_H - 22, ROCK);
+        box(w, x + 19 - row, y + row, 18 + 2 * row, 1, WOOD);
+    box(w, x + 40, y + 1, 7, 11, WOOD);
+    box(w, x, y + 19, HOUSE_W, 3, WOOD);
+    box(w, x + 4, y + 22, HOUSE_W - 8, HOUSE_H - 22, WOOD);
     for (int j = 0; j < HOUSE_H; ++j)
         for (int i = 0; i < HOUSE_W; ++i)
-            if (sim_at(w, x + i, y + j) == ROCK)
+            if (sim_at(w, x + i, y + j) == WOOD)
                 w->wall[sim_tile(x + i, y + j)][sim_index(x + i, y + j)] = texture_house(i, j);
 }
 
@@ -246,7 +242,7 @@ static bool paint_surface(World *w, int x, int y, uint8_t texel) {
     if (!texel || !inside(x, y))
         return true;
     int t = sim_tile(x, y), k = sim_index(x, y);
-    if (w->cells[t][k] == ROCK)
+    if (sim_is_solid(w->cells[t][k]))
         w->wall[t][k] = texel;
     else if (w->rigid)
         return rigid_paint(w, x, y, texel);
@@ -258,7 +254,7 @@ void sim_stain(World *w, int x, int y) {
     if (w->stains >= STAIN_LIMIT || !inside(x, y))
         return;
     int t = sim_tile(x, y), k = sim_index(x, y);
-    if (w->cells[t][k] != ROCK) {
+    if (!sim_is_solid(w->cells[t][k])) {
         if (w->rigid)
             rigid_stain(w, x, y);
         return;
@@ -272,7 +268,7 @@ void sim_stain(World *w, int x, int y) {
     for (int i = 0; i < count; ++i) {
         int a = pixels[i].x, b = pixels[i].y;
         int tile = sim_tile(a, b), index = sim_index(a, b);
-        if (w->cells[tile][index] == ROCK && w->wall[tile][index] != BLOOD_INK)
+        if (sim_is_solid(w->cells[tile][index]) && w->wall[tile][index] != BLOOD_INK)
             w->wall[tile][index] = BLOOD_EDGE;
     }
 }
@@ -425,71 +421,6 @@ static void detonate(World *w, bool full) {
     }
 }
 
-// Shift each vertical run by one row. Return the displaced liquid to
-// the trailing cell, even when a column contains several separate runs.
-// Anchors exclude room edges. Only unshifted wood has mark 1, so filling
-// a one-cell gap cannot join two runs during the move.
-static void shift_plank(World *w, int count, int direction) {
-    for (int i = 0; i < count; ++i) {
-        int p = w->component[i], x = p % ROOM_W, y = p / ROOM_W;
-        if (w->visited[p] == 2 || w->visited[p - direction * ROOM_W] == 1)
-            continue;
-        int end = y;
-        do {
-            w->visited[end * ROOM_W + x] = 2;
-            end += direction;
-        } while (w->visited[end * ROOM_W + x] == 1);
-        uint8_t displaced = sim_at(w, x, end);
-        if (displaced >= SMOKE && displaced <= NEW_SMOKE) {
-            displaced = AIR;
-            ++w->transfers.removed;
-        }
-        sim_write(w, x, y, displaced);
-        sim_write(w, x, end, WOOD);
-        w->visited[end * ROOM_W + x] = 2;
-    }
-}
-
-static void plank(World *w, int start) {
-    int n = 1;
-    w->component[0] = start;
-    w->visited[start] = 1;
-    bool anchored = false, blocked_above = false, supported = false;
-    int runs = 0, water_above = 0, water_below = 0;
-    for (int i = 0; i < n; ++i) {
-        int p = w->component[i];
-        for (int d = 0; d < 4; ++d) {
-            int x = p % ROOM_W + dx[d], y = p / ROOM_W + dy[d];
-            uint8_t c = sim_at_for(w, x, y, WOOD);
-            int q = y * ROOM_W + x;
-            if (c == ROCK || (c == WOOD && w->visited[q] == 2))
-                anchored = true;
-            if (c == WOOD && !w->visited[q]) {
-                w->visited[q] = 1;
-                w->component[n++] = q;
-            }
-            bool gas = c >= SMOKE && c <= NEW_SMOKE;
-            if (d == 0 && c != WOOD) {
-                ++runs;
-                water_above += sim_is_water(c);
-                blocked_above |= c != AIR && !sim_is_liquid(c) && !gas;
-            }
-            if (d == 3 && c != WOOD) {
-                water_below += sim_is_water(c);
-                supported |= c != AIR && c != OIL && !gas;
-            }
-        }
-    }
-    if (anchored)
-        return;
-    // Water above a falling gate alone cannot lift it. Requiring a
-    // mostly submerged top keeps single drips from lifting a whole raft.
-    if (!blocked_above && water_below * 2 > runs && water_above * 2 > runs)
-        shift_plank(w, n, -1);
-    else if (!supported)
-        shift_plank(w, n, 1);
-}
-
 // Relative weights in integer units, shared by settling and pressure.
 static int density(uint8_t c) {
     return sim_is_water(c) ? 5 : c == OIL ? 4 : 0;
@@ -517,7 +448,8 @@ static void move(World *w, int x, int y, uint8_t c, int side) {
         if (dest != AIR && !displace)
             continue;
         // A diagonal gap between two touching solid corners is sealed.
-        if (a != x && b != y && solid(sim_at_for(w, x, b, c)) && solid(sim_at_for(w, a, y, c)))
+        if (a != x && b != y && sim_is_solid(sim_at_for(w, x, b, c)) &&
+            sim_is_solid(sim_at_for(w, a, y, c)))
             continue;
         int q = b * ROOM_W + a;
         if (displace && w->visited[q])
@@ -565,7 +497,7 @@ static void flow(World *w, int x, int y, int direction, uint8_t liquid) {
             if (sim_is_liquid(sim_at(w, source - direction, y)) || edge != x + direction)
                 continue;
             int drop = edge + direction;
-            if (!solid(sim_at(w, edge, y + 1)) || sim_at(w, drop, y) != AIR ||
+            if (!sim_is_solid(sim_at(w, edge, y + 1)) || sim_at(w, drop, y) != AIR ||
                 sim_at(w, drop, y + 1) != AIR)
                 return;
         }
@@ -703,12 +635,10 @@ static void react(World *w, int x, int y, uint8_t c, bool wood_nearby) {
         change(w, x, y, c == FIRE ? NEW_SMOKE : c - 1);
 }
 
-enum Pass { SUPPORT, FALL, SPREAD, PRESSURE, RISE, HEAT };
+enum Pass { FALL, SPREAD, PRESSURE, RISE, HEAT };
 
 static bool skip_row(const World *w, int t, int y, enum Pass pass) {
     const TileInfo *tile = &w->tiles[t];
-    if (pass == SUPPORT)
-        return !tile->wood;
     if (pass == HEAT)
         return !tile->hot;
     if (pass == RISE)
@@ -751,20 +681,18 @@ static void scan_row(World *w, int y, enum Pass pass, bool full, WorkSet wood_so
         for (int i = 0; i < TILE; ++i) {
             int col = direction > 0 ? i : TILE - 1 - i;
             uint8_t c = row[col];
-            if (c < WOOD)
+            if (c < GRAIN)
                 continue;
             int x = tx * TILE + col, p = y * ROOM_W + x;
             if (w->visited[p])
                 continue;
-            if (pass == SUPPORT && c == WOOD)
-                plank(w, p);
-            else if ((pass == FALL && (c == GRAIN || sim_is_liquid(c))) ||
-                     (pass == RISE && c >= SMOKE && c <= NEW_SMOKE))
+            if ((pass == FALL && (c == GRAIN || sim_is_liquid(c))) ||
+                (pass == RISE && c >= SMOKE && c <= NEW_SMOKE))
                 move(w, x, y, c, side);
             else if (pass == SPREAD && sim_is_liquid(c)) {
                 flow(w, x, y, -direction, c);
                 flow(w, x, y, direction, c);
-            } else if (pass == PRESSURE && sim_is_liquid(c) && solid(sim_at(w, x, y - 1)))
+            } else if (pass == PRESSURE && sim_is_liquid(c) && sim_is_solid(sim_at(w, x, y - 1)))
                 equalize(w, p, sim_physics(c));
             else if (pass == HEAT && (c == EMBER || c >= FIRE))
                 react(w, x, y, c, wood_nearby);
@@ -805,7 +733,7 @@ static void stain_row(World *w, int t, int row, int limit) {
         int x = t % COLS * TILE + col;
         for (int d = 0; d < 4 && w->stains < limit; ++d) {
             int a = x + dx[d], b = y + dy[d];
-            if (sim_at(w, a, b) == ROCK)
+            if (sim_is_solid(sim_at(w, a, b)))
                 sim_stain(w, a, b);
         }
     }
@@ -933,7 +861,6 @@ bool sim_step(World *w, const Frame *frame, bool full_scan) {
         if (in.tool == KICK && !rigid_kick(w, i, player_faces_left(&w->players[i], in.controls)))
             return false;
     }
-    sweep(w, SUPPORT, full_scan);
     sweep(w, FALL, full_scan);
     // Pressure shares the fall marks. Only submerged ceilings can start a search.
     for (int y = ROOM_H - 1; y > 0; --y)

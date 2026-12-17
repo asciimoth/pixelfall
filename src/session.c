@@ -321,7 +321,7 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
             continue;
         for (int j = 0; j < TILE * TILE; ++j) {
             uint8_t texel = data[offset++];
-            if (texel && (staged->cells[i][j] != ROCK || !texture_color(texel)))
+            if (texel && (!sim_is_solid(staged->cells[i][j]) || !texture_color(texel)))
                 goto done;
             staged->wall[i][j] = texel;
         }

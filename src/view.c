@@ -493,7 +493,7 @@ static bool placement_blocked(View *v, const Snapshot *s, PropShape shape) {
     for (int y = b.y; y < b.y + b.height; ++y)
         for (int x = b.x; x < b.x + b.width; ++x) {
             if (!rigid_filled(shape, x - b.x, y - b.y) || rigid_marked(s->overlay.airborne, x, y) ||
-                (shape.background && pixel(s, x, y) != ROCK && session_texel(s, x, y)) ||
+                (shape.background && rigid_marked(s->overlay.foreground, x, y)) ||
                 rigid_can_place(shape, pixel(s, x, y)))
                 continue;
             blocked = true;
@@ -516,7 +516,8 @@ static void paint_preview(View *v, const Snapshot *s, Input in) {
             if (!ink || (unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H)
                 continue;
             uint8_t c = pixel(s, x, y);
-            if (c == ROCK || (c < FIRE && session_texel(s, x, y)))
+            if (sim_is_solid(c) ||
+                (rigid_marked(s->overlay.background, x, y) && session_texel(s, x, y)))
                 v->pixels[y][x] = blend(v->pixels[y][x], texture_color(ink), 2, 3);
         }
 }
@@ -679,7 +680,7 @@ static void draw_palette(const View *v, Tool tool, bool flying) {
         const SDL_FRect *last = &v->tool_buttons[end - 1].bounds;
         int left = (int)(last->x + last->w) + 12;
         const char *verb = tool == PAINT ? "DRAG" : "CLICK";
-        const char *surface = "ON ROCK OR WOODEN PROPS";
+        const char *surface = "ON ROCK, WOOD OR PROPS";
         if (left + 4 + 8 * (SDL_strlen(verb) + SDL_strlen(surface)) <= PALETTE_W)
             hint(r, left, BAR_TOP + 10, verb, surface);
     }

@@ -139,12 +139,8 @@ grid for joining. Repeat on target machines before extrapolating to five regions
 edits in ascending slot order. Placement needs air, ignition also accepts wood
 and oil, and erasure always clears. Dig uses a six-cell radius centered four
 cells below the player's feet at the start of the tick.
-Flood-fill four-connected wood. A piece touching rock or wood that already
-moved this tick stays put. Loose planks fall one row through air, smoke or
-oil. Water supports them. When water covers a majority of both the top and
-bottom faces and the space above is clear of obstacles, the plank rises one
-row. This lets the gate fall with water above and air below. Each vertical
-run moves displaced liquid to its trailing cell. Smoke disperses on impact.
+Rock and grid wood stay fixed even when unsupported or submerged. Only
+wooden props use the rigid body solver for motion and buoyancy.
 
 Scan whole world rows bottom up, left to right on odd ticks and right to left
 on even ticks. Sand, water and oil try straight down, then diagonals in an order
@@ -164,7 +160,7 @@ shifting one cell brings its front back to a drain lip.
 
 Liquid beneath a rock or wood overhang can connect pools with different
 surface heights. Flood-fill each such four-connected region of one stationary
-liquid once, reusing the plank queue and excluding cells moved during the fall.
+liquid once, excluding cells moved during the fall.
 Compare column pressures at a common depth using relative weights of five for
 water and four for oil. Count oil above water and raise or lower that oil
 in its own column as water moves through the passage. If pressures differ by
@@ -241,8 +237,8 @@ With 60 eligible tiles, each gets four passes every 80 ticks.
 
 Record direct hits from airborne drops and from the striking pixels of
 sweeping props before the solver displaces a connected patch of liquid.
-Blood entering a grid cell or rock appearing next to blood flags the
-affected blood row. At the end of the tick, sample up to four tiles and four
+Flag a row when blood enters a cell or a new rock or wood wall touches
+blood on that row. At the end of the tick, sample up to four tiles and four
 flagged rows per tile. Vary the starting rank by seed and tick so periodic
 changes can reach every row. Check the four neighbors of each blood pixel
 there, sharing the remaining stamp budget across tiles. Drop excess requests
@@ -250,7 +246,7 @@ at the tick boundary. This limits the grid search to 1,024 candidate cells
 and leaves settled pools idle. All hits share a limit of 32 new stamps per
 tick. Skip previously stained centers and failed private art allocations.
 Each stamp covers the hit pixel and a speckled fringe up to three pixels away.
-Sample noise at each target pixel in room coordinates for rock or original
+Sample noise at each target pixel in room coordinates for walls or original
 local coordinates for props. Overlapping hits keep the same irregular edge.
 Stains travel with wall and prop art in checkpoints and stay outside the digest.
 
@@ -319,11 +315,10 @@ fields on every tick through 250 across the host, peer and file replay.
 
 | Tick | Observation |
 |---|---|
-| 2 | The first exposed cell from the left on the gate's top row is (260, 123). All five players lose support and fall a quarter cell. |
-| 11 | Water first crosses below the original gate at (276, 132). |
-| 66 | Water in the fall area (250 ≤ x < 390, 132 ≤ y < 313) first peaks at 6,462 cells. |
-| 207, 210, 217 | P4 takes the first heat damage, followed by P1, P2 and P3 together, then P5. |
-| 237 | The last hearth ember goes out. |
+| 2 | The first exposed cell from the left on the gate's top row is (260, 123). All five players remain on the uncut wood. |
+| 11 | Water first crosses below the original gate at (275, 132). |
+| 161 | Water in the fall area (250 ≤ x < 390, 132 ≤ y < 313) first peaks at 5,777 cells. |
+| 250 | 168 of the original 174 hearth embers remain. The players are still grounded and unharmed. |
 
 #### Beam trace
 
@@ -336,14 +331,13 @@ observations.
 
 | Tick | Observation |
 |---|---|
-| 2, 11 | Two cuts open the center gate. Water reaches (276, 132). |
+| 2, 11 | Two cuts open the center gate. Water reaches (275, 132). |
 | 75 | P1 lights 49 local pixels on the right beam. |
 | 80 | The off-center cut leaves ID 1 with 410 pixels and ID 2 with 320. |
 | 81 | Fire spreads to 23 more pixels in the left fragment. |
 | 92 | Both supports are erased while the fragments rotate in opposite directions. |
 | 103 | The first water leaves the grid for a particle. The left mask is still burning. |
-| 210 | P1 and P2 first take heat damage at the hearth. |
-| 239 | All 13 water particles and 51 blood drops have landed. |
+| 152 | All 13 water particles have landed. |
 | 360 | The surviving left remnant and the right fragment float at the surface with 47 and 317 pixels respectively. |
 
 **Interactive props.** The first prop placement, kick that scatters loose
@@ -454,9 +448,11 @@ map. Liquids, liquid particles and players ignore background samples. Only
 the foreground prefix of the coverage list contributes to buoyancy and
 liquid displacement. A rising background prop still sweeps for sand cargo.
 
-The buffered view uses three bitmaps to mark grabbable pixels, airborne
-drops and visible background props. A background pixel leaves the air or
-water in the grid so the viewer can tint the wood and preserve the waterline.
+The buffered view uses four bitmaps to mark grabbable pixels, airborne
+drops and visible props on each layer. The foreground bitmap distinguishes
+a prop from painted grid wood when previewing a background placement.
+A background pixel leaves the air or water in the grid so the viewer can
+tint the wood and preserve the waterline.
 Water allows grabbing through it. Oil hides the prop and blocks grabs.
 Grab mode outlines available props, excluding grid wood and held pieces.
 Placement previews hatch occupied cells inside the proposed mask, ignoring
@@ -468,23 +464,23 @@ again when sealing the input.
 describes separate material and visual files. Its
 [physics image component](https://noita.wiki.gg/wiki/Documentation%3A_PhysicsImageShapeComponent)
 also exposes an image and a material. Pixelfall stores the art as indexed
-pixels in [texture.c](../src/texture.c). The house has a solid rock silhouette
-and a separate color index per wall cell. Removing rock clears its index,
-so painting the same spot later cannot bring back a window.
+pixels in [texture.c](../src/texture.c). The house has a solid wood silhouette
+and a separate color index per wall cell. Erasing a cell or burning its wood
+clears the index, so rebuilding the wall cannot bring back a window.
 
 Fresh props in one world share a pre-scaled image by texture, width and height.
 One byte per pixel holds either a palette entry or a position in the repeating
 16 × 8 wood grain. A background prop pixel with index zero in the view is
 burning. Each spray click sends a numbered action. Apply the fixed stencil
-in row order, skipping transparent pixels. Rock takes ink in the wall grid.
-On visible wood, the existing coverage map identifies the local pixel to
+in row order, skipping transparent pixels. Rock and wood take ink in the wall grid.
+On visible props, the existing coverage map identifies the local pixel to
 repaint. The first color change copies the image into the piece allocation.
 Spray and Paint overwrite that same copy. Release the shared image when its
 last user detaches or disappears. After fracture, each child with surviving
 edits keeps a copy cropped to its occupied bounds. Clean fragments return to
 the shared image. Use the flood fill's pixel list to size each child before
-allocation, then copy just those pixels, leaving holes zeroed. Burning wood
-retains its color so quenching the flame reveals the original paint.
+allocation, then copy just those pixels, leaving holes zeroed. On props, burning pixels
+retain their color so quenching the flame reveals the original paint.
 
 The Paint brush uses the same surfaces. A numbered press starts a fresh stroke.
 Held samples and a numbered release after movement connect to the previous

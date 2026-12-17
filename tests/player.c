@@ -181,8 +181,10 @@ static void water(World *w) {
     }
     // Removing the gate drops the waterline by one row per tick. The player
     // should still be able to jump while riding that moving surface.
-    Frame cut = {61, {{260, 127, CUT, 4, 1, 0}, {380, 127, CUT, 4, 1, 0}}};
-    assert(sim_step(w, &cut, false));
+    for (int y = 123; y < 132; ++y)
+        for (int x = 260; x < 380; ++x)
+            sim_write(w, x, y, AIR);
+    assert(sim_step(w, &(Frame){.tick = 61}, false));
     for (int t = 62; t < 80; ++t)
         assert(sim_step(w, &(Frame){.tick = t}, false));
     assert(p->vy == SUBCELL && p->swimming);

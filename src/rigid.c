@@ -476,6 +476,7 @@ void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
     const Rigid *r = w->rigid;
     memset(overlay->pickable, 0, sizeof overlay->pickable);
     memset(overlay->airborne, 0, sizeof overlay->airborne);
+    memset(overlay->foreground, 0, sizeof overlay->foreground);
     memset(overlay->background, 0, sizeof overlay->background);
     memcpy(overlay->texel, w->wall, sizeof overlay->texel);
     if (!r)
@@ -521,6 +522,7 @@ void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
             if (p->mask[local] >= FIRE)
                 continue;
         } else {
+            overlay->foreground[pos / 64] |= UINT64_C(1) << (pos % 64);
             *cell = p->mask[local];
         }
         // The original mask coordinates survive both rotation and fracture.

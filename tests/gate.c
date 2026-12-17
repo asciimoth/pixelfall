@@ -35,10 +35,8 @@ static Observation observe(const Session *s) {
     for (int i = 0; i < PLAYERS; ++i) {
         const Player *p = &view->players[i];
         assert(player_encode(o.players[i], PLAYER_BYTES, p));
-        if (w->tick == 1)
-            assert(p->spawned && p->grounded && !p->vy);
-        if (w->tick == 2)
-            assert(!p->grounded && p->vy == 4 && p->y == 113 * SUBCELL + 4);
+        assert(p->spawned && p->grounded && !p->vy && p->y == 113 * SUBCELL);
+        assert(!p->burning && !p->damage);
     }
     return o;
 }
@@ -58,10 +56,10 @@ int main(void) {
     session_init(host, ROOM_SEED);
     session_init(peer, ROOM_SEED);
     assert(session_header(host, file, true));
-    int release = 0, peak = 0, out = 0, contact[PLAYERS] = {0};
+    int release = 0, peak = 0;
     for (int t = 1; t <= TICKS; ++t) {
         for (int i = 0; i < PLAYERS; ++i) {
-            // Dive so all five stand on the submerged plank as it drops.
+            // Keep all five on the gate while the water drains through the cuts.
             Input in = {.radius = 4, .controls = MOVE_DOWN};
             if (t == 2 && i < 2)
                 in = (Input){i ? 380 : 260, 127, CUT, 4, 1, MOVE_DOWN};
@@ -76,27 +74,16 @@ int main(void) {
             release = t;
         if (trace[t].water > trace[peak].water)
             peak = t;
-        if (!trace[t].embers && !out)
-            out = t;
-        for (int i = 0; i < PLAYERS; ++i) {
-            const Player *p = &host->world.players[i];
-            if (p->burning && !contact[i]) {
-                assert(p->damage == 1);
-                contact[i] = t;
-            }
-        }
+        assert(cell(&host->world, 320, 123) == WOOD);
     }
     assert(session_finish(file));
     printf("Gate: exposed (%d,123) tick 2, water (%d,132) tick %d, peak %d tick %d, "
-           "heat ticks %d %d %d %d %d, hearth out tick %d\n",
-           trace[2].exposed, trace[release].released, release, trace[peak].water, peak, contact[0],
-           contact[1], contact[2], contact[3], contact[4], out);
+           "%d embers left at tick %d\n",
+           trace[2].exposed, trace[release].released, release, trace[peak].water, peak,
+           trace[TICKS].embers, TICKS);
     assert(trace[1].exposed == -1 && trace[2].exposed == 260 && !trace[1].water);
-    assert(release == 11 && trace[release].released == 276);
-    assert(peak == 66 && trace[peak].water == 6462 && out == 237);
-    const int expected[PLAYERS] = {210, 210, 210, 207, 217};
-    for (int i = 0; i < PLAYERS; ++i)
-        assert(contact[i] == expected[i] && !host->world.players[i].burning);
+    assert(release == 11 && trace[release].released == 275);
+    assert(peak == 161 && trace[peak].water == 5777 && trace[TICKS].embers == 168);
     rewind(file);
     assert(session_header(peer, file, false));
     bool done;

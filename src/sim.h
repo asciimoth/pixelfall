@@ -35,6 +35,10 @@ static inline uint8_t sim_physics(uint8_t c) {
     return c == BLOOD ? WATER : c;
 }
 
+static inline bool sim_is_solid(uint8_t c) {
+    return c == ROCK || c == WOOD;
+}
+
 static inline bool sim_is_water(uint8_t c) {
     return sim_physics(c) == WATER;
 }
@@ -80,7 +84,7 @@ typedef struct {
 // Rebuild derived caches with sim_restore after loading into a staging world.
 typedef struct {
     Grid cells;
-    Grid wall; // Presentation-only palette indices for static rock, zero for plain cells.
+    Grid wall; // Presentation-only palette indices for rock and grid wood, zero for plain cells.
     Input previous[PLAYERS]; // Previous frame for cosmetic brush strokes only.
     Rigid *rigid;            // optional, never shallow copy a world with a solver
     uint64_t prop_tiles;     // Tiles covered by either layer of the current prop map.
@@ -98,7 +102,7 @@ typedef struct {
 // Read grid and foreground masks, returning ROCK beyond the room.
 // Transfers use sim_write on in-bounds grid coordinates and account separately.
 uint8_t sim_at(const World *w, int x, int y);
-// Sand and grid wood also collide with background props.
+// Sand also collides with background props.
 uint8_t sim_at_for(const World *w, int x, int y, uint8_t material);
 void sim_write(World *w, int x, int y, uint8_t c);
 // Best-effort mark at a blood collision. Ignore out-of-room hits and excess contacts.
