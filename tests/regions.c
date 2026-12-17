@@ -1,0 +1,186 @@
+#include "regions.h"
+
+#include <assert.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+
+static Session *open_route(Route route) {
+    Session *s = malloc(sizeof *s);
+    assert(s);
+    session_init(s, ROOM_SEED);
+    assert(regions_open(s, route));
+    return s;
+}
+
+static void close_route(Session *s) {
+    regions_close(s);
+    free(s);
+}
+
+static int flames(const World *w) {
+    int n = 0;
+    for (int t = 0; t < TILES; ++t)
+        for (int i = 0; i < TILE * TILE; ++i)
+            n += w->cells[t][i] >= FIRE;
+    return n;
+}
+
+// A camera switch must change the crop, leave the verified snapshot
+// intact and not change any subsequent simulation decision.
+static void camera(Session *s, const Frame *frame) {
+    Snapshot *other = malloc(sizeof *other);
+    assert(other);
+    const Snapshot *local = session_view(s, UINT64_MAX);
+    uint64_t digest = s->world.digest;
+    s->camera = 3;
+    regions_draw(s, other, frame);
+    assert(other->players[3].spawned && !other->players[0].spawned);
+    assert(local->players[0].spawned && !local->players[3].spawned);
+    assert(memcmp(local->cells, other->cells, CELLS));
+    assert(s->world.digest == digest);
+    s->camera = 0;
+    free(other);
+}
+
+static int mass(const World *w) {
+    int total = rigid_stats(w).airborne;
+    PieceInfo piece;
+    for (int i = 0; rigid_piece(w, i, &piece); ++i)
+        total += piece.pixels + piece.volume;
+    for (int t = 0; t < TILES; ++t)
+        for (int j = 0; j < TILE * TILE; ++j)
+            total += w->cells[t][j] != AIR;
+    return total;
+}
+
+static void transfer(void) {
+    Session *s = open_route(SHARED);
+    const World *room = regions_page(s, -1, -1);
+    assert(room && room == regions_page(s, 0, 0) && !regions_page(s, 0, 192));
+    // Open a single outlet across the page edge.
+    assert(session_input(s, 0, (Input){184, 376, ERASE, 10, 0, 0}));
+    int total = 0, units = mass(room);
+    for (int i = 1; i <= 50; ++i) {
+        assert(session_seal(s));
+        RegionStats stats = regions_stats(s);
+        total += stats.crossings;
+        room = regions_page(s, -1, -1);
+        units += (int)room->transfers.added - (int)room->transfers.removed;
+        assert(mass(room) + total == units);
+        if (!total)
+            continue;
+        const World *below = regions_page(s, 0, 192);
+        assert(below && below->active == total);
+        if (below->tick == 1) {
+            int top = 0;
+            for (int x = 0; x < ROOM_W; ++x)
+                top += sim_at(below, x, 0) == WATER;
+            assert(top == total);
+        }
+    }
+    assert(total > 0);
+    close_route(s);
+}
+
+int main(void) {
+    assert(regions_tile(-1, -65).x == -1 && regions_tile(-1, -65).y == -2);
+    assert(regions_tile(-64, 64).x == -1 && regions_tile(-64, 64).y == 1);
+    transfer();
+    Session *a = open_route(TRAVEL), *b = open_route(TRAVEL);
+    regions_configure(b, true, NULL, NULL);
+    uint64_t frozen = 0, ejected = 0, landed = 0, crossings = 0;
+    bool negative = false, crossed = false;
+    for (int i = 1; i <= ROUTE_TICKS; ++i) {
+        assert(regions_demo(a));
+        const Record *record = session_seal(a);
+        assert(record);
+        Frame f;
+        assert(frame_decode(&f, record->bytes + 1, record->bytes[0]));
+        b->camera = i % PLAYERS;
+        assert(regions_step(b, &f, true));
+        if (a->world.digest != b->world.digest) {
+            fprintf(stderr, "Different at tick %d\n", i);
+            abort();
+        }
+        RegionStats stats = regions_stats(a);
+        RegionStats ref = regions_stats(b);
+        ejected += stats.ejected;
+        landed += stats.landed;
+        crossings += stats.crossings;
+        assert(stats.changed == ref.changed && stats.tested < ref.tested);
+        Position pos = regions_position(a, 0);
+        if (i == 42)
+            assert(pos.x == -1 && pos.y == 0);
+        if (pos.x == -1)
+            negative = true;
+        if (negative && pos.x >= 0)
+            crossed = true;
+        const World *home = regions_page(a, 0, 0);
+        assert(home && home->tick == (uint64_t)i);
+        if (i == 1)
+            assert(stats.pages == 1);
+        if (i == 12)
+            assert(rigid_stats(home).bodies == 2);
+        if (i == 85) {
+            assert(stats.pages == 2);
+            for (int slot = 0; slot < PLAYERS; ++slot)
+                assert(home->players[slot].spawned == (slot < 2));
+        }
+        if (i == 198)
+            camera(a, &f);
+        if (i == 420)
+            assert(sim_at(regions_page(a, -60 * TILE, -18 * TILE), 591, 300) >= FIRE);
+        if (i == 169)
+            assert(stats.tiles == 700 && stats.pages == 5);
+        const World *away = regions_page(a, -60 * TILE, -18 * TILE);
+        if (i == 540) {
+            assert(away && away->tick == 372);
+            assert(flames(away) > 0 && rigid_stats(away).bodies == 2 &&
+                   sim_at(away, 400, 28) == ROCK);
+            frozen = away->digest;
+        }
+        if (i > 540 && i < 651) {
+            assert(!away && regions_page(b, -60 * TILE, -18 * TILE)->digest == frozen);
+            assert(stats.frozen >= 1);
+        }
+        if (i == 541)
+            assert(stats.stored > 0);
+        if (i == 651 || i == 701) {
+            assert(stats.loaded > 0 && away && away->digest != frozen);
+            assert(flames(away) > 0 && rigid_stats(away).bodies == 2 &&
+                   sim_at(away, 400, 28) == ROCK);
+            const World *resident = regions_page(b, -60 * TILE, -18 * TILE);
+            assert(!memcmp(away->cells, resident->cells, CELLS));
+            assert(rigid_stats(away).masks == rigid_stats(resident).masks);
+        }
+        if (i == 651)
+            assert(away->tick == 373 && !away->players[3].spawned);
+        if (i == 701)
+            assert(away && away->tick == 423 && away->players[3].spawned);
+        if (i == APPROACH) {
+            assert(stats.tiles == 280 && rigid_stats(home).bodies == 3);
+            assert(rigid_at(home, 319, 12) == WOOD && rigid_at(home, 320, 12) == WOOD);
+            assert(sim_at(home, 320, 63) == WATER && sim_at(home, 320, 64) == AIR);
+        }
+        if (i == APPROACH + 1)
+            assert(sim_at(home, 320, 64) == WATER);
+        if (i >= APPROACH) {
+            for (int slot = 0; slot < PLAYERS; ++slot) {
+                assert(home->players[slot].spawned != a->world.players[slot].spawned);
+                int distance = (i - APPROACH + 1) * SUBCELL * 3 / 2;
+                int expected = slot % 2 ? 462 * SUBCELL - distance : -447 * SUBCELL + distance;
+                assert(regions_position(a, slot).x ==
+                       (expected + ROOM_W * SUBCELL) / SUBCELL - ROOM_W);
+            }
+        }
+        if (i == ROUTE_TICKS)
+            assert(stats.tiles == 140 && rigid_stats(home).bodies == 3);
+    }
+    printf("travel %016" PRIx64 " ejected %" PRIu64 " landed %" PRIu64 " crossings %" PRIu64 "\n",
+           a->world.digest, ejected, landed, crossings);
+    assert(crossed && ejected == 20 && landed == ejected && crossings == 8095);
+    close_route(a);
+    close_route(b);
+    return 0;
+}

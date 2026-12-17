@@ -355,6 +355,11 @@ its original width × height material mask. Allocate all children before
 rebuilding a body. Compaction preserves ID order. Local saves copy the live
 pieces and rebind their shared images on restore.
 
+Once per simulated second, the pre-solve compaction pass removes up to 16
+pieces with one to three surviving pixels, in ascending piece ID order.
+Removal clears any grips and counts the mask and any remaining barrel contents
+as removed material. The pass rebuilds coverage from the surviving pieces.
+
 **Anchored firs.** The placement coordinate is the bottom center. Firs
 range from 15 × 35 to 25 × 80 cells and always occupy the background.
 Sample the indexed fir image at local cell centers. Every opaque pixel,
@@ -888,6 +893,39 @@ Freeze the phase work list. Give each task private wakeup lists, dirty bounds, p
 
 ## 6. Five cameras in one world
 
+**Default playable world.** The 3,200 × 384 grid spans 50 × 6 tiles in one
+solver. All 300 tiles remain resident on every peer. Per-tile work sets and
+the checkpoint wall mask use five 64-bit words in row-major order. Player
+positions still fit in 16-bit subcell fields.
+
+Before each tick, take the fixed view around each participating player's
+committed position, extend it 128 cells to either side and round outward to
+64-cell columns. Include physical tool targets. Delayed cosmetic strokes
+can recolor paused surfaces without advancing timers or waking the solver.
+A column spans the full map
+height. Overlap costs one simulation step. Each column stays active for 120
+more ticks after the last player leaves. The digest and checkpoint include
+the remaining time. The [activity test](../tests/activity.c) checks a join
+during that countdown and a second join with a moving prop already paused.
+
+Close paused edges to material transfers and wake settled rows when the
+boundary moves. Suspend particle motion and reactions in paused columns.
+Extend each tick's active set over the full swept bounds of intersecting
+props, including connected stacks. A rooted fir occupies just its standing
+width. Reserve fall space when a cut or expiring fire pixel can detach its
+crown. These extensions do not restart the countdown. Disable distant bodies in the solver and save their velocities
+until reactivation. There is no catch-up on return. The global tick keeps
+advancing for all active regions.
+
+Each window follows its local player in the displayed verified snapshot.
+Clamp the 640 × 384 view at both ends. Resolve input against the last
+presented view before queuing a stamp. A stationary held brush follows
+the scrolling terrain. The frame contains world coordinates, so retries,
+late joins and replays need no camera state. The [travel test](../tests/travel.c)
+walks the entire route in both directions while a second player stays at spawn.
+Replay follows the first participating slot so a headless host can record
+a distant guest's journey.
+
 **Simulation activity and camera visibility are separate.** Each replica derives activity from the same committed player positions and scheduled effects. Camera shake, monitor resolution, zoom, packet arrival and how fast the local disk loads are irrelevant to physics.
 
 1. Give each player a fixed simulation footprint with a guard band. Start with a tile-aligned 10 × 6 tile core and two tiles on each side. If a freely moving view straddles one more tile, reserve it or reduce the guaranteed visible area. The guard must cover the remaining camera offset, motion before the next activation and the longest permitted interaction. Add explicit swept paths for exceptional fast effects.
@@ -898,6 +936,91 @@ Freeze the phase work list. Give each task private wakeup lists, dirty bounds, p
 6. Use the same deterministic priority and tie-break for optional distant work on every peer. Never throttle a particular replica’s nearby fire to save its frame rate. If the mandatory union cannot fit, fail the capacity test and change the architecture or a globally negotiated setting.
 
 **Capacity arithmetic.** One 14 × 10 tile footprint is 573,440 cells. Five disjoint footprints are 700 tiles or 2,867,200 cells. A four-byte array costs 10.94 MiB, an eight-byte array 21.88 MiB. A full sweep at 60 Hz is 172 million cell visits/s. This excludes padding for resident pages, extra activity, sparse records, solver data and history. A 512² page at four bytes per cell is 1 MiB. Even two identical active arrays can understate total memory substantially. Count active cells, touched cells, loaded bytes and checkpoint bytes separately.
+
+### Five-player trace
+
+[Run the traces](../README.md#split-and-reunite-five-players) with the same
+frame codec, 60 Hz host, ENet history, two-tick playout and verification as
+the beam test. The host supplies all five slots. Each process steps the
+union, including rooms outside its camera. A route starts only after all
+four peers have acknowledged tick zero. The initial digest distinguishes
+routes. File recordings and live joins still use the single-room format.
+
+**Storage and activation.** [Regions](../src/regions.c) indexes 64 × 64
+tiles by signed coordinate, using floor division on both axes. A sparse
+ordered list holds populated 10 × 6 tile pages. This page size reuses the
+room solver, pressure search and checkpoint codec. Page origins are stable
+through travel and eviction. The pair of page origin and local piece ID
+identifies a body. Each room contains a bounded Box2D world. The scripted
+crossings between pages are walking on the central approaches and draining
+liquid into catch basins. General rigid migration across solver worlds is
+outside this trace.
+
+At each sealed tick, apply scheduled teleports and union the 14 × 10
+footprints around committed player centers. This includes a two-tile guard
+around each 10 × 6 camera. Empty gaps cost no cell storage. Activating part
+of a populated page keeps its connected pressure, collider, particle and
+body state together. Walkers move on a flat strip until wholly inside the
+room and change owners after that tick's solve. A drain wakes and loads its
+destination before removing liquid. A reserved drop lands after the basin
+step so it cannot move twice. The verified view crops the selected slot's
+camera, with no effect on the work list.
+
+**Sleep.** Each changed cell widens a one-row dirty rectangle for the
+current and next sweep. Check gravity within a one-cell halo and retry
+delayed swaps. Keep whole connected rows for lateral supply. Check
+possible pressure starts independently using liquid and solid row masks.
+Include both old and new prop coverage so a removed support wakes the pool.
+A restored page starts fully dirty. The counters distinguish distinct grid
+addresses written, cell visits in the five scan passes and terrain tiles
+rebuilt. A sleeping tile has no scan visits in that tick. Timers, pressure
+searches, reactions and the solver can still wake it.
+
+After 120 unattended ticks, freeze the local clock and retain the page
+revision, digest, grid with remaining timers, wall art and solver snapshot
+in memory. Loading blocks that replica at the scheduled tick until it
+verifies the restored digest. Allocation or verification failure stops
+the session. The global hash folds page keys, grace deadlines and page
+digests in row order, including frozen pages. It also covers player
+locations, including walkers on the approaches. Disk timing, residency
+and the camera are excluded.
+
+**Evidence.** The [CPU test](../tests/regions.c) checks every tick against
+a fully scanned, resident copy. The players start together, split 2 + 3 at
+tick 85, occupy 700 distinct tiles at tick 169 and leave an ignited room
+after tick 420. It freezes at 541, wakes remotely at 651 and receives its
+player again at 701. At 785 the two guards meet at x = 0. A beam spans
+the boundary, water crosses a tile corner and both groups walk to one
+140-tile footprint. The test checks the original edits, fire lifetimes,
+body masks, spill conservation, player ownership and camera independence.
+
+The following headless run predates the wider default world. Its station
+arrays held 10 × 6 tiles. The current trace keeps those logical bounds
+inside the larger world arrays. The run used the i7-12800H's eight efficiency cores
+(`taskset -c 12-19 make bench-regions test-regions`), GCC 16.2.0,
+`-O2 -g`, serial Box2D 3.2.0 and seed 57017. Times are milliseconds for
+one tick, including frame application, simulation, hashing, local view
+extraction and host broadcast when applicable. The network rows report
+the process with the highest p99 of five on loopback. Rendering, socket
+polling between ticks and packet transit are separate.
+
+| Workload | Ticks | p50 | p95 | p99 | Maximum |
+|---|---:|---:|---:|---:|---:|
+| Shared, one process | 840 | 0.756 | 1.207 | 1.258 | 2.225 |
+| Split, one process | 840 | 3.655 | 5.226 | 5.475 | 8.898 |
+| Split, five processes | 840 | 4.729 | 6.020 | 6.373 | 9.398 |
+| Travel, five processes with one delayed load | 1,092 | 4.583 | 6.931 | 7.573 | 108.137 |
+
+All replicas agreed through split digest `11a04510509d257c` and travel
+digest `d572a738b84bcce4`. Travel transferred 8,095 units through drains,
+ejected and landed 20 drops, stored 14 pages and loaded six. The host
+spent 1,092,578 µs across 1,010 unattended room steps, including the fires
+and their interacting contents. The 100 ms injected load shows up in
+the delayed peer's maximum. The local p99 stayed under 12 ms with one
+worker, so the parallel scheduling experiment remains conditional. These
+measurements cover one machine. Repeat on the intended hardware for LAN
+qualification.
+
 
 ## 7. Wire protocol, playout and recovery
 

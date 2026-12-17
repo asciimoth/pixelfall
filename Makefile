@@ -6,14 +6,14 @@ WARNINGS := -std=c17 -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -Isrc
 RIGID_FLAGS = -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
-CORE := src/texture.c src/rigid.c src/particle.c src/hourglass.c src/frame.c src/sim.c src/player.c src/session.c
+CORE := src/regions.c src/texture.c src/rigid.c src/particle.c src/hourglass.c src/frame.c src/sim.c src/player.c src/session.c
 APP := src/main.c src/view.c src/hourglass_view.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
 SOURCES := $(wildcard src/*.c tests/*.c tests/net/*.c tests/net/*.h experiments/*.c shaders/*.vert shaders/*.frag shaders/*.comp shaders/*.glsl) $(HEADERS)
 NIX_SOURCES := flake.nix $(wildcard nix/*.nix)
 
-.PHONY: test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures
+.PHONY: bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures
 .PHONY: check fmt fmt-check lint typos hooks commit clean
 
 help: ## List available commands
@@ -67,14 +67,22 @@ test-replay: build/test-replay ## Verify 10,000 ticks twice at different draw ra
 test-network: build/pixelfall build/relay build/test-replay ## Test ENet loss recovery, simulated Wi-Fi and replay
 	timeout 30s bash tests/network.sh ./$< ./build/relay ./build/test-replay
 
+bench-regions: build/pixelfall ## Compare five players together and apart, then run five ENet processes
+	./$< --regions shared --headless --ticks 840
+	./$< --regions split --headless --ticks 840
+	timeout 45s bash tests/regions.sh ./$< split 840
+
+test-regions: build/pixelfall ## Split and reunite five ENet replicas with a delayed cold load
+	timeout 45s bash tests/regions.sh ./$< travel 1092
+
 test-window: build/pixelfall ## Test Vulkan presentation and shutdown under Xvfb
-	timeout 30s xvfb-run -a -s "-screen 0 1280x880x24" bash tests/window.sh ./$<
+	timeout 45s xvfb-run -a -s "-screen 0 1280x880x24" bash tests/window.sh ./$<
 
 test-probe: build/probe ## Compare all three replay digests with the documented values
 	./$< > build/probe.log
 	grep '^final digest ' build/probe.log | diff -u tests/probe.expected -
 
-test: test-unit test-network test-window test-probe ## Run all tests
+test: test-unit test-network test-regions test-window test-probe ## Run all tests
 
 fmt: ## Format C, shaders, Nix and the README
 	clang-format -i $(SOURCES)

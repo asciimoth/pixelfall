@@ -306,3 +306,33 @@ grep -Fq "$result " "$log"
 if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
     exit 1
 fi
+
+# Fly east until the camera has scrolled beyond the first 30 columns.
+# Keep the pointer still. A stamp near the right edge now belongs beyond
+# the starting screen. Cutting it again must use the same world coordinates.
+log=build/scroll.log
+"$1" --solo >"$log" 2>&1 &
+pid=$!
+window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
+xdotool windowfocus "$window" mousemove --window "$window" 1240 100
+wait_for_frame "$pid" "$window" build/scroll-start.png 'p{608,168}.g > 0.95'
+xdotool key f key 3 keydown w
+wait_for_frame "$pid" "$window" build/scroll-up.png 'p{608,42}.g > 0.95'
+xdotool keyup w keydown d
+wait_for_frame "$pid" "$window" build/scroll-east.png '
+    p{700,42}.g > 0.95 && p{20,38}.r < 0.25'
+xdotool keyup d key F3
+# The metrics move to the bottom when the player is near the ceiling.
+wait_for_frame "$pid" "$window" build/scroll-stats.png '
+    p{700,50}.g > 0.95 && p{14,720}.r < 0.09 && p{14,720}.b < 0.2'
+xdotool click 1 mousemove --window "$window" 640 420
+wait_for_frame "$pid" "$window" build/scroll-rock.png '
+    p{1240,88}.r > 0.52 && p{1240,88}.b > 0.65 && p{1240,100}.b > 0.25'
+xdotool mousemove --window "$window" 1240 100 key space mousemove --window "$window" 640 420
+wait_for_frame "$pid" "$window" build/scroll-cut.png 'p{1240,88}.r < 0.3 || p{1240,100}.g < 0.18'
+xdotool key Escape
+wait "$pid"
+grep -q 'actions=3$' "$log"
+if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
+    exit 1
+fi

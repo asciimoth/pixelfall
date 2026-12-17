@@ -60,7 +60,8 @@ static int covered(World *w, int x, int y, uint8_t material) {
         for (int k = 0; k < 4; ++k) {
             int a = pos % ROOM_W + dx[k], b = pos / ROOM_W + dy[k];
             int q = b * ROOM_W + a;
-            if ((unsigned)a < ROOM_W && (unsigned)b < ROOM_H && !w->visited[q] &&
+            if ((unsigned)a < ROOM_W && (unsigned)b < ROOM_H && !sim_blocked(w, a) &&
+                !w->visited[q] &&
                 sim_physics(w->cells[sim_tile(a, b)][sim_index(a, b)]) == sim_physics(material) &&
                 rigid_same_piece(w, start, q)) {
                 w->visited[q] = 1;
@@ -135,7 +136,7 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
         bool covered_now = w->rigid && rigid_at_for(w, pos % ROOM_W, pos / ROOM_W, material);
         for (int k = 0; k < 4 && units; ++k) {
             int x = pos % ROOM_W + dx[k], y = pos / ROOM_W + dy[k];
-            if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H)
+            if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H || sim_blocked(w, x))
                 continue;
             int q = y * ROOM_W + x;
             if (w->visited[q])
@@ -283,10 +284,10 @@ static bool advance(World *w, Drop *d) {
 void particle_step(World *w, Particles *p, int n) {
     if (!n)
         return;
-    memset(w->visited, 0, sizeof w->visited);
+    sim_clear_scratch(w, w->visited, sizeof *w->visited);
     int kept = 0;
     for (int i = 0; i < n; ++i)
-        if (!advance(w, &p->items[i]))
+        if (sim_blocked(w, p->items[i].x) || !advance(w, &p->items[i]))
             p->items[kept++] = p->items[i];
     memmove(p->items + kept, p->items + n, (size_t)(p->count - n) * sizeof *p->items);
     w->transfers.landed += n - kept;

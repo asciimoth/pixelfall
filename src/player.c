@@ -165,6 +165,9 @@ bool player_step(Player *p, const World *w, Input in) {
     return hard_landing;
 }
 
+_Static_assert(ROOM_W *SUBCELL <= UINT16_MAX && ROOM_H * SUBCELL <= UINT16_MAX,
+               "player coordinates must fit in checkpoint records");
+
 bool player_encode(uint8_t *dst, size_t size, const Player *p) {
     if (size != PLAYER_BYTES)
         return false;

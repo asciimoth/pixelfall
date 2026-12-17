@@ -61,14 +61,16 @@ The next milestone check is A2 on two physical Wi-Fi machines. The [B1 gate trac
 
 ## C · Five players and a moving active area
 
-The fixed room already skips tile spans using per-material counts and checks the result against a full scan. Dirty rectangles and tile sleep for the moving active area remain open.
+The [five-player trace](pixelfall-architecture.md#five-player-trace) passes locally. Run `make bench-regions` for the fixed baseline and `make test-regions` for split, freeze and reunion. The slowest local replica met the proposed CPU budget with one worker. Five-machine qualification remains at E.
 
-- [ ] Before streaming, create five fixed rooms separated by empty coordinate ranges. Run one tool and one moving body in each. Measure one process doing the union versus a shared room. Then run a host plus four independent peers. Record the worst machine’s p50, p95, p99 and maximum tick costs.
-- [ ] Replace the array with sparse, signed tile coordinates. Keep a fixed player-centered activity radius, two-tile starting guard, bounded off-screen grace period and explicit transfer wakeups. Global tile IDs survive travel. Render only the local camera.
-- [ ] Add deterministic dirty rectangles and tile sleep. Check against an always-scanned reference on the same scenes. A newly opened outlet must wake the water above it. Track the difference between changed cells, tested cells and tiles whose colliders changed.
-- [ ] Parallelize only if the timing budget needs it. Preserve dependencies across connected rows, bound all reads and writes, use private job outputs, sort merges and test shuffled schedules. Compare one worker against 2, 4 and 8 on the same logs.
-- [ ] Put players in one group, then two groups of two and three, then five independent regions. Cross x = −1 and tile corners. Walk toward each other while water crosses an edge and a beam spans two active rectangles. Leave an ignited room and revisit after the freeze threshold. Test a remote activation and a teleport.
-- [ ] Add cold page persistence only after the resident test passes. Start with a memory-backed page store. Restore sleeping timers, edited terrain and bodies. Delay one peer’s load artificially. Verify that wall time and camera position never decide when cells become active.
+The [default playable world](pixelfall-architecture.md#6-five-cameras-in-one-world) uses the same two-tile guard and 120-tick grace period on a continuous resident map. The scripted `--regions` trace also exercises eviction and reload.
+
+- [x] Before streaming, create five fixed rooms separated by empty coordinate ranges. Run one tool and one moving body in each. Measure one process doing the union versus a shared room. Then run a host plus four independent peers. Record the worst machine’s p50, p95, p99 and maximum tick costs.
+- [x] Replace the array with sparse, signed tile coordinates. Keep a fixed player-centered activity radius, two-tile starting guard, bounded off-screen grace period and explicit transfer wakeups. Global tile IDs survive travel. Render only the local camera.
+- [x] Add deterministic dirty rectangles and tile sleep. Check against an always-scanned reference on the same scenes. A newly opened outlet must wake the water above it. Track the difference between changed cells, tested cells and tiles whose colliders changed.
+- **Conditional, deferred.** Parallelize only if the timing budget needs it. Preserve dependencies across connected rows, bound all reads and writes, use private job outputs, sort merges and test shuffled schedules. Compare one worker against 2, 4 and 8 on the same logs.
+- [x] Put players in one group, then two groups of two and three, then five independent regions. Cross x = −1 and tile corners. Walk toward each other while water crosses an edge and a beam spans two active rectangles. Leave an ignited room and revisit after the freeze threshold. Test a remote activation and a teleport.
+- [x] Add cold page persistence only after the resident test passes. Start with a memory-backed page store. Restore sleeping timers, edited terrain and bodies. Delay one peer’s load artificially. Verify that wall time and camera position never decide when cells become active.
 
 **Pass C** — No duplicated body, missing spill, reset terrain or double-stepped overlap. A camera-only change leaves the digest unchanged. The slowest machine sustains the mandatory union. Log the cost of keeping abandoned fires active separately. If only clients fail, test host-owned regional replication with preloaded merge barriers. If the host fails too, optimize mandatory work or revise capacity before continuing.
 

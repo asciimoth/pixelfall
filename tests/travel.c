@@ -1,0 +1,115 @@
+#include "session.h"
+
+#include <assert.h>
+#include <stdlib.h>
+
+static const Record *step(Session *s, FILE *file, Input in) {
+    assert(session_input(s, 0, in));
+    assert(session_input(s, 1, (Input){.radius = 1}));
+    const Record *r = session_seal(s);
+    assert(r && session_save(s, file));
+    return r;
+}
+
+// Walk from the starting gate to the eastern dunes. Jump over the tank rims,
+// between the tanks and up the porch. The rest of the route is walkable.
+static unsigned cross_world(Session *s, FILE *file) {
+    const int jumps[] = {343, 381, 430, 557, 603, 1784, 1823};
+    unsigned next = 0;
+    const Player *p = &s->world.players[0];
+    int last = 0;
+    assert(!session_camera(session_view(s, 0), 0));
+    for (int i = 0; i < 2020; ++i) {
+        Input in = {.radius = 1, .controls = i < 40 ? 0 : WALK_RIGHT};
+        if (next < sizeof jumps / sizeof jumps[0] && p->x / SUBCELL >= jumps[next] &&
+            (p->swimming || p->grounded)) {
+            in.tool = JUMP;
+            in.action = ++next;
+        }
+        step(s, file, in);
+        const Snapshot *v = session_view(s, UINT64_MAX);
+        int left = session_camera(v, 0);
+        assert(left >= last && left <= last + 2 && left <= ROOM_W - VIEW_W);
+        assert(!session_camera(v, 1));
+        assert(p->x / SUBCELL >= left && p->x / SUBCELL + PLAYER_W <= left + VIEW_W);
+        assert(!p->damage && !p->flying);
+        last = left;
+    }
+    assert(last == ROOM_W - VIEW_W && p->x == (ROOM_W - PLAYER_W) * SUBCELL);
+    return next;
+}
+
+// Start from the far edge after opening the cistern. Jump up the quay,
+// over the house, up the quarry and back over the lake to the starting tank.
+static void return_home(Session *s, FILE *file, unsigned action) {
+    const int jumps[] = {3180, 2560, 1936, 1896, 1490, 1452, 1414, 1376, 1338, 1300, 992,
+                         944,  896,  848,  800,  752,  704,  644,  500,  459,  419};
+    unsigned next = 0;
+    const Player *p = &s->world.players[0];
+    int last = ROOM_W - VIEW_W;
+    for (int i = 0; i < 2100 && p->x / SUBCELL > 335; ++i) {
+        Input in = {.radius = 1, .controls = WALK_LEFT};
+        if (next < sizeof jumps / sizeof *jumps && p->x / SUBCELL <= jumps[next] &&
+            (p->swimming || p->grounded)) {
+            in.tool = JUMP;
+            in.action = ++action;
+            ++next;
+        }
+        step(s, file, in);
+        int left = session_camera(session_view(s, UINT64_MAX), 0);
+        assert(left <= last && left >= last - 2);
+        last = left;
+    }
+    assert(next == sizeof jumps / sizeof *jumps);
+    assert(!last && p->swimming && !p->damage && !p->flying);
+    assert(!(sim_active_columns(&s->world) & sim_columns(2880, 2880)));
+}
+
+int main(void) {
+    Session *host = malloc(sizeof *host), *peer = malloc(sizeof *peer);
+    FILE *file = tmpfile();
+    assert(host && peer && file);
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    assert(session_header(host, file, true));
+    unsigned action = cross_world(host, file);
+
+    // The painted tile and moving box both live beyond the first 128 tiles.
+    step(host, file, (Input){3060, 350, PAINT, 3, ++action, 0});
+    step(host, file, (Input){3140, 262, SPAWN_BOX, 6, ++action, 0});
+    assert(sim_marked(&host->world.prop_tiles, sim_tile(3140, 262)));
+    size_t size;
+    uint8_t *data = session_checkpoint(host, &size);
+    assert(data && session_join(peer, data, size));
+    free(data);
+    const Snapshot *v = session_view(peer, UINT64_MAX);
+    assert(session_texel(v, 3060, 350) == BRUSH_INK &&
+           rigid_marked(v->overlay.pickable, 3140, 262));
+    assert(!session_camera(v, 1) && session_camera(v, 0) == ROOM_W - VIEW_W);
+
+    // Break the cistern plug and keep the western player at spawn.
+    for (int i = 0; i < 40; ++i) {
+        Input in = i ? (Input){.radius = 1} : (Input){2880, 197, CUT, 10, ++action, 0};
+        const Record *r = step(host, file, in);
+        assert(session_receive(peer, r->bytes, r->bytes[0] + 9) && session_advance(peer));
+        assert(host->world.digest == peer->world.digest);
+    }
+    assert(sim_at(&peer->world, 2880, 217) == WATER);
+    return_home(host, file, action);
+    assert(session_finish(file));
+    rewind(file);
+    rigid_close(&peer->world);
+    session_init(peer, ROOM_SEED);
+    assert(session_header(peer, file, false));
+    bool done = false;
+    while (!done)
+        assert(session_load(peer, file, &done));
+    assert(host->world.digest == peer->world.digest);
+    assert(session_texel(session_view(peer, UINT64_MAX), 3060, 350) == BRUSH_INK);
+    fclose(file);
+    rigid_close(&peer->world);
+    rigid_close(&host->world);
+    free(peer);
+    free(host);
+    return 0;
+}

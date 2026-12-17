@@ -6,7 +6,9 @@
 #include <stdint.h>
 
 enum {
-    ROOM_W = 640,
+    STATION_W = 640,
+    VIEW_W = 640,
+    ROOM_W = 5 * STATION_W,
     ROOM_H = 384,
     PLAYERS = 5,
     HZ = 60,

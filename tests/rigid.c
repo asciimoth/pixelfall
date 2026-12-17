@@ -809,6 +809,44 @@ static void topology(void) {
     release(w);
 }
 
+static void cleanup(void) {
+    World *w = empty();
+    int y = ROOM_H - 1;
+    assert(rigid_add(w, 4, y, 1, 1, 0, 0));
+    assert(rigid_add(w, 8, y, 2, 1, 0, 0));
+    assert(rigid_add(w, 12, y, 4, 1, 0, 0));
+    rigid_edit(w, 15, y, ERASE);
+    assert(rigid_spawn(w, (Input){20, y, SPAWN_BOX, 1, 1, BACKGROUND_PROP}));
+    assert(rigid_add(w, 24, y, 4, 1, 0, 0));
+    for (int x = 32; x <= 56; x += 2)
+        assert(rigid_add(w, x, y, 1, 1, 0, 0));
+
+    while (w->tick < HZ - 2)
+        step(w, (Input){0});
+    assert(step(w, (Input){4, y, GRAB, 1, 1, 0}).bodies == 18);
+    assert(piece(w, 2).pixels == 3 && piece(w, 3).background);
+    Input drag = {.radius = 1};
+    assert(rigid_resume_drag(w, 0, &drag));
+    RigidSave *save = rigid_save(w);
+    assert(save);
+
+    assert(step(w, drag).bodies == 2 && w->transfers.removed == 19);
+    assert(!rigid_resume_drag(w, 0, &drag));
+    assert(piece(w, 0).id == 5 && piece(w, 0).pixels == 4);
+    assert(rigid_at(w, 4, y) == AIR && rigid_at(w, 20, y) == AIR);
+    assert(rigid_at(w, 24, y) == WOOD && rigid_at(w, 56, y) == WOOD);
+    uint64_t digest = w->digest;
+    assert(rigid_restore(w, save));
+    free(save);
+    assert(step(w, drag).bodies == 2 && w->digest == digest);
+
+    while (w->tick < 2 * HZ - 1)
+        assert(step(w, (Input){0}).bodies == 2);
+    assert(step(w, (Input){0}).bodies == 1 && w->transfers.removed == 1);
+    assert(rigid_at(w, 24, y) == WOOD && rigid_at(w, 56, y) == AIR);
+    release(w);
+}
+
 // Keep only the far corner of a large, spinning mask. Its local coordinates
 // stay far from the origin through every quadrant of the rotation.
 static void corner_fragment(void) {
@@ -824,15 +862,15 @@ static void corner_fragment(void) {
         rigid_accumulate(w, &profile);
         assert(stats.bodies == 1 && piece(w, 0).pixels == 36);
         int visible = 0;
-        uint64_t covered = 0;
+        TileSet covered = {0};
         for (int y = 0; y < ROOM_H; ++y)
             for (int x = 0; x < ROOM_W; ++x)
                 if (rigid_at(w, x, y) == WOOD) {
                     ++visible;
-                    covered |= UINT64_C(1) << sim_tile(x, y);
+                    sim_mark(&covered, sim_tile(x, y));
                     assert(sim_at(w, x, y) == ROCK);
                 }
-        assert(covered == w->prop_tiles);
+        assert(!memcmp(&covered, &w->prop_tiles, sizeof covered));
         // A rotated six-cell square always contains a four-cell square.
         assert(visible >= 16);
     }
@@ -1029,6 +1067,7 @@ int main(void) {
     fire_spread();
     heat();
     topology();
+    cleanup();
     corner_fragment();
     continuation();
     return 0;

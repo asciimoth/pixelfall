@@ -1,5 +1,6 @@
 #include "net_enet.h"
 #include "view.h"
+#include "regions.h"
 #include "rigid.h"
 
 #include <SDL3/SDL.h>
@@ -11,7 +12,8 @@ typedef struct {
     const char *ip, *replay, *record;
     uint16_t port;
     uint64_t ticks;
-    bool headless, demo, loss, beam, beam_test;
+    Route route;
+    bool headless, demo, loss, beam, beam_test, delay_load;
 } Options;
 
 static unsigned number(const char *s, unsigned max) {
@@ -41,7 +43,16 @@ static bool parse(Options *o, int argc, char **argv) {
                 return false;
         } else if (!strcmp(arg, "--solo"))
             solo = true;
-        else if (!strcmp(arg, "--beam"))
+        else if (!strcmp(arg, "--regions") && !o->route && ++i < argc) {
+            if (!strcmp(argv[i], "shared"))
+                o->route = SHARED;
+            else if (!strcmp(argv[i], "split"))
+                o->route = SPLIT;
+            else if (!strcmp(argv[i], "travel"))
+                o->route = TRAVEL;
+            else
+                return false;
+        } else if (!strcmp(arg, "--beam"))
             o->beam = true;
         else if (!strcmp(arg, "--beam-test"))
             o->beam_test = o->beam = true;
@@ -57,11 +68,17 @@ static bool parse(Options *o, int argc, char **argv) {
             o->demo = true;
         else if (!strcmp(arg, "--headless"))
             o->headless = true;
+        else if (!strcmp(arg, "--delay-load"))
+            o->delay_load = true;
         else if (!strcmp(arg, "--loss-test"))
             o->loss = true;
         else
             return false;
     }
+    if (o->delay_load && (o->route != TRAVEL || !o->ip))
+        return false;
+    if (o->route && (o->beam || o->demo || o->record || o->replay))
+        return false;
     if (o->beam_test && o->demo) {
         fprintf(stderr, "--beam-test runs a read-only script and cannot use --demo.\n");
         return false;
@@ -109,7 +126,7 @@ static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t) {
     if (player->demo) {
         in.controls &= ~HIDE_CURSOR;
         int slot = net->slot;
-        in.x = (t * 2 + slot * 107) % ROOM_W;
+        in.x = sim_view_left(&s->world.players[slot]) + (t * 2 + slot * 107) % VIEW_W;
         in.y = 50 + slot * 48;
         in.tool = (t / 80 + slot) % POUR_OIL + 1;
         // Manual edits share the action queue but don't count as scripted cuts.
@@ -128,13 +145,65 @@ static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t) {
     return net->server ? net_input(net, in) : session_input(s, 0, in);
 }
 
-static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file) {
+enum { HISTOGRAM = 100000 };
+typedef struct {
+    bool delay_load;
+    uint64_t grace_start, grace_ns, abandoned, crossings, loaded, stored, sleeping;
+    uint64_t buckets[HISTOGRAM], count, total, max, changed, tested, colliders, ejected, landed,
+        spills;
+} Costs;
+
+static void observe(void *context, RegionEvent event) {
+    Costs *c = context;
+    if (event == GRACE_BEGIN)
+        c->grace_start = SDL_GetTicksNS();
+    else if (event == GRACE_END)
+        c->grace_ns += SDL_GetTicksNS() - c->grace_start;
+    else if (event == PAGE_LOAD && c->delay_load) {
+        SDL_Delay(100);
+        c->delay_load = false;
+        fprintf(stderr, "Delayed first cold load by 100 ms\n");
+    }
+}
+
+static unsigned percentile(const Costs *c, unsigned percent) {
+    uint64_t target = (c->count * percent + 99) / 100;
+    for (unsigned i = 0; i < HISTOGRAM; ++i) {
+        if (target <= c->buckets[i])
+            return i;
+        target -= c->buckets[i];
+    }
+    return HISTOGRAM;
+}
+
+static void measure(Costs *c, uint64_t ns, RegionStats stats) {
+    uint64_t us = (ns + 999) / 1000;
+    ++c->count;
+    c->total += us;
+    ++c->buckets[us < HISTOGRAM ? us : HISTOGRAM - 1];
+    if (us > c->max)
+        c->max = us;
+    c->abandoned += stats.abandoned;
+    c->crossings += stats.crossings;
+    c->loaded += stats.loaded;
+    c->stored += stats.stored;
+    c->sleeping += stats.sleeping;
+    c->changed += stats.changed;
+    c->tested += stats.tested;
+    c->colliders += stats.colliders;
+    c->ejected += stats.ejected;
+    c->landed += stats.landed;
+    c->spills += stats.spills;
+}
+
+static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file, Costs *costs) {
     LocalPlayer player = {.cursor.radius = view || o->demo ? DEFAULT_RADIUS : 0};
     uint64_t start = SDL_GetTicksNS(), draw = 0, steps = 0, traffic = start, previous = 0;
     uint64_t arrival = start, estimate = 0, closing = 0;
-    bool script = o->beam_test;
+    bool script = o->beam_test || s->regions;
     Stats stats = {.demo = o->demo,
-                   .mode = script        ? "BEAM TEST"
+                   .mode = s->regions    ? "REGIONS"
+                           : script      ? "BEAM TEST"
                            : o->replay   ? "REPLAY"
                            : net->server ? "JOIN"
                            : o->port     ? "HOST"
@@ -142,7 +211,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
     RigidProfile profile = {0};
     uint64_t ejected = 0, landed = 0, spills = 0, trace = 0;
     bool quit = false, fast = o->headless && !o->port;
-    bool waiting = o->beam && o->port && !net->server;
+    bool waiting = (o->beam || s->regions) && o->port && !net->server;
     while (!quit && (!o->ticks || s->world.tick < o->ticks)) {
         bool can_edit = !waiting && !script && !closing && !o->replay &&
                         (!net->server || (net->slot && !net->ending));
@@ -163,8 +232,13 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
         if (net->host && !net_pump(net, s))
             return false;
         uint64_t now = SDL_GetTicksNS();
+        if (s->regions)
+            s->camera = net->slot;
         if (waiting) {
             waiting = !net_has_peer(net);
+            if (s->regions)
+                for (int i = 1; i < PLAYERS; ++i)
+                    waiting |= !net->ready[i];
             start = now;
         }
         uint64_t target = fast ? steps + 8 : (now - start) * HZ / SDL_NS_PER_SECOND;
@@ -204,7 +278,9 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
                         return false;
                     }
                 } else {
-                    if (!(script ? session_beam_demo(s) : sample(s, net, &player, steps)))
+                    if (!(s->regions ? regions_demo(s)
+                          : script   ? session_beam_demo(s)
+                                     : sample(s, net, &player, steps)))
                         return false;
                     if (!session_seal(s))
                         return false;
@@ -225,7 +301,10 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
                 spills += a.spills;
                 trace = sim_mix(trace, s->world.digest);
             }
-            stats.step_us = (SDL_GetTicksNS() - begin) / 1000;
+            uint64_t elapsed = SDL_GetTicksNS() - begin;
+            stats.step_us = elapsed / 1000;
+            if (costs && !quit)
+                measure(costs, elapsed, regions_stats(s));
             if (closing && player.accepted == player.sent)
                 quit = true;
         }
@@ -258,12 +337,17 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
             stats.latest = s->latest;
             stats.verified = s->world.tick;
             stats.digest = s->world.digest;
-            stats.active = s->world.active;
+            if (s->regions) {
+                RegionStats regions = regions_stats(s);
+                stats.frozen = regions.frozen;
+                stats.footprint = regions.tiles;
+            }
             stats.rtt = net->host ? net_rtt(net) : 0;
             stats.waiting = waiting || closing ||
                             (net->server && (!net->slot || estimate > s->world.tick + DELAY));
-            if (!view_draw(view, session_view(s, finished ? UINT64_MAX : estimate), player.cursor,
-                           &stats)) {
+            const Snapshot *displayed = session_view(s, finished ? UINT64_MAX : estimate);
+            stats.camera = s->regions ? 0 : session_camera(displayed, stats.slot);
+            if (!view_draw(view, displayed, player.cursor, &stats)) {
                 SDL_Log("Draw failed: %s", SDL_GetError());
                 return false;
             }
@@ -293,6 +377,19 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file)
         printf("beam trace=%016" PRIx64 " ejected=%" PRIu64 " landed=%" PRIu64 " spills=%" PRIu64
                " builds=%" PRIu64 " collider_ms=%.3f solver_ms=%.3f\n",
                trace, ejected, landed, spills, profile.builds, profile.build_ms, profile.step_ms);
+    if (costs && costs->count) {
+        printf("grace_room_ticks=%" PRIu64 " grace_us=%" PRIu64 " crossings=%" PRIu64
+               " loaded=%" PRIu64 " stored=%" PRIu64 " sleeping_tiles=%" PRIu64 "\n",
+               costs->abandoned, costs->grace_ns / 1000, costs->crossings, costs->loaded,
+               costs->stored, costs->sleeping);
+        printf("regions ticks=%" PRIu64 " mean_us=%" PRIu64
+               " p50_us=%u p95_us=%u p99_us=%u max_us=%" PRIu64 " changed=%" PRIu64
+               " tested=%" PRIu64 " colliders=%" PRIu64 " ejected=%" PRIu64 " landed=%" PRIu64
+               " spills=%" PRIu64 "\n",
+               costs->count, costs->total / costs->count, percentile(costs, 50),
+               percentile(costs, 95), percentile(costs, 99), costs->max, costs->changed,
+               costs->tested, costs->colliders, costs->ejected, costs->landed, costs->spills);
+    }
     printf("tick=%" PRIu64 " digest=%016" PRIx64 " repairs=%" PRIu64 " dropped=%" PRIu64
            " tx=%" PRIu64 " missed=%" PRIu64 " actions=%u\n",
            s->world.tick, s->world.digest, net->repairs, net->dropped, net->bytes, stats.misses,
@@ -304,6 +401,8 @@ static void usage(FILE *file) {
     fputs(
         "Usage: pixelfall [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
         "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
+        "  [--regions shared|split|travel]  Five scripted players. Hosts wait for four peers.\n"
+        "  --delay-load  Stall a travel peer for 100 ms on its first cold load.\n"
         "  pixelfall --hourglass\n"
         "  With no arguments, host or join a local room on UDP 24680 (PIXELFALL_PORT).\n"
         "  --solo       Play an independent room.\n"
@@ -348,12 +447,19 @@ int main(int argc, char **argv) {
     Net net = {0};
     FILE *file = NULL;
     View *view = NULL;
+    Costs *costs = NULL;
+    if (options.route && (!regions_open(s, options.route) || !(costs = calloc(1, sizeof *costs))))
+        goto done;
+    if (costs) {
+        costs->delay_load = options.delay_load;
+        regions_configure(s, false, observe, costs);
+    }
     if (options.beam && !session_beam(s)) {
         fprintf(stderr, "Cannot initialize beam scene\n");
         goto done;
     }
-    if (options.port &&
-        !net_open(&net, options.ip, options.port, options.loss, argc == 1, options.beam_test)) {
+    if (options.port && !net_open(&net, options.ip, options.port, options.loss, argc == 1,
+                                  options.beam_test || options.route)) {
         fprintf(stderr, "Cannot open ENet on port %u\n", options.port);
         goto done;
     }
@@ -384,7 +490,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "Waiting for a peer using %s\n",
                     options.beam_test ? "--beam-test" : "--beam");
     }
-    ok = loop(&options, s, &net, view, file);
+    ok = loop(&options, s, &net, view, file, costs);
 done:
     if (file && fclose(file)) {
         perror(options.record ? options.record : options.replay);
@@ -396,6 +502,8 @@ done:
         view_close(view);
     if (net.host)
         net_close(&net);
+    free(costs);
+    regions_close(s);
     rigid_close(&s->world);
     free(s);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;

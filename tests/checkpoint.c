@@ -30,7 +30,8 @@ static void join_room(const Session *host, Session *peer) {
     assert(peer->world.digest == host->world.digest && peer->start == host->world.tick);
     const Snapshot *a = session_view(host, UINT64_MAX), *b = session_view(peer, UINT64_MAX);
     assert(!memcmp(a->cells, b->cells, CELLS));
-    assert(host->world.prop_tiles == peer->world.prop_tiles);
+    assert(
+        !memcmp(&host->world.prop_tiles, &peer->world.prop_tiles, sizeof host->world.prop_tiles));
     assert(!memcmp(host->world.wall, peer->world.wall, CELLS));
     assert(!memcmp(&a->overlay, &b->overlay, sizeof a->overlay));
     // Until the first live frame arrives, avatars and drag lines must be
@@ -202,7 +203,7 @@ static void body_mapping(const World *source) {
     assert(data && staged && rigid_encode(source, data, size));
     memcpy(staged->cells, source->cells, CELLS);
     memcpy(staged->players, source->players, sizeof staged->players);
-    assert(sim_restore(staged, source->seed, source->tick));
+    assert(sim_resume(staged, source->seed, source->tick, source->activity));
 
     // The rigid header and grip records precede the fixed-width tile records.
     enum { FIRST_TILE = 44 + 10 * PLAYERS, TILE_BYTES = 9 + 8 * TILE };
@@ -225,7 +226,7 @@ static void body_mapping(const World *source) {
 
     // After fracture there are two body records and no airborne particles.
     // A duplicated reference must not give two pieces the same solver body.
-    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 33 };
+    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 45 };
     assert(size > FIRST_PIECE + 2 * HEADER);
     assert(frame_get(data, 4) == 2 && !frame_get(data + 8, 4));
     a = data + FIRST_PIECE;

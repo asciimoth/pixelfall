@@ -1,10 +1,12 @@
 # pixelfall
 
-Light the wooden house on the lower-right ledge with **5** or cut through the
-gate under the center tank to pour water onto the fire. Pixelfall runs this 640
-× 384 room at 60 ticks per second on the CPU. Play alone or with up to four
-friends on a trusted LAN. Every machine simulates the same edits and checks each
-tick against the host.
+Explore a shared 3,200 × 384 world through a 640 × 384 window. Head east from
+the starting tank, cross the lake and sand quarry, then follow the marsh walkway
+to the cistern. Cut the wooden plug under the cistern to flood the dunes.
+
+Play alone or with up to four friends on a trusted LAN. Every machine keeps the
+full map in memory and simulates the same active areas at 60 ticks per second.
+Peers check each tick against the host.
 
 ## Run
 
@@ -37,6 +39,23 @@ surface. Use **A** and **D** to move, **W** to jump from land or water, and
 **E** to dig under your feet. Hold **S** to dive back to the gate. Release it to
 float up again. You can walk up and down sand slopes and tilted props one cell
 at a time.
+
+To travel east, jump out of the starting tank onto its right rim. Jump across
+the stone ledge to the next tank and follow the descending steps to the bridge.
+On the way back, jump from the bridge onto the lowest step and work your way up.
+Jump from the left edge of the highest step into the water.
+
+Your camera follows you. The strip under the top bar shows your view in pale
+blue, other active terrain in teal and paused terrain in dark blue. Each player
+has a marker in their suit color. Press **F3** to see the active and paused tile
+counts.
+
+Each player keeps their view plus 128 cells on either side active, rounded out
+to whole tiles. Overlapping views share one simulation. After the last player
+leaves an area, it runs for two more seconds. Water, fire, particles and props
+then pause until someone returns. Queued physical edits can wake their targets.
+Paint and Spray only change color. Moving props keep enough space active to
+finish each step.
 
 Use **A** or **D** to face left or right. Your player keeps facing that way when
 you stop. Press **Q** to kick from your feet in the direction you face. A close
@@ -164,10 +183,11 @@ replay.
 
 **F3** shows the latest host tick, verified tick and hash, displayed tick,
 active cell count, step time, round trip time, estimated missed deadlines and
-outgoing application bytes per second. Compare hashes at the same verified tick.
-The cursor moves immediately. The room trails by two ticks and holds during a
-gap. Restart the client to rejoin after a disconnect, expired history or
-verification failure.
+outgoing application bytes per second. The panel shows the displayed view's
+world coordinates and tile counts. It moves down when you fly near the top.
+Compare hashes at the same verified tick. The cursor moves immediately. The room
+trails by two ticks and holds during a gap. Restart the client to rejoin after a
+disconnect, expired history or verification failure.
 
 ## Break a burning beam
 
@@ -211,6 +231,40 @@ The recording selects the scene. See the
 [beam trace](docs/pixelfall-architecture.md#beam-trace) for expected events and
 the local restore test.
 
+## Split and reunite five players
+
+Normal play already activates terrain around players. The `--regions` option
+runs a separate scripted test with distant rooms and page loading.
+
+Run `make run ARGS="--regions travel --ticks 1092"` to watch the five-player
+trace. Five scripted players split into groups of two and three, spread out to
+five rooms, leave fires behind and return. The camera follows one slot. The
+bottom bar shows the union of the players' footprints and the number of frozen
+pages. Press **F3** for timing and agreement metrics.
+
+`make bench-regions` compares 840 ticks in one shared room and five separate
+rooms, then runs the split trace with a host and four independent peers on
+loopback. `make test-regions` runs the travel trace with one peer delayed by 100
+ms on its first cold load. Check `build/regions-split/` and
+`build/regions-travel/` for individual logs. Each process reports tick costs in
+microseconds and the time spent advancing abandoned rooms during grace.
+
+To measure the target CPUs, start a host and run the second command on each of
+four peers with the host's address. Use the same build and route on all five.
+Omit `--headless` to watch each local view.
+
+```sh
+build/pixelfall --host 24680 --headless --regions split --ticks 840
+build/pixelfall --join 192.168.1.20 24680 --headless --regions split
+```
+
+The host waits for all four peers. Compare the final tick and digest, then check
+p99 on the slowest machine against 12 ms. Repeat with `travel` and 1,092 ticks
+on the host. Add `--delay-load` on one travel peer to exercise the load stall.
+These are read-only traces. They start at tick zero and do not support late
+joins or room recording. See the
+[measurements and scope](docs/pixelfall-architecture.md#five-player-trace).
+
 ## Record and replay
 
 `--record FILE` is optional in solo and host modes. Press **Esc** to finish
@@ -218,11 +272,13 @@ writing. Pixelfall waits up to 2.5 seconds for confirmation of pending edits,
 jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
-Use the same build for recording and playback. The current rules revision is 38.
-Recordings from earlier revisions will not load. Recording version 2 selects the
-ordinary room and version 3 selects the beam. Playback is read-only. **F3**
-toggles the metrics and **Esc** exits. Replay stops at the first mismatch. Add
-`--headless` to check a replay at full speed without a display.
+Use the same build for all players and for replay. The game uses rules revision
+**42**. Recordings from earlier revisions will not load. Recording version 2
+selects the ordinary room and version 3 selects the beam. Playback is read-only.
+The camera follows the first active player, including in games recorded by a
+headless host. **F3** toggles the metrics and **Esc** exits. Replay stops at the
+first mismatch. Add `--headless` to check a replay at full speed without a
+display.
 
 ```sh
 build/pixelfall --replay build/game.pfr
@@ -254,27 +310,32 @@ hooks, and runs these tests without a physical display or GPU.
 
 - `make test-unit` covers frame bytes, material movement and reactions, tile
   seams, movement, digging, oil chains, input ordering, history, replay and the
-  hourglass. It prints the gate trace and compares all five players on the host,
-  peer and replay for 250 ticks. It checks the beam trace for 360 ticks and
-  compares 5,000 ticks after restoring a sleeping stack and a breaking beam. The
-  checkpoint tests restore held, sleeping and burning props in a separate world
-  and reject incomplete or inconsistent snapshots.
+  hourglass. A player walks and jumps to the far edge, opens the cistern and
+  returns to the starting tank without taking damage. The test checks a late
+  join and a replay of the round trip. Activity tests cover overlapping views,
+  frozen props, water at a paused edge, delayed paint strokes, a row of rooted
+  trees and a late join during the countdown. The suite prints the gate trace
+  and compares all five players on the host, peer and replay for 250 ticks. It
+  checks the beam trace for 360 ticks and compares 5,000 ticks after restoring a
+  sleeping stack and a breaking beam. The checkpoint tests restore held,
+  sleeping and burning props in a separate world and reject incomplete or
+  inconsistent snapshots.
 - `make test-network` checks spectator recordings and recovery from missing
   frames. A late peer joins after the first 600 ticks expire from the repair
   buffer and verifies the final state over a delayed, lossy connection. It also
   runs four clients over [simulated Wi-Fi](#simulate-wi-fi) and checks their
   edits and final digests against a headless replay.
 - `make test-window` checks the hourglass, automatic local sharing, toolbar
-  edits, floating, flight, digging, cuts after resizing, edits at shutdown, demo
-  controls and read-only playback under Xvfb with Lavapipe and Vulkan
-  validation. It also checks a peer using Paint and Spray on a barrel and rock,
-  pouring blood, planting a fir, placing a box, blocked placements, a third
-  player joining and editing after placement, lifting a beam and placing a boat.
-  Inspect screenshots and logs in `build/`, including `room.png`, `join.png`,
-  `blocked.png`, `barrel.png`, `spray.png`, `paint.png`, `blood-brush.png`,
-  `join-fir.png`, `join-box.png`, `background.png`, `background-water.png`,
-  `background-grab.png`, `background-lift.png`, `grab-ready.png`, `grab.png`,
-  `boat-preview.png` and `replay-window.log`.
+  edits, floating, flight, digging, edits after scrolling and resizing, edits at
+  shutdown, demo controls and read-only playback under Xvfb with Lavapipe and
+  Vulkan validation. It also checks a peer using Paint and Spray on a barrel and
+  rock, pouring blood, planting a fir, placing a box, blocked placements, a
+  third player joining and editing after placement, lifting a beam and placing a
+  boat. Inspect screenshots and logs in `build/`, including `room.png`,
+  `join.png`, `blocked.png`, `barrel.png`, `spray.png`, `paint.png`,
+  `blood-brush.png`, `join-fir.png`, `join-box.png`, `background.png`,
+  `background-water.png`, `background-grab.png`, `background-lift.png`,
+  `grab-ready.png`, `grab.png`, `boat-preview.png` and `replay-window.log`.
 - `make test-probe` compares the standalone
   [replication probe](docs/pixelfall-probe.c) with its expected digests.
 

@@ -1,0 +1,229 @@
+#include "session.h"
+
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const Input idle = {.radius = 1};
+
+static void hover(Player *p, int x) {
+    *p = (Player){.spawned = true, .flying = true, .x = x * SUBCELL, .y = 4 * SUBCELL};
+}
+
+static void advance(Session *s, Session *peer, bool second) {
+    assert(session_input(s, 0, idle));
+    if (second)
+        assert(session_input(s, 1, idle));
+    const Record *r = session_seal(s);
+    assert(r);
+    if (peer) {
+        assert(session_receive(peer, r->bytes, r->bytes[0] + 9));
+        assert(session_advance(peer) && peer->world.digest == s->world.digest);
+        assert(sim_active_columns(&peer->world) == sim_active_columns(&s->world));
+    }
+}
+
+static void join(Session *s, Session *peer) {
+    size_t n;
+    uint8_t *data = session_checkpoint(s, &n);
+    assert(data && session_join(peer, data, n));
+    free(data);
+    assert(s->world.digest == peer->world.digest);
+    assert(!memcmp(&s->world.activity, &peer->world.activity, sizeof(Activity)));
+}
+
+// A single activation even under overlapping players. Leave one at the gate,
+// move one away, and restore a peer partway through the grace period.
+static void split(Session *s, Session *peer) {
+    session_init(s, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    World *w = &s->world;
+    sim_write(w, 160, 10, NEW_FIRE);
+    advance(s, NULL, true);
+    assert(sim_at(w, 160, 10) == NEW_FIRE - 1);
+    assert(sim_active_columns(w) == sim_columns(0, VIEW_W + GUARD * TILE - 1));
+    hover(&w->players[1], 2800);
+    advance(s, NULL, true);
+    assert(sim_active_columns(w) & sim_columns(2800, 2800));
+    assert(!(sim_active_columns(w) & sim_columns(1550, 1550)));
+    // Live cameras stay independent. A recording follows the first live
+    // slot, even if the host is watching without an avatar.
+    const Snapshot *v = session_view(s, UINT64_MAX);
+    assert(!session_camera(v, -1) && session_camera(v, 1) > 0);
+    assert(v->active_cells == w->active);
+    for (int i = 0; i < 3; ++i) {
+        assert(session_input(s, 1, idle));
+        assert(session_seal(s));
+    }
+    v = session_view(s, UINT64_MAX);
+    assert(!v->frame.slots[0].radius && session_camera(v, -1) == session_camera(v, 1));
+    hover(&w->players[1], 320);
+    for (int i = 0; i < GRACE / 2; ++i)
+        advance(s, NULL, true);
+    join(s, peer);
+    for (int i = GRACE / 2; i < GRACE; ++i)
+        advance(s, peer, true);
+    assert(sim_active_columns(w) & sim_columns(2800, 2800));
+    advance(s, peer, true);
+    assert(!(sim_active_columns(w) & sim_columns(2800, 2800)));
+    assert(sim_active_columns(w) & sim_columns(160, 160));
+}
+
+// Freeze the entire far scene at tick zero, including a queued explosion,
+// a burning moving prop, a falling grain and a drop from a player hit.
+static void freeze(Session *s, Session *peer) {
+    session_init(s, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    World *w = &s->world;
+    hover(&w->players[1], 2800);
+    sim_write(w, 2850, 20, GRAIN);
+    sim_write(w, 2900, 20, NEW_FIRE);
+    sim_write(w, 2940, 20, FUSE);
+    assert(rigid_open(w) && rigid_add(w, 2800, 30, 16, 8, 5, 1));
+    rigid_edit(w, 2804, 32, IGNITE);
+    assert(rigid_bleed(w, 1));
+    PieceInfo start, paused;
+    assert(rigid_piece(w, 0, &start));
+    RigidStats before = rigid_stats(w);
+    for (int i = 0; i < 10; ++i)
+        advance(s, NULL, false);
+    assert(rigid_piece(w, 0, &paused));
+    assert(paused.x == start.x && paused.y == start.y && paused.sine == start.sine);
+    assert(paused.vy == start.vy && paused.omega == start.omega);
+    assert(rigid_stats(w).particles == before.particles && rigid_stats(w).burning == 1);
+    assert(rigid_at(w, 2804, 32) == NEW_FIRE);
+    assert(sim_at(w, 2850, 20) == GRAIN && sim_at(w, 2900, 20) == NEW_FIRE &&
+           sim_at(w, 2940, 20) == FUSE);
+    assert(!sim_marked(&w->work.scanned, sim_tile(2850, 20)));
+    join(s, peer);
+    advance(s, peer, false);
+    advance(s, peer, true);
+    assert(sim_at(w, 2850, 21) == GRAIN && sim_at(w, 2900, 20) == NEW_FIRE - 1 &&
+           sim_at(w, 2940, 20) >= FIRE);
+    assert(rigid_stats(w).particles != before.particles);
+    assert(rigid_piece(w, 0, &paused) && paused.y > start.y && paused.sine != start.sine);
+    for (int i = 0; i < 12; ++i)
+        advance(s, peer, true);
+    rigid_close(w);
+    rigid_close(&peer->world);
+}
+
+// A closed edge holds the last water unit. Reopening it wakes settled
+// neighbors even if the active side had no dirty rows left.
+static void seam(World *w) {
+    sim_init(w, ROOM_SEED);
+    int edge = VIEW_W + GUARD * TILE;
+    sim_write(w, edge - 2, 30, ROCK);
+    sim_write(w, edge - 1, 31, ROCK);
+    sim_write(w, edge, 31, ROCK);
+    sim_write(w, edge - 1, 30, WATER);
+    sim_write(w, edge, 20, NEW_SMOKE);
+    Frame f = {.slots = {idle}};
+    for (int i = 1; i <= 10; ++i) {
+        f.tick = i;
+        assert(sim_step(w, &f, false));
+        assert(sim_at(w, edge - 1, 30) == WATER && sim_at(w, edge, 20) == NEW_SMOKE);
+    }
+    hover(&w->players[0], 500);
+    ++f.tick;
+    assert(sim_step(w, &f, false));
+    assert(sim_at(w, edge, 30) == WATER && sim_at(w, edge, 19) == NEW_SMOKE - 1);
+}
+
+// A beam spanning the edge wakes a second prop beyond the guard. After
+// the last input expires, neither prop should keep the other awake.
+static void reach(World *w) {
+    sim_init(w, ROOM_SEED);
+    int edge = VIEW_W + GUARD * TILE;
+    assert(rigid_open(w));
+    // Add the outer prop first so following the chain needs a second pass.
+    assert(rigid_add(w, edge + 98, 10, 16, 8, 2, 0));
+    assert(rigid_add(w, edge - 20, 10, 72, 8, 2, 0));
+    Frame f = {.tick = 1, .slots = {{.x = 2600, .radius = 1}}};
+    assert(sim_step(w, &f, false));
+    PieceInfo piece;
+    assert(rigid_piece(w, 0, &piece) && piece.y > 10);
+    assert(sim_active_columns(w) & sim_columns(edge + 98, edge + 98));
+    assert(!(sim_active_columns(w) & sim_columns(2600, 2600)));
+
+    // A delayed tool stamp at the same cursor position does wake its target.
+    f.slots[0].tool = POUR_WATER;
+    ++f.tick;
+    assert(sim_step(w, &f, false));
+    assert(sim_active_columns(w) & sim_columns(2600, 2600));
+    assert(!(sim_active_columns(w) & sim_columns(1800, 1800)));
+    f.slots[0] = (Input){0};
+    for (int i = 0; i <= GRACE; ++i) {
+        ++f.tick;
+        assert(sim_step(w, &f, false));
+    }
+    assert(!sim_active_columns(w) && !w->work.tested && !w->active);
+    rigid_close(w);
+}
+
+// A delayed cosmetic edit can arrive after its target has gone to sleep.
+// Ink persists, but a nearby fuse and the simulation digest must be unchanged.
+static void paint_asleep(World *w, World *plain) {
+    sim_init(w, ROOM_SEED);
+    sim_init(plain, ROOM_SEED);
+    sim_write(w, 2900, 20, FUSE);
+    sim_write(plain, 2900, 20, FUSE);
+    const Input marks[] = {
+        {2900, 350, PAINT, 2, 1, 0}, {2920, 350, PAINT_END, 2, 2, 0}, {2740, 350, SPRAY, 2, 3, 0}};
+    for (unsigned i = 0; i < sizeof marks / sizeof *marks; ++i) {
+        Frame f = {.tick = i + 1, .slots = {marks[i]}};
+        assert(sim_step(w, &f, false));
+        f.slots[0] = idle;
+        assert(sim_step(plain, &f, false));
+        assert(sim_at(w, 2900, 20) == FUSE);
+        assert(w->digest == plain->digest);
+    }
+    assert(w->wall[sim_tile(2910, 350)][sim_index(2910, 350)] == BRUSH_INK);
+}
+
+// Tall stationary trees must not form a chain of overlapping fall zones
+// that wakes every tile. Only the cut tree needs room for its crown to fall.
+static void forest(Session *s, Session *peer) {
+    session_init(s, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    World *w = &s->world;
+    int edge = VIEW_W + GUARD * TILE;
+    int first = edge + TILE / 2;
+    for (int x = first; x < ROOM_W; x += 2 * TILE) {
+        for (int y = 0; y < 100; ++y)
+            for (int i = x - 16; i <= x + 16; ++i)
+                sim_write(w, i, y, AIR);
+        assert(rigid_spawn(w, (Input){x, 90, SPAWN_FIR, MAX_RADIUS, 1, 0}));
+    }
+    sim_write(w, ROOM_W - 2, 10, NEW_FIRE);
+    advance(s, NULL, false);
+    assert(sim_active_columns(w) == sim_columns(0, edge - 1));
+    assert(sim_at(w, ROOM_W - 2, 10) == NEW_FIRE);
+    join(s, peer);
+    int trees = rigid_stats(w).bodies;
+    assert(session_input(s, 0, (Input){first, 85, ERASE, 3, 1, 0}));
+    const Record *r = session_seal(s);
+    assert(r && session_receive(peer, r->bytes, r->bytes[0] + 9) && session_advance(peer));
+    assert(w->digest == peer->world.digest);
+    assert(sim_active_columns(w) & sim_columns(first + TILE, first + TILE));
+    assert(!(sim_active_columns(w) & sim_columns(first + 4 * TILE, first + 4 * TILE)));
+    PieceInfo crown;
+    assert(rigid_piece(w, trees, &crown) && !crown.anchored && crown.vy > 0);
+    advance(s, peer, false);
+    rigid_close(w);
+    rigid_close(&peer->world);
+}
+
+int main(void) {
+    Session *s = malloc(sizeof *s), *peer = malloc(sizeof *peer);
+    assert(s && peer);
+    split(s, peer);
+    freeze(s, peer);
+    seam(&s->world);
+    reach(&s->world);
+    paint_asleep(&s->world, &peer->world);
+    forest(s, peer);
+    free(peer);
+    free(s);
+    return 0;
+}

@@ -36,10 +36,12 @@ static void level_pool(World *w) {
     for (int x = 16; x < 112; ++x)
         assert(CELL(w, x, 70) == WATER && CELL(w, x, 71) == WATER);
 
+    assert(!sim_count(&w->work.scanned) && !w->work.changed);
     // Open the floor on the seam. The pool must start draining immediately.
     Frame drain = {121, {{64, 73, ERASE, 1, 1, 0}}};
     assert(sim_step(w, &drain, false));
     assert(CELL(w, 64, 72) == WATER && total(w, WATER) == 192);
+    assert(sim_count(&w->work.scanned) && w->work.changed && w->work.tested < CELLS);
     for (int i = 122; i <= 460; ++i) {
         assert(sim_step(w, &(Frame){.tick = i}, false));
         assert(total(w, WATER) == 192);
@@ -327,7 +329,8 @@ static void busy_pool(World *w, World *full) {
     assert(sim_restore(w, 17, 0));
     *full = *w;
     bool seen[TILES] = {0};
-    for (int t = 1; t <= 80; ++t) {
+    enum { CYCLE = 8 * ((TILES + MIX_TILES - 1) / MIX_TILES) };
+    for (int t = 1; t <= CYCLE; ++t) {
         Frame f = {.tick = t};
         assert(sim_step(w, &f, false));
         int changed = 0;
@@ -353,7 +356,7 @@ static void busy_pool(World *w, World *full) {
     // The first opening beyond a full span allows a diagonal fall.
     sim_write(w, 64, 64, AIR);
     sim_write(full, 64, 64, AIR);
-    for (int t = 81; t <= 85; ++t) {
+    for (int t = CYCLE + 1; t <= CYCLE + 5; ++t) {
         Frame f = {.tick = t};
         assert(sim_step(w, &f, false) && sim_step(full, &f, true));
         assert(w->digest == full->digest && sim_is_water(CELL(w, 64, 64)));
@@ -596,7 +599,7 @@ static void wooden_house(World *w, World *plain) {
     // its artwork, without damaging the ledge or the distant wooden gate.
     const int tile = sim_tile(587, 298), index = sim_index(587, 298);
     for (int tick = 1; tick <= 300; ++tick) {
-        Frame f = {.tick = tick};
+        Frame f = {.tick = tick, .slots = {{.radius = 1}}};
         if (tick == 1)
             f.slots[0] = (Input){587, 298, PAINT, 1, 1, 0};
         if (tick == 2)
@@ -726,9 +729,9 @@ int main(void) {
     int wood = total(w, WOOD);
     memcpy(other->cells, w->cells, CELLS);
     memcpy(other->players, w->players, sizeof w->players);
-    assert(sim_restore(other, w->seed, w->tick) && other->digest == w->digest);
+    assert(sim_resume(other, w->seed, w->tick, w->activity) && other->digest == w->digest);
     for (int i = 3; i <= 400; ++i) {
-        Frame f = {.tick = i};
+        Frame f = {.tick = i, .slots = {{.radius = 1}}};
         assert(sim_step(w, &f, false) && sim_step(other, &f, true));
         assert(w->digest == other->digest && w->active == other->active);
         assert(!memcmp(w->cells, other->cells, CELLS));

@@ -208,9 +208,29 @@ static void budget(void) {
     release(w);
 }
 
+static void cleanup(void) {
+    World *w = empty();
+    while (w->tick < HZ - 1)
+        step(w);
+    Input barrel = {64, 60, SPAWN_BARREL, 1, 1, 0};
+    assert(rigid_spawn(w, barrel));
+    PieceInfo original = piece(w, 0);
+    PropRect b = rigid_shape(barrel).bounds;
+    // Leave three pixels from the bottom row just before a cleanup pass.
+    for (int y = 0; y < b.height; ++y)
+        for (int x = 0; x < b.width; ++x)
+            if (y != b.height - 1 || x < 2 || x > 4)
+                rigid_edit(w, b.x + x, b.y + y, ERASE);
+    step(w);
+    assert(!rigid_stats(w).bodies && !sim_count(&w->prop_tiles));
+    assert(w->transfers.removed == 3u + original.volume);
+    release(w);
+}
+
 int main(void) {
     spawn();
     pinhole();
     split();
     budget();
+    cleanup();
 }

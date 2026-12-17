@@ -1,5 +1,6 @@
 #include "session.h"
 #include "player.h"
+#include "regions.h"
 #include "rigid.h"
 #include "texture.h"
 
@@ -9,7 +10,14 @@
 
 static void publish(Session *s, const Frame *frame) {
     Snapshot *v = &s->views[frame->tick % (DELAY + 1)];
+    if (s->regions) {
+        regions_draw(s, v, frame);
+        s->verified = frame->tick;
+        return;
+    }
     const Snapshot *previous = frame->tick > s->start ? &s->views[s->verified % (DELAY + 1)] : NULL;
+    v->active_columns = sim_active_columns(&s->world);
+    v->active_cells = s->world.active;
     memcpy(v->cells, s->world.cells, sizeof v->cells);
     rigid_draw(&s->world, v->cells, &v->overlay);
     for (int i = 0; i < PLAYERS; ++i) {
@@ -39,6 +47,8 @@ void session_start(Session *s) {
 }
 
 void session_init(Session *s, uint64_t seed) {
+    s->regions = NULL;
+    s->camera = 0;
     sim_init(&s->world, seed);
     s->initial = s->world.digest;
     session_start(s);
@@ -46,7 +56,7 @@ void session_init(Session *s, uint64_t seed) {
 
 bool session_beam(Session *s) {
     World *w = &s->world;
-    if (w->tick || !rigid_open(w))
+    if (s->regions || w->tick || !rigid_open(w))
         return false;
     for (int y = 71; y < 84; ++y)
         for (int x = 465; x < 600; ++x)
@@ -90,6 +100,17 @@ const Snapshot *session_view(const Session *s, uint64_t estimate) {
     if (target > s->verified)
         target = s->verified;
     return &s->views[target % (DELAY + 1)];
+}
+
+int session_camera(const Snapshot *view, int slot) {
+    // A recording from a headless host can have only remote players.
+    if (slot == -1)
+        for (slot = 0; slot < PLAYERS; ++slot)
+            if (view->frame.slots[slot].radius)
+                break;
+    if ((unsigned)slot >= PLAYERS || !view->players[slot].spawned)
+        return 0;
+    return sim_view_left(&view->players[slot]);
 }
 
 bool session_input(Session *s, int slot, Input input) {
@@ -160,7 +181,8 @@ bool session_receive(Session *s, const uint8_t *data, size_t size) {
 static bool advance(Session *s, Record *record, bool host, const uint8_t hashes[TILES * 8]) {
     Frame f;
     uint8_t *data = record->bytes;
-    if (!unpack(&f, data, data[0] + 9) || !sim_step(&s->world, &f, false))
+    if (!unpack(&f, data, data[0] + 9) ||
+        !(s->regions ? regions_step(s, &f, false) : sim_step(&s->world, &f, false)))
         return false;
     uint8_t *hash = data + 1 + data[0];
     if (host)
@@ -227,10 +249,10 @@ const Record *session_seal(Session *s) {
 
 enum {
     GRID_OFFSET = 16 + PLAYERS * PLAYER_BYTES,
-    WALL_BITS = GRID_OFFSET + CELLS,
-    WALL_OFFSET = WALL_BITS + 8
+    ACTIVITY_OFFSET = GRID_OFFSET + CELLS,
+    WALL_BITS = ACTIVITY_OFFSET + 1 + COLS,
+    WALL_OFFSET = WALL_BITS + 8 * TILE_WORDS
 };
-_Static_assert(TILES < 64, "reserve high bits in the checkpoint wall bitset");
 
 // Check the complete byte stream before passing an opaque image to Box2D.
 // This detects accidental corruption. It does not authenticate the host.
@@ -244,16 +266,16 @@ static uint64_t checksum(const uint8_t *data, size_t size) {
 uint8_t *session_checkpoint(const Session *s, size_t *size) {
     const World *w = &s->world;
     *size = 0;
-    if (!w->tick || s->verified != w->tick)
+    if (s->regions || !w->tick || s->verified != w->tick)
         return NULL;
     uint8_t frame[FRAME_BYTES];
     size_t n = frame_encode(frame, sizeof frame, &session_view(s, UINT64_MAX)->frame);
     static const uint8_t plain[TILE * TILE] = {0};
-    uint64_t painted = 0;
+    TileSet painted = {0};
     size_t base = WALL_OFFSET + 1 + n;
     for (int i = 0; i < TILES; ++i)
         if (memcmp(w->wall[i], plain, sizeof plain)) {
-            painted |= UINT64_C(1) << i;
+            sim_mark(&painted, i);
             base += sizeof plain;
         }
     size_t extra = rigid_checkpoint_size(w);
@@ -266,10 +288,13 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
     for (int i = 0; i < PLAYERS; ++i)
         player_encode(data + 16 + i * PLAYER_BYTES, PLAYER_BYTES, &w->players[i]);
     memcpy(data + GRID_OFFSET, w->cells, CELLS);
-    frame_put(data + WALL_BITS, painted, 8);
+    data[ACTIVITY_OFFSET] = w->activity.limited;
+    memcpy(data + ACTIVITY_OFFSET + 1, w->activity.remaining, COLS);
+    for (int i = 0; i < TILE_WORDS; ++i)
+        frame_put(data + WALL_BITS + i * 8, painted.words[i], 8);
     size_t offset = WALL_OFFSET;
     for (int i = 0; i < TILES; ++i)
-        if (painted & (UINT64_C(1) << i)) {
+        if (sim_marked(&painted, i)) {
             memcpy(data + offset, w->wall[i], sizeof plain);
             offset += sizeof plain;
         }
@@ -285,15 +310,17 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
 }
 
 bool session_join(Session *s, const uint8_t *data, size_t size) {
-    if (size <= WALL_OFFSET || size > CHECKPOINT_LIMIT ||
+    if (s->regions || size <= WALL_OFFSET || size > CHECKPOINT_LIMIT ||
         frame_get(data, 8) != checksum(data + 8, size - 8))
         return false;
-    uint64_t painted = frame_get(data + WALL_BITS, 8);
-    if (painted >> TILES)
+    TileSet painted;
+    for (int i = 0; i < TILE_WORDS; ++i)
+        painted.words[i] = frame_get(data + WALL_BITS + i * 8, 8);
+    if (TILES % 64 && (painted.words[TILE_WORDS - 1] >> (TILES % 64)))
         return false;
     size_t offset = WALL_OFFSET;
     for (int i = 0; i < TILES; ++i)
-        if (painted & (UINT64_C(1) << i))
+        if (sim_marked(&painted, i))
             offset += TILE * TILE;
     if (offset >= size)
         return false;
@@ -311,13 +338,17 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
         if (!player_decode(&staged->players[i], data + 16 + i * PLAYER_BYTES, PLAYER_BYTES))
             goto done;
     memcpy(staged->cells, data + GRID_OFFSET, CELLS);
-    if (!sim_restore(staged, s->world.seed, frame.tick) ||
+    if (data[ACTIVITY_OFFSET] > 1)
+        goto done;
+    Activity area = {.limited = data[ACTIVITY_OFFSET]};
+    memcpy(area.remaining, data + ACTIVITY_OFFSET + 1, COLS);
+    if (!sim_resume(staged, s->world.seed, frame.tick, area) ||
         (size > base && !rigid_decode(staged, data + base, size - base)) ||
         staged->digest != frame_get(data + 8, 8))
         goto done;
     offset = WALL_OFFSET;
     for (int i = 0; i < TILES; ++i) {
-        if (!(painted & (UINT64_C(1) << i)))
+        if (!sim_marked(&painted, i))
             continue;
         for (int j = 0; j < TILE * TILE; ++j) {
             uint8_t texel = data[offset++];
@@ -341,6 +372,8 @@ done:
 }
 
 bool session_header(Session *s, FILE *file, bool write) {
+    if (s->regions)
+        return false;
     enum { GRID_RECORDING = 2, BEAM_RECORDING = 3 };
     uint8_t header[28] = {'P', 'F', 'R', s->world.rigid ? BEAM_RECORDING : GRID_RECORDING};
     frame_put(header + 4, sim_fingerprint(), 8);

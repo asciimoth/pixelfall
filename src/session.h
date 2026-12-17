@@ -19,6 +19,8 @@ typedef struct {
 } KickPose;
 
 typedef struct {
+    WorkSet active_columns;
+    int active_cells;
     Grid cells;
     RigidOverlay overlay;
     Player players[PLAYERS];
@@ -43,6 +45,8 @@ typedef struct {
 // Heap allocate. History slots are immutable until overwritten after HISTORY ticks.
 // Only verified snapshots are published, including the initial tick.
 typedef struct {
+    struct Regions *regions;
+    int camera;
     World world;
     Snapshot views[DELAY + 1];
     Record records[HISTORY];
@@ -80,6 +84,11 @@ bool session_advance(Session *s);
 // Borrow until the next step. Estimate may run ahead between packets, but the
 // view always stops at the latest verified tick.
 const Snapshot *session_view(const Session *s, uint64_t estimate);
+
+// Leftmost world column for a local player in a displayed snapshot.
+// Pass -1 to follow the first participating player in a replay.
+// A slot without an avatar starts at the western edge.
+int session_camera(const Snapshot *view, int slot);
 
 // Caller owns the stream. Pass write=true for capture, false for playback.
 // Header requires a fresh session. End a capture with session_finish.
