@@ -653,7 +653,22 @@ static void equalize(World *w, int start, uint8_t liquid) {
     }
 }
 
-static void react(World *w, int x, int y, uint8_t c) {
+static WorkSet wood_spread_sources(const World *w) {
+    WorkSet sources = 0;
+    // Heat can consume grid wood but cannot add any. A source can only
+    // reach wood in its own tile or across one of the four edges.
+    for (int t = 0; t < TILES; ++t) {
+        if (!w->tiles[t].hot)
+            continue;
+        if (w->tiles[t].wood || (t % COLS && w->tiles[t - 1].wood) ||
+            (t % COLS < COLS - 1 && w->tiles[t + 1].wood) ||
+            (t >= COLS && w->tiles[t - COLS].wood) || (t < TILES - COLS && w->tiles[t + COLS].wood))
+            work_add(&sources, t);
+    }
+    return sources;
+}
+
+static void react(World *w, int x, int y, uint8_t c, bool wood_nearby) {
     for (int d = 0; d < 4; ++d) {
         int a = x + dx[d], b = y + dy[d];
         if (sim_is_water(sim_at(w, a, b))) {
@@ -670,16 +685,17 @@ static void react(World *w, int x, int y, uint8_t c) {
         if (sim_at(w, a, b) == OIL)
             change(w, a, b, FUSE);
     }
-    // Stagger ignition. Fresh flames cannot propagate until the next tick.
-    if ((w->tick + w->seed + x + 3 * y) % 6 == 0)
-        for (int d = 0; d < 4; ++d) {
+    // Stagger ignition. Embers can also relight the air above them.
+    if ((wood_nearby || c == EMBER) && (w->tick + w->seed + x + 3 * y) % 6 == 0)
+        for (int d = 0; d < (wood_nearby ? 4 : 1); ++d) {
             int a = x + dx[d], b = y + dy[d];
             uint8_t next = sim_at(w, a, b);
-            if (next == WOOD || (c == EMBER && d == 0 && next == AIR)) {
+            if ((wood_nearby && next == WOOD) || (c == EMBER && d == 0 && next == AIR)) {
                 // Vary the hearth's flame cycle by column so the entire fire
                 // doesn't expire together.
                 uint8_t life = c == EMBER ? NEW_FIRE - (x * 13 + w->tick / 6) % 25 : NEW_FIRE;
                 change(w, a, b, life);
+                // Fresh flames cannot propagate until the next tick.
                 w->visited[b * ROOM_W + a] = 1;
             }
         }
@@ -722,7 +738,7 @@ static bool skip_row(const World *w, int t, int y, enum Pass pass) {
 
 // Traverse each world row continuously. Skipping empty tile spans must never
 // change which neighbor gets first claim on a newly vacated cell.
-static void scan_row(World *w, int y, enum Pass pass, bool full) {
+static void scan_row(World *w, int y, enum Pass pass, bool full, WorkSet wood_sources) {
     int direction = (w->tick & 1) ? 1 : -1;
     int side = ((sim_mix(w->seed, w->tick) ^ y) & 1) ? -1 : 1;
     for (int k = 0; k < COLS; ++k) {
@@ -730,6 +746,7 @@ static void scan_row(World *w, int y, enum Pass pass, bool full) {
         int t = y / TILE * COLS + tx;
         if (!full && skip_row(w, t, y, pass))
             continue;
+        bool wood_nearby = (wood_sources >> t) & 1;
         const uint8_t *row = &w->cells[t][y % TILE * TILE];
         for (int i = 0; i < TILE; ++i) {
             int col = direction > 0 ? i : TILE - 1 - i;
@@ -750,18 +767,19 @@ static void scan_row(World *w, int y, enum Pass pass, bool full) {
             } else if (pass == PRESSURE && sim_is_liquid(c) && solid(sim_at(w, x, y - 1)))
                 equalize(w, p, sim_physics(c));
             else if (pass == HEAT && (c == EMBER || c >= FIRE))
-                react(w, x, y, c);
+                react(w, x, y, c, wood_nearby);
         }
     }
 }
 
 static void sweep(World *w, enum Pass pass, bool full) {
     memset(w->visited, 0, sizeof w->visited);
+    WorkSet wood_sources = pass == HEAT ? (full ? UINT64_MAX : wood_spread_sources(w)) : 0;
     for (int line = 0; line < ROOM_H; ++line) {
         int y = pass == RISE ? line : ROOM_H - 1 - line;
-        scan_row(w, y, pass, full);
+        scan_row(w, y, pass, full, wood_sources);
         if (pass == FALL)
-            scan_row(w, y, SPREAD, full);
+            scan_row(w, y, SPREAD, full, 0);
     }
 }
 
@@ -916,7 +934,7 @@ bool sim_step(World *w, const Frame *frame, bool full_scan) {
     sweep(w, FALL, full_scan);
     // Pressure shares the fall marks. Only submerged ceilings can start a search.
     for (int y = ROOM_H - 1; y > 0; --y)
-        scan_row(w, y, PRESSURE, full_scan);
+        scan_row(w, y, PRESSURE, full_scan, 0);
     sweep(w, RISE, full_scan);
     sweep(w, HEAT, full_scan);
     if (w->rigid && !rigid_step(w))

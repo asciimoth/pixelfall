@@ -179,12 +179,21 @@ one-cell drain emptied all 632 units from a shallow shelf in the same run.
 Smoke rises in a top-down pass, then heat reacts.
 Water turns to vapor on contact with fire or embers. This takes priority over
 lighting adjacent oil. Freshly ignited wood waits a tick before spreading.
+Before the heat pass, select hot tiles with grid wood in the same tile or
+across a shared edge. Only those tiles check for wood ignition. Keep the
+staggered ignition cadence, water and oil contacts, prop ignition, and the
+hearth's ember-to-air ignition in the same pass.
 Direct ignition, heat and blasts mark oil with a stationary fuse. At the next
 tick, collect all fuses in world row order, left to right, before resolving
 any. Each radius-four blast removes rock and sand, ignites air and wood,
 and arms more oil for the following tick. The fuse byte deduplicates hits
 and travels in the grid snapshot. Even a full room fits the existing
 one-entry-per-cell scratch queue.
+
+In a 120-tick burn across all 60 tiles, filtering the wood checks reduced
+mean CPU time from about 1.03 to 0.96 ms per tick. A 12-tile propagation
+budget slowed the same run to about 1.13 ms per tick and kept wood active
+for longer.
 
 Each slot spawns on its first input. Neutral slots still simulate movement
 and contact damage. A returning player resumes that slot. After heat, move each 6 × 10

@@ -611,6 +611,34 @@ static void stone_house(World *w, World *plain) {
     }
 }
 
+static void wood_spread_seams(World *w, World *full) {
+    const struct {
+        int fire_x, fire_y, wood_x, wood_y, rock_x, rock_y;
+    } cases[] = {
+        {63, 60, 64, 60, 64, 61},
+        {64, 85, 63, 85, 63, 86},
+        {90, 63, 90, 64, 90, 65},
+        {170, 64, 170, 63, 171, 63},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        memset(w->cells, 0, CELLS);
+        CELL(w, cases[i].fire_x, cases[i].fire_y) = NEW_FIRE;
+        CELL(w, cases[i].wood_x, cases[i].wood_y) = WOOD;
+        CELL(w, cases[i].rock_x, cases[i].rock_y) = ROCK;
+        memcpy(full->cells, w->cells, CELLS);
+        memcpy(full->players, w->players, sizeof w->players);
+        assert(sim_restore(w, 0, 0) && sim_restore(full, 0, 0));
+        uint64_t ignition = 6 - (cases[i].fire_x + 3 * cases[i].fire_y) % 6;
+        for (uint64_t tick = 1; tick <= ignition; ++tick) {
+            Frame frame = {.tick = tick};
+            assert(sim_step(w, &frame, false) && sim_step(full, &frame, true));
+            assert(w->digest == full->digest && !memcmp(w->cells, full->cells, CELLS));
+            assert(CELL(w, cases[i].wood_x, cases[i].wood_y) ==
+                   (tick == ignition ? NEW_FIRE : WOOD));
+        }
+    }
+}
+
 int main(void) {
     World *w = calloc(1, sizeof *w), *other = malloc(sizeof *other);
     assert(w && other);
@@ -635,6 +663,7 @@ int main(void) {
     periodic_stains(w);
     floating_wood(w, other);
     sinking_sheet(w);
+    wood_spread_seams(w, other);
     memset(w->cells, 0, CELLS);
     // A falling sheet must stay contiguous through a four-tile corner.
     for (int y = 60; y <= 68; ++y)
@@ -666,10 +695,12 @@ int main(void) {
     CELL(w, 62, 62) = ROCK;
     CELL(w, 62, 63) = WOOD;
     CELL(w, 63, 63) = NEW_FIRE;
+    CELL(w, 324, 60) = EMBER;
     assert(sim_restore(w, 5, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
     assert(CELL(w, 2, 3) == NEW_SMOKE && CELL(w, 2, 4) == AIR);
     assert(CELL(w, 62, 63) == NEW_FIRE);
+    assert(CELL(w, 324, 59) >= FIRE); // Embers relight air even without nearby wood.
     CELL(w, 0, 0) = 255;
     assert(!sim_restore(w, 0, 0));
 
