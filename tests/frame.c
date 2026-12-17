@@ -26,11 +26,28 @@ int main(void) {
     uint8_t corner[] = {8, 7, 6, 5, 4, 3, 2, 1, 16, 64, 1, 0, 1, 3, 2, 4, 3, 2, 1, 0};
     fixture((Frame){UINT64_C(0x0102030405060708), {[4] = {320, 256, BUILD_ROCK, 2, 0x01020304, 0}}},
             corner, sizeof corner);
-    uint8_t boat[] = {2, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, 17, 16, 3, 0, 0, 0, 0};
-    fixture((Frame){2, {{64, 32, SPAWN_BOAT, MAX_RADIUS, 3, 0}}}, boat, sizeof boat);
-    boat[19] = BACKGROUND_PROP | MOVE_DOWN;
-    fixture((Frame){2, {{64, 32, SPAWN_BOAT, MAX_RADIUS, 3, BACKGROUND_PROP | MOVE_DOWN}}}, boat,
-            sizeof boat);
+    uint8_t prop[] = {2, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, 17, 16, 3, 0, 0, 0, 0};
+    fixture((Frame){2, {{64, 32, SPAWN_BOAT, MAX_RADIUS, 3, 0}}}, prop, sizeof prop);
+    prop[19] = BACKGROUND_PROP | MOVE_DOWN;
+    fixture((Frame){2, {{64, 32, SPAWN_BOAT, MAX_RADIUS, 3, BACKGROUND_PROP | MOVE_DOWN}}}, prop,
+            sizeof prop);
+    prop[13] = 19;
+    fixture((Frame){2, {{64, 32, SPAWN_BARREL, MAX_RADIUS, 3, BACKGROUND_PROP | MOVE_DOWN}}}, prop,
+            sizeof prop);
+    assert(!frame_valid_slot((Input){.radius = 1, .tool = SPAWN_BARREL}));
+    prop[13] = 20;
+    prop[19] = MOVE_DOWN;
+    fixture((Frame){2, {{64, 32, SPRAY, MAX_RADIUS, 3, MOVE_DOWN}}}, prop, sizeof prop);
+    assert(!frame_valid_slot((Input){.radius = 1, .tool = SPRAY}));
+    prop[13] = 21;
+    fixture((Frame){2, {{64, 32, PAINT, MAX_RADIUS, 3, MOVE_DOWN}}}, prop, sizeof prop);
+    prop[15] = 0;
+    fixture((Frame){2, {{64, 32, PAINT, MAX_RADIUS, 0, MOVE_DOWN}}}, prop, sizeof prop);
+    prop[13] = 22;
+    prop[15] = 4;
+    fixture((Frame){2, {{64, 32, PAINT_END, MAX_RADIUS, 4, MOVE_DOWN}}}, prop, sizeof prop);
+    assert(!frame_valid_slot((Input){.radius = 1, .tool = PAINT_END}));
+    assert(!frame_valid_slot((Input){.radius = 1, .tool = PAINT, .controls = BACKGROUND_PROP}));
     uint8_t kick[] = {3, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, 18, 6, 4, 0, 0, 0, 1};
     fixture((Frame){3, {{64, 32, KICK, DEFAULT_RADIUS, 4, WALK_LEFT}}}, kick, sizeof kick);
     assert(!frame_valid_slot((Input){64, 32, POUR_WATER, 1, 1, BACKGROUND_PROP}));

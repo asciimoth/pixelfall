@@ -1,5 +1,6 @@
 #include "session.h"
 #include "rigid.h"
+#include "texture.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -29,6 +30,7 @@ static void join_room(const Session *host, Session *peer) {
     assert(peer->world.digest == host->world.digest && peer->start == host->world.tick);
     const Snapshot *a = session_view(host, UINT64_MAX), *b = session_view(peer, UINT64_MAX);
     assert(!memcmp(a->cells, b->cells, CELLS));
+    assert(!memcmp(host->world.wall, peer->world.wall, CELLS));
     assert(!memcmp(&a->overlay, &b->overlay, sizeof a->overlay));
     // Until the first live frame arrives, avatars and drag lines must be
     // drawn from the checkpoint without applying any of its actions again.
@@ -46,6 +48,127 @@ static void advance(Session *host, Session *peer) {
     const Record *r = session_seal(host);
     assert(r && session_receive(peer, r->bytes, r->bytes[0] + 9) && session_advance(peer));
     assert(host->world.digest == peer->world.digest);
+    const Snapshot *a = session_view(host, UINT64_MAX), *b = session_view(peer, UINT64_MAX);
+    assert(!memcmp(a->overlay.texel, b->overlay.texel, CELLS));
+}
+
+static void shared_barrels(Session *host, Session *peer) {
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    World *w = &host->world;
+    for (int slot = 0; slot < 3; ++slot)
+        assert(session_input(host, slot, (Input){400 + 40 * slot, 220, SPAWN_BARREL, 8, 1, 0}));
+    advance(host, peer);
+    enum { BYTES = 10 * 12 };
+    assert(rigid_texture_bytes(w) == BYTES);
+    const Snapshot *fresh = session_view(host, UINT64_MAX);
+    uint8_t original = session_texel(fresh, 400, 220);
+    assert(original && rigid_paint(w, 400, 220, original) && rigid_texture_bytes(w) == BYTES);
+    RigidSave *save = rigid_save(w);
+    assert(save);
+    assert(session_input(host, 0, (Input){400, 220, PAINT, 2, 2, 0}));
+    advance(host, peer);
+    assert(rigid_texture_bytes(w) == 2 * BYTES);
+    const Snapshot *v = session_view(host, UINT64_MAX);
+    assert(session_texel(v, 400, 220) == BRUSH_INK && session_texel(v, 440, 220) == original);
+    assert(session_texel(fresh, 400, 220) == original);
+    join_room(host, peer);
+    assert(rigid_texture_bytes(&peer->world) == 2 * BYTES);
+    for (int slot = 0; slot < 3; ++slot)
+        assert(session_input(host, slot, (Input){400 + 40 * slot, 220, SPRAY, 1, slot ? 2 : 3, 0}));
+    advance(host, peer);
+    // Repainting reuses the private image. The final writer releases the template.
+    assert(rigid_texture_bytes(w) == 3 * BYTES && rigid_texture_bytes(&peer->world) == 3 * BYTES);
+    join_room(host, peer);
+    for (int slot = 0; slot < 3; ++slot)
+        assert(session_input(host, slot, (Input){400 + 40 * slot, 220, CUT, 1, slot ? 3 : 4, 0}));
+    advance(host, peer);
+    assert(!rigid_texture_bytes(w) && !rigid_texture_bytes(&peer->world));
+    join_room(host, peer);
+    assert(rigid_restore(w, save) && rigid_texture_bytes(w) == BYTES);
+    free(save);
+    session_start(host);
+    assert(session_texel(session_view(host, UINT64_MAX), 400, 220) == original);
+    rigid_close(w);
+    rigid_close(&peer->world);
+}
+
+// Crop a painted box twice. Its clean neighbor keeps the original image alive.
+static void cropped_art(Session *host, Session *peer) {
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    World *w = &host->world;
+    for (int x = 300; x < 340; ++x)
+        sim_write(w, x, 40, ROCK);
+    assert(rigid_open(w) && rigid_add(w, 310, 32, 8, 8, 0, 0));
+    assert(rigid_add(w, 330, 32, 8, 8, 0, 0));
+    assert(rigid_texture_bytes(w) == 64);
+    assert(rigid_paint(w, 315, 38, BRUSH_INK));
+    for (int x = 310; x < 318; ++x)
+        rigid_edit(w, x, 32, ERASE);
+    assert(session_seal(host) && rigid_texture_bytes(w) == 64 + 8 * 7);
+    join_room(host, peer);
+    assert(session_texel(session_view(peer, UINT64_MAX), 315, 38) == BRUSH_INK);
+    for (int y = 33; y < 40; ++y)
+        rigid_edit(w, 310, y, ERASE);
+    rigid_edit(w, 314, 35, ERASE);
+    assert(session_seal(host) && rigid_texture_bytes(w) == 64 + 7 * 7);
+    join_room(host, peer);
+    const Snapshot *view = session_view(peer, UINT64_MAX);
+    assert(!session_texel(view, 314, 35) && session_texel(view, 315, 38) == BRUSH_INK);
+    assert(session_texel(view, 316, 38) == session_texel(view, 336, 38));
+    // Split the cropped image into two different crops. The larger child
+    // keeps the original ID even though its pixels are discovered second.
+    uint8_t pink = texture_spray(SPRAY_W / 2, SPRAY_H / 2);
+    assert(rigid_paint(w, 311, 33, pink));
+    for (int y = 33; y < 40; ++y)
+        rigid_edit(w, 313, y, ERASE);
+    assert(session_seal(host) && rigid_texture_bytes(w) == 64 + 2 * 7 + 4 * 7);
+    join_room(host, peer);
+    view = session_view(peer, UINT64_MAX);
+    assert(session_texel(view, 311, 33) == pink && session_texel(view, 315, 38) == BRUSH_INK);
+    assert(!session_texel(view, 313, 38) && !session_texel(view, 314, 35));
+    PieceInfo piece;
+    assert(rigid_piece(w, 0, &piece) && piece.id == 1 && piece.pixels == 4 * 7 - 1);
+    // Removing the last painted pixels returns both fragments to the template.
+    rigid_edit(w, 311, 33, ERASE);
+    rigid_edit(w, 315, 38, ERASE);
+    assert(session_seal(host) && rigid_texture_bytes(w) == 64);
+    join_room(host, peer);
+    assert(rigid_texture_bytes(&peer->world) == 64);
+    rigid_close(w);
+    rigid_close(&peer->world);
+}
+
+// Check the private image behind an opaque overlay and a temporary flame.
+static void hidden_art(Session *host, Session *peer) {
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    World *w = &host->world;
+    assert(session_input(host, 0, (Input){430, 222, SPAWN_BOX, 8, 1, BACKGROUND_PROP}));
+    assert(session_seal(host));
+    uint8_t pink = texture_spray(SPRAY_W / 2, SPRAY_H / 2);
+    assert(rigid_paint(w, 430, 222, pink));
+    rigid_edit(w, 430, 222, IGNITE);
+    assert(session_seal(host) && rigid_at(w, 430, 222) >= FIRE);
+    join_room(host, peer);
+    assert(!session_texel(session_view(peer, UINT64_MAX), 430, 222));
+
+    // Water exposes the neighboring wood and quenches the flame. Neither
+    // burning nor oil-covered wood takes fresh ink before that happens.
+    for (int i = 0; i < 2; ++i) {
+        World *world = i ? &peer->world : w;
+        sim_write(world, 429, 222, WATER);
+        sim_write(world, 432, 222, OIL);
+    }
+    assert(session_input(host, 0, (Input){430, 222, PAINT, 3, 2, 0}));
+    advance(host, peer);
+    const Snapshot *v = session_view(peer, UINT64_MAX);
+    assert(session_texel(v, 429, 222) == BRUSH_INK);
+    assert(session_texel(v, 430, 222) == pink);
+    assert(session_texel(v, 432, 222) >= GRAIN_BASE);
+    rigid_close(w);
+    rigid_close(&peer->world);
 }
 
 // Check the mapping independently of the transport checksum. Two valid
@@ -80,11 +203,21 @@ static void body_mapping(const World *source) {
 
     // After fracture there are two body records and no airborne particles.
     // A duplicated reference must not give two pieces the same solver body.
-    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, PIECE_BYTES = 27 + 128 * 16 };
-    assert(size > FIRST_PIECE + 2 * PIECE_BYTES);
+    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 30 };
+    assert(size > FIRST_PIECE + 2 * HEADER);
     assert(frame_get(data, 4) == 2 && !frame_get(data + 8, 4));
     a = data + FIRST_PIECE;
-    b = a + PIECE_BYTES;
+    int area = a[24] * a[25], art = frame_get(a + 28, 2);
+    assert(area == 104 * 10 && art > 0 && art < area);
+    b = a + HEADER + area + art;
+    assert(!frame_get(b + 28, 2)); // The other fragment inherits only clean grain.
+    assert(!rigid_decode(staged, data, b - data + HEADER - 1) && !staged->rigid);
+    frame_put(a + 28, area + 1, 2);
+    assert(!rigid_decode(staged, data, size) && !staged->rigid);
+    frame_put(a + 28, art, 2);
+    a[27] = 255;
+    assert(!rigid_decode(staged, data, size) && !staged->rigid);
+    a[27] = TEXTURE_GRAIN;
     a[26] = 2;
     assert(!rigid_decode(staged, data, size) && !staged->rigid);
     a[26] = 0;
@@ -95,9 +228,19 @@ static void body_mapping(const World *source) {
     // Even valid local anchors can't give two players the same piece.
     uint8_t *grip = data + 44;
     int local = 0;
-    while (local < 128 * 16 && !a[27 + local])
+    while (local < area && !a[HEADER + local])
         ++local;
-    assert(local < 128 * 16);
+    assert(local < area);
+    // A valid repaint leaves the wood and solver digest intact.
+    uint8_t *texel = a + HEADER + area;
+    uint8_t original = *texel;
+    assert(original);
+    *texel = 0;
+    assert(!rigid_decode(staged, data, size) && !staged->rigid);
+    *texel = texture_spray(SPRAY_W / 2, SPRAY_H / 2);
+    assert(rigid_decode(staged, data, size) && staged->digest == source->digest);
+    rigid_close(staged);
+    *texel = original;
     frame_put(grip, frame_get(a + 8, 4), 4);
     frame_put(grip + 4, local, 2);
     memcpy(grip + 10, grip, 10);
@@ -136,6 +279,36 @@ static void sleeping_box(Session *host, Session *peer) {
     advance(host, peer);
     assert(rigid_piece(&peer->world, 1, &info) && info.background);
     assert(rigid_piece(&peer->world, 0, &info) && info.id == 2);
+    assert(session_input(host, 0, (Input){530, 98, SPAWN_BARREL, MAX_RADIUS, 5, BACKGROUND_PROP}));
+    assert(session_input(host, 1, (Input){600, 300, ERASE, 5, 1, 0}));
+    advance(host, peer);
+    assert(session_input(host, 0, (Input){530, 98, SPRAY, 1, 6, 0}));
+    assert(session_input(host, 1, (Input){610, 300, SPRAY, MAX_RADIUS, 2, 0}));
+    advance(host, peer);
+    join_room(host, peer);
+    const Snapshot *painted = session_view(peer, UINT64_MAX);
+    assert(rigid_marked(painted->overlay.background, 530, 98));
+    uint8_t ink = texture_spray(SPRAY_W / 2, SPRAY_H / 2);
+    assert(session_texel(painted, 530, 98) == ink);
+    assert(session_texel(painted, 610, 300) == ink);
+    // A peer joining mid-stroke must connect the next sample to the same start.
+    assert(session_input(host, 0, (Input){520, 340, PAINT, 1, 7, 0}));
+    assert(session_seal(host));
+    join_room(host, peer);
+    assert(session_input(host, 0, (Input){560, 340, PAINT, 1, 0, 0}));
+    advance(host, peer);
+    assert(peer->world.wall[sim_tile(540, 340)][sim_index(540, 340)] == BRUSH_INK);
+    assert(!memcmp(host->world.wall, peer->world.wall, CELLS));
+    // A local restore followed by a new checkpoint must also preserve the brush.
+    RigidSave *save = rigid_save(&host->world);
+    assert(save && session_seal(host) && rigid_restore(&host->world, save));
+    free(save);
+    session_start(host);
+    join_room(host, peer);
+    assert(session_input(host, 0, (Input){600, 340, PAINT_END, 1, 1, 0}));
+    advance(host, peer);
+    assert(peer->world.wall[sim_tile(580, 340)][sim_index(580, 340)] == BRUSH_INK);
+    assert(!memcmp(host->world.wall, peer->world.wall, CELLS));
     rigid_close(&host->world);
     rigid_close(&peer->world);
 }
@@ -228,6 +401,8 @@ static void breaking_beam(Session *host, Session *peer) {
     assert(session_beam(host) && session_beam(peer));
     for (int i = 1; i <= HISTORY + 120; ++i) {
         assert(session_beam_demo(host));
+        if (i == 1)
+            assert(session_input(host, 2, (Input){490, 32, SPRAY, 1, 1, 0}));
         if (i == 80 || i == 110 || i == 326 || i == HISTORY + 1) {
             assert(session_seal(host));
             if (i == 80)
@@ -250,6 +425,9 @@ static void breaking_beam(Session *host, Session *peer) {
 int main(void) {
     Session *host = malloc(sizeof *host), *peer = malloc(sizeof *peer);
     assert(host && peer);
+    shared_barrels(host, peer);
+    cropped_art(host, peer);
+    hidden_art(host, peer);
     sleeping_box(host, peer);
     burning_box(host, peer);
     burning_overlap(host, peer);

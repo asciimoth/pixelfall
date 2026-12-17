@@ -1,6 +1,7 @@
 #include "sim.h"
 #include "player.h"
 #include "rigid.h"
+#include "texture.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -20,7 +21,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 25;
+    uint64_t hash = 28;
     const unsigned config[] = {ROOM_W,     ROOM_H,    TILE,          HZ,           PLAYERS,
                                MAX_RADIUS, EMBER,     SMOKE,         NEW_SMOKE,    FIRE,
                                NEW_FIRE,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL,
@@ -81,6 +82,8 @@ static void count(TileInfo *tile, uint8_t cell, int delta) {
 
 bool sim_restore(World *w, uint64_t seed, uint64_t tick) {
     w->rigid = NULL;
+    memset(w->wall, 0, sizeof w->wall);
+    memset(w->previous, 0, sizeof w->previous);
     w->transfers = (Transfers){0};
     w->seed = seed;
     w->tick = tick;
@@ -131,6 +134,8 @@ void sim_write(World *w, int x, int y, uint8_t c) {
         return;
     if (w->rigid && (*old == GRAIN || c == GRAIN || solid(*old) != solid(c)))
         rigid_update_cell(w, x, y, c);
+    if (*old == ROCK)
+        w->wall[t][sim_index(x, y)] = 0;
     count(&w->tiles[t], *old, -1);
     count(&w->tiles[t], c, 1);
     *old = c;
@@ -155,6 +160,19 @@ static void box(World *w, int x, int y, int width, int height, uint8_t c) {
     for (int j = y; j < y + height; ++j)
         for (int i = x; i < x + width; ++i)
             sim_write(w, i, j, c);
+}
+
+// The roof, chimney and walls are solid rock regardless of the painted details.
+static void house(World *w, int x, int y) {
+    for (int row = 0; row < 19; ++row)
+        box(w, x + 19 - row, y + row, 18 + 2 * row, 1, ROCK);
+    box(w, x + 40, y + 1, 7, 11, ROCK);
+    box(w, x, y + 19, HOUSE_W, 3, ROCK);
+    box(w, x + 4, y + 22, HOUSE_W - 8, HOUSE_H - 22, ROCK);
+    for (int j = 0; j < HOUSE_H; ++j)
+        for (int i = 0; i < HOUSE_W; ++i)
+            if (sim_at(w, x + i, y + j) == ROCK)
+                w->wall[sim_tile(x + i, y + j)][sim_index(x + i, y + j)] = texture_house(i, j);
 }
 
 void sim_init(World *w, uint64_t seed) {
@@ -186,6 +204,7 @@ void sim_init(World *w, uint64_t seed) {
     box(w, 291, 310, 58, 3, EMBER);
     box(w, 492, 260, 8, 55, ROCK);
     box(w, 500, 306, 72, 9, ROCK);
+    house(w, 578, 315 - HOUSE_H);
     for (int x = 0; x < 119; ++x)
         box(w, x, 315 - (119 - x) / 2, 1, (119 - x) / 2, GRAIN);
     // Start with grains spilling over the lip.
@@ -193,10 +212,79 @@ void sim_init(World *w, uint64_t seed) {
     sim_commit(w, true);
 }
 
-static void edit(World *w, Input in, int slot) {
+static bool paint_surface(World *w, int x, int y, uint8_t texel) {
+    if (!texel || !inside(x, y))
+        return true;
+    int t = sim_tile(x, y), k = sim_index(x, y);
+    if (w->cells[t][k] == ROCK)
+        w->wall[t][k] = texel;
+    else if (w->rigid)
+        return rigid_paint(w, x, y, texel);
+    return true;
+}
+
+static bool spray(World *w, int cx, int cy) {
+    for (int j = 0; j < SPRAY_H; ++j)
+        for (int i = 0; i < SPRAY_W; ++i)
+            if (!paint_surface(w, cx + i - SPRAY_W / 2, cy + j - SPRAY_H / 2, texture_spray(i, j)))
+                return false;
+    return true;
+}
+
+// Squared distance to the segment, including its round caps.
+static bool in_stroke(int a, int b, int dx, int dy, int length2, int radius2) {
+    int along = a * dx + b * dy;
+    if (along > 0 && along < length2) {
+        int64_t cross = a * dy - b * dx;
+        return cross * cross <= (int64_t)radius2 * length2;
+    }
+    if (along > 0) {
+        a -= dx;
+        b -= dy;
+    }
+    return a * a + b * b <= radius2;
+}
+
+static bool brush(World *w, Input previous, Input in) {
+    // A numbered press starts a new stroke even if two clicks arrive on adjacent ticks.
+    if (previous.tool != PAINT || (in.tool == PAINT && in.action))
+        previous = in;
+    int dx = in.x - previous.x, dy = in.y - previous.y, r = in.radius;
+    int length2 = dx * dx + dy * dy;
+    int left = (dx < 0 ? in.x : previous.x) - r, right = (dx < 0 ? previous.x : in.x) + r;
+    int top = (dy < 0 ? in.y : previous.y) - r, bottom = (dy < 0 ? previous.y : in.y) + r;
+    if (left < 0)
+        left = 0;
+    if (right >= ROOM_W)
+        right = ROOM_W - 1;
+
+    // |cross| <= radius * length. Use an integer upper bound for length to
+    // narrow each row, then trim the two edges of the convex stroke exactly.
+    int margin = dy ? r * (abs(dx) + abs(dy)) / abs(dy) + 1 : ROOM_W;
+    for (int y = top < 0 ? 0 : top; y <= bottom && y < ROOM_H; ++y) {
+        int first = left, last = right, b = y - previous.y;
+        if (margin < right - left) {
+            int center = previous.x + b * dx / dy;
+            if (first < center - margin)
+                first = center - margin;
+            if (last > center + margin)
+                last = center + margin;
+        }
+        while (first <= last && !in_stroke(first - previous.x, b, dx, dy, length2, r * r))
+            ++first;
+        while (last > first && !in_stroke(last - previous.x, b, dx, dy, length2, r * r))
+            --last;
+        for (int x = first; x <= last; ++x)
+            if (!paint_surface(w, x, y, BRUSH_INK))
+                return false;
+    }
+    return true;
+}
+
+static bool edit(World *w, Input in, int slot) {
     Player *player = &w->players[slot];
     if (!in.radius)
-        return;
+        return true;
     if (!player->spawned) {
         // Stagger the five starting positions across the gate.
         const int centers[PLAYERS] = {306, 334, 320, 292, 348};
@@ -204,8 +292,12 @@ static void edit(World *w, Input in, int slot) {
         player->y = (123 - PLAYER_H) * SUBCELL;
         player->spawned = true;
     }
+    if (in.tool == PAINT || in.tool == PAINT_END)
+        return brush(w, w->previous[slot], in);
+    if (in.tool == SPRAY)
+        return spray(w, in.x, in.y);
     if (in.tool == IDLE || in.tool >= JUMP)
-        return;
+        return true;
     if (in.tool == DIG) {
         in.x = player->x / SUBCELL + PLAYER_W / 2;
         in.y = player->y / SUBCELL + PLAYER_H + 4;
@@ -239,6 +331,7 @@ static void edit(World *w, Input in, int slot) {
         }
     if (w->rigid && erase)
         rigid_cut(w, in.x, in.y, r);
+    return true;
 }
 
 // FUSE cells are the persistent next-tick queue. Freeze its membership before
@@ -600,7 +693,8 @@ bool sim_step(World *w, const Frame *frame, bool full_scan) {
     detonate(w, full_scan);
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
-        edit(w, in, i);
+        if (!edit(w, in, i))
+            return false;
         if (frame_places_prop(in.tool) && !rigid_spawn(w, in))
             return false;
     }
@@ -623,6 +717,7 @@ bool sim_step(World *w, const Frame *frame, bool full_scan) {
     for (int i = 0; i < PLAYERS; ++i)
         if (w->players[i].spawned)
             player_step(&w->players[i], w, frame->slots[i]);
+    memcpy(w->previous, frame->slots, sizeof w->previous);
     sim_commit(w, full_scan);
     return true;
 }

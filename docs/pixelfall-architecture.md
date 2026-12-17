@@ -272,13 +272,16 @@ observations.
 that scatters loose material opens the solver. A beam measures 8r × r cells
 and a box measures r × r, with r from 1 to 16. A boat is an open hull of width
 8r with a floor and two uprights. The floor thickness, wall thickness and
-height above the floor are each r/2 rounded up. Fit colliders to the hull's
-mask and check its occupied pixels in player order before stamping coverage.
+height above the floor are each r/2 rounded up. Barrels range from 7 × 8 to
+14 × 16 cells. Their ends narrow by one or two cells on each side. The
+preview, placement check and wood mask share the same silhouette. Fit
+colliders to each mask and check its occupied pixels in player order before
+stamping coverage.
 A clipped or occupied placement consumes the action without adding matter. The solver
-grows its piece array for placements and splits.
-Reserve space for all children before rebuilding a body, then look up the
-parent again by index. Compaction preserves ID order. Local saves copy the
-live pieces so growing the array cannot invalidate an earlier save.
+grows an array of piece pointers for placements and splits. Each piece owns
+its original width × height material mask. Allocate all children before
+rebuilding a body. Compaction preserves ID order. Local saves copy the live
+pieces and rebind their shared images on restore.
 
 After repairing masks, resolve releases before new grabs in slot order.
 A piece has one holder. The grab stores its stable ID and a local pixel.
@@ -329,15 +332,81 @@ The buffered view uses three bitmaps to mark grabbable pixels, airborne
 drops and visible background props. A background pixel leaves the air or
 water in the grid so the viewer can tint the wood and preserve the waterline.
 Water allows grabbing through it. Oil hides the prop and blocks grabs.
-Both layers share one index per cell into a repeating 16 × 8 wood texture.
-A background pixel with index zero is burning.
-Sampling the original mask coordinates keeps the grain attached during
-rotation and fracture. These display fields stay out of the digest and saves.
 Grab mode outlines available props, excluding grid wood and held pieces.
 Placement previews hatch occupied cells inside the proposed mask, ignoring
 drops drawn over air and leaving the hollow portion of a boat clear. Both
 cues use the displayed tick. The host checks the actual placement or grab
 again when sealing the input.
+
+**Textures.** Noita's public [pixel scene guide](https://noita.wiki.gg/wiki/Modding%3A_Making_a_custom_environment)
+describes separate material and visual files. Its
+[physics image component](https://noita.wiki.gg/wiki/Documentation%3A_PhysicsImageShapeComponent)
+also exposes an image and a material. Pixelfall stores the art as indexed
+pixels in [texture.c](../src/texture.c). The house has a solid rock silhouette
+and a separate color index per wall cell. Removing rock clears its index,
+so painting the same spot later cannot bring back a window.
+
+Fresh props in one world share a pre-scaled image by texture, width and height.
+One byte per pixel holds either a palette entry or a position in the repeating
+16 × 8 wood grain. A background prop pixel with index zero in the view is
+burning. Each spray click sends a numbered action. Apply the fixed stencil
+in row order, skipping transparent pixels. Rock takes ink in the wall grid.
+On visible wood, the existing coverage map identifies the local pixel to
+repaint. The first color change copies the image into the piece allocation.
+Spray and Paint overwrite that same copy. Release the shared image when its
+last user detaches or disappears. After fracture, each child with surviving
+edits keeps a copy cropped to its occupied bounds. Clean fragments return to
+the shared image. Use the flood fill's pixel list to size each child before
+allocation, then copy just those pixels, leaving holes zeroed. Burning wood
+retains its color so quenching the flame reveals the original paint.
+
+The Paint brush uses the same surfaces. A numbered press starts a fresh stroke.
+Held samples and a numbered release after movement connect to the previous
+brush position in the same slot. Leaving the room ends a stroke at the last
+in-room point. Testing the squared distance to that segment gives a continuous
+stroke with round ends, even for a quick flick. Bound each row
+using the Manhattan length as an upper bound on the segment length. Trim both
+ends with the exact squared distance test. Convexity guarantees that every
+pixel between them is covered. A joining peer recovers the previous position
+from the completed frame in the checkpoint. Local saves retain the same frame
+so a host can resume a stroke and immediately publish a checkpoint.
+
+Each delayed view composites walls and props into one color grid. A checkpoint
+stores a bitset and the nonempty wall tiles, plus each prop's texture ID and
+any private pixels. Each process rebuilds shared images and reference counts
+locally. The existing slot order decides overlapping edits. Simulation hashes
+exclude the art, so replica tests also compare colors directly. Collision,
+heat and buoyancy use the material grid and surviving wood masks.
+
+**Texture measurements.** Run `make bench-textures` for the five-player
+headless workloads. On an i7-12800H with GCC `-O2 -g`, the median of three
+alternating runs pinned to the same CPU gave the following p50 host times.
+Each run measures 240 ticks after 60 warm-up ticks. Times include simulation,
+verification and view publication. The baseline used two view color grids,
+fixed 2,048-byte prop images and rectangular brush scans.
+
+| Workload | Before, ms/tick | After, ms/tick |
+| --- | ---: | ---: |
+| Short strokes on rock | 0.069 | 0.062 |
+| Diagonal strokes across the room | 0.757 | 0.152 |
+| 320 resting barrels | 1.031 | 1.023 |
+| Five stamps per tick over those barrels | 1.031 | 1.025 |
+
+The three delayed views save 720 KiB per session. The 320 live barrels used
+655,360 palette bytes before sharing, excluding unused capacity. They now
+share 120 bytes when fresh, own 38,400 after all receive ink, and retain zero
+after removal. These figures exclude masks, metadata and allocator overhead.
+Sampling the original barrel sprite on every draw took about 1.14 ms/tick
+in a trial, which motivated sharing the pre-scaled image.
+
+For the stamped barrels the raw checkpoint fell from 2,930,008 to 1,451,296
+bytes, including savings from sizing the material masks and omitting empty
+wall tiles. Zstandard already compressed most of the padding. Both transfers
+were about 131 kB. The benchmark restores each scene in a second session and
+compares cells, wall colors, overlay and live texture bytes. A separate
+workload runs 80 cycles across all 16 sizes. Each cycle spawns five matching
+barrels, sprays them and cuts them away. It checks that their image count
+goes from one to five to zero.
 
 **Coupling.** The Nix build pins Box2D C 3.2.0 at
 `178495ba35695aefe9c321e569d2277f06db3b90` with scalar single precision,
@@ -513,19 +582,19 @@ settle. Physical two-machine qualification is still open.
 
 ENet connections scope slot identity and action
 counters. The connection exchanges a protocol revision, rules fingerprint and
-tick-zero digest. Interactive sessions use protocol 13. The read-only beam
-script uses protocol 14. Beam hosts wait for the first ready peer. The
+tick-zero digest. Interactive sessions use protocol 15. The read-only beam
+script uses protocol 16. Beam hosts wait for the first ready peer. The
 script owns both action sequences, so disconnecting a viewer leaves it running.
 
 At tick zero JOIN confirms the digest of the locally built scene. For later
 joins the host takes one checkpoint at a completed tick and sends it over
 the reliable control channel with Zstandard compression. It includes a
-checksum, digest, players, grid and the completed tick's length-prefixed
+checksum, digest, players, grid, wall colors and the completed tick's length-prefixed
 frame. This frame supplies avatars and cursor positions for the first view.
 The peer starts stepping at the following tick. With physics active the
 checkpoint also includes the transfer ledger, next IDs, grip anchors, last
-solved terrain rows, dirty flags, airborne particles, piece masks and the
-Box2D image. Pixelfall fields
+solved terrain rows, dirty flags, airborne particles, piece masks, prop art
+and the Box2D image. Pixelfall fields
 use explicit little-endian encodings. Body references keep the solver index
 and generation. On load we substitute the new solver's world slot, verify
 terrain origins and check that each piece has its own dynamic body. The

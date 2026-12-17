@@ -30,6 +30,10 @@ typedef struct {
     } grips[PLAYERS];
 } Snapshot;
 
+static inline uint8_t session_texel(const Snapshot *s, int x, int y) {
+    return s->overlay.texel[sim_tile(x, y)][sim_index(x, y)];
+}
+
 typedef struct {
     Input latest;
     uint64_t sampled;
@@ -47,7 +51,7 @@ typedef struct {
 } Session;
 
 void session_init(Session *s, uint64_t seed);
-// Publish an independently validated world without a prior input frame.
+// Publish a validated world and its completed frame. Reset history and live controls.
 void session_start(Session *s);
 // Upgrade a fresh room to the solver scene. False if the solver could not start.
 // This scene, prop placement and replay can all attach a solver. Release with

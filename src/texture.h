@@ -1,0 +1,20 @@
+#ifndef PIXELFALL_TEXTURE_H
+#define PIXELFALL_TEXTURE_H
+
+#include <stdint.h>
+
+// Indexed pixel art. Zero means use the material's normal color.
+// The upper half of the byte addresses the repeating 16 x 8 grain pattern.
+enum { HOUSE_W = 56, HOUSE_H = 48, SPRAY_W = 13, SPRAY_H = 11, GRAIN_BASE = 128 };
+enum { BRUSH_INK = 'C', BRUSH_RGB = 0x38f5eb };
+typedef enum { TEXTURE_GRAIN, TEXTURE_BARREL } PropTexture;
+
+// Local pixel coordinates must be inside the original, uncut bounds.
+// The fixed spray stencil returns zero for transparent pixels.
+uint8_t texture_spray(int x, int y);
+uint8_t texture_house(int x, int y);
+uint8_t texture_prop(PropTexture texture, int x, int y, int width, int height);
+// Return 0xRRGGBB for an art palette entry, or zero for an unknown entry.
+uint32_t texture_color(uint8_t texel);
+
+#endif

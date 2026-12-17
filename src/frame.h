@@ -35,11 +35,15 @@ typedef enum {
     TOSS,
     DRAG,
     SPAWN_BOAT,
-    KICK
+    KICK,
+    SPAWN_BARREL,
+    SPRAY,
+    PAINT,
+    PAINT_END
 } Tool;
 
 static inline bool frame_places_prop(Tool tool) {
-    return tool == SPAWN_BEAM || tool == SPAWN_BOX || tool == SPAWN_BOAT;
+    return tool == SPAWN_BEAM || tool == SPAWN_BOX || tool == SPAWN_BOAT || tool == SPAWN_BARREL;
 }
 
 enum {

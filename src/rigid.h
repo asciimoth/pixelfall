@@ -27,14 +27,25 @@ typedef struct {
 
 typedef struct {
     PropRect bounds;
-    bool background;
+    bool background, barrel;
     int rim; // Boat floor thickness, side thickness and side height, or zero for solid props.
 } PropShape;
 
 // Center the shape on a valid placement input. Test pixels in local coordinates
 // within its bounds. No solver required.
 PropShape rigid_shape(Input input);
+// Number of missing cells on each side of a barrel row.
+static inline int rigid_barrel_inset(PropShape shape, int y) {
+    int h = shape.bounds.height;
+    int end = y < h / 2 ? y : h - 1 - y;
+    return end == 0 && h >= 11 ? 2 : end < h / 3 ? 1 : 0;
+}
+
 static inline bool rigid_filled(PropShape shape, int x, int y) {
+    if (shape.barrel) {
+        int inset = rigid_barrel_inset(shape, y);
+        return x >= inset && x < shape.bounds.width - inset;
+    }
     return y >= shape.rim || x < shape.rim || x >= shape.bounds.width - shape.rim;
 }
 
@@ -64,6 +75,8 @@ RigidStats rigid_stats(const World *w);
 void rigid_accumulate(const World *w, RigidProfile *profile);
 // Index in ascending stable ID order. Returns false for an absent piece.
 bool rigid_piece(const World *w, int index, PieceInfo *info);
+// Live palette bytes, counting each shared template once. Excludes metadata and views.
+size_t rigid_texture_bytes(const World *w);
 
 // Grid integration requires an open solver. Cell coordinates are in bounds,
 // except a dig brush center may extend below the room. The brush radius is
@@ -82,15 +95,18 @@ bool rigid_blocks_wake(const World *w, int x, int y, uint8_t material);
 // don't block placement. Only free props can be picked up.
 typedef struct {
     uint64_t pickable[CELLS / 64], airborne[CELLS / 64], background[CELLS / 64];
-    // One-based position in a repeating 16 x 8 wood texture on either layer.
-    // A marked background pixel with zero grain is burning.
-    uint8_t grain[CELLS];
+    // Composite wall and visible prop art. Zero on plain cells and burning background pixels.
+    Grid texel;
 } RigidOverlay;
 static inline bool rigid_marked(const uint64_t bits[CELLS / 64], int x, int y) {
     int pos = y * ROOM_W + x;
     return (bits[pos / 64] >> (pos % 64)) & 1;
 }
 void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay);
+// Paint a visible wooden pixel under an in-bounds room coordinate. Requires
+// an open solver and a nonzero palette index. Hidden or absent pixels are skipped.
+// False if allocating the first private copy fails. Stop the session.
+bool rigid_paint(World *w, int x, int y, uint8_t texel);
 void rigid_edit(World *w, int x, int y, Tool tool);
 void rigid_cut(World *w, int x, int y, int radius);
 // Mirror in-bounds changes to sand and solid terrain before the next solve.

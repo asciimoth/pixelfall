@@ -1,0 +1,140 @@
+#include "session.h"
+
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <zstd.h>
+
+enum { STEPS = 240, COLUMNS = 32, ROWS_OF_PROPS = 10, PROPS = COLUMNS * ROWS_OF_PROPS };
+typedef enum { IDLE_WALL, SHORT, DIAGONAL, BARRELS, STAMPS, CLEARED, CYCLES } Scene;
+
+static int compare(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+static Input barrel(int i, Tool tool) {
+    return (Input){10 + 20 * (i % COLUMNS), 20 + 36 * (i / COLUMNS), tool, 8, 0, 0};
+}
+
+// Shelves keep every barrel within reach of the same deterministic edits.
+static void setup(Session *s, Scene scene) {
+    session_init(s, ROOM_SEED);
+    World *w = &s->world;
+    memset(w->cells, scene < BARRELS ? ROCK : AIR, CELLS);
+    if (!sim_restore(w, ROOM_SEED, 0))
+        exit(EXIT_FAILURE);
+    if (scene == BARRELS || scene == STAMPS || scene == CLEARED) {
+        for (int y = 26; y < ROOM_H; y += 36)
+            for (int x = 0; x < ROOM_W; ++x)
+                sim_write(w, x, y, ROCK);
+        for (int i = 0; i < PROPS; ++i)
+            if (!rigid_spawn(w, barrel(i, SPAWN_BARREL)))
+                exit(EXIT_FAILURE);
+        if (scene == CLEARED)
+            for (int i = 0; i < PROPS; ++i) {
+                Input in = barrel(i, ERASE);
+                rigid_cut(w, in.x, in.y, 10);
+            }
+    }
+    session_start(s);
+    for (int i = 0; i < 60; ++i)
+        if (!session_seal(s))
+            exit(EXIT_FAILURE);
+    int expected = scene == STAMPS || scene == BARRELS ? PROPS : 0;
+    if ((w->rigid ? rigid_stats(w).bodies : 0) != expected)
+        exit(EXIT_FAILURE);
+}
+
+static void sample(Session *s, Scene scene, int tick) {
+    for (int i = 0; i < PLAYERS; ++i) {
+        Input in = {.radius = DEFAULT_RADIUS};
+        if (scene == SHORT) {
+            int x = tick % 120;
+            in = (Input){20 + 10 * (x < 60 ? x : 120 - x), 30 + i * 70, PAINT, 6, 0, 0};
+        } else if (scene == DIAGONAL) {
+            in = (Input){tick % 2 ? 639 : 0, tick % 2 ? 383 - i * 15 : i * 15, PAINT, 6, 0, 0};
+        } else if (scene == STAMPS) {
+            in = barrel((tick * PLAYERS + i) % PROPS, SPRAY);
+            in.action = tick + 1;
+        } else if (scene == CYCLES) {
+            // Five new props per cycle. Stamp them in free fall, then cut them away.
+            static const Tool tools[] = {SPAWN_BARREL, SPRAY, CUT};
+            in = barrel(2 * i + 1, tools[tick % 3]);
+            in.radius = 1 + tick / 3 % MAX_RADIUS;
+            in.action = tick + 1;
+        }
+        if (!session_input(s, i, in))
+            exit(EXIT_FAILURE);
+    }
+}
+
+static void run(Session *s, Session *peer, Scene scene, const char *name) {
+    setup(s, scene);
+    double times[STEPS];
+    for (int t = 0; t < STEPS; ++t) {
+        sample(s, scene, t);
+        clock_t start = clock();
+        if (!session_seal(s))
+            exit(EXIT_FAILURE);
+        times[t] = (clock() - start) * 1000.0 / CLOCKS_PER_SEC;
+        if (scene == CYCLES) {
+            const size_t images[] = {1, PLAYERS, 0};
+            Input spawn = session_view(s, UINT64_MAX)->frame.slots[0];
+            spawn.tool = SPAWN_BARREL;
+            PropRect bounds = rigid_shape(spawn).bounds;
+            if (rigid_texture_bytes(&s->world) != images[t % 3] * bounds.width * bounds.height)
+                exit(EXIT_FAILURE);
+        }
+    }
+    qsort(times, STEPS, sizeof *times, compare);
+    size_t size;
+    clock_t start = clock();
+    uint8_t *data = session_checkpoint(s, &size);
+    double save_ms = (clock() - start) * 1000.0 / CLOCKS_PER_SEC;
+    session_init(peer, ROOM_SEED);
+    if (!data || !session_join(peer, data, size))
+        exit(EXIT_FAILURE);
+    const Snapshot *host_view = session_view(s, UINT64_MAX);
+    const Snapshot *peer_view = session_view(peer, UINT64_MAX);
+    if (rigid_texture_bytes(&peer->world) != rigid_texture_bytes(&s->world) ||
+        memcmp(host_view->cells, peer_view->cells, CELLS) ||
+        memcmp(&host_view->overlay, &peer_view->overlay, sizeof(RigidOverlay)) ||
+        memcmp(s->world.wall, peer->world.wall, CELLS)) {
+        fprintf(stderr, "Restored textures differ in %s at tick %" PRIu64 "\n", name,
+                s->world.tick);
+        exit(EXIT_FAILURE);
+    }
+    size_t bound = ZSTD_compressBound(size);
+    void *compressed = malloc(bound);
+    if (!compressed)
+        exit(EXIT_FAILURE);
+    size_t wire = ZSTD_compress(compressed, bound, data, size, 1);
+    if (ZSTD_isError(wire))
+        exit(EXIT_FAILURE);
+    printf("%-12s tick ms p50 %.3f p95 %.3f prop art %zu bytes checkpoint %.3f ms %zu bytes zstd "
+           "%zu digest %016" PRIx64 "\n",
+           name, times[STEPS / 2], times[STEPS * 95 / 100], rigid_texture_bytes(&s->world), save_ms,
+           size, wire, s->world.digest);
+    free(compressed);
+    free(data);
+    rigid_close(&peer->world);
+    rigid_close(&s->world);
+}
+
+int main(void) {
+    Session *s = malloc(sizeof *s), *peer = malloc(sizeof *peer);
+    if (!s || !peer)
+        return EXIT_FAILURE;
+    printf("Session %zu bytes, %d players, %d ticks, %d props\n", sizeof *s, PLAYERS, STEPS, PROPS);
+    run(s, peer, IDLE_WALL, "plain wall");
+    run(s, peer, SHORT, "short brush");
+    run(s, peer, DIAGONAL, "diagonals");
+    run(s, peer, BARRELS, "barrels");
+    run(s, peer, STAMPS, "spray");
+    run(s, peer, CLEARED, "after cuts");
+    run(s, peer, CYCLES, "spawn cycles");
+    free(peer);
+    free(s);
+}

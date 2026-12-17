@@ -1,4 +1,5 @@
 #include "sim.h"
+#include "texture.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -289,6 +290,108 @@ static void sinking_sheet(World *w) {
         assert(CELL(w, x, 79) == GRAIN);
 }
 
+static void spray_walls(World *w, World *plain) {
+    sim_init(w, 1);
+    sim_init(plain, 1);
+    // Cover a house window, the room corner, the gate, water and air.
+    Frame painted = {1,
+                     {{587, 298, SPRAY, 1, 1, 0},
+                      {0, ROOM_H - 1, SPRAY, MAX_RADIUS, 1, 0},
+                      {320, 126, SPRAY, 5, 1, 0},
+                      {530, 95, SPRAY, 5, 1, 0},
+                      {32, 32, SPRAY, 5, 1, 0}}};
+    Frame idle = {.tick = 1};
+    for (int i = 0; i < PLAYERS; ++i)
+        idle.slots[i].radius = 1;
+    assert(sim_step(w, &painted, false) && sim_step(plain, &idle, false));
+    assert(!w->rigid && w->digest == plain->digest && !memcmp(w->cells, plain->cells, CELLS));
+    for (int slot = 0; slot < PLAYERS; ++slot)
+        for (int j = 0; j < SPRAY_H; ++j)
+            for (int i = 0; i < SPRAY_W; ++i) {
+                int x = painted.slots[slot].x + i - SPRAY_W / 2;
+                int y = painted.slots[slot].y + j - SPRAY_H / 2;
+                if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H)
+                    continue;
+                int t = sim_tile(x, y), k = sim_index(x, y);
+                uint8_t ink = texture_spray(i, j);
+                assert(!ink || texture_color(ink));
+                uint8_t expected = ink && CELL(w, x, y) == ROCK ? ink : plain->wall[t][k];
+                assert(w->wall[t][k] == expected);
+            }
+}
+
+static void paint_walls(World *w, World *plain) {
+    sim_init(w, 1);
+    sim_init(plain, 1);
+    // Cross a tile seam, start again without an idle tick, then drag to a room corner.
+    const Input points[] = {{50, 340, PAINT, 2, 1, 0},
+                            {80, 340, PAINT, 2, 0, 0},
+                            {20, 363, PAINT, 1, 2, 0},
+                            {0, 383, PAINT_END, 1, 3, 0}};
+    for (size_t i = 0; i < sizeof points / sizeof *points; ++i) {
+        assert(sim_step(w, &(Frame){i + 1, {points[i]}}, false));
+        assert(sim_step(plain, &(Frame){i + 1, {{.radius = 1}}}, false));
+        assert(w->digest == plain->digest && !memcmp(w->cells, plain->cells, CELLS));
+    }
+    for (int x = 50; x <= 80; ++x) {
+        assert(w->wall[sim_tile(x, 342)][sim_index(x, 342)] == BRUSH_INK);
+        assert(!w->wall[sim_tile(x, 343)][sim_index(x, 343)]);
+    }
+    assert(!w->wall[sim_tile(50, 352)][sim_index(50, 352)]);
+    for (int x = 0; x <= 20; ++x)
+        assert(w->wall[sim_tile(x, 383 - x)][sim_index(x, 383 - x)] == BRUSH_INK);
+    assert(!w->rigid);
+}
+
+// Compare the clipped row spans against an independent full-room distance test.
+static void stroke_edges(World *w) {
+    const int strokes[][5] = {{0, 0, 639, 383, 1},   {639, 0, 0, 383, 16},   {550, 371, 17, 8, 7},
+                              {101, 383, 100, 0, 3}, {637, 15, 1, 16, 2},    {250, 380, 250, 30, 5},
+                              {0, 0, 0, 0, 16},      {490, 380, 190, 380, 6}};
+    memset(w->cells, ROCK, CELLS);
+    for (size_t i = 0; i < sizeof strokes / sizeof *strokes; ++i) {
+        const int *line = strokes[i];
+        int dx = line[2] - line[0], dy = line[3] - line[1], r = line[4];
+        int length2 = dx * dx + dy * dy;
+        assert(sim_restore(w, 1, 0));
+        Frame press = {1, {{line[0], line[1], PAINT, r, 1, 0}}};
+        Frame end = {2, {{line[2], line[3], PAINT_END, r, 2, 0}}};
+        assert(sim_step(w, &press, false) && sim_step(w, &end, false));
+        for (int y = 0; y < ROOM_H; ++y)
+            for (int x = 0; x < ROOM_W; ++x) {
+                int a = x - line[0], b = y - line[1], c = x - line[2], d = y - line[3];
+                int64_t dot = a * dx + b * dy;
+                bool hit = a * a + b * b <= r * r || c * c + d * d <= r * r;
+                if (dot > 0 && dot < length2)
+                    hit = (int64_t)(a * a + b * b - r * r) * length2 <= dot * dot;
+                assert(w->wall[sim_tile(x, y)][sim_index(x, y)] == (hit ? BRUSH_INK : 0));
+            }
+    }
+}
+
+static void stone_house(World *w, World *plain) {
+    sim_init(w, 1);
+    sim_init(plain, 1);
+    memset(plain->wall, 0, sizeof plain->wall);
+    for (int y = 267; y < 315; ++y)
+        for (int x = 578; x < 578 + HOUSE_W; ++x) {
+            uint8_t texel = w->wall[sim_tile(x, y)][sim_index(x, y)];
+            assert(texel == texture_house(x - 578, y - 267));
+            assert((texture_color(texel) != 0) == (CELL(w, x, y) == ROCK));
+        }
+
+    // A painted window resists fire. After erasing it, fresh rock stays plain.
+    const Tool tools[] = {IGNITE, ERASE, BUILD_ROCK};
+    const int t = sim_tile(587, 298), i = sim_index(587, 298);
+    for (int k = 0; k < 3; ++k) {
+        Frame f = {k + 1, {{587, 298, tools[k], 1, 0, 0}}};
+        assert(sim_step(w, &f, false) && sim_step(plain, &f, false));
+        assert(w->digest == plain->digest && !memcmp(w->cells, plain->cells, CELLS));
+        assert(w->cells[t][i] == (k == 1 ? AIR : ROCK));
+        assert((w->wall[t][i] != 0) == (k == 0));
+    }
+}
+
 int main(void) {
     World *w = calloc(1, sizeof *w), *other = malloc(sizeof *other);
     assert(w && other);
@@ -371,6 +474,10 @@ int main(void) {
         wood = total(w, WOOD);
     }
     assert(wood < 100 && total(w, EMBER) == 0); // Water reaches the hearth after the plank burns.
+    stone_house(w, other);
+    spray_walls(w, other);
+    paint_walls(w, other);
+    stroke_edges(w);
     free(other);
     free(w);
     return 0;

@@ -23,10 +23,13 @@ bool frame_valid_slot(Input input) {
         return false;
     if ((input.controls & MOVE_UP) && (input.controls & MOVE_DOWN))
         return false;
-    return input.x < ROOM_W && input.y < ROOM_H && input.radius <= MAX_RADIUS &&
-           input.tool <= KICK &&
-           (input.tool == DRAG || input.tool == IDLE ? !input.action
-                                                     : input.tool < CUT || input.action);
+    if (input.x >= ROOM_W || input.y >= ROOM_H || input.radius > MAX_RADIUS ||
+        input.tool > PAINT_END)
+        return false;
+    if (input.tool == DRAG || input.tool == IDLE)
+        return !input.action;
+    // Brushes accept both numbered presses and unnumbered held samples.
+    return input.tool < CUT || input.tool == PAINT || input.action;
 }
 
 bool frame_write_input(uint8_t *dst, size_t size, Input input) {

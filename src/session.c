@@ -1,6 +1,7 @@
 #include "session.h"
 #include "player.h"
 #include "rigid.h"
+#include "texture.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -27,15 +28,14 @@ static void publish(Session *s, const Frame *frame) {
     s->verified = frame->tick;
 }
 
-static void start(Session *s, const Frame *frame) {
+void session_start(Session *s) {
     s->latest = s->start = s->world.tick;
     memset(s->records, 0, sizeof s->records);
     memset(s->controls, 0, sizeof s->controls);
-    publish(s, frame);
-}
-
-void session_start(Session *s) {
-    start(s, &(Frame){.tick = s->world.tick});
+    // A checkpoint of this view must carry the same stroke origins as the world.
+    Frame completed = {.tick = s->world.tick};
+    memcpy(completed.slots, s->world.previous, sizeof completed.slots);
+    publish(s, &completed);
 }
 
 void session_init(Session *s, uint64_t seed) {
@@ -103,7 +103,7 @@ bool session_input(Session *s, int slot, Input input) {
         // without replaying the action or picking up a released piece.
         if (input.action == c->accepted) {
             input.controls &= ~BACKGROUND_PROP;
-            if (c->latest.tool == DRAG) {
+            if (c->latest.tool == DRAG || c->latest.tool == PAINT) {
                 uint8_t controls = input.controls;
                 input = c->latest;
                 input.controls = controls;
@@ -216,7 +216,8 @@ const Record *session_seal(Session *s) {
             c->accepted = c->latest.action;
             c->latest.action = 0;
             c->latest.controls &= ~BACKGROUND_PROP;
-            if (!rigid_resume_drag(&s->world, i, &c->latest))
+            // Keep the brush down across retries until release or the sample timeout.
+            if (c->latest.tool != PAINT && !rigid_resume_drag(&s->world, i, &c->latest))
                 c->latest.tool = IDLE;
         }
     }
@@ -224,7 +225,12 @@ const Record *session_seal(Session *s) {
     return r;
 }
 
-enum { GRID_OFFSET = 16 + PLAYERS * PLAYER_BYTES, FRAME_LENGTH = GRID_OFFSET + CELLS };
+enum {
+    GRID_OFFSET = 16 + PLAYERS * PLAYER_BYTES,
+    WALL_BITS = GRID_OFFSET + CELLS,
+    WALL_OFFSET = WALL_BITS + 8
+};
+_Static_assert(TILES < 64, "reserve high bits in the checkpoint wall bitset");
 
 // Check the complete byte stream before passing an opaque image to Box2D.
 // This detects accidental corruption. It does not authenticate the host.
@@ -242,7 +248,14 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
         return NULL;
     uint8_t frame[FRAME_BYTES];
     size_t n = frame_encode(frame, sizeof frame, &session_view(s, UINT64_MAX)->frame);
-    size_t base = FRAME_LENGTH + 1 + n;
+    static const uint8_t plain[TILE * TILE] = {0};
+    uint64_t painted = 0;
+    size_t base = WALL_OFFSET + 1 + n;
+    for (int i = 0; i < TILES; ++i)
+        if (memcmp(w->wall[i], plain, sizeof plain)) {
+            painted |= UINT64_C(1) << i;
+            base += sizeof plain;
+        }
     size_t extra = rigid_checkpoint_size(w);
     if (!n || (w->rigid && !extra) || extra > CHECKPOINT_LIMIT - base)
         return NULL;
@@ -253,8 +266,15 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
     for (int i = 0; i < PLAYERS; ++i)
         player_encode(data + 16 + i * PLAYER_BYTES, PLAYER_BYTES, &w->players[i]);
     memcpy(data + GRID_OFFSET, w->cells, CELLS);
-    data[FRAME_LENGTH] = n;
-    memcpy(data + FRAME_LENGTH + 1, frame, n);
+    frame_put(data + WALL_BITS, painted, 8);
+    size_t offset = WALL_OFFSET;
+    for (int i = 0; i < TILES; ++i)
+        if (painted & (UINT64_C(1) << i)) {
+            memcpy(data + offset, w->wall[i], sizeof plain);
+            offset += sizeof plain;
+        }
+    data[offset] = n;
+    memcpy(data + offset + 1, frame, n);
     if (extra && !rigid_encode(w, data + base, extra)) {
         free(data);
         return NULL;
@@ -265,12 +285,21 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
 }
 
 bool session_join(Session *s, const uint8_t *data, size_t size) {
-    if (size <= FRAME_LENGTH || size > CHECKPOINT_LIMIT ||
+    if (size <= WALL_OFFSET || size > CHECKPOINT_LIMIT ||
         frame_get(data, 8) != checksum(data + 8, size - 8))
         return false;
+    uint64_t painted = frame_get(data + WALL_BITS, 8);
+    if (painted >> TILES)
+        return false;
+    size_t offset = WALL_OFFSET;
+    for (int i = 0; i < TILES; ++i)
+        if (painted & (UINT64_C(1) << i))
+            offset += TILE * TILE;
+    if (offset >= size)
+        return false;
     Frame frame;
-    size_t n = data[FRAME_LENGTH], base = FRAME_LENGTH + 1 + n;
-    if (base > size || !frame_decode(&frame, data + FRAME_LENGTH + 1, n) ||
+    size_t n = data[offset], base = offset + 1 + n;
+    if (base > size || !frame_decode(&frame, data + offset + 1, n) ||
         frame.tick > UINT64_MAX - HISTORY || frame.tick < s->verified ||
         (s->world.rigid && size == base))
         return false;
@@ -286,12 +315,24 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
         (size > base && !rigid_decode(staged, data + base, size - base)) ||
         staged->digest != frame_get(data + 8, 8))
         goto done;
+    offset = WALL_OFFSET;
+    for (int i = 0; i < TILES; ++i) {
+        if (!(painted & (UINT64_C(1) << i)))
+            continue;
+        for (int j = 0; j < TILE * TILE; ++j) {
+            uint8_t texel = data[offset++];
+            if (texel && (staged->cells[i][j] != ROCK || !texture_color(texel)))
+                goto done;
+            staged->wall[i][j] = texel;
+        }
+    }
+    memcpy(staged->previous, frame.slots, sizeof staged->previous);
     rigid_close(&s->world);
     s->world = *staged;
     staged->rigid = NULL;
     // The checkpoint is already the result of this frame. Publish it once
     // for the viewer without replaying its edits or inheriting held inputs.
-    start(s, &frame);
+    session_start(s);
     ok = true;
 done:
     rigid_close(staged);

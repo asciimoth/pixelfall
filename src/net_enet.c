@@ -9,7 +9,7 @@
 enum Channel { CONTROL, INPUT, LIVE, REPAIR, CHANNELS };
 enum Message { HELLO, JOIN, READY, SAMPLE, BATCH, GAP, BACKFILL, END, CHECKPOINT };
 enum { BAD_VERSION = 1, BAD_PACKET, EXPIRED, STOPPING, NO_CHECKPOINT };
-enum { PROTOCOL = 13, SCRIPT_PROTOCOL = 14 };
+enum { PROTOCOL = 15, SCRIPT_PROTOCOL = 16 };
 enum { MAX_BATCH = 12 };
 
 static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *data, size_t size) {

@@ -6,14 +6,14 @@ WARNINGS := -std=c17 -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -Isrc
 RIGID_FLAGS = -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
-CORE := src/rigid.c src/particle.c src/hourglass.c src/frame.c src/sim.c src/player.c src/session.c
+CORE := src/texture.c src/rigid.c src/particle.c src/hourglass.c src/frame.c src/sim.c src/player.c src/session.c
 APP := src/main.c src/view.c src/hourglass_view.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
 SOURCES := $(wildcard src/*.c tests/*.c tests/net/*.c tests/net/*.h experiments/*.c shaders/*.vert shaders/*.frag shaders/*.comp shaders/*.glsl) $(HEADERS)
 NIX_SOURCES := flake.nix $(wildcard nix/*.nix)
 
-.PHONY: test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room
+.PHONY: test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures
 .PHONY: check fmt fmt-check lint typos hooks commit clean
 
 help: ## List available commands
@@ -40,10 +40,13 @@ build/relay: tests/net/relay.c tests/net/link.c tests/net/link.h Makefile | buil
 build/test-%: tests/%.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(RIGID_LIBS) $(LDLIBS) -o $@
 
-build/room: experiments/room.c $(CORE) $(HEADERS) Makefile | build/
+build/room build/textures: build/%: experiments/%.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) -lzstd $(RIGID_LIBS) $(LDLIBS) -o $@
 
 bench-room: build/room ## Compare simulation and replication methods on identical edits
+	./$<
+
+bench-textures: build/textures ## Measure drawing, prop storage and late joins
 	./$<
 
 build/probe: docs/pixelfall-probe.c Makefile | build/

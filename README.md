@@ -65,20 +65,40 @@ The viewer needs a Wayland or X11 session and a Vulkan driver. Use
 `vulkaninfo --summary` to inspect devices. For software rendering in the shell,
 run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
 
+## Paint rock and props
+
+The house on the lower-right ledge is solid rock, including the windows and
+door. Cut into it with **Space** or erase part of it with the right button.
+Filling the hole with **3** makes plain rock.
+
+To draw freehand, select **PAINT** on the second toolbar page. Hold the left
+button and drag to paint turquoise on rock or wooden props. Scroll over the room
+to resize the round brush. Moving onto the toolbar ends the stroke.
+
+Select **SPRAY** and left-click to stamp a neon heart. The preview shows where
+the ink will stick. The stamp is always 13 × 11 pixels and clips to rock and
+visible wooden props, even across their edges.
+
+Both tools change only the surface color. You can paint through water, but oil
+and flames block the ink. The paint moves with each piece when you cut or throw
+a prop. Right-click still erases the material underneath.
+
 ## Spawn and throw props
 
 **4** paints individual wood cells. **7** selects wooden beams, and **9**
-selects a wooden boat with a flat floor and short sides. The toolbar also has a
-**BOX** tool on the next page. These props share the physics of the starting
-beam in `--beam`. Wood floats in water and sinks through oil. Props rest on
-settled sand, even after a hard throw. Dig away their support and they fall with
-the pile. A burning prop can light oil or painted wood on contact. Water cools
-the touching part of the prop before the fire can spread.
+selects a wooden boat with a flat floor and short sides. The second toolbar page
+has **BOX** and **BARREL**. A barrel is wood all the way through, including its
+painted metal hoops. The staves and hoops turn with it and stay on the pieces
+when you cut it. These props share the physics of the starting beam in `--beam`.
+Wood floats in water and sinks through oil. Props rest on settled sand, even
+after a hard throw. Dig away their support and they fall with the pile. A
+burning prop can light oil or painted wood on contact. Water cools the touching
+part of the prop before the fire can spread.
 
-1. Select **BEAM**, **BOX** or **BOAT**. You can also hold **Shift** with the
-   beam selected to place a box. Scroll over the room to resize the outline and
-   left-click to place the prop. A red outline means the prop won't fit. Inside
-   the room, stripes show which cells are in the way.
+1. Select **BEAM**, **BOX**, **BOAT** or **BARREL**. You can also hold **Shift**
+   with the beam selected to place a box. Scroll over the room to resize the
+   outline and left-click to place the prop. A red outline means the prop won't
+   fit. Inside the room, stripes show which cells are in the way.
 1. Hold **Ctrl** as you left-click to place a dimmer background prop. It falls
    through water, oil, players and all other props. It still rests on solid
    walls and sand, and catches falling sand. You can see and grab it through
@@ -170,7 +190,7 @@ writing. Pixelfall waits up to 2.5 seconds for confirmation of pending edits,
 jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
-Use the same build for recording and playback. The current rules revision is 25.
+Use the same build for recording and playback. The current rules revision is 28.
 Recordings from earlier revisions will not load. Recording version 2 selects the
 ordinary room and version 3 selects the beam. Playback is read-only. **F3**
 toggles the metrics and **Esc** exits. Replay stops at the first mismatch. Add
@@ -219,19 +239,24 @@ hooks, and runs these tests without a physical display or GPU.
 - `make test-window` checks the hourglass, automatic local sharing, toolbar
   edits, floating, flight, digging, cuts after resizing, edits at shutdown, demo
   controls and read-only playback under Xvfb with Lavapipe and Vulkan
-  validation. It also checks a peer placing a box, blocked placements, a third
-  player joining and editing after placement, lifting a beam and placing a boat.
-  Inspect screenshots and logs in `build/`, including `room.png`, `join.png`,
-  `blocked.png`, `join-box.png`, `background.png`, `background-water.png`,
-  `background-grab.png`, `background-lift.png`, `grab-ready.png`, `grab.png`,
-  `boat-preview.png` and `replay-window.log`.
+  validation. It also checks a peer using Paint and Spray on a barrel and rock,
+  placing a box, blocked placements, a third player joining and editing after
+  placement, lifting a beam and placing a boat. Inspect screenshots and logs in
+  `build/`, including `room.png`, `join.png`, `blocked.png`, `barrel.png`,
+  `spray.png`, `paint.png`, `join-box.png`, `background.png`,
+  `background-water.png`, `background-grab.png`, `background-lift.png`,
+  `grab-ready.png`, `grab.png`, `boat-preview.png` and `replay-window.log`.
 - `make test-probe` compares the standalone
   [replication probe](docs/pixelfall-probe.c) with its expected digests.
 
 For longer checks run `make test-replay` (10,000 ticks replayed twice) and
 `make bench-room` (tile skipping versus full scans and commands versus
-compressed state). `make probe` and `make bench` run the separate synthetic
-experiments.
+compressed state). `make bench-textures` measures five-player brush strokes and
+320 barrels before and after spraying or removal. It also cycles through every
+barrel size, checking that each batch releases its texture memory after removal.
+It compares each restored view with the host and reports tick time, live prop
+texture bytes and checkpoint sizes. `make probe` and `make bench` run the
+separate synthetic experiments.
 
 See the [engineering practices](CONTRIBUTING.md), the
 [architecture and measurements](docs/pixelfall-architecture.md) and the

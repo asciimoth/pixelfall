@@ -1,5 +1,6 @@
 #include "rigid.h"
 #include "particle.h"
+#include "texture.h"
 
 #include <box2d/box2d.h>
 #include <limits.h>
@@ -20,11 +21,17 @@ enum {
 };
 _Static_assert(sizeof(b2Pos) == 2 * sizeof(float), "Box2D single precision required");
 
+typedef struct SharedArt {
+    struct SharedArt *next;
+    PropTexture texture;
+    int width, height, users;
+    uint8_t texels[];
+} SharedArt;
+
 typedef struct {
     b2BodyId body;
     unsigned id, revision, pixels;
     int width, height;
-    uint8_t mask[PIXELS];
     // Half-open bounds of surviving pixels in the original local frame.
     int left, top, right, bottom;
     bool dirty, background;
@@ -32,7 +39,34 @@ typedef struct {
     // Tick scratch, overwritten before each solve.
     b2WorldTransform previous;
     uint8_t surrounding; // A continuous bath can flow back into the wake.
+    PropTexture texture;
+    bool painted;
+    SharedArt *shared; // Borrowed from this world's active templates until first paint.
+    // Original material coordinates, followed only on first paint by a
+    // private copy of the art cropped to the surviving bounds.
+    uint8_t mask[];
 } Piece;
+
+static int art_size(const Piece *p) {
+    return p->painted ? (p->right - p->left) * (p->bottom - p->top) : 0;
+}
+
+static size_t piece_size(const Piece *p) {
+    return sizeof(Piece) + p->width * p->height + art_size(p);
+}
+
+static int art_index(const Piece *p, int local) {
+    int x = local % p->width, y = local / p->width;
+    return p->width * p->height + (y - p->top) * (p->right - p->left) + x - p->left;
+}
+
+static uint8_t base_texel(const Piece *p, int local) {
+    return texture_prop(p->texture, local % p->width, local / p->width, p->width, p->height);
+}
+
+static uint8_t sample(const Piece *p, int local) {
+    return p->painted ? p->mask[art_index(p, local)] : p->shared->texels[local];
+}
 
 typedef struct {
     unsigned id;
@@ -59,7 +93,8 @@ typedef struct {
 struct Rigid {
     b2WorldId solver;
     State state;
-    Piece *pieces;
+    Piece **pieces;
+    SharedArt *templates;
     int capacity;
     RigidStats stats;
     // Zero or 1 + piece index * PIXELS + local pixel. Only clear touched cells.
@@ -71,6 +106,84 @@ struct Rigid {
     int impact[CELLS], hits;
     b2ContactData contacts[CONTACTS];
 };
+
+// A fresh prop references the single pre-scaled image for its dimensions.
+// Only spawn, fracture and restore search the list. Draw uses a direct pointer.
+static bool share_art(Rigid *r, Piece *p) {
+    p->shared = NULL;
+    if (p->painted)
+        return true;
+    SharedArt *a = r->templates;
+    while (a && (a->texture != p->texture || a->width != p->width || a->height != p->height))
+        a = a->next;
+    if (!a) {
+        int area = p->width * p->height;
+        a = malloc(sizeof *a + area);
+        if (!a)
+            return false;
+        *a = (SharedArt){r->templates, p->texture, p->width, p->height, 0};
+        for (int i = 0; i < area; ++i)
+            a->texels[i] = base_texel(p, i);
+        r->templates = a;
+    }
+    ++a->users;
+    p->shared = a;
+    return true;
+}
+
+static void release_art(Rigid *r, Piece *p) {
+    SharedArt *a = p->shared;
+    p->shared = NULL;
+    if (a && !--a->users) {
+        SharedArt **link = &r->templates;
+        while (*link != a)
+            link = &(*link)->next;
+        *link = a->next;
+        free(a);
+    }
+}
+
+static void free_piece(Rigid *r, Piece *p) {
+    if (p)
+        release_art(r, p);
+    free(p);
+}
+
+size_t rigid_texture_bytes(const World *w) {
+    const Rigid *r = w->rigid;
+    if (!r)
+        return 0;
+    size_t bytes = 0;
+    for (const SharedArt *a = r->templates; a; a = a->next)
+        bytes += a->width * a->height;
+    for (int i = 0; i < r->state.count; ++i)
+        bytes += art_size(r->pieces[i]);
+    return bytes;
+}
+
+// Coverage and grips store indices, so growing a single piece cannot
+// invalidate them. Only the first edit needs a private copy.
+static bool detach_art(Rigid *r, Piece **slot) {
+    Piece *p = *slot;
+    int area = p->width * p->height;
+    int width = p->right - p->left;
+    int bytes = width * (p->bottom - p->top);
+    Piece *grown = realloc(p, sizeof(Piece) + area + bytes);
+    if (!grown)
+        return false;
+    *slot = grown;
+    uint8_t *out = grown->mask + area;
+    for (int y = grown->top; y < grown->bottom; ++y) {
+        int local = y * grown->width + grown->left;
+        const uint8_t *row = grown->shared->texels + local;
+        for (int x = 0; x < width; ++x)
+            out[x] = grown->mask[local + x] ? row[x] : 0;
+        out += width;
+    }
+    release_art(r, grown);
+    grown->painted = true;
+    return true;
+}
 
 enum { TERRAIN = 1, FOREGROUND = 2, BACKGROUND = 4 };
 
@@ -162,28 +275,25 @@ bool rigid_open(World *w) {
 void rigid_close(World *w) {
     if (w->rigid) {
         b2DestroyWorld(w->rigid->solver);
+        for (int i = 0; i < w->rigid->state.count; ++i)
+            free_piece(w->rigid, w->rigid->pieces[i]);
         free(w->rigid->pieces);
         free(w->rigid);
         w->rigid = NULL;
     }
 }
 
-static void piece_bounds(Piece *p) {
-    p->left = p->width;
-    p->top = p->height;
-    p->right = p->bottom = 0;
-    for (int i = 0; i < p->width * p->height; ++i) {
-        if (!p->mask[i])
-            continue;
-        int x = i % p->width, y = i / p->width;
-        if (x < p->left)
-            p->left = x;
-        if (x >= p->right)
-            p->right = x + 1;
-        if (y < p->top)
-            p->top = y;
+static void include_pixel(Piece *p, int local) {
+    int x = local % p->width, y = local / p->width;
+    if (!p->pixels || x < p->left)
+        p->left = x;
+    if (x >= p->right)
+        p->right = x + 1;
+    if (!p->pixels || y < p->top)
+        p->top = y;
+    if (y >= p->bottom)
         p->bottom = y + 1;
-    }
+    ++p->pixels;
 }
 
 static void create(Rigid *r, Piece *p, b2WorldTransform pose, b2Vec2 v, float omega) {
@@ -193,7 +303,6 @@ static void create(Rigid *r, Piece *p, b2WorldTransform pose, b2Vec2 v, float om
     def.type = b2_dynamicBody;
     p->body = b2CreateBody(r->solver, &def);
     bool solid[PIXELS];
-    piece_bounds(p);
     for (int i = 0; i < p->width * p->height; ++i)
         solid[i] = p->mask[i] != AIR;
     fit(p->body, solid, p->width, p->height, p->background ? BACKGROUND : FOREGROUND);
@@ -223,7 +332,7 @@ static void sand_support(Rigid *r) {
     // tick at the speed limit. Distant sand needn't create solver contacts.
     bool near[TILES] = {0};
     for (int i = 0; i < r->state.count; ++i) {
-        const Piece *p = &r->pieces[i];
+        const Piece *p = r->pieces[i];
         b2Pos center = b2Body_GetWorldCenter(p->body);
         int x = (int)floorf(center.x * SCALE), y = (int)floorf(center.y * SCALE);
         int reach = p->width + p->height + MAX_SPEED * SCALE / HZ + 2;
@@ -279,7 +388,7 @@ static void terrain(World *w) {
 
 static uint8_t *pixel(Rigid *r, int pos) {
     int code = r->map[pos] - 1;
-    return code < 0 ? NULL : &r->pieces[code / PIXELS].mask[code % PIXELS];
+    return code < 0 ? NULL : &r->pieces[code / PIXELS]->mask[code % PIXELS];
 }
 
 uint8_t rigid_at(const World *w, int x, int y) {
@@ -289,13 +398,13 @@ uint8_t rigid_at(const World *w, int x, int y) {
 
 static int foreground_code(const Rigid *r, int pos) {
     int code = r->map[pos];
-    return code && r->pieces[(code - 1) / PIXELS].background ? 0 : code;
+    return code && r->pieces[(code - 1) / PIXELS]->background ? 0 : code;
 }
 
 uint8_t rigid_foreground_at(const World *w, int x, int y) {
     const Rigid *r = w->rigid;
     int code = foreground_code(r, y * ROOM_W + x) - 1;
-    return code < 0 ? AIR : r->pieces[code / PIXELS].mask[code % PIXELS];
+    return code < 0 ? AIR : r->pieces[code / PIXELS]->mask[code % PIXELS];
 }
 
 bool rigid_same_piece(const World *w, int a, int b) {
@@ -308,7 +417,7 @@ bool rigid_blocks_wake(const World *w, int x, int y, uint8_t material) {
     int owner = r->path[y * ROOM_W + x];
     if (owner <= 0)
         return false;
-    const Piece *p = &r->pieces[owner - 1];
+    const Piece *p = r->pieces[owner - 1];
     return p->background ? material == GRAIN : p->surrounding != material;
 }
 
@@ -324,9 +433,33 @@ static bool visible(const Piece *p, uint8_t cell) {
     return !p->background || cell == AIR || cell == WATER;
 }
 
+bool rigid_paint(World *w, int x, int y, uint8_t texel) {
+    Rigid *r = w->rigid;
+    int code = r->map[y * ROOM_W + x] - 1;
+    if (code < 0)
+        return true;
+    Piece **slot = &r->pieces[code / PIXELS];
+    Piece *p = *slot;
+    int local = code % PIXELS;
+    if (p->mask[local] != WOOD || !visible(p, w->cells[sim_tile(x, y)][sim_index(x, y)]))
+        return true;
+    if (!p->painted) {
+        if (sample(p, local) == texel)
+            return true;
+        if (!detach_art(r, slot))
+            return false;
+        p = *slot;
+    }
+    p->mask[art_index(p, local)] = texel;
+    return true;
+}
+
 void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
     const Rigid *r = w->rigid;
-    memset(overlay, 0, sizeof *overlay);
+    memset(overlay->pickable, 0, sizeof overlay->pickable);
+    memset(overlay->airborne, 0, sizeof overlay->airborne);
+    memset(overlay->background, 0, sizeof overlay->background);
+    memcpy(overlay->texel, w->wall, sizeof overlay->texel);
     if (!r)
         return;
     for (int i = 0; i < r->state.drops.count; ++i) {
@@ -341,16 +474,25 @@ void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
     // Rasterization groups the touched cells by piece.
     unsigned previous = 0;
     bool pickable = false;
+    const uint8_t *art = NULL;
     for (int i = 0; i < r->used; ++i) {
         int pos = r->touched[i], x = pos % ROOM_W, y = pos / ROOM_W;
         int code = r->map[pos] - 1;
-        const Piece *p = &r->pieces[code / PIXELS];
+        const Piece *p = r->pieces[code / PIXELS];
         uint8_t *cell = &cells[sim_tile(x, y)][sim_index(x, y)];
         if (!visible(p, *cell))
             continue;
         if (previous != p->id) {
             previous = p->id;
             pickable = !taken(&r->state, p->id);
+            // Full-width rows use the same stride as the mask. Only cropped
+            // fragments need to convert the local index on each sample.
+            if (p->shared)
+                art = p->shared->texels;
+            else if (p->right - p->left == p->width)
+                art = p->mask + (p->height - p->top) * p->width;
+            else
+                art = NULL;
         }
         if (pickable)
             overlay->pickable[pos / 64] |= UINT64_C(1) << (pos % 64);
@@ -364,7 +506,7 @@ void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
             *cell = p->mask[local];
         }
         // The original mask coordinates survive both rotation and fracture.
-        overlay->grain[pos] = 1 + (local % p->width) % 16 + (local / p->width) % 8 * 16;
+        overlay->texel[sim_tile(x, y)][sim_index(x, y)] = art ? art[local] : sample(p, local);
     }
 }
 
@@ -385,7 +527,7 @@ void rigid_edit(World *w, int x, int y, Tool tool) {
         ignite(w, c);
     else if (tool == CUT || tool == ERASE) {
         *c = AIR;
-        r->pieces[(r->map[pos] - 1) / PIXELS].dirty = true;
+        r->pieces[(r->map[pos] - 1) / PIXELS]->dirty = true;
         ++w->transfers.removed;
     }
 }
@@ -396,7 +538,7 @@ void rigid_edit(World *w, int x, int y, Tool tool) {
 void rigid_cut(World *w, int x, int y, int radius) {
     Rigid *r = w->rigid;
     for (int i = 0; i < r->state.count; ++i) {
-        Piece *p = &r->pieces[i];
+        Piece *p = r->pieces[i];
         for (int j = 0; j < p->width * p->height; ++j) {
             if (!p->mask[j])
                 continue;
@@ -444,7 +586,7 @@ enum RasterPass { BEFORE_STEP, SWEEP, FINAL_POSE, RESTORE };
 static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass pass) {
     bool final = pass != SWEEP;
     Rigid *r = w->rigid;
-    Piece *p = &r->pieces[index];
+    Piece *p = r->pieces[index];
     bool sweep = !p->background && (pass == SWEEP || pass == FINAL_POSE);
     enum { Q = 256, ROT = 16384 };
     int ox = (int)roundf(pose.p.x * SCALE * Q), oy = (int)roundf(pose.p.y * SCALE * Q);
@@ -484,7 +626,7 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
             if (!final) {
                 // A foreground sweep can carry liquid through an old background pose.
                 int old = r->path[pos];
-                if (!old || (old > 0 && !p->background && r->pieces[old - 1].background))
+                if (!old || (old > 0 && !p->background && r->pieces[old - 1]->background))
                     r->path[pos] = -(index + 1);
             }
             if (sweep && cell && cell != GRAIN) {
@@ -509,7 +651,7 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
 }
 
 static void sweep_piece(World *w, int i, b2WorldTransform b) {
-    const Piece *p = &w->rigid->pieces[i];
+    const Piece *p = w->rigid->pieces[i];
     b2WorldTransform a = p->previous;
     // Background sweeps only need the path for lifting loose sand.
     if (p->background && b.p.y >= a.p.y && a.q.s == b.q.s && a.q.c == b.q.c)
@@ -532,7 +674,7 @@ static void stamp(World *w, enum RasterPass pass) {
     // One map serves both layers. Foreground wins even when spawned later.
     for (int layer = 0; layer < 2; ++layer) {
         for (int i = 0; i < r->state.count; ++i) {
-            Piece *p = &r->pieces[i];
+            Piece *p = r->pieces[i];
             if (p->background != layer)
                 continue;
             b2WorldTransform pose = b2Body_GetTransform(p->body);
@@ -550,9 +692,16 @@ PropShape rigid_shape(Input input) {
     int rim = input.tool == SPAWN_BOAT ? (radius + 1) / 2 : 0;
     int width = input.tool == SPAWN_BOX ? radius : 8 * radius;
     int height = rim ? 2 * rim : radius;
-    return (PropShape){{input.x - width / 2, input.y - height / 2, width, height},
-                       (input.controls & BACKGROUND_PROP) != 0,
-                       rim};
+    bool barrel = input.tool == SPAWN_BARREL;
+    if (barrel) {
+        // Alternate width and height increments within the 16-row mask limit.
+        width = 6 + (radius + 1) / 2;
+        height = 8 + radius / 2;
+    }
+    return (PropShape){.bounds = {input.x - width / 2, input.y - height / 2, width, height},
+                       .background = (input.controls & BACKGROUND_PROP) != 0,
+                       .rim = rim,
+                       .barrel = barrel};
 }
 
 static bool fits(const World *w, PropShape shape) {
@@ -588,11 +737,11 @@ static bool reserve_pieces(Rigid *r, int extra) {
         capacity = needed;
     if (capacity > INT_MAX / PIXELS)
         capacity = INT_MAX / PIXELS;
-    if ((size_t)capacity > SIZE_MAX / sizeof(Piece)) {
+    if ((size_t)capacity > SIZE_MAX / sizeof *r->pieces) {
         fprintf(stderr, "Rigid piece allocation exceeds address space\n");
         return false;
     }
-    Piece *pieces = realloc(r->pieces, (size_t)capacity * sizeof *pieces);
+    Piece **pieces = realloc(r->pieces, (size_t)capacity * sizeof *pieces);
     if (!pieces) {
         fprintf(stderr, "Cannot allocate storage for %d rigid pieces\n", capacity);
         return false;
@@ -607,16 +756,25 @@ static Piece *add(World *w, PropShape shape, float vy, float omega) {
     if (!reserve_pieces(r, 1))
         return NULL;
     PropRect b = shape.bounds;
-    Piece *p = &r->pieces[r->state.count++];
+    Piece *p = calloc(1, sizeof(Piece) + b.width * b.height);
+    if (!p)
+        return NULL;
     *p = (Piece){.width = b.width,
                  .height = b.height,
-                 .id = ++r->state.next,
-                 .background = shape.background};
+                 .background = shape.background,
+                 .texture = shape.barrel ? TEXTURE_BARREL : TEXTURE_GRAIN};
+    if (!share_art(r, p)) {
+        free(p);
+        return NULL;
+    }
+    p->id = ++r->state.next;
+    r->pieces[r->state.count++] = p;
     for (int y = 0; y < b.height; ++y)
         for (int x = 0; x < b.width; ++x)
             if (rigid_filled(shape, x, y)) {
-                p->mask[y * b.width + x] = WOOD;
-                ++p->pixels;
+                int local = y * b.width + x;
+                p->mask[local] = WOOD;
+                include_pixel(p, local);
             }
     b2WorldTransform pose = {{(float)b.x / SCALE, (float)b.y / SCALE}, b2Rot_identity};
     create(r, p, pose, (b2Vec2){0, vy}, omega);
@@ -657,11 +815,43 @@ static void neighbors(int k, int width, int near[4]) {
     near[3] = k + width;
 }
 
+// The flood queue contains exactly the surviving local pixels. Find their
+// crop before allocating so even a painted child needs only one allocation.
+static Piece *fragment(Rigid *r, const Piece *parent, const int *locals, int count) {
+    Piece header = {.width = parent->width,
+                    .height = parent->height,
+                    .background = parent->background,
+                    .texture = parent->texture};
+    for (int i = 0; i < count; ++i) {
+        int local = locals[i];
+        include_pixel(&header, local);
+        if (parent->painted && !header.painted &&
+            sample(parent, local) != base_texel(parent, local))
+            header.painted = true;
+    }
+    Piece *child = calloc(1, piece_size(&header));
+    if (!child)
+        return NULL;
+    *child = header;
+    if (!share_art(r, child)) {
+        free(child);
+        return NULL;
+    }
+    for (int i = 0; i < count; ++i) {
+        int local = locals[i];
+        child->mask[local] = parent->mask[local];
+        if (child->painted)
+            child->mask[art_index(child, local)] = sample(parent, local);
+    }
+    return child;
+}
+
 // Label in first-pixel order. A tie for largest keeps the first component.
 // Retain the local coordinate system across splits, including empty margins.
 static bool fracture(Rigid *r, int index) {
-    Piece *p = &r->pieces[index];
-    int label[PIXELS] = {0}, queue[PIXELS], sizes[PIXELS + 1] = {0};
+    Piece *p = r->pieces[index];
+    int label[PIXELS] = {0}, queue[PIXELS];
+    Piece *children[PIXELS + 1];
     int n = 0, largest = 0, area = p->width * p->height;
     for (int start = 0; start < area; ++start) {
         if (!p->mask[start] || label[start])
@@ -680,43 +870,48 @@ static bool fracture(Rigid *r, int index) {
                 }
             }
         }
-        sizes[n] = tail;
-        if (tail > sizes[largest])
+        children[n] = fragment(r, p, queue, tail);
+        if (!children[n])
+            goto fail;
+        if (!largest || children[n]->pixels > children[largest]->pixels)
             largest = n;
     }
+    // Commit only after every child and its slot are available.
     State *s = &r->state;
     if (n > 1 && !reserve_pieces(r, n - 1))
-        return false;
-    p = &r->pieces[index]; // Growth may have moved every piece.
-    // Local pixel indices survive fracture, even on the smaller child.
-    for (int i = 0; i < PLAYERS; ++i)
-        if (s->grips[i].id == p->id && !label[s->grips[i].local])
-            s->grips[i] = (Grip){0};
-    Piece parent = *p;
-    b2WorldTransform pose = b2Body_GetTransform(parent.body);
-    float omega = b2Body_GetAngularVelocity(parent.body);
-    p->pixels = 0;
+        goto fail;
+    b2WorldTransform pose = b2Body_GetTransform(p->body);
+    float omega = b2Body_GetAngularVelocity(p->body);
     for (int k = 1; k <= n; ++k) {
-        Piece *child = k == largest ? p : &r->pieces[s->count++];
-        *child = (Piece){.width = parent.width,
-                         .height = parent.height,
-                         .background = parent.background,
-                         .pixels = sizes[k],
-                         .id = k == largest ? parent.id : ++s->next,
-                         .revision = parent.revision + 1};
-        for (int i = 0; i < area; ++i)
-            if (label[i] == k)
-                child->mask[i] = parent.mask[i];
-        for (int i = 0; i < PLAYERS; ++i)
-            if (s->grips[i].id == parent.id && label[s->grips[i].local] == k)
-                s->grips[i].id = child->id;
+        Piece *child = children[k];
+        child->id = k == largest ? p->id : ++s->next;
+        child->revision = p->revision + 1;
         create(r, child, pose, b2Vec2_zero, omega);
         // Sample v + omega cross offset at the new center of mass.
         b2Pos center = b2Body_GetWorldCenter(child->body);
-        b2Body_SetLinearVelocity(child->body, b2Body_GetWorldPointVelocity(parent.body, center));
+        b2Body_SetLinearVelocity(child->body, b2Body_GetWorldPointVelocity(p->body, center));
+        int slot = k == largest ? index : s->count++;
+        r->pieces[slot] = child;
     }
-    b2DestroyBody(parent.body);
+    for (int i = 0; i < PLAYERS; ++i) {
+        Grip *g = &s->grips[i];
+        if (g->id == p->id) {
+            int k = label[g->local];
+            if (k)
+                g->id = children[k]->id;
+            else
+                *g = (Grip){0};
+        }
+    }
+    b2DestroyBody(p->body);
+    if (!n)
+        r->pieces[index] = NULL;
+    free_piece(r, p);
     return true;
+fail:
+    for (int k = 1; k <= n; ++k)
+        free_piece(r, children[k]);
+    return false;
 }
 
 static void quench(World *w) {
@@ -784,7 +979,7 @@ static void spread_fire(World *w) {
     // Fresh ignitions have age zero. Finish spreading before aging any
     // timers so a new pixel cannot light the rest of its row in one tick.
     for (int i = 0; i < r->state.count; ++i) {
-        Piece *p = &r->pieces[i];
+        Piece *p = r->pieces[i];
         int area = p->width * p->height;
         for (int k = 0; k < area; ++k) {
             uint8_t c = p->mask[k];
@@ -806,7 +1001,7 @@ static void burn(World *w) {
     quench(w);
     spread_fire(w);
     for (int i = 0; i < r->state.count; ++i) {
-        Piece *p = &r->pieces[i];
+        Piece *p = r->pieces[i];
         for (int k = 0; k < p->width * p->height; ++k) {
             if (p->mask[k] == FIRE) {
                 p->mask[k] = AIR;
@@ -820,8 +1015,8 @@ static void burn(World *w) {
 
 static const Piece *held_piece(const Rigid *r, Grip g) {
     for (int i = 0; g.id && i < r->state.count; ++i)
-        if (r->pieces[i].id == g.id)
-            return &r->pieces[i];
+        if (r->pieces[i]->id == g.id)
+            return r->pieces[i];
     return NULL;
 }
 
@@ -904,7 +1099,7 @@ static void manipulate(World *w, const Frame *frame) {
         int code = r->map[in.y * ROOM_W + in.x] - 1;
         if (code < 0)
             continue;
-        const Piece *p = &r->pieces[code / PIXELS];
+        const Piece *p = r->pieces[code / PIXELS];
         uint8_t cell = w->cells[sim_tile(in.x, in.y)][sim_index(in.x, in.y)];
         if (visible(p, cell) && !taken(s, p->id)) {
             s->grips[i] = (Grip){p->id, code % PIXELS, in.x, in.y};
@@ -924,11 +1119,11 @@ bool rigid_prepare(World *w, const Frame *frame) {
     uint64_t start = b2GetTicks();
     int original = s->count;
     for (int i = 0; i < original; ++i)
-        if (r->pieces[i].dirty && !fracture(r, i))
+        if (r->pieces[i]->dirty && !fracture(r, i))
             return false;
     int kept = 0;
     for (int i = 0; i < s->count; ++i)
-        if (r->pieces[i].pixels) {
+        if (r->pieces[i]) {
             if (i != kept)
                 r->pieces[kept] = r->pieces[i];
             ++kept;
@@ -962,7 +1157,7 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
         ABOVE_FEET = 7,
         BELOW_FEET = 2,
         KICK_ROWS = ABOVE_FEET + BELOW_FEET + 1,
-        SPRAY = 3
+        KICK_SPRAY_LIMIT = 3
     };
     typedef struct {
         int x, y;
@@ -972,7 +1167,7 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
     int side = facing_left ? -1 : 1;
     int edge = facing_left ? p->x / SUBCELL - 1 : (p->x + SUBCELL - 1) / SUBCELL + PLAYER_W;
     int feet = (p->y + PLAYER_H * SUBCELL - 1) / SUBCELL;
-    KickSpray loose[SPRAY];
+    KickSpray loose[KICK_SPRAY_LIMIT];
     int count = 0;
     bool blocked[KICK_ROWS] = {0};
     // Search nearest columns first, starting just below the feet. Terrain blocks its row.
@@ -1001,10 +1196,10 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
             if (y > lowest)
                 continue;
             if (w->rigid && w->rigid->map[pos]) {
-                kick_piece(w, &w->rigid->pieces[(w->rigid->map[pos] - 1) / PIXELS], slot, side);
+                kick_piece(w, w->rigid->pieces[(w->rigid->map[pos] - 1) / PIXELS], slot, side);
                 return true;
             }
-            if (count == SPRAY || (cell != GRAIN && cell != WATER && cell != OIL))
+            if (count == KICK_SPRAY_LIMIT || (cell != GRAIN && cell != WATER && cell != OIL))
                 continue;
             Drop launch = {.x = x, .y = y - 1, .vx = side, .vy = -1};
             if (sim_at_for(w, x, y - 1, cell) != AIR) {
@@ -1053,7 +1248,7 @@ static uint64_t shape_key(b2ShapeId shape) {
 static bool contacts(Rigid *r) {
     RigidStats *out = &r->stats;
     for (int i = 0; i < r->state.count; ++i) {
-        Piece *p = &r->pieces[i];
+        Piece *p = r->pieces[i];
         if (b2Body_GetContactCapacity(p->body) > CONTACTS) {
             fprintf(stderr, "Rigid piece %u exceeded %d contact candidates\n", p->id, CONTACTS);
             return false;
@@ -1224,7 +1419,7 @@ static void water_force(const World *w) {
             s.wet_moment - s.load_moment - (int)((int64_t)(s.wet - s.load) * s.moment / s.area);
         if (floating && abs(torque) <= 2 * s.bottom * s.bottom)
             torque = 0;
-        Piece *p = &r->pieces[i];
+        Piece *p = r->pieces[i];
         p->surrounding = AIR;
         if (s.wet == 10 * s.volume && s.water_above == s.bottom)
             p->surrounding = WATER;
@@ -1258,7 +1453,7 @@ static void water_force(const World *w) {
 // includes rotation and survives the body coming to rest later in the sweep.
 static bool splash(World *w, int pos, int code) {
     Rigid *r = w->rigid;
-    const Piece *p = &r->pieces[code / PIXELS];
+    const Piece *p = r->pieces[code / PIXELS];
     b2Vec2 local = local_center(p, code % PIXELS);
     b2Pos from = b2TransformWorldPoint(p->previous, local);
     b2Pos to = b2Body_GetWorldPoint(p->body, local);
@@ -1309,7 +1504,7 @@ static void lift_stack(World *w, int pos) {
     int old = pos + ROOM_W;
     if (old >= CELLS || r->path[old] != -owner)
         return;
-    const Piece *p = &r->pieces[owner - 1];
+    const Piece *p = r->pieces[owner - 1];
     while (old < CELLS && r->path[old] == -owner) {
         if (p->background ? r->map[old] : foreground_code(r, old))
             return;
@@ -1401,7 +1596,7 @@ bool rigid_step(World *w) {
     r->stats.build_ms += b2GetMilliseconds(start);
     water_force(w);
     for (int i = 0; i < s->count; ++i)
-        r->pieces[i].previous = b2Body_GetTransform(r->pieces[i].body);
+        r->pieces[i]->previous = b2Body_GetTransform(r->pieces[i]->body);
     start = b2GetTicks();
     b2World_Step(r->solver, 1.0f / HZ, SUBSTEPS);
     r->stats.step_ms = b2GetMilliseconds(start);
@@ -1428,7 +1623,7 @@ bool rigid_step(World *w) {
 bool rigid_piece(const World *w, int index, PieceInfo *info) {
     if (!w->rigid || index < 0 || index >= w->rigid->state.count)
         return false;
-    const Piece *p = &w->rigid->pieces[index];
+    const Piece *p = w->rigid->pieces[index];
     b2WorldTransform pose = b2Body_GetTransform(p->body);
     b2Vec2 v = b2Body_GetLinearVelocity(p->body);
     *info = (PieceInfo){p->id,
@@ -1463,7 +1658,7 @@ RigidStats rigid_stats(const World *w) {
     stats.particles = particle_digest(&s->drops);
     uint64_t hash = sim_mix(s->next, s->count);
     for (int i = 0; i < s->count; ++i) {
-        const Piece *p = &r->pieces[i];
+        const Piece *p = r->pieces[i];
         hash = sim_mix(hash, p->id);
         hash = sim_mix(hash, body_key(p->body));
         hash = sim_mix(hash, p->revision);
@@ -1513,6 +1708,8 @@ uint64_t rigid_digest(const World *w) {
 struct RigidSave {
     uint64_t seed, tick, digest;
     Grid cells;
+    Grid wall;
+    Input previous[PLAYERS];
     Player players[PLAYERS];
     Transfers transfers;
     State state;
@@ -1529,10 +1726,14 @@ RigidSave *rigid_save(const World *w) {
     if (bytes <= 0 || (size_t)bytes > SIZE_MAX - sizeof(RigidSave))
         return NULL;
     size_t base = sizeof(RigidSave) + (size_t)bytes;
-    if ((size_t)r->state.count > (SIZE_MAX - base) / sizeof(Piece))
-        return NULL;
-    size_t size = (size_t)r->state.count * sizeof(Piece);
-    RigidSave *save = malloc(base + size);
+    for (int i = 0; i < r->state.count; ++i) {
+        const Piece *p = r->pieces[i];
+        size_t size = piece_size(p);
+        if (size > SIZE_MAX - base)
+            return NULL;
+        base += size;
+    }
+    RigidSave *save = malloc(base);
     if (!save)
         return NULL;
     if (b2World_GetSnapshot(r->solver, save->image, bytes) != bytes) {
@@ -1545,11 +1746,20 @@ RigidSave *rigid_save(const World *w) {
     save->tick = w->tick;
     save->digest = w->digest;
     memcpy(save->cells, w->cells, sizeof w->cells);
+    memcpy(save->wall, w->wall, sizeof w->wall);
+    memcpy(save->previous, w->previous, sizeof w->previous);
     memcpy(save->players, w->players, sizeof w->players);
     save->transfers = w->transfers;
     save->state = r->state;
-    if (size)
-        memcpy(save->image + bytes, r->pieces, size);
+    uint8_t *out = save->image + bytes;
+    for (int i = 0; i < r->state.count; ++i) {
+        const Piece *p = r->pieces[i];
+        size_t size = piece_size(p);
+        memcpy(out, p, size);
+        // A local save can outlive the last reference to a template.
+        memset(out + offsetof(Piece, shared), 0, sizeof p->shared);
+        out += size;
+    }
     return save;
 }
 
@@ -1566,10 +1776,29 @@ bool rigid_restore(World *w, const RigidSave *save) {
     w->rigid = r;
     if (!ok)
         return false;
+    memcpy(w->wall, save->wall, sizeof w->wall);
+    memcpy(w->previous, save->previous, sizeof w->previous);
     w->transfers = save->transfers;
+    for (int i = 0; i < r->state.count; ++i)
+        free_piece(r, r->pieces[i]);
     r->state = save->state;
-    if (r->state.count)
-        memcpy(r->pieces, save->image + save->bytes, (size_t)r->state.count * sizeof(Piece));
+    r->state.count = 0;
+    const uint8_t *in = save->image + save->bytes;
+    while (r->state.count < save->state.count) {
+        Piece header;
+        memcpy(&header, in, sizeof header);
+        size_t size = piece_size(&header);
+        Piece *p = malloc(size);
+        if (!p)
+            return false;
+        memcpy(p, in, size);
+        if (!share_art(r, p)) {
+            free(p);
+            return false;
+        }
+        in += size;
+        r->pieces[r->state.count++] = p;
+    }
     r->stats = (RigidStats){0};
     stamp(w, RESTORE);
     if (!contacts(r))
@@ -1587,22 +1816,27 @@ enum {
     TILE_BYTES = 9 + TILE * 8,
     GRIP_BYTES = 10,
     DROP_BYTES = 16,
-    PIECE_BYTES = 27 + PIXELS,
+    PIECE_HEADER = 30,
     STATE_BYTES = STATE_HEADER + PLAYERS * GRIP_BYTES + TILES * TILE_BYTES
 };
 
-static size_t state_size(uint64_t pieces, uint64_t drops) {
-    if (drops > DROPS || pieces > INT_MAX / PIXELS)
-        return 0;
-    size_t base = STATE_BYTES + drops * DROP_BYTES;
-    return pieces > (SIZE_MAX - base) / PIECE_BYTES ? 0 : base + pieces * PIECE_BYTES;
+static size_t state_size(const Rigid *r) {
+    size_t size = STATE_BYTES + r->state.drops.count * DROP_BYTES;
+    for (int i = 0; i < r->state.count; ++i) {
+        const Piece *p = r->pieces[i];
+        size_t bytes = PIECE_HEADER + p->width * p->height + art_size(p);
+        if (bytes > SIZE_MAX - size)
+            return 0;
+        size += bytes;
+    }
+    return size;
 }
 
 size_t rigid_checkpoint_size(const World *w) {
     const Rigid *r = w->rigid;
     if (!r || !w->tick)
         return 0;
-    size_t size = state_size(r->state.count, r->state.drops.count);
+    size_t size = state_size(r);
     int bytes = b2World_GetSnapshot(r->solver, NULL, 0);
     return size && bytes > 0 && size <= SIZE_MAX - bytes ? size + bytes : 0;
 }
@@ -1611,7 +1845,7 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
     if (!w->rigid || !w->tick)
         return false;
     const State *s = &w->rigid->state;
-    size_t base = state_size(s->count, s->drops.count);
+    size_t base = state_size(w->rigid);
     if (!base || size <= base || size - base > INT_MAX)
         return false;
     int bytes = (int)(size - base);
@@ -1653,8 +1887,8 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         data[14] = d.material;
         data[15] = d.retries;
     }
-    for (int i = 0; i < s->count; ++i, data += PIECE_BYTES) {
-        const Piece *p = &w->rigid->pieces[i];
+    for (int i = 0; i < s->count; ++i) {
+        const Piece *p = w->rigid->pieces[i];
         frame_put(data, body_key(p->body), 8);
         frame_put(data + 8, p->id, 4);
         frame_put(data + 12, p->revision, 4);
@@ -1663,7 +1897,11 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         data[24] = p->width;
         data[25] = p->height;
         data[26] = p->background;
-        memcpy(data + 27, p->mask, PIXELS);
+        data[27] = p->texture;
+        frame_put(data + 28, art_size(p), 2);
+        int bytes = p->width * p->height + art_size(p);
+        memcpy(data + PIECE_HEADER, p->mask, bytes);
+        data += PIECE_HEADER + bytes;
     }
     return true;
 }
@@ -1689,22 +1927,37 @@ static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsign
                  .torque = (int64_t)frame_get(data + 20, 4) + INT32_MIN,
                  .width = data[24],
                  .height = data[25],
-                 .background = data[26]};
-    if (p->id <= previous || p->id > last || !p->width || p->width > WIDTH || !p->height ||
-        p->height > HEIGHT || data[26] > 1 || !decode_body(&p->body, solver, data, b2_dynamicBody))
+                 .background = data[26],
+                 .texture = data[27],
+                 .painted = frame_get(data + 28, 2) != 0};
+    if (p->id <= previous || p->id > last || data[26] > 1 || data[27] > TEXTURE_BARREL ||
+        !decode_body(&p->body, solver, data, b2_dynamicBody))
         return false;
-    memcpy(p->mask, data + 27, PIXELS);
-    for (int j = 0; j < PIXELS; ++j) {
+    int area = p->width * p->height;
+    memcpy(p->mask, data + PIECE_HEADER, area);
+    for (int j = 0; j < area; ++j) {
         uint8_t c = p->mask[j];
         if (!c)
             continue;
-        if (j >= p->width * p->height || (c != WOOD && (c < FIRE || c > NEW_FIRE)))
+        if (c != WOOD && (c < FIRE || c > NEW_FIRE))
             return false;
-        ++p->pixels;
+        include_pixel(p, j);
     }
     if (!p->pixels)
         return false;
-    piece_bounds(p);
+    int bytes = art_size(p);
+    if (bytes != (int)frame_get(data + 28, 2))
+        return false;
+    if (bytes) {
+        memcpy(p->mask + area, data + PIECE_HEADER + area, bytes);
+        for (int y = p->top; y < p->bottom; ++y)
+            for (int x = p->left; x < p->right; ++x) {
+                int local = y * p->width + x;
+                uint8_t texel = sample(p, local);
+                if (p->mask[local] ? texel < GRAIN_BASE && !texture_color(texel) : texel != 0)
+                    return false;
+            }
+    }
     return true;
 }
 
@@ -1713,7 +1966,6 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
     State *s = &r->state;
     if (b2World_GetCounters(r->solver).bodyCount != count + TILES + 1 || !reserve_pieces(r, count))
         return false;
-    s->count = count;
     s->next = frame_get(data + 4, 4);
     s->drops.count = drops;
     s->drops.next = frame_get(data + 12, 8);
@@ -1750,10 +2002,14 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
         s->drops.items[i] = d;
     }
     unsigned previous_id = 0;
-    for (int i = 0; i < count; ++i, data += PIECE_BYTES) {
-        Piece *p = &r->pieces[i];
-        if (!decode_piece(p, data, r->solver, previous_id, s->next))
+    for (int i = 0; i < count; ++i) {
+        Piece *p = malloc(sizeof(Piece) + data[24] * data[25] + frame_get(data + 28, 2));
+        if (!p)
             return false;
+        r->pieces[s->count++] = p;
+        if (!decode_piece(p, data, r->solver, previous_id, s->next) || !share_art(r, p))
+            return false;
+        data += PIECE_HEADER + p->width * p->height + art_size(p);
         previous_id = p->id;
         // Box2D clears user data on load. Mark each body during this pass
         // so two pieces cannot claim it, even when their poses coincide.
@@ -1762,7 +2018,7 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
         b2Body_SetUserData(p->body, p);
     }
     for (int i = 0; i < count; ++i)
-        b2Body_SetUserData(r->pieces[i].body, NULL);
+        b2Body_SetUserData(r->pieces[i]->body, NULL);
     for (int i = 0; i < PLAYERS; ++i) {
         Grip g = s->grips[i];
         if (!g.id) {
@@ -1771,7 +2027,8 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
             continue;
         }
         const Piece *p = held_piece(r, g);
-        if (!p || g.local >= PIXELS || !p->mask[g.local] || g.x >= ROOM_W || g.y >= ROOM_H)
+        if (!p || g.local >= p->width * p->height || !p->mask[g.local] || g.x >= ROOM_W ||
+            g.y >= ROOM_H)
             return false;
         for (int j = 0; j < i; ++j)
             if (s->grips[j].id == g.id)
@@ -1785,8 +2042,24 @@ bool rigid_decode(World *w, const uint8_t *data, size_t size) {
     if (!w->tick || w->rigid || size <= STATE_BYTES || !compatible_solver())
         return false;
     uint64_t count = frame_get(data, 4), drops = frame_get(data + 8, 4);
-    size_t base = state_size(count, drops);
-    if (!base || base >= size || size - base > INT_MAX)
+    if (drops > DROPS || count > INT_MAX / PIXELS)
+        return false;
+    // Locate the solver snapshot only after checking every variable-length record.
+    size_t base = STATE_BYTES + drops * DROP_BYTES;
+    if (base >= size)
+        return false;
+    for (uint64_t i = 0; i < count; ++i) {
+        if (size - base < PIECE_HEADER)
+            return false;
+        int width = data[base + 24], height = data[base + 25];
+        size_t art = frame_get(data + base + 28, 2);
+        size_t bytes = PIECE_HEADER + width * height + art;
+        if (!width || width > WIDTH || !height || height > HEIGHT ||
+            art > (size_t)(width * height) || bytes >= size - base)
+            return false;
+        base += bytes;
+    }
+    if (size - base > INT_MAX)
         return false;
     Rigid *r = calloc(1, sizeof *r);
     if (!r)

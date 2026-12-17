@@ -1,5 +1,6 @@
 #include "view.h"
 #include "rigid.h"
+#include "texture.h"
 
 #include <SDL3/SDL.h>
 #include <vulkan/vulkan.h>
@@ -25,10 +26,13 @@ static const struct {
     const char *label;
     uint32_t color;
 } tools[] = {
-    {POUR_SAND, "SAND", 0xffcc72},  {POUR_WATER, "WATER", 0x61d4ff}, {BUILD_ROCK, "ROCK", 0xc0cce0},
-    {BUILD_WOOD, "WOOD", 0xeea16a}, {IGNITE, "FIRE", 0xff8264},      {POUR_OIL, "OIL", 0xd6cf69},
-    {SPAWN_BEAM, "BEAM", 0xffbd76}, {GRAB, "GRAB", 0x7ce7d6},        {SPAWN_BOAT, "BOAT", 0xffbd76},
-    {SPAWN_BOX, "BOX", 0xffbd76},
+    {POUR_SAND, "SAND", 0xffcc72},      {POUR_WATER, "WATER", 0x61d4ff},
+    {BUILD_ROCK, "ROCK", 0xc0cce0},     {BUILD_WOOD, "WOOD", 0xeea16a},
+    {IGNITE, "FIRE", 0xff8264},         {POUR_OIL, "OIL", 0xd6cf69},
+    {SPAWN_BEAM, "BEAM", 0xffbd76},     {GRAB, "GRAB", 0x7ce7d6},
+    {SPAWN_BOAT, "BOAT", 0xffbd76},     {SPAWN_BOX, "BOX", 0xffbd76},
+    {SPAWN_BARREL, "BARREL", 0xffbd76}, {SPRAY, "SPRAY", 0xff83c5},
+    {PAINT, "PAINT", BRUSH_RGB},
 };
 enum { TOOL_COUNT = SDL_arraysize(tools) };
 
@@ -48,6 +52,7 @@ struct View {
     int button;
     SDL_FPoint pointer;
     Tool held_tool;
+    bool paint_moved;
     bool stats, in_room, shift, ctrl;
 };
 
@@ -202,11 +207,23 @@ static void aim(View *v, Input *in, float x, float y) {
     v->pointer = (SDL_FPoint){x, y};
     v->in_room = in_width && y >= TOP && y < BAR_TOP;
     if (v->in_room) {
+        if (v->button == SDL_BUTTON_LEFT && v->held_tool == PAINT &&
+            (in->x != (int)x || in->y != (int)y - TOP))
+            v->paint_moved = true;
         in->x = (int)x;
         in->y = (int)y - TOP;
-    } else {
-        v->button = 0;
     }
+}
+
+// A fast drag may finish between held samples. Even on cancellation, queue
+// the last point inside the room before another event can move the cursor.
+static bool finish_paint(View *v, Input in, Stamp stamp, void *context) {
+    if (!v->paint_moved)
+        return true;
+    v->paint_moved = false;
+    in.tool = PAINT_END;
+    in.controls = v->in_room ? 0 : HIDE_CURSOR;
+    return !stamp || stamp(context, in);
 }
 
 static Tool selected(const View *v) {
@@ -223,6 +240,9 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_QUIT ||
             (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE)) {
+            if (!finish_paint(v, *held, stamp, context))
+                return false;
+            v->button = 0;
             *quit = true;
             break;
         }
@@ -245,9 +265,17 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             goto fail;
         if (e.type == SDL_EVENT_MOUSE_MOTION)
             aim(v, held, e.motion.x, e.motion.y);
+        if (e.type == SDL_EVENT_MOUSE_WHEEL)
+            aim(v, held, e.wheel.mouse_x, e.wheel.mouse_y);
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP)
+            aim(v, held, e.button.x, e.button.y);
         if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
             v->in_room = false;
             v->pointer = (SDL_FPoint){-1, -1};
+        }
+        if (!v->in_room && v->button) {
+            if (!finish_paint(v, *held, stamp, context))
+                return false;
             v->button = 0;
         }
         if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP ||
@@ -261,7 +289,11 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             continue;
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
             SDL_Keycode key = e.key.key;
-            if (key >= SDLK_1 && key - SDLK_1 < SDL_min(SHORTCUTS, TOOL_COUNT)) {
+            bool shortcut = key >= SDLK_1 && key - SDLK_1 < SDL_min(SHORTCUTS, TOOL_COUNT);
+            if ((shortcut || e.key.scancode == SDL_SCANCODE_TAB) &&
+                !finish_paint(v, *held, stamp, context))
+                return false;
+            if (shortcut) {
                 select_tool(v, key - SDLK_1);
                 continue;
             }
@@ -299,26 +331,25 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
                 return false;
         }
         if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y != 0) {
-            aim(v, held, e.wheel.mouse_x, e.wheel.mouse_y);
             if (v->pointer.x >= 0 && v->pointer.x < ROOM_W && v->pointer.y >= BAR_TOP &&
                 v->pointer.y < HEIGHT_PX)
                 turn_page(v, e.wheel.y < 0);
-            else
+            else if (selected(v) != SPRAY || v->button == SDL_BUTTON_RIGHT)
                 held->radius = SDL_clamp(held->radius + (e.wheel.y > 0 ? 1 : -1), 1, MAX_RADIUS);
         }
         if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == v->button) {
-            aim(v, held, e.button.x, e.button.y);
-            if (v->in_room && v->held_tool == DRAG) {
-                Input toss = *held;
-                toss.tool = TOSS;
-                toss.controls = 0;
-                if (!stamp(context, toss))
+            if (!finish_paint(v, *held, stamp, context))
+                return false;
+            if (v->held_tool == DRAG) {
+                Input release = *held;
+                release.tool = TOSS;
+                release.controls = 0;
+                if (!stamp(context, release))
                     return false;
             }
             v->button = 0;
         }
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-            aim(v, held, e.button.x, e.button.y);
             if (!v->in_room) {
                 if (e.button.button == SDL_BUTTON_LEFT)
                     palette_click(v);
@@ -327,13 +358,16 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             if (e.button.button != SDL_BUTTON_LEFT && e.button.button != SDL_BUTTON_RIGHT &&
                 e.button.button != SDL_BUTTON_MIDDLE)
                 continue;
+            if (!finish_paint(v, *held, stamp, context))
+                return false;
             v->button = e.button.button;
             Input tap = *held;
             tap.tool = v->button == SDL_BUTTON_RIGHT    ? ERASE
                        : v->button == SDL_BUTTON_MIDDLE ? GRAB
                                                         : selected(v);
             tap.controls = v->ctrl && frame_places_prop(tap.tool) ? BACKGROUND_PROP : 0;
-            v->held_tool = tap.tool == GRAB ? DRAG : frame_places_prop(tap.tool) ? IDLE : tap.tool;
+            bool single = frame_places_prop(tap.tool) || tap.tool == SPRAY;
+            v->held_tool = tap.tool == GRAB ? DRAG : single ? IDLE : tap.tool;
             if (!stamp(context, tap))
                 return false;
         }
@@ -358,12 +392,14 @@ static uint8_t pixel(const Snapshot *snap, int x, int y) {
     return snap->cells[sim_tile(x, y)][sim_index(x, y)];
 }
 
-static uint32_t wood_color(int grain, bool surface, int x, int y) {
+static uint32_t wood_color(uint8_t texel, bool surface, int x, int y) {
+    if (texel && texel < GRAIN_BASE)
+        return texture_color(texel);
     if (surface)
-        return grain ? 0xffdf96 : 0xffca80;
-    if (!grain)
+        return texel ? 0xffdf96 : 0xffca80;
+    if (!texel)
         return x % 14 < 2 ? 0x713640 : noise(x / 6, y) % 3 ? 0xae5937 : 0xdd8645;
-    int u = (grain - 1) % 16, row = (grain - 1) / 16;
+    int u = (texel - GRAIN_BASE) % 16, row = (texel - GRAIN_BASE) / 16;
     if (!u || row == 7)
         return 0x864134;
     if (u == 2 && row == 2)
@@ -376,11 +412,10 @@ static uint32_t fire_color(const Snapshot *s, unsigned n) {
 }
 
 static uint32_t background_prop(const Snapshot *s, int x, int y) {
-    int pos = y * ROOM_W + x;
-    int grain = s->overlay.grain[pos];
+    uint8_t texel = session_texel(s, x, y);
     bool surface =
-        !y || !rigid_marked(s->overlay.background, x, y - 1) || !s->overlay.grain[pos - ROOM_W];
-    uint32_t rgb = grain ? wood_color(grain, surface, x, y) : fire_color(s, noise(x, y));
+        !y || !rigid_marked(s->overlay.background, x, y - 1) || !session_texel(s, x, y - 1);
+    uint32_t rgb = texel ? wood_color(texel, surface, x, y) : fire_color(s, noise(x, y));
     return blend(rgb, 0x10162c, 1, 3);
 }
 
@@ -391,7 +426,10 @@ static uint32_t shade(const View *v, const Snapshot *s, int x, int y, uint8_t c)
     uint8_t above = y ? pixel(s, x, y - 1) : AIR;
     bool surface = above != c;
     switch (c) {
-    case ROCK:
+    case ROCK: {
+        uint8_t wall = session_texel(s, x, y);
+        if (wall)
+            return texture_color(wall);
         if (surface)
             return 0x98a4b8;
         if (!x || pixel(s, x - 1, y) != c)
@@ -399,6 +437,7 @@ static uint32_t shade(const View *v, const Snapshot *s, int x, int y, uint8_t c)
         if ((x + 8 * (y / 7)) % 17 == 0 || y % 7 == 0)
             return 0x253044;
         return (n % 11 == 0 ? 0x515b75 : 0x3d4962);
+    }
     case GRAIN: {
         if (above == AIR)
             return 0xffec9d;
@@ -423,7 +462,7 @@ static uint32_t shade(const View *v, const Snapshot *s, int x, int y, uint8_t c)
     case FUSE:
         return 0xfff4ae;
     case WOOD:
-        return wood_color(s->overlay.grain[y * ROOM_W + x], surface, x, y);
+        return wood_color(session_texel(s, x, y), surface, x, y);
     case EMBER:
         return 0xff7530;
     default:
@@ -451,7 +490,7 @@ static bool placement_blocked(View *v, const Snapshot *s, PropShape shape) {
     for (int y = b.y; y < b.y + b.height; ++y)
         for (int x = b.x; x < b.x + b.width; ++x) {
             if (!rigid_filled(shape, x - b.x, y - b.y) || rigid_marked(s->overlay.airborne, x, y) ||
-                (shape.background && s->overlay.grain[y * ROOM_W + x]) ||
+                (shape.background && pixel(s, x, y) != ROCK && session_texel(s, x, y)) ||
                 rigid_can_place(shape, pixel(s, x, y)))
                 continue;
             blocked = true;
@@ -461,10 +500,42 @@ static bool placement_blocked(View *v, const Snapshot *s, PropShape shape) {
     return blocked;
 }
 
+// Show only the ink that would land on the displayed surfaces.
+static void paint_preview(View *v, const Snapshot *s, Input in) {
+    bool spray = in.tool == SPRAY;
+    int rx = spray ? SPRAY_W / 2 : in.radius, ry = spray ? SPRAY_H / 2 : in.radius;
+    for (int j = -ry; j <= ry; ++j)
+        for (int i = -rx; i <= rx; ++i) {
+            int x = in.x + i, y = in.y + j;
+            if (!spray && i * i + j * j > rx * rx)
+                continue;
+            uint8_t ink = spray ? texture_spray(i + rx, j + ry) : BRUSH_INK;
+            if (!ink || (unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H)
+                continue;
+            uint8_t c = pixel(s, x, y);
+            if (c == ROCK || (c < FIRE && session_texel(s, x, y)))
+                v->pixels[y][x] = blend(v->pixels[y][x], texture_color(ink), 2, 3);
+        }
+}
+
 static void preview(SDL_Renderer *r, PropShape shape, uint32_t outline) {
     PropRect b = shape.bounds;
     for (int d = 1; d >= 0; --d) {
         color(r, d ? 0x111827 : outline);
+        if (shape.barrel) {
+            for (int y = 0; y < b.height; ++y) {
+                int inset = rigid_barrel_inset(shape, y);
+                int left = b.x + inset - d, right = b.x + b.width - inset - 1 + d;
+                int row = TOP + b.y + y;
+                if (!y || y == b.height - 1) {
+                    int cap = row + (y ? d : -d);
+                    SDL_RenderLine(r, left, cap, right, cap);
+                }
+                SDL_RenderPoint(r, left, row);
+                SDL_RenderPoint(r, right, row);
+            }
+            continue;
+        }
         if (!shape.rim) {
             SDL_RenderRect(r,
                            &(SDL_FRect){b.x - d, TOP + b.y - d, b.width + 2 * d, b.height + 2 * d});
@@ -483,6 +554,8 @@ static void preview(SDL_Renderer *r, PropShape shape, uint32_t outline) {
 
 static void cursor(SDL_Renderer *r, Input in, int slot, bool automated) {
     int radius = in.tool == CUT ? MAX_RADIUS : in.radius;
+    if (in.tool == SPRAY)
+        radius = SPRAY_W / 2 + 2;
     if (in.tool == GRAB || in.tool == DRAG || in.tool == TOSS)
         radius = 3;
     if (!radius || (in.controls & HIDE_CURSOR))
@@ -598,6 +671,15 @@ static void draw_palette(const View *v, Tool tool, bool flying) {
         int text_width = (int)SDL_strlen(label) * 8;
         SDL_RenderDebugText(r, bounds->x + (bounds->w - text_width) / 2, BAR_TOP + 10, label);
     }
+    // Use spare space on the tools page to explain why ink skips some cells.
+    if ((tool == PAINT || tool == SPRAY) && v->tool_buttons[v->tool].page == v->page) {
+        const SDL_FRect *last = &v->tool_buttons[end - 1].bounds;
+        int left = (int)(last->x + last->w) + 12;
+        const char *verb = tool == PAINT ? "DRAG" : "CLICK";
+        const char *surface = "ON ROCK OR WOODEN PROPS";
+        if (left + 4 + 8 * (SDL_strlen(verb) + SDL_strlen(surface)) <= PALETTE_W)
+            hint(r, left, BAR_TOP + 10, verb, surface);
+    }
     page_arrow(v, &previous_page, "<", v->page > 0);
     page_arrow(v, &next_page, ">", v->page + 1 < v->page_count);
     color(r, 0xc2cae0);
@@ -610,9 +692,11 @@ static void draw_palette(const View *v, Tool tool, bool flying) {
         SDL_RenderDebugText(r, PREV_X + NAV_W + (PAGE_LABEL_W - 8 * length) / 2, NAV_Y + 2, page);
     if (tool == DRAG || tool == GRAB)
         hint(r, PREV_X, BAR_TOP + 16, "LMB/MMB", "DRAG");
+    else if (tool == SPRAY)
+        hint(r, PREV_X, BAR_TOP + 16, "LMB", "STAMP");
     else if (frame_places_prop(tool) && v->ctrl)
         hint(r, PREV_X, BAR_TOP + 16, "CTRL", "BACK");
-    else if (frame_places_prop(tool))
+    else if (frame_places_prop(tool) || tool == PAINT)
         hint(r, PREV_X, BAR_TOP + 16, "WHEEL", "RESIZE");
     else {
         hint(r, PREV_X, BAR_TOP + 16, "WASD", flying ? "FLY" : "MOVE");
@@ -665,6 +749,8 @@ bool view_draw(View *v, const Snapshot *s, Input held, const Stats *stats) {
             if (c >= FIRE)
                 flames(v, s, x, y);
         }
+    if ((in.tool == SPRAY || in.tool == PAINT) && stats->slot >= 0 && v->in_room)
+        paint_preview(v, s, in);
     bool placing = frame_places_prop(in.tool);
     if (placing && v->ctrl)
         in.controls |= BACKGROUND_PROP;
@@ -718,24 +804,28 @@ bool view_draw(View *v, const Snapshot *s, Input held, const Stats *stats) {
                                                   : tools[v->tool].label;
         const Player *p = &s->players[stats->slot];
         const char *state = p->flying ? "FLY" : p->grounded ? "LAND" : p->swimming ? "SWIM" : "AIR";
-        SDL_RenderDebugTextFormat(r, 292, 6, "P%d %s", stats->slot + 1, state);
+        // Reserve twelve characters for "BARREL 14x16" plus a gap before damage.
+        enum { TOOL_X = 356 };
+        SDL_RenderDebugTextFormat(r, 284, 6, "P%d %s", stats->slot + 1, state);
         color(r, 0xc2cae0);
         if (placing) {
             PropRect b = shape.bounds;
             if (blocked) {
                 color(r, 0xff8264);
-                SDL_RenderDebugText(r, 364, 6, "BLOCKED");
+                SDL_RenderDebugText(r, TOOL_X, 6, "BLOCKED");
             } else
-                SDL_RenderDebugTextFormat(r, 364, 6, "%.4s %dx%d", tool, b.width, b.height);
+                SDL_RenderDebugTextFormat(r, TOOL_X, 6, "%.6s %dx%d", tool, b.width, b.height);
+        } else if (in.tool == SPRAY) {
+            SDL_RenderDebugTextFormat(r, TOOL_X, 6, "SPRAY %dx%d", SPRAY_W, SPRAY_H);
         } else if (in.tool == DRAG || in.tool == GRAB) {
             if (ready)
                 color(r, players[stats->slot]);
-            SDL_RenderDebugText(r, 364, 6,
+            SDL_RenderDebugText(r, TOOL_X, 6,
                                 s->grips[stats->slot].id ? "HOLDING"
                                 : ready                  ? "READY"
                                                          : "GRAB");
         } else
-            SDL_RenderDebugTextFormat(r, 364, 6, "%.6s R%d", tool, in.radius);
+            SDL_RenderDebugTextFormat(r, TOOL_X, 6, "%.6s R%d", tool, in.radius);
         color(r, p->burning ? 0xff8264 : 0x99abc9);
         SDL_RenderDebugTextFormat(r, 460, 6, "DMG %u", p->damage);
     }

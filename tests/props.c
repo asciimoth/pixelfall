@@ -1,8 +1,10 @@
 #include "rigid.h"
 #include "session.h"
+#include "texture.h"
 
 #include <assert.h>
 #include <stdlib.h>
+#include <string.h>
 
 static const Snapshot *step(Session *host, Session *peer, FILE *file, Input input) {
     assert(session_input(host, 0, input));
@@ -22,6 +24,8 @@ static void verify_replay(Session *host, Session *peer, FILE *file) {
     while (!done)
         assert(session_load(peer, file, &done));
     assert(peer->world.digest == w->digest);
+    const Snapshot *a = session_view(host, UINT64_MAX), *b = session_view(peer, UINT64_MAX);
+    assert(!memcmp(a->overlay.texel, b->overlay.texel, CELLS));
     for (int i = 0; i < PLAYERS; ++i) {
         KickPose expected = session_view(host, UINT64_MAX)->kicks[i];
         KickPose replayed = session_view(peer, UINT64_MAX)->kicks[i];
@@ -54,8 +58,8 @@ static void play(Session *host, Session *peer) {
     const Snapshot *placed = session_view(host, UINT64_MAX);
     assert(rigid_marked(placed->overlay.pickable, 320, 30));
     assert(!rigid_marked(placed->overlay.pickable, 300, 126)); // Grid wood.
-    assert(!placed->overlay.grain[126 * ROOM_W + 300]);
-    uint8_t grain = placed->overlay.grain[30 * ROOM_W + 346];
+    assert(!session_texel(placed, 300, 126));
+    uint8_t grain = session_texel(placed, 346, 30);
     assert(grain);
     step(host, peer, file, spawn);
     assert(rigid_stats(w).bodies == 1);
@@ -73,7 +77,7 @@ static void play(Session *host, Session *peer) {
     assert(session_input(host, 1, (Input){324, 30, CUT, 6, 3, 0}));
     v = step(host, peer, file, (Input){346, 30, DRAG, 6, 0, 0});
     assert(v->grips[0].id == 2 && rigid_stats(w).bodies == 2);
-    assert(v->overlay.grain[v->grips[0].y * ROOM_W + v->grips[0].x] == grain);
+    assert(session_texel(v, v->grips[0].x, v->grips[0].y) == grain);
     RigidSave *save = rigid_save(w);
     assert(save);
     Input drag = {355, 12, DRAG, 6, 0, WALK_LEFT};
@@ -184,6 +188,97 @@ static void release(Session *s) {
     rigid_close(&s->world);
 }
 
+static void spray(Session *host, Session *peer) {
+    FILE *file = tmpfile();
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    assert(file && session_header(host, file, true));
+    World *w = &host->world;
+    // The bottom of the stencil crosses from a resting beam onto its stone shelf.
+    step(host, peer, file, (Input){430, 222, SPAWN_BEAM, 8, 1, 0});
+    const Snapshot *v = step(host, peer, file, (Input){454, 222, SPRAY, 1, 2, 0});
+    uint8_t center = texture_spray(SPRAY_W / 2, SPRAY_H / 2);
+    assert(session_texel(v, 454, 222) == center);
+    assert(session_texel(v, 454, 226) == texture_spray(6, 9));
+    assert(rigid_at(w, 454, 222) == WOOD && sim_at(w, 454, 226) == ROCK);
+    assert(!memcmp(v->overlay.texel, session_view(peer, UINT64_MAX)->overlay.texel, CELLS));
+
+    // Pick the painted point, split off the shorter end and move it.
+    v = step(host, peer, file, (Input){454, 222, GRAB, 1, 3, 0});
+    assert(v->grips[0].id == 1);
+    assert(session_input(host, 1, (Input){434, 222, CUT, 1, 1, 0}));
+    v = step(host, peer, file, (Input){454, 214, DRAG, 1, 0, 0});
+    assert(v->grips[0].id == 2 && v->grips[0].y < 222);
+    assert(session_texel(v, v->grips[0].x, v->grips[0].y) == center);
+    verify_replay(host, peer, file);
+}
+
+static void paint_stroke(Session *host, Session *peer) {
+    FILE *file = tmpfile();
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    assert(file && session_header(host, file, true));
+    World *w = &host->world;
+    step(host, peer, file, (Input){430, 222, SPAWN_BEAM, 8, 1, 0});
+    Input press = {404, 222, PAINT, 1, 2, 0};
+    step(host, peer, file, press);
+    step(host, peer, file, press); // A retry must not break the stroke.
+    const Snapshot *v = step(host, peer, file, (Input){454, 222, PAINT, 1, 0, 0});
+    for (int x = 404; x <= 454; ++x) {
+        assert(rigid_at(w, x, 222) == WOOD && session_texel(v, x, 222) == BRUSH_INK);
+        assert(session_texel(v, x, 220) >= GRAIN_BASE);
+    }
+    RigidSave *save = rigid_save(w);
+    assert(save);
+    v = step(host, peer, file, (Input){454, 231, PAINT_END, 1, 3, 0});
+    assert(session_texel(v, 454, 227) == BRUSH_INK);
+    assert(rigid_restore(w, save) && sim_step(w, &v->frame, false));
+    assert(!memcmp(w->wall, peer->world.wall, CELLS));
+    free(save);
+    v = step(host, peer, file, (Input){454, 222, GRAB, 1, 4, 0});
+    assert(v->grips[0].id);
+    v = step(host, peer, file, (Input){454, 200, DRAG, 1, 0, 0});
+    assert(v->grips[0].y < 222);
+    assert(session_texel(v, v->grips[0].x, v->grips[0].y) == BRUSH_INK);
+    verify_replay(host, peer, file);
+}
+
+static void barrel(Session *host, Session *peer) {
+    FILE *file = tmpfile();
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    assert(file && session_header(host, file, true));
+    World *w = &host->world;
+    step(host, peer, file, (Input){600, 300, SPAWN_BARREL, MAX_RADIUS, 1, 0});
+    assert(!w->rigid); // Blocked by the stone house.
+
+    Input in = {320, 30, SPAWN_BARREL, DEFAULT_RADIUS, 2, 0};
+    const Snapshot *v = step(host, peer, file, in);
+    PropShape shape = rigid_shape(in);
+    PropRect b = shape.bounds;
+    assert(b.width == 9 && b.height == 11);
+    assert(!rigid_filled(shape, 0, 0) && rigid_filled(shape, 0, 5));
+    for (int y = 0; y < b.height; ++y)
+        for (int x = 0; x < b.width; ++x) {
+            int col = b.x + x, row = b.y + y;
+            bool solid = rigid_filled(shape, x, y);
+            assert(rigid_at(w, col, row) == (solid ? WOOD : AIR));
+            uint8_t texel = session_texel(v, col, row);
+            assert((texture_color(texel) != 0) == solid);
+        }
+
+    // Remove the middle. Each cap retains its original sample after fracture.
+    int top = 25 * ROOM_W + 320, bottom = 35 * ROOM_W + 320;
+    uint8_t lid = session_texel(v, 320, 25), base = session_texel(v, 320, 35);
+    assert(lid && base && lid != base);
+    v = step(host, peer, file, (Input){320, 30, ERASE, 4, 0, 0});
+    assert(!rigid_same_piece(w, top, bottom) && !rigid_at(w, 320, 30));
+    assert(session_texel(v, 320, 25) == lid && session_texel(v, 320, 35) == base);
+    step(host, peer, file, (Input){320, 25, IGNITE, 1, 0, 0});
+    assert(rigid_stats(w).burning);
+    verify_replay(host, peer, file);
+}
+
 static void boat(Session *host, Session *peer) {
     FILE *file = tmpfile();
     session_init(host, ROOM_SEED);
@@ -248,7 +343,7 @@ static void background(Session *host, Session *peer) {
     assert(rigid_stats(w).bodies == 5 && rigid_at(w, 530, 99));
     assert(v->cells[sim_tile(530, 99)][sim_index(530, 99)] == WATER);
     assert(rigid_marked(v->overlay.background, 530, 99));
-    assert(v->overlay.grain[99 * ROOM_W + 530]);
+    assert(session_texel(v, 530, 99));
     assert(rigid_marked(v->overlay.pickable, 530, 99));
     v = step(host, peer, file, (Input){530, 99, GRAB, 1, 8, 0});
     assert(rigid_piece(w, 4, &p) && v->grips[0].id == p.id);
@@ -261,7 +356,7 @@ static void background(Session *host, Session *peer) {
     v = step(host, peer, file, (Input){125, 30, IGNITE, 1, 0, 0});
     assert(rigid_at(w, 125, 30) >= FIRE && rigid_marked(v->overlay.background, 125, 30));
     assert(v->cells[sim_tile(125, 30)][sim_index(125, 30)] == AIR);
-    assert(!v->overlay.grain[30 * ROOM_W + 125] && v->overlay.grain[30 * ROOM_W + 128]);
+    assert(!session_texel(v, 125, 30) && session_texel(v, 128, 30));
     verify_replay(host, peer, file);
 }
 
@@ -307,6 +402,9 @@ int main(void) {
     assert(host && peer);
     play(host, peer);
     boat(host, peer);
+    barrel(host, peer);
+    spray(host, peer);
+    paint_stroke(host, peer);
     retry_while_holding(host, peer);
     kick_replay(host, peer);
     release(host);

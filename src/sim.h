@@ -58,8 +58,10 @@ typedef struct {
 // Rebuild derived caches with sim_restore after loading into a staging world.
 typedef struct {
     Grid cells;
-    Rigid *rigid;        // optional, never shallow copy a world with a solver
-    Transfers transfers; // this tick, excluding movement and timer decrements
+    Grid wall; // Presentation-only palette indices for static rock, zero for plain cells.
+    Input previous[PLAYERS]; // Previous frame for cosmetic brush strokes only.
+    Rigid *rigid;            // optional, never shallow copy a world with a solver
+    Transfers transfers;     // this tick, excluding movement and timer decrements
     Player players[PLAYERS];
     uint64_t seed, tick, digest;
     TileInfo tiles[TILES];
@@ -80,7 +82,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word);
 uint64_t sim_fingerprint(void);
 void sim_init(World *world, uint64_t seed);
 // Grid-only world without an attached solver. Initialize cells and players first (zero for absent
-// slots). Rebuild caches. False for unknown material bytes.
+// slots). Clears wall textures and rebuilds caches. False for unknown material bytes.
 bool sim_restore(World *world, uint64_t seed, uint64_t tick);
 // Reject invalid slots and out-of-sequence ticks without changing the world.
 // Placing a prop or kicking loose material can attach a solver. Call rigid_close before freeing
