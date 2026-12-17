@@ -106,6 +106,8 @@ void sim_stain(World *w, int x, int y);
 // Refresh the tick digest after scene setup or a restore. Full recomputes every tile.
 void sim_commit(World *w, bool full);
 uint64_t sim_mix(uint64_t hash, uint64_t word);
+// Independent deterministic sample for a stable simulation index.
+uint64_t sim_random_word(uint64_t seed, uint64_t index);
 uint64_t sim_fingerprint(void);
 void sim_init(World *world, uint64_t seed);
 // Grid-only world without an attached solver. Initialize cells and players first (zero for absent

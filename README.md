@@ -100,12 +100,16 @@ a prop. Right-click still erases the material underneath.
 **4** paints individual wood cells. **7** selects wooden beams, and **9**
 selects a wooden boat with a flat floor and short sides. The second toolbar page
 has **BOX** and **BARREL**. A barrel is wood all the way through, including its
-painted metal hoops. The staves and hoops turn with it and stay on the pieces
-when you cut it. These props share the physics of the starting beam in `--beam`.
-Wood floats in water and sinks through oil. Props rest on settled sand, even
-after a hard throw. Dig away their support and they fall with the pile. A
-burning prop can light oil or painted wood on contact. Water cools the touching
-part of the prop before the fire can spread.
+painted metal hoops. Each barrel holds a random supply of water, oil or blood.
+Try nicking a side with a small eraser to see what drips out. Widen the hole for
+a faster stream. If you split a barrel, the pieces share what's left and leak
+from their own cut edges. Erasing a whole piece removes its contents too.
+
+These props share the physics of the starting beam in `--beam`. Wood floats in
+water and sinks through oil. Props rest on settled sand, even after a hard
+throw. Dig away their support and they fall with the pile. A burning prop can
+light oil or painted wood on contact. Water cools the touching part of the prop
+before the fire can spread.
 
 1. Select **BEAM**, **BOX**, **BOAT** or **BARREL**. You can also hold **Shift**
    with the beam selected to place a box. Scroll over the room to resize the
@@ -265,7 +269,7 @@ hooks, and runs these tests without a physical display or GPU.
 For longer checks run `make test-replay` (10,000 ticks replayed twice) and
 `make bench-room` (tile skipping versus full scans and commands versus
 compressed state). `make bench-textures` measures five-player brush strokes and
-320 barrels before and after spraying or removal. It also cycles through every
+320 barrels at rest, sprayed, leaking or removed. It also cycles through every
 barrel size, checking that each batch releases its texture memory after removal.
 It compares each restored view with the host and reports tick time, live prop
 texture bytes and checkpoint sizes. `make probe` and `make bench` run the

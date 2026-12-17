@@ -29,7 +29,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 34;
+    uint64_t hash = 36;
     const unsigned config[] = {ROOM_W,     ROOM_H,    TILE,          HZ,           PLAYERS,
                                MAX_RADIUS, EMBER,     SMOKE,         NEW_SMOKE,    FIRE,
                                NEW_FIRE,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL,
@@ -787,7 +787,7 @@ _Static_assert(TILES <= 64 && TILE == 64, "work sets require up to 64 tiles and 
 
 // SplitMix64 keyed by a stable index. Each job can draw independently
 // even when the work budget skips its neighbors.
-static uint64_t random_word(uint64_t seed, uint64_t index) {
+uint64_t sim_random_word(uint64_t seed, uint64_t index) {
     uint64_t v = seed + (index + 1) * UINT64_C(0x9e3779b97f4a7c15);
     v = (v ^ (v >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
     v = (v ^ (v >> 27)) * UINT64_C(0x94d049bb133111eb);
@@ -820,13 +820,13 @@ static void stain_contacts(World *w) {
             work_add(&ready, t);
     // Changes can recur only on even ticks. Vary the starting rank
     // independently of that cadence and share the budget across tiles.
-    uint64_t sample = random_word(w->seed, w->tick);
+    uint64_t sample = sim_random_word(w->seed, w->tick);
     WorkSet jobs = work_slice(ready, sample, STAIN_TILES);
     while (jobs && w->stains < STAIN_LIMIT) {
         int remaining = work_count(jobs);
         int limit = w->stains + (STAIN_LIMIT - w->stains + remaining - 1) / remaining;
         int t = work_pop(&jobs);
-        WorkSet rows = work_slice(w->stain_rows[t], random_word(sample, t), STAIN_ROWS);
+        WorkSet rows = work_slice(w->stain_rows[t], sim_random_word(sample, t), STAIN_ROWS);
         while (rows && w->stains < limit)
             stain_row(w, t, work_pop(&rows), limit);
     }
@@ -861,7 +861,7 @@ static void diffuse_tile(World *w, int t, int phase, uint64_t random) {
     int parity = phase % 2;
     for (int line = 0; line < TILE; ++line) {
         // Matching set bits in both halves select each pair with probability 1/4.
-        uint64_t bits = random_word(random, t * TILE + line);
+        uint64_t bits = sim_random_word(random, t * TILE + line);
         WorkSet pairs = bits & (bits >> 32);
         while (pairs) {
             int start = 2 * work_pop(&pairs) + parity;
@@ -895,7 +895,7 @@ static void diffuse_liquids(World *w, bool full) {
         return;
     uint64_t pass = w->tick / MIX_INTERVAL - 1;
     uint64_t round = pass / 4;
-    int phase = (pass ^ random_word(w->seed, round)) & 3;
+    int phase = (pass ^ sim_random_word(w->seed, round)) & 3;
     uint64_t random = sim_mix(w->seed, w->tick);
     jobs = work_slice(jobs, round, MIX_TILES);
     while (jobs)

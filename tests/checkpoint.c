@@ -204,7 +204,7 @@ static void body_mapping(const World *source) {
 
     // After fracture there are two body records and no airborne particles.
     // A duplicated reference must not give two pieces the same solver body.
-    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 30 };
+    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 33 };
     assert(size > FIRST_PIECE + 2 * HEADER);
     assert(frame_get(data, 4) == 2 && !frame_get(data + 8, 4));
     a = data + FIRST_PIECE;

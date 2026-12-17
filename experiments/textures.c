@@ -7,7 +7,7 @@
 #include <zstd.h>
 
 enum { STEPS = 240, COLUMNS = 32, ROWS_OF_PROPS = 10, PROPS = COLUMNS * ROWS_OF_PROPS };
-typedef enum { IDLE_WALL, SHORT, DIAGONAL, BARRELS, STAMPS, CLEARED, CYCLES } Scene;
+typedef enum { IDLE_WALL, SHORT, DIAGONAL, BARRELS, STAMPS, LEAKS, CLEARED, CYCLES } Scene;
 
 static int compare(const void *a, const void *b) {
     double x = *(const double *)a, y = *(const double *)b;
@@ -25,24 +25,27 @@ static void setup(Session *s, Scene scene) {
     memset(w->cells, scene < BARRELS ? ROCK : AIR, CELLS);
     if (!sim_restore(w, ROOM_SEED, 0))
         exit(EXIT_FAILURE);
-    if (scene == BARRELS || scene == STAMPS || scene == CLEARED) {
+    if (scene >= BARRELS && scene <= CLEARED) {
         for (int y = 26; y < ROOM_H; y += 36)
             for (int x = 0; x < ROOM_W; ++x)
                 sim_write(w, x, y, ROCK);
         for (int i = 0; i < PROPS; ++i)
             if (!rigid_spawn(w, barrel(i, SPAWN_BARREL)))
                 exit(EXIT_FAILURE);
-        if (scene == CLEARED)
+        if (scene == LEAKS || scene == CLEARED)
             for (int i = 0; i < PROPS; ++i) {
                 Input in = barrel(i, ERASE);
-                rigid_cut(w, in.x, in.y, 10);
+                if (scene == LEAKS)
+                    rigid_edit(w, in.x + 4, in.y, ERASE);
+                else
+                    rigid_cut(w, in.x, in.y, 10);
             }
     }
     session_start(s);
     for (int i = 0; i < 60; ++i)
         if (!session_seal(s))
             exit(EXIT_FAILURE);
-    int expected = scene == STAMPS || scene == BARRELS ? PROPS : 0;
+    int expected = scene >= BARRELS && scene <= LEAKS ? PROPS : 0;
     if ((w->rigid ? rigid_stats(w).bodies : 0) != expected)
         exit(EXIT_FAILURE);
 }
@@ -133,6 +136,7 @@ int main(void) {
     run(s, peer, DIAGONAL, "diagonals");
     run(s, peer, BARRELS, "barrels");
     run(s, peer, STAMPS, "spray");
+    run(s, peer, LEAKS, "leaking");
     run(s, peer, CLEARED, "after cuts");
     run(s, peer, CYCLES, "spawn cycles");
     free(peer);

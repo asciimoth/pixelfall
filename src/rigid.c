@@ -20,9 +20,14 @@ enum {
     WIDTH = 128,
     HEIGHT = 16,
     PIXELS = WIDTH * HEIGHT,
+    BARREL_FILL = 10, // Liquid units per pixel of the original mask.
+    LEAK_PIECES = 16,
+    LEAK_LIMIT = 3,
+    LEAK_INTERVAL = 6,
     CONTACTS = 4096
 };
 _Static_assert(sizeof(b2Pos) == 2 * sizeof(float), "Box2D single precision required");
+_Static_assert(BARREL_FILL *PIXELS <= UINT16_MAX, "barrel volume must fit the checkpoint field");
 
 typedef struct SharedArt {
     struct SharedArt *next;
@@ -50,6 +55,8 @@ typedef struct {
     uint8_t surrounding; // A continuous bath can flow back into the wake.
     PropTexture texture;
     bool painted;
+    uint8_t liquid;
+    uint16_t volume;
     SharedArt *shared; // Borrowed from this world's active templates until first paint.
     // Original material coordinates, followed only on first paint by a
     // private copy of the art cropped to the surviving bounds.
@@ -896,6 +903,11 @@ static Piece *add(World *w, PropShape shape, float vy, float omega) {
                 p->mask[local] = WOOD;
                 include_pixel(p, local);
             }
+    if (shape.barrel) {
+        uint64_t sample = sim_random_word(sim_mix(w->seed, w->tick), p->id);
+        p->liquid = WATER + sample % (OIL - WATER + 1);
+        p->volume = BARREL_FILL * p->pixels;
+    }
     b2WorldTransform pose = {{(float)b.x / SCALE, (float)b.y / SCALE}, b2Rot_identity};
     create(r, p, pose, (b2Vec2){0, vy}, omega);
     stamp(w, BEFORE_STEP);
@@ -913,7 +925,7 @@ bool rigid_spawn(World *w, Input input) {
     if (!piece)
         return false;
     w->rigid->stats.build_ms += b2GetMilliseconds(start);
-    w->transfers.added += piece->pixels;
+    w->transfers.added += piece->pixels + piece->volume;
     return true;
 }
 
@@ -941,7 +953,8 @@ static Piece *fragment(Rigid *r, const Piece *parent, const int *locals, int cou
     Piece header = {.width = parent->width,
                     .height = parent->height,
                     .background = parent->background,
-                    .texture = parent->texture};
+                    .texture = parent->texture,
+                    .liquid = parent->liquid};
     for (int i = 0; i < count; ++i) {
         int local = locals[i];
         include_pixel(&header, local);
@@ -968,11 +981,12 @@ static Piece *fragment(Rigid *r, const Piece *parent, const int *locals, int cou
 
 // Label in first-pixel order. A tie for largest keeps the first component.
 // Retain the local coordinate system across splits, including empty margins.
-static bool fracture(Rigid *r, int index) {
+static bool fracture(World *w, int index) {
+    Rigid *r = w->rigid;
     Piece *p = r->pieces[index];
     int label[PIXELS] = {0}, queue[PIXELS];
     Piece *children[PIXELS + 1];
-    int n = 0, largest = 0, area = p->width * p->height;
+    int n = 0, largest = 0, surviving = 0, area = p->width * p->height;
     for (int start = 0; start < area; ++start) {
         if (!p->mask[start] || label[start])
             continue;
@@ -990,6 +1004,7 @@ static bool fracture(Rigid *r, int index) {
                 }
             }
         }
+        surviving += tail;
         children[n] = fragment(r, p, queue, tail);
         if (!children[n])
             goto fail;
@@ -1002,8 +1017,14 @@ static bool fracture(Rigid *r, int index) {
         goto fail;
     b2WorldTransform pose = b2Body_GetTransform(p->body);
     float omega = b2Body_GetAngularVelocity(p->body);
+    // Divide the remaining liquid by surviving area, carrying the rounding
+    // remainder forward. Even a repeated split cannot refill or lose a unit.
+    unsigned share = 0;
     for (int k = 1; k <= n; ++k) {
         Piece *child = children[k];
+        share += p->volume * child->pixels;
+        child->volume = share / surviving;
+        share %= surviving;
         child->id = k == largest ? p->id : ++s->next;
         child->revision = p->revision + 1;
         create(r, child, pose, b2Vec2_zero, omega);
@@ -1024,8 +1045,10 @@ static bool fracture(Rigid *r, int index) {
         }
     }
     b2DestroyBody(p->body);
-    if (!n)
+    if (!n) {
+        w->transfers.removed += p->volume;
         r->pieces[index] = NULL;
+    }
     free_piece(r, p);
     return true;
 fail:
@@ -1232,7 +1255,7 @@ static bool repair(World *w, enum RasterPass pass) {
     uint64_t start = b2GetTicks();
     int original = s->count;
     for (int i = 0; i < original; ++i)
-        if (r->pieces[i]->dirty && !fracture(r, i))
+        if (r->pieces[i]->dirty && !fracture(w, i))
             return false;
     int kept = 0;
     for (int i = 0; i < s->count; ++i)
@@ -1802,6 +1825,74 @@ static bool displace(World *w) {
     return true;
 }
 
+// A filled notch can overflow. Push through at most three cells of matching
+// liquid. A plugged or submerged outlet keeps its unit for a later attempt.
+static bool drip(World *w, int x, int y, uint8_t liquid) {
+    uint8_t cell = sim_at(w, x, y);
+    if (cell == AIR) {
+        sim_write(w, x, y, liquid);
+        return true;
+    }
+    if (cell != liquid)
+        return false;
+    static const int dx[] = {0, -1, 1}, dy[] = {-1, 0, 0};
+    for (int d = 0; d < 3; ++d)
+        for (int i = 1; i <= 3; ++i) {
+            int a = x + i * dx[d], b = y + i * dy[d];
+            cell = sim_at(w, a, b);
+            if (cell == AIR) {
+                sim_write(w, a, b, liquid);
+                return true;
+            }
+            if (cell != liquid)
+                break;
+        }
+    return false;
+}
+
+// Only missing wood along this fragment's cut face can drip. The tapered
+// corners were never wood, and the far side of a split moves independently.
+static void leak(World *w, Piece *p) {
+    PropShape shape = {.bounds = {.width = p->width, .height = p->height}, .barrel = true};
+    uint64_t sample = sim_random_word(sim_mix(w->seed, w->tick), p->id);
+    int released = 0, area = p->width * p->height;
+    for (int local = 0; local < area; ++local) {
+        if (p->mask[local] || sim_random_word(sample, local) % LEAK_INTERVAL ||
+            !rigid_filled(shape, local % p->width, local / p->width))
+            continue;
+        int near[4];
+        neighbors(local, p->width, near);
+        bool edge = false;
+        for (int d = 0; d < 4; ++d)
+            if (near[d] >= 0 && near[d] < area && p->mask[near[d]])
+                edge = true;
+        if (!edge)
+            continue;
+        b2Pos point = b2Body_GetWorldPoint(p->body, local_center(p, local));
+        int x = (int)floorf(point.x * SCALE), y = (int)floorf(point.y * SCALE);
+        if (!drip(w, x, y, p->liquid))
+            continue;
+        --p->volume;
+        if (!p->volume || ++released == LEAK_LIMIT)
+            return;
+    }
+}
+
+// Slice the ready pieces by stable ID rank, as in work_slice, without a
+// 64-piece ceiling. Derive the cursor from the tick for checkpoint restores.
+static void leak_barrels(World *w, int ready) {
+    int start = work_start(ready, w->tick, LEAK_PIECES);
+    int rank = 0;
+    for (int i = 0; i < w->rigid->state.count; ++i) {
+        Piece *p = w->rigid->pieces[i];
+        if (!p->volume || !p->revision)
+            continue;
+        if ((rank + ready - start) % ready < LEAK_PIECES)
+            leak(w, p);
+        ++rank;
+    }
+}
+
 bool rigid_step(World *w) {
     Rigid *r = w->rigid;
     State *s = &r->state;
@@ -1810,8 +1901,10 @@ bool rigid_step(World *w) {
     terrain(w);
     r->stats.build_ms += b2GetMilliseconds(start);
     water_force(w);
+    int leaking = 0;
     for (int i = 0; i < s->count; ++i) {
         Piece *p = r->pieces[i];
+        leaking += p->volume && p->revision;
         p->previous = b2Body_GetTransform(p->body);
         p->velocity = b2Body_GetLinearVelocity(p->body);
         p->omega = b2Body_GetAngularVelocity(p->body);
@@ -1835,6 +1928,8 @@ bool rigid_step(World *w) {
         return false;
     }
     particle_step(w, &s->drops, existing);
+    if (leaking)
+        leak_barrels(w, leaking);
     // Grid reactions and the sweep can ignite wood after the first quench.
     // Use the final waterline after displacement for these contacts.
     quench(w);
@@ -1858,7 +1953,9 @@ bool rigid_piece(const World *w, int index, PieceInfo *info) {
                         v.y,
                         b2Body_GetAngularVelocity(p->body),
                         b2Body_IsAwake(p->body),
-                        p->background};
+                        p->background,
+                        p->liquid,
+                        p->volume};
     return true;
 }
 
@@ -1889,6 +1986,8 @@ RigidStats rigid_stats(const World *w) {
         hash = sim_mix(hash, p->background);
         hash = sim_mix(hash, p->draft);
         hash = sim_mix(hash, p->torque);
+        if (p->liquid)
+            hash = sim_mix(hash, p->liquid | (p->volume << 8));
         for (int j = 0; j < p->width * p->height; ++j) {
             hash = sim_mix(hash, p->mask[j]);
             stats.burning += p->mask[j] >= FIRE;
@@ -2038,7 +2137,7 @@ enum {
     TILE_BYTES = 9 + TILE * 8,
     GRIP_BYTES = 10,
     DROP_BYTES = 16,
-    PIECE_HEADER = 30,
+    PIECE_HEADER = 33,
     STATE_BYTES = STATE_HEADER + PLAYERS * GRIP_BYTES + TILES * TILE_BYTES
 };
 
@@ -2121,6 +2220,8 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         data[26] = p->background;
         data[27] = p->texture;
         frame_put(data + 28, art_size(p), 2);
+        data[30] = p->liquid;
+        frame_put(data + 31, p->volume, 2);
         int bytes = p->width * p->height + art_size(p);
         memcpy(data + PIECE_HEADER, p->mask, bytes);
         data += PIECE_HEADER + bytes;
@@ -2141,6 +2242,29 @@ static bool decode_body(b2BodyId *body, b2WorldId solver, const uint8_t *data, b
     return b2Body_IsValid(*body) && b2Body_GetType(*body) == type;
 }
 
+static bool valid_contents(const Piece *p) {
+    if (p->texture != TEXTURE_BARREL)
+        return !p->liquid && !p->volume;
+    // Each radius increment adds one column or one row to the 6 x 8 base.
+    int radius = p->width + p->height - 14;
+    if (!sim_is_liquid(p->liquid) || radius < 1 || radius > MAX_RADIUS)
+        return false;
+    PropShape shape = rigid_shape((Input){.tool = SPAWN_BARREL, .radius = radius});
+    if (shape.bounds.width != p->width || shape.bounds.height != p->height)
+        return false;
+    unsigned original = 0;
+    for (int y = 0; y < p->height; ++y)
+        for (int x = 0; x < p->width; ++x) {
+            if (rigid_filled(shape, x, y))
+                ++original;
+            else if (p->mask[y * p->width + x])
+                return false;
+        }
+    if (!p->revision)
+        return p->pixels == original && p->volume == BARREL_FILL * original;
+    return p->pixels < original && p->volume <= BARREL_FILL * original;
+}
+
 static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsigned previous,
                          unsigned last) {
     *p = (Piece){.id = frame_get(data + 8, 4),
@@ -2151,7 +2275,9 @@ static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsign
                  .height = data[25],
                  .background = data[26],
                  .texture = data[27],
-                 .painted = frame_get(data + 28, 2) != 0};
+                 .painted = frame_get(data + 28, 2) != 0,
+                 .liquid = data[30],
+                 .volume = frame_get(data + 31, 2)};
     if (p->id <= previous || p->id > last || data[26] > 1 || data[27] > TEXTURE_BARREL ||
         !decode_body(&p->body, solver, data, b2_dynamicBody))
         return false;
@@ -2165,7 +2291,7 @@ static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsign
             return false;
         include_pixel(p, j);
     }
-    if (!p->pixels)
+    if (!p->pixels || !valid_contents(p))
         return false;
     int bytes = art_size(p);
     if (bytes != (int)frame_get(data + 28, 2))

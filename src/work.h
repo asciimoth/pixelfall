@@ -23,14 +23,18 @@ static inline unsigned work_pop(WorkSet *jobs) {
     return id;
 }
 
-// Select at most limit jobs from a snapshot of ready IDs. A stable set
-// gets round-robin service. Deriving the cursor from the simulation round
-// lets a restored world resume without saving a queue or a clock.
+// Starting rank for a circular slice of a nonempty list in stable ID order.
+// A restored world resumes without saving a queue or a clock.
+static inline unsigned work_start(unsigned count, uint64_t round, unsigned limit) {
+    return count <= limit ? 0 : (round % count) * limit % count;
+}
+
+// Select at most limit jobs from a snapshot of ready IDs.
 static inline WorkSet work_slice(WorkSet ready, uint64_t round, unsigned limit) {
     unsigned count = work_count(ready);
     if (count <= limit)
         return ready;
-    unsigned skip = (round % count) * limit % count;
+    unsigned skip = work_start(count, round, limit);
     WorkSet tail = ready;
     for (unsigned i = 0; i < skip; ++i)
         work_pop(&tail);

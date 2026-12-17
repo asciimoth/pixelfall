@@ -361,6 +361,30 @@ its original width × height material mask. Allocate all children before
 rebuilding a body. Compaction preserves ID order. Local saves copy the live
 pieces and rebind their shared images on restore.
 
+**Barrel contents.** The room seed, spawn tick and piece ID select water,
+oil or blood. Count ten liquid units per occupied pixel at placement. The
+reservoir contributes to material accounting without changing the wood
+collider or buoyancy. Divide the remaining units by surviving area in
+first-pixel order, carrying fractional remainders to the next fragment.
+Removing the last pixel removes that fragment's remaining contents.
+The digest and checkpoints include the material byte and 16-bit volume.
+
+After the particle pass, use the low-priority cursor to visit up to 16
+damaged, nonempty pieces per tick. Each missing pixel along a cut edge
+gets an independent one-in-six chance to drip at its current world position.
+Ignore the original tapered margins and gaps far from surviving wood.
+Allow up to three units per piece per visit. A full notch can push through
+up to three matching liquid cells upward or sideways to reach air. Keep
+blocked units in the reservoir. A trial with only direct writes to air
+left a punctured lid plugged after one drop.
+
+In three alternating runs pinned to CPU 6 on an i7-12800H with GCC
+`-O2 -g`, the median p50 for 320 resting barrels was 1.080 ms/tick before
+adding contents and 1.079 ms/tick after. Puncturing one side pixel on
+all 320 barrels gave 1.230 ms/tick with the original two units per pixel,
+including the released liquid.
+Run `make bench-textures` to repeat these scenes.
+
 After repairing masks, resolve releases before new grabs in slot order.
 A piece has one holder. The grab stores its stable ID and a local pixel.
 Fracture transfers the grip to that pixel's component. Removing the pixel

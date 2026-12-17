@@ -19,6 +19,8 @@ typedef struct {
     unsigned id, pixels, revision;
     float x, y, sine, vx, vy, omega; // local origin in cells, velocity in m/s and rad/s
     bool awake, background;
+    uint8_t liquid;  // AIR for non-barrels.
+    unsigned volume; // Liquid cells still inside this piece.
 } PieceInfo;
 
 typedef struct {
