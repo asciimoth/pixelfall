@@ -43,13 +43,16 @@ hover, even underwater. Rock, wood, sand and the room edges still block
 movement. Fire and embers turn your player orange in either mode. **DMG** counts
 ticks of contact, up to 65,535.
 
-Pick a brush on the toolbar or use **1** sand, **2** water, **3** rock, **4**
-wood, **5** fire or **6** oil. Oil floats on water. Pour more water on top and
-it sinks through the oil, then spreads beneath it. Light the oil with fire to
-start a chain reaction. Each blast can ignite nearby oil for the next tick. Hold
-the left button to paint, the right to erase. Scroll to resize the brush.
-**Space** cuts a circle of radius 16 when the cursor is in the room. Try it at
-each end of the wooden gate under the center tank. **Esc** quits. Run
+Click a tool on the toolbar. Use its **\<** and **>** arrows or scroll over it
+to browse more tools. Press **Tab** or **Shift+Tab** to select the next or
+previous tool across pages. **1** through **9** select the numbered tools from
+any page. For brushes, use **1** sand, **2** water, **3** rock, **4** wood,
+**5** fire or **6** oil. Oil floats on water. Pour more water on top and it
+sinks through the oil, then spreads beneath it. Light the oil with fire to start
+a chain reaction. Each blast can ignite nearby oil for the next tick. Hold the
+left button to paint, the right to erase. Scroll over the room to resize the
+brush. **Space** cuts a circle of radius 16 when the cursor is in the room. Try
+it at each end of the wooden gate under the center tank. **Esc** quits. Run
 `build/pixelfall --hourglass` for the original demo.
 
 The viewer needs a Wayland or X11 session and a Vulkan driver. Use
@@ -58,17 +61,18 @@ run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
 
 ## Spawn and throw props
 
-**4** paints individual wood cells. **7** places wooden beams and boxes. **9**
-places a wooden boat with a flat floor and short sides. These props share the
-physics of the starting beam in `--beam`. Wood floats in water and sinks through
-oil. Props rest on settled sand, even after a hard throw. Dig away their support
-and they fall with the pile. A burning prop can light oil or painted wood on
-contact. Water cools the touching part of the prop before the fire can spread.
+**4** paints individual wood cells. **7** selects wooden beams, and **9**
+selects a wooden boat with a flat floor and short sides. The toolbar also has a
+**BOX** tool on the next page. These props share the physics of the starting
+beam in `--beam`. Wood floats in water and sinks through oil. Props rest on
+settled sand, even after a hard throw. Dig away their support and they fall with
+the pile. A burning prop can light oil or painted wood on contact. Water cools
+the touching part of the prop before the fire can spread.
 
-1. Select **7** for a beam, or hold **Shift** with **7** selected for a square
-   block. Select **9** or click **9 BOAT** for a boat. Scroll to resize the
-   outline and left-click to place it. A red outline means the prop won't fit.
-   Inside the room, stripes show which cells are in the way.
+1. Select **BEAM**, **BOX** or **BOAT**. You can also hold **Shift** with the
+   beam selected to place a box. Scroll over the room to resize the outline and
+   left-click to place the prop. A red outline means the prop won't fit. Inside
+   the room, stripes show which cells are in the way.
 1. Select **8** to outline available props in your player color. When the status
    bar reads **READY**, hold the **left button** to grab. You can also hold the
    **middle mouse button** with any tool. Grab near the center to lift a prop or

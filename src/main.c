@@ -313,8 +313,10 @@ static void usage(FILE *file) {
         "  --record     Save the solo or host session. --replay plays it read-only.\n"
         "  --headless   Skip the window. --ticks N stops at tick N.\n"
         "  --loss-test  Drop selected host updates to exercise repair.\n"
-        "  4 paints wood. 7 places rigid beams or Shift-click for boxes. 9 places boats.\n"
-        "  Scroll to resize a prop before placing it.\n"
+        "  Click a toolbar tool or press 1 through 9 for shortcuts.\n"
+        "  Use the toolbar arrows or scroll over it for more tools, including Box.\n"
+        "  Tab selects the next tool and Shift+Tab selects the previous tool.\n"
+        "  Hold Shift with Beam selected for a box. Scroll over the room to resize.\n"
         "  8 or middle mouse grabs a prop. Drag and release to throw.\n",
         file);
 }

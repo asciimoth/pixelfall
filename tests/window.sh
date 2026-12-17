@@ -107,17 +107,31 @@ wait_for_frame "$peer" "$joined" build/dig.png '
 xdotool key f
 
 # A joined player can start the solver in an ordinary room. Shift changes
-# the beam into a box. Check a blocked preview over water, then place on rock.
+# the beam into a box. Check the blocked preview over water.
 xdotool mousemove --window "$joined" 750 830 click 1 keydown Shift_L
 # Straddle the waterline. Only the submerged part should be hatched.
 xdotool mousemove --window "$joined" 1100 208
 wait_for_frame "$peer" "$joined" build/blocked.png '
     p{1094,202}.r > 0.95 && p{1094,202}.g < 0.5 && p{1094,202}.b < 0.5 &&
     p{1102,210}.r > 0.72 && p{1102,210}.b < 0.6 && p{1100,204}.r < 0.5'
+
+# Select Box without a number shortcut. The next arrow stops on the last page.
+xdotool keyup Shift_L mousemove --window "$joined" 1240 820 click --repeat 2 1
+xdotool mousemove --window "$joined" 36 830 click 1
+wait_for_frame "$peer" "$joined" build/palette.png '
+    p{8,820}.r > 0.95 && p{8,820}.g > 0.7 && p{120,820}.r < 0.08'
+# Tab wraps from Box to Sand, and Shift+Tab selects Box again.
+xdotool key Tab
+wait_for_frame "$peer" "$joined" build/palette-keyboard.png '
+    p{8,820}.r > 0.95 && p{290,820}.r > 0.09 && p{290,820}.r < 0.2'
+xdotool key shift+Tab
+# Scroll back over the toolbar. The original page returns and Box stays active.
+xdotool mousemove --window "$joined" 600 830 click 4
 xdotool mousemove --window "$joined" 1120 646 click 1 mousemove --window "$joined" 1050 600
 wait_for_frame "$peer" "$joined" build/join-box.png '
-    p{1116,646}.r > 0.6 && p{1116,646}.g < 0.55 && p{1096,646}.r < 0.5'
-xdotool keyup Shift_L key 1
+    p{1116,646}.r > 0.6 && p{1116,646}.g < 0.55 && p{1096,646}.r < 0.5 &&
+    p{290,820}.r > 0.09 && p{290,820}.r < 0.2'
+xdotool mousemove --window "$joined" 1240 820 click 1 key 1
 
 # A third player joins after the box exists, makes a cut and stays through
 # the final edits. Its first confirmed action must come from live play.
@@ -132,9 +146,10 @@ grep -q 'Player 3 joined' "$log"
 
 # With a 960 x 720 window the room is letterboxed. The host's rock is now
 # under the stationary pointer at (600,171). Space must use the new mapping.
+# The 1 shortcut also returns the toolbar to its first page with Sand selected.
 xdotool mousemove --window "$joined" 600 171 windowsize --sync "$joined" 960 720
 wait_for_frame "$peer" "$joined" build/resized.png '
-    p{600,162}.r > 0.9 && p{600,169}.g > 0.25'
+    p{600,162}.r > 0.9 && p{600,169}.g > 0.25 && p{8,650}.r > 0.95'
 xdotool key space mousemove --window "$joined" 500 200
 wait_for_frame "$peer" "$joined" build/cut.png '
     p{600,169}.g < 0.25 && p{600,169}.b > 0.3'

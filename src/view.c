@@ -6,33 +6,101 @@
 #include <inttypes.h>
 #include <stdlib.h>
 
-enum { TOP = 20, BAR = 28, HEIGHT_PX = TOP + ROOM_H + BAR, TOOLS = 9 };
-struct View {
-    SDL_Window *window;
-    SDL_Renderer *renderer;
-    SDL_Texture *texture;
-    uint32_t pixels[ROOM_H][ROOM_W], sky[ROOM_H][ROOM_W];
-    int tool, button, hover;
-    Tool held_tool;
-    bool stats, in_room, shift;
+enum {
+    TOP = 20,
+    BAR_TOP = TOP + ROOM_H,
+    HEIGHT_PX = BAR_TOP + 28,
+    PALETTE_W = 524,
+    LABEL_MAX = (PALETTE_W - 10) / 8,
+    SHORTCUTS = 9,
+    PREV_X = 526,
+    NEXT_X = 614,
+    NAV_W = 20,
+    NAV_Y = BAR_TOP + 3,
+    NAV_H = 12
 };
-
 static const uint32_t players[] = {0x72ffdf, 0xff83c5, 0xffed71, 0xa7a3ff, 0xff995b};
 static const struct {
     Tool action;
     const char *label;
     uint32_t color;
-} tools[TOOLS + 1] = {
-    [1] = {POUR_SAND, "1 SAND", 0xffcc72},  [2] = {POUR_WATER, "2 WATER", 0x61d4ff},
-    [3] = {BUILD_ROCK, "3 ROCK", 0xc0cce0}, [4] = {BUILD_WOOD, "4 WOOD", 0xeea16a},
-    [5] = {IGNITE, "5 FIRE", 0xff8264},     [6] = {POUR_OIL, "6 OIL", 0xd6cf69},
-    [7] = {SPAWN_BEAM, "7 BEAM", 0xffbd76}, [8] = {GRAB, "8 GRAB", 0x7ce7d6},
-    [9] = {SPAWN_BOAT, "9 BOAT", 0xffbd76},
+} tools[] = {
+    {POUR_SAND, "SAND", 0xffcc72},  {POUR_WATER, "WATER", 0x61d4ff}, {BUILD_ROCK, "ROCK", 0xc0cce0},
+    {BUILD_WOOD, "WOOD", 0xeea16a}, {IGNITE, "FIRE", 0xff8264},      {POUR_OIL, "OIL", 0xd6cf69},
+    {SPAWN_BEAM, "BEAM", 0xffbd76}, {GRAB, "GRAB", 0x7ce7d6},        {SPAWN_BOAT, "BOAT", 0xffbd76},
+    {SPAWN_BOX, "BOX", 0xffbd76},
+};
+enum { TOOL_COUNT = SDL_arraysize(tools) };
+
+typedef struct {
+    SDL_FRect bounds;
+    size_t page;
+} ToolButton;
+
+struct View {
+    SDL_Window *window;
+    SDL_Renderer *renderer;
+    SDL_Texture *texture;
+    uint32_t pixels[ROOM_H][ROOM_W], sky[ROOM_H][ROOM_W];
+    ToolButton tool_buttons[TOOL_COUNT];
+    size_t page_starts[TOOL_COUNT + 1]; // Includes the final exclusive end.
+    size_t tool, page, page_count;
+    int button;
+    SDL_FPoint pointer;
+    Tool held_tool;
+    bool stats, in_room, shift;
 };
 
-// Base hit boxes on the default labels so holding Shift never moves a button.
-static int button_width(int i) {
-    return (int)SDL_strlen(tools[i].label) * 8 + 10;
+static const SDL_FRect previous_page = {PREV_X, NAV_Y, NAV_W, NAV_H};
+static const SDL_FRect next_page = {NEXT_X, NAV_Y, NAV_W, NAV_H};
+
+static void layout_palette(View *v) {
+    int left = 0;
+    size_t page = 0;
+    v->page_starts[page] = 0;
+    for (size_t i = 0; i < TOOL_COUNT; ++i) {
+        // Size buttons from default labels so Shift never moves them.
+        size_t length = SDL_strlen(tools[i].label) + (i < SHORTCUTS ? 2 : 0);
+        int width = (int)SDL_min(length, LABEL_MAX) * 8 + 10;
+        if (left + width > PALETTE_W) {
+            v->page_starts[++page] = i;
+            left = 0;
+        }
+        v->tool_buttons[i] = (ToolButton){{left + 1, BAR_TOP + 4, width - 2, 20}, page};
+        left += width;
+    }
+    v->page_count = page + 1;
+    v->page_starts[v->page_count] = TOOL_COUNT;
+}
+
+static void turn_page(View *v, bool forward) {
+    if (forward) {
+        if (v->page + 1 < v->page_count)
+            ++v->page;
+    } else if (v->page > 0) {
+        --v->page;
+    }
+}
+
+static void select_tool(View *v, size_t tool) {
+    v->tool = tool;
+    v->page = v->tool_buttons[tool].page;
+    if (v->button == SDL_BUTTON_LEFT && v->held_tool != DRAG)
+        v->button = 0;
+}
+
+static void palette_click(View *v) {
+    size_t end = v->page_starts[v->page + 1];
+    for (size_t i = v->page_starts[v->page]; i < end; ++i) {
+        if (SDL_PointInRectFloat(&v->pointer, &v->tool_buttons[i].bounds)) {
+            select_tool(v, i);
+            return;
+        }
+    }
+    if (SDL_PointInRectFloat(&v->pointer, &previous_page))
+        turn_page(v, false);
+    else if (SDL_PointInRectFloat(&v->pointer, &next_page))
+        turn_page(v, true);
 }
 
 static unsigned noise(unsigned x, unsigned y) {
@@ -111,7 +179,8 @@ View *view_open(void) {
         !SDL_SetRenderLogicalPresentation(v->renderer, ROOM_W, HEIGHT_PX,
                                           SDL_LOGICAL_PRESENTATION_LETTERBOX))
         goto fail;
-    v->tool = POUR_SAND;
+    v->pointer = (SDL_FPoint){-1, -1};
+    layout_palette(v);
     backdrop(v);
     return v;
 fail:
@@ -129,18 +198,9 @@ void view_close(View *v) {
 }
 
 static void aim(View *v, Input *in, float x, float y) {
-    v->hover = 0;
-    if (y >= TOP + ROOM_H && y < HEIGHT_PX && x >= 0) {
-        int right = 0;
-        for (int i = 1; i <= TOOLS; ++i) {
-            right += button_width(i);
-            if (x < right) {
-                v->hover = i;
-                break;
-            }
-        }
-    }
-    v->in_room = x >= 0 && x < ROOM_W && y >= TOP && y < TOP + ROOM_H;
+    bool in_width = x >= 0 && x < ROOM_W;
+    v->pointer = (SDL_FPoint){x, y};
+    v->in_room = in_width && y >= TOP && y < BAR_TOP;
     if (v->in_room) {
         in->x = (int)x;
         in->y = (int)y - TOP;
@@ -180,14 +240,15 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             aim(v, held, x, y);
         }
         if ((e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
-             e.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
+             e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_MOUSE_WHEEL) &&
             !SDL_ConvertEventToRenderCoordinates(v->renderer, &e))
             goto fail;
         if (e.type == SDL_EVENT_MOUSE_MOTION)
             aim(v, held, e.motion.x, e.motion.y);
         if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
             v->in_room = false;
-            v->hover = v->button = 0;
+            v->pointer = (SDL_FPoint){-1, -1};
+            v->button = 0;
         }
         if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP)
             v->shift = (e.key.mod & SDL_KMOD_SHIFT) != 0;
@@ -197,10 +258,15 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             continue;
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
             SDL_Keycode key = e.key.key;
-            if (key >= SDLK_1 && key <= SDLK_9) {
-                v->tool = key - SDLK_1 + 1;
-                if (v->button == SDL_BUTTON_LEFT && v->held_tool != DRAG)
-                    v->button = 0;
+            if (key >= SDLK_1 && key - SDLK_1 < SDL_min(SHORTCUTS, TOOL_COUNT)) {
+                select_tool(v, key - SDLK_1);
+                continue;
+            }
+            if (e.key.scancode == SDL_SCANCODE_TAB) {
+                size_t next = v->shift ? (v->tool == 0 ? TOOL_COUNT - 1 : v->tool - 1)
+                                       : (v->tool + 1) % TOOL_COUNT;
+                select_tool(v, next);
+                continue;
             }
             // Keep one physical layout for both held movement and actions.
             Input action = *held;
@@ -226,8 +292,14 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             if (!stamp(context, action))
                 return false;
         }
-        if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y != 0)
-            held->radius = SDL_clamp(held->radius + (e.wheel.y > 0 ? 1 : -1), 1, MAX_RADIUS);
+        if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y != 0) {
+            aim(v, held, e.wheel.mouse_x, e.wheel.mouse_y);
+            if (v->pointer.x >= 0 && v->pointer.x < ROOM_W && v->pointer.y >= BAR_TOP &&
+                v->pointer.y < HEIGHT_PX)
+                turn_page(v, e.wheel.y < 0);
+            else
+                held->radius = SDL_clamp(held->radius + (e.wheel.y > 0 ? 1 : -1), 1, MAX_RADIUS);
+        }
         if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == v->button) {
             aim(v, held, e.button.x, e.button.y);
             if (v->in_room && v->held_tool == DRAG) {
@@ -242,8 +314,8 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
             aim(v, held, e.button.x, e.button.y);
             if (!v->in_room) {
-                if (v->hover && e.button.button == SDL_BUTTON_LEFT)
-                    v->tool = v->hover;
+                if (e.button.button == SDL_BUTTON_LEFT)
+                    palette_click(v);
                 continue;
             }
             if (e.button.button != SDL_BUTTON_LEFT && e.button.button != SDL_BUTTON_RIGHT &&
@@ -465,6 +537,52 @@ static void hint(SDL_Renderer *r, int x, int y, const char *key, const char *lab
     SDL_RenderDebugText(r, x + 8 * (int)SDL_strlen(key) + 4, y, label);
 }
 
+static void page_arrow(const View *v, const SDL_FRect *bounds, const char *label, bool enabled) {
+    SDL_Renderer *r = v->renderer;
+    bool hover = enabled && SDL_PointInRectFloat(&v->pointer, bounds);
+    color(r, hover ? 0x4b6187 : enabled ? 0x324363 : 0x1b253d);
+    SDL_RenderFillRect(r, bounds);
+    color(r, enabled ? 0xeaf1ff : 0x687897);
+    SDL_RenderDebugText(r, bounds->x + (bounds->w - 8) / 2, bounds->y + 2, label);
+}
+
+static void draw_palette(const View *v, Tool tool, bool flying) {
+    SDL_Renderer *r = v->renderer;
+    size_t end = v->page_starts[v->page + 1];
+    for (size_t i = v->page_starts[v->page]; i < end; ++i) {
+        const SDL_FRect *bounds = &v->tool_buttons[i].bounds;
+        bool hover = SDL_PointInRectFloat(&v->pointer, bounds);
+        bool active = tool == DRAG ? tools[i].action == GRAB : i == v->tool && tool == selected(v);
+        color(r, active ? tools[i].color : hover ? 0x324363 : 0x1b253d);
+        SDL_RenderFillRect(r, bounds);
+        color(r, active ? 0x10162c : tools[i].color);
+        const char *name = tools[i].action == SPAWN_BEAM && v->shift ? "BOX" : tools[i].label;
+        char label[LABEL_MAX + 1];
+        if (i < SHORTCUTS)
+            SDL_snprintf(label, sizeof label, "%zu %s", i + 1, name);
+        else
+            SDL_strlcpy(label, name, sizeof label);
+        int text_width = (int)SDL_strlen(label) * 8;
+        SDL_RenderDebugText(r, bounds->x + (bounds->w - text_width) / 2, BAR_TOP + 10, label);
+    }
+    page_arrow(v, &previous_page, "<", v->page > 0);
+    page_arrow(v, &next_page, ">", v->page + 1 < v->page_count);
+    color(r, 0xc2cae0);
+    enum { PAGE_LABEL_W = NEXT_X - PREV_X - NAV_W };
+    char page[PAGE_LABEL_W / 8 + 1];
+    int length = SDL_snprintf(page, sizeof page, "%zu/%zu", v->page + 1, v->page_count);
+    if (length >= (int)sizeof page)
+        length = SDL_snprintf(page, sizeof page, "%zu", v->page + 1);
+    if (length > 0 && length < (int)sizeof page)
+        SDL_RenderDebugText(r, PREV_X + NAV_W + (PAGE_LABEL_W - 8 * length) / 2, NAV_Y + 2, page);
+    if (tool == DRAG || tool == GRAB)
+        hint(r, PREV_X, BAR_TOP + 16, "LMB/MMB", "DRAG");
+    else if (frame_places_prop(tool))
+        hint(r, PREV_X, BAR_TOP + 16, "WHEEL", "RESIZE");
+    else
+        hint(r, PREV_X, BAR_TOP + 16, "WASD", flying ? "FLY" : "MOVE");
+}
+
 // Short flickering tips above exposed fire are cosmetic. Never obscure material.
 static void flames(View *v, const Snapshot *s, int x, int y) {
     unsigned t = s->frame.tick / 5;
@@ -549,7 +667,9 @@ bool view_draw(View *v, const Snapshot *s, Input held, const Stats *stats) {
                               stats->demo ? " DEMO" : "", s->frame.tick);
     if (stats->slot >= 0) {
         color(r, players[stats->slot]);
-        const char *tool = in.tool == ERASE ? "ERASE" : tools[v->tool].label + 2;
+        const char *tool = in.tool == ERASE       ? "ERASE"
+                           : in.tool == SPAWN_BOX ? "BOX"
+                                                  : tools[v->tool].label;
         const Player *p = &s->players[stats->slot];
         const char *state = p->flying ? "FLY" : p->grounded ? "LAND" : p->swimming ? "SWIM" : "AIR";
         SDL_RenderDebugTextFormat(r, 292, 6, "P%d %s", stats->slot + 1, state);
@@ -560,7 +680,7 @@ bool view_draw(View *v, const Snapshot *s, Input held, const Stats *stats) {
                 color(r, 0xff8264);
                 SDL_RenderDebugText(r, 364, 6, "BLOCKED");
             } else
-                SDL_RenderDebugTextFormat(r, 364, 6, "%d X %d", b.width, b.height);
+                SDL_RenderDebugTextFormat(r, 364, 6, "%.4s %dx%d", tool, b.width, b.height);
         } else if (in.tool == DRAG || in.tool == GRAB) {
             if (ready)
                 color(r, players[stats->slot]);
@@ -569,47 +689,19 @@ bool view_draw(View *v, const Snapshot *s, Input held, const Stats *stats) {
                                 : ready                  ? "READY"
                                                          : "GRAB");
         } else
-            SDL_RenderDebugTextFormat(r, 364, 6, "%s R%d", tool, in.radius);
+            SDL_RenderDebugTextFormat(r, 364, 6, "%.6s R%d", tool, in.radius);
         color(r, p->burning ? 0xff8264 : 0x99abc9);
-        SDL_RenderDebugTextFormat(r, 446, 6, "DMG %u", p->damage);
+        SDL_RenderDebugTextFormat(r, 452, 6, "DMG %u", p->damage);
     }
     color(r, stats->waiting ? 0xffc662 : 0x99abc9);
     SDL_RenderDebugText(r, 526, 6, stats->waiting ? "WAITING..." : "F3  METRICS");
-    int bar = TOP + ROOM_H;
-    Tool highlight = in.tool == DRAG ? GRAB : in.tool == SPAWN_BOX ? SPAWN_BEAM : in.tool;
-    for (int i = 1, left = 0; stats->slot >= 0 && i <= TOOLS; ++i) {
-        int width = button_width(i);
-        bool active = tools[i].action == highlight;
-        color(r, active ? tools[i].color : i == v->hover ? 0x324363 : 0x1b253d);
-        SDL_RenderFillRect(r, &(SDL_FRect){left + 1, bar + 4, width - 2, 20});
-        color(r, active ? 0x10162c : tools[i].color);
-        const char *label = tools[i].action == SPAWN_BEAM && v->shift ? "7 BOX" : tools[i].label;
-        int text_width = (int)SDL_strlen(label) * 8;
-        SDL_RenderDebugText(r, left + (width - text_width) / 2, bar + 10, label);
-        left += width;
-    }
-    color(r, 0xbccbe2);
     if (stats->slot >= 0) {
-        if (in.tool == DRAG || in.tool == GRAB) {
-            hint(r, 526, bar + 5, "LMB/MMB", "DRAG");
-            hint(r, 526, bar + 16, "LET GO", "TO TOSS");
-        } else if (placing) {
-            hint(r, 526, bar + 5, "WHEEL", "RESIZE");
-            if (in.tool == SPAWN_BEAM)
-                hint(r, 526, bar + 16, "SHIFT", "BOX");
-            else
-                hint(r, 526, bar + 16, "LMB", "PLACE");
-        } else {
-            bool flying = s->players[stats->slot].flying;
-            hint(r, 526, bar + 5, "WASD", flying ? "FLY" : "MOVE");
-            hint(r, 600, bar + 5, "F", flying ? "OFF" : "FLY");
-            hint(r, 526, bar + 16, "E", "DIG");
-            hint(r, 571, bar + 16, "SPACE", "CUT");
-        }
+        draw_palette(v, in.tool, s->players[stats->slot].flying);
     } else {
         const char *status = stats->waiting && !stats->verified ? "WAITING FOR PEER" : "READ ONLY";
-        SDL_RenderDebugText(r, 8, bar + 10, status);
-        SDL_RenderDebugText(r, 566, bar + 10, "ESC EXIT");
+        color(r, 0xbccbe2);
+        SDL_RenderDebugText(r, 8, BAR_TOP + 10, status);
+        SDL_RenderDebugText(r, 566, BAR_TOP + 10, "ESC EXIT");
     }
     if (v->stats) {
         color(r, 0x10162c);
