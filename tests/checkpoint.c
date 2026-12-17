@@ -30,6 +30,7 @@ static void join_room(const Session *host, Session *peer) {
     assert(peer->world.digest == host->world.digest && peer->start == host->world.tick);
     const Snapshot *a = session_view(host, UINT64_MAX), *b = session_view(peer, UINT64_MAX);
     assert(!memcmp(a->cells, b->cells, CELLS));
+    assert(host->world.prop_tiles == peer->world.prop_tiles);
     assert(!memcmp(host->world.wall, peer->world.wall, CELLS));
     assert(!memcmp(&a->overlay, &b->overlay, sizeof a->overlay));
     // Until the first live frame arrives, avatars and drag lines must be
@@ -395,6 +396,49 @@ static void held_beam(Session *host, Session *peer) {
     rigid_close(&host->world);
 }
 
+// First damage can open the solver after the usual physics pass.
+static void first_drop(Session *host, Session *peer) {
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    World *w = &host->world;
+    memset(w->cells, 0, CELLS);
+    assert(sim_restore(w, ROOM_SEED, 0));
+    for (int x = 140; x < 260; ++x)
+        sim_write(w, x, 226, ROCK);
+    w->players[0] =
+        (Player){.spawned = true, .x = 200 * SUBCELL, .y = 205 * SUBCELL, .flying = true};
+    sim_write(w, 202, 214, FIRE + 1);
+    assert(session_seal(host));
+    assert(w->players[0].damage == 1 && w->transfers.ejected == 1 && w->transfers.added == 1);
+    join_room(host, peer);
+    for (int i = 0; i < 24; ++i)
+        advance(host, peer);
+    assert(!rigid_stats(w).airborne);
+    assert(memchr(w->wall, BLOOD_INK, CELLS) && memchr(w->cells, BLOOD, CELLS));
+    join_room(host, peer);
+    rigid_close(&peer->world);
+    rigid_close(w);
+}
+
+static void mixing_pool(Session *host, Session *peer) {
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    World *w = &host->world;
+    memset(w->cells, ROCK, CELLS);
+    assert(sim_restore(w, ROOM_SEED, 0));
+    sim_write(w, 63, 64, BLOOD);
+    sim_write(w, 64, 64, WATER);
+    assert(session_seal(host) && session_seal(host));
+    join_room(host, peer);
+    bool swapped = false;
+    for (int i = 0; i < 120; ++i) {
+        uint8_t previous = sim_at(w, 64, 64);
+        advance(host, peer);
+        swapped |= previous != sim_at(w, 64, 64);
+    }
+    assert(swapped);
+}
+
 static void breaking_beam(Session *host, Session *peer) {
     session_init(host, ROOM_SEED);
     session_init(peer, ROOM_SEED);
@@ -403,20 +447,17 @@ static void breaking_beam(Session *host, Session *peer) {
         assert(session_beam_demo(host));
         if (i == 1)
             assert(session_input(host, 2, (Input){490, 32, SPRAY, 1, 1, 0}));
-        if (i == 80 || i == 110 || i == 326 || i == HISTORY + 1) {
+        if (i == 80 || i == 110 || i == 210 || i == HISTORY + 1) {
             assert(session_seal(host));
             if (i == 80)
                 body_mapping(&host->world);
             if (i == 110)
                 assert(rigid_stats(&host->world).airborne && rigid_stats(&host->world).burning);
-            if (i == 326)
-                assert(rigid_stats(&host->world).airborne == 1);
+            if (i == 210)
+                assert(rigid_stats(&host->world).airborne == 2);
             join_room(host, peer);
-        } else {
+        } else
             advance(host, peer);
-            if (i == 327)
-                assert(peer->world.transfers.landed == 1 && sim_at(&peer->world, 484, 69) == WATER);
-        }
     }
     rigid_close(&peer->world);
     rigid_close(&host->world);
@@ -432,6 +473,8 @@ int main(void) {
     burning_box(host, peer);
     burning_overlap(host, peer);
     held_beam(host, peer);
+    first_drop(host, peer);
+    mixing_pool(host, peer);
     breaking_beam(host, peer);
     free(peer);
     free(host);

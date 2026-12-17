@@ -197,8 +197,74 @@ foot leaves sand or a prop, follow a one-cell drop to keep contact. Larger
 drops use gravity. In sixteenths of a cell per tick, walking speed is 24,
 jump speed is 64 upward and gravity adds 4 up to 64 downward. Check support
 on the updated grid for both jumping and landing. Overlap with fire or embers
-adds one point of damage per tick, saturating at 65,535. Players leave the grid
-unchanged except through actions.
+adds one point of damage per tick, saturating at 65,535. Each increase launches
+one blood drop from the player after the particle pass. Seed, tick and slot
+determine its trajectory. Count it as both added mass and an airborne unit.
+
+Blood shares water's physical rules. Pressure, buoyancy and displacement
+treat both colors as one liquid. When a prop pushes oil through a mixed
+pool, move only the water and blood units that the oil displaces. Preserve
+the other units along the pressure path in their original cells.
+
+**Low-priority work.** Each work set has 64 stable job IDs. Repeated requests
+set the same bit. A fixed budget selects a circular slice of the ready IDs,
+then visits the selection in ascending order. The starting rank is the round
+times the budget modulo the ready count. A stable set gets equal service.
+Deriving the schedule from the tick and current grid keeps it reproducible
+across machines and checkpoint restores without a persistent queue.
+
+Every second tick after the particle pass, consider neighboring liquids of
+equal density. Each pair belongs to the tile of its left or upper cell.
+Check material counts within that tile and across its right and bottom edges
+to find candidates. Freeze the ready set and select up to six tiles per pass.
+
+Pair neighbors horizontally or vertically with even or odd starting positions.
+These four phases visit every edge of a continuously scheduled tile once per
+round. The seed and round vary the order. Each pair gets a one-in-four
+chance to exchange its two material bytes. Disjoint pairs let each unit move
+at most once per pass. They also prevent the direction of the scan from
+favoring one side of the pool when several units want the same destination.
+With 60 eligible tiles, each gets four passes every 80 ticks.
+
+Record direct hits from airborne drops and from the striking pixels of
+sweeping props before the solver displaces a connected patch of liquid.
+Blood entering a grid cell or rock appearing next to blood flags the
+affected blood row. At the end of the tick, sample up to four tiles and four
+flagged rows per tile. Vary the starting rank by seed and tick so periodic
+changes can reach every row. Check the four neighbors of each blood pixel
+there, sharing the remaining stamp budget across tiles. Drop excess requests
+at the tick boundary. This limits the grid search to 1,024 candidate cells
+and leaves settled pools idle. All hits share a limit of 32 new stamps per
+tick. Skip previously stained centers and failed private art allocations.
+Each stamp covers the hit pixel and a speckled fringe up to three pixels away.
+Sample noise at each target pixel in room coordinates for rock or original
+local coordinates for props. Overlapping hits keep the same irregular edge.
+Stains travel with wall and prop art in checkpoints and stay outside the digest.
+
+**Liquid scan costs.** Track mobile and water-density counts per tile row.
+Skip empty spans and full water rows whose possible destinations are blocked,
+including diagonal paths across tile seams. A pressure search can start under
+a solid ceiling, so check the row above and the tiles covered by the current
+prop map. Rebuild that bitset each time the solver stamps the map. The full
+scan checks the same schedule using raw material bytes.
+
+On CPU 3 of an i7-12800H with GCC 16.2.0 and `-O2 -g`, three alternating
+runs of `make bench-room` gave median p50/p95/p99 tick costs of
+1.541/2.007/2.080 ms before these changes and 1.188/1.583/1.635 ms after.
+The following headless trials include an open solver with no props. Each
+entry is the median of three mean CPU times over 160 ticks with seed 1.
+The settled cases used 32 warm-up ticks and filled the bottom 192 rows.
+The moving case started at tick zero with a 447 × 184 block at (97, 40),
+blood left of column 320 and water to its right.
+
+| Scene | Tick before (ms) | Tick after (ms) | Mixing before (µs) | Mixing after (µs) |
+|---|---:|---:|---:|---:|
+| Settled blood | 3.392 | 0.093 | 173.33 | 0.36 |
+| Settled checkerboard of blood and water | 4.602 | 0.128 | 281.84 | 27.63 |
+| Falling block | 1.749 | 1.433 | 65.29 | 7.28 |
+
+The settled cases benefit most from skipping blocked rows. Under load, the
+mixing budget trades slower diffusion in large pools for bounded work.
 
 Water supports the bottom six cells of a player at rest. Measure immersion
 after horizontal motion, counting the vertical overlap of each row with water
@@ -244,13 +310,12 @@ fields on every tick through 250 across the host, peer and file replay.
 | 11 | Water first crosses below the original gate at (276, 132). |
 | 66 | Water in the fall area (250 ≤ x < 390, 132 ≤ y < 313) first peaks at 6,462 cells. |
 | 207, 210, 217 | P4 takes the first heat damage, followed by P1, P2 and P3 together, then P5. |
-| 238 | The last hearth ember goes out. |
+| 237 | The last hearth ember goes out. |
 
 #### Beam trace
 
 `--beam` adds a 104 × 10 wooden mask on two six-cell rock supports over the
-full right tank. The separate scene preserves the grid-only gate experiment
-and its live-join protocol. Use [the run instructions](../README.md#break-a-burning-beam)
+full right tank. Use [the run instructions](../README.md#break-a-burning-beam)
 for interactive play or the read-only `--beam-test` script. [The test](../tests/beam.c)
 compares host and peer views, component IDs and local masks, tracks matter on
 every tick and checks the recording through tick 360. Seed 57017 gives these
@@ -265,11 +330,11 @@ observations.
 | 92 | Both supports are erased while the fragments rotate in opposite directions. |
 | 103 | The first water leaves the grid for a particle. The left mask is still burning. |
 | 210 | P1 and P2 first take heat damage at the hearth. |
-| 326, 327 | Water trapped at (485, 72) returns to the surface at (484, 69) on retry. |
-| 360 | Three remnants of the left fragment and the intact right fragment float at the surface. All 14 queued water cells have returned to the grid. |
+| 239 | All 13 water particles and 51 blood drops have landed. |
+| 360 | The surviving left remnant and the right fragment float at the surface with 47 and 317 pixels respectively. |
 
-**Interactive props.** In an ordinary room the first valid placement or kick
-that scatters loose material opens the solver. A beam measures 8r × r cells
+**Interactive props.** The first prop placement, kick that scatters loose
+material or player damage opens the solver. A beam measures 8r × r cells
 and a box measures r × r, with r from 1 to 16. A boat is an open hull of width
 8r with a floor and two uprights. The floor thickness, wall thickness and
 height above the floor are each r/2 rounded up. Barrels range from 7 × 8 to

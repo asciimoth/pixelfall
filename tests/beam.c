@@ -110,22 +110,21 @@ int main(void) {
                 assert(sim_at(w, x, 121) != WATER); // no spill through the tank floor
         if (t < 210)
             assert(!w->players[0].damage && !w->players[1].damage);
-        if (t == 210)
+        if (t == 210) {
             assert(w->players[0].damage == 1 && w->players[1].damage == 1);
-        // A pocket at (485,72) closes under the rotating mask. On retry
-        // the drop can reach the surface through that same piece.
-        if (t == 326)
-            assert(a.airborne == 1 && m.ejected == 1);
-        if (t == 327)
-            assert(!a.airborne && m.landed == 1 && sim_at(w, 484, 69) == WATER);
+            assert(a.airborne == 2 && m.ejected == 2);
+        }
+        if (t == 239)
+            assert(!a.airborne && m.landed == 1);
     }
-    assert(gate == 11 && first == 103 && ejected == 14 && ejected == landed);
-    // The left side burns into three remnants. The right fragment stays
-    // intact across the cut, with both sides back at the waterline.
+    unsigned damage = w->players[0].damage + w->players[1].damage;
+    assert(gate == 11 && first == 103 && damage == 51);
+    assert(ejected == 13 + damage && ejected == landed);
+    // The surviving left remnant and right fragment float at the surface.
     RigidStats end = rigid_stats(w);
     PieceInfo left, right;
-    assert(end.bodies == 4 && !end.burning);
-    assert(rigid_piece(w, 0, &left) && left.id == 1 && left.pixels == 42);
+    assert(end.bodies == 2 && !end.burning);
+    assert(rigid_piece(w, 0, &left) && left.id == 1 && left.pixels == 47);
     assert(rigid_piece(w, 1, &right) && right.id == 2 && right.pixels == 317);
     assert(rigid_at(w, 510, 71) == WOOD && rigid_at(w, 570, 71) == WOOD);
     assert(session_finish(file));

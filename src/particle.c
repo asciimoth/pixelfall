@@ -6,15 +6,36 @@
 
 enum { TRAPPED = UINT8_MAX };
 
-bool particle_eject(World *w, Particles *p, int x, int y, Drop launch) {
+static bool enqueue(World *w, Particles *p, Drop launch) {
     if (p->count == DROPS || p->next == UINT64_MAX)
         return false;
     launch.id = ++p->next;
-    launch.material = w->cells[sim_tile(x, y)][sim_index(x, y)];
     launch.retries = 0;
     p->items[p->count++] = launch;
-    sim_write(w, x, y, AIR);
     ++w->transfers.ejected;
+    return true;
+}
+
+bool particle_eject(World *w, Particles *p, int x, int y, Drop launch) {
+    launch.material = w->cells[sim_tile(x, y)][sim_index(x, y)];
+    if (!enqueue(w, p, launch))
+        return false;
+    sim_write(w, x, y, AIR);
+    return true;
+}
+
+bool particle_bleed(World *w, Particles *p, int slot) {
+    const Player *player = &w->players[slot];
+    uint64_t sample = sim_mix(sim_mix(w->seed, w->tick), slot) * UINT64_C(11400714819323198485);
+    int side = sample >> 63 ? 1 : -1;
+    Drop drop = {.x = player->x / SUBCELL + (side > 0 ? PLAYER_W - 1 : 0),
+                 .y = player->y / SUBCELL + 2 + (int)((sample >> 56) & 3),
+                 .vx = side * (1 + (int)((sample >> 52) % 3)),
+                 .vy = -1 - (int)((sample >> 48) & 3),
+                 .material = BLOOD};
+    if (!enqueue(w, p, drop))
+        return false;
+    ++w->transfers.added;
     return true;
 }
 
@@ -40,7 +61,7 @@ static int covered(World *w, int x, int y, uint8_t material) {
             int a = pos % ROOM_W + dx[k], b = pos / ROOM_W + dy[k];
             int q = b * ROOM_W + a;
             if ((unsigned)a < ROOM_W && (unsigned)b < ROOM_H && !w->visited[q] &&
-                w->cells[sim_tile(a, b)][sim_index(a, b)] == material &&
+                sim_physics(w->cells[sim_tile(a, b)][sim_index(a, b)]) == sim_physics(material) &&
                 rigid_same_piece(w, start, q)) {
                 w->visited[q] = 1;
                 w->component[count++] = q;
@@ -51,7 +72,11 @@ static int covered(World *w, int x, int y, uint8_t material) {
 }
 
 enum Search { POOL, CAVITY, RETRY };
-enum Mark { VISITED = 1, EXCHANGE };
+enum Mark { VISITED = 1, EXCHANGE, FILL_WATER };
+
+static int search_position(const World *w, int count, int i) {
+    return i < count ? w->component[i] : w->component[CELLS - 1 - (i - count)];
+}
 
 // Pressure can reach air through the other liquid. Put displaced water
 // in the lowest available cells (oil in the highest), moving the other
@@ -66,14 +91,32 @@ static void settle_layers(World *w, int count, int surface, int rows[ROOM_H], ui
         units -= rows[y];
     }
     uint8_t other = material == WATER ? OIL : WATER;
+    int blood = 0;
     for (int i = 0; i < count + surface; ++i) {
-        int pos = i < count ? w->component[i] : w->component[CELLS - 1 - (i - count)];
+        int pos = search_position(w, count, i);
         if (w->visited[pos] != EXCHANGE)
             continue;
-        int y = pos / ROOM_W;
-        sim_write(w, pos % ROOM_W, y, rows[y] ? material : other);
+        int x = pos % ROOM_W, y = pos / ROOM_W;
+        uint8_t unit = rows[y] ? material : other;
         if (rows[y])
             --rows[y];
+        // Leave the colors of the untouched pool in place. Only blood
+        // displaced by oil can travel to a newly opened water site.
+        uint8_t old = w->cells[sim_tile(x, y)][sim_index(x, y)];
+        if (sim_physics(old) == unit)
+            continue;
+        if (unit == WATER)
+            w->visited[pos] = FILL_WATER;
+        else
+            blood += old == BLOOD;
+        sim_write(w, x, y, unit);
+    }
+    for (int i = 0; blood && i < count + surface; ++i) {
+        int pos = search_position(w, count, i);
+        if (w->visited[pos] == FILL_WATER) {
+            sim_write(w, pos % ROOM_W, pos / ROOM_W, BLOOD);
+            --blood;
+        }
     }
 }
 
@@ -84,6 +127,7 @@ static void settle_layers(World *w, int count, int surface, int rows[ROOM_H], ui
 static int spread(World *w, int n, int units, uint8_t material, enum Search search) {
     int count = n, surface = 0;
     int head = 0, layer = 0;
+    uint8_t kind = sim_physics(material);
     int rows[ROOM_H] = {0};
     bool mixed = false;
     while (units && (head < count || layer < surface)) {
@@ -104,10 +148,18 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
                 continue;
             uint8_t cell = sim_at_for(w, x, y, material);
             if (cell == AIR) {
-                sim_write(w, x, y, material);
                 --units;
+                // Consume the covered tail first. The prefix stays available
+                // for cavity search or retry with its original colors intact.
+                uint8_t unit = material;
+                if (n > 1 && kind == WATER) {
+                    int src = w->component[units];
+                    unit = w->cells[sim_tile(src % ROOM_W, src / ROOM_W)]
+                                   [sim_index(src % ROOM_W, src / ROOM_W)];
+                }
+                sim_write(w, x, y, unit);
                 // Fill a submerged wake before raising the free surface.
-                if (sim_at(w, x, y - 1) == material)
+                if (sim_physics(sim_at(w, x, y - 1)) == kind)
                     w->component[count++] = q;
                 else
                     w->component[CELLS - 1 - surface++] = q;
@@ -118,13 +170,13 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
                     if (search == POOL || !covered_now || !rigid_same_piece(w, pos, q))
                         continue;
                 }
-                if (search == POOL && cell != material &&
-                    (material == GRAIN || (cell != WATER && cell != OIL)))
+                if (search == POOL && sim_physics(cell) != kind &&
+                    (material == GRAIN || !sim_is_liquid(cell)))
                     continue;
                 w->component[count++] = q;
             }
             w->visited[q] = VISITED;
-            if (search == POOL && cell != material) {
+            if (search == POOL && sim_physics(cell) != kind) {
                 mixed |= cell != AIR;
                 w->visited[q] = EXCHANGE;
                 ++rows[y];
@@ -135,7 +187,7 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
     if (search == RETRY && units)
         return units;
     if (search == POOL && mixed && n > units)
-        settle_layers(w, count, surface, rows, material, n - units);
+        settle_layers(w, count, surface, rows, kind, n - units);
     for (int i = 0; i < count; ++i)
         w->visited[w->component[i]] = 0;
     for (int i = 0; i < surface; ++i)
@@ -193,11 +245,21 @@ static bool spill(World *w, Drop *d) {
     return relocate(w, d);
 }
 
+static bool blocked(World *w, const Drop *d, int x, int y) {
+    uint8_t cell = sim_at_for(w, x, y, d->material);
+    if (cell == ROCK && d->material == BLOOD)
+        sim_stain(w, x, y);
+    return cell != AIR;
+}
+
 // Cross grid boundaries in parametric order. At an exact corner either
 // occupied side blocks passage. A collision deposits at the last free cell.
 static bool advance(World *w, Drop *d) {
-    if (w->rigid && rigid_at_for(w, d->x, d->y, d->material))
+    if (w->rigid && rigid_at_for(w, d->x, d->y, d->material)) {
+        if (d->material == BLOOD)
+            sim_stain(w, d->x, d->y);
         return relocate(w, d);
+    }
     if (d->retries == TRAPPED)
         return deposit(w, d, d->x, d->y) || relocate(w, d);
     int ax = abs(d->vx), ay = abs(d->vy);
@@ -206,9 +268,7 @@ static bool advance(World *w, Drop *d) {
     while (i < ax || j < ay) {
         int a = (2 * i + 1) * ay, b = (2 * j + 1) * ax;
         int x = d->x + (a <= b ? sx : 0), y = d->y + (b <= a ? sy : 0);
-        if (sim_at_for(w, x, y, d->material) != AIR ||
-            (a == b && (sim_at_for(w, x, d->y, d->material) != AIR ||
-                        sim_at_for(w, d->x, y, d->material) != AIR)))
+        if (blocked(w, d, x, y) || (a == b && (blocked(w, d, x, d->y) || blocked(w, d, d->x, y))))
             return deposit(w, d, d->x, d->y) || spill(w, d);
         d->x = x;
         d->y = y;

@@ -280,6 +280,7 @@ void rigid_close(World *w) {
         free(w->rigid->pieces);
         free(w->rigid);
         w->rigid = NULL;
+        w->prop_tiles = 0;
     }
 }
 
@@ -418,7 +419,7 @@ bool rigid_blocks_wake(const World *w, int x, int y, uint8_t material) {
     if (owner <= 0)
         return false;
     const Piece *p = r->pieces[owner - 1];
-    return p->background ? material == GRAIN : p->surrounding != material;
+    return p->background ? material == GRAIN : p->surrounding != sim_physics(material);
 }
 
 static bool taken(const State *s, unsigned id) {
@@ -430,7 +431,7 @@ static bool taken(const State *s, unsigned id) {
 
 // The grab outline and the host's hit test agree on which cells reveal a prop.
 static bool visible(const Piece *p, uint8_t cell) {
-    return !p->background || cell == AIR || cell == WATER;
+    return !p->background || cell == AIR || sim_is_water(cell);
 }
 
 bool rigid_paint(World *w, int x, int y, uint8_t texel) {
@@ -569,7 +570,7 @@ static bool exposed(const World *w, int x, int y) {
     for (int j = y - 2; j >= 0; --j) {
         uint8_t c = w->cells[sim_tile(x, j)][sim_index(x, j)];
         if (c != AIR)
-            return c != WATER && c != OIL;
+            return !sim_is_liquid(c);
     }
     return true;
 }
@@ -577,6 +578,37 @@ static bool exposed(const World *w, int x, int y) {
 static bool terrain_at(const Rigid *r, int x, int y) {
     const Terrain *tile = &r->state.terrain[sim_tile(x, y)];
     return (tile->solid[y % TILE] >> (x % TILE)) & 1;
+}
+
+// The swept pose can be far from the final mask. Use the same local pixel
+// as the solver and keep the stamp on this piece, even across a cut.
+static void stain_piece(World *w, int code) {
+    if (w->stains >= STAIN_LIMIT)
+        return;
+    Rigid *r = w->rigid;
+    Piece **slot = &r->pieces[code / PIXELS];
+    Piece *p = *slot;
+    int local = code % PIXELS;
+    if (p->mask[local] != WOOD || sample(p, local) == BLOOD_INK)
+        return;
+    ++w->stains;
+    if (!p->painted && !detach_art(r, slot))
+        return;
+    p = *slot;
+    p->mask[art_index(p, local)] = BLOOD_INK;
+    StainPixel pixels[STAIN_PIXELS];
+    int count = texture_splatter(local % p->width, local / p->width, p->width, p->height, pixels);
+    for (int i = 0; i < count; ++i) {
+        int q = pixels[i].y * p->width + pixels[i].x;
+        if (p->mask[q] == WOOD && sample(p, q) != BLOOD_INK)
+            p->mask[art_index(p, q)] = BLOOD_EDGE;
+    }
+}
+
+void rigid_stain(World *w, int x, int y) {
+    int code = foreground_code(w->rigid, y * ROOM_W + x);
+    if (code)
+        stain_piece(w, code - 1);
 }
 
 enum RasterPass { BEFORE_STEP, SWEEP, FINAL_POSE, RESTORE };
@@ -630,7 +662,13 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
                     r->path[pos] = -(index + 1);
             }
             if (sweep && cell && cell != GRAIN) {
-                if (cell == WATER || cell == OIL) {
+                if (sim_is_liquid(cell)) {
+                    // Capture the striking pixel before displacement moves
+                    // the entire connected patch, including submerged hits.
+                    if (cell == BLOOD && w->stains < STAIN_LIMIT) {
+                        stain_piece(w, code - 1);
+                        p = r->pieces[index]; // First paint can relocate the piece.
+                    }
                     if (!r->impact[pos] && exposed(w, x, y)) {
                         r->impact[pos] = code;
                         w->component[r->hits++] = pos;
@@ -644,6 +682,7 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
             }
             if (final) {
                 r->map[pos] = code;
+                w->prop_tiles |= UINT64_C(1) << sim_tile(x, y);
                 r->touched[r->used++] = pos;
                 r->stats.coverage = sim_mix(sim_mix(r->stats.coverage, pos), r->map[pos]);
             }
@@ -671,6 +710,7 @@ static void sweep_piece(World *w, int i, b2WorldTransform b) {
 static void stamp(World *w, enum RasterPass pass) {
     Rigid *r = w->rigid;
     clear_map(r);
+    w->prop_tiles = 0;
     // One map serves both layers. Foreground wins even when spawned later.
     for (int layer = 0; layer < 2; ++layer) {
         for (int i = 0; i < r->state.count; ++i) {
@@ -922,8 +962,8 @@ static void quench(World *w) {
         if (*c < FIRE)
             continue;
         int x = pos % ROOM_W, y = pos / ROOM_W;
-        if (sim_at(w, x - 1, y) == WATER || sim_at(w, x + 1, y) == WATER ||
-            sim_at(w, x, y - 1) == WATER || sim_at(w, x, y + 1) == WATER) {
+        if (sim_is_water(sim_at(w, x - 1, y)) || sim_is_water(sim_at(w, x + 1, y)) ||
+            sim_is_water(sim_at(w, x, y - 1)) || sim_is_water(sim_at(w, x, y + 1))) {
             *c = WOOD;
             ++w->transfers.converted;
         }
@@ -1199,7 +1239,7 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
                 kick_piece(w, w->rigid->pieces[(w->rigid->map[pos] - 1) / PIXELS], slot, side);
                 return true;
             }
-            if (count == KICK_SPRAY_LIMIT || (cell != GRAIN && cell != WATER && cell != OIL))
+            if (count == KICK_SPRAY_LIMIT || (cell != GRAIN && !sim_is_liquid(cell)))
                 continue;
             Drop launch = {.x = x, .y = y - 1, .vx = side, .vy = -1};
             if (sim_at_for(w, x, y - 1, cell) != AIR) {
@@ -1227,6 +1267,17 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
         }
     }
     return true;
+}
+
+bool rigid_bleed(World *w, int slot) {
+    if (!w->rigid) {
+        if (!rigid_open(w))
+            return false;
+        // Damage happens after the solve. A checkpoint at this tick already
+        // needs valid terrain body IDs, even with no props in the room.
+        terrain(w);
+    }
+    return particle_bleed(w, &w->rigid->state.drops, slot);
 }
 
 static uint64_t bits(float value) {
@@ -1296,7 +1347,7 @@ static int water_sides(uint8_t left, uint8_t right) {
         left = right;
     if (right == ROCK || right == WOOD)
         right = left;
-    return (left == WATER) + (right == WATER);
+    return sim_is_water(left) + sim_is_water(right);
 }
 
 static bool covers(const Rigid *r, int index, int pos) {
@@ -1335,10 +1386,10 @@ static void column(const World *w, Support *s, const Span rows[], int top, int x
         bool enclosed = j >= top && x > rows[j].left && x < rows[j].right;
         if (!enclosed && c != GRAIN) {
             s->oil_above += c == OIL;
-            s->water_above += c == WATER;
+            s->water_above += sim_is_water(c);
             break;
         }
-        if (c != AIR && c != GRAIN && c != WATER && c != OIL)
+        if (c != AIR && c != GRAIN && !sim_is_liquid(c))
             break;
         if (enclosed) {
             ++s->volume;
@@ -1346,7 +1397,7 @@ static void column(const World *w, Support *s, const Span rows[], int top, int x
             s->wet_moment += rows[j].water * (2 * x + 1);
         }
         // Tenths of a water cell. Oil follows the grid density ratio.
-        int load = c == GRAIN ? 15 : c == WATER ? 10 : c == OIL && !rows[j].oil ? 8 : 0;
+        int load = c == GRAIN ? 15 : sim_is_water(c) ? 10 : c == OIL && !rows[j].oil ? 8 : 0;
         s->load += load;
         s->load_moment += load * (2 * x + 1);
     }
@@ -1381,9 +1432,9 @@ static Support measure_support(const World *w, int index, int start, int end) {
             if (!covers(r, index, pos + ROOM_W)) {
                 ++s.bottom;
                 uint8_t c = support_at(w, x, y + 1);
-                s.water_below += c == WATER;
-                s.supported += c == WATER || c == ROCK || c == WOOD ||
-                               (c == AIR && sim_at(w, x, y + 2) == WATER);
+                s.water_below += sim_is_water(c);
+                s.supported += sim_is_water(c) || c == ROCK || c == WOOD ||
+                               (c == AIR && sim_is_water(sim_at(w, x, y + 2)));
             }
         }
     }
@@ -1453,6 +1504,7 @@ static void water_force(const World *w) {
 // includes rotation and survives the body coming to rest later in the sweep.
 static bool splash(World *w, int pos, int code) {
     Rigid *r = w->rigid;
+    int x = pos % ROOM_W, y = pos / ROOM_W;
     const Piece *p = r->pieces[code / PIXELS];
     b2Vec2 local = local_center(p, code % PIXELS);
     b2Pos from = b2TransformWorldPoint(p->previous, local);
@@ -1474,7 +1526,6 @@ static bool splash(World *w, int pos, int code) {
     float lift = transfer * (fabsf(v.y) + 0.5f * fabsf(v.x));
     int vx = side * (int)roundf(b2ClampFloat(fabsf(push), 1, 6));
     int vy = -(int)roundf(fminf(7, 1 + lift));
-    int x = pos % ROOM_W, y = pos / ROOM_W;
     // Look just outside the new silhouette, never across another body or
     // terrain. Reserve each launch site once, even on a broad flat impact.
     for (int offset = 0; offset <= abs(vx) + 1; ++offset) {
@@ -1522,8 +1573,8 @@ static void lift_stack(World *w, int pos) {
         uint8_t c = w->cells[sim_tile(x, top - 1)][sim_index(x, top - 1)];
         if (top <= floor && rigid_at_for(w, x, top - 1, c))
             break;
-        bool liquid = c == WATER || c == OIL;
-        if (c == p->surrounding || (c != GRAIN && (!liquid || p->background)))
+        bool liquid = sim_is_liquid(c);
+        if (sim_physics(c) == p->surrounding || (c != GRAIN && (!liquid || p->background)))
             break;
         --top;
     }
@@ -1566,7 +1617,7 @@ static bool displace(World *w) {
     for (int i = 0; i < r->used; ++i) {
         int pos = r->touched[i], x = pos % ROOM_W, y = pos / ROOM_W;
         uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
-        if ((c == GRAIN || (i < r->foreground && (c == WATER || c == OIL))) &&
+        if ((c == GRAIN || (i < r->foreground && sim_is_liquid(c))) &&
             !particle_displace(w, drops, x, y))
             return false;
     }
@@ -1575,9 +1626,9 @@ static bool displace(World *w) {
     for (int i = start; i < end; ++i) {
         Drop *d = &drops->items[i];
         int limit = d->y + d->vy;
-        while (d->y > limit && sim_at(w, d->x, d->y) == d->material) {
+        while (d->y > limit && sim_physics(sim_at(w, d->x, d->y)) == sim_physics(d->material)) {
             uint8_t above = sim_at(w, d->x, d->y - 1);
-            if (above != AIR && above != d->material)
+            if (above != AIR && sim_physics(above) != sim_physics(d->material))
                 break;
             --d->y;
         }
@@ -1996,7 +2047,7 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
                   data[15]};
         if (d.id <= previous || d.id > s->drops.next || d.x >= ROOM_W || d.y >= ROOM_H ||
             d.vx > 8 || d.vy > 8 || (d.retries > 2 && d.retries != UINT8_MAX) ||
-            (d.material != GRAIN && d.material != WATER && d.material != OIL))
+            (d.material != GRAIN && !sim_is_liquid(d.material)))
             return false;
         previous = d.id;
         s->drops.items[i] = d;

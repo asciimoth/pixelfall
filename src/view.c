@@ -32,7 +32,7 @@ static const struct {
     {SPAWN_BEAM, "BEAM", 0xffbd76},     {GRAB, "GRAB", 0x7ce7d6},
     {SPAWN_BOAT, "BOAT", 0xffbd76},     {SPAWN_BOX, "BOX", 0xffbd76},
     {SPAWN_BARREL, "BARREL", 0xffbd76}, {SPRAY, "SPRAY", 0xff83c5},
-    {PAINT, "PAINT", BRUSH_RGB},
+    {PAINT, "PAINT", BRUSH_RGB},        {POUR_BLOOD, "BLOOD", 0xf34a61},
 };
 enum { TOOL_COUNT = SDL_arraysize(tools) };
 
@@ -108,12 +108,6 @@ static void palette_click(View *v) {
         turn_page(v, true);
 }
 
-static unsigned noise(unsigned x, unsigned y) {
-    unsigned v = x * 32531u + y * 9176u;
-    v = (v ^ (v >> 13)) * 2654435761u;
-    return v ^ (v >> 16);
-}
-
 static uint32_t blend(uint32_t a, uint32_t b, int n, int d) {
     uint32_t c = 0;
     for (int i = 0; i < 24; i += 8)
@@ -123,8 +117,9 @@ static uint32_t blend(uint32_t a, uint32_t b, int n, int d) {
 
 static int ridge(int x, int layer) {
     int k = x / 48;
-    int a = noise(k, layer) % 70, b = noise(k + 1, layer) % 70;
-    return 155 + layer * 45 + (a * (48 - x % 48) + b * (x % 48)) / 48 + noise(x / 3, layer) % 4;
+    int a = texture_noise(k, layer) % 70, b = texture_noise(k + 1, layer) % 70;
+    return 155 + layer * 45 + (a * (48 - x % 48) + b * (x % 48)) / 48 +
+           texture_noise(x / 3, layer) % 4;
 }
 
 static void backdrop(View *v) {
@@ -134,7 +129,7 @@ static void backdrop(View *v) {
             uint32_t c = y < 135   ? blend(0x111832, 0x674f7a, y, 135)
                          : y < 210 ? blend(0x674f7a, 0xffac81, y - 135, 75)
                                    : 0xffac81;
-            if (y < 136 && noise(x, y) % 367 == 0)
+            if (y < 136 && texture_noise(x, y) % 367 == 0)
                 c = 0xd4c4db;
             int a = x - 429, b = y - 160;
             if (a * a + b * b <= 29 * 29 && !(b > 8 && y % 6 == 0))
@@ -145,8 +140,8 @@ static void backdrop(View *v) {
             v->sky[y][x] = c;
         }
     }
-    for (int x = 8; x < ROOM_W - 8; x += 5 + noise(x, 0) % 10) {
-        int base = ridge(x, 3) + 3, h = 15 + noise(x, 1) % 43;
+    for (int x = 8; x < ROOM_W - 8; x += 5 + texture_noise(x, 0) % 10) {
+        int base = ridge(x, 3) + 3, h = 15 + texture_noise(x, 1) % 43;
         for (int i = 0; i < h; ++i) {
             int r = (i % 10 + i / 3) / 4;
             for (int a = -r; a <= r; ++a)
@@ -398,13 +393,13 @@ static uint32_t wood_color(uint8_t texel, bool surface, int x, int y) {
     if (surface)
         return texel ? 0xffdf96 : 0xffca80;
     if (!texel)
-        return x % 14 < 2 ? 0x713640 : noise(x / 6, y) % 3 ? 0xae5937 : 0xdd8645;
+        return x % 14 < 2 ? 0x713640 : texture_noise(x / 6, y) % 3 ? 0xae5937 : 0xdd8645;
     int u = (texel - GRAIN_BASE) % 16, row = (texel - GRAIN_BASE) / 16;
     if (!u || row == 7)
         return 0x864134;
     if (u == 2 && row == 2)
         return 0xffdf96;
-    return noise(u / 5, row) % 3 ? 0xc76a39 : 0xe68a48;
+    return texture_noise(u / 5, row) % 3 ? 0xc76a39 : 0xe68a48;
 }
 
 static uint32_t fire_color(const Snapshot *s, unsigned n) {
@@ -415,14 +410,14 @@ static uint32_t background_prop(const Snapshot *s, int x, int y) {
     uint8_t texel = session_texel(s, x, y);
     bool surface =
         !y || !rigid_marked(s->overlay.background, x, y - 1) || !session_texel(s, x, y - 1);
-    uint32_t rgb = texel ? wood_color(texel, surface, x, y) : fire_color(s, noise(x, y));
+    uint32_t rgb = texel ? wood_color(texel, surface, x, y) : fire_color(s, texture_noise(x, y));
     return blend(rgb, 0x10162c, 1, 3);
 }
 
 static uint32_t shade(const View *v, const Snapshot *s, int x, int y, uint8_t c) {
     if (!c)
         return rigid_marked(s->overlay.background, x, y) ? background_prop(s, x, y) : v->sky[y][x];
-    unsigned n = noise(x, y);
+    unsigned n = texture_noise(x, y);
     uint8_t above = y ? pixel(s, x, y - 1) : AIR;
     bool surface = above != c;
     switch (c) {
@@ -442,13 +437,21 @@ static uint32_t shade(const View *v, const Snapshot *s, int x, int y, uint8_t c)
         if (above == AIR)
             return 0xffec9d;
         uint32_t sand = (uint32_t[]){0xe89d44, 0xffbb4d, 0xffcc62, 0xf9b459}[n % 4];
-        if (above == WATER || (y + 1 < ROOM_H && pixel(s, x, y + 1) == WATER))
+        if (sim_is_water(above) || (y + 1 < ROOM_H && sim_is_water(pixel(s, x, y + 1))))
             return blend(sand, 0x144a76, 2, 5);
         return sand;
     }
+    case BLOOD: {
+        if (rigid_marked(s->overlay.airborne, x, y))
+            return 0xff3045;
+        uint32_t blood = above == AIR ? 0xf32542 : n % 7 ? 0xab092c : 0xc10f34;
+        if (rigid_marked(s->overlay.background, x, y))
+            return blend(background_prop(s, x, y), blood, 2, 3);
+        return blood;
+    }
     case WATER: {
         // Skip waterline highlights under single-cell air bubbles.
-        bool waterline = above == AIR && (y < 2 || pixel(s, x, y - 2) != WATER);
+        bool waterline = above == AIR && (y < 2 || !sim_is_water(pixel(s, x, y - 2)));
         uint32_t water = (n + s->frame.tick / 4) % 99 == 0 ? 0x59d3ff : 0x118adc;
         if (rigid_marked(s->overlay.background, x, y)) {
             // Retain the wood grain through the blue tint and the bright surface.
@@ -468,7 +471,7 @@ static uint32_t shade(const View *v, const Snapshot *s, int x, int y, uint8_t c)
     default:
         if (c < FIRE) {
             // Steam rising through water catches the light of the pool.
-            if (above == WATER && y + 1 < ROOM_H && pixel(s, x, y + 1) == WATER)
+            if (sim_is_water(above) && y + 1 < ROOM_H && sim_is_water(pixel(s, x, y + 1)))
                 return blend(v->sky[y][x], n % 7 ? 0x2798db : 0x72d7ed, 3, 4);
             return blend(v->sky[y][x], 0xb4b2bf, c, 55);
         }
@@ -707,10 +710,10 @@ static void draw_palette(const View *v, Tool tool, bool flying) {
 // Short flickering tips above exposed fire are cosmetic. Never obscure material.
 static void flames(View *v, const Snapshot *s, int x, int y) {
     unsigned t = s->frame.tick / 5;
-    unsigned flicker = noise(x / 9, t);
+    unsigned flicker = texture_noise(x / 9, t);
     int center = 3 + flicker % 3;
     int peak = 7 + (flicker >> 8) % 10;
-    int h = 3 + peak * (5 - abs(x % 9 - center)) / 5 + noise(x, t) % 3;
+    int h = 3 + peak * (5 - abs(x % 9 - center)) / 5 + texture_noise(x, t) % 3;
     for (int i = 1; i <= h && i <= y; ++i) {
         if (pixel(s, x, y - i) != AIR)
             break;

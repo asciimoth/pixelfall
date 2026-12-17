@@ -1,16 +1,36 @@
 #include "texture.h"
 
 static const uint32_t palette[256] = {
-    ['#'] = 0x211c33, ['B'] = 0x46283c, ['w'] = 0x824038,        ['b'] = 0xc36a40, ['r'] = 0x7e293d,
-    ['R'] = 0xa4373e, ['o'] = 0xde5140, ['a'] = 0xff824a,        ['h'] = 0xffbd68, ['Y'] = 0xfff6b0,
-    ['G'] = 0xffb338, ['p'] = 0xf6cd96, ['s'] = 0xc3866c,        ['t'] = 0xffe5ac, ['l'] = 0xadb6cc,
-    ['m'] = 0x717697, ['d'] = 0x444263, ['v'] = 0x235454,        ['V'] = 0x428269, ['g'] = 0x96c766,
-    ['S'] = 0xe1faff, ['M'] = 0x85acc9, ['D'] = 0x475775,        ['W'] = 0xe99542, ['P'] = 0xff2685,
-    ['L'] = 0xff9aca, ['X'] = 0xc90869, [BRUSH_INK] = BRUSH_RGB,
+    ['#'] = 0x211c33,       ['B'] = 0x46283c,        ['w'] = 0x824038, ['b'] = 0xc36a40,
+    ['r'] = 0x7e293d,       ['R'] = 0xa4373e,        ['o'] = 0xde5140, ['a'] = 0xff824a,
+    ['h'] = 0xffbd68,       ['Y'] = 0xfff6b0,        ['G'] = 0xffb338, ['p'] = 0xf6cd96,
+    ['s'] = 0xc3866c,       ['t'] = 0xffe5ac,        ['l'] = 0xadb6cc, ['m'] = 0x717697,
+    ['d'] = 0x444263,       ['v'] = 0x235454,        ['V'] = 0x428269, ['g'] = 0x96c766,
+    ['S'] = 0xe1faff,       ['M'] = 0x85acc9,        ['D'] = 0x475775, ['W'] = 0xe99542,
+    ['P'] = 0xff2685,       ['L'] = 0xff9aca,        ['X'] = 0xc90869, [BRUSH_INK] = BRUSH_RGB,
+    [BLOOD_INK] = 0xb01031, [BLOOD_EDGE] = 0x790e29,
 };
 
 uint32_t texture_color(uint8_t texel) {
     return palette[texel];
+}
+
+int texture_splatter(int x, int y, int width, int height, StainPixel pixels[STAIN_PIXELS]) {
+    int count = 0;
+    for (int b = y - STAIN_RADIUS; b <= y + STAIN_RADIUS; ++b) {
+        if (b < 0 || b >= height)
+            continue;
+        for (int a = x - STAIN_RADIUS; a <= x + STAIN_RADIUS; ++a) {
+            if (a < 0 || a >= width)
+                continue;
+            // Give each target pixel a fixed reach. Even overlapping hits
+            // along a flat wall leave a ragged edge.
+            unsigned distance2 = (a - x) * (a - x) + (b - y) * (b - y);
+            if (distance2 && distance2 <= 1 + texture_noise(a, b) % 11)
+                pixels[count++] = (StainPixel){a, b};
+        }
+    }
+    return count;
 }
 
 // clang-format off

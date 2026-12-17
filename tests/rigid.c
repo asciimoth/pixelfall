@@ -1,4 +1,5 @@
 #include "rigid.h"
+#include "texture.h"
 
 #include <assert.h>
 #include <inttypes.h>
@@ -104,6 +105,8 @@ static void background_contacts(void) {
     assert(w->transfers.added == 5 && sim_at(w, 76, 96) == OIL);
     step(w, (Input){84, 94, POUR_SAND, 1, 0, 0});
     assert(!w->transfers.added);
+    step(w, (Input){88, 94, POUR_BLOOD, 1, 0, 0});
+    assert(w->transfers.added == 5 && sim_at(w, 88, 96) == BLOOD);
     release(w);
 }
 
@@ -285,6 +288,27 @@ static World *tank(int y, float vy, float omega) {
     assert(rigid_add(w, 64, y, 32, 6, vy, omega));
     fill_tank(w, 39, 120, 70, WATER);
     return w;
+}
+
+// One blood unit touches the underside of a submerged beam. Displacement
+// removes the whole connected patch starting from a different water cell.
+static void submerged_stain(void) {
+    World *w = tank(94, 20, 0);
+    sim_write(w, 80, 100, BLOOD);
+    RigidStats stats = step(w, (Input){0});
+    assert(!stats.airborne && rigid_at(w, 80, 100));
+    Grid *view = malloc(sizeof *view);
+    RigidOverlay *overlay = malloc(sizeof *overlay);
+    assert(view && overlay);
+    memcpy(*view, w->cells, CELLS);
+    rigid_draw(w, *view, overlay);
+    int bottom = 100;
+    while (rigid_at(w, 80, bottom + 1))
+        ++bottom;
+    assert(overlay->texel[sim_tile(80, bottom)][sim_index(80, bottom)] == BLOOD_INK);
+    free(overlay);
+    free(view);
+    release(w);
 }
 
 static void layered_tank(int radius, int half_width) {
@@ -787,9 +811,15 @@ static void corner_fragment(void) {
         rigid_accumulate(w, &profile);
         assert(stats.bodies == 1 && piece(w, 0).pixels == 36);
         int visible = 0;
+        uint64_t covered = 0;
         for (int y = 0; y < ROOM_H; ++y)
             for (int x = 0; x < ROOM_W; ++x)
-                visible += rigid_at(w, x, y) == WOOD;
+                if (rigid_at(w, x, y) == WOOD) {
+                    ++visible;
+                    covered |= UINT64_C(1) << sim_tile(x, y);
+                    assert(sim_at(w, x, y) == ROCK);
+                }
+        assert(covered == w->prop_tiles);
         // A rotated six-cell square always contains a four-cell square.
         assert(visible >= 16);
     }
@@ -905,6 +935,7 @@ int main(void) {
     sand_slope();
     falling_sand();
     submerged_sand();
+    submerged_stain();
     swept();
     buoyancy();
     boats();

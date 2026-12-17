@@ -93,7 +93,7 @@ int main(void) {
            contact[1], contact[2], contact[3], contact[4], out);
     assert(trace[1].exposed == -1 && trace[2].exposed == 260 && !trace[1].water);
     assert(release == 11 && trace[release].released == 276);
-    assert(peak == 66 && trace[peak].water == 6462 && out == 238);
+    assert(peak == 66 && trace[peak].water == 6462 && out == 237);
     const int expected[PLAYERS] = {210, 210, 210, 207, 217};
     for (int i = 0; i < PLAYERS; ++i)
         assert(contact[i] == expected[i] && !host->world.players[i].burning);
@@ -106,6 +106,8 @@ int main(void) {
     }
     assert(session_load(peer, file, &done) && done);
     fclose(file);
+    rigid_close(&peer->world);
+    rigid_close(&host->world);
     free(trace);
     free(peer);
     free(host);

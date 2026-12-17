@@ -135,7 +135,7 @@ wait_for_frame "$peer" "$joined" build/barrel.png '
 xdotool key Tab mousemove --window "$joined" 1068 640 click 1
 xdotool mousemove --window "$joined" 1068 700 click 1 mousemove --window "$joined" 900 600
 wait_for_frame "$peer" "$joined" build/spray.png '
-    p{190,820}.r > 0.95 && p{190,820}.b > 0.7 && p{410,830}.r > 0.9 &&
+    p{190,820}.r > 0.95 && p{190,820}.b > 0.7 && p{510,830}.r > 0.9 &&
     p{1068,640}.r > 0.95 && p{1068,640}.g < 0.2 && p{1068,640}.b > 0.45 &&
     p{1068,700}.r > 0.95 && p{1068,700}.g < 0.2 && p{1068,700}.b > 0.45'
 # Paint a quick stroke from the barrel down onto stone. Its release can
@@ -147,15 +147,27 @@ xdotool mousemove --window "$joined" 1080 724 mousedown 1 mousemove --window "$j
     mousemove --window "$joined" 1160 830 mousemove --window "$joined" 1160 770 mouseup 1
 xdotool mousemove --window "$joined" 900 600
 wait_for_frame "$peer" "$joined" build/paint.png '
-    p{292,820}.g > 0.9 && p{292,820}.b > 0.85 && p{406,828}.r > 0.9 &&
+    p{292,820}.g > 0.9 && p{292,820}.b > 0.85 && p{506,828}.r > 0.9 &&
     p{1068,640}.g > 0.9 && p{1068,640}.r < 0.3 && p{1068,658}.g > 0.9 &&
     p{1120,724}.g > 0.9 && p{1160,724}.g > 0.9 && p{1080,724}.g > 0.9 &&
     p{1160,770}.g < 0.5 && p{1068,700}.r > 0.95 && p{1068,700}.g < 0.2'
-# Tab wraps to Sand, and four reverse steps select Box again.
+# Select Blood and click above the left platform. The red pool should stay
+# visible after the cursor moves away.
+xdotool mousemove --window "$joined" 430 830 click 1
+xdotool mousemove --window "$joined" 474 486 click 1 mousemove --window "$joined" 300 410
+wait_for_frame "$peer" "$joined" build/blood-brush.png '
+    p{400,820}.r > 0.9 && p{400,820}.g < 0.4 && p{400,820}.b < 0.5 &&
+    p{474,490}.r > 0.6 && p{474,490}.g < 0.2 && p{474,490}.b < 0.35'
+# Holding the button while moving the cursor pours at the new position.
+xdotool mousedown 1 mousemove --window "$joined" 246 410
+wait_for_frame "$peer" "$joined" build/blood-pour.png '
+    p{246,418}.r > 0.6 && p{246,418}.g < 0.2 && p{246,418}.b < 0.35'
+xdotool mouseup 1
+# Tab wraps to Sand, and five reverse steps select Box again.
 xdotool key Tab
 wait_for_frame "$peer" "$joined" build/palette-keyboard.png '
     p{8,820}.r > 0.95 && p{290,820}.r > 0.09 && p{290,820}.r < 0.2'
-xdotool key shift+Tab shift+Tab shift+Tab shift+Tab
+xdotool key shift+Tab shift+Tab shift+Tab shift+Tab shift+Tab
 # Scroll back over the toolbar. The original page returns and Box stays active.
 xdotool mousemove --window "$joined" 600 830 click 4
 xdotool mousemove --window "$joined" 1120 646 click 1 mousemove --window "$joined" 1050 600
@@ -215,7 +227,7 @@ wait "$late"
 grep -Eq 'actions=[1-9][0-9]*$' build/late-prop.log
 late=
 grep -q 'actions=4$' "$log"
-grep -q 'actions=17$' build/join.log
+grep -q 'actions=19$' build/join.log
 trace=$(awk '/^beam / {print $2}' "$log")
 test -n "$trace"
 grep -Fq "beam $trace " build/join.log

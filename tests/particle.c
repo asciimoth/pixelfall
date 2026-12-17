@@ -1,12 +1,13 @@
 #include "particle.h"
 #include "rigid.h"
+#include "texture.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 
 // A two-cell mask pushes liquid through the other layer to a single
 // column of air. The opening is on the far side of the interface.
-static void layers(World *w, Particles *p, int direction) {
+static void layers(World *w, Particles *p, int direction, bool mixed) {
     uint8_t source = direction < 0 ? WATER : OIL;
     uint8_t other = direction < 0 ? OIL : WATER;
     memset(w->cells, ROCK, CELLS);
@@ -14,17 +15,33 @@ static void layers(World *w, Particles *p, int direction) {
     sim_write(w, 63, 64, AIR);
     sim_write(w, 64, 64, AIR);
     assert(rigid_add(w, 63, 64, 2, 1, 0, 0));
-    sim_write(w, 63, 64, source);
+    sim_write(w, 63, 64, mixed && source == WATER ? BLOOD : source);
     sim_write(w, 64, 64, source);
-    for (int i = 1; i <= 5; ++i)
-        sim_write(w, 64, 64 + i * direction, i <= 3 ? other : AIR);
+    for (int i = 1; i <= 7; ++i)
+        sim_write(w, 64, 64 + i * direction, i <= 5 ? other : AIR);
+    if (mixed && other == WATER) {
+        sim_write(w, 64, 65, BLOOD);
+        sim_write(w, 64, 69, BLOOD);
+    }
     memset(w->visited, 0, sizeof w->visited);
     assert(particle_displace(w, p, 63, 64));
     assert(!p->count && !w->transfers.ejected);
     rigid_close(w);
     assert(sim_at(w, 63, 64) == AIR && sim_at(w, 64, 64) == AIR);
-    for (int i = 1; i <= 5; ++i)
-        assert(sim_at(w, 64, 64 + i * direction) == (i <= 2 ? source : other));
+    int blood = 0;
+    for (int i = 1; i <= 7; ++i) {
+        uint8_t c = sim_at(w, 64, 64 + i * direction);
+        blood += c == BLOOD;
+        assert(sim_physics(c) == (i <= 2 ? source : other));
+    }
+    if (mixed && other == WATER) {
+        // Oil displaces the first two cells. A blood unit further along
+        // the pressure path stays put, and the displaced one fills air.
+        assert(blood == 2);
+        assert(sim_at(w, 64, 69) == BLOOD);
+        assert(sim_at(w, 64, 70) == BLOOD || sim_at(w, 64, 71) == BLOOD);
+    } else
+        assert(blood == mixed);
 }
 
 // An overtaking piece can carry a drop as far as its edge. The adjacent
@@ -51,6 +68,49 @@ static void adjacent_wall(World *w, Particles *p, bool stationary) {
     sim_write(w, 63, 63, AIR);
     particle_step(w, p, 1);
     assert(!p->count && sim_at(w, 63, 63) == WATER && w->transfers.landed == 1);
+    rigid_close(w);
+}
+
+static void blood_impacts(World *w, Particles *p) {
+    memset(w->cells, AIR, CELLS);
+    assert(sim_restore(w, 0, 0) && rigid_open(w));
+    assert(rigid_add(w, 64, 64, 8, 4, 0, 0));
+    assert(rigid_add(w, 80, 64, 8, 4, 0, 0));
+    sim_write(w, 60, 63, ROCK);
+    sim_write(w, 60, 62, ROCK);
+    sim_write(w, 60, 64, ROCK);
+    sim_write(w, 61, 64, ROCK);
+    p->items[0] = (Drop){1, 55, 63, 8, 0, BLOOD, 0};
+    p->items[1] = (Drop){2, 67, 60, 0, 8, BLOOD, 0};
+    p->items[2] = (Drop){3, 83, 60, 0, 8, WATER, 0};
+    p->count = 3;
+    particle_step(w, p, 3);
+    assert(!p->count && w->transfers.landed == 3);
+    assert(sim_at(w, 59, 63) == BLOOD && sim_at(w, 67, 63) == BLOOD);
+    assert(w->wall[sim_tile(60, 63)][sim_index(60, 63)] == BLOOD_INK);
+    assert(w->wall[sim_tile(60, 64)][sim_index(60, 64)] == BLOOD_EDGE);
+    assert(w->wall[sim_tile(61, 64)][sim_index(61, 64)] == BLOOD_EDGE);
+    assert(!w->wall[sim_tile(61, 63)][sim_index(61, 63)]);
+    // Removing the liquid leaves the stain on the falling piece alone.
+    sim_write(w, 67, 63, AIR);
+    sim_write(w, 83, 63, AIR);
+    for (int t = 1; t <= 15; ++t)
+        assert(sim_step(w, &(Frame){.tick = t}, false));
+    RigidOverlay *overlay = malloc(sizeof *overlay);
+    Grid *view = malloc(sizeof *view);
+    assert(overlay && view);
+    memcpy(*view, w->cells, CELLS);
+    rigid_draw(w, *view, overlay);
+    int y = 64;
+    while (y < ROOM_H && !rigid_at(w, 67, y))
+        ++y;
+    assert(y > 64 && y < ROOM_H);
+    assert(overlay->texel[sim_tile(67, y)][sim_index(67, y)] == BLOOD_INK);
+    assert(overlay->texel[sim_tile(67, y + 2)][sim_index(67, y + 2)] == BLOOD_EDGE);
+    assert(overlay->texel[sim_tile(66, y + 2)][sim_index(66, y + 2)] >= GRAIN_BASE);
+    assert(overlay->texel[sim_tile(83, y)][sim_index(83, y)] >= GRAIN_BASE);
+    free(view);
+    free(overlay);
     rigid_close(w);
 }
 
@@ -88,21 +148,24 @@ int main(void) {
     particle_step(w, p, 1);
     assert(!p->count && w->transfers.spills == 1);
 
-    // All three particles cross the same background beam. Only sand lands on it.
+    // All four particles cross the same background beam. Only sand lands on it.
     memset(w->cells, AIR, CELLS);
     assert(sim_restore(w, 0, 0));
     assert(rigid_spawn(w, (Input){64, 64, SPAWN_BEAM, 2, 1, BACKGROUND_PROP}));
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 4; ++i)
         p->items[i] = (Drop){i + 1, 64 + i, 60, 0, 8, GRAIN + i, 0};
-    p->count = 3;
-    particle_step(w, p, 3);
-    assert(p->count == 2 && sim_at(w, 64, 62) == GRAIN);
-    assert(p->items[0].y == 68 && p->items[1].y == 68);
+    p->count = 4;
+    particle_step(w, p, 4);
+    assert(p->count == 3 && sim_at(w, 64, 62) == GRAIN);
+    assert(p->items[0].y == 68 && p->items[1].y == 68 && p->items[2].y == 68);
     p->count = 0;
     rigid_close(w);
 
-    layers(w, p, -1);
-    layers(w, p, 1);
+    layers(w, p, -1, false);
+    layers(w, p, 1, false);
+    layers(w, p, -1, true);
+    layers(w, p, 1, true);
+    blood_impacts(w, p);
     adjacent_wall(w, p, false);
     adjacent_wall(w, p, true);
     memset(w->cells, ROCK, CELLS);

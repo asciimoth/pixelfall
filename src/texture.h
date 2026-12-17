@@ -6,8 +6,27 @@
 // Indexed pixel art. Zero means use the material's normal color.
 // The upper half of the byte addresses the repeating 16 x 8 grain pattern.
 enum { HOUSE_W = 56, HOUSE_H = 48, SPRAY_W = 13, SPRAY_H = 11, GRAIN_BASE = 128 };
+enum { BLOOD_INK = 'K', BLOOD_EDGE = 'k' };
+enum {
+    STAIN_RADIUS = 3,
+    STAIN_SIDE = 2 * STAIN_RADIUS + 1,
+    STAIN_PIXELS = STAIN_SIDE * STAIN_SIDE
+};
+typedef struct {
+    int x, y;
+} StainPixel;
 enum { BRUSH_INK = 'C', BRUSH_RGB = 0x38f5eb };
 typedef enum { TEXTURE_GRAIN, TEXTURE_BARREL } PropTexture;
+
+static inline uint32_t texture_noise(uint32_t x, uint32_t y) {
+    uint32_t v = x * 32531u + y * 9176u;
+    v = (v ^ (v >> 13)) * 2654435761u;
+    return v ^ (v >> 16);
+}
+
+// Return the number of edge pixels around an in-bounds hit, clipped to the
+// room or the prop's original local bounds. The caller checks the material.
+int texture_splatter(int x, int y, int width, int height, StainPixel pixels[STAIN_PIXELS]);
 
 // Local pixel coordinates must be inside the original, uncut bounds.
 // The fixed spray stencil returns zero for transparent pixels.

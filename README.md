@@ -47,18 +47,23 @@ or oil.
 Press **F** to toggle free flight. Use **WASD** to fly and release the keys to
 hover, even underwater. Rock, wood, sand and the room edges still block
 movement. Fire and embers turn your player orange in either mode. **DMG** counts
-ticks of contact, up to 65,535.
+ticks of contact, up to 65,535. Each point of damage sprays a drop of blood.
+Blood flows and puts out fires like water. Red blood particles and blue water
+particles gradually mix by swapping places with their neighbors. Blood leaves
+red stains on rock and foreground props. Stains move with props when you throw
+or cut them.
 
 Click a tool on the toolbar. Use its **\<** and **>** arrows or scroll over it
 to browse more tools. Press **Tab** or **Shift+Tab** to select the next or
 previous tool across pages. **1** through **9** select the numbered tools from
 any page. For brushes, use **1** sand, **2** water, **3** rock, **4** wood,
-**5** fire or **6** oil. Oil floats on water. Pour more water on top and it
-sinks through the oil, then spreads beneath it. Light the oil with fire to start
-a chain reaction. Each blast can ignite nearby oil for the next tick. Hold the
-left button to paint, the right to erase. Scroll over the room to resize the
-brush. **Space** cuts a circle of radius 16 when the cursor is in the room. Try
-it at each end of the wooden gate under the center tank. **Esc** quits. Run
+**5** fire or **6** oil. Select **BLOOD** on the second toolbar page to pour
+blood. Oil floats on water. Pour more water on top and it sinks through the oil,
+then spreads beneath it. Light the oil with fire to start a chain reaction. Each
+blast can ignite nearby oil for the next tick. Hold the left button to paint,
+the right to erase. Scroll over the room to resize the brush. **Space** cuts a
+circle of radius 16 when the cursor is in the room. Try it at each end of the
+wooden gate under the center tank. **Esc** quits. Run
 `build/pixelfall --hourglass` for the original demo.
 
 The viewer needs a Wayland or X11 session and a Vulkan driver. Use
@@ -240,12 +245,13 @@ hooks, and runs these tests without a physical display or GPU.
   edits, floating, flight, digging, cuts after resizing, edits at shutdown, demo
   controls and read-only playback under Xvfb with Lavapipe and Vulkan
   validation. It also checks a peer using Paint and Spray on a barrel and rock,
-  placing a box, blocked placements, a third player joining and editing after
-  placement, lifting a beam and placing a boat. Inspect screenshots and logs in
-  `build/`, including `room.png`, `join.png`, `blocked.png`, `barrel.png`,
-  `spray.png`, `paint.png`, `join-box.png`, `background.png`,
-  `background-water.png`, `background-grab.png`, `background-lift.png`,
-  `grab-ready.png`, `grab.png`, `boat-preview.png` and `replay-window.log`.
+  pouring blood, placing a box, blocked placements, a third player joining and
+  editing after placement, lifting a beam and placing a boat. Inspect
+  screenshots and logs in `build/`, including `room.png`, `join.png`,
+  `blocked.png`, `barrel.png`, `spray.png`, `paint.png`, `blood-brush.png`,
+  `join-box.png`, `background.png`, `background-water.png`,
+  `background-grab.png`, `background-lift.png`, `grab-ready.png`, `grab.png`,
+  `boat-preview.png` and `replay-window.log`.
 - `make test-probe` compares the standalone
   [replication probe](docs/pixelfall-probe.c) with its expected digests.
 

@@ -44,7 +44,9 @@ static void motion(World *w) {
         assert(sim_step(w, &f, false));
         assert(p->grounded && p->x == (ROOM_W - PLAYER_W) * SUBCELL);
         assert(p->burning && p->damage == UINT16_MAX);
+        assert(w->transfers.ejected == (t == 6));
     }
+    rigid_close(w);
 }
 
 static void dune(World *w) {
@@ -447,6 +449,7 @@ int main(void) {
     kick_box(&s->world, true, -1);
     kick_loose(&s->world, GRAIN);
     kick_loose(&s->world, WATER);
+    kick_loose(&s->world, BLOOD);
     kick_loose(&s->world, OIL);
     kick_sand_face(&s->world);
     kick_sand_slope(&s->world);

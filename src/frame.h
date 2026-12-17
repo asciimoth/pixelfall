@@ -39,7 +39,8 @@ typedef enum {
     SPAWN_BARREL,
     SPRAY,
     PAINT,
-    PAINT_END
+    PAINT_END,
+    POUR_BLOOD
 } Tool;
 
 static inline bool frame_places_prop(Tool tool) {

@@ -92,7 +92,7 @@ static int submerged(const World *w, const Player *p) {
             next = bottom;
         int water = 0;
         for (int x = left; x < left + PLAYER_W; ++x)
-            water += sim_at(w, x, row) == WATER;
+            water += sim_is_water(sim_at(w, x, row));
         if (2 * water >= PLAYER_W)
             depth += next - top;
         top = next;

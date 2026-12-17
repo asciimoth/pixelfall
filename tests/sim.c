@@ -223,6 +223,225 @@ static void layers(World *w, World *other) {
     }
 }
 
+// Water and blood share pressure across the divider. Compare the whole
+// flow with plain water while conserving each liquid under a layer of oil.
+static void mixed_pool(World *w, World *plain) {
+    memset(w, 0, sizeof *w);
+    memset(plain, 0, sizeof *plain);
+    for (int y = 32; y <= 72; ++y)
+        for (int x = 48; x <= 80; ++x) {
+            uint8_t c = AIR;
+            if (x == 48 || x == 80 || (x == 64 && y < 68) || y == 72)
+                c = ROCK;
+            else if (y >= (x < 64 ? 44 : 64))
+                c = (x + y) % 2 ? WATER : BLOOD;
+            else if (x < 64 && y >= 40)
+                c = OIL;
+            CELL(w, x, y) = c;
+            CELL(plain, x, y) = sim_physics(c);
+        }
+    assert(sim_restore(w, 1, 0) && sim_restore(plain, 1, 0));
+    int blood = total(w, BLOOD), water = total(w, WATER);
+    for (int t = 1; t <= 80; ++t) {
+        Frame f = {.tick = t};
+        assert(sim_step(w, &f, false) && sim_step(plain, &f, false));
+        assert(total(w, BLOOD) == blood && total(w, WATER) == water);
+        for (int y = 32; y <= 72; ++y)
+            for (int x = 48; x <= 80; ++x) {
+                uint8_t c = CELL(w, x, y);
+                assert(sim_physics(c) == CELL(plain, x, y));
+            }
+    }
+    assert(CELL(w, 70, 60) != AIR);
+}
+
+// A sealed tank straddles a tile corner. Track one drop in a column to
+// check step length, one across a seam, and one isolated by oil.
+static void blood_diffusion(World *w, World *full) {
+    memset(w->cells, ROCK, CELLS);
+    for (int y = 60; y < 68; ++y)
+        for (int x = 58; x < 70; ++x)
+            CELL(w, x, y) = x < 64 ? BLOOD : WATER;
+    for (int y = 56; y < 72; ++y)
+        CELL(w, 128, y) = WATER;
+    int drop = 64;
+    CELL(w, 128, drop) = BLOOD;
+    CELL(w, 256, 63) = WATER;
+    CELL(w, 256, 64) = BLOOD;
+    CELL(w, 44, 63) = WATER;
+    CELL(w, 45, 63) = OIL;
+    CELL(w, 46, 63) = BLOOD;
+    assert(sim_restore(w, 1, 0));
+    *full = *w;
+    bool moved = false, spread = false;
+    int crossings = 0;
+    for (int t = 1; t <= 240; ++t) {
+        Frame f = {.tick = t};
+        uint8_t top = CELL(w, 256, 63);
+        assert(sim_step(w, &f, false) && sim_step(full, &f, true));
+        assert(w->digest == full->digest);
+        assert(total(w, BLOOD) == 51 && total(w, WATER) == 65);
+        assert(!w->transfers.converted && !w->transfers.added && !w->transfers.removed);
+        assert(CELL(w, 44, 63) == WATER && CELL(w, 45, 63) == OIL && CELL(w, 46, 63) == BLOOD);
+        int previous = drop;
+        for (int y = 56; y < 72; ++y)
+            if (CELL(w, 128, y) == BLOOD)
+                drop = y;
+        assert(abs(drop - previous) <= 1);
+        moved |= drop != previous;
+        crossings += CELL(w, 256, 63) != top;
+        assert(CELL(w, 256, 63) != CELL(w, 256, 64));
+        for (int y = 60; y < 68; ++y)
+            spread |= CELL(w, 66, y) == BLOOD;
+    }
+    assert(moved && crossings >= 2 && spread);
+}
+
+// An evenly mixed pool should stay balanced. Resolving competing moves
+// in scan order used to push the blood toward the lower right corner.
+static void balanced_pool(World *w) {
+    memset(w->cells, AIR, CELLS);
+    for (int y = ROOM_H - TILE; y < ROOM_H; ++y) {
+        for (int x = 0; x < TILE; ++x)
+            CELL(w, x, y) = (x + y) % 2 ? WATER : BLOOD;
+        CELL(w, TILE, y) = ROCK;
+    }
+    assert(sim_restore(w, 1, 0));
+    for (int t = 1; t <= 1200; ++t)
+        assert(sim_step(w, &(Frame){.tick = t}, false));
+    int quadrants[4] = {0};
+    for (int y = ROOM_H - TILE; y < ROOM_H; ++y)
+        for (int x = 0; x < TILE; ++x)
+            if (CELL(w, x, y) == BLOOD)
+                ++quadrants[(y >= ROOM_H - TILE / 2) * 2 + (x >= TILE / 2)];
+    for (int i = 0; i < 4; ++i)
+        assert(abs(quadrants[i] - TILE * TILE / 8) < TILE);
+}
+
+// All tiles stay eligible. Check the interior of each one so a swap over
+// a seam counts only toward the tile that initiated it.
+static void busy_pool(World *w, World *full) {
+    for (int y = 0; y < ROOM_H; ++y)
+        for (int x = 0; x < ROOM_W; ++x)
+            CELL(w, x, y) = x % 2 ? BLOOD : WATER;
+    assert(sim_restore(w, 17, 0));
+    *full = *w;
+    bool seen[TILES] = {0};
+    for (int t = 1; t <= 80; ++t) {
+        Frame f = {.tick = t};
+        assert(sim_step(w, &f, false));
+        int changed = 0;
+        for (int i = 0; i < TILES; ++i) {
+            for (int j = 1; j < TILE - 1; ++j) {
+                int first = j * TILE + 1;
+                if (memcmp(&w->cells[i][first], &full->cells[i][first], TILE - 2)) {
+                    seen[i] = true;
+                    ++changed;
+                    break;
+                }
+            }
+        }
+        assert(changed <= MIX_TILES);
+        if (t % 2)
+            assert(!changed);
+        assert(sim_step(full, &f, true) && w->digest == full->digest);
+        assert(total(w, BLOOD) == CELLS / 2 && total(w, WATER) == CELLS / 2);
+    }
+    for (int i = 0; i < TILES; ++i)
+        assert(seen[i]);
+
+    // The first opening beyond a full span allows a diagonal fall.
+    sim_write(w, 64, 64, AIR);
+    sim_write(full, 64, 64, AIR);
+    for (int t = 81; t <= 85; ++t) {
+        Frame f = {.tick = t};
+        assert(sim_step(w, &f, false) && sim_step(full, &f, true));
+        assert(w->digest == full->digest && sim_is_water(CELL(w, 64, 64)));
+    }
+}
+
+// Overlap hits across a tile corner. The same wall should have the same
+// speckles regardless of the tick or the order of contacts.
+static void stain_pattern(World *w, World *other) {
+    memset(w, 0, sizeof *w);
+    memset(other, 0, sizeof *other);
+    other->tick = 70;
+    for (int y = 63; y <= 67; ++y)
+        for (int x = 50; x <= 78; ++x)
+            CELL(w, x, y) = CELL(other, x, y) = ROCK;
+    for (int x = 54; x <= 74; ++x) {
+        sim_stain(w, x, 63);
+        sim_stain(other, 128 - x, 63);
+    }
+    assert(!memcmp(w->wall, other->wall, CELLS));
+    int speckles = 0;
+    for (int x = 54; x <= 74; ++x) {
+        assert(w->wall[sim_tile(x, 63)][sim_index(x, 63)] == BLOOD_INK);
+        speckles += w->wall[sim_tile(x, 65)][sim_index(x, 65)] == BLOOD_EDGE;
+        assert(!w->wall[sim_tile(x, 67)][sim_index(x, 67)]);
+    }
+    assert(speckles > 0 && speckles < 21);
+}
+
+static void stain_budget(World *w) {
+    memset(w, 0, sizeof *w);
+    for (int x = 0; x < ROOM_W; ++x) {
+        CELL(w, x, 63) = BLOOD;
+        CELL(w, x, 64) = ROCK;
+    }
+    assert(sim_restore(w, 1, 0));
+    assert(sim_step(w, &(Frame){.tick = 1}, false));
+    int centers = 0, first = ROOM_W, last = -1;
+    for (int x = 0; x < ROOM_W; ++x) {
+        if (w->wall[sim_tile(x, 64)][sim_index(x, 64)] == BLOOD_INK) {
+            if (!centers)
+                first = x;
+            last = x;
+            ++centers;
+        }
+        assert(CELL(w, x, 63) == BLOOD && CELL(w, x, 64) == ROCK);
+    }
+    assert(centers == STAIN_LIMIT && last - first > 2 * TILE);
+    // Settled blood sleeps, even if the previous tick exhausted the budget.
+    assert(sim_step(w, &(Frame){.tick = 2}, false));
+    assert(!w->stains);
+    // A newly built wall wakes a contact across the tile boundary.
+    sim_write(w, 0, 64, AIR);
+    assert(!w->wall[sim_tile(0, 64)][sim_index(0, 64)]);
+    sim_write(w, 0, 64, ROCK);
+    assert(sim_step(w, &(Frame){.tick = 3}, false));
+    assert(w->wall[sim_tile(0, 64)][sim_index(0, 64)] == BLOOD_INK);
+    assert(sim_step(w, &(Frame){.tick = 4}, false) && !w->stains);
+    sim_write(w, 0, 64, AIR);
+    assert(!w->wall[sim_tile(0, 64)][sim_index(0, 64)]);
+
+    // Moving blood wakes a previously dry wall and settles beside it.
+    memset(w->cells, AIR, CELLS);
+    CELL(w, 63, 62) = BLOOD;
+    CELL(w, 64, 63) = ROCK;
+    for (int x = 61; x <= 64; ++x)
+        CELL(w, x, 64) = ROCK;
+    assert(sim_restore(w, 1, 0));
+    assert(sim_step(w, &(Frame){.tick = 1}, false));
+    assert(CELL(w, 63, 63) == BLOOD && w->stains == 2);
+    assert(w->wall[sim_tile(64, 63)][sim_index(64, 63)] == BLOOD_INK);
+    assert(sim_step(w, &(Frame){.tick = 2}, false) && !w->stains);
+}
+
+// Work triggered by every other tick must still reach both halves of a
+// batch of eight changed rows. Space them beyond the splatter radius.
+static void periodic_stains(World *w) {
+    memset(w->cells, ROCK, CELLS);
+    assert(sim_restore(w, 1, 0));
+    for (int t = 1; t <= 32; ++t) {
+        for (int y = 4; y < TILE; y += 8)
+            sim_write(w, 24, y, t % 2 ? AIR : BLOOD);
+        assert(sim_step(w, &(Frame){.tick = t}, false));
+    }
+    for (int y = 4; y < TILE; y += 8)
+        assert(w->wall[0][sim_index(24, y + 1)] == BLOOD_INK);
+}
+
 static void floating_wood(World *w, World *other) {
     // Two planks approach the same interface from opposite sides. The
     // third sinks to the floor in pure oil. Leave a one-cell notch in
@@ -407,6 +626,13 @@ int main(void) {
     capped_tanks(w, 16);
     capped_tanks(w, 24);
     layers(w, other);
+    mixed_pool(w, other);
+    blood_diffusion(w, other);
+    balanced_pool(w);
+    busy_pool(w, other);
+    stain_pattern(w, other);
+    stain_budget(w);
+    periodic_stains(w);
     floating_wood(w, other);
     sinking_sheet(w);
     memset(w->cells, 0, CELLS);

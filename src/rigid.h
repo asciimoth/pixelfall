@@ -52,7 +52,7 @@ static inline bool rigid_filled(PropShape shape, int x, int y) {
 // Placement checks use the same grid rules in the viewer and the solver.
 // The caller checks overlap with other props separately.
 static inline bool rigid_can_place(PropShape shape, uint8_t cell) {
-    return cell == AIR || (shape.background && (cell == WATER || cell == OIL));
+    return cell == AIR || (shape.background && sim_is_liquid(cell));
 }
 
 // Blocked placements are no-ops. False on solver setup or storage failure.
@@ -107,6 +107,8 @@ void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay);
 // an open solver and a nonzero palette index. Hidden or absent pixels are skipped.
 // False if allocating the first private copy fails. Stop the session.
 bool rigid_paint(World *w, int x, int y, uint8_t texel);
+// Mark a foreground contact on the current mask. Ignore cosmetic allocation failure.
+void rigid_stain(World *w, int x, int y);
 void rigid_edit(World *w, int x, int y, Tool tool);
 void rigid_cut(World *w, int x, int y, int radius);
 // Mirror in-bounds changes to sand and solid terrain before the next solve.
@@ -118,6 +120,8 @@ bool rigid_prepare(World *w, const Frame *frame);
 // Kick from a spawned player slot, using the prepared prop coverage if present.
 // False on solver setup or particle storage failure.
 bool rigid_kick(World *w, int slot, bool facing_left);
+// Launch one drop from a damaged player. False on solver setup or particle storage failure.
+bool rigid_bleed(World *w, int slot);
 bool rigid_step(World *w);
 uint64_t rigid_digest(const World *w);
 
