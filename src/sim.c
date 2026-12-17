@@ -29,7 +29,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 37;
+    uint64_t hash = 38;
     const unsigned config[] = {ROOM_W,     ROOM_H,    TILE,          HZ,           PLAYERS,
                                MAX_RADIUS, EMBER,     SMOKE,         NEW_SMOKE,    FIRE,
                                NEW_FIRE,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL,

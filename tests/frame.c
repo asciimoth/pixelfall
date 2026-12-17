@@ -52,6 +52,9 @@ int main(void) {
     fixture((Frame){2, {{64, 32, POUR_BLOOD, DEFAULT_RADIUS, 1, 0}}}, blood, sizeof blood);
     blood[15] = 0;
     fixture((Frame){2, {{64, 32, POUR_BLOOD, DEFAULT_RADIUS, 0, 0}}}, blood, sizeof blood);
+    prop[13] = 24;
+    fixture((Frame){2, {{64, 32, SPAWN_FIR, MAX_RADIUS, 4, MOVE_DOWN}}}, prop, sizeof prop);
+    assert(!frame_valid_slot((Input){.radius = 1, .tool = SPAWN_FIR}));
     uint8_t kick[] = {3, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, 18, 6, 4, 0, 0, 0, 1};
     fixture((Frame){3, {{64, 32, KICK, DEFAULT_RADIUS, 4, WALK_LEFT}}}, kick, sizeof kick);
     assert(!frame_valid_slot((Input){64, 32, POUR_WATER, 1, 1, BACKGROUND_PROP}));

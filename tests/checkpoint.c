@@ -53,6 +53,27 @@ static void advance(Session *host, Session *peer) {
     assert(!memcmp(a->overlay.texel, b->overlay.texel, CELLS));
 }
 
+static void rooted_fir(Session *host, Session *peer) {
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    assert(session_input(host, 0, (Input){430, 210, SPAWN_FIR, DEFAULT_RADIUS, 1, 0}));
+    assert(session_seal(host));
+    join_room(host, peer);
+    assert(session_input(host, 0, (Input){430, 180, PAINT, 2, 2, 0}));
+    advance(host, peer);
+    assert(session_input(host, 0, (Input){430, 203, ERASE, 2, 3, 0}));
+    advance(host, peer);
+    assert(rigid_stats(&host->world).bodies == 2);
+    join_room(host, peer);
+    PieceInfo stump, crown;
+    assert(rigid_piece(&peer->world, 0, &stump) && stump.anchored);
+    assert(rigid_piece(&peer->world, 1, &crown) && !crown.anchored);
+    for (int i = 0; i < 60; ++i)
+        advance(host, peer);
+    rigid_close(&host->world);
+    rigid_close(&peer->world);
+}
+
 static void shared_barrels(Session *host, Session *peer) {
     session_init(host, ROOM_SEED);
     session_init(peer, ROOM_SEED);
@@ -498,6 +519,7 @@ static void breaking_beam(Session *host, Session *peer) {
 int main(void) {
     Session *host = malloc(sizeof *host), *peer = malloc(sizeof *peer);
     assert(host && peer);
+    rooted_fir(host, peer);
     shared_barrels(host, peer);
     cropped_art(host, peer);
     hidden_art(host, peer);

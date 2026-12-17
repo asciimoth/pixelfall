@@ -315,6 +315,7 @@ static void usage(FILE *file) {
         "  --loss-test  Drop selected host updates to exercise repair.\n"
         "  Click a toolbar tool or press 1 through 9 for shortcuts.\n"
         "  Use the toolbar arrows or scroll over it for more tools, including Box and Barrel.\n"
+        "  Click with Fir to pin its base in the background. Erase across the trunk to fell it.\n"
         "  Select Spray and click to stamp graffiti on rock, wood or a prop.\n"
         "  Select Paint and drag to color rock, wood or props. Scroll to resize the brush.\n"
         "  Tab selects the next tool and Shift+Tab selects the previous tool.\n"

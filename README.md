@@ -128,6 +128,17 @@ prop before the fire can spread.
 1. Drag and release while moving to throw. Hold still first for a gentle drop.
    Try cutting a beam with **Space** and throwing the pieces separately.
 
+## Plant and cut firs
+
+Select **FIR** on the second toolbar page. Scroll to resize the tree, then
+left-click where you want the base of the trunk. Firs always grow upward in the
+background. You can walk through them, paint them or set them on fire.
+
+For a clean cut, scroll down to a small brush and **right-drag** across the bare
+trunk. Any wood still connected to the original bottom row stays fixed, even if
+you dig away the ground. The severed top falls as a separate background prop.
+Grab it with the **middle mouse button** to swing or throw it.
+
 ## Share the room
 
 Build with `make build` on each machine using the same revision. The host runs
@@ -207,7 +218,7 @@ writing. Pixelfall waits up to 2.5 seconds for confirmation of pending edits,
 jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
-Use the same build for recording and playback. The current rules revision is 28.
+Use the same build for recording and playback. The current rules revision is 38.
 Recordings from earlier revisions will not load. Recording version 2 selects the
 ordinary room and version 3 selects the beam. Playback is read-only. **F3**
 toggles the metrics and **Esc** exits. Replay stops at the first mismatch. Add
@@ -257,11 +268,11 @@ hooks, and runs these tests without a physical display or GPU.
   edits, floating, flight, digging, cuts after resizing, edits at shutdown, demo
   controls and read-only playback under Xvfb with Lavapipe and Vulkan
   validation. It also checks a peer using Paint and Spray on a barrel and rock,
-  pouring blood, placing a box, blocked placements, a third player joining and
-  editing after placement, lifting a beam and placing a boat. Inspect
-  screenshots and logs in `build/`, including `room.png`, `join.png`,
+  pouring blood, planting a fir, placing a box, blocked placements, a third
+  player joining and editing after placement, lifting a beam and placing a boat.
+  Inspect screenshots and logs in `build/`, including `room.png`, `join.png`,
   `blocked.png`, `barrel.png`, `spray.png`, `paint.png`, `blood-brush.png`,
-  `join-box.png`, `background.png`, `background-water.png`,
+  `join-fir.png`, `join-box.png`, `background.png`, `background-water.png`,
   `background-grab.png`, `background-lift.png`, `grab-ready.png`, `grab.png`,
   `boat-preview.png` and `replay-window.log`.
 - `make test-probe` compares the standalone

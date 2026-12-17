@@ -939,7 +939,58 @@ static void continuation(void) {
     release(w);
 }
 
+static void firs(void) {
+    World *w = empty();
+    for (int r = 1; r <= MAX_RADIUS; ++r) {
+        Input in = {32 * r, 100, SPAWN_FIR, r, 1, 0};
+        PropShape shape = rigid_shape(in);
+        PropRect b = shape.bounds;
+        assert(b.y + b.height - 1 == in.y && b.x + b.width / 2 == in.x);
+        assert(rigid_spawn(w, in));
+        PieceInfo fir = piece(w, r - 1);
+        assert(fir.anchored && fir.background && !fir.awake);
+        assert(rigid_at(w, in.x, b.y) == WOOD && rigid_at(w, in.x, in.y) == WOOD);
+        assert(!rigid_foreground_at(w, in.x, in.y) && !rigid_at(w, b.x, b.y));
+        // A clean slice through the bare trunk must leave exactly two
+        // components, even at scales that skip rows of the source art.
+        for (int x = b.x; x < b.x + b.width; ++x)
+            rigid_edit(w, x, in.y - 5, ERASE);
+    }
+    RigidStats stats = step(w, (Input){0});
+    assert(stats.bodies == 2 * MAX_RADIUS && stats.awake == MAX_RADIUS);
+    for (int i = 0; i < MAX_RADIUS; ++i) {
+        PieceInfo stump = piece(w, i), crown = piece(w, MAX_RADIUS + i);
+        assert(stump.anchored && stump.id == (unsigned)i + 1 && !stump.vy);
+        assert(!crown.anchored && crown.background && crown.vy > 0 && crown.pixels > stump.pixels);
+    }
+    release(w);
+}
+
+static void last_root(void) {
+    World *w = empty();
+    Input in = {64, 90, SPAWN_FIR, MAX_RADIUS, 1, 0};
+    step(w, in);
+    PieceInfo tree = piece(w, 0);
+    for (int x = 52; x <= 76; ++x)
+        if (x != in.x)
+            rigid_edit(w, x, in.y, ERASE);
+    assert(step(w, (Input){0}).bodies == 1);
+    assert(piece(w, 0).anchored && piece(w, 0).y == tree.y);
+    // Burning the last anchor releases the entire surviving tree.
+    rigid_edit(w, in.x, in.y, IGNITE);
+    for (int i = 0; i < NEW_FIRE - FIRE; ++i) {
+        step(w, (Input){0});
+        assert(piece(w, 0).anchored && piece(w, 0).y == tree.y);
+    }
+    assert(step(w, (Input){0}).bodies == 1);
+    PieceInfo free_tree = piece(w, 0);
+    assert(!free_tree.anchored && free_tree.vy > 0 && free_tree.y > tree.y);
+    release(w);
+}
+
 int main(void) {
+    firs();
+    last_root();
     seams();
     background_contacts();
     background_liquid(WATER);

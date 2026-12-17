@@ -355,6 +355,18 @@ its original width × height material mask. Allocate all children before
 rebuilding a body. Compaction preserves ID order. Local saves copy the live
 pieces and rebind their shared images on restore.
 
+**Anchored firs.** The placement coordinate is the bottom center. Firs
+range from 15 × 35 to 25 × 80 cells and always occupy the background.
+Sample the indexed fir image at local cell centers. Every opaque pixel,
+including the needles, starts as wood. Painting changes only its color.
+Each original bottom-row pixel pins the component containing it to the
+room. Since fragments keep their original coordinates, a component's
+occupied bounds tell us whether it still reaches that row. This avoids
+storing a second set of coordinates or creating a joint per root.
+Use a static body for each rooted component. Kicks can chip it, but it
+cannot be grabbed. Cutting or burning the last connection creates a
+dynamic body at the same pose. Landing cannot reattach a free piece.
+
 **Barrel contents.** The room seed, spawn tick and piece ID select water,
 oil or blood. Count ten liquid units per occupied pixel at placement. The
 reservoir contributes to material accounting without changing the wood
@@ -438,8 +450,9 @@ struck pixel once, rebuild damaged masks, refresh the contact digest and
 recheck support. Restoring a checkpoint reads contacts without applying
 damage again.
 
-**Background props.** A placement carries the layer in bit 5 of the controls
-byte. Each piece keeps that flag through fracture, hashing and checkpoints.
+**Background props.** Bit 5 of the controls byte requests the background
+layer for props that allow a choice. Each piece keeps its layer through
+fracture, hashing and checkpoints.
 Background fixtures accept only the terrain category in Box2D. They share
 the existing wall and supported sand geometry. Stamp foreground pieces first,
 then background pieces, each in ID order. This gives each cell one owner for
@@ -454,7 +467,7 @@ a prop from painted grid wood when previewing a background placement.
 A background pixel leaves the air or water in the grid so the viewer can
 tint the wood and preserve the waterline.
 Water allows grabbing through it. Oil hides the prop and blocks grabs.
-Grab mode outlines available props, excluding grid wood and held pieces.
+Grab mode skips grid wood, rooted pieces and props already held.
 Placement previews hatch occupied cells inside the proposed mask, ignoring
 drops drawn over air and leaving the hollow portion of a boat clear. Both
 cues use the displayed tick. The host checks the actual placement or grab
@@ -553,8 +566,9 @@ Rebuild coverage against the last solved rows on restore. If a rotating tip
 overlapped wood that just ignited, that cell still belongs to the terrain
 until the next tick.
 Dry pixels expire after 60 ticks. Flood-fill in row-major
-seed order using four neighbors. The largest piece keeps its ID, with the
-first seed winning ties. Others get increasing IDs. Refit horizontal runs
+seed order using four neighbors. The largest rooted piece keeps its ID.
+If none is rooted, the largest piece keeps it. The first seed wins ties.
+Others get increasing IDs. Refit horizontal runs
 extended down through complete rows, update mass and inertia, and sample the
 parent's point velocity at each new center of mass.
 
@@ -659,7 +673,7 @@ cells it occupied last tick. A touching piece remains a barrier even where
 both masks cover the same liquid pool. A full cavity retains the drop for
 retry. New drops wait until the next tick. The per-tick ledger separates
 additions, removals, conversions, ejections, landings and spill searches.
-Movement and timer decrements are neutral. Masks hold up to 128 × 16 cells.
+Movement and timer decrements are neutral. Masks hold up to 2,048 cells.
 The prototype allows 16,384 airborne particles and 4,096 contact candidates
 per piece. Exceeding these limits stops the session before publication.
 
@@ -719,10 +733,10 @@ solved terrain rows, dirty flags, airborne particles, piece masks, prop art
 and the Box2D image. Pixelfall fields
 use explicit little-endian encodings. Body references keep the solver index
 and generation. On load we substitute the new solver's world slot, verify
-terrain origins and check that each piece has its own dynamic body. The
-client rebuilds caches and coverage in a separate world and checks its digest
-before publishing the view. It sends READY only if the checkpoint also meets
-the requested tick limit.
+terrain origins and check that each piece has its own body of the type
+required by its surviving mask. The client rebuilds caches and coverage in
+a separate world and checks its digest before publishing the view.
+It sends READY only if the checkpoint also meets the requested tick limit.
 
 The Box2D image requires a trusted host and the same build. The checksum
 detects corruption but cannot authenticate the sender. The uncompressed
@@ -860,7 +874,7 @@ The old coverage layer in step 4 is a proposed simplification of Purho’s lift-
 
 Use a pinned [Box2D C release](https://github.com/erincatto/box2d/releases) with the [3.2 snapshot API](https://box2d.org/documentation/group__snapshot.html) available for evaluation. Start with a single world and one solver worker. Choose a fixed world scale, e.g. 16 cells per metre, and test the minimum viable feature size. Route tiny components into particles. The first prototype needs a rectangle and a cut through its middle. Merged rectangles are simple collision shapes for this case.
 
-- **Fracture.** Flood-fill the remaining local mask. Order components by their first occupied local coordinate. Retain the old ID on the largest piece, with a fixed tie-break. Assign other IDs monotonically. Recompute mass, centroid and inertia. A fragment starts with parent angular velocity and linear velocity `v_parent + ω × (centre_fragment − centre_parent)`, before any explicit impulse. Reattach or drop constraints by the surviving local anchor. Test material accounting and momentum separately.
+- **Fracture.** Flood-fill the remaining local mask. Order components by their first occupied local coordinate. Retain the old ID on the largest rooted piece if any, otherwise the largest piece, with a fixed tie-break. Assign other IDs monotonically. Recompute mass, centroid and inertia. A fragment starts with parent angular velocity and linear velocity `v_parent + ω × (centre_fragment − centre_parent)`, before any explicit impulse. Reattach or drop constraints by the surviving local anchor. Test material accounting and momentum separately.
 - **General shapes.** Later trace contours with a fixed policy for diagonals and holes, simplify with a bounded tolerance, triangulate the filled region, then merge convex pieces within solver limits. Preserve the unsimplified material mask. Use neighbor samples and one owner per shared terrain edge. [Slow Rush’s contour experiments](https://www.slowrush.dev/news/bridging-physics-worlds/) show why this needs real collision tests.
 - **Rasterization.** Use fixed rounding for quantized pose-to-grid conversion, cell-center tests and stable tie-breaks. Separate what the solver owns from what the grid samples. If several masks cover a cell, resolve coverage by stable ID and log penetration. Never resample an already rotated mask to produce its next pose.
 - **Cache.** Invalidate terrain geometry on a changed solid bit, including support removed beneath sleeping bodies. Wake affected bodies. Keep a conservative fast-motion margin. Fire shading and moving water alone should not remesh terrain. Defer only geometry outside the reachable contact set.

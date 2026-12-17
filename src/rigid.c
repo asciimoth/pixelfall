@@ -20,6 +20,8 @@ enum {
     WIDTH = 128,
     HEIGHT = 16,
     PIXELS = WIDTH * HEIGHT,
+    FIR_BASE_HEIGHT = 32,
+    FIR_GROWTH = 3,
     BARREL_FILL = 10, // Liquid units per pixel of the original mask.
     LEAK_PIECES = 16,
     LEAK_LIMIT = 3,
@@ -314,19 +316,32 @@ static void include_pixel(Piece *p, int local) {
     ++p->pixels;
 }
 
+// Every occupied cell on the original bottom row of a fir is an anchor.
+// Fragments keep their local coordinates, so the surviving bounds tell us
+// whether this connected component still contains any of those cells.
+static bool anchored(const Piece *p) {
+    return p->texture == TEXTURE_FIR && p->bottom == p->height;
+}
+
+static b2BodyType body_type(const Piece *p) {
+    return anchored(p) ? b2_staticBody : b2_dynamicBody;
+}
+
 static void create(Rigid *r, Piece *p, b2WorldTransform pose, b2Vec2 v, float omega) {
     b2BodyDef def = b2DefaultBodyDef();
     def.position = pose.p;
     def.rotation = pose.q;
-    def.type = b2_dynamicBody;
+    def.type = body_type(p);
     p->body = b2CreateBody(r->solver, &def);
     bool solid[PIXELS];
     for (int i = 0; i < p->width * p->height; ++i)
         solid[i] = p->mask[i] != AIR;
     fit(p->body, solid, p->width, p->height, p->background ? BACKGROUND : FOREGROUND);
-    b2Body_UpdateMassFromShapes(p->body);
-    b2Body_SetLinearVelocity(p->body, v);
-    b2Body_SetAngularVelocity(p->body, omega);
+    if (!anchored(p)) {
+        b2Body_UpdateMassFromShapes(p->body);
+        b2Body_SetLinearVelocity(p->body, v);
+        b2Body_SetAngularVelocity(p->body, omega);
+    }
     ++r->stats.builds;
 }
 
@@ -439,11 +454,13 @@ bool rigid_blocks_wake(const World *w, int x, int y, uint8_t material) {
     return p->background ? material == GRAIN : p->surrounding != sim_physics(material);
 }
 
-static bool taken(const State *s, unsigned id) {
+static bool pickable(const State *s, const Piece *p) {
+    if (anchored(p))
+        return false;
     for (int i = 0; i < PLAYERS; ++i)
-        if (s->grips[i].id == id)
-            return true;
-    return false;
+        if (s->grips[i].id == p->id)
+            return false;
+    return true;
 }
 
 // The grab outline and the host's hit test agree on which cells reveal a prop.
@@ -492,7 +509,7 @@ void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
     }
     // Rasterization groups the touched cells by piece.
     unsigned previous = 0;
-    bool pickable = false;
+    bool available = false;
     const uint8_t *art = NULL;
     for (int i = 0; i < r->used; ++i) {
         int pos = r->touched[i], x = pos % ROOM_W, y = pos / ROOM_W;
@@ -503,7 +520,7 @@ void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
             continue;
         if (previous != p->id) {
             previous = p->id;
-            pickable = !taken(&r->state, p->id);
+            available = pickable(&r->state, p);
             // Full-width rows use the same stride as the mask. Only cropped
             // fragments need to convert the local index on each sample.
             if (p->shared)
@@ -513,7 +530,7 @@ void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
             else
                 art = NULL;
         }
-        if (pickable)
+        if (available)
             overlay->pickable[pos / 64] |= UINT64_C(1) << (pos % 64);
         int local = code % PIXELS;
         if (p->background) {
@@ -818,25 +835,37 @@ static void stamp(World *w, enum RasterPass pass) {
 
 PropShape rigid_shape(Input input) {
     int radius = input.radius;
+    if (input.tool == SPAWN_FIR) {
+        int width = 15 + 2 * (radius / 3), height = FIR_BASE_HEIGHT + FIR_GROWTH * radius;
+        return (PropShape){.bounds = {input.x - width / 2, input.y - height + 1, width, height},
+                           .background = true,
+                           .texture = TEXTURE_FIR};
+    }
     int rim = input.tool == SPAWN_BOAT ? (radius + 1) / 2 : 0;
     int width = input.tool == SPAWN_BOX ? radius : 8 * radius;
     int height = rim ? 2 * rim : radius;
     bool barrel = input.tool == SPAWN_BARREL;
     if (barrel) {
-        // Alternate width and height increments within the 16-row mask limit.
+        // Alternate width and height increments.
         width = 6 + (radius + 1) / 2;
         height = 8 + radius / 2;
     }
     return (PropShape){.bounds = {input.x - width / 2, input.y - height / 2, width, height},
                        .background = (input.controls & BACKGROUND_PROP) != 0,
                        .rim = rim,
-                       .barrel = barrel};
+                       .texture = barrel ? TEXTURE_BARREL : TEXTURE_GRAIN};
+}
+
+// Tall firs use the same bounded mask and flood queue as wide beams.
+static bool valid_dimensions(int width, int height, PropTexture texture) {
+    int limit = texture == TEXTURE_FIR ? FIR_BASE_HEIGHT + FIR_GROWTH * MAX_RADIUS : HEIGHT;
+    return width > 0 && width <= WIDTH && height > 0 && height <= limit && width * height <= PIXELS;
 }
 
 static bool fits(const World *w, PropShape shape) {
     PropRect b = shape.bounds;
-    if (b.width <= 0 || b.width > WIDTH || b.height <= 0 || b.height > HEIGHT || b.x < 0 ||
-        b.x > ROOM_W - b.width || b.y < 0 || b.y > ROOM_H - b.height)
+    if (!valid_dimensions(b.width, b.height, shape.texture) || b.x < 0 || b.x > ROOM_W - b.width ||
+        b.y < 0 || b.y > ROOM_H - b.height)
         return false;
     for (int y = 0; y < b.height; ++y)
         for (int x = 0; x < b.width; ++x) {
@@ -891,7 +920,7 @@ static Piece *add(World *w, PropShape shape, float vy, float omega) {
     *p = (Piece){.width = b.width,
                  .height = b.height,
                  .background = shape.background,
-                 .texture = shape.barrel ? TEXTURE_BARREL : TEXTURE_GRAIN};
+                 .texture = shape.texture};
     if (!share_art(r, p)) {
         free(p);
         return NULL;
@@ -905,7 +934,7 @@ static Piece *add(World *w, PropShape shape, float vy, float omega) {
                 p->mask[local] = WOOD;
                 include_pixel(p, local);
             }
-    if (shape.barrel) {
+    if (shape.texture == TEXTURE_BARREL) {
         uint64_t sample = sim_random_word(sim_mix(w->seed, w->tick), p->id);
         p->liquid = WATER + sample % (OIL - WATER + 1);
         p->volume = BARREL_FILL * p->pixels;
@@ -981,14 +1010,21 @@ static Piece *fragment(Rigid *r, const Piece *parent, const int *locals, int cou
     return child;
 }
 
-// Label in first-pixel order. A tie for largest keeps the first component.
+// Prefer a rooted stump to a larger falling crown. Within either group,
+// the largest component wins, with the first pixel breaking ties.
+static bool inherits_id(const Piece *candidate, const Piece *current) {
+    if (anchored(candidate) != anchored(current))
+        return anchored(candidate);
+    return candidate->pixels > current->pixels;
+}
+
 // Retain the local coordinate system across splits, including empty margins.
 static bool fracture(World *w, int index) {
     Rigid *r = w->rigid;
     Piece *p = r->pieces[index];
     int label[PIXELS] = {0}, queue[PIXELS];
     Piece *children[PIXELS + 1];
-    int n = 0, largest = 0, surviving = 0, area = p->width * p->height;
+    int n = 0, keeper = 0, surviving = 0, area = p->width * p->height;
     for (int start = 0; start < area; ++start) {
         if (!p->mask[start] || label[start])
             continue;
@@ -1010,8 +1046,8 @@ static bool fracture(World *w, int index) {
         children[n] = fragment(r, p, queue, tail);
         if (!children[n])
             goto fail;
-        if (!largest || children[n]->pixels > children[largest]->pixels)
-            largest = n;
+        if (!keeper || inherits_id(children[n], children[keeper]))
+            keeper = n;
     }
     // Commit only after every child and its slot are available.
     State *s = &r->state;
@@ -1027,13 +1063,15 @@ static bool fracture(World *w, int index) {
         share += p->volume * child->pixels;
         child->volume = share / surviving;
         share %= surviving;
-        child->id = k == largest ? p->id : ++s->next;
+        child->id = k == keeper ? p->id : ++s->next;
         child->revision = p->revision + 1;
         create(r, child, pose, b2Vec2_zero, omega);
         // Sample v + omega cross offset at the new center of mass.
-        b2Pos center = b2Body_GetWorldCenter(child->body);
-        b2Body_SetLinearVelocity(child->body, b2Body_GetWorldPointVelocity(p->body, center));
-        int slot = k == largest ? index : s->count++;
+        if (!anchored(p)) {
+            b2Pos center = b2Body_GetWorldCenter(child->body);
+            b2Body_SetLinearVelocity(child->body, b2Body_GetWorldPointVelocity(p->body, center));
+        }
+        int slot = k == keeper ? index : s->count++;
         r->pieces[slot] = child;
     }
     for (int i = 0; i < PLAYERS; ++i) {
@@ -1240,7 +1278,7 @@ static void manipulate(World *w, const Frame *frame) {
             continue;
         const Piece *p = r->pieces[code / PIXELS];
         uint8_t cell = w->cells[sim_tile(in.x, in.y)][sim_index(in.x, in.y)];
-        if (visible(p, cell) && !taken(s, p->id)) {
+        if (visible(p, cell) && pickable(s, p)) {
             s->grips[i] = (Grip){p->id, code % PIXELS, in.x, in.y};
             pull(p, s->grips[i]);
         }
@@ -1343,7 +1381,8 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
             if (w->rigid && w->rigid->map[pos]) {
                 int code = w->rigid->map[pos] - 1;
                 Piece *target = w->rigid->pieces[code / PIXELS];
-                kick_piece(w, target, slot, side);
+                if (!anchored(target))
+                    kick_piece(w, target, slot, side);
                 return !damage_piece(w, target, code % PIXELS) || repair(w, BEFORE_STEP);
             }
             for (int i = 0; i < PLAYERS; ++i) {
@@ -1855,7 +1894,8 @@ static bool drip(World *w, int x, int y, uint8_t liquid) {
 // Only missing wood along this fragment's cut face can drip. The tapered
 // corners were never wood, and the far side of a split moves independently.
 static void leak(World *w, Piece *p) {
-    PropShape shape = {.bounds = {.width = p->width, .height = p->height}, .barrel = true};
+    PropShape shape = {.bounds = {.width = p->width, .height = p->height},
+                       .texture = TEXTURE_BARREL};
     uint64_t sample = sim_random_word(sim_mix(w->seed, w->tick), p->id);
     int released = 0, area = p->width * p->height;
     for (int local = 0; local < area; ++local) {
@@ -1956,6 +1996,7 @@ bool rigid_piece(const World *w, int index, PieceInfo *info) {
                         b2Body_GetAngularVelocity(p->body),
                         b2Body_IsAwake(p->body),
                         p->background,
+                        anchored(p),
                         p->liquid,
                         p->volume};
     return true;
@@ -1985,7 +2026,7 @@ RigidStats rigid_stats(const World *w) {
         hash = sim_mix(hash, p->revision);
         hash = sim_mix(hash, p->width);
         hash = sim_mix(hash, p->height);
-        hash = sim_mix(hash, p->background);
+        hash = sim_mix(hash, p->background | (anchored(p) << 1));
         hash = sim_mix(hash, p->draft);
         hash = sim_mix(hash, p->torque);
         if (p->liquid)
@@ -2245,13 +2286,19 @@ static bool decode_body(b2BodyId *body, b2WorldId solver, const uint8_t *data, b
 }
 
 static bool valid_contents(const Piece *p) {
-    if (p->texture != TEXTURE_BARREL)
-        return !p->liquid && !p->volume;
-    // Each radius increment adds one column or one row to the 6 x 8 base.
-    int radius = p->width + p->height - 14;
-    if (!sim_is_liquid(p->liquid) || radius < 1 || radius > MAX_RADIUS)
+    bool barrel = p->texture == TEXTURE_BARREL;
+    if (!barrel && (p->liquid || p->volume))
         return false;
-    PropShape shape = rigid_shape((Input){.tool = SPAWN_BARREL, .radius = radius});
+    if (p->texture == TEXTURE_GRAIN)
+        return true;
+    if (barrel ? !sim_is_liquid(p->liquid) : !p->background)
+        return false;
+    // Barrel sizes grow one column or row at a time. Each fir adds three rows.
+    int radius = barrel ? p->width + p->height - 14 : (p->height - FIR_BASE_HEIGHT) / FIR_GROWTH;
+    if (radius < 1 || radius > MAX_RADIUS)
+        return false;
+    PropShape shape =
+        rigid_shape((Input){.tool = barrel ? SPAWN_BARREL : SPAWN_FIR, .radius = radius});
     if (shape.bounds.width != p->width || shape.bounds.height != p->height)
         return false;
     unsigned original = 0;
@@ -2262,9 +2309,10 @@ static bool valid_contents(const Piece *p) {
             else if (p->mask[y * p->width + x])
                 return false;
         }
+    unsigned capacity = barrel ? BARREL_FILL * original : 0;
     if (!p->revision)
-        return p->pixels == original && p->volume == BARREL_FILL * original;
-    return p->pixels < original && p->volume <= BARREL_FILL * original;
+        return p->pixels == original && p->volume == capacity;
+    return p->pixels < original && p->volume <= capacity;
 }
 
 static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsigned previous,
@@ -2280,8 +2328,7 @@ static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsign
                  .painted = frame_get(data + 28, 2) != 0,
                  .liquid = data[30],
                  .volume = frame_get(data + 31, 2)};
-    if (p->id <= previous || p->id > last || data[26] > 1 || data[27] > TEXTURE_BARREL ||
-        !decode_body(&p->body, solver, data, b2_dynamicBody))
+    if (p->id <= previous || p->id > last || data[26] > 1 || data[27] > TEXTURE_FIR)
         return false;
     int area = p->width * p->height;
     memcpy(p->mask, data + PIECE_HEADER, area);
@@ -2293,7 +2340,7 @@ static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsign
             return false;
         include_pixel(p, j);
     }
-    if (!p->pixels || !valid_contents(p))
+    if (!p->pixels || !valid_contents(p) || !decode_body(&p->body, solver, data, body_type(p)))
         return false;
     int bytes = art_size(p);
     if (bytes != (int)frame_get(data + 28, 2))
@@ -2331,6 +2378,8 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
         b2Pos origin = tile_origin(i), pos = b2Body_GetPosition(t->body);
         if (pos.x != origin.x || pos.y != origin.y)
             return false;
+        // Rooted props are static too. Reserve terrain handles before decoding pieces.
+        b2Body_SetUserData(t->body, t);
         t->dirty = data[8];
         for (int j = 0; j < TILE; ++j)
             t->solid[j] = frame_get(data + 9 + j * 8, 8);
@@ -2367,6 +2416,8 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
             return false;
         b2Body_SetUserData(p->body, p);
     }
+    for (int i = 0; i < TILES; ++i)
+        b2Body_SetUserData(s->terrain[i].body, NULL);
     for (int i = 0; i < count; ++i)
         b2Body_SetUserData(r->pieces[i]->body, NULL);
     for (int i = 0; i < PLAYERS; ++i) {
@@ -2377,8 +2428,8 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
             continue;
         }
         const Piece *p = held_piece(r, g);
-        if (!p || g.local >= p->width * p->height || !p->mask[g.local] || g.x >= ROOM_W ||
-            g.y >= ROOM_H)
+        if (!p || anchored(p) || g.local >= p->width * p->height || !p->mask[g.local] ||
+            g.x >= ROOM_W || g.y >= ROOM_H)
             return false;
         for (int j = 0; j < i; ++j)
             if (s->grips[j].id == g.id)
@@ -2404,8 +2455,8 @@ bool rigid_decode(World *w, const uint8_t *data, size_t size) {
         int width = data[base + 24], height = data[base + 25];
         size_t art = frame_get(data + base + 28, 2);
         size_t bytes = PIECE_HEADER + width * height + art;
-        if (!width || width > WIDTH || !height || height > HEIGHT ||
-            art > (size_t)(width * height) || bytes >= size - base)
+        if (!valid_dimensions(width, height, data[base + 27]) || art > (size_t)(width * height) ||
+            bytes >= size - base)
             return false;
         base += bytes;
     }

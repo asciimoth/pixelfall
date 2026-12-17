@@ -1,14 +1,15 @@
 #include "texture.h"
 
 static const uint32_t palette[256] = {
-    ['#'] = 0x211c33,       ['B'] = 0x46283c,        ['w'] = 0x824038, ['b'] = 0xc36a40,
-    ['r'] = 0x7e293d,       ['R'] = 0xa4373e,        ['o'] = 0xde5140, ['a'] = 0xff824a,
-    ['h'] = 0xffbd68,       ['Y'] = 0xfff6b0,        ['G'] = 0xffb338, ['p'] = 0xf6cd96,
-    ['s'] = 0xc3866c,       ['t'] = 0xffe5ac,        ['l'] = 0xadb6cc, ['m'] = 0x717697,
-    ['d'] = 0x444263,       ['v'] = 0x235454,        ['V'] = 0x428269, ['g'] = 0x96c766,
-    ['S'] = 0xe1faff,       ['M'] = 0x85acc9,        ['D'] = 0x475775, ['W'] = 0xe99542,
-    ['P'] = 0xff2685,       ['L'] = 0xff9aca,        ['X'] = 0xc90869, [BRUSH_INK] = BRUSH_RGB,
-    [BLOOD_INK] = 0xb01031, [BLOOD_EDGE] = 0x790e29,
+    ['#'] = 0x211c33,        ['B'] = 0x46283c, ['w'] = 0x824038, ['b'] = 0xc36a40,
+    ['r'] = 0x7e293d,        ['R'] = 0xa4373e, ['o'] = 0xde5140, ['a'] = 0xff824a,
+    ['h'] = 0xffbd68,        ['Y'] = 0xfff6b0, ['G'] = 0xffb338, ['p'] = 0xf6cd96,
+    ['s'] = 0xc3866c,        ['t'] = 0xffe5ac, ['l'] = 0xadb6cc, ['m'] = 0x717697,
+    ['d'] = 0x444263,        ['v'] = 0x235454, ['V'] = 0x428269, ['g'] = 0x96c766,
+    ['S'] = 0xe1faff,        ['M'] = 0x85acc9, ['D'] = 0x475775, ['W'] = 0xe99542,
+    ['P'] = 0xff2685,        ['L'] = 0xff9aca, ['X'] = 0xc90869, [BRUSH_INK] = BRUSH_RGB,
+    ['N'] = 0x162f42,        ['f'] = 0x50b580, ['J'] = 0x89df91, [BLOOD_INK] = 0xb01031,
+    [BLOOD_EDGE] = 0x790e29,
 };
 
 uint32_t texture_color(uint8_t texel) {
@@ -130,6 +131,76 @@ static const char barrel[BARREL_H][BARREL_W + 1] = {
     "BBbWwWwWbbwBwB",
     "BBBwwwwwwwwBBB",
 };
+
+// All scales keep the boughs connected to the trunk by shared edges.
+static const char fir[][26] = {
+    "............g............",
+    "............J............",
+    "...........gJ............",
+    "...........JfV...........",
+    "..........JfVV...........",
+    "..........VvVfJ..........",
+    ".........fvfVvvv.........",
+    ".........vgJVv.V.........",
+    "..........Jfvv...........",
+    ".........gJfVVf..........",
+    ".........JfVvfV..........",
+    "........JfVvVvvf.........",
+    "......vgfVvfVvvvVv.......",
+    "......vfvvvVvNvvvv.......",
+    "......Vv.gJfvvN..v.......",
+    "........gJfVVff..........",
+    "........JfVvVvfJ.........",
+    ".......JfVvvvfVVf........",
+    "......gfVvvfVVvvfv.......",
+    ".....JfVvVfVvvNvVvv......",
+    ".....Vv.vVvvNvvvvvV......",
+    "....Vv..vNvvNN.v..v......",
+    "....v..gJfVvVvfV.........",
+    ".......JfVvfVvvfJ........",
+    "......JfVvVfvNvVfV.......",
+    ".....gfVvVfVvvvVvfJ......",
+    "....JfVvVvvvVvvNvVfv.....",
+    "..vvfVvvNvfVvvNNvvvVv....",
+    "..vVvv.vVvvvNvv.v..vV....",
+    "..fv..vNvvNNvNv.....v....",
+    "..v...gJfVvvNvvfV........",
+    ".....gJfVvvfVvVffJ.......",
+    ".....JfVvVfVvvvfVfV......",
+    "....JfVvfVvvfVvNvVfJ.....",
+    "...gfVvVVvVfVvvNvvVfV....",
+    "..vfVvvvNfVvvNvVvvVvfv...",
+    ".vJvv.vNvVvvNvvvNv.vvVv..",
+    ".vVv..v.vvNNvNv.vvvvvVv..",
+    ".fv..gJfVvNvNNvfVv...vV..",
+    ".v...JfVvfVvvNvVfV....v..",
+    "....gfVvVfVVvvVvffJ......",
+    "...JfVvVfVvvfVvvVvfV.....",
+    "...fVvfVvvVfVvvNvVvfJ....",
+    "..JvvVvvVfVvvNvfvvVvfV...",
+    ".gfVvvNVVvvNvvVvvNvvVfJ..",
+    "vfVvvvvVvNvvNvvNv.vvVvfvv",
+    "Jvv..vNvv.vvvNvNv..v.vVvv",
+    "Vv...vvv..BbBv.vv....vvVv",
+    "v.....v...wbbBw.v.....vvf",
+    "..........wWbwB........vV",
+    "..........wbbwB.........v",
+    "..........wWbwB..........",
+    "..........wWbwB..........",
+    "..........wbbwB..........",
+    "..........wbbwB..........",
+    "..........wBbwB..........",
+    "..........wwbwB..........",
+    "..........wbbwB..........",
+    "..........bWbwB..........",
+    "..........bWbwB..........",
+    "..........wbbwB..........",
+    "..........wbwwB..........",
+    "..........wbbwB..........",
+    ".........wbWbwwB.........",
+    "........wbWbwwBwB........",
+    ".......wbbwwBwbwBB.......",
+};
 // clang-format on
 
 uint8_t texture_prop(PropTexture texture, int x, int y, int width, int height) {
@@ -138,6 +209,12 @@ uint8_t texture_prop(PropTexture texture, int x, int y, int width, int height) {
         int u = (2 * x + 1) * BARREL_W / (2 * width);
         int v = (2 * y + 1) * BARREL_H / (2 * height);
         return barrel[v][u];
+    }
+    if (texture == TEXTURE_FIR) {
+        enum { FIR_W = sizeof fir[0] - 1, FIR_H = sizeof fir / sizeof fir[0] };
+        int u = (2 * x + 1) * FIR_W / (2 * width);
+        int v = (2 * y + 1) * FIR_H / (2 * height);
+        return fir[v][u] == '.' ? 0 : fir[v][u];
     }
     return GRAIN_BASE + x % 16 + y % 8 * 16;
 }

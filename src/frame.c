@@ -24,7 +24,7 @@ bool frame_valid_slot(Input input) {
     if ((input.controls & MOVE_UP) && (input.controls & MOVE_DOWN))
         return false;
     if (input.x >= ROOM_W || input.y >= ROOM_H || input.radius > MAX_RADIUS ||
-        input.tool > POUR_BLOOD)
+        input.tool > SPAWN_FIR)
         return false;
     if (input.tool == DRAG || input.tool == IDLE)
         return !input.action;

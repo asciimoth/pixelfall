@@ -33,6 +33,7 @@ static const struct {
     {SPAWN_BOAT, "BOAT", 0xffbd76},     {SPAWN_BOX, "BOX", 0xffbd76},
     {SPAWN_BARREL, "BARREL", 0xffbd76}, {SPRAY, "SPRAY", 0xff83c5},
     {PAINT, "PAINT", BRUSH_RGB},        {POUR_BLOOD, "BLOOD", 0xf34a61},
+    {SPAWN_FIR, "FIR", 0x89df91},
 };
 enum { TOOL_COUNT = SDL_arraysize(tools) };
 
@@ -526,7 +527,21 @@ static void preview(SDL_Renderer *r, PropShape shape, uint32_t outline) {
     PropRect b = shape.bounds;
     for (int d = 1; d >= 0; --d) {
         color(r, d ? 0x111827 : outline);
-        if (shape.barrel) {
+        if (shape.texture == TEXTURE_FIR) {
+            for (int y = 0; y < b.height; ++y)
+                for (int x = 0; x < b.width; ++x) {
+                    if (!rigid_filled(shape, x, y))
+                        continue;
+                    if (x && y && x + 1 < b.width && y + 1 < b.height &&
+                        rigid_filled(shape, x - 1, y) && rigid_filled(shape, x + 1, y) &&
+                        rigid_filled(shape, x, y - 1) && rigid_filled(shape, x, y + 1))
+                        continue;
+                    SDL_RenderFillRect(
+                        r, &(SDL_FRect){b.x + x - d, TOP + b.y + y - d, 1 + 2 * d, 1 + 2 * d});
+                }
+            continue;
+        }
+        if (shape.texture == TEXTURE_BARREL) {
             for (int y = 0; y < b.height; ++y) {
                 int inset = rigid_barrel_inset(shape, y);
                 int left = b.x + inset - d, right = b.x + b.width - inset - 1 + d;
@@ -675,14 +690,15 @@ static void draw_palette(const View *v, Tool tool, bool flying) {
         int text_width = (int)SDL_strlen(label) * 8;
         SDL_RenderDebugText(r, bounds->x + (bounds->w - text_width) / 2, BAR_TOP + 10, label);
     }
-    // Use spare space on the tools page to explain why ink skips some cells.
-    if ((tool == PAINT || tool == SPRAY) && v->tool_buttons[v->tool].page == v->page) {
+    // Keep contextual hints in the space after the last tool on this page.
+    if ((tool == PAINT || tool == SPRAY || tool == SPAWN_FIR) &&
+        v->tool_buttons[v->tool].page == v->page) {
         const SDL_FRect *last = &v->tool_buttons[end - 1].bounds;
         int left = (int)(last->x + last->w) + 12;
         const char *verb = tool == PAINT ? "DRAG" : "CLICK";
-        const char *surface = "ON ROCK, WOOD OR PROPS";
-        if (left + 4 + 8 * (SDL_strlen(verb) + SDL_strlen(surface)) <= PALETTE_W)
-            hint(r, left, BAR_TOP + 10, verb, surface);
+        const char *message = tool == SPAWN_FIR ? "TO PIN BASE" : "ON ROCK, WOOD OR PROPS";
+        if (left + 4 + 8 * (SDL_strlen(verb) + SDL_strlen(message)) <= PALETTE_W)
+            hint(r, left, BAR_TOP + 10, verb, message);
     }
     page_arrow(v, &previous_page, "<", v->page > 0);
     page_arrow(v, &next_page, ">", v->page + 1 < v->page_count);
@@ -698,7 +714,7 @@ static void draw_palette(const View *v, Tool tool, bool flying) {
         hint(r, PREV_X, BAR_TOP + 16, "LMB/MMB", "DRAG");
     else if (tool == SPRAY)
         hint(r, PREV_X, BAR_TOP + 16, "LMB", "STAMP");
-    else if (frame_places_prop(tool) && v->ctrl)
+    else if (frame_places_prop(tool) && tool != SPAWN_FIR && v->ctrl)
         hint(r, PREV_X, BAR_TOP + 16, "CTRL", "BACK");
     else if (frame_places_prop(tool) || tool == PAINT)
         hint(r, PREV_X, BAR_TOP + 16, "WHEEL", "RESIZE");

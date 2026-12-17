@@ -252,6 +252,47 @@ static void paint_stroke(Session *host, Session *peer) {
     verify_replay(host, peer, file);
 }
 
+static void fell_fir(Session *host, Session *peer) {
+    FILE *file = tmpfile();
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    assert(file && session_header(host, file, true));
+    World *w = &host->world;
+    step(host, peer, file, (Input){430, 78, SPAWN_FIR, MAX_RADIUS, 1, 0});
+    step(host, peer, file, (Input){430, 226, SPAWN_FIR, MAX_RADIUS, 2, 0});
+    assert(!w->rigid); // Clipped tip and buried roots.
+    const Snapshot *v = step(host, peer, file, (Input){430, 210, SPAWN_FIR, MAX_RADIUS, 3, 0});
+    PieceInfo fir;
+    assert(rigid_piece(w, 0, &fir) && fir.anchored && fir.background);
+    assert(rigid_marked(v->overlay.background, 430, 210));
+    assert(!rigid_marked(v->overlay.pickable, 430, 150));
+    uint8_t needles = session_texel(v, 430, 150);
+    assert(texture_color(needles) && needles != session_texel(v, 430, 200));
+    v = step(host, peer, file, (Input){430, 150, GRAB, 1, 4, 0});
+    assert(!v->grips[0].id);
+    step(host, peer, file, (Input){430, 200, ERASE, 1, 0, 0});
+    unsigned removed = w->transfers.removed;
+    PieceInfo trunk;
+    assert(rigid_stats(w).bodies == 1 && rigid_piece(w, 0, &trunk));
+    assert(trunk.anchored && trunk.x == fir.x && trunk.y == fir.y && trunk.pixels < fir.pixels);
+
+    v = step(host, peer, file, (Input){430, 200, ERASE, 3, 0, 0});
+    PieceInfo crown;
+    assert(rigid_stats(w).bodies == 2 && rigid_piece(w, 0, &trunk) && rigid_piece(w, 1, &crown));
+    assert(trunk.anchored && trunk.id == fir.id && trunk.y == fir.y && !trunk.vy);
+    assert(!crown.anchored && crown.background && crown.id != fir.id && crown.vy > 0);
+    assert(trunk.pixels + crown.pixels + removed + w->transfers.removed == fir.pixels);
+    assert(session_texel(v, 430, 150) == needles);
+    assert(rigid_marked(v->overlay.pickable, 430, 150));
+    assert(!rigid_marked(v->overlay.pickable, 430, 210));
+    v = step(host, peer, file, (Input){430, 150, GRAB, 1, 5, 0});
+    assert(v->grips[0].id == crown.id);
+    step(host, peer, file, (Input){400, 140, DRAG, 1, 0, 0});
+    assert(rigid_piece(w, 1, &crown) && crown.vx < 0 && crown.omega != 0);
+    assert(rigid_piece(w, 0, &trunk) && trunk.x == fir.x && trunk.y == fir.y && !trunk.omega);
+    verify_replay(host, peer, file);
+}
+
 static void barrel(Session *host, Session *peer) {
     FILE *file = tmpfile();
     session_init(host, ROOM_SEED);
@@ -415,6 +456,7 @@ int main(void) {
     play(host, peer);
     boat(host, peer);
     barrel(host, peer);
+    fell_fir(host, peer);
     spray(host, peer);
     paint_stroke(host, peer);
     retry_while_holding(host, peer);

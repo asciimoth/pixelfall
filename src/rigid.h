@@ -2,6 +2,7 @@
 #define PIXELFALL_RIGID_H
 
 #include "sim.h"
+#include "texture.h"
 
 // Diagnostics for the last tick. Timing is excluded from simulation state.
 typedef struct {
@@ -18,7 +19,7 @@ typedef struct {
 typedef struct {
     unsigned id, pixels, revision;
     float x, y, sine, vx, vy, omega; // local origin in cells, velocity in m/s and rad/s
-    bool awake, background;
+    bool awake, background, anchored;
     uint8_t liquid;  // AIR for non-barrels.
     unsigned volume; // Liquid cells still inside this piece.
 } PieceInfo;
@@ -29,12 +30,13 @@ typedef struct {
 
 typedef struct {
     PropRect bounds;
-    bool background, barrel;
+    bool background;
+    PropTexture texture;
     int rim; // Boat floor thickness, side thickness and side height, or zero for solid props.
 } PropShape;
 
-// Center the shape on a valid placement input. Test pixels in local coordinates
-// within its bounds. No solver required.
+// A fir grows up from the clicked bottom-center cell. Other props are centered
+// on the input. Test pixels in local coordinates within the returned bounds.
 PropShape rigid_shape(Input input);
 // Number of missing cells on each side of a barrel row.
 static inline int rigid_barrel_inset(PropShape shape, int y) {
@@ -44,7 +46,9 @@ static inline int rigid_barrel_inset(PropShape shape, int y) {
 }
 
 static inline bool rigid_filled(PropShape shape, int x, int y) {
-    if (shape.barrel) {
+    if (shape.texture == TEXTURE_FIR)
+        return texture_prop(shape.texture, x, y, shape.bounds.width, shape.bounds.height) != 0;
+    if (shape.texture == TEXTURE_BARREL) {
         int inset = rigid_barrel_inset(shape, y);
         return x >= inset && x < shape.bounds.width - inset;
     }

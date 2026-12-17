@@ -16,7 +16,7 @@ typedef struct {
     int x, y;
 } StainPixel;
 enum { BRUSH_INK = 'C', BRUSH_RGB = 0x38f5eb };
-typedef enum { TEXTURE_GRAIN, TEXTURE_BARREL } PropTexture;
+typedef enum { TEXTURE_GRAIN, TEXTURE_BARREL, TEXTURE_FIR } PropTexture;
 
 static inline uint32_t texture_noise(uint32_t x, uint32_t y) {
     uint32_t v = x * 32531u + y * 9176u;
@@ -32,6 +32,7 @@ int texture_splatter(int x, int y, int width, int height, StainPixel pixels[STAI
 // The fixed spray stencil returns zero for transparent pixels.
 uint8_t texture_spray(int x, int y);
 uint8_t texture_house(int x, int y);
+// The fir uses zero for open space between branches.
 uint8_t texture_prop(PropTexture texture, int x, int y, int width, int height);
 // Return 0xRRGGBB for an art palette entry, or zero for an unknown entry.
 uint32_t texture_color(uint8_t texel);
