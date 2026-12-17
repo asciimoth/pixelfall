@@ -29,7 +29,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 33;
+    uint64_t hash = 34;
     const unsigned config[] = {ROOM_W,     ROOM_H,    TILE,          HZ,           PLAYERS,
                                MAX_RADIUS, EMBER,     SMOKE,         NEW_SMOKE,    FIRE,
                                NEW_FIRE,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL,
@@ -910,6 +910,9 @@ bool sim_step(World *w, const Frame *frame, bool full_scan) {
     for (int i = 0; i < PLAYERS; ++i)
         if (!frame_valid_slot(frame->slots[i]))
             return false;
+    uint16_t damage[PLAYERS];
+    for (int i = 0; i < PLAYERS; ++i)
+        damage[i] = w->players[i].damage;
     ++w->tick;
     w->transfers = (Transfers){0};
     w->stains = 0;
@@ -941,15 +944,19 @@ bool sim_step(World *w, const Frame *frame, bool full_scan) {
         return false;
     diffuse_liquids(w, full_scan);
     stain_contacts(w);
+    unsigned landings = 0;
     for (int i = 0; i < PLAYERS; ++i) {
         Player *player = &w->players[i];
         if (!player->spawned)
             continue;
-        uint16_t damage = player->damage;
-        player_step(player, w, frame->slots[i]);
-        if (player->damage > damage && !rigid_bleed(w, i))
-            return false;
+        if (player_step(player, w, frame->slots[i]))
+            landings |= 1u << i;
+        for (int point = damage[i]; point < player->damage; ++point)
+            if (!rigid_bleed(w, i))
+                return false;
     }
+    if (w->rigid && !rigid_impacts(w, landings))
+        return false;
     memcpy(w->previous, frame->slots, sizeof w->previous);
     sim_commit(w, full_scan);
     return true;

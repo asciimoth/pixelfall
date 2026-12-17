@@ -64,7 +64,7 @@ typedef struct {
 enum { MIX_TILES = 6, STAIN_LIMIT = 32 };
 enum { SUBCELL = 16, PLAYER_W = 6, PLAYER_H = 10 };
 
-// Top left in sixteenths of a cell, positive down. Damage counts ticks in heat.
+// Top left in sixteenths of a cell, positive down. Damage saturates at UINT16_MAX.
 typedef struct {
     int x, y, vy;
     uint16_t damage;

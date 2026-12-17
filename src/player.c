@@ -129,7 +129,19 @@ bool player_faces_left(const Player *p, uint8_t controls) {
     return p->facing_left;
 }
 
-void player_step(Player *p, const World *w, Input in) {
+void player_damage(Player *p) {
+    if (p->damage < UINT16_MAX)
+        ++p->damage;
+}
+
+void player_refresh_support(Player *p, const World *w) {
+    p->grounded = obstacle(w, p, true, 1);
+    if (p->grounded)
+        p->vy = 0;
+    p->swimming = !p->flying && !p->grounded && submerged(w, p) >= FLOAT_DEPTH / 2;
+}
+
+bool player_step(Player *p, const World *w, Input in) {
     p->facing_left = player_faces_left(p, in.controls);
     if (in.tool == TOGGLE_FLIGHT) {
         p->flying = !p->flying;
@@ -137,15 +149,20 @@ void player_step(Player *p, const World *w, Input in) {
     }
     int walk = in.controls & WALK_LEFT ? -WALK : in.controls & WALK_RIGHT ? WALK : 0;
     travel(p, w, false, walk);
+    // A level jump lands on the first tick at terminal speed. Only a longer
+    // fall starts and ends the landing tick at that speed.
+    int previous_vy = p->vy;
     p->vy = vertical_speed(w, p, in);
+    bool fast = previous_vy == SPEED_LIMIT && p->vy == SPEED_LIMIT;
     travel(p, w, true, p->vy);
-    p->grounded = obstacle(w, p, true, 1);
-    if (p->grounded)
-        p->vy = 0;
-    p->swimming = !p->flying && !p->grounded && submerged(w, p) >= FLOAT_DEPTH / 2;
+    player_refresh_support(p, w);
+    bool hard_landing = fast && p->grounded && submerged(w, p) < FLOAT_DEPTH / 2;
+    if (hard_landing)
+        player_damage(p);
     p->burning = hot(w, p);
-    if (p->burning && p->damage < UINT16_MAX)
-        ++p->damage;
+    if (p->burning)
+        player_damage(p);
+    return hard_landing;
 }
 
 bool player_encode(uint8_t *dst, size_t size, const Player *p) {

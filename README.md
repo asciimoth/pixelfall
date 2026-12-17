@@ -40,18 +40,25 @@ at a time.
 
 Use **A** or **D** to face left or right. Your player keeps facing that way when
 you stop. Press **Q** to kick from your feet in the direction you face. A close
-kick sends a default-size box flying with a small spin on either prop layer. You
-can also scatter a little sand from a nearby pile or splash the surface of water
-or oil.
+kick hurts another player or chips one pixel off a prop on either layer. A kick
+sends a default-size box flying with a small spin. You can also scatter a little
+sand from a nearby pile or splash the surface of water or oil.
 
 Press **F** to toggle free flight. Use **WASD** to fly and release the keys to
 hover, even underwater. Rock, wood, sand and the room edges still block
-movement. Fire and embers turn your player orange in either mode. **DMG** counts
-ticks of contact, up to 65,535. Each point of damage sprays a drop of blood.
-Blood flows and puts out fires like water. Red blood particles and blue water
-particles gradually mix by swapping places with their neighbors. Blood leaves
-red stains on rock and foreground props. Stains move with props when you throw
-or cut them.
+movement.
+
+**DMG** tracks damage up to 65,535. A kick from another player, a hard landing
+or a hit from a fast foreground prop adds one point. A normal jump on level
+ground is safe. Falling more than 34 cells from rest onto dry ground hurts.
+Water cushions the landing if you're at least three cells deep. Kicks and hard
+impacts chip props at the point of contact and can split them apart.
+
+Fire and embers turn your player orange and add one point per tick in either
+movement mode. Each point of damage sprays a drop of blood. Blood flows and puts
+out fires like water. Red blood particles and blue water particles gradually mix
+by swapping places with their neighbors. Blood leaves red stains on rock and
+foreground props. Stains move with props when you throw or cut them.
 
 Click a tool on the toolbar. Use its **\<** and **>** arrows or scroll over it
 to browse more tools. Press **Tab** or **Shift+Tab** to select the next or

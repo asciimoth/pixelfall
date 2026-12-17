@@ -148,7 +148,7 @@ static void kick_replay(Session *host, Session *peer) {
     Input kick = {400, 120, KICK, 1, 3, 0};
     v = step(host, peer, file, kick);
     assert(v->frame.slots[0].tool == KICK && rigid_piece(&host->world, 0, &p) && p.vx < -10);
-    assert(p.omega != 0);
+    assert(p.omega != 0 && p.pixels == DEFAULT_RADIUS * DEFAULT_RADIUS - 1);
     assert(v->kicks[0].ticks_left == KICK_POSE_TICKS && v->kicks[0].facing_left);
     KickPose remote = session_view(peer, UINT64_MAX)->kicks[0];
     assert(remote.ticks_left == KICK_POSE_TICKS && remote.facing_left);
@@ -156,7 +156,7 @@ static void kick_replay(Session *host, Session *peer) {
     kick.controls = WALK_RIGHT;
     v = step(host, peer, file, kick);
     assert(v->frame.slots[0].tool == IDLE && rigid_piece(&host->world, 0, &p));
-    assert(p.vx == speed && p.omega == spin);
+    assert(p.vx == speed && p.omega == spin && p.pixels == DEFAULT_RADIUS * DEFAULT_RADIUS - 1);
     assert(v->kicks[0].ticks_left == KICK_POSE_TICKS - 1 && v->kicks[0].facing_left);
     assert(!v->players[0].facing_left);
     for (int i = KICK_POSE_TICKS - 2; i >= 0; --i) {
@@ -165,6 +165,13 @@ static void kick_replay(Session *host, Session *peer) {
     }
     v = step(host, peer, file, (Input){.tool = KICK, .radius = 1, .action = 4});
     assert(v->kicks[0].ticks_left == KICK_POSE_TICKS && !v->kicks[0].facing_left);
+
+    // A kick that destroys the last pixel also releases the other player's grip.
+    assert(session_input(host, 1, (Input){311, 120, GRAB, 1, 1, 0}));
+    v = step(host, peer, file, (Input){311, 120, SPAWN_BOX, 1, 5, BACKGROUND_PROP});
+    assert(v->grips[1].id == 2);
+    v = step(host, peer, file, (Input){.tool = KICK, .radius = 1, .action = 6});
+    assert(!v->grips[1].id && rigid_stats(&host->world).bodies == 1);
     verify_replay(host, peer, file);
 }
 
@@ -366,6 +373,9 @@ static void growth(Session *host, Session *peer) {
     session_init(peer, ROOM_SEED);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
+    // Catch the thin beams before they can fracture on impact.
+    for (int x = 12; x < ROOM_W; x += 24)
+        step(host, peer, file, (Input){x, 32, BUILD_ROCK, MAX_RADIUS, 0, 0});
     for (int i = 0; i < 64; ++i) {
         if (i == 63)
             assert(session_input(host, 1, (Input){574, 5, GRAB, 1, 1, 0}));

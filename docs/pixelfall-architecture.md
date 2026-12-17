@@ -205,10 +205,14 @@ coverage to distinguish a rotated prop from painted rock. When the trailing
 foot leaves sand or a prop, follow a one-cell drop to keep contact. Larger
 drops use gravity. In sixteenths of a cell per tick, walking speed is 24,
 jump speed is 64 upward and gravity adds 4 up to 64 downward. Check support
-on the updated grid for both jumping and landing. Overlap with fire or embers
-adds one point of damage per tick, saturating at 65,535. Each increase launches
-one blood drop from the player after the particle pass. Seed, tick and slot
-determine its trajectory. Count it as both added mass and an airborne unit.
+on the updated grid for both jumping and landing. A landing hurts if the
+player was already at terminal speed before gravity and still falls at that
+speed with less than three cells submerged at touchdown. This keeps a level
+jump safe without tracking fall distance. A hard landing, kick or prop strike
+adds one point each. Fire or embers add one per tick. Damage saturates at
+65,535. Each increase launches one blood drop from the player after the
+particle pass. Seed, tick and slot determine its trajectory. Count it as both
+added mass and an airborne unit.
 
 Blood shares water's physical rules. Pressure, buoyancy and displacement
 treat both colors as one liquid. When a prop pushes oil through a mixed
@@ -380,17 +384,41 @@ horizontal input if present, or the stored facing otherwise. Scan up to seven
 cells to that side from two rows below the feet to seven rows above, nearest
 column first and bottom to top within each column. Rock and grid wood block
 their row, and reach below the feet requires a clear path down the column.
-The first covered prop on either layer gets an upward and sideways center
-impulse sized for the default 6 × 6 box, with a cap on velocity gain for
-small fragments. A sample derived from the
-seed, tick, piece ID and player slot adds a small spin in either direction,
-scaled down for larger props.
-A kick with no prop in reach can transfer up to three exposed sand, water or
-oil cells to the particle queue at one cell per tick upward. Open surfaces
-also get one cell per tick outward when the next column has room for the
-diagonal step. Sand with air only on the player's side launches straight up
-from that face. The viewer extends the player's boot for eight verified ticks
-after a kick, including when the kick hits air.
+The first prop or other player in the scan takes the hit. Props win ties
+within one cell, then players in slot order. A prop on either layer receives
+an upward and sideways impulse at its center. Size the impulse for the
+default 6 × 6 box and cap the speed gain for small fragments. A sample derived
+from the seed, tick, piece ID and player slot adds a small spin in either
+direction, scaled down for larger props. Remove the struck pixel and rebuild
+the mask immediately so later kicks see the cut.
+
+A kick that misses players and props can launch up to three exposed grains
+or drops of liquid at one cell per tick upward. Open surfaces also get one
+cell per tick outward when the next column has room for the diagonal step.
+Sand with air only on the player's side launches straight up from that face.
+The viewer extends the player's boot for eight verified ticks after a kick,
+including when the kick hits air.
+
+**Impact damage.** A hard Box2D hit requires a new contact point, a closing
+speed of at least 12 m/s along the normal and a positive normal impulse.
+Ignoring persistent contacts prevents a held prop from wearing away under
+steady pressure. Choose the greatest qualifying impulse per piece per tick
+so a flat face loses one pixel even across several fixtures. Break ties in
+solver order. Carve the nearest occupied local pixel, breaking distance ties
+in row-major order.
+
+Players have no solver bodies. Mark their cells before sweeping the foreground
+masks. For each newly intersected player, check the striking pixel's incoming
+speed and its average speed over the tick, including rotation. Either can
+qualify at 12 m/s. A ledge can stop a fast beam just after it hits, and
+another body can accelerate a prop during the solve. Ignore continued overlap
+until the prop clears the player.
+
+Resolve strikes after all players move. A hard landing also chips the first
+foreground support under the player's feet from left to right. Remove each
+struck pixel once, rebuild damaged masks, refresh the contact digest and
+recheck support. Restoring a checkpoint reads contacts without applying
+damage again.
 
 **Background props.** A placement carries the layer in bit 5 of the controls
 byte. Each piece keeps that flag through fracture, hashing and checkpoints.

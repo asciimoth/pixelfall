@@ -420,6 +420,38 @@ static void first_drop(Session *host, Session *peer) {
     rigid_close(w);
 }
 
+// Join before the strike, while the box still overlaps the player, and
+// on the tick when the box chips against the floor.
+static void impacts(Session *host, Session *peer) {
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    World *w = &host->world;
+    memset(w->cells, 0, CELLS);
+    assert(sim_restore(w, ROOM_SEED, 0));
+    for (int x = 40; x < 80; ++x)
+        sim_write(w, x, 120, ROCK);
+    w->players[0] = (Player){.spawned = true, .flying = true, .x = 60 * SUBCELL, .y = 60 * SUBCELL};
+    assert(rigid_open(w) && rigid_add(w, 60, 45, 6, 6, 20, 0));
+    assert(session_seal(host) && !w->players[0].damage);
+    join_room(host, peer);
+    advance(host, peer);
+    assert(w->players[0].damage == 1 && w->transfers.ejected == 1 && w->transfers.removed == 1);
+    join_room(host, peer);
+    for (int i = 0; i < 20; ++i) {
+        advance(host, peer);
+        if (w->transfers.removed)
+            break;
+    }
+    PieceInfo box;
+    assert(rigid_piece(w, 0, &box) && box.revision == 2 && box.pixels == 34);
+    join_room(host, peer);
+    for (int i = 0; i < 60; ++i)
+        advance(host, peer);
+    assert(w->players[0].damage == 1 && rigid_piece(w, 0, &box) && box.pixels == 34);
+    rigid_close(&peer->world);
+    rigid_close(w);
+}
+
 static void mixing_pool(Session *host, Session *peer) {
     session_init(host, ROOM_SEED);
     session_init(peer, ROOM_SEED);
@@ -474,6 +506,7 @@ int main(void) {
     burning_overlap(host, peer);
     held_beam(host, peer);
     first_drop(host, peer);
+    impacts(host, peer);
     mixing_pool(host, peer);
     breaking_beam(host, peer);
     free(peer);

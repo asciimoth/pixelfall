@@ -18,6 +18,7 @@ static void motion(World *w) {
     Frame f = {1, {{.radius = 1, .controls = WALK_LEFT}}};
     assert(sim_step(w, &f, false));
     assert(p->x == 0 && p->y == (64 - PLAYER_H) * SUBCELL && p->grounded && !p->vy);
+    assert(p->damage == 1 && w->transfers.ejected == 1);
     f = (Frame){2, {{.radius = 1, .controls = WALK_RIGHT}}};
     assert(sim_step(w, &f, false));
     assert(p->x == 24 && p->grounded);
@@ -28,6 +29,7 @@ static void motion(World *w) {
     assert(sim_step(w, &f, false));
     assert(p->vy == -60); // No mid-air jump.
 
+    rigid_close(w);
     // A half-cell overlap at the far edge still blocks the head.
     CELL(w, 7, 44) = ROCK;
     assert(sim_restore(w, w->seed, w->tick));
@@ -333,7 +335,7 @@ static void kick_box(World *w, bool background, int side) {
     for (int tick = 6; tick <= 15; ++tick)
         assert(sim_step(w, &(Frame){.tick = tick}, false));
     assert(rigid_piece(w, 0, &moved) && (moved.x - start.x) * side > 20 && moved.y < start.y - 4);
-    assert(moved.pixels == DEFAULT_RADIUS * DEFAULT_RADIUS);
+    assert(moved.pixels == DEFAULT_RADIUS * DEFAULT_RADIUS - 1);
     rigid_close(w);
 }
 

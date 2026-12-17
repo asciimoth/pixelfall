@@ -118,11 +118,14 @@ void rigid_update_cell(World *w, int x, int y, uint8_t cell);
 void rigid_begin(World *w);
 bool rigid_prepare(World *w, const Frame *frame);
 // Kick from a spawned player slot, using the prepared prop coverage if present.
-// False on solver setup or particle storage failure.
+// False on solver setup, fracture or particle storage failure.
 bool rigid_kick(World *w, int slot, bool facing_left);
 // Launch one drop from a damaged player. False on solver setup or particle storage failure.
 bool rigid_bleed(World *w, int slot);
 bool rigid_step(World *w);
+// After all players move, resolve strong contacts and hard landings (one bit
+// per player slot). False on contact capacity or fracture failure.
+bool rigid_impacts(World *w, unsigned landings);
 uint64_t rigid_digest(const World *w);
 
 // Cross-world checkpoint for a trusted host with the same Box2D build.

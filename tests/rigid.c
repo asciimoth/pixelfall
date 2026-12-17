@@ -112,6 +112,8 @@ static void background_contacts(void) {
 
 static void background_liquid(uint8_t material) {
     World *w = empty();
+    // Keep a falling player from adding blood to the liquid measurements.
+    w->players[0] = (Player){.spawned = true, .flying = true};
     for (int x = 0; x < ROOM_W; ++x) {
         sim_write(w, x, 100, ROCK);
         for (int y = 70; y < 100; ++y)
@@ -159,7 +161,11 @@ static void sand_bed(void) {
         for (int x = 0; x < 208; ++x)
             assert(sim_at(w, x, ROOM_H - 72) == GRAIN);
     }
-    assert(!rigid_stats(w).awake && rigid_at(w, 64, ROOM_H - 73));
+    // The strongest contact chipped the beam at the tile seam. Both
+    // neighbors still rest on the sand, and the narrow edge lost its tip.
+    assert(!rigid_stats(w).awake && !rigid_at(w, 64, ROOM_H - 73));
+    assert(rigid_at(w, 63, ROOM_H - 73) && rigid_at(w, 65, ROOM_H - 73));
+    assert(piece(w, 0).pixels == 48 * 6 - 1 && piece(w, 1).pixels == 15);
     // Removal far below the sleeping beam breaks support across the seam.
     for (int x = 0; x < 208; ++x)
         for (int y = ROOM_H - 12; y < ROOM_H; ++y)
@@ -167,7 +173,7 @@ static void sand_bed(void) {
     assert(step(w, (Input){0}).awake && piece(w, 0).vy > 0);
     for (int i = 0; i < 120; ++i)
         step(w, (Input){0});
-    assert(!piece(w, 0).awake && rigid_at(w, 64, ROOM_H - 61));
+    assert(!piece(w, 0).awake && rigid_at(w, 63, ROOM_H - 61));
     release(w);
 }
 
@@ -244,12 +250,15 @@ static void fill_tank(World *w, int left, int right, int rim, uint8_t liquid) {
 
 static void submerged_sand(void) {
     World *w = empty();
+    // Keep a falling player from adding blood to the liquid measurements.
+    w->players[0] = (Player){.spawned = true, .flying = true};
     fill_tank(w, 39, 120, 40, OIL);
     for (int x = 40; x < 120; ++x)
         for (int y = 110; y < 130; ++y)
             sim_write(w, x, y, GRAIN);
     assert(rigid_add(w, 74, 42, 12, 12, 0, 0));
-    // Sink through oil, then try to drag the block through the sand.
+    // The block chips on impact. Sustained pressure against the same bed
+    // must not keep chipping the block as the player pulls it down.
     for (int t = 1; t <= 240; ++t) {
         Input in = {0};
         if (t == 100) {
@@ -270,6 +279,7 @@ static void submerged_sand(void) {
         assert(oil == 80 * 40);
     }
     assert(!piece(w, 0).awake && rigid_at(w, 80, 109));
+    assert(piece(w, 0).pixels == 12 * 12 - 1);
     // Flood the bed with water. Contact with sand must allow lift.
     for (int x = 40; x < 120; ++x)
         for (int y = 40; y < 110; ++y)
@@ -412,6 +422,8 @@ static void buoyancy(void) {
 // the tank, even when both contain water.
 static void cargo(Tool tool, uint8_t material, bool carved) {
     World *w = empty();
+    // Keep a falling player from adding blood to the liquid measurements.
+    w->players[0] = (Player){.spawned = true, .flying = true};
     int half_width = carved ? 28 : 24;
     fill_tank(w, 20, 220, 28, WATER);
     if (carved) {
@@ -549,7 +561,8 @@ static void boats(void) {
         for (int i = 0; i < 300; ++i)
             step(w, (Input){0});
         PieceInfo boat = piece(w, 0);
-        assert(boat.pixels == 162 && fabsf(boat.sine) < 0.05f);
+        // Only the boat that sinks through oil strikes the tank floor.
+        assert(boat.pixels == (mode == OIL_ONLY ? 161u : 162u) && fabsf(boat.sine) < 0.05f);
         if (mode == OIL_ONLY)
             assert(boat.y > 123 && !boat.awake);
         else

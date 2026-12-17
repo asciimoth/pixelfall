@@ -1,7 +1,9 @@
 #include "rigid.h"
 #include "particle.h"
+#include "player.h"
 #include "texture.h"
 
+#include <assert.h>
 #include <box2d/box2d.h>
 #include <limits.h>
 #include <math.h>
@@ -13,6 +15,7 @@ enum {
     SCALE = 16,
     GRAVITY = 24,
     MAX_SPEED = 80,
+    HIT_SPEED = 12, // m/s, roughly a 48-cell drop under gravity
     SUBSTEPS = 4,
     WIDTH = 128,
     HEIGHT = 16,
@@ -38,6 +41,12 @@ typedef struct {
     int draft, torque; // Support and moment at the last solve, for waking on changes.
     // Tick scratch, overwritten before each solve.
     b2WorldTransform previous;
+    b2Vec2 velocity;
+    float omega;
+    unsigned touching; // Player slots already intersected by this sweep.
+    // At most one solid contact and one new strike per player. Queue local
+    // pixels until all players have moved against the same unbroken mask.
+    int strikes[1 + PLAYERS], strike_count;
     uint8_t surrounding; // A continuous bath can flow back into the wake.
     PropTexture texture;
     bool painted;
@@ -191,6 +200,7 @@ static void rectangle(b2BodyId body, int x, int y, int width, int height, int ca
     b2ShapeDef def = b2DefaultShapeDef();
     def.updateBodyMass = false;
     def.filter.categoryBits = category;
+    def.enableHitEvents = category != TERRAIN; // Request pre-solve normal velocities.
     if (category == BACKGROUND)
         def.filter.maskBits = TERRAIN;
     b2Vec2 center = {(x + 0.5f * width) / SCALE, (y + 0.5f * height) / SCALE};
@@ -518,6 +528,21 @@ static void ignite(World *w, uint8_t *c) {
     }
 }
 
+static void carve_pixel(World *w, Piece *p, int local) {
+    p->mask[local] = AIR;
+    p->dirty = true;
+    ++w->transfers.removed;
+}
+
+// All prop types currently respond to a hit by losing the struck pixel.
+// Return true if the mask changed. Several hits can share the same point.
+static bool damage_piece(World *w, Piece *p, int local) {
+    if (!p->mask[local])
+        return false;
+    carve_pixel(w, p, local);
+    return true;
+}
+
 void rigid_edit(World *w, int x, int y, Tool tool) {
     Rigid *r = w->rigid;
     int pos = y * ROOM_W + x;
@@ -527,9 +552,8 @@ void rigid_edit(World *w, int x, int y, Tool tool) {
     if (tool == IGNITE)
         ignite(w, c);
     else if (tool == CUT || tool == ERASE) {
-        *c = AIR;
-        r->pieces[(r->map[pos] - 1) / PIXELS]->dirty = true;
-        ++w->transfers.removed;
+        int code = r->map[pos] - 1;
+        carve_pixel(w, r->pieces[code / PIXELS], code % PIXELS);
     }
 }
 
@@ -546,11 +570,8 @@ void rigid_cut(World *w, int x, int y, int radius) {
             b2Vec2 center = {(j % p->width + 0.5f) / SCALE, (j / p->width + 0.5f) / SCALE};
             b2Pos point = b2Body_GetWorldPoint(p->body, center);
             int dx = (int)floorf(point.x * SCALE) - x, dy = (int)floorf(point.y * SCALE) - y;
-            if (dx * dx + dy * dy <= radius * radius) {
-                p->mask[j] = AIR;
-                p->dirty = true;
-                ++w->transfers.removed;
-            }
+            if (dx * dx + dy * dy <= radius * radius)
+                carve_pixel(w, p, j);
         }
     }
 }
@@ -611,6 +632,63 @@ void rigid_stain(World *w, int x, int y) {
         stain_piece(w, code - 1);
 }
 
+static b2Vec2 local_center(const Piece *p, int local) {
+    return (b2Vec2){(local % p->width + 0.5f) / SCALE, (local / p->width + 0.5f) / SCALE};
+}
+
+// Include partially covered cells at either edge.
+static PropRect player_bounds(const Player *p) {
+    return (PropRect){p->x / SUBCELL, p->y / SUBCELL, PLAYER_W + (p->x % SUBCELL != 0),
+                      PLAYER_H + (p->y % SUBCELL != 0)};
+}
+
+// Mark the players on the pre-solve map. Exclude continuing overlaps so a
+// prop passing through a player cannot hit again on every tick of its transit.
+static void mark_players(World *w) {
+    _Static_assert(PLAYERS <= 8, "player bits fit in visited");
+    Rigid *r = w->rigid;
+    if (!r->state.count)
+        return;
+    memset(w->visited, 0, sizeof w->visited);
+    for (int slot = 0; slot < PLAYERS; ++slot) {
+        const Player *p = &w->players[slot];
+        if (!p->spawned)
+            continue;
+        PropRect b = player_bounds(p);
+        for (int y = b.y; y < b.y + b.height; ++y)
+            for (int x = b.x; x < b.x + b.width; ++x) {
+                int pos = y * ROOM_W + x;
+                w->visited[pos] |= 1u << slot;
+                int code = foreground_code(r, pos);
+                if (code)
+                    r->pieces[(code - 1) / PIXELS]->touching |= 1u << slot;
+            }
+    }
+}
+
+static void queue_strike(Piece *p, int local) {
+    assert(p->strike_count < 1 + PLAYERS && local >= 0 && local < p->width * p->height);
+    p->strikes[p->strike_count++] = local;
+}
+
+static void strike_players(World *w, Piece *p, int local, unsigned slots) {
+    p->touching |= slots;
+    // Use incoming point velocity when a nearby obstacle shortens the
+    // sweep. Travel also catches a prop accelerated during the solve.
+    b2Vec2 center = local_center(p, local);
+    b2Vec2 offset = b2Sub(center, b2Body_GetLocalCenter(p->body));
+    b2Vec2 spin = b2CrossSV(p->omega, b2RotateVector(p->previous.q, offset));
+    b2Pos from = b2TransformWorldPoint(p->previous, center);
+    b2Pos to = b2Body_GetWorldPoint(p->body, center);
+    if (b2LengthSquared(b2Add(p->velocity, spin)) < HIT_SPEED * HIT_SPEED &&
+        b2Distance(from, to) * HZ < HIT_SPEED)
+        return;
+    queue_strike(p, local);
+    for (int i = 0; i < PLAYERS; ++i)
+        if (slots & (1u << i))
+            player_damage(&w->players[i]);
+}
+
 enum RasterPass { BEFORE_STEP, SWEEP, FINAL_POSE, RESTORE };
 
 // Quantize once, then inverse-map world cell centers to half-open local
@@ -661,6 +739,8 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
                 if (!old || (old > 0 && !p->background && r->pieces[old - 1]->background))
                     r->path[pos] = -(index + 1);
             }
+            if (sweep && (w->visited[pos] & ~p->touching))
+                strike_players(w, p, local, w->visited[pos] & ~p->touching);
             if (sweep && cell && cell != GRAIN) {
                 if (sim_is_liquid(cell)) {
                     // Capture the striking pixel before displacement moves
@@ -1043,11 +1123,9 @@ static void burn(World *w) {
     for (int i = 0; i < r->state.count; ++i) {
         Piece *p = r->pieces[i];
         for (int k = 0; k < p->width * p->height; ++k) {
-            if (p->mask[k] == FIRE) {
-                p->mask[k] = AIR;
-                ++w->transfers.removed;
-                p->dirty = true;
-            } else if (p->mask[k] > FIRE)
+            if (p->mask[k] == FIRE)
+                carve_pixel(w, p, k);
+            else if (p->mask[k] > FIRE)
                 --p->mask[k];
         }
     }
@@ -1058,10 +1136,6 @@ static const Piece *held_piece(const Rigid *r, Grip g) {
         if (r->pieces[i]->id == g.id)
             return r->pieces[i];
     return NULL;
-}
-
-static b2Vec2 local_center(const Piece *p, int local) {
-    return (b2Vec2){(local % p->width + 0.5f) / SCALE, (local / p->width + 0.5f) / SCALE};
 }
 
 static b2Pos anchor(const Piece *p, int local) {
@@ -1152,10 +1226,9 @@ void rigid_begin(World *w) {
     w->rigid->stats = (RigidStats){0};
 }
 
-bool rigid_prepare(World *w, const Frame *frame) {
+static bool repair(World *w, enum RasterPass pass) {
     Rigid *r = w->rigid;
     State *s = &r->state;
-    burn(w);
     uint64_t start = b2GetTicks();
     int original = s->count;
     for (int i = 0; i < original; ++i)
@@ -1170,7 +1243,14 @@ bool rigid_prepare(World *w, const Frame *frame) {
         }
     s->count = kept;
     r->stats.build_ms += b2GetMilliseconds(start);
-    stamp(w, BEFORE_STEP);
+    stamp(w, pass);
+    return true;
+}
+
+bool rigid_prepare(World *w, const Frame *frame) {
+    burn(w);
+    if (!repair(w, BEFORE_STEP))
+        return false;
     manipulate(w, frame);
     return true;
 }
@@ -1211,7 +1291,7 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
     int count = 0;
     bool blocked[KICK_ROWS] = {0};
     // Search nearest columns first, starting just below the feet. Terrain blocks its row.
-    // A prop takes priority over spray even if loose material lies in front of it.
+    // A prop or player takes priority over spray even with loose material in front.
     for (int d = 0; d < REACH; ++d) {
         int x = edge + d * side;
         if ((unsigned)x >= ROOM_W)
@@ -1236,8 +1316,20 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
             if (y > lowest)
                 continue;
             if (w->rigid && w->rigid->map[pos]) {
-                kick_piece(w, w->rigid->pieces[(w->rigid->map[pos] - 1) / PIXELS], slot, side);
-                return true;
+                int code = w->rigid->map[pos] - 1;
+                Piece *target = w->rigid->pieces[code / PIXELS];
+                kick_piece(w, target, slot, side);
+                return !damage_piece(w, target, code % PIXELS) || repair(w, BEFORE_STEP);
+            }
+            for (int i = 0; i < PLAYERS; ++i) {
+                Player *target = &w->players[i];
+                if (i == slot || !target->spawned)
+                    continue;
+                PropRect b = player_bounds(target);
+                if (x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height) {
+                    player_damage(target);
+                    return true;
+                }
             }
             if (count == KICK_SPRAY_LIMIT || (cell != GRAIN && !sim_is_liquid(cell)))
                 continue;
@@ -1296,14 +1388,37 @@ static uint64_t shape_key(b2ShapeId shape) {
     return b2StoreShapeId(shape) & ~UINT64_C(0xffff0000);
 }
 
-static bool contacts(Rigid *r) {
+// A contact can sit just outside the shape or on a shared corner. Pick
+// the nearest surviving center, breaking ties in local row-major order.
+static int contact_pixel(const Piece *p, b2Vec2 offset) {
+    b2Pos point = b2OffsetPos(b2Body_GetWorldCenter(p->body), offset);
+    b2Vec2 local = b2Body_GetLocalPoint(p->body, point);
+    int best = -1;
+    float distance = 0;
+    for (int i = 0; i < p->width * p->height; ++i) {
+        if (!p->mask[i])
+            continue;
+        float d = b2LengthSquared(b2Sub(local_center(p, i), local));
+        if (best < 0 || d < distance) {
+            best = i;
+            distance = d;
+        }
+    }
+    return best;
+}
+
+static bool contacts(Rigid *r, bool collect_hits) {
     RigidStats *out = &r->stats;
+    out->contacts = out->impulses = 0;
+    out->points = 0;
     for (int i = 0; i < r->state.count; ++i) {
         Piece *p = r->pieces[i];
         if (b2Body_GetContactCapacity(p->body) > CONTACTS) {
             fprintf(stderr, "Rigid piece %u exceeded %d contact candidates\n", p->id, CONTACTS);
             return false;
         }
+        float strongest = 0;
+        b2Vec2 offset = b2Vec2_zero;
         int n = b2Body_GetContactData(p->body, r->contacts, CONTACTS);
         for (int j = 0; j < n; ++j) {
             const b2ContactData *c = &r->contacts[j];
@@ -1326,10 +1441,59 @@ static bool contacts(Rigid *r) {
                 out->impulses = sim_mix(out->impulses, bits(pt->tangentImpulse));
                 out->impulses = sim_mix(out->impulses, bits(pt->totalNormalImpulse));
                 ++out->points;
+                // Only new contacts can strike. A drag can sustain a large
+                // impulse against the same wall. Keep the strongest point
+                // across fixtures so a flat face loses just one pixel.
+                if (collect_hits && !pt->persisted && pt->normalVelocity <= -HIT_SPEED &&
+                    pt->totalNormalImpulse > strongest) {
+                    strongest = pt->totalNormalImpulse;
+                    bool first = B2_ID_EQUALS(p->body, b2Shape_GetBody(c->shapeIdA));
+                    offset = first ? pt->anchorA : pt->anchorB;
+                }
             }
             out->contacts = h;
         }
+        if (strongest > 0)
+            queue_strike(p, contact_pixel(p, offset));
     }
+    return true;
+}
+
+bool rigid_impacts(World *w, unsigned landings) {
+    Rigid *r = w->rigid;
+    bool damaged = false;
+    for (int i = 0; i < r->state.count; ++i) {
+        Piece *p = r->pieces[i];
+        for (int k = 0; k < p->strike_count; ++k)
+            damaged |= damage_piece(w, p, p->strikes[k]);
+    }
+    // All players land on the same map. Take the first foreground support
+    // under the feet from left to right, even if another hit already cut it.
+    for (int slot = 0; slot < PLAYERS; ++slot) {
+        if (!(landings & (1u << slot)))
+            continue;
+        PropRect b = player_bounds(&w->players[slot]);
+        int y = b.y + b.height;
+        if (y >= ROOM_H)
+            continue;
+        for (int x = b.x; x < b.x + b.width; ++x) {
+            int code = foreground_code(r, y * ROOM_W + x) - 1;
+            if (code >= 0) {
+                Piece *p = r->pieces[code / PIXELS];
+                damaged |= damage_piece(w, p, code % PIXELS);
+                break;
+            }
+        }
+    }
+    // Fracture destroys old contacts. Hash only the contacts that a checkpoint
+    // can reconstruct, without applying any damage again.
+    if (!damaged)
+        return true;
+    if (!repair(w, RESTORE) || !contacts(r, false))
+        return false;
+    for (int slot = 0; slot < PLAYERS; ++slot)
+        if (w->players[slot].grounded)
+            player_refresh_support(&w->players[slot], w);
     return true;
 }
 
@@ -1646,13 +1810,20 @@ bool rigid_step(World *w) {
     terrain(w);
     r->stats.build_ms += b2GetMilliseconds(start);
     water_force(w);
-    for (int i = 0; i < s->count; ++i)
-        r->pieces[i]->previous = b2Body_GetTransform(r->pieces[i]->body);
+    for (int i = 0; i < s->count; ++i) {
+        Piece *p = r->pieces[i];
+        p->previous = b2Body_GetTransform(p->body);
+        p->velocity = b2Body_GetLinearVelocity(p->body);
+        p->omega = b2Body_GetAngularVelocity(p->body);
+        p->touching = 0;
+        p->strike_count = 0;
+    }
     start = b2GetTicks();
     b2World_Step(r->solver, 1.0f / HZ, SUBSTEPS);
     r->stats.step_ms = b2GetMilliseconds(start);
-    if (!contacts(r))
+    if (!contacts(r, true))
         return false;
+    mark_players(w);
     memset(r->path, 0, sizeof r->path);
     for (int i = 0; i < r->used; ++i) {
         int pos = r->touched[i];
@@ -1852,7 +2023,7 @@ bool rigid_restore(World *w, const RigidSave *save) {
     }
     r->stats = (RigidStats){0};
     stamp(w, RESTORE);
-    if (!contacts(r))
+    if (!contacts(r, false))
         return false;
     sim_commit(w, true);
     return w->digest == save->digest;
@@ -2086,7 +2257,7 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
                 return false;
     }
     stamp(w, RESTORE);
-    return contacts(r);
+    return contacts(r, false);
 }
 
 bool rigid_decode(World *w, const uint8_t *data, size_t size) {
