@@ -123,7 +123,14 @@ static int vertical_speed(const World *w, const Player *p, Input in) {
     return falling;
 }
 
+bool player_faces_left(const Player *p, uint8_t controls) {
+    if (controls & (WALK_LEFT | WALK_RIGHT))
+        return (controls & WALK_LEFT) != 0;
+    return p->facing_left;
+}
+
 void player_step(Player *p, const World *w, Input in) {
+    p->facing_left = player_faces_left(p, in.controls);
     if (in.tool == TOGGLE_FLIGHT) {
         p->flying = !p->flying;
         p->vy = 0;
@@ -148,8 +155,8 @@ bool player_encode(uint8_t *dst, size_t size, const Player *p) {
     frame_put(dst + 2, p->y, 2);
     dst[4] = p->vy + SPEED_LIMIT;
     frame_put(dst + 5, p->damage, 2);
-    dst[7] =
-        p->spawned | (p->grounded << 1) | (p->burning << 2) | (p->flying << 3) | (p->swimming << 4);
+    dst[7] = p->spawned | (p->grounded << 1) | (p->burning << 2) | (p->flying << 3) |
+             (p->swimming << 4) | (p->facing_left << 5);
     return true;
 }
 
@@ -164,9 +171,10 @@ bool player_decode(Player *p, const uint8_t *src, size_t size) {
                    .grounded = src[7] & 2,
                    .burning = src[7] & 4,
                    .flying = src[7] & 8,
-                   .swimming = src[7] & 16};
+                   .swimming = src[7] & 16,
+                   .facing_left = src[7] & 32};
     if (next.x > (ROOM_W - PLAYER_W) * SUBCELL || next.y > (ROOM_H - PLAYER_H) * SUBCELL ||
-        next.vy > SPEED_LIMIT || src[7] > 31 || (next.grounded && next.vy) ||
+        next.vy > SPEED_LIMIT || src[7] > 63 || (next.grounded && next.vy) ||
         (next.swimming && (next.grounded || next.flying)) ||
         (!next.spawned && (next.x || next.y || next.vy || next.damage || src[7])))
         return false;

@@ -46,7 +46,7 @@ enum { SUBCELL = 16, PLAYER_W = 6, PLAYER_H = 10 };
 typedef struct {
     int x, y, vy;
     uint16_t damage;
-    bool spawned, grounded, burning, flying, swimming;
+    bool spawned, grounded, burning, flying, swimming, facing_left;
 } Player;
 
 typedef struct Rigid Rigid;
@@ -83,7 +83,8 @@ void sim_init(World *world, uint64_t seed);
 // slots). Rebuild caches. False for unknown material bytes.
 bool sim_restore(World *world, uint64_t seed, uint64_t tick);
 // Reject invalid slots and out-of-sequence ticks without changing the world.
-// A beam action can attach a solver. Call rigid_close before freeing or resetting.
+// Placing a prop or kicking loose material can attach a solver. Call rigid_close before freeing
+// or resetting.
 // An exhausted solver or particle pool also returns false. Stop that session.
 // full_scan disables tile skips and cached hashes for comparison with the reference.
 bool sim_step(World *world, const Frame *frame, bool full_scan);

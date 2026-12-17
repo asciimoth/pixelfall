@@ -20,7 +20,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 21;
+    uint64_t hash = 25;
     const unsigned config[] = {ROOM_W,     ROOM_H,    TILE,          HZ,           PLAYERS,
                                MAX_RADIUS, EMBER,     SMOKE,         NEW_SMOKE,    FIRE,
                                NEW_FIRE,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL,
@@ -606,6 +606,11 @@ bool sim_step(World *w, const Frame *frame, bool full_scan) {
     }
     if (w->rigid && !rigid_prepare(w, frame))
         return false;
+    for (int i = 0; i < PLAYERS; ++i) {
+        Input in = frame->slots[i];
+        if (in.tool == KICK && !rigid_kick(w, i, player_faces_left(&w->players[i], in.controls)))
+            return false;
+    }
     sweep(w, SUPPORT, full_scan);
     sweep(w, FALL, full_scan);
     // Pressure shares the fall marks. Only submerged ceilings can start a search.

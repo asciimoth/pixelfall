@@ -286,23 +286,133 @@ static void interaction(Session *s) {
     assert(session_view(s, 5)->players[1].x == x - 24);
 }
 
+static void kick_box(World *w, bool background, int side) {
+    memset(w, 0, sizeof *w);
+    for (int x = 0; x < 128; ++x)
+        CELL(w, x, 100) = ROCK;
+    Player *p = &w->players[0];
+    *p = (Player){.spawned = true, .x = 50 * SUBCELL, .y = (100 - PLAYER_H) * SUBCELL};
+    assert(sim_restore(w, ROOM_SEED, 0));
+    Input box = {side > 0 ? 65 : 44, 97, SPAWN_BOX,
+                 DEFAULT_RADIUS,     1,  background ? BACKGROUND_PROP : 0};
+    assert(sim_step(w, &(Frame){1, {box}}, false));
+    PieceInfo start, moved;
+    assert(rigid_piece(w, 0, &start) && start.background == background);
+
+    // Turning away overrides the pointer. Turning toward the box at long range still misses.
+    Input kick = {box.x, 0, KICK, MAX_RADIUS, 2, side > 0 ? WALK_LEFT : WALK_RIGHT};
+    assert(sim_step(w, &(Frame){2, {kick}}, false));
+    assert(p->facing_left == (side > 0));
+    assert(rigid_piece(w, 0, &moved) && moved.vx > -0.1f && moved.vx < 0.1f);
+    kick.controls = side > 0 ? WALK_RIGHT : WALK_LEFT;
+    kick.action++;
+    p->x = (50 - 8 * side) * SUBCELL;
+    assert(sim_step(w, &(Frame){3, {kick}}, false));
+    assert(p->facing_left == (side < 0));
+    p->x = 50 * SUBCELL;
+    assert(rigid_piece(w, 0, &moved) && moved.vx > -0.1f && moved.vx < 0.1f);
+
+    // A wall between the foot and the prop blocks a close kick as well.
+    int wall = side > 0 ? 56 : 49;
+    for (int y = 90; y < 100; ++y)
+        sim_write(w, wall, y, ROCK);
+    kick.controls = 0;
+    kick.action++;
+    assert(sim_step(w, &(Frame){4, {kick}}, false));
+    assert(rigid_piece(w, 0, &moved) && moved.vx > -0.1f && moved.vx < 0.1f);
+    for (int y = 90; y < 100; ++y)
+        sim_write(w, wall, y, AIR);
+
+    kick.action++;
+    kick.x = side > 0 ? 0 : ROOM_W - 1;
+    assert(sim_step(w, &(Frame){5, {kick}}, false));
+    assert(rigid_piece(w, 0, &moved) && moved.vx * side > 10 && moved.vy < -3);
+    assert(moved.omega > -2 && moved.omega < 2 && (moved.omega > 0.5f || moved.omega < -0.5f));
+    for (int tick = 6; tick <= 15; ++tick)
+        assert(sim_step(w, &(Frame){.tick = tick}, false));
+    assert(rigid_piece(w, 0, &moved) && (moved.x - start.x) * side > 20 && moved.y < start.y - 4);
+    assert(moved.pixels == DEFAULT_RADIUS * DEFAULT_RADIUS);
+    rigid_close(w);
+}
+
+static void kick_loose(World *w, uint8_t material) {
+    memset(w, 0, sizeof *w);
+    for (int x = 0; x < 128; ++x)
+        CELL(w, x, 100) = ROCK;
+    for (int x = 0; x < 56; ++x)
+        CELL(w, x, 98) = ROCK;
+    for (int x = 56; x < 64; ++x)
+        CELL(w, x, 99) = material;
+    Player *p = &w->players[0];
+    *p = (Player){.spawned = true, .y = (98 - PLAYER_H) * SUBCELL};
+    assert(sim_restore(w, ROOM_SEED, 0));
+    Input kick = {60, 40, KICK, 1, 1, HIDE_CURSOR | WALK_LEFT};
+    assert(sim_step(w, &(Frame){1, {kick}}, false) && !w->rigid);
+    p->x = 50 * SUBCELL;
+    kick.controls = WALK_RIGHT;
+    kick.action++;
+    assert(sim_step(w, &(Frame){2, {kick}}, false));
+    assert(w->transfers.ejected == 3 && rigid_stats(w).airborne > 0);
+    for (int tick = 2; tick <= 15; ++tick) {
+        int units = rigid_stats(w).airborne;
+        for (int t = 0; t < TILES; ++t)
+            for (int i = 0; i < TILE * TILE; ++i)
+                units += w->cells[t][i] == material;
+        assert(units == 8);
+        if (tick < 15)
+            assert(sim_step(w, &(Frame){.tick = tick + 1}, false));
+    }
+    assert(!rigid_stats(w).airborne);
+    rigid_close(w);
+}
+
+static void kick_sand_face(World *w) {
+    memset(w, 0, sizeof *w);
+    for (int x = 0; x < 128; ++x)
+        CELL(w, x, 100) = ROCK;
+    // The exposed side is reachable, while the top of the pile is above the kick.
+    for (int y = 90; y < 100; ++y)
+        CELL(w, 58, y) = GRAIN;
+    w->players[0] = (Player){.spawned = true, .x = 50 * SUBCELL, .y = (100 - PLAYER_H) * SUBCELL};
+    assert(sim_restore(w, ROOM_SEED, 0));
+    assert(sim_step(w, &(Frame){1, {{58, 90, KICK, 1, 1, 0}}}, false));
+    assert(w->transfers.ejected == 3);
+    rigid_close(w);
+}
+
+static void kick_sand_slope(World *w) {
+    memset(w, 0, sizeof *w);
+    for (int x = 0; x < 128; ++x)
+        CELL(w, x, 100) = ROCK;
+    // Each next column rises into the path of a forward diagonal launch.
+    for (int x = 56; x < 64; ++x)
+        for (int y = 99 - (x - 56); y < 100; ++y)
+            CELL(w, x, y) = GRAIN;
+    w->players[0] = (Player){.spawned = true, .x = 50 * SUBCELL, .y = (100 - PLAYER_H) * SUBCELL};
+    assert(sim_restore(w, ROOM_SEED, 0));
+    assert(sim_step(w, &(Frame){1, {{.tool = KICK, .radius = 1, .action = 1}}}, false));
+    assert(w->transfers.ejected == 3 && rigid_stats(w).airborne == 3);
+    rigid_close(w);
+}
+
 static void snapshot(World *w) {
     Player *p = &w->players[0];
     uint8_t bytes[PLAYER_BYTES];
-    *p = (Player){.spawned = true, .x = 0x1234, .y = 0x0102, .vy = -4, .damage = 513};
+    *p = (Player){
+        .spawned = true, .x = 0x1234, .y = 0x0102, .vy = -4, .damage = 513, .facing_left = true};
     assert(sim_restore(w, w->seed, w->tick));
     uint64_t digest = w->digest;
     assert(player_encode(bytes, sizeof bytes, p));
-    assert(!memcmp(bytes, (uint8_t[]){52, 18, 2, 1, 60, 1, 2, 1}, PLAYER_BYTES));
-    ++p->x;
+    assert(!memcmp(bytes, (uint8_t[]){52, 18, 2, 1, 60, 1, 2, 33}, PLAYER_BYTES));
+    p->facing_left = false;
     assert(sim_restore(w, w->seed, w->tick) && w->digest != digest);
-    assert(player_decode(p, bytes, sizeof bytes));
+    assert(player_decode(p, bytes, sizeof bytes) && p->facing_left);
     assert(sim_restore(w, w->seed, w->tick) && w->digest == digest);
     assert(!player_decode(p, bytes, sizeof bytes - 1));
     p->vy = 0;
     p->flying = true;
-    assert(player_encode(bytes, sizeof bytes, p) && bytes[7] == 9);
-    assert(player_decode(p, bytes, sizeof bytes) && p->flying && !p->swimming);
+    assert(player_encode(bytes, sizeof bytes, p) && bytes[7] == 41);
+    assert(player_decode(p, bytes, sizeof bytes) && p->flying && p->facing_left && !p->swimming);
     bytes[7] = 17;
     assert(player_decode(p, bytes, sizeof bytes) && !p->flying && p->swimming);
     bytes[7] = 25; // Flight and buoyancy are mutually exclusive.
@@ -316,6 +426,10 @@ static void snapshot(World *w) {
         assert(!player_decode(p, bytes, sizeof bytes));
         bytes[offset] = saved;
     }
+    memset(bytes, 0, sizeof bytes);
+    bytes[4] = 64;
+    bytes[7] = 32;
+    assert(!player_decode(p, bytes, sizeof bytes));
 }
 
 int main(void) {
@@ -329,6 +443,13 @@ int main(void) {
     flight(s);
     interaction(s);
     snapshot(&s->world);
+    kick_box(&s->world, false, 1);
+    kick_box(&s->world, true, -1);
+    kick_loose(&s->world, GRAIN);
+    kick_loose(&s->world, WATER);
+    kick_loose(&s->world, OIL);
+    kick_sand_face(&s->world);
+    kick_sand_slope(&s->world);
     free(s);
     return 0;
 }

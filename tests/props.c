@@ -22,6 +22,12 @@ static void verify_replay(Session *host, Session *peer, FILE *file) {
     while (!done)
         assert(session_load(peer, file, &done));
     assert(peer->world.digest == w->digest);
+    for (int i = 0; i < PLAYERS; ++i) {
+        KickPose expected = session_view(host, UINT64_MAX)->kicks[i];
+        KickPose replayed = session_view(peer, UINT64_MAX)->kicks[i];
+        assert(replayed.ticks_left == expected.ticks_left &&
+               replayed.facing_left == expected.facing_left);
+    }
     fclose(file);
     rigid_close(w);
     rigid_close(&peer->world);
@@ -103,7 +109,7 @@ static void retry_while_holding(Session *host, Session *peer) {
     step(host, peer, file, (Input){320, 30, SPAWN_BEAM, 8, 1, 0});
     const Snapshot *v = step(host, peer, file, (Input){320, 30, GRAB, 6, 2, 0});
     assert(v->grips[0].id == 1);
-    const Tool keys[] = {TOGGLE_FLIGHT, DIG, JUMP, CUT};
+    const Tool keys[] = {TOGGLE_FLIGHT, DIG, JUMP, CUT, KICK};
     for (unsigned i = 0; i < sizeof keys / sizeof *keys; ++i) {
         Input key = {320, 30, keys[i], 6, i + 3, 0};
         if (key.tool == CUT)
@@ -118,8 +124,43 @@ static void retry_while_holding(Session *host, Session *peer) {
         // the original target until a new pointer sample arrives.
         assert(v->frame.slots[0].x == 320 && v->frame.slots[0].y == 30);
     }
-    v = step(host, peer, file, (Input){320, 30, TOSS, 6, 7, 0});
+    v = step(host, peer, file, (Input){320, 30, TOSS, 6, 8, 0});
     assert(!v->grips[0].id);
+    verify_replay(host, peer, file);
+}
+
+static void kick_replay(Session *host, Session *peer) {
+    FILE *file = tmpfile();
+    session_init(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    assert(file && session_header(host, file, true));
+    step(host, peer, file,
+         (Input){.tool = TOGGLE_FLIGHT, .radius = 1, .action = 1, .controls = WALK_LEFT});
+    const Snapshot *v =
+        step(host, peer, file, (Input){296, 120, SPAWN_BOX, DEFAULT_RADIUS, 2, BACKGROUND_PROP});
+    assert(v->players[0].facing_left);
+    PieceInfo p;
+    assert(rigid_piece(&host->world, 0, &p) && p.background);
+    Input kick = {400, 120, KICK, 1, 3, 0};
+    v = step(host, peer, file, kick);
+    assert(v->frame.slots[0].tool == KICK && rigid_piece(&host->world, 0, &p) && p.vx < -10);
+    assert(p.omega != 0);
+    assert(v->kicks[0].ticks_left == KICK_POSE_TICKS && v->kicks[0].facing_left);
+    KickPose remote = session_view(peer, UINT64_MAX)->kicks[0];
+    assert(remote.ticks_left == KICK_POSE_TICKS && remote.facing_left);
+    float speed = p.vx, spin = p.omega;
+    kick.controls = WALK_RIGHT;
+    v = step(host, peer, file, kick);
+    assert(v->frame.slots[0].tool == IDLE && rigid_piece(&host->world, 0, &p));
+    assert(p.vx == speed && p.omega == spin);
+    assert(v->kicks[0].ticks_left == KICK_POSE_TICKS - 1 && v->kicks[0].facing_left);
+    assert(!v->players[0].facing_left);
+    for (int i = KICK_POSE_TICKS - 2; i >= 0; --i) {
+        v = step(host, peer, file, (Input){.radius = 1});
+        assert(v->kicks[0].ticks_left == i);
+    }
+    v = step(host, peer, file, (Input){.tool = KICK, .radius = 1, .action = 4});
+    assert(v->kicks[0].ticks_left == KICK_POSE_TICKS && !v->kicks[0].facing_left);
     verify_replay(host, peer, file);
 }
 
@@ -267,6 +308,7 @@ int main(void) {
     play(host, peer);
     boat(host, peer);
     retry_while_holding(host, peer);
+    kick_replay(host, peer);
     release(host);
     background(host, peer);
     growth(host, peer);

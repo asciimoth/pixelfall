@@ -4,7 +4,7 @@
 #include "rigid.h"
 #include <stdio.h>
 
-enum { HISTORY = 600, DELAY = 2, RECORD_BYTES = 1 + FRAME_BYTES + 8 };
+enum { HISTORY = 600, DELAY = 2, RECORD_BYTES = 1 + FRAME_BYTES + 8, KICK_POSE_TICKS = 8 };
 #define ROOM_SEED UINT64_C(57017)
 
 // A length-prefixed frame followed by its expected post-step digest.
@@ -14,10 +14,16 @@ typedef struct {
 } Record;
 
 typedef struct {
+    uint8_t ticks_left;
+    bool facing_left;
+} KickPose;
+
+typedef struct {
     Grid cells;
     RigidOverlay overlay;
     Player players[PLAYERS];
     Frame frame;
+    KickPose kicks[PLAYERS]; // Derived from verified frames, for presentation only.
     struct {
         int x, y;
         unsigned id;

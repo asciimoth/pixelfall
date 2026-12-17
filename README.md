@@ -38,6 +38,12 @@ surface. Use **A** and **D** to move, **W** to jump from land or water, and
 float up again. You can walk up and down sand slopes and tilted props one cell
 at a time.
 
+Use **A** or **D** to face left or right. Your player keeps facing that way when
+you stop. Press **Q** to kick from your feet in the direction you face. A close
+kick sends a default-size box flying with a small spin on either prop layer. You
+can also scatter a little sand from a nearby pile or splash the surface of water
+or oil.
+
 Press **F** to toggle free flight. Use **WASD** to fly and release the keys to
 hover, even underwater. Rock, wood, sand and the room edges still block
 movement. Fire and embers turn your player orange in either mode. **DMG** counts
@@ -164,7 +170,7 @@ writing. Pixelfall waits up to 2.5 seconds for confirmation of pending edits,
 jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
-Use the same build for recording and playback. The current rules revision is 21.
+Use the same build for recording and playback. The current rules revision is 25.
 Recordings from earlier revisions will not load. Recording version 2 selects the
 ordinary room and version 3 selects the beam. Playback is read-only. **F3**
 toggles the metrics and **Esc** exits. Replay stops at the first mismatch. Add

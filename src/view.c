@@ -285,6 +285,9 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             case SDL_SCANCODE_E:
                 action.tool = DIG;
                 break;
+            case SDL_SCANCODE_Q:
+                action.tool = KICK;
+                break;
             case SDL_SCANCODE_F:
                 action.tool = TOGGLE_FLIGHT;
                 break;
@@ -533,17 +536,24 @@ static void avatar(SDL_Renderer *r, const Snapshot *s, int slot, bool local) {
             SDL_RenderFillRect(r, &(SDL_FRect){x + 2 - i, tip + side * i, 2 + i * 2, 1});
     }
 
+    KickPose kick = s->kicks[slot];
+    int reach = kick.ticks_left > KICK_POSE_TICKS / 2 ? 4 : 2;
+    int boot = kick.facing_left ? x - reach : x + PLAYER_W - 2;
     color(r, 0x10162c);
+    if (kick.ticks_left)
+        SDL_RenderFillRect(r, &(SDL_FRect){boot - 1, y + 6, reach + 4, 4});
     SDL_RenderFillRect(r, &(SDL_FRect){x - 1, y - 1, PLAYER_W + 2, PLAYER_H + 1});
     color(r, suit);
     SDL_RenderFillRect(r, &(SDL_FRect){x, y, PLAYER_W, 5});
     SDL_RenderFillRect(r, &(SDL_FRect){x + 1, y + 5, 4, 3});
     SDL_RenderFillRect(r, &(SDL_FRect){x, y + 8, 2, 2 - stride});
     SDL_RenderFillRect(r, &(SDL_FRect){x + 4, y + 8, 2, p->grounded ? 2 : 1 + stride});
+    if (kick.ticks_left)
+        SDL_RenderFillRect(r, &(SDL_FRect){boot, y + 7, reach + 2, 2});
     color(r, 0x10162c);
     SDL_RenderFillRect(r, &(SDL_FRect){x + 1, y + 2, 4, 2});
     color(r, 0xffffff);
-    SDL_RenderPoint(r, x + (move & WALK_LEFT ? 1 : 4), y + 2);
+    SDL_RenderPoint(r, x + (p->facing_left ? 1 : 4), y + 2);
     if (p->flying && !p->grounded) {
         // Short thruster trails distinguish hovering players in a replay.
         int length = 1 + (s->frame.tick / 4) % 2;
@@ -604,8 +614,10 @@ static void draw_palette(const View *v, Tool tool, bool flying) {
         hint(r, PREV_X, BAR_TOP + 16, "CTRL", "BACK");
     else if (frame_places_prop(tool))
         hint(r, PREV_X, BAR_TOP + 16, "WHEEL", "RESIZE");
-    else
+    else {
         hint(r, PREV_X, BAR_TOP + 16, "WASD", flying ? "FLY" : "MOVE");
+        hint(r, ROOM_W - 44, BAR_TOP + 16, "Q", "KICK");
+    }
 }
 
 // Short flickering tips above exposed fire are cosmetic. Never obscure material.

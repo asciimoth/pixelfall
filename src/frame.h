@@ -10,6 +10,7 @@ enum {
     ROOM_H = 384,
     PLAYERS = 5,
     HZ = 60,
+    DEFAULT_RADIUS = 6,
     MAX_RADIUS = 16,
     INPUT_BYTES = 11,
     FRAME_BYTES = 9 + PLAYERS * INPUT_BYTES
@@ -33,7 +34,8 @@ typedef enum {
     GRAB,
     TOSS,
     DRAG,
-    SPAWN_BOAT
+    SPAWN_BOAT,
+    KICK
 } Tool;
 
 static inline bool frame_places_prop(Tool tool) {

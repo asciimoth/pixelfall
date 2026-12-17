@@ -99,6 +99,9 @@ void rigid_update_cell(World *w, int x, int y, uint8_t cell);
 // Failure (capacity exceeded) stops the session before publication.
 void rigid_begin(World *w);
 bool rigid_prepare(World *w, const Frame *frame);
+// Kick from a spawned player slot, using the prepared prop coverage if present.
+// False on solver setup or particle storage failure.
+bool rigid_kick(World *w, int slot, bool facing_left);
 bool rigid_step(World *w);
 uint64_t rigid_digest(const World *w);
 

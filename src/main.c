@@ -129,7 +129,7 @@ static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t) {
 }
 
 static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file) {
-    LocalPlayer player = {.cursor.radius = view || o->demo ? 6 : 0};
+    LocalPlayer player = {.cursor.radius = view || o->demo ? DEFAULT_RADIUS : 0};
     uint64_t start = SDL_GetTicksNS(), draw = 0, steps = 0, traffic = start, previous = 0;
     uint64_t arrival = start, estimate = 0, closing = 0;
     bool script = o->beam_test;
@@ -318,7 +318,8 @@ static void usage(FILE *file) {
         "  Tab selects the next tool and Shift+Tab selects the previous tool.\n"
         "  Hold Shift with Beam selected for a box. Scroll over the room to resize.\n"
         "  Hold Ctrl while placing a prop to put it in the background.\n"
-        "  8 or middle mouse grabs a prop. Drag and release to throw.\n",
+        "  8 or middle mouse grabs a prop. Drag and release to throw.\n"
+        "  Press Q to kick near your feet in the direction you face.\n",
         file);
 }
 

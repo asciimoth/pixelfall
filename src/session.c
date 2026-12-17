@@ -8,10 +8,20 @@
 
 static void publish(Session *s, const Frame *frame) {
     Snapshot *v = &s->views[frame->tick % (DELAY + 1)];
+    const Snapshot *previous = frame->tick > s->start ? &s->views[s->verified % (DELAY + 1)] : NULL;
     memcpy(v->cells, s->world.cells, sizeof v->cells);
     rigid_draw(&s->world, v->cells, &v->overlay);
-    for (int i = 0; i < PLAYERS; ++i)
+    for (int i = 0; i < PLAYERS; ++i) {
         v->grips[i].id = rigid_grip(&s->world, i, &v->grips[i].x, &v->grips[i].y);
+        KickPose pose = previous ? previous->kicks[i] : (KickPose){0};
+        if (frame->slots[i].tool == KICK)
+            pose = (KickPose){KICK_POSE_TICKS, s->world.players[i].facing_left};
+        else if (pose.ticks_left > 1)
+            --pose.ticks_left;
+        else
+            pose = (KickPose){0};
+        v->kicks[i] = pose;
+    }
     memcpy(v->players, s->world.players, sizeof v->players);
     v->frame = *frame;
     s->verified = frame->tick;

@@ -346,7 +346,7 @@ int main(void) {
 
     sim_init(w, 1);
     Frame edits = {1, {{64, 64, BUILD_ROCK, 2, 0, 0}, {64, 64, POUR_WATER, 2, 0, 0}}};
-    edits.slots[PLAYERS - 1] = (Input){0, 0, SPAWN_BOAT + 1, 1, 1, 0};
+    edits.slots[PLAYERS - 1] = (Input){0, 0, UINT8_MAX, 1, 1, 0};
     uint64_t initial = w->digest;
     assert(!sim_step(w, &edits, false));
     assert(!w->tick && w->digest == initial && CELL(w, 64, 64) == AIR);

@@ -5,6 +5,8 @@
 
 enum { PLAYER_BYTES = 8 };
 
+// Resolve this tick's horizontal input before movement or a kick.
+bool player_faces_left(const Player *player, uint8_t controls);
 // Run after grid reactions, once per spawned slot. Velocity is in subcells/tick.
 void player_step(Player *player, const World *world, Input input);
 // Canonical little-endian join and digest representation. Return false on

@@ -887,7 +887,7 @@ static void manipulate(World *w, const Frame *frame) {
         Input in = frame->slots[i];
         Grip *g = &s->grips[i];
         if (!g->id || in.tool == JUMP || in.tool == TOGGLE_FLIGHT || in.tool == CUT ||
-            in.tool == DIG)
+            in.tool == DIG || in.tool == KICK)
             continue;
         if (in.tool == DRAG || (in.tool == TOSS && (in.x != g->x || in.y != g->y))) {
             g->x = in.x;
@@ -937,6 +937,100 @@ bool rigid_prepare(World *w, const Frame *frame) {
     r->stats.build_ms += b2GetMilliseconds(start);
     stamp(w, BEFORE_STEP);
     manipulate(w, frame);
+    return true;
+}
+
+static void kick_piece(const World *w, const Piece *p, int slot, int side) {
+    // Reference the default box mass and cap the speed gain for small fragments.
+    float area = DEFAULT_RADIUS * DEFAULT_RADIUS;
+    float reference_mass = b2Body_GetMass(p->body) * area / fmaxf(p->pixels, area / 2);
+    b2Body_ApplyLinearImpulseToCenter(
+        p->body, (b2Vec2){14 * side * reference_mass, -6 * reference_mass}, true);
+
+    uint64_t key = ((uint64_t)p->id << 32) | (unsigned)slot;
+    uint64_t sample = sim_mix(sim_mix(w->seed, w->tick), key) * UINT64_C(11400714819323198485);
+    unsigned choice = sample >> 60;
+    float spin = (0.75f + (choice & 7) * 0.125f) * fminf(1, DEFAULT_RADIUS / sqrtf(p->pixels));
+    if (choice & 8)
+        spin = -spin;
+    b2Body_SetAngularVelocity(p->body, b2Body_GetAngularVelocity(p->body) + spin);
+}
+
+bool rigid_kick(World *w, int slot, bool facing_left) {
+    enum {
+        REACH = 7,
+        ABOVE_FEET = 7,
+        BELOW_FEET = 2,
+        KICK_ROWS = ABOVE_FEET + BELOW_FEET + 1,
+        SPRAY = 3
+    };
+    typedef struct {
+        int x, y;
+        Drop launch;
+    } KickSpray;
+    const Player *p = &w->players[slot];
+    int side = facing_left ? -1 : 1;
+    int edge = facing_left ? p->x / SUBCELL - 1 : (p->x + SUBCELL - 1) / SUBCELL + PLAYER_W;
+    int feet = (p->y + PLAYER_H * SUBCELL - 1) / SUBCELL;
+    KickSpray loose[SPRAY];
+    int count = 0;
+    bool blocked[KICK_ROWS] = {0};
+    // Search nearest columns first, starting just below the feet. Terrain blocks its row.
+    // A prop takes priority over spray even if loose material lies in front of it.
+    for (int d = 0; d < REACH; ++d) {
+        int x = edge + d * side;
+        if ((unsigned)x >= ROOM_W)
+            break;
+        int lowest = feet;
+        // Reach down over an open ledge, keeping the floor between the foot and any cell below it.
+        for (; lowest < feet + BELOW_FEET; ++lowest) {
+            uint8_t cell = sim_at(w, x, lowest);
+            if (cell == ROCK || cell == WOOD)
+                break;
+        }
+        for (int row = 0; row < KICK_ROWS; ++row) {
+            int y = feet + BELOW_FEET - row;
+            if ((unsigned)y >= ROOM_H || blocked[row])
+                continue;
+            int pos = y * ROOM_W + x;
+            uint8_t cell = w->cells[sim_tile(x, y)][sim_index(x, y)];
+            if (cell == ROCK || cell == WOOD) {
+                blocked[row] = true;
+                continue;
+            }
+            if (y > lowest)
+                continue;
+            if (w->rigid && w->rigid->map[pos]) {
+                kick_piece(w, &w->rigid->pieces[(w->rigid->map[pos] - 1) / PIXELS], slot, side);
+                return true;
+            }
+            if (count == SPRAY || (cell != GRAIN && cell != WATER && cell != OIL))
+                continue;
+            Drop launch = {.x = x, .y = y - 1, .vx = side, .vy = -1};
+            if (sim_at_for(w, x, y - 1, cell) != AIR) {
+                // A steep sand face can shed grains into the air in front of it.
+                if (cell != GRAIN || sim_at_for(w, x - side, y, cell) != AIR)
+                    continue;
+                launch = (Drop){.x = x - side, .y = y, .vy = -1};
+            } else if (sim_at_for(w, x + side, y - 1, cell) != AIR ||
+                       sim_at_for(w, x + side, y - 2, cell) != AIR) {
+                // A rising surface blocks a diagonal launch at the first corner.
+                launch.vx = 0;
+            }
+            loose[count++] = (KickSpray){x, y, launch};
+        }
+    }
+    if (!count)
+        return true;
+    if (!w->rigid && !rigid_open(w))
+        return false;
+    for (int i = 0; i < count; ++i) {
+        KickSpray spray = loose[i];
+        if (!particle_eject(w, &w->rigid->state.drops, spray.x, spray.y, spray.launch)) {
+            fprintf(stderr, "Cannot kick loose material into the particle queue\n");
+            return false;
+        }
+    }
     return true;
 }
 

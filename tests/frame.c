@@ -31,6 +31,8 @@ int main(void) {
     boat[19] = BACKGROUND_PROP | MOVE_DOWN;
     fixture((Frame){2, {{64, 32, SPAWN_BOAT, MAX_RADIUS, 3, BACKGROUND_PROP | MOVE_DOWN}}}, boat,
             sizeof boat);
+    uint8_t kick[] = {3, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, 18, 6, 4, 0, 0, 0, 1};
+    fixture((Frame){3, {{64, 32, KICK, DEFAULT_RADIUS, 4, WALK_LEFT}}}, kick, sizeof kick);
     assert(!frame_valid_slot((Input){64, 32, POUR_WATER, 1, 1, BACKGROUND_PROP}));
     Frame f;
     const int offsets[] = {8, 10, 12, 13, 14, 19};
@@ -61,6 +63,7 @@ int main(void) {
     assert(!frame_valid_slot((Input){.radius = 1, .tool = DRAG, .action = 1}));
     assert(!frame_valid_slot((Input){.radius = 1, .tool = DIG}));
     assert(!frame_valid_slot((Input){.radius = 1, .tool = JUMP}));
+    assert(!frame_valid_slot((Input){.radius = 1, .tool = KICK}));
     assert(!frame_valid_slot((Input){.radius = 1, .action = 1}));
     assert(frame_valid_slot((Input){ROOM_W - 1, ROOM_H - 1, CUT, MAX_RADIUS, UINT32_MAX, 0}));
     return 0;

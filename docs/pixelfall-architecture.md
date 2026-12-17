@@ -268,13 +268,13 @@ observations.
 | 326, 327 | Water trapped at (485, 72) returns to the surface at (484, 69) on retry. |
 | 360 | Three remnants of the left fragment and the intact right fragment float at the surface. All 14 queued water cells have returned to the grid. |
 
-**Interactive props.** In an ordinary room the first valid placement opens
-the solver. A beam measures 8r × r cells and a box measures r × r, with r
-from 1 to 16. A boat is an open hull of width 8r with a floor and two
-uprights. The floor thickness, wall thickness and height above the floor
-are each r/2 rounded up. Fit colliders to the hull's mask, and check its
-occupied pixels in player order before stamping coverage. A clipped or
-occupied placement consumes the action without adding matter. The solver
+**Interactive props.** In an ordinary room the first valid placement or kick
+that scatters loose material opens the solver. A beam measures 8r × r cells
+and a box measures r × r, with r from 1 to 16. A boat is an open hull of width
+8r with a floor and two uprights. The floor thickness, wall thickness and
+height above the floor are each r/2 rounded up. Fit colliders to the hull's
+mask and check its occupied pixels in player order before stamping coverage.
+A clipped or occupied placement consumes the action without adding matter. The solver
 grows its piece array for placements and splits.
 Reserve space for all children before rebuilding a body, then look up the
 parent again by index. Compaction preserves ID order. Local saves copy the
@@ -289,12 +289,31 @@ inertia lets off-center pulls turn the piece. Release keeps the momentum
 and includes any final pointer motion. The grab and release are numbered
 actions so a quick flick survives even between two display frames. The
 intermediate drag target uses ordinary held samples and expires on silence.
-Jump, flight, dig and cut can interrupt a drag for one tick. If the anchor
+Jump, flight, dig, cut and kick can interrupt a drag for one tick. If the anchor
 survives, the host resumes dragging toward the last drag target while it
 waits for the next sample. A cut elsewhere cannot redirect the grip.
 Retries update movement without reapplying the action.
 The digest and local solver save include active grips. [Prop tests](../tests/props.c)
 exercise the same commands through host, peer, restore and replay.
+
+After repairing prop masks, apply kicks in player-slot order from each
+player's position at the start of the tick. Players face right on spawn and
+keep their facing until the next horizontal input. A kick uses that tick's
+horizontal input if present, or the stored facing otherwise. Scan up to seven
+cells to that side from two rows below the feet to seven rows above, nearest
+column first and bottom to top within each column. Rock and grid wood block
+their row, and reach below the feet requires a clear path down the column.
+The first covered prop on either layer gets an upward and sideways center
+impulse sized for the default 6 × 6 box, with a cap on velocity gain for
+small fragments. A sample derived from the
+seed, tick, piece ID and player slot adds a small spin in either direction,
+scaled down for larger props.
+A kick with no prop in reach can transfer up to three exposed sand, water or
+oil cells to the particle queue at one cell per tick upward. Open surfaces
+also get one cell per tick outward when the next column has room for the
+diagonal step. Sand with air only on the player's side launches straight up
+from that face. The viewer extends the player's boot for eight verified ticks
+after a kick, including when the kick hits air.
 
 **Background props.** A placement carries the layer in bit 5 of the controls
 byte. Each piece keeps that flag through fracture, hashing and checkpoints.
@@ -523,7 +542,8 @@ The host creates no replay file unless recording is requested. The rolling
 beam trace and transfer totals cover only the ticks simulated locally.
 
 Each eight-byte player record contains 16-bit x and y, vertical speed biased
-by 64 in one byte, 16-bit damage and one byte of spawn, ground, heat, flight and swimming flags.
+by 64 in one byte, 16-bit damage and one byte of flags. Bits 0 through 5 store
+spawn, ground, heat, flight, swimming and left-facing state in that order.
 The fixed seed is part of the initial digest.
 A frame starts with a little-endian 64-bit tick and a one-byte slot mask.
 Present slots carry two 16-bit coordinates, a tool byte, radius byte and

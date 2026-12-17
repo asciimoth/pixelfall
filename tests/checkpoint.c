@@ -213,6 +213,8 @@ static void held_beam(Session *host, Session *peer) {
     assert(!session_join(peer, old, size));
     assert(peer->world.digest == host->world.digest);
     free(old);
+    join_room(host, peer);
+    assert(session_view(peer, UINT64_MAX)->players[0].facing_left);
     assert(session_input(host, 0, (Input){400, 12, TOSS, 6, 3, 0}));
     for (int i = 0; i < 120; ++i)
         advance(host, peer);

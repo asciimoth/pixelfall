@@ -24,7 +24,7 @@ bool frame_valid_slot(Input input) {
     if ((input.controls & MOVE_UP) && (input.controls & MOVE_DOWN))
         return false;
     return input.x < ROOM_W && input.y < ROOM_H && input.radius <= MAX_RADIUS &&
-           input.tool <= SPAWN_BOAT &&
+           input.tool <= KICK &&
            (input.tool == DRAG || input.tool == IDLE ? !input.action
                                                      : input.tool < CUT || input.action);
 }
