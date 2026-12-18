@@ -315,9 +315,9 @@ fields on every tick through 250 across the host, peer and file replay.
 
 | Tick | Observation |
 |---|---|
-| 2 | The first exposed cell from the left on the gate's top row is (260, 123). All five players remain on the uncut wood. |
-| 11 | Water first crosses below the original gate at (275, 132). |
-| 161 | Water in the fall area (250 ≤ x < 390, 132 ≤ y < 313) first peaks at 5,777 cells. |
+| 2 | The first exposed cell from the left on the gate's top row is (260, 507). All five players remain on the uncut wood. |
+| 11 | Water first crosses below the original gate at (275, 516). |
+| 161 | Water in the fall area (250 ≤ x < 390, 516 ≤ y < 697) first peaks at 5,777 cells. |
 | 250 | 168 of the original 174 hearth embers remain. The players are still grounded and unharmed. |
 
 #### Beam trace
@@ -331,14 +331,14 @@ observations.
 
 | Tick | Observation |
 |---|---|
-| 2, 11 | Two cuts open the center gate. Water reaches (275, 132). |
+| 2, 11 | Two cuts open the center gate. Water reaches (275, 516). |
 | 75 | P1 lights 49 local pixels on the right beam. |
 | 80 | The off-center cut leaves ID 1 with 410 pixels and ID 2 with 320. |
 | 81 | Fire spreads to 23 more pixels in the left fragment. |
 | 92 | Both supports are erased while the fragments rotate in opposite directions. |
 | 103 | The first water leaves the grid for a particle. The left mask is still burning. |
-| 152 | All 13 water particles have landed. |
-| 360 | The surviving left remnant and the right fragment float at the surface with 47 and 317 pixels respectively. |
+| 313 | All 15 water particles have landed. |
+| 360 | Two remnants of the left side have 44 and 8 pixels. The right fragment retains 317 pixels. |
 
 **Interactive props.** The first prop placement, kick that scatters loose
 material or player damage opens the solver. A beam measures 8r × r cells
@@ -893,23 +893,24 @@ Freeze the phase work list. Give each task private wakeup lists, dirty bounds, p
 
 ## 6. Five cameras in one world
 
-**Default playable world.** The 3,200 × 384 grid spans 50 × 6 tiles in one
-solver. All 300 tiles remain resident on every peer. Per-tile work sets and
-the checkpoint wall mask use five 64-bit words in row-major order. Player
+**Default playable world.** The 3,200 × 1,152 grid spans 50 × 18 tiles in one
+solver. All 900 tiles remain resident on every peer. Per-tile work sets and
+the checkpoint wall mask use fifteen 64-bit words in row-major order. Player
 positions still fit in 16-bit subcell fields.
 
-Before each tick, take the fixed view around each participating player's
-committed position, extend it 128 cells to either side and round outward to
-64-cell columns. Include physical tool targets. Delayed cosmetic strokes
-can recolor paused surfaces without advancing timers or waking the solver.
-A column spans the full map
-height. Overlap costs one simulation step. Each column stays active for 120
-more ticks after the last player leaves. The digest and checkpoint include
-the remaining time. The [activity test](../tests/activity.c) checks a join
-during that countdown and a second join with a moving prop already paused.
+Before each tick, build a 640 × 384 simulation area from each participating
+player's committed position. Add 128 cells on all four sides, round outward
+to 64 × 64 tiles and combine the rectangles with physical tool targets.
+Overlapping tiles advance once. Delayed cosmetic strokes can recolor paused
+surfaces without advancing timers or waking the solver.
+
+Each tile stays active for 120 ticks after the last player leaves. The digest
+and checkpoint include one countdown byte per tile in row-major order.
+The [activity test](../tests/activity.c) checks horizontal and vertical splits,
+a join during the countdown and a second join with a moving prop already paused.
 
 Close paused edges to material transfers and wake settled rows when the
-boundary moves. Suspend particle motion and reactions in paused columns.
+boundary moves. Suspend particle motion and reactions in paused tiles.
 Extend each tick's active set over the full swept bounds of intersecting
 props, including connected stacks. A rooted fir occupies just its standing
 width. Reserve fall space when a cut or expiring fire pixel can detach its
@@ -917,14 +918,14 @@ crown. These extensions do not restart the countdown. Disable distant bodies in 
 until reactivation. There is no catch-up on return. The global tick keeps
 advancing for all active regions.
 
-Each window follows its local player in the displayed verified snapshot.
-Clamp the 640 × 384 view at both ends. Resolve input against the last
-presented view before queuing a stamp. A stationary held brush follows
-the scrolling terrain. The frame contains world coordinates, so retries,
-late joins and replays need no camera state. The [travel test](../tests/travel.c)
-walks the entire route in both directions while a second player stays at spawn.
-Replay follows the first participating slot so a headless host can record
-a distant guest's journey.
+Each window eases its 640 × 384 view toward the local player in the
+displayed verified snapshot. The backdrop extends past the map edges.
+Resolve input against the last presented view before queuing a stamp.
+A stationary held brush follows the scrolling terrain. The frame contains
+world coordinates, so retries, late joins and replays need no camera state.
+The [travel test](../tests/travel.c) walks the entire route in both directions
+while a second player stays at spawn. Replay follows the first participating slot
+so a headless host can record a distant guest's journey.
 
 **Simulation activity and camera visibility are separate.** Each replica derives activity from the same committed player positions and scheduled effects. Camera shake, monitor resolution, zoom, packet arrival and how fast the local disk loads are irrelevant to physics.
 

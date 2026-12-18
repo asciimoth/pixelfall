@@ -16,7 +16,7 @@ static void publish(Session *s, const Frame *frame) {
         return;
     }
     const Snapshot *previous = frame->tick > s->start ? &s->views[s->verified % (DELAY + 1)] : NULL;
-    v->active_columns = sim_active_columns(&s->world);
+    v->active_tiles = sim_active_tiles(&s->world);
     v->active_cells = s->world.active;
     memcpy(v->cells, s->world.cells, sizeof v->cells);
     rigid_draw(&s->world, v->cells, &v->overlay);
@@ -58,15 +58,15 @@ bool session_beam(Session *s) {
     World *w = &s->world;
     if (s->regions || w->tick || !rigid_open(w))
         return false;
-    for (int y = 71; y < 84; ++y)
+    for (int y = SURFACE_Y + 71; y < SURFACE_Y + 84; ++y)
         for (int x = 465; x < 600; ++x)
             sim_write(w, x, y, WATER);
-    for (int y = 38; y < 44; ++y)
+    for (int y = SURFACE_Y + 38; y < SURFACE_Y + 44; ++y)
         for (int x = 480; x < 486; ++x) {
             sim_write(w, x, y, ROCK);
             sim_write(w, x + 98, y, ROCK);
         }
-    if (!rigid_add(w, 480, 28, 104, 10, 0, 0)) {
+    if (!rigid_add(w, 480, SURFACE_Y + 28, 104, 10, 0, 0)) {
         rigid_close(w);
         return false;
     }
@@ -80,13 +80,13 @@ bool session_beam_demo(Session *s) {
     for (int slot = 0; slot < 2; ++slot) {
         Input in = {.radius = 4, .controls = MOVE_DOWN | HIDE_CURSOR};
         if (tick == 2)
-            in = (Input){slot ? 380 : 260, 127, CUT, 4, 1, MOVE_DOWN};
+            in = (Input){slot ? 380 : 260, SURFACE_Y + 127, CUT, 4, 1, MOVE_DOWN};
         if (!slot && tick == 75)
-            in = (Input){507, 33, IGNITE, 4, 2, MOVE_DOWN};
+            in = (Input){507, SURFACE_Y + 33, IGNITE, 4, 2, MOVE_DOWN};
         if (!slot && tick == 80)
-            in = (Input){536, 31, CUT, 4, 3, MOVE_DOWN};
+            in = (Input){536, SURFACE_Y + 31, CUT, 4, 3, MOVE_DOWN};
         if (tick == 92)
-            in = (Input){slot ? 581 : 482, 41, ERASE, 5, slot ? 2 : 4, MOVE_DOWN};
+            in = (Input){slot ? 581 : 482, SURFACE_Y + 41, ERASE, 5, slot ? 2 : 4, MOVE_DOWN};
         if (!session_input(s, slot, in))
             return false;
     }
@@ -102,15 +102,17 @@ const Snapshot *session_view(const Session *s, uint64_t estimate) {
     return &s->views[target % (DELAY + 1)];
 }
 
-int session_camera(const Snapshot *view, int slot) {
+Camera session_camera(const Snapshot *view, int slot) {
     // A recording from a headless host can have only remote players.
     if (slot == -1)
         for (slot = 0; slot < PLAYERS; ++slot)
             if (view->frame.slots[slot].radius)
                 break;
     if ((unsigned)slot >= PLAYERS || !view->players[slot].spawned)
-        return 0;
-    return sim_view_left(&view->players[slot]);
+        return (Camera){0, SURFACE_Y};
+    const Player *p = &view->players[slot];
+    return (Camera){p->x / SUBCELL + PLAYER_W / 2 - VIEW_W / 2,
+                    p->y / SUBCELL + PLAYER_H / 2 - VIEW_H / 2};
 }
 
 bool session_input(Session *s, int slot, Input input) {
@@ -250,7 +252,7 @@ const Record *session_seal(Session *s) {
 enum {
     GRID_OFFSET = 16 + PLAYERS * PLAYER_BYTES,
     ACTIVITY_OFFSET = GRID_OFFSET + CELLS,
-    WALL_BITS = ACTIVITY_OFFSET + 1 + COLS,
+    WALL_BITS = ACTIVITY_OFFSET + 1 + TILES,
     WALL_OFFSET = WALL_BITS + 8 * TILE_WORDS
 };
 
@@ -289,7 +291,7 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
         player_encode(data + 16 + i * PLAYER_BYTES, PLAYER_BYTES, &w->players[i]);
     memcpy(data + GRID_OFFSET, w->cells, CELLS);
     data[ACTIVITY_OFFSET] = w->activity.limited;
-    memcpy(data + ACTIVITY_OFFSET + 1, w->activity.remaining, COLS);
+    memcpy(data + ACTIVITY_OFFSET + 1, w->activity.remaining, TILES);
     for (int i = 0; i < TILE_WORDS; ++i)
         frame_put(data + WALL_BITS + i * 8, painted.words[i], 8);
     size_t offset = WALL_OFFSET;
@@ -341,7 +343,7 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
     if (data[ACTIVITY_OFFSET] > 1)
         goto done;
     Activity area = {.limited = data[ACTIVITY_OFFSET]};
-    memcpy(area.remaining, data + ACTIVITY_OFFSET + 1, COLS);
+    memcpy(area.remaining, data + ACTIVITY_OFFSET + 1, TILES);
     if (!sim_resume(staged, s->world.seed, frame.tick, area) ||
         (size > base && !rigid_decode(staged, data + base, size - base)) ||
         staged->digest != frame_get(data + 8, 8))

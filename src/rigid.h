@@ -120,9 +120,9 @@ void rigid_edit(World *w, int x, int y, Tool tool);
 void rigid_cut(World *w, int x, int y, int radius);
 // Mirror in-bounds changes to sand and solid terrain before the next solve.
 void rigid_update_cell(World *w, int x, int y, uint8_t cell);
-// Include swept prop bounds and suspend bodies outside the resulting columns.
-// cuts marks columns where an edit can detach a rooted tree this tick.
-WorkSet rigid_activate(World *w, WorkSet columns, WorkSet cuts);
+// Include swept prop bounds and suspend bodies outside the resulting tiles.
+// cuts marks tiles where an edit can detach a rooted tree this tick.
+void rigid_activate(World *w, TileSet *active, const TileSet *cuts);
 // Repair cut masks before the cell passes, then couple and advance once.
 // Failure (capacity exceeded) stops the session before publication.
 void rigid_begin(World *w);

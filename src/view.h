@@ -6,7 +6,8 @@
 typedef struct View View;
 typedef struct {
     const char *mode;
-    int slot, camera;
+    int slot;
+    Camera camera;
     uint64_t latest, verified, digest, misses, bytes_sec;
     unsigned rtt, step_us, frozen, footprint;
     bool waiting, demo;

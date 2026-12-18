@@ -47,8 +47,8 @@ typedef struct {
     // Half-open bounds of surviving pixels in the original local frame.
     int left, top, right, bottom;
     bool dirty, background;
-    WorkSet reach, sweep; // Columns that wake this body and those needed once awake.
-    int draft, torque;    // Support and moment at the last solve, for waking on changes.
+    TileRect reach, sweep; // Tiles that wake this body and those needed once awake.
+    int draft, torque;     // Support and moment at the last solve, for waking on changes.
     // Pre-solve motion, retained while disabled for a lossless restart.
     b2WorldTransform previous;
     b2Vec2 velocity;
@@ -368,41 +368,55 @@ static int sweep_radius(const Piece *p) {
     return p->right - p->left + p->bottom - p->top + MAX_SPEED * SCALE / HZ + 2;
 }
 
+static bool intersects(const TileSet *tiles, TileRect rect) {
+    for (int row = rect.top; row < rect.bottom; ++row)
+        for (int col = rect.left; col < rect.right; ++col)
+            if (sim_marked(tiles, row * COLS + col))
+                return true;
+    return false;
+}
+
+static TileRect swept_tiles(const Piece *p) {
+    b2Pos center = b2Body_GetWorldCenter(p->body);
+    int x = (int)floorf(center.x * SCALE), y = (int)floorf(center.y * SCALE);
+    int reach = sweep_radius(p);
+    return sim_rect(x - reach, y - reach, x + reach, y + reach);
+}
+
 // Each prop belongs to one solver, including when it spans two players'
 // areas. Close over intersecting sweeps before enabling any bodies, so a
 // fast object can never meet only half of a sleeping stack.
-WorkSet rigid_activate(World *w, WorkSet columns, WorkSet cuts) {
+void rigid_activate(World *w, TileSet *active, const TileSet *cuts) {
     Rigid *r = w->rigid;
     State *s = &r->state;
     for (int i = 0; i < s->count; ++i) {
         Piece *p = r->pieces[i];
-        int x = (int)floorf(b2Body_GetWorldCenter(p->body).x * SCALE);
-        int reach = sweep_radius(p);
-        p->sweep = p->reach = sim_columns(x - reach, x + reach);
+        p->sweep = p->reach = swept_tiles(p);
         if (anchored(p)) {
-            // Rooted firs stay upright. Their height must not connect distant
-            // columns. Reserve fall space only when a pixel can be lost now.
-            int origin = (int)floorf(b2Body_GetPosition(p->body).x * SCALE);
-            p->reach = sim_columns(origin + p->left, origin + p->right - 1);
-            if (!(cuts & p->reach) && !p->dirty && !memchr(p->mask, FIRE, p->width * p->height))
+            // Reserve fall space only when the standing tree can lose a pixel.
+            b2Pos origin = b2Body_GetPosition(p->body);
+            int x = (int)floorf(origin.x * SCALE), y = (int)floorf(origin.y * SCALE);
+            p->reach = sim_rect(x + p->left, y + p->top, x + p->right - 1, y + p->bottom - 1);
+            if (!intersects(cuts, p->reach) && !p->dirty &&
+                !memchr(p->mask, FIRE, p->width * p->height))
                 p->sweep = p->reach;
         }
         for (int j = 0; j < PLAYERS; ++j)
             if (s->grips[j].id == p->id)
-                columns |= p->reach;
+                sim_include(active, p->reach);
     }
-    WorkSet before;
+    bool grew;
     do {
-        before = columns;
+        grew = false;
         for (int i = 0; i < s->count; ++i) {
             const Piece *p = r->pieces[i];
-            if (p->reach & columns)
-                columns |= p->sweep;
+            if (intersects(active, p->reach))
+                grew |= sim_include(active, p->sweep);
         }
-    } while (before != columns);
+    } while (grew);
     for (int i = 0; i < s->count; ++i) {
         Piece *p = r->pieces[i];
-        bool enable = (p->reach & columns) != 0;
+        bool enable = intersects(active, p->reach);
         if (enable == b2Body_IsEnabled(p->body))
             continue;
         // Disabling discards Box2D's velocity state. Keep it in the same
@@ -419,38 +433,33 @@ WorkSet rigid_activate(World *w, WorkSet columns, WorkSet cuts) {
             b2Body_Disable(p->body);
         }
     }
-    return columns;
 }
 
 static void sand_support(World *w) {
     Rigid *r = w->rigid;
     // Bound every possible rotation about the center of mass, plus a full
     // tick at the speed limit. Distant sand needn't create solver contacts.
-    bool near[TILES] = {0};
+    TileSet near = {0};
     for (int i = 0; i < r->state.count; ++i) {
         const Piece *p = r->pieces[i];
-        if (!b2Body_IsEnabled(p->body))
-            continue;
-        b2Pos center = b2Body_GetWorldCenter(p->body);
-        int x = (int)floorf(center.x * SCALE), y = (int)floorf(center.y * SCALE);
-        int reach = sweep_radius(p);
-        for (int j = (y - reach) / TILE; j <= (y + reach) / TILE; ++j)
-            for (int k = (x - reach) / TILE; k <= (x + reach) / TILE; ++k)
-                if ((unsigned)j < ROWS && (unsigned)k < COLS)
-                    near[j * COLS + k] = true;
+        if (b2Body_IsEnabled(p->body))
+            sim_include(&near, swept_tiles(p));
     }
     // Propagate support across vertical tile seams after the grid settles.
     // A prop's own cargo and falling sheets must never become static walls.
     uint64_t support[COLS];
     memset(support, 0xff, sizeof support);
     for (int t = TILES - 1; t >= 0; --t) {
-        if (sim_blocked(w, t % COLS * TILE))
+        if (sim_marked(&w->blocked, t)) {
+            // The closed seam supports sand just like the room floor.
+            support[t % COLS] = UINT64_MAX;
             continue;
+        }
         Terrain *tile = &r->state.terrain[t];
         uint64_t below = support[t % COLS];
         for (int y = TILE - 1; y >= 0; --y) {
             below = tile->fixed[y] | (tile->sand[y] & below);
-            uint64_t solid = near[t] ? below : tile->fixed[y];
+            uint64_t solid = sim_marked(&near, t) ? below : tile->fixed[y];
             tile->dirty |= tile->solid[y] != solid;
             tile->solid[y] = solid;
         }
@@ -469,8 +478,8 @@ static void terrain(World *w) {
     for (int t = 0; t < TILES; ++t) {
         Terrain *tile = &s->terrain[t];
         // The checkpoint codec reserves a stable body for each tile.
-        // Leave its refit pending while the column is paused.
-        if (!tile->dirty || (B2_IS_NON_NULL(tile->body) && sim_blocked(w, t % COLS * TILE)))
+        // Leave its refit pending while the tile is paused.
+        if (!tile->dirty || (B2_IS_NON_NULL(tile->body) && sim_marked(&w->blocked, t)))
             continue;
         tile->dirty = false;
         sim_mark(&w->work.colliders, t);
@@ -682,9 +691,9 @@ static void clear_map(Rigid *r) {
 // Sample the liquid before removing any of it. A gap left by the previous
 // mask below a layer of water or oil is not a free surface.
 static bool exposed(const World *w, int x, int y) {
-    if (!y || w->cells[sim_tile(x, y - 1)][sim_index(x, y - 1)] != AIR)
+    if (!y || sim_blocked(w, x, y - 1) || w->cells[sim_tile(x, y - 1)][sim_index(x, y - 1)] != AIR)
         return false;
-    for (int j = y - 2; j >= 0; --j) {
+    for (int j = y - 2; j >= 0 && !sim_blocked(w, x, j); --j) {
         uint8_t c = w->cells[sim_tile(x, j)][sim_index(x, j)];
         if (c != AIR)
             return !sim_is_liquid(c);
@@ -748,7 +757,7 @@ static void mark_players(World *w) {
     sim_clear_scratch(w, w->visited, sizeof *w->visited);
     for (int slot = 0; slot < PLAYERS; ++slot) {
         const Player *p = &w->players[slot];
-        if (!p->spawned || sim_blocked(w, p->x / SUBCELL))
+        if (!p->spawned || sim_blocked(w, p->x / SUBCELL, p->y / SUBCELL))
             continue;
         PropRect b = player_bounds(p);
         for (int y = b.y; y < b.y + b.height; ++y)
@@ -1172,7 +1181,7 @@ static void quench(World *w) {
     Rigid *r = w->rigid;
     for (int i = 0; i < r->used; ++i) {
         int pos = r->touched[i];
-        if (sim_blocked(w, pos % ROOM_W))
+        if (sim_blocked(w, pos % ROOM_W, pos / ROOM_W))
             continue;
         uint8_t *c = pixel(r, pos);
         if (*c < FIRE)
@@ -1193,7 +1202,7 @@ static void heat_grid(World *w) {
     Rigid *r = w->rigid;
     for (int i = 0; i < r->used; ++i) {
         int pos = r->touched[i];
-        if (sim_blocked(w, pos % ROOM_W))
+        if (sim_blocked(w, pos % ROOM_W, pos / ROOM_W))
             continue;
         uint8_t c = *pixel(r, pos);
         if (c < FIRE || c >= NEW_FIRE - 1)
@@ -1220,7 +1229,7 @@ static void spread_fire(World *w) {
     Rigid *r = w->rigid;
     for (int i = 0; i < r->used; ++i) {
         int pos = r->touched[i];
-        if (sim_blocked(w, pos % ROOM_W))
+        if (sim_blocked(w, pos % ROOM_W, pos / ROOM_W))
             continue;
         uint8_t c = *pixel(r, pos);
         if (c < FIRE || c == NEW_FIRE)
@@ -1230,7 +1239,7 @@ static void spread_fire(World *w) {
         int body = (r->map[pos] - 1) / PIXELS;
         for (int d = 0; d < 4; ++d) {
             int q = near[d];
-            if ((unsigned)q >= CELLS || !r->map[q] || sim_blocked(w, q % ROOM_W))
+            if ((unsigned)q >= CELLS || !r->map[q] || sim_blocked(w, q % ROOM_W, q / ROOM_W))
                 continue;
             if ((r->map[q] - 1) / PIXELS != body)
                 ignite(w, pixel(r, q));
@@ -1655,7 +1664,8 @@ bool rigid_impacts(World *w, unsigned landings) {
     if (!repair(w, RESTORE, 0) || !contacts(r, false))
         return false;
     for (int slot = 0; slot < PLAYERS; ++slot)
-        if (w->players[slot].grounded && !sim_blocked(w, w->players[slot].x / SUBCELL))
+        if (w->players[slot].grounded &&
+            !sim_blocked(w, w->players[slot].x / SUBCELL, w->players[slot].y / SUBCELL))
             player_refresh_support(&w->players[slot], w);
     return true;
 }
@@ -1850,7 +1860,7 @@ static bool splash(World *w, int pos, int code) {
     // Vary the fraction of motion transferred across a flat face so a fast
     // plank doesn't throw two straight lines of identical droplets.
     uint64_t sample =
-        sim_mix(sim_mix(w->seed, w->tick), sim_cell_key(x, y)) * UINT64_C(11400714819323198485);
+        sim_mix(sim_mix(w->seed, w->tick), sim_cell_key(w, x, y)) * UINT64_C(11400714819323198485);
     float transfer = 0.7f + 0.1f * (float)(sample >> 62);
     float push = transfer * (0.7f * v.x + side * 0.5f * fabsf(v.y));
     float lift = transfer * (fabsf(v.y) + 0.5f * fabsf(v.x));
@@ -1860,7 +1870,7 @@ static bool splash(World *w, int pos, int code) {
     // terrain. Reserve each launch site once, even on a broad flat impact.
     for (int offset = 0; offset <= abs(vx) + 1; ++offset) {
         int a = x + side * offset, b = y - 1;
-        if ((unsigned)a >= ROOM_W || sim_blocked(w, a) ||
+        if ((unsigned)a >= ROOM_W || sim_blocked(w, a, b) ||
             w->cells[sim_tile(a, b)][sim_index(a, b)] != AIR)
             break;
         int owner = foreground_code(r, b * ROOM_W + a);
@@ -1900,7 +1910,7 @@ static void lift_stack(World *w, int pos) {
     // Liquid surrounding a submerged body can circulate into its wake.
     // Lifting it as cargo would raise the entire column to the surface.
     int top = from;
-    while (top > 0) {
+    while (top > 0 && !sim_blocked(w, x, top - 1)) {
         uint8_t c = w->cells[sim_tile(x, top - 1)][sim_index(x, top - 1)];
         if (top <= floor && rigid_at_for(w, x, top - 1, c))
             break;
@@ -1930,7 +1940,7 @@ static bool displace(World *w) {
     Particles *drops = &r->state.drops;
     int start = drops->count;
     for (int i = 0; i < r->used; ++i)
-        if (!sim_blocked(w, r->touched[i] % ROOM_W))
+        if (!sim_blocked(w, r->touched[i] % ROOM_W, r->touched[i] / ROOM_W))
             lift_stack(w, r->touched[i]);
     if (r->hits) {
         sim_clear_scratch(w, w->visited, sizeof *w->visited);
@@ -1948,7 +1958,7 @@ static bool displace(World *w) {
     sim_clear_scratch(w, w->visited, sizeof *w->visited);
     for (int i = 0; i < r->used; ++i) {
         int pos = r->touched[i], x = pos % ROOM_W, y = pos / ROOM_W;
-        if (sim_blocked(w, x))
+        if (sim_blocked(w, x, y))
             continue;
         uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
         if ((c == GRAIN || (i < r->foreground && sim_is_liquid(c))) &&

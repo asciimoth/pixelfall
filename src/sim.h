@@ -13,26 +13,14 @@ enum {
     CELLS = ROOM_W * ROOM_H
 };
 
-// The live world is one viewport tall. Each scheduled column spans all rows.
 enum { GUARD = 2, GRACE = 2 * HZ };
-_Static_assert(COLS < 64 && ROOM_W % TILE == 0 && ROOM_H % TILE == 0,
-               "the activity mask holds one bit per complete tile column");
+_Static_assert(ROOM_W % TILE == 0 && ROOM_H % TILE == 0, "world must contain whole tiles");
 typedef struct {
     bool limited;
-    uint8_t remaining[COLS]; // Includes the current tick. Zero pauses this column.
+    uint8_t remaining[TILES]; // Row-major ticks including the current tick. Zero pauses a tile.
 } Activity;
 
-// Inclusive cell range clipped to the map. Used for player and prop bounds.
-static inline WorkSet sim_columns(int left, int right) {
-    if (left > right || right < 0 || left >= ROOM_W)
-        return 0;
-    unsigned first = left <= 0 ? 0 : left / TILE;
-    unsigned end = right >= ROOM_W ? COLS : right / TILE + 1;
-    return (UINT64_C(1) << end) - (UINT64_C(1) << first);
-}
-
-// Rows still fit in one WorkSet. Whole-world sets keep row-major tile IDs
-// across word boundaries, including when taking a rotating work budget.
+// Keep row-major tile IDs across word boundaries, including for rotating work budgets.
 typedef struct {
     WorkSet words[TILE_WORDS];
 } TileSet;
@@ -51,6 +39,16 @@ static inline unsigned sim_count(const TileSet *set) {
         count += work_count(set->words[i]);
     return count;
 }
+
+// Half-open tile bounds, clipped to the world by sim_rect.
+typedef struct {
+    int left, top, right, bottom;
+} TileRect;
+
+// Convert inclusive world cell bounds to the tiles they touch.
+TileRect sim_rect(int left, int top, int right, int bottom);
+// Add all tiles in the rectangle. True if the set grew.
+bool sim_include(TileSet *tiles, TileRect rect);
 
 // Fire and smoke count down to the first value of their respective ranges.
 enum Material {
@@ -92,12 +90,6 @@ typedef uint8_t Grid[TILES][TILE * TILE];
 
 static inline int sim_tile(int x, int y) {
     return (y / TILE) * COLS + x / TILE;
-}
-
-// Keep the original room's random samples independent of the grid stride.
-// Each additional station gets a distinct consecutive range.
-static inline int sim_cell_key(int x, int y) {
-    return (x / STATION_W * ROOM_H + y) * STATION_W + x % STATION_W;
 }
 
 static inline int sim_index(int x, int y) {
@@ -154,7 +146,7 @@ typedef struct {
     TileInfo tiles[TILES];
     int active;
     Activity activity;
-    WorkSet blocked;           // Temporary closed edges during a simulation step only.
+    TileSet blocked;           // Temporary closed edges during a simulation step only.
     int stains;                // Cosmetic contacts handled this tick. Excluded from the digest.
     WorkSet stain_rows[TILES]; // Rows that received blood or a new contact this tick.
     SimWork work; // Per-tick diagnostics. Count distinct writes and scan visits separately.
@@ -164,17 +156,28 @@ typedef struct {
     int component[CELLS];
 } World;
 
-// x must be in bounds. Frozen material stays readable between ticks.
-static inline bool sim_blocked(const World *w, int x) {
-    return (w->blocked >> (x / TILE)) & 1;
+// Number stations from the original terrain so extending the map doesn't
+// change the random drag and splash samples there. Standalone stations
+// and grid fixtures start at row zero.
+static inline int sim_cell_key(const World *w, int x, int y) {
+    if (w->activity.limited)
+        y = (y + ROOM_H - SURFACE_Y) % ROOM_H;
+    int band = y / STATION_H;
+    int station = band * (ROOM_W / STATION_W) + x / STATION_W;
+    return (station * STATION_H + y % STATION_H) * STATION_W + x % STATION_W;
 }
 
-// Reset a row-major array of CELLS scratch entries in the open columns.
+// Both coordinates must be in bounds. Frozen material stays readable between ticks.
+static inline bool sim_blocked(const World *w, int x, int y) {
+    return sim_marked(&w->blocked, sim_tile(x, y));
+}
+
+// Reset a row-major array of CELLS scratch entries in the open tiles.
 void sim_clear_scratch(const World *w, void *entries, size_t stride);
-// The visible horizontal interval starts here, in world cells.
+// Start of the fixed simulation footprint before adding guard columns.
 int sim_view_left(const Player *player);
-// Active tile columns for the completed tick, including grace and transfers.
-WorkSet sim_active_columns(const World *w);
+// Active tiles for the completed tick, including grace and transfers.
+TileSet sim_active_tiles(const World *w);
 
 // Read grid and foreground masks, returning ROCK beyond the room.
 // Transfers use sim_write on in-bounds grid coordinates and account separately.

@@ -73,13 +73,14 @@ int main(int argc, char **argv) {
                                          .tool = TOGGLE_FLIGHT,
                                          .action = 1,
                                          .controls = MOVE_UP | WALK_RIGHT}));
-            assert(session_input(s, 2, (Input){420, 220, POUR_OIL, 5, 1, 0}));
-            assert(session_input(s, 3, (Input){420, 220, IGNITE, 1, 1, 0}));
+            assert(session_input(s, 2, (Input){420, SURFACE_Y + 220, POUR_OIL, 5, 1, 0}));
+            assert(session_input(s, 3, (Input){420, SURFACE_Y + 220, IGNITE, 1, 1, 0}));
         }
         if (i == 40)
             assert(session_input(s, 0, (Input){.radius = 1, .tool = TOGGLE_FLIGHT, .action = 2}));
         if (i % 100 == 5)
-            assert(session_input(s, 1, (Input){i % ROOM_W, 127, CUT, 5, i / 100 + 1, 0}));
+            assert(
+                session_input(s, 1, (Input){i % ROOM_W, SURFACE_Y + 127, CUT, 5, i / 100 + 1, 0}));
         assert(session_seal(s) && session_save(s, file));
     }
     assert(session_finish(file));
@@ -91,7 +92,7 @@ int main(int argc, char **argv) {
         for (int i = 1; i <= ticks; ++i) {
             assert(session_load(s, file, &done) && !done);
             if (i == 1)
-                assert(s->world.tiles[sim_tile(420, 220)].fuses > 0);
+                assert(s->world.tiles[sim_tile(420, SURFACE_Y + 220)].fuses > 0);
             assert(s->world.players[0].flying == (i <= 40));
             if (!(i % draw_period))
                 assert(session_view(s, i)->frame.tick == (uint64_t)(i > DELAY ? i - DELAY : 0));

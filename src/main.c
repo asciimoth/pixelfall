@@ -127,13 +127,13 @@ static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t) {
         in.controls &= ~HIDE_CURSOR;
         int slot = net->slot;
         in.x = sim_view_left(&s->world.players[slot]) + (t * 2 + slot * 107) % VIEW_W;
-        in.y = 50 + slot * 48;
+        in.y = SURFACE_Y + 50 + slot * 48;
         in.tool = (t / 80 + slot) % POUR_OIL + 1;
         // Manual edits share the action queue but don't count as scripted cuts.
         // After a long takeover, resume with only the current cycle's cut.
         uint64_t cycle = t / (3 * HZ) + 1;
         if (cycle != player->demo_cycle && player->sent == player->accepted) {
-            if (!stamp(player, (Input){slot % 2 ? 380 : 260, 127, CUT, 8, 0, 0}))
+            if (!stamp(player, (Input){slot % 2 ? 380 : 260, SURFACE_Y + 127, CUT, 8, 0, 0}))
                 return false;
             player->demo_cycle = cycle;
         }
@@ -346,7 +346,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             stats.waiting = waiting || closing ||
                             (net->server && (!net->slot || estimate > s->world.tick + DELAY));
             const Snapshot *displayed = session_view(s, finished ? UINT64_MAX : estimate);
-            stats.camera = s->regions ? 0 : session_camera(displayed, stats.slot);
+            stats.camera = s->regions ? (Camera){0} : session_camera(displayed, stats.slot);
             if (!view_draw(view, displayed, player.cursor, &stats)) {
                 SDL_Log("Draw failed: %s", SDL_GetError());
                 return false;

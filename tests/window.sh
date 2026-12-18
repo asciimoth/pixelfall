@@ -38,6 +38,36 @@ wait_for_frame() {
     return 1
 }
 
+# Translate the terrain probes from the surface chart to the current view.
+# The rim is fixed and provides the vertical offset after the camera settles.
+room_offset() {
+    local id=$1 path=$2
+    magick import -window "$id" "$path"
+    room_dy=$(magick "$path" -crop "1x768+$((506 + room_dx))+40" +repage txt:- |
+        awk '!found && /#98A4B8 / { split($1, pos, /[,:]/); offset = pos[2] + 40 - 132; found = 1 }
+             END { if (found) print offset; else exit 1 }')
+}
+
+room_frame() {
+    wait_for_frame "$1" "$2" "$3" "dx=$room_dx;dy=$room_dy;$4"
+}
+
+room_input() {
+    local window_id=$1
+    shift
+    local args=()
+    while (($#)); do
+        if [[ $1 == room ]]; then
+            args+=(mousemove --window "$window_id" "$(($2 + room_dx))" "$(($3 + room_dy))")
+            shift 3
+        else
+            args+=("$1")
+            shift
+        fi
+    done
+    xdotool "${args[@]}"
+}
+
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
 # Wait for sand below the neck, with the dark background and coral top rail visible.
 wait_for_frame "$pid" "$window" build/window.png '
@@ -61,19 +91,23 @@ xdotool windowfocus "$window"
 sleep 0.4
 grep -q "Listening on UDP $PIXELFALL_PORT" "$log"
 # Select rock on the toolbar. Space outside the room must not stamp an edit.
+room_dx=28
+wait_for_frame "$pid" "$window" build/room-ready.png '
+    p{636,414}.g > 0.95 && p{534,380}.r > 0.55'
+room_offset "$window" build/room-ready.png
 xdotool mousemove --window "$window" 290 830 click 1 key space
-xdotool mousemove --window "$window" 800 180 click 1
-xdotool mousemove --window "$window" 640 420
-wait_for_frame "$pid" "$window" build/room.png '
-    p{200,260}.r > 0.8 && p{560,220}.b > 0.65 &&
-    p{1174,636}.r > 0.95 && p{1174,636}.g > 0.9 && p{1216,576}.r > 0.95 &&
-    p{608,168}.g > 0.9 && p{614,170}.r > 0.95 &&
-    p{800,168}.b > 0.65 && p{800,168}.r > 0.52'
+xdotool mousemove --window "$window" 828 "$((180 + room_dy))" click 1
+xdotool mousemove --window "$window" 680 580
+wait_for_frame "$pid" "$window" build/room.png "
+    p{228,260+$room_dy}.r > 0.8 && p{588,220+$room_dy}.b > 0.65 &&
+    p{636,414}.g > 0.95 && p{642,418}.r > 0.95 &&
+    p{828,168+$room_dy}.b > 0.65 && p{828,168+$room_dy}.r > 0.52"
 
 # The join snapshot must include the host's flight mode.
 xdotool key f
 wait_for_frame "$pid" "$window" build/hover.png '
-    p{606,188}.g > 0.95 && p{616,188}.g > 0.95'
+    p{634,436}.g > 0.95 && p{644,436}.g > 0.95'
+host_dy=$room_dy
 
 # Start another flagless viewer after the host edit. Check the snapshot, then
 # send an edit back and compare both worlds after the host ends the session.
@@ -87,118 +121,142 @@ for _ in {1..50}; do
     sleep 0.1
 done
 grep -q 'Joined as player 2' build/join.log
-wait_for_frame "$peer" "$joined" build/join.png '
-    p{800,168}.b > 0.65 && p{800,168}.r > 0.52 &&
-    p{608,168}.g > 0.9 && p{664,168}.r > 0.9 && p{670,170}.g > 0.95'
+wait_for_frame "$peer" "$joined" build/join.png "
+    p{772,168+$host_dy}.b > 0.65 && p{772,168+$host_dy}.r > 0.52 &&
+    p{580,414}.g > 0.95 && p{636,414}.r > 0.9 && p{642,418}.g > 0.95"
 
+# The spawn points project one pixel apart. Both markers should be readable,
+# with the host to the left and the joined player's viewport on top.
+wait_for_frame "$peer" "$joined" build/minimap-spawn.png '
+    p{984,102}.g > 0.95 && p{984,102}.r < 0.5 && p{988,102}.g < 0.1 &&
+    p{992,102}.r > 0.95 && p{992,102}.b > 0.7 && p{996,84}.r > 0.95 &&
+    p{974,66}.g < 0.25'
+# The minimap intercepts clicks and cuts over terrain.
+xdotool mousemove --window "$joined" 1100 110 click 1 key space
 # W after a flight toggle is continuous movement, even before confirmation.
-# Ascend to the ceiling and then fly down to the gate.
+# At the ceiling the player is centered, with the island near the lower edge.
 xdotool key f keydown w
 wait_for_frame "$peer" "$joined" build/ceiling.png '
-    p{664,42}.r > 0.9 && p{670,44}.g > 0.95'
+    p{636,414}.r > 0.95 && p{642,418}.g > 0.95 &&
+    p{872,734}.g > 0.75 && p{872,736}.g < 0.55'
+# At the ceiling the map shows both suits and their view outlines at different
+# heights, with teal active tiles to the left of dark sleeping tiles.
+wait_for_frame "$peer" "$joined" build/minimap-test.png '
+    p{990,58}.r > 0.95 && p{996,60}.r > 0.95 && p{990,76}.r > 0.95 &&
+    p{988,102}.g > 0.95 && p{996,84}.g > 0.95 &&
+    p{974,66}.g > 0.5 && p{1081,66}.g < 0.25 && p{974,156}.g < 0.25'
+# Hide the map to reach the terrain behind it.
+xdotool key m
+wait_for_frame "$peer" "$joined" build/minimap-test-hidden.png 'p{952,52}.g < 0.3'
+# Descend to the gate, which stops flight. Wait for the stone rim to settle.
 xdotool keyup w keydown s
 wait_for_frame "$peer" "$joined" build/flight.png '
-    p{664,268}.r > 0.9 && p{670,270}.g > 0.95'
+    p{636,414}.r > 0.95 && p{478,278}.r < 0.5 && p{478,280}.r > 0.55 &&
+    p{582,442}.r > 0.55'
 xdotool keyup s
 
 # Dig under P2 while the pointer is elsewhere. The gate opens at the avatar.
-xdotool key e
+xdotool mousemove --window "$joined" 900 400 key e
 wait_for_frame "$peer" "$joined" build/dig.png '
-    p{668,294}.r < 0.5 && p{610,294}.r > 0.55 && p{664,268}.r > 0.9'
-xdotool key f
+    p{640,442}.r < 0.5 && p{582,442}.r > 0.55 && p{636,414}.r > 0.95'
+# Hover below the gate with both the tank and the ledges in view.
+xdotool keydown s sleep 0.88 keyup s
+sleep 0.45
+room_dx=-28
+room_offset "$joined" build/join-hover.png
 
 # A joined player can start the solver in an ordinary room. Shift changes
 # the beam into a box. Check the blocked preview over water.
 xdotool mousemove --window "$joined" 750 830 click 1 keydown Shift_L
 # Straddle the waterline. Only the submerged part should be hatched.
-xdotool mousemove --window "$joined" 1100 208
-wait_for_frame "$peer" "$joined" build/blocked.png '
-    p{1094,202}.r > 0.95 && p{1094,202}.g < 0.5 && p{1094,202}.b < 0.5 &&
-    p{1102,210}.r > 0.72 && p{1102,210}.b < 0.6 && p{1100,204}.r < 0.5'
+room_input "$joined" room 1100 208
+room_frame "$peer" "$joined" build/blocked.png '
+    p{1094+dx,202+dy}.r > 0.95 && p{1094+dx,202+dy}.g < 0.5 && p{1094+dx,202+dy}.b < 0.5 &&
+    p{1102+dx,210+dy}.r > 0.72 && p{1102+dx,210+dy}.b < 0.6 && p{1100+dx,204+dy}.r < 0.5'
 # With Ctrl and Shift held the same box fits. The water loses its red hatching.
 xdotool keydown Control_L
-wait_for_frame "$peer" "$joined" build/background-preview.png '
-    p{1094,202}.r > 0.95 && p{1094,202}.b > 0.7 && p{1102,210}.r < 0.5'
+room_frame "$peer" "$joined" build/background-preview.png '
+    p{1094+dx,202+dy}.r > 0.95 && p{1094+dx,202+dy}.b > 0.7 && p{1102+dx,210+dy}.r < 0.5'
 xdotool keyup Control_L
 
 # Select Box without a number shortcut. The next arrow stops on the last page.
 xdotool keyup Shift_L mousemove --window "$joined" 1240 820 click --repeat 2 1
 xdotool mousemove --window "$joined" 36 830 click 1
-wait_for_frame "$peer" "$joined" build/palette.png '
-    p{8,820}.r > 0.95 && p{8,820}.g > 0.7 && p{120,820}.r > 0.09 && p{120,820}.r < 0.2'
+wait_for_frame "$peer" "$joined" build/palette.png "
+    p{8,820}.r > 0.95 && p{8,820}.g > 0.7 && p{120,820}.r > 0.09 && p{120,820}.r < 0.2"
 # Tab selects Barrel. The two hoops straddle the staves on the right ledge.
-xdotool key Tab mousemove --window "$joined" 1068 640 click 1 mousemove --window "$joined" 900 600
-wait_for_frame "$peer" "$joined" build/barrel.png '
-    p{76,820}.r > 0.95 && p{1068,634}.b > 0.7 && p{1068,634}.b > p{1068,634}.r &&
-    p{1068,640}.r > 0.8 && p{1068,640}.b < 0.4 && p{1068,646}.b > p{1068,646}.r'
+room_input "$joined" key Tab room 1068 640 click 1 room 900 600
+room_frame "$peer" "$joined" build/barrel.png '
+    p{76,820}.r > 0.95 && p{1068+dx,634+dy}.b > 0.7 && p{1068+dx,634+dy}.b > p{1068+dx,634+dy}.r &&
+    p{1068+dx,640+dy}.r > 0.8 && p{1068+dx,640+dy}.b < 0.4 && p{1068+dx,646+dy}.b > p{1068+dx,646+dy}.r'
 # Stamp the resting barrel and the rock below it. Move off both to clear the preview.
-xdotool key Tab mousemove --window "$joined" 1068 640 click 1
-xdotool mousemove --window "$joined" 1068 700 click 1 mousemove --window "$joined" 900 600
-wait_for_frame "$peer" "$joined" build/spray.png '
+room_input "$joined" key Tab room 1068 640 click 1
+room_input "$joined" room 1068 700 click 1 room 900 600
+room_frame "$peer" "$joined" build/spray.png '
     p{190,820}.r > 0.95 && p{190,820}.b > 0.7 && p{578,830}.r > 0.9 &&
-    p{1068,640}.r > 0.95 && p{1068,640}.g < 0.2 && p{1068,640}.b > 0.45 &&
-    p{1068,700}.r > 0.95 && p{1068,700}.g < 0.2 && p{1068,700}.b > 0.45'
+    p{1068+dx,640+dy}.r > 0.95 && p{1068+dx,640+dy}.g < 0.2 && p{1068+dx,640+dy}.b > 0.45 &&
+    p{1068+dx,700+dy}.r > 0.95 && p{1068+dx,700+dy}.g < 0.2 && p{1068+dx,700+dy}.b > 0.45'
 # Paint a quick stroke from the barrel down onto stone. Its release can
 # arrive before a held sample. A second drag paints across the lower wall.
-xdotool key Tab mousemove --window "$joined" 1068 640 mousedown 1 mousemove --window "$joined" 1068 664 mouseup 1
+room_input "$joined" key Tab room 1068 640 mousedown 1 room 1068 664 mouseup 1
 # Leave the room before the next held sample. Keep the last point on the wall,
 # without drawing from there to the toolbar or back into the room on release.
-xdotool mousemove --window "$joined" 1080 724 mousedown 1 mousemove --window "$joined" 1160 724 \
-    mousemove --window "$joined" 1160 830 mousemove --window "$joined" 1160 770 mouseup 1
-xdotool mousemove --window "$joined" 900 600
-wait_for_frame "$peer" "$joined" build/paint.png '
+room_input "$joined" room 1080 724 mousedown 1 room 1160 724 \
+    mousemove --window "$joined" 1160 830 room 1160 770 mouseup 1
+room_input "$joined" room 900 600
+room_frame "$peer" "$joined" build/paint.png '
     p{292,820}.g > 0.9 && p{292,820}.b > 0.85 && p{574,828}.r > 0.9 &&
-    p{1068,640}.g > 0.9 && p{1068,640}.r < 0.3 && p{1068,658}.g > 0.9 &&
-    p{1120,724}.g > 0.9 && p{1160,724}.g > 0.9 && p{1080,724}.g > 0.9 &&
-    p{1160,770}.g < 0.5 && p{1068,700}.r > 0.95 && p{1068,700}.g < 0.2'
+    p{1068+dx,640+dy}.g > 0.9 && p{1068+dx,640+dy}.r < 0.3 && p{1068+dx,658+dy}.g > 0.9 &&
+    p{1120+dx,724+dy}.g > 0.9 && p{1160+dx,724+dy}.g > 0.9 && p{1080+dx,724+dy}.g > 0.9 &&
+    p{1160+dx,770+dy}.g < 0.5 && p{1068+dx,700+dy}.r > 0.95 && p{1068+dx,700+dy}.g < 0.2'
 # Select Blood and click above the left platform. The red pool should stay
 # visible after the cursor moves away.
 xdotool mousemove --window "$joined" 430 830 click 1
-xdotool mousemove --window "$joined" 474 486 click 1 mousemove --window "$joined" 300 410
-wait_for_frame "$peer" "$joined" build/blood-brush.png '
+room_input "$joined" room 474 486 click 1 room 300 410
+room_frame "$peer" "$joined" build/blood-brush.png '
     p{400,820}.r > 0.9 && p{400,820}.g < 0.4 && p{400,820}.b < 0.5 &&
-    p{474,490}.r > 0.6 && p{474,490}.g < 0.2 && p{474,490}.b < 0.35'
+    p{474+dx,490+dy}.r > 0.6 && p{474+dx,490+dy}.g < 0.2 && p{474+dx,490+dy}.b < 0.35'
 # Holding the button while moving the cursor pours at the new position.
-xdotool mousedown 1 mousemove --window "$joined" 246 410
-wait_for_frame "$peer" "$joined" build/blood-pour.png '
-    p{246,418}.r > 0.6 && p{246,418}.g < 0.2 && p{246,418}.b < 0.35'
+room_input "$joined" mousedown 1 room 246 410
+room_frame "$peer" "$joined" build/blood-pour.png '
+    p{246+dx,418+dy}.r > 0.6 && p{246+dx,418+dy}.g < 0.2 && p{246+dx,418+dy}.b < 0.35'
 xdotool mouseup 1
 # A fir pins its base just above the right ledge without holding Ctrl.
-xdotool key Tab mousemove --window "$joined" 1100 650 click 1 mousemove --window "$joined" 900 600
-wait_for_frame "$peer" "$joined" build/join-fir.png '
-    p{490,820}.g > 0.8 && p{1100,552}.g > p{1100,552}.r &&
-    p{1100,640}.r > 0.4 && p{1100,640}.g < 0.4 && p{1100,640}.b < 0.3'
+room_input "$joined" key Tab room 1100 650 click 1 room 900 600
+room_frame "$peer" "$joined" build/join-fir.png '
+    p{490,820}.g > 0.8 && p{1100+dx,552+dy}.g > p{1100+dx,552+dy}.r &&
+    p{1100+dx,640+dy}.r > 0.4 && p{1100+dx,640+dy}.g < 0.4 && p{1100+dx,640+dy}.b < 0.3'
 # Tab wraps to Sand, and six reverse steps select Box again.
 xdotool key Tab
-wait_for_frame "$peer" "$joined" build/palette-keyboard.png '
-    p{8,820}.r > 0.95 && p{290,820}.r > 0.09 && p{290,820}.r < 0.2'
+wait_for_frame "$peer" "$joined" build/palette-keyboard.png "
+    p{8,820}.r > 0.95 && p{290,820}.r > 0.09 && p{290,820}.r < 0.2"
 xdotool key shift+Tab shift+Tab shift+Tab shift+Tab shift+Tab shift+Tab
 # Scroll back over the toolbar. The original page returns and Box stays active.
 xdotool mousemove --window "$joined" 600 830 click 4
-xdotool mousemove --window "$joined" 1120 646 click 1 mousemove --window "$joined" 1050 600
-wait_for_frame "$peer" "$joined" build/join-box.png '
-    p{1116,646}.r > 0.6 && p{1116,646}.g < 0.55 && p{1096,646}.r < 0.5 &&
+room_input "$joined" room 1120 646 click 1 room 1050 600
+room_frame "$peer" "$joined" build/join-box.png '
+    p{1116+dx,646+dy}.r > 0.6 && p{1116+dx,646+dy}.g < 0.55 && p{1096+dx,646+dy}.r < 0.5 &&
     p{290,820}.r > 0.09 && p{290,820}.r < 0.2'
 # A Ctrl-click places a dim beam. A regular beam can overlap its right end.
-xdotool key 7 keydown Control_L mousemove --window "$joined" 836 486 click 1 keyup Control_L
-xdotool mousemove --window "$joined" 900 486 click 1 mousemove --window "$joined" 800 400
-wait_for_frame "$peer" "$joined" build/background.png '
-    p{800,480}.r > 0.65 && p{800,480}.r < 0.72 &&
-    p{854,480}.r > 0.95 && p{920,480}.r > 0.95'
+room_input "$joined" key 7 keydown Control_L room 836 486 click 1 keyup Control_L
+room_input "$joined" room 900 486 click 1 room 800 400
+room_frame "$peer" "$joined" build/background.png '
+    p{800+dx,480+dy}.r > 0.65 && p{800+dx,480+dy}.r < 0.72 &&
+    p{854+dx,480+dy}.r > 0.95 && p{920+dx,480+dy}.r > 0.95'
 # The right tank stays blue over the submerged beam, with the wood tint visible.
-xdotool keydown Control_L mousemove --window "$joined" 1100 232 click 1 keyup Control_L
-xdotool mousemove --window "$joined" 800 400
-wait_for_frame "$peer" "$joined" build/background-water.png '
-    p{1100,252}.r > p{1160,252}.r + 0.14 &&
-    p{1100,252}.b > 0.6 && p{1100,252}.b > p{1100,252}.r + 0.18'
+room_input "$joined" keydown Control_L room 1100 232 click 1 keyup Control_L
+room_input "$joined" room 800 400
+room_frame "$peer" "$joined" build/background-water.png '
+    p{1100+dx,252+dy}.r > p{1160+dx,252+dy}.r + 0.14 &&
+    p{1100+dx,252+dy}.b > 0.6 && p{1100+dx,252+dy}.b > p{1100+dx,252+dy}.r + 0.18'
 # Grab mode outlines the submerged beam and the edge between the two dry beams.
-xdotool key 8 mousemove --window "$joined" 1100 258
-wait_for_frame "$peer" "$joined" build/background-grab.png '
-    p{1064,252}.r > 0.95 && p{1064,252}.b > 0.7 &&
-    p{852,486}.b > 0.7 && p{850,486}.b < 0.5'
-xdotool mousedown 1 mousemove --window "$joined" 1100 160
-wait_for_frame "$peer" "$joined" build/background-lift.png '
-    p{1070,160}.r > 0.48 && p{1070,160}.b < 0.4 && p{1100,252}.r < 0.3'
+room_input "$joined" key 8 room 1100 258
+room_frame "$peer" "$joined" build/background-grab.png '
+    p{1064+dx,252+dy}.r > 0.95 && p{1064+dx,252+dy}.b > 0.7 &&
+    p{852+dx,486+dy}.b > 0.7 && p{850+dx,486+dy}.b < 0.5'
+room_input "$joined" mousedown 1 room 1100 160
+room_frame "$peer" "$joined" build/background-lift.png '
+    p{1070+dx,160+dy}.r > 0.48 && p{1070+dx,160+dy}.b < 0.4 && p{1100+dx,252+dy}.r < 0.3'
 xdotool mouseup 1
 xdotool mousemove --window "$joined" 1240 820 click 1 key 1
 
@@ -213,18 +271,23 @@ for _ in {1..50}; do
 done
 grep -q 'Player 3 joined' "$log"
 
-# With a 960 x 720 window the room is letterboxed. The host's rock is now
-# under the stationary pointer at (600,171). Space must use the new mapping.
-# The 1 shortcut also returns the toolbar to its first page with Sand selected.
-xdotool mousemove --window "$joined" 600 171 windowsize --sync "$joined" 960 720
-wait_for_frame "$peer" "$joined" build/resized.png '
-    p{600,162}.r > 0.9 && p{600,169}.g > 0.25 && p{8,650}.r > 0.95'
+# With a 960 x 720 window the room is letterboxed. Resize with the pointer
+# stationary over the future location of the host's rock, then cut it.
+rock_x=$(((800 + room_dx) * 3 / 4))
+rock_y=$(((180 + room_dy) * 3 / 4 + 36))
+xdotool mousemove --window "$joined" "$rock_x" "$rock_y" windowsize --sync "$joined" 960 720
+wait_for_frame "$peer" "$joined" build/resized.png "
+    p{$rock_x,$rock_y}.g > 0.25 && p{$rock_x,$rock_y}.b > 0.33 && p{8,650}.r > 0.95"
 xdotool key space mousemove --window "$joined" 500 200
-wait_for_frame "$peer" "$joined" build/cut.png '
-    p{600,169}.g < 0.25 && p{600,169}.b > 0.3'
+wait_for_frame "$peer" "$joined" build/cut.png "
+    p{$rock_x,$rock_y}.g < 0.25"
+# Restore the map in the letterboxed view and check its legend and border.
+xdotool key m
+wait_for_frame "$peer" "$joined" build/minimap-resized.png '
+    p{714,75}.g > 0.4 && p{724,170}.g > 0.5 && p{827,170}.g < 0.25'
 
 # Exit immediately after two taps. Both must be sealed and reach the peer.
-xdotool windowfocus "$window" mousemove --window "$window" 1140 210 key F3
+xdotool windowfocus "$window" mousemove --window "$window" 1168 "$((210 + host_dy))" key F3
 xdotool key --delay 0 space mousedown 3 mouseup 3 key --delay 0 Escape
 wait "$pid"
 wait "$peer"
@@ -232,7 +295,7 @@ wait "$late"
 grep -Eq 'actions=[1-9][0-9]*$' build/late-prop.log
 late=
 grep -q 'actions=4$' "$log"
-grep -q 'actions=20$' build/join.log
+grep -q 'actions=19$' build/join.log
 trace=$(awk '/^beam / {print $2}' "$log")
 test -n "$trace"
 grep -Fq "beam $trace " build/join.log
@@ -252,39 +315,47 @@ log=build/demo.log
 "$1" --solo --beam --demo --ticks 240 --record build/window.pfr >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
-xdotool windowfocus "$window" mousemove --window "$window" 800 180 key 3 mousedown 1
-xdotool mousemove --window "$window" 830 180
-wait_for_frame "$pid" "$window" build/demo.png '
-    p{800,168}.b > 0.65 && p{800,168}.r > 0.52 &&
-    p{830,174}.g > 0.25 && p{830,174}.g < 0.4'
+room_dx=28
+xdotool windowfocus "$window"
+wait_for_frame "$pid" "$window" build/demo-ready.png '
+    p{636,414}.g > 0.95'
+xdotool key m key f
+wait_for_frame "$pid" "$window" build/demo-hover.png '
+    p{634,436}.g > 0.95 && p{644,436}.g > 0.95'
+room_offset "$window" build/demo-ready.png
+room_input "$window" room 800 180 key 3 mousedown 1
+room_input "$window" room 830 180
+room_frame "$pid" "$window" build/demo.png '
+    p{800+dx,168+dy}.b > 0.65 && p{800+dx,168+dy}.r > 0.52 &&
+    p{830+dx,174+dy}.g > 0.25 && p{830+dx,174+dy}.g < 0.4'
 xdotool mouseup 1
 # --beam and --demo together must still allow movement and prop tools.
 # Place a beam just above the right platform and lift it by its center.
-xdotool key f key 7 mousemove --window "$window" 868 480 click 1
-xdotool mousemove --window "$window" 880 380
-wait_for_frame "$pid" "$window" build/placement.png '
-    p{846,482}.r > 0.6 && p{846,482}.g < 0.55 && p{846,482}.b < 0.4 &&
+room_input "$window" key 7 room 868 480 click 1
+room_input "$window" room 880 380
+room_frame "$pid" "$window" build/placement.png '
+    p{846+dx,482+dy}.r > 0.6 && p{846+dx,482+dy}.g < 0.55 && p{846+dx,482+dy}.b < 0.4 &&
     p{704,820}.r > 0.9'
 # Grab mode outlines free props in the player's color, leaving grid wood alone.
-xdotool key 8 mousemove --window "$window" 868 486
-wait_for_frame "$pid" "$window" build/grab-ready.png '
-    p{846,480}.r < 0.5 && p{846,480}.g > 0.95 && p{846,480}.b > 0.8 &&
-    p{660,286}.r > 0.9 && p{660,286}.b < 0.6'
+room_input "$window" key 8 room 868 486
+room_frame "$pid" "$window" build/grab-ready.png '
+    p{846+dx,480+dy}.r < 0.5 && p{846+dx,480+dy}.g > 0.95 && p{846+dx,480+dy}.b > 0.8 &&
+    p{660+dx,286+dy}.r > 0.9 && p{660+dx,286+dy}.b < 0.6'
 xdotool key 7 mousedown 2
-xdotool mousemove --window "$window" 880 380
-wait_for_frame "$pid" "$window" build/grab.png '
+room_input "$window" room 880 380
+room_frame "$pid" "$window" build/grab.png '
     p{820,820}.g > 0.8 && p{820,820}.b > 0.75 &&
-    p{846,482}.b > 0.4 && p{880,380}.g > 0.9'
-xdotool mousemove --window "$window" 1020 360 mouseup 2
+    p{846+dx,482+dy}.r < 0.48 && p{880+dx,380+dy}.g > 0.9'
+room_input "$window" room 1020 360 mouseup 2
 # The boat preview shows the bottom and both sides, with room inside.
-xdotool key 9 mousemove --window "$window" 1068 160
-wait_for_frame "$pid" "$window" build/boat-preview.png '
-    p{936,820}.r > 0.9 && p{1020,154}.g > 0.95 && p{1114,154}.g > 0.95 &&
-    p{1068,154}.g < 0.6 && p{1068,160}.g > 0.95'
-xdotool click 1 mousemove --window "$window" 800 620
-wait_for_frame "$pid" "$window" build/boat.png '
-    p{1022,178}.r > 0.6 && p{1022,178}.g < 0.55 &&
-    p{1068,178}.r < 0.55'
+room_input "$window" key 9 room 1068 160
+room_frame "$pid" "$window" build/boat-preview.png '
+    p{936,820}.r > 0.9 && p{1020+dx,154+dy}.g > 0.95 && p{1114+dx,154+dy}.g > 0.95 &&
+    p{1068+dx,154+dy}.g < 0.6 && p{1068+dx,160+dy}.g > 0.95'
+room_input "$window" click 1 room 800 620
+room_frame "$pid" "$window" build/boat.png '
+    p{1022+dx,178+dy}.r > 0.6 && p{1022+dx,178+dy}.g < 0.55 &&
+    p{1068+dx,178+dy}.r < 0.55'
 wait "$pid"
 result=$(awk '/^tick=240 / {print $1, $2}' "$log")
 test -n "$result"
@@ -307,29 +378,31 @@ if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
     exit 1
 fi
 
-# Fly east until the camera has scrolled beyond the first 30 columns.
-# Keep the pointer still. A stamp near the right edge now belongs beyond
-# the starting screen. Cutting it again must use the same world coordinates.
+# Fly diagonally up and west, then descend along the world edge. The player
+# stays centered with the exterior on the left. Edits in that space are ignored.
 log=build/scroll.log
 "$1" --solo >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
-xdotool windowfocus "$window" mousemove --window "$window" 1240 100
-wait_for_frame "$pid" "$window" build/scroll-start.png 'p{608,168}.g > 0.95'
-xdotool key f key 3 keydown w
-wait_for_frame "$pid" "$window" build/scroll-up.png 'p{608,42}.g > 0.95'
-xdotool keyup w keydown d
-wait_for_frame "$pid" "$window" build/scroll-east.png '
-    p{700,42}.g > 0.95 && p{20,38}.r < 0.25'
-xdotool keyup d key F3
-# The metrics move to the bottom when the player is near the ceiling.
-wait_for_frame "$pid" "$window" build/scroll-stats.png '
-    p{700,50}.g > 0.95 && p{14,720}.r < 0.09 && p{14,720}.b < 0.2'
-xdotool click 1 mousemove --window "$window" 640 420
+xdotool windowfocus "$window" mousemove --window "$window" 400 420
+wait_for_frame "$pid" "$window" build/scroll-start.png 'p{636,414}.g > 0.95'
+xdotool key f key 3 keydown w keydown a
+wait_for_frame "$pid" "$window" build/scroll-west.png 'p{2,34}.g > 0.95'
+xdotool keyup w keyup a
+wait_for_frame "$pid" "$window" build/scroll-edge.png '
+    p{636,414}.g > 0.95 && p{400,408}.g < 0.55 && p{2,34}.g > 0.95'
+xdotool click 1 key space mousemove --window "$window" 780 330 keydown s
+# The edge of the sand tray settles in the lower right while the player
+# continues to hover over the western edge of the terrain.
+wait_for_frame "$pid" "$window" build/scroll-down.png '
+    p{848,532}.r > 0.8 && p{848,532}.b < 0.65'
+xdotool keyup s
+sleep 0.35
+xdotool click 1 mousemove --window "$window" 400 420
 wait_for_frame "$pid" "$window" build/scroll-rock.png '
-    p{1240,88}.r > 0.52 && p{1240,88}.b > 0.65 && p{1240,100}.b > 0.25'
-xdotool mousemove --window "$window" 1240 100 key space mousemove --window "$window" 640 420
-wait_for_frame "$pid" "$window" build/scroll-cut.png 'p{1240,88}.r < 0.3 || p{1240,100}.g < 0.18'
+    p{636,414}.g > 0.95 && p{780,318}.r > 0.52 && p{780,318}.b > 0.65 && p{780,330}.b > 0.25'
+xdotool mousemove --window "$window" 780 330 key space mousemove --window "$window" 400 420
+wait_for_frame "$pid" "$window" build/scroll-cut.png 'p{780,318}.r < 0.3 || p{780,330}.g < 0.18'
 xdotool key Escape
 wait "$pid"
 grep -q 'actions=3$' "$log"

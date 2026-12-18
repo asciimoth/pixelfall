@@ -1,8 +1,13 @@
 # pixelfall
 
-Explore a shared 3,200 × 384 world through a 640 × 384 window. Head east from
+Explore a shared 3,200 × 1,152 world through a 640 × 384 window. Head east from
 the starting tank, cross the lake and sand quarry, then follow the marsh walkway
 to the cistern. Cut the wooden plug under the cistern to flood the dunes.
+
+Press **F** and fly up with **W** to find two floating islands, one above the
+right-hand starting tank and one above the marsh. The catch basins, lake and
+marsh reach almost to the bottom of the world. Hold **S** to dive, or fly down
+the dry shaft between the last two dunes at the eastern edge.
 
 Play alone or with up to four friends on a trusted LAN. Every machine keeps the
 full map in memory and simulates the same active areas at 60 ticks per second.
@@ -45,17 +50,21 @@ the stone ledge to the next tank and follow the descending steps to the bridge.
 On the way back, jump from the bridge onto the lowest step and work your way up.
 Jump from the left edge of the highest step into the water.
 
-Your camera follows you. The strip under the top bar shows your view in pale
-blue, other active terrain in teal and paused terrain in dark blue. Each player
-has a marker in their suit color. Press **F3** to see the active and paused tile
-counts.
+Your camera eases toward your character's center on both axes, including at the
+world edges. The minimap in the upper right shows each player as a dot in their
+suit color. Nearby dots spread apart slightly so you can see everyone. Matching
+outlines show the part of the world each player can see. Yours follows your
+camera and appears on top. Other outlines are centered on the players' shared
+positions. Teal tiles are active and dark blue tiles are sleeping. Press **M**
+to hide or show the minimap. The strip under the top bar shows your horizontal
+view in pale blue.
 
-Each player keeps their view plus 128 cells on either side active, rounded out
-to whole tiles. Overlapping views share one simulation. After the last player
-leaves an area, it runs for two more seconds. Water, fire, particles and props
-then pause until someone returns. Queued physical edits can wake their targets.
-Paint and Spray only change color. Moving props keep enough space active to
-finish each step.
+Each player keeps a 640 × 384 area active with a 128-cell margin on all four
+sides, rounded out to whole 64 × 64 tiles. Overlapping areas share one
+simulation. After the last player leaves a tile, it runs for two more seconds.
+Water, fire, particles and props then pause until someone returns. Queued
+physical edits can wake their targets. Paint and Spray only change color. Moving
+props keep enough space active to finish each step.
 
 Use **A** or **D** to face left or right. Your player keeps facing that way when
 you stop. Press **Q** to kick from your feet in the direction you face. A close
@@ -184,10 +193,10 @@ replay.
 **F3** shows the latest host tick, verified tick and hash, displayed tick,
 active cell count, step time, round trip time, estimated missed deadlines and
 outgoing application bytes per second. The panel shows the displayed view's
-world coordinates and tile counts. It moves down when you fly near the top.
-Compare hashes at the same verified tick. The cursor moves immediately. The room
-trails by two ticks and holds during a gap. Restart the client to rejoin after a
-disconnect, expired history or verification failure.
+world coordinates and tile counts. Compare hashes at the same verified tick. The
+cursor moves immediately. The room trails by two ticks and holds during a gap.
+Restart the client to rejoin after a disconnect, expired history or verification
+failure.
 
 ## Break a burning beam
 
@@ -273,7 +282,7 @@ jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
 Use the same build for all players and for replay. The game uses rules revision
-**42**. Recordings from earlier revisions will not load. Recording version 2
+**44**. Recordings from earlier revisions will not load. Recording version 2
 selects the ordinary room and version 3 selects the beam. Playback is read-only.
 The camera follows the first active player, including in games recorded by a
 headless host. **F3** toggles the metrics and **Esc** exits. Replay stops at the

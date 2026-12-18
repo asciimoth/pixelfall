@@ -19,7 +19,7 @@ typedef struct {
 } KickPose;
 
 typedef struct {
-    WorkSet active_columns;
+    TileSet active_tiles;
     int active_cells;
     Grid cells;
     RigidOverlay overlay;
@@ -85,10 +85,14 @@ bool session_advance(Session *s);
 // view always stops at the latest verified tick.
 const Snapshot *session_view(const Session *s, uint64_t estimate);
 
-// Leftmost world column for a local player in a displayed snapshot.
+typedef struct {
+    int left, top;
+} Camera;
+
+// Camera target in world cells. The centered view can extend past the map.
 // Pass -1 to follow the first participating player in a replay.
-// A slot without an avatar starts at the western edge.
-int session_camera(const Snapshot *view, int slot);
+// A slot without an avatar starts at the original western surface view.
+Camera session_camera(const Snapshot *view, int slot);
 
 // Caller owns the stream. Pass write=true for capture, false for playback.
 // Header requires a fresh session. End a capture with session_finish.

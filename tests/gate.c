@@ -13,7 +13,7 @@ typedef struct {
 } Observation;
 
 static uint8_t cell(const World *w, int x, int y) {
-    return w->cells[sim_tile(x, y)][sim_index(x, y)];
+    return w->cells[sim_tile(x, SURFACE_Y + y)][sim_index(x, SURFACE_Y + y)];
 }
 
 static Observation observe(const Session *s) {
@@ -35,7 +35,7 @@ static Observation observe(const Session *s) {
     for (int i = 0; i < PLAYERS; ++i) {
         const Player *p = &view->players[i];
         assert(player_encode(o.players[i], PLAYER_BYTES, p));
-        assert(p->spawned && p->grounded && !p->vy && p->y == 113 * SUBCELL);
+        assert(p->spawned && p->grounded && !p->vy && p->y == (SURFACE_Y + 113) * SUBCELL);
         assert(!p->burning && !p->damage);
     }
     return o;
@@ -62,7 +62,7 @@ int main(void) {
             // Keep all five on the gate while the water drains through the cuts.
             Input in = {.radius = 4, .controls = MOVE_DOWN};
             if (t == 2 && i < 2)
-                in = (Input){i ? 380 : 260, 127, CUT, 4, 1, MOVE_DOWN};
+                in = (Input){i ? 380 : 260, SURFACE_Y + 127, CUT, 4, 1, MOVE_DOWN};
             assert(session_input(host, i, in));
         }
         const Record *r = session_seal(host);
@@ -77,10 +77,10 @@ int main(void) {
         assert(cell(&host->world, 320, 123) == WOOD);
     }
     assert(session_finish(file));
-    printf("Gate: exposed (%d,123) tick 2, water (%d,132) tick %d, peak %d tick %d, "
+    printf("Gate: exposed (%d,%d) tick 2, water (%d,%d) tick %d, peak %d tick %d, "
            "%d embers left at tick %d\n",
-           trace[2].exposed, trace[release].released, release, trace[peak].water, peak,
-           trace[TICKS].embers, TICKS);
+           trace[2].exposed, SURFACE_Y + 123, trace[release].released, SURFACE_Y + 132, release,
+           trace[peak].water, peak, trace[TICKS].embers, TICKS);
     assert(trace[1].exposed == -1 && trace[2].exposed == 260 && !trace[1].water);
     assert(release == 11 && trace[release].released == 275);
     assert(peak == 161 && trace[peak].water == 5777 && trace[TICKS].embers == 168);

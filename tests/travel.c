@@ -12,13 +12,13 @@ static const Record *step(Session *s, FILE *file, Input in) {
 }
 
 // Walk from the starting gate to the eastern dunes. Jump over the tank rims,
-// between the tanks and up the porch. The rest of the route is walkable.
+// between the tanks, up the porch and across the shaft.
 static unsigned cross_world(Session *s, FILE *file) {
-    const int jumps[] = {343, 381, 430, 557, 603, 1784, 1823};
+    const int jumps[] = {343, 381, 430, 557, 603, 1784, 1823, 3138};
     unsigned next = 0;
     const Player *p = &s->world.players[0];
-    int last = 0;
-    assert(!session_camera(session_view(s, 0), 0));
+    int last = 306 - VIEW_W / 2;
+    assert(!session_camera(session_view(s, 0), 0).left);
     for (int i = 0; i < 2020; ++i) {
         Input in = {.radius = 1, .controls = i < 40 ? 0 : WALK_RIGHT};
         if (next < sizeof jumps / sizeof jumps[0] && p->x / SUBCELL >= jumps[next] &&
@@ -28,14 +28,14 @@ static unsigned cross_world(Session *s, FILE *file) {
         }
         step(s, file, in);
         const Snapshot *v = session_view(s, UINT64_MAX);
-        int left = session_camera(v, 0);
-        assert(left >= last && left <= last + 2 && left <= ROOM_W - VIEW_W);
-        assert(!session_camera(v, 1));
-        assert(p->x / SUBCELL >= left && p->x / SUBCELL + PLAYER_W <= left + VIEW_W);
+        int left = session_camera(v, 0).left;
+        assert(left >= last && left <= last + 2);
+        assert(session_camera(v, 1).left == 334 - VIEW_W / 2);
+        assert(v->players[0].x / SUBCELL + PLAYER_W / 2 == left + VIEW_W / 2);
         assert(!p->damage && !p->flying);
         last = left;
     }
-    assert(last == ROOM_W - VIEW_W && p->x == (ROOM_W - PLAYER_W) * SUBCELL);
+    assert(last + VIEW_W > ROOM_W && p->x == (ROOM_W - PLAYER_W) * SUBCELL);
     return next;
 }
 
@@ -46,7 +46,7 @@ static void return_home(Session *s, FILE *file, unsigned action) {
                          944,  896,  848,  800,  752,  704,  644,  500,  459,  419};
     unsigned next = 0;
     const Player *p = &s->world.players[0];
-    int last = ROOM_W - VIEW_W;
+    int last = ROOM_W - PLAYER_W / 2 - VIEW_W / 2;
     for (int i = 0; i < 2100 && p->x / SUBCELL > 335; ++i) {
         Input in = {.radius = 1, .controls = WALK_LEFT};
         if (next < sizeof jumps / sizeof *jumps && p->x / SUBCELL <= jumps[next] &&
@@ -56,13 +56,16 @@ static void return_home(Session *s, FILE *file, unsigned action) {
             ++next;
         }
         step(s, file, in);
-        int left = session_camera(session_view(s, UINT64_MAX), 0);
+        int left = session_camera(session_view(s, UINT64_MAX), 0).left;
         assert(left <= last && left >= last - 2);
         last = left;
     }
     assert(next == sizeof jumps / sizeof *jumps);
-    assert(!last && p->swimming && !p->damage && !p->flying);
-    assert(!(sim_active_columns(&s->world) & sim_columns(2880, 2880)));
+    assert(last == p->x / SUBCELL + PLAYER_W / 2 - VIEW_W / 2);
+    assert(p->swimming && !p->damage && !p->flying);
+    TileSet tiles = sim_active_tiles(&s->world);
+    for (int y = 0; y < ROOM_H; y += TILE)
+        assert(!sim_marked(&tiles, sim_tile(2880, y)));
 }
 
 int main(void) {
@@ -75,26 +78,27 @@ int main(void) {
     unsigned action = cross_world(host, file);
 
     // The painted tile and moving box both live beyond the first 128 tiles.
-    step(host, file, (Input){3060, 350, PAINT, 3, ++action, 0});
-    step(host, file, (Input){3140, 262, SPAWN_BOX, 6, ++action, 0});
-    assert(sim_marked(&host->world.prop_tiles, sim_tile(3140, 262)));
+    step(host, file, (Input){3060, SURFACE_Y + 350, PAINT, 3, ++action, 0});
+    step(host, file, (Input){3140, SURFACE_Y + 262, SPAWN_BOX, 6, ++action, 0});
+    assert(sim_marked(&host->world.prop_tiles, sim_tile(3140, SURFACE_Y + 262)));
     size_t size;
     uint8_t *data = session_checkpoint(host, &size);
     assert(data && session_join(peer, data, size));
     free(data);
     const Snapshot *v = session_view(peer, UINT64_MAX);
-    assert(session_texel(v, 3060, 350) == BRUSH_INK &&
-           rigid_marked(v->overlay.pickable, 3140, 262));
-    assert(!session_camera(v, 1) && session_camera(v, 0) == ROOM_W - VIEW_W);
+    assert(session_texel(v, 3060, SURFACE_Y + 350) == BRUSH_INK &&
+           rigid_marked(v->overlay.pickable, 3140, SURFACE_Y + 262));
+    assert(session_camera(v, 1).left == 334 - VIEW_W / 2);
+    assert(session_camera(v, 0).left == ROOM_W - PLAYER_W / 2 - VIEW_W / 2);
 
     // Break the cistern plug and keep the western player at spawn.
     for (int i = 0; i < 40; ++i) {
-        Input in = i ? (Input){.radius = 1} : (Input){2880, 197, CUT, 10, ++action, 0};
+        Input in = i ? (Input){.radius = 1} : (Input){2880, SURFACE_Y + 197, CUT, 10, ++action, 0};
         const Record *r = step(host, file, in);
         assert(session_receive(peer, r->bytes, r->bytes[0] + 9) && session_advance(peer));
         assert(host->world.digest == peer->world.digest);
     }
-    assert(sim_at(&peer->world, 2880, 217) == WATER);
+    assert(sim_at(&peer->world, 2880, SURFACE_Y + 217) == WATER);
     return_home(host, file, action);
     assert(session_finish(file));
     rewind(file);
@@ -105,7 +109,7 @@ int main(void) {
     while (!done)
         assert(session_load(peer, file, &done));
     assert(host->world.digest == peer->world.digest);
-    assert(session_texel(session_view(peer, UINT64_MAX), 3060, 350) == BRUSH_INK);
+    assert(session_texel(session_view(peer, UINT64_MAX), 3060, SURFACE_Y + 350) == BRUSH_INK);
     fclose(file);
     rigid_close(&peer->world);
     rigid_close(&host->world);

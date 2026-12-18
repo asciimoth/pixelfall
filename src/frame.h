@@ -7,9 +7,12 @@
 
 enum {
     STATION_W = 640,
+    STATION_H = 384,
     VIEW_W = 640,
+    VIEW_H = 384,
     ROOM_W = 5 * STATION_W,
-    ROOM_H = 384,
+    SURFACE_Y = STATION_H, // Top of the original terrain, in world cells.
+    ROOM_H = 3 * STATION_H,
     PLAYERS = 5,
     HZ = 60,
     DEFAULT_RADIUS = 6,

@@ -10,6 +10,11 @@ static void hover(Player *p, int x) {
     *p = (Player){.spawned = true, .flying = true, .x = x * SUBCELL, .y = 4 * SUBCELL};
 }
 
+static bool active(const World *w, int x, int y) {
+    TileSet tiles = sim_active_tiles(w);
+    return sim_marked(&tiles, sim_tile(x, y));
+}
+
 static void advance(Session *s, Session *peer, bool second) {
     assert(session_input(s, 0, idle));
     if (second)
@@ -19,7 +24,8 @@ static void advance(Session *s, Session *peer, bool second) {
     if (peer) {
         assert(session_receive(peer, r->bytes, r->bytes[0] + 9));
         assert(session_advance(peer) && peer->world.digest == s->world.digest);
-        assert(sim_active_columns(&peer->world) == sim_active_columns(&s->world));
+        const Snapshot *a = session_view(s, UINT64_MAX), *b = session_view(peer, UINT64_MAX);
+        assert(!memcmp(&a->active_tiles, &b->active_tiles, sizeof(TileSet)));
     }
 }
 
@@ -38,44 +44,54 @@ static void split(Session *s, Session *peer) {
     session_init(s, ROOM_SEED);
     session_init(peer, ROOM_SEED);
     World *w = &s->world;
-    sim_write(w, 160, 10, NEW_FIRE);
+    sim_write(w, 160, 210, NEW_FIRE);
     advance(s, NULL, true);
-    assert(sim_at(w, 160, 10) == NEW_FIRE - 1);
-    assert(sim_active_columns(w) == sim_columns(0, VIEW_W + GUARD * TILE - 1));
+    assert(sim_at(w, 160, 210) == NEW_FIRE - 1);
+    TileSet expected = {0};
+    int center = w->players[0].y / SUBCELL + PLAYER_H / 2;
+    int reach = VIEW_H / 2 + GUARD * TILE;
+    sim_include(&expected,
+                sim_rect(0, center - reach, VIEW_W + GUARD * TILE - 1, center + reach - 1));
+    TileSet tiles = sim_active_tiles(w);
+    assert(!memcmp(&tiles, &expected, sizeof tiles));
     hover(&w->players[1], 2800);
     advance(s, NULL, true);
-    assert(sim_active_columns(w) & sim_columns(2800, 2800));
-    assert(!(sim_active_columns(w) & sim_columns(1550, 1550)));
+    assert(active(w, 2800, 20));
+    assert(!active(w, 1550, 20));
     // Live cameras stay independent. A recording follows the first live
     // slot, even if the host is watching without an avatar.
     const Snapshot *v = session_view(s, UINT64_MAX);
-    assert(!session_camera(v, -1) && session_camera(v, 1) > 0);
+    assert(session_camera(v, -1).left < 0 && session_camera(v, 1).left > 0);
     assert(v->active_cells == w->active);
     for (int i = 0; i < 3; ++i) {
         assert(session_input(s, 1, idle));
         assert(session_seal(s));
     }
     v = session_view(s, UINT64_MAX);
-    assert(!v->frame.slots[0].radius && session_camera(v, -1) == session_camera(v, 1));
+    assert(!v->frame.slots[0].radius && session_camera(v, -1).left == session_camera(v, 1).left);
     hover(&w->players[1], 320);
     for (int i = 0; i < GRACE / 2; ++i)
         advance(s, NULL, true);
     join(s, peer);
     for (int i = GRACE / 2; i < GRACE; ++i)
         advance(s, peer, true);
-    assert(sim_active_columns(w) & sim_columns(2800, 2800));
+    assert(active(w, 2800, 20));
     advance(s, peer, true);
-    assert(!(sim_active_columns(w) & sim_columns(2800, 2800)));
-    assert(sim_active_columns(w) & sim_columns(160, 160));
+    assert(!active(w, 2800, 20));
+    assert(active(w, 160, 210));
 }
 
 // Freeze the entire far scene at tick zero, including a queued explosion,
 // a burning moving prop, a falling grain and a drop from a player hit.
-static void freeze(Session *s, Session *peer) {
+static void freeze(Session *s, Session *peer, bool vertical) {
     session_init(s, ROOM_SEED);
     session_init(peer, ROOM_SEED);
     World *w = &s->world;
     hover(&w->players[1], 2800);
+    if (vertical) {
+        hover(&w->players[0], 2800);
+        w->players[0].y = 500 * SUBCELL;
+    }
     sim_write(w, 2850, 20, GRAIN);
     sim_write(w, 2900, 20, NEW_FIRE);
     sim_write(w, 2940, 20, FUSE);
@@ -112,6 +128,7 @@ static void freeze(Session *s, Session *peer) {
 // neighbors even if the active side had no dirty rows left.
 static void seam(World *w) {
     sim_init(w, ROOM_SEED);
+    hover(&w->players[0], 306);
     int edge = VIEW_W + GUARD * TILE;
     sim_write(w, edge - 2, 30, ROCK);
     sim_write(w, edge - 1, 31, ROCK);
@@ -134,6 +151,7 @@ static void seam(World *w) {
 // the last input expires, neither prop should keep the other awake.
 static void reach(World *w) {
     sim_init(w, ROOM_SEED);
+    hover(&w->players[0], 306);
     int edge = VIEW_W + GUARD * TILE;
     assert(rigid_open(w));
     // Add the outer prop first so following the chain needs a second pass.
@@ -143,21 +161,22 @@ static void reach(World *w) {
     assert(sim_step(w, &f, false));
     PieceInfo piece;
     assert(rigid_piece(w, 0, &piece) && piece.y > 10);
-    assert(sim_active_columns(w) & sim_columns(edge + 98, edge + 98));
-    assert(!(sim_active_columns(w) & sim_columns(2600, 2600)));
+    assert(active(w, edge + 98, 20));
+    assert(!active(w, 2600, 20));
 
     // A delayed tool stamp at the same cursor position does wake its target.
     f.slots[0].tool = POUR_WATER;
     ++f.tick;
     assert(sim_step(w, &f, false));
-    assert(sim_active_columns(w) & sim_columns(2600, 2600));
-    assert(!(sim_active_columns(w) & sim_columns(1800, 1800)));
+    assert(active(w, 2600, 20));
+    assert(!active(w, 1800, 20));
     f.slots[0] = (Input){0};
     for (int i = 0; i <= GRACE; ++i) {
         ++f.tick;
         assert(sim_step(w, &f, false));
     }
-    assert(!sim_active_columns(w) && !w->work.tested && !w->active);
+    TileSet tiles = sim_active_tiles(w);
+    assert(!sim_count(&tiles) && !w->work.tested && !w->active);
     rigid_close(w);
 }
 
@@ -168,8 +187,9 @@ static void paint_asleep(World *w, World *plain) {
     sim_init(plain, ROOM_SEED);
     sim_write(w, 2900, 20, FUSE);
     sim_write(plain, 2900, 20, FUSE);
-    const Input marks[] = {
-        {2900, 350, PAINT, 2, 1, 0}, {2920, 350, PAINT_END, 2, 2, 0}, {2740, 350, SPRAY, 2, 3, 0}};
+    const Input marks[] = {{2900, SURFACE_Y + 350, PAINT, 2, 1, 0},
+                           {2920, SURFACE_Y + 350, PAINT_END, 2, 2, 0},
+                           {2740, SURFACE_Y + 350, SPRAY, 2, 3, 0}};
     for (unsigned i = 0; i < sizeof marks / sizeof *marks; ++i) {
         Frame f = {.tick = i + 1, .slots = {marks[i]}};
         assert(sim_step(w, &f, false));
@@ -178,7 +198,7 @@ static void paint_asleep(World *w, World *plain) {
         assert(sim_at(w, 2900, 20) == FUSE);
         assert(w->digest == plain->digest);
     }
-    assert(w->wall[sim_tile(2910, 350)][sim_index(2910, 350)] == BRUSH_INK);
+    assert(w->wall[sim_tile(2910, SURFACE_Y + 350)][sim_index(2910, SURFACE_Y + 350)] == BRUSH_INK);
 }
 
 // Tall stationary trees must not form a chain of overlapping fall zones
@@ -187,6 +207,7 @@ static void forest(Session *s, Session *peer) {
     session_init(s, ROOM_SEED);
     session_init(peer, ROOM_SEED);
     World *w = &s->world;
+    hover(&w->players[0], 306);
     int edge = VIEW_W + GUARD * TILE;
     int first = edge + TILE / 2;
     for (int x = first; x < ROOM_W; x += 2 * TILE) {
@@ -197,7 +218,7 @@ static void forest(Session *s, Session *peer) {
     }
     sim_write(w, ROOM_W - 2, 10, NEW_FIRE);
     advance(s, NULL, false);
-    assert(sim_active_columns(w) == sim_columns(0, edge - 1));
+    assert(active(w, edge - 1, 20) && !active(w, edge, 20));
     assert(sim_at(w, ROOM_W - 2, 10) == NEW_FIRE);
     join(s, peer);
     int trees = rigid_stats(w).bodies;
@@ -205,8 +226,8 @@ static void forest(Session *s, Session *peer) {
     const Record *r = session_seal(s);
     assert(r && session_receive(peer, r->bytes, r->bytes[0] + 9) && session_advance(peer));
     assert(w->digest == peer->world.digest);
-    assert(sim_active_columns(w) & sim_columns(first + TILE, first + TILE));
-    assert(!(sim_active_columns(w) & sim_columns(first + 4 * TILE, first + 4 * TILE)));
+    assert(active(w, first + TILE, 20));
+    assert(!active(w, first + 4 * TILE, 20));
     PieceInfo crown;
     assert(rigid_piece(w, trees, &crown) && !crown.anchored && crown.vy > 0);
     advance(s, peer, false);
@@ -214,11 +235,69 @@ static void forest(Session *s, Session *peer) {
     rigid_close(&peer->world);
 }
 
+// Two players at the same x coordinate leave a sleeping band between them.
+// Restore halfway through the upper player's grace period, then return.
+static void vertical_split(Session *s, Session *peer) {
+    session_init(s, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    World *w = &s->world;
+    hover(&w->players[0], 3157);
+    hover(&w->players[1], 3157);
+    w->players[1].y = 1100 * SUBCELL;
+    sim_write(w, 3160, 550, NEW_FIRE);
+    advance(s, NULL, true);
+    assert(active(w, 3160, 0) && active(w, 3160, ROOM_H - 1));
+    assert(!active(w, 3160, 550) && sim_at(w, 3160, 550) == NEW_FIRE);
+    w->players[0].y = 1030 * SUBCELL;
+    for (int i = 0; i < GRACE / 2; ++i)
+        advance(s, NULL, true);
+    join(s, peer);
+    for (int i = GRACE / 2; i < GRACE; ++i)
+        advance(s, peer, true);
+    assert(active(w, 3160, 0));
+    advance(s, peer, true);
+    assert(!active(w, 3160, 0) && active(w, 3160, ROOM_H - 1));
+    assert(!sim_marked(&w->work.scanned, sim_tile(3160, 550)));
+    assert(session_input(s, 0, (Input){3160, 180, BUILD_ROCK, 1, 1, 0}));
+    const Record *r = session_seal(s);
+    assert(r && session_receive(peer, r->bytes, r->bytes[0] + 9) && session_advance(peer));
+    assert(w->digest == peer->world.digest && sim_at(w, 3160, 180) == ROCK);
+    assert(active(w, 3160, 180) && !active(w, 3160, 550));
+    w->players[0].y = peer->world.players[0].y = 550 * SUBCELL;
+    advance(s, peer, true);
+    assert(sim_at(w, 3160, 550) == NEW_FIRE - 1);
+    rigid_close(w);
+    rigid_close(&peer->world);
+}
+
+// Gravity must stop on a closed horizontal seam. Reopening the row wakes a
+// settled grain on the active side and resumes the smoke on the sleeping side.
+static void vertical_seam(World *w) {
+    sim_init(w, ROOM_SEED);
+    hover(&w->players[0], 100);
+    int edge = 6 * TILE;
+    sim_write(w, 100, edge - 1, GRAIN);
+    sim_write(w, 110, edge, NEW_SMOKE);
+    Frame f = {.slots = {idle}};
+    for (int i = 1; i <= 10; ++i) {
+        f.tick = i;
+        assert(sim_step(w, &f, false));
+        assert(sim_at(w, 100, edge - 1) == GRAIN && sim_at(w, 110, edge) == NEW_SMOKE);
+    }
+    w->players[0].y = 100 * SUBCELL;
+    ++f.tick;
+    assert(sim_step(w, &f, false));
+    assert(sim_at(w, 100, edge) == GRAIN && sim_at(w, 110, edge - 1) == NEW_SMOKE - 1);
+}
+
 int main(void) {
     Session *s = malloc(sizeof *s), *peer = malloc(sizeof *peer);
     assert(s && peer);
     split(s, peer);
-    freeze(s, peer);
+    vertical_split(s, peer);
+    vertical_seam(&s->world);
+    freeze(s, peer, false);
+    freeze(s, peer, true);
     seam(&s->world);
     reach(&s->world);
     paint_asleep(&s->world, &peer->world);

@@ -34,7 +34,7 @@ int main(void) {
     retry_movement(host, peer);
     session_init(host, ROOM_SEED);
     session_init(peer, ROOM_SEED);
-    Input cut = {260, 128, CUT, 1, 1, 0};
+    Input cut = {260, SURFACE_Y + 128, CUT, 1, 1, 0};
     assert(!session_input(host, -1, cut));
     assert(!session_input(host, PLAYERS, cut));
     assert(!session_input(host, 0, (Input){ROOM_W, 0, CUT, 1, 1, 0}));

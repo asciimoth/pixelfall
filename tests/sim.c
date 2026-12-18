@@ -507,10 +507,10 @@ static void spray_walls(World *w, World *plain) {
     sim_init(plain, 1);
     // Cover a house window, the room corner, the gate, water and air.
     Frame painted = {1,
-                     {{587, 298, SPRAY, 1, 1, 0},
+                     {{587, SURFACE_Y + 298, SPRAY, 1, 1, 0},
                       {0, ROOM_H - 1, SPRAY, MAX_RADIUS, 1, 0},
-                      {320, 126, SPRAY, 5, 1, 0},
-                      {530, 95, SPRAY, 5, 1, 0},
+                      {320, SURFACE_Y + 126, SPRAY, 5, 1, 0},
+                      {530, SURFACE_Y + 95, SPRAY, 5, 1, 0},
                       {32, 32, SPRAY, 5, 1, 0}}};
     Frame idle = {.tick = 1};
     for (int i = 0; i < PLAYERS; ++i)
@@ -538,30 +538,31 @@ static void paint_walls(World *w, World *plain) {
     sim_init(w, 1);
     sim_init(plain, 1);
     // Cross a tile seam, start again without an idle tick, then drag to a room corner.
-    const Input points[] = {{50, 340, PAINT, 2, 1, 0},
-                            {80, 340, PAINT, 2, 0, 0},
-                            {20, 363, PAINT, 1, 2, 0},
-                            {0, 383, PAINT_END, 1, 3, 0}};
+    const Input points[] = {{50, ROOM_H - 44, PAINT, 2, 1, 0},
+                            {80, ROOM_H - 44, PAINT, 2, 0, 0},
+                            {20, ROOM_H - 21, PAINT, 1, 2, 0},
+                            {0, ROOM_H - 1, PAINT_END, 1, 3, 0}};
     for (size_t i = 0; i < sizeof points / sizeof *points; ++i) {
         assert(sim_step(w, &(Frame){i + 1, {points[i]}}, false));
         assert(sim_step(plain, &(Frame){i + 1, {{.radius = 1}}}, false));
         assert(w->digest == plain->digest && !memcmp(w->cells, plain->cells, CELLS));
     }
     for (int x = 50; x <= 80; ++x) {
-        assert(w->wall[sim_tile(x, 342)][sim_index(x, 342)] == BRUSH_INK);
-        assert(!w->wall[sim_tile(x, 343)][sim_index(x, 343)]);
+        assert(w->wall[sim_tile(x, ROOM_H - 42)][sim_index(x, ROOM_H - 42)] == BRUSH_INK);
+        assert(!w->wall[sim_tile(x, ROOM_H - 41)][sim_index(x, ROOM_H - 41)]);
     }
-    assert(!w->wall[sim_tile(50, 352)][sim_index(50, 352)]);
+    assert(!w->wall[sim_tile(50, ROOM_H - 32)][sim_index(50, ROOM_H - 32)]);
     for (int x = 0; x <= 20; ++x)
-        assert(w->wall[sim_tile(x, 383 - x)][sim_index(x, 383 - x)] == BRUSH_INK);
+        assert(w->wall[sim_tile(x, ROOM_H - 1 - x)][sim_index(x, ROOM_H - 1 - x)] == BRUSH_INK);
     assert(!w->rigid);
 }
 
 // Compare the clipped row spans against an independent full-room distance test.
 static void stroke_edges(World *w) {
-    const int strokes[][5] = {{0, 0, 639, 383, 1},   {639, 0, 0, 383, 16},   {550, 371, 17, 8, 7},
-                              {101, 383, 100, 0, 3}, {637, 15, 1, 16, 2},    {250, 380, 250, 30, 5},
-                              {0, 0, 0, 0, 16},      {490, 380, 190, 380, 6}};
+    const int strokes[][5] = {{0, 0, 639, ROOM_H - 1, 1}, {639, 0, 0, ROOM_H - 1, 16},
+                              {550, 371, 17, 8, 7},       {101, ROOM_H - 1, 100, 0, 3},
+                              {637, 15, 1, 16, 2},        {250, 380, 250, 30, 5},
+                              {0, 0, 0, 0, 16},           {490, 380, 190, 380, 6}};
     memset(w->cells, ROCK, CELLS);
     for (size_t i = 0; i < sizeof strokes / sizeof *strokes; ++i) {
         const int *line = strokes[i];
@@ -587,36 +588,36 @@ static void wooden_house(World *w, World *plain) {
     sim_init(w, 1);
     sim_init(plain, 1);
     memset(plain->wall, 0, sizeof plain->wall);
-    for (int y = 267; y < 315; ++y)
+    for (int y = SURFACE_Y + 267; y < SURFACE_Y + 315; ++y)
         for (int x = 578; x < 578 + HOUSE_W; ++x) {
             uint8_t texel = w->wall[sim_tile(x, y)][sim_index(x, y)];
-            assert(texel == texture_house(x - 578, y - 267));
+            assert(texel == texture_house(x - 578, y - SURFACE_Y - 267));
             assert(CELL(w, x, y) == (texel ? WOOD : AIR));
             assert(!texel || texture_color(texel));
         }
 
     // Ignite a painted window. The fire consumes the whole house, including
     // its artwork, without damaging the ledge or the distant wooden gate.
-    const int tile = sim_tile(587, 298), index = sim_index(587, 298);
+    const int tile = sim_tile(587, SURFACE_Y + 298), index = sim_index(587, SURFACE_Y + 298);
     for (int tick = 1; tick <= 300; ++tick) {
         Frame f = {.tick = tick, .slots = {{.radius = 1}}};
         if (tick == 1)
-            f.slots[0] = (Input){587, 298, PAINT, 1, 1, 0};
+            f.slots[0] = (Input){587, SURFACE_Y + 298, PAINT, 1, 1, 0};
         if (tick == 2)
-            f.slots[0] = (Input){587, 298, IGNITE, 1, 0, 0};
+            f.slots[0] = (Input){587, SURFACE_Y + 298, IGNITE, 1, 0, 0};
         assert(sim_step(w, &f, false) && sim_step(plain, &f, false));
         assert(w->digest == plain->digest && !memcmp(w->cells, plain->cells, CELLS));
         if (tick == 1)
             assert(w->wall[tile][index] == BRUSH_INK);
         if (tick == 2)
-            assert(CELL(w, 587, 298) >= FIRE && !w->wall[tile][index]);
+            assert(CELL(w, 587, SURFACE_Y + 298) >= FIRE && !w->wall[tile][index]);
     }
-    for (int y = 267; y < 315; ++y)
+    for (int y = SURFACE_Y + 267; y < SURFACE_Y + 315; ++y)
         for (int x = 578; x < 578 + HOUSE_W; ++x) {
             assert(CELL(w, x, y) != WOOD);
             assert(!w->wall[sim_tile(x, y)][sim_index(x, y)]);
         }
-    assert(CELL(w, 587, 315) == ROCK && CELL(w, 320, 123) == WOOD);
+    assert(CELL(w, 587, SURFACE_Y + 315) == ROCK && CELL(w, 320, SURFACE_Y + 123) == WOOD);
 }
 
 static void wood_spread_seams(World *w, World *full) {
@@ -685,18 +686,18 @@ int main(void) {
     memset(w->cells, 0, CELLS);
     CELL(w, 63, 63) = GRAIN;
     CELL(w, 64, 63) = WATER;
-    CELL(w, 639, 383) = WATER;
+    CELL(w, 639, ROOM_H - 1) = WATER;
     CELL(w, 0, 0) = NEW_SMOKE;
     assert(sim_restore(w, 0, 0));
     assert(!sim_step(w, &(Frame){.tick = 2}, false));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
     assert(CELL(w, 63, 64) == GRAIN && CELL(w, 64, 64) == WATER);
     assert(total(w, NEW_SMOKE - 1) == 1);
-    for (int i = 2; i < 400; ++i) {
+    for (int i = 2; i < ROOM_H; ++i) {
         assert(sim_step(w, &(Frame){.tick = i}, false));
         assert(total(w, GRAIN) == 1 && total(w, WATER) == 2);
     }
-    assert(CELL(w, 63, 383) == GRAIN);
+    assert(CELL(w, 63, ROOM_H - 1) == GRAIN);
     memset(w->cells, 0, CELLS);
     CELL(w, 2, 2) = WATER;
     CELL(w, 2, 4) = NEW_FIRE;
@@ -723,9 +724,9 @@ int main(void) {
     for (int y = 63; y <= 65; ++y)
         for (int x = 63; x <= 65; ++x)
             assert(CELL(w, x, y) == ROCK);
-    Frame cuts = {2, {{260, 127, CUT, 4, 1, 0}, {380, 127, CUT, 4, 1, 0}}};
+    Frame cuts = {2, {{260, SURFACE_Y + 127, CUT, 4, 1, 0}, {380, SURFACE_Y + 127, CUT, 4, 1, 0}}};
     assert(sim_step(w, &cuts, false));
-    assert(CELL(w, 320, 132) == AIR && CELL(w, 320, 123) == WOOD);
+    assert(CELL(w, 320, SURFACE_Y + 132) == AIR && CELL(w, 320, SURFACE_Y + 123) == WOOD);
     int wood = total(w, WOOD);
     memcpy(other->cells, w->cells, CELLS);
     memcpy(other->players, w->players, sizeof w->players);
@@ -735,7 +736,7 @@ int main(void) {
         assert(sim_step(w, &f, false) && sim_step(other, &f, true));
         assert(w->digest == other->digest && w->active == other->active);
         assert(!memcmp(w->cells, other->cells, CELLS));
-        assert(total(w, WOOD) == wood && CELL(w, 320, 123) == WOOD);
+        assert(total(w, WOOD) == wood && CELL(w, 320, SURFACE_Y + 123) == WOOD);
     }
     assert(total(w, EMBER) < 58 * 3); // The side streams reach the hearth.
     wooden_house(w, other);

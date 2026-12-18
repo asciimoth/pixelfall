@@ -33,7 +33,7 @@ RegionStats regions_stats(const Session *s);
 Position regions_position(const Session *s, int slot);
 // Borrow the resident page containing the signed cell until the next step.
 // NULL for empty space or a nonresident page. Pages are centered on multiples
-// of STATION_W and ROOM_H. Each owns one solver and its interacting tiles.
+// of STATION_W and STATION_H. Each owns one solver and its interacting tiles.
 const World *regions_page(const Session *s, int x, int y);
 // Queue the host's next set of controls, then use the normal frame codec.
 bool regions_demo(Session *s);

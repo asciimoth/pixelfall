@@ -170,7 +170,7 @@ static void uneven_prop(World *w) {
 static void water(World *w) {
     sim_init(w, ROOM_SEED);
     Player *p = &w->players[0];
-    const int surface = (67 - 4) * SUBCELL;
+    const int surface = (SURFACE_Y + 67 - 4) * SUBCELL;
     for (int t = 1; t <= 60; ++t) {
         Frame f = {t, {{.radius = 1}}};
         assert(sim_step(w, &f, false));
@@ -181,7 +181,7 @@ static void water(World *w) {
     }
     // Removing the gate drops the waterline by one row per tick. The player
     // should still be able to jump while riding that moving surface.
-    for (int y = 123; y < 132; ++y)
+    for (int y = SURFACE_Y + 123; y < SURFACE_Y + 132; ++y)
         for (int x = 260; x < 380; ++x)
             sim_write(w, x, y, AIR);
     assert(sim_step(w, &(Frame){.tick = 61}, false));
@@ -201,7 +201,7 @@ static void water(World *w) {
         player_step(p, w, (Input){0});
     assert(p->swimming && p->y == surface);
     for (int x = 260; x < 380; ++x)
-        CELL(w, x, 67) = AIR;
+        CELL(w, x, SURFACE_Y + 67) = AIR;
     assert(sim_restore(w, w->seed, w->tick));
     for (int i = 0; i < 10; ++i)
         player_step(p, w, (Input){0});
@@ -217,14 +217,14 @@ static void water(World *w) {
     player_step(p, w, toggle);
     assert(!p->flying && p->vy < 0);
     // Rising through a low ceiling is blocked even at a tile boundary.
-    CELL(w, 304, 63) = ROCK;
+    CELL(w, 304, SURFACE_Y + 63) = ROCK;
     assert(sim_restore(w, w->seed, w->tick));
     for (int i = 0; i < 5; ++i)
         player_step(p, w, (Input){0});
-    assert(p->y == 64 * SUBCELL && !p->vy);
+    assert(p->y == (SURFACE_Y + 64) * SUBCELL && !p->vy);
     // A narrow stream cannot hold a player in the air.
     memset(w->cells, 0, CELLS);
-    for (int row = 64; row < 74; ++row)
+    for (int row = SURFACE_Y + 64; row < SURFACE_Y + 74; ++row)
         CELL(w, 305, row) = WATER;
     assert(sim_restore(w, w->seed, w->tick));
     player_step(p, w, (Input){0});
@@ -252,13 +252,13 @@ static void flight(Session *s) {
         assert(session_input(s, 0, in) && session_seal(s) && session_save(s, file));
         assert(p->flying == (t < 90) && !p->swimming);
         if (t <= 4)
-            assert(p->grounded && p->y == 113 * SUBCELL && !p->vy);
+            assert(p->grounded && p->y == (SURFACE_Y + 113) * SUBCELL && !p->vy);
         if (t == 5)
-            assert(p->y == 113 * SUBCELL - 24 && p->x == 303 * SUBCELL + 24);
+            assert(p->y == (SURFACE_Y + 113) * SUBCELL - 24 && p->x == 303 * SUBCELL + 24);
         if (t >= 71 && t < 90)
-            assert(!p->vy && p->y == 14 * SUBCELL && !p->grounded);
+            assert(!p->vy && p->y == (SURFACE_Y + 14) * SUBCELL && !p->grounded);
     }
-    assert(p->vy == 4 && p->y == 14 * SUBCELL + 4);
+    assert(p->vy == 4 && p->y == (SURFACE_Y + 14) * SUBCELL + 4);
     assert(session_finish(file));
     rewind(file);
     assert(session_header(s, file, false));
@@ -275,7 +275,7 @@ static void interaction(Session *s) {
     Input dig = {.tool = DIG, .radius = 1, .action = 1, .controls = HIDE_CURSOR | MOVE_DOWN};
     assert(session_input(s, 0, dig) && session_seal(s));
     Player *p = &s->world.players[0];
-    assert(!p->grounded && p->vy > 0 && CELL(&s->world, 306, 127) != WOOD);
+    assert(!p->grounded && p->vy > 0 && CELL(&s->world, 306, SURFACE_Y + 127) != WOOD);
     Input walk = {.radius = 1, .controls = WALK_RIGHT | HIDE_CURSOR};
     assert(session_input(s, 1, walk));
     int x = (334 - PLAYER_W / 2) * SUBCELL;

@@ -7,6 +7,9 @@
 #include <string.h>
 
 enum {
+    SPAWN_FLOOR = 123,
+    DIG_DEPTH = 4,
+    DIG_RADIUS = 6,
     FLOW_RATE = 5,
     PRESSURE_RATE = 12,
     BLAST_RADIUS = 4,
@@ -15,6 +18,7 @@ enum {
     STAIN_ROWS = 4
 };
 
+static const int spawn_centers[PLAYERS] = {306, 334, 320, 292, 348};
 static const uint8_t paint[] = {
     [POUR_SAND] = GRAIN, [POUR_WATER] = WATER, [BUILD_ROCK] = ROCK,
     [BUILD_WOOD] = WOOD, [IGNITE] = NEW_FIRE,  [POUR_OIL] = OIL,
@@ -29,12 +33,12 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 42;
+    uint64_t hash = 44;
     const unsigned config[] = {ROOM_W,     ROOM_H,    TILE,          HZ,           PLAYERS,
                                MAX_RADIUS, EMBER,     SMOKE,         NEW_SMOKE,    FIRE,
                                NEW_FIRE,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL,
                                PLAYER_W,   PLAYER_H,  MIX_INTERVAL,  MIX_TILES,    VIEW_W,
-                               GUARD,      GRACE};
+                               VIEW_H,     GUARD,     GRACE};
     for (size_t i = 0; i < sizeof config / sizeof *config; ++i)
         hash = sim_mix(hash, config[i]);
     for (size_t i = 0; i < sizeof paint; ++i)
@@ -44,9 +48,8 @@ uint64_t sim_fingerprint(void) {
 
 void sim_commit(World *w, bool full) {
     uint64_t hash = sim_mix(sim_mix(sim_fingerprint(), w->seed), w->tick);
-    WorkSet active = sim_active_columns(w);
     if (w->activity.limited)
-        for (int i = 0; i < COLS; ++i)
+        for (int i = 0; i < TILES; ++i)
             hash = sim_mix(hash, w->activity.remaining[i]);
     w->active = 0;
     for (int i = 0; i < TILES; ++i) {
@@ -65,7 +68,7 @@ void sim_commit(World *w, bool full) {
             tile->dirty = false;
         }
         hash = sim_mix(hash, tile->hash);
-        if ((active >> (i % COLS)) & 1)
+        if (!w->activity.limited || w->activity.remaining[i])
             w->active += tile->mobile + tile->hot + tile->fuses;
     }
     for (int i = 0; i < PLAYERS; ++i) {
@@ -112,11 +115,11 @@ bool sim_restore(World *w, uint64_t seed, uint64_t tick) {
 }
 
 bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
-    for (int i = 0; i < COLS; ++i)
+    for (int i = 0; i < TILES; ++i)
         if (activity.remaining[i] > (activity.limited ? GRACE + 1 : 0))
             return false;
     w->activity = activity;
-    w->blocked = 0;
+    w->blocked = (TileSet){0};
     w->rigid = NULL;
     w->prop_tiles = w->last_props = (TileSet){0};
     memset(&w->work, 0, sizeof w->work);
@@ -149,7 +152,7 @@ static bool inside(int x, int y) {
 }
 
 static inline uint8_t collision_at(const World *w, int x, int y, uint8_t material) {
-    if (!inside(x, y) || sim_blocked(w, x))
+    if (!inside(x, y) || sim_blocked(w, x, y))
         return ROCK;
     int t = sim_tile(x, y);
     if (sim_marked(&w->prop_tiles, t) && rigid_at_for(w, x, y, material))
@@ -243,89 +246,90 @@ static void house(World *w, int x, int y) {
                 w->wall[sim_tile(x + i, y + j)][sim_index(x + i, y + j)] = texture_house(i, j);
 }
 
-static void start_room(World *w, uint64_t seed) {
+static void start_room(World *w, uint64_t seed, int top) {
     memset(w, 0, sizeof *w);
     w->seed = seed;
     // A suspended sluice, two catch basins, and an open hopper.
-    box(w, 0, 369, 640, 15, ROCK);
-    box(w, 0, 315, 134, 54, ROCK);
-    box(w, 510, 315, 130, 54, ROCK);
-    box(w, 32, 129, 157, 9, ROCK);
-    box(w, 32, 76, 8, 53, ROCK);
+    box(w, 0, top + 315, 134, 54, ROCK);
+    box(w, 510, top + 315, 130, 54, ROCK);
+    box(w, 32, top + 129, 157, 9, ROCK);
+    box(w, 32, top + 76, 8, 53, ROCK);
     for (int x = 41; x < 185; ++x) {
         int h = 59 - abs(x - 108) * 4 / 5;
         if (h > 0)
-            box(w, x, 129 - h, 1, h, GRAIN);
+            box(w, x, top + 129 - h, 1, h, GRAIN);
     }
-    box(w, 156, 226, 100, 8, ROCK);
-    box(w, 385, 226, 100, 8, ROCK);
-    box(w, 251, 46, 9, 86, ROCK);
-    box(w, 380, 46, 9, 86, ROCK);
-    box(w, 260, 67, 120, 56, WATER);
-    box(w, 260, 123, 120, 9, WOOD);
-    box(w, 457, 112, 151, 9, ROCK);
-    box(w, 457, 71, 8, 41, ROCK);
-    box(w, 600, 71, 8, 41, ROCK);
-    box(w, 465, 84, 135, 28, WATER);
-    box(w, 134, 347, 376, 22, WATER);
-    box(w, 279, 313, 82, 56, ROCK);
-    box(w, 291, 310, 58, 3, EMBER);
-    box(w, 492, 260, 8, 55, ROCK);
-    box(w, 500, 306, 72, 9, ROCK);
-    house(w, 578, 315 - HOUSE_H);
+    box(w, 156, top + 226, 100, 8, ROCK);
+    box(w, 385, top + 226, 100, 8, ROCK);
+    box(w, 251, top + 46, 9, 86, ROCK);
+    box(w, 380, top + 46, 9, 86, ROCK);
+    box(w, 260, top + 67, 120, 56, WATER);
+    box(w, 260, top + 123, 120, 9, WOOD);
+    box(w, 457, top + 112, 151, 9, ROCK);
+    box(w, 457, top + 71, 8, 41, ROCK);
+    box(w, 600, top + 71, 8, 41, ROCK);
+    box(w, 465, top + 84, 135, 28, WATER);
+    box(w, 134, top + 347, 376, 22, WATER);
+    box(w, 279, top + 313, 82, 56, ROCK);
+    box(w, 291, top + 310, 58, 3, EMBER);
+    box(w, 492, top + 260, 8, 55, ROCK);
+    box(w, 500, top + 306, 72, 9, ROCK);
+    house(w, 578, top + 315 - HOUSE_H);
     for (int x = 0; x < 119; ++x)
-        box(w, x, 315 - (119 - x) / 2, 1, (119 - x) / 2, GRAIN);
+        box(w, x, top + 315 - (119 - x) / 2, 1, (119 - x) / 2, GRAIN);
     // Start with grains spilling over the lip.
-    box(w, 172, 98, 30, 31, GRAIN);
+    box(w, 172, top + 98, 30, 31, GRAIN);
 }
 
 void sim_init_station(World *w, uint64_t seed) {
-    start_room(w, seed);
-    box(w, STATION_W, 0, 1, ROOM_H, ROCK);
+    start_room(w, seed, 0);
+    box(w, 0, 369, STATION_W, 15, ROCK);
+    box(w, STATION_W, 0, 1, STATION_H, ROCK);
+    box(w, 0, STATION_H, STATION_W, 1, ROCK);
     sim_commit(w, true);
 }
 
 // Jump between the starting tanks, then walk down the ledges to the lake.
 // The first eastern ledge also bounds the beam's waterline clearance.
 static void lake(World *w) {
-    box(w, 405, 46, 40, 6, ROCK);
-    box(w, 640, 315, 170, 54, ROCK);
+    box(w, 405, SURFACE_Y + 46, 40, 6, ROCK);
+    box(w, 640, SURFACE_Y + 315, 170, 54, ROCK);
     // Leave a few walking ticks between uphill jumps. A jump climbs one
     // ledge in about 41 horizontal cells, a drop crosses the 12-cell gap.
     for (int i = 0; i < 7; ++i) {
         int x = 640 + 48 * i, y = 65 + 21 * i;
-        box(w, x, y, 36, 6, ROCK);
-        box(w, x + 6, y + 6, 24, 4, ROCK);
+        box(w, x, SURFACE_Y + y, 36, 6, ROCK);
+        box(w, x + 6, SURFACE_Y + y + 6, 24, 4, ROCK);
     }
 
     // Stone viaduct with three open spans and a flammable central deck.
-    box(w, 810, 211, 42, 158, ROCK);
-    box(w, 1236, 211, 64, 158, ROCK);
+    box(w, 810, SURFACE_Y + 211, 42, 158, ROCK);
+    box(w, 1236, SURFACE_Y + 211, 64, 158, ROCK);
     for (int i = 0; i < 3; ++i) {
         int x = 852 + 128 * i;
-        box(w, x, 211, 128, 8, i == 1 ? WOOD : ROCK);
+        box(w, x, SURFACE_Y + 211, 128, 8, i == 1 ? WOOD : ROCK);
         for (int j = 0; j < 50; ++j) {
             int h = j * j / 50;
-            box(w, x + 49 - j, 219, 1, h, ROCK);
-            box(w, x + 78 + j, 219, 1, h, ROCK);
+            box(w, x + 49 - j, SURFACE_Y + 219, 1, h, ROCK);
+            box(w, x + 78 + j, SURFACE_Y + 219, 1, h, ROCK);
         }
         if (i < 2) {
-            box(w, x + 119, 219, 18, 150, ROCK);
-            box(w, x + 114, 264, 28, 7, ROCK);
-            box(w, x + 111, 357, 34, 12, ROCK);
+            box(w, x + 119, SURFACE_Y + 219, 18, 150, ROCK);
+            box(w, x + 114, SURFACE_Y + 264, 28, 7, ROCK);
+            box(w, x + 111, SURFACE_Y + 357, 34, 12, ROCK);
         }
     }
     for (int x = 852; x < 1236; ++x)
         for (int y = 304; y < 369; ++y)
-            if (sim_at(w, x, y) == AIR)
-                sim_write(w, x, y, WATER);
+            if (sim_at(w, x, SURFACE_Y + y) == AIR)
+                sim_write(w, x, SURFACE_Y + y, WATER);
 
     // Cut the floor of the high reservoir to flood the bridge.
-    box(w, 966, 66, 8, 62, ROCK);
-    box(w, 1114, 66, 8, 62, ROCK);
-    box(w, 974, 82, 140, 38, WATER);
-    box(w, 974, 120, 140, 8, WOOD);
-    house(w, 699, 315 - HOUSE_H);
+    box(w, 966, SURFACE_Y + 66, 8, 62, ROCK);
+    box(w, 1114, SURFACE_Y + 66, 8, 62, ROCK);
+    box(w, 974, SURFACE_Y + 82, 140, 38, WATER);
+    box(w, 974, SURFACE_Y + 120, 140, 8, WOOD);
+    house(w, 699, SURFACE_Y + 315 - HOUSE_H);
 }
 
 // Follow the steps down into the quarry. The hanging hopper can be opened
@@ -333,90 +337,119 @@ static void lake(World *w) {
 static void quarry(World *w) {
     for (int i = 0; i < 5; ++i) {
         int y = 230 + i * 19;
-        box(w, 1300 + i * 38, y, 38, 369 - y, ROCK);
+        box(w, 1300 + i * 38, SURFACE_Y + y, 38, 369 - y, ROCK);
     }
-    box(w, 1490, 345, 300, 24, ROCK);
-    box(w, 1790, 306, 200, 63, ROCK);
+    box(w, 1490, SURFACE_Y + 345, 300, 24, ROCK);
+    box(w, 1790, SURFACE_Y + 306, 200, 63, ROCK);
     for (int x = 1490; x < 1790; ++x) {
         int h = 55 - abs(x - 1550) * 4 / 5;
         int right = 76 - abs(x - 1744) * 4 / 5;
         if (right > h)
             h = right;
         if (h > 0)
-            box(w, x, 345 - h, 1, h, GRAIN);
+            box(w, x, SURFACE_Y + 345 - h, 1, h, GRAIN);
     }
     for (int i = 0; i < 84; ++i) {
         int x = 1534 + i;
-        box(w, x, 84 + i, 8, 1, ROCK);
-        box(w, 1738 - i, 84 + i, 8, 1, ROCK);
+        box(w, x, SURFACE_Y + 84 + i, 8, 1, ROCK);
+        box(w, 1738 - i, SURFACE_Y + 84 + i, 8, 1, ROCK);
         if (i >= 32)
-            box(w, x + 8, 84 + i, 196 - 2 * i, 1, GRAIN);
+            box(w, x + 8, SURFACE_Y + 84 + i, 196 - 2 * i, 1, GRAIN);
     }
     for (int i = 0; i < 32; ++i)
-        box(w, 1640 - 2 * i, 84 + i, 4 * i, 1, GRAIN);
-    box(w, 1618, 168, 44, 7, WOOD);
-    box(w, 1816, 281, 24, 5, WOOD);
-    box(w, 1896, 281, 24, 5, WOOD);
-    house(w, 1840, 306 - HOUSE_H);
+        box(w, 1640 - 2 * i, SURFACE_Y + 84 + i, 4 * i, 1, GRAIN);
+    box(w, 1618, SURFACE_Y + 168, 44, 7, WOOD);
+    box(w, 1816, SURFACE_Y + 281, 24, 5, WOOD);
+    box(w, 1896, SURFACE_Y + 281, 24, 5, WOOD);
+    house(w, 1840, SURFACE_Y + 306 - HOUSE_H);
 }
 
 // A timber causeway across the marsh. The two sluices above it hold
 // different liquids, so cutting the gates can mix them or ignite the deck.
 static void marsh(World *w) {
-    box(w, 1990, 306, 500, 7, WOOD);
-    box(w, 1990, 332, 500, 37, WATER);
+    box(w, 1990, SURFACE_Y + 306, 500, 7, WOOD);
+    box(w, 1990, SURFACE_Y + 332, 500, 37, WATER);
     for (int i = 0; i < 5; ++i) {
         int x = 2036 + 100 * i;
-        box(w, x, 313, 8, 56, WOOD);
+        box(w, x, SURFACE_Y + 313, 8, 56, WOOD);
         for (int j = 0; j < 22; ++j) {
-            box(w, x - 22 + j, 313 + j, 4, 1, WOOD);
-            box(w, x + 26 - j, 313 + j, 4, 1, WOOD);
+            box(w, x - 22 + j, SURFACE_Y + 313 + j, 4, 1, WOOD);
+            box(w, x + 26 - j, SURFACE_Y + 313 + j, 4, 1, WOOD);
         }
     }
-    box(w, 2490, 306, 70, 63, ROCK);
+    box(w, 2490, SURFACE_Y + 306, 70, 63, ROCK);
     for (int i = 0; i < 2; ++i) {
         int x = 2040 + 250 * i, y = 80 + 48 * i;
-        box(w, x, y, 8, 64, ROCK);
-        box(w, x + 142, y, 8, 64, ROCK);
-        box(w, x + 8, y + 16, 134, 40, i ? OIL : WATER);
-        box(w, x + 8, y + 56, 134, 8, WOOD);
+        box(w, x, SURFACE_Y + y, 8, 64, ROCK);
+        box(w, x + 142, SURFACE_Y + y, 8, 64, ROCK);
+        box(w, x + 8, SURFACE_Y + y + 16, 134, 40, i ? OIL : WATER);
+        box(w, x + 8, SURFACE_Y + y + 56, 134, 8, WOOD);
         for (int j = 0; j < 5; ++j)
-            box(w, x + 45 - j * 12, y + 100 + j * 8, 60 + 24 * j, 8, ROCK);
+            box(w, x + 45 - j * 12, SURFACE_Y + y + 100 + j * 8, 60 + 24 * j, 8, ROCK);
     }
 }
 
 // The last reservoir sits inside a stepped stone roof. Its wooden plug
 // opens directly onto the dunes beneath the center of the arch.
 static void cistern(World *w) {
-    box(w, 2560, 328, ROOM_W - 2560, 41, ROCK);
+    box(w, 2560, SURFACE_Y + 328, ROOM_W - 2560, 41, ROCK);
     for (int x = 2560; x < ROOM_W; ++x) {
         int h = 68 - abs((x - 2560) % 200 - 100) * 4 / 5;
         if (h > 0)
-            box(w, x, 328 - h, 1, h, GRAIN);
+            box(w, x, SURFACE_Y + 328 - h, 1, h, GRAIN);
     }
     for (int i = 0; i < 7; ++i) {
         int inset = i * 22;
-        box(w, 2640 + inset, 190 - i * 17, 480 - 2 * inset, 17, ROCK);
+        box(w, 2640 + inset, SURFACE_Y + 190 - i * 17, 480 - 2 * inset, 17, ROCK);
     }
-    box(w, 2808, 88, 144, 102, AIR);
-    box(w, 2808, 108, 144, 82, WATER);
-    box(w, 2856, 190, 48, 17, WOOD);
+    box(w, 2808, SURFACE_Y + 88, 144, 102, AIR);
+    box(w, 2808, SURFACE_Y + 108, 144, 82, WATER);
+    box(w, 2856, SURFACE_Y + 190, 48, 17, WOOD);
     for (int i = 0; i < 2; ++i) {
         int x = 2700 + i * 360;
-        box(w, x - 11, 207, 22, 26, ROCK);
-        box(w, x - 20, 233, 40, 6, ROCK);
-        house(w, x - 28, 130 - HOUSE_H);
-        box(w, x - 32, 130, 64, 6, WOOD);
+        box(w, x - 11, SURFACE_Y + 207, 22, 26, ROCK);
+        box(w, x - 20, SURFACE_Y + 233, 40, 6, ROCK);
+        house(w, x - 28, SURFACE_Y + 130 - HOUSE_H);
+        box(w, x - 32, SURFACE_Y + 130, 64, 6, WOOD);
+    }
+}
+
+// Continue the footprints of the catch basins, lake and marsh through the
+// old floor. Rock below the piers and hearth keeps each pool independent.
+static void underground(World *w) {
+    enum { FLOOR = SURFACE_Y + 369, BED = ROOM_H - 16 };
+    for (int x = 0; x < ROOM_W; ++x) {
+        uint8_t fill = sim_at(w, x, FLOOR - 1) == WATER ? WATER : ROCK;
+        box(w, x, FLOOR, 1, BED - FLOOR, fill);
+    }
+    box(w, 0, BED, ROOM_W, ROOM_H - BED, ROCK);
+    // Open the shaft in the bare gap between the last two dunes.
+    int mouth = SURFACE_Y + 328;
+    box(w, 3148, mouth, 24, BED - mouth, AIR);
+}
+
+// A grassy landing above a tapering, jagged outcrop.
+static void island(World *w, int center, int top, int radius) {
+    for (int x = center - radius; x <= center + radius; ++x) {
+        int inset = radius - abs(x - center);
+        int depth = 6 + inset / 2 + (int)(texture_noise(x / 6, center) % 12);
+        box(w, x, top, 1, depth, ROCK);
+        int turf = 2 + (int)(texture_noise(x, center) % 4);
+        for (int y = top; y < top + turf; ++y)
+            w->wall[sim_tile(x, y)][sim_index(x, y)] = y == top ? 'g' : 'V';
     }
 }
 
 void sim_init(World *w, uint64_t seed) {
-    start_room(w, seed);
-    box(w, STATION_W, 369, ROOM_W - STATION_W, 15, ROCK);
+    start_room(w, seed, SURFACE_Y);
     lake(w);
     quarry(w);
     marsh(w);
     cistern(w);
+    underground(w);
+    island(w, 500, 160, 92);
+    house(w, 490, 160 - HOUSE_H);
+    island(w, 2190, 94, 68);
     w->activity.limited = true;
     sim_commit(w, true);
 }
@@ -434,7 +467,7 @@ static bool paint_surface(World *w, int x, int y, uint8_t texel) {
 
 // Restrict the small splash to the struck surface. Paint never changes mass.
 void sim_stain(World *w, int x, int y) {
-    if (w->stains >= STAIN_LIMIT || !inside(x, y) || sim_blocked(w, x))
+    if (w->stains >= STAIN_LIMIT || !inside(x, y) || sim_blocked(w, x, y))
         return;
     int t = sim_tile(x, y), k = sim_index(x, y);
     if (!sim_is_solid(w->cells[t][k])) {
@@ -451,7 +484,7 @@ void sim_stain(World *w, int x, int y) {
     for (int i = 0; i < count; ++i) {
         int a = pixels[i].x, b = pixels[i].y;
         int tile = sim_tile(a, b), index = sim_index(a, b);
-        if (!sim_blocked(w, a) && sim_is_solid(w->cells[tile][index]) &&
+        if (!sim_blocked(w, a, b) && sim_is_solid(w->cells[tile][index]) &&
             w->wall[tile][index] != BLOOD_INK)
             w->wall[tile][index] = BLOOD_EDGE;
     }
@@ -515,15 +548,14 @@ static bool brush(World *w, Input previous, Input in) {
     return true;
 }
 
-static bool edit(World *w, Input in, int slot, bool external) {
+static bool edit(World *w, Input in, int slot, bool external, bool station) {
     Player *player = &w->players[slot];
     if (!in.radius)
         return true;
     if (!player->spawned && !external) {
         // Stagger the five starting positions across the gate.
-        const int centers[PLAYERS] = {306, 334, 320, 292, 348};
-        player->x = (centers[slot] - PLAYER_W / 2) * SUBCELL;
-        player->y = (123 - PLAYER_H) * SUBCELL;
+        player->x = (spawn_centers[slot] - PLAYER_W / 2) * SUBCELL;
+        player->y = ((station ? 0 : SURFACE_Y) + SPAWN_FLOOR - PLAYER_H) * SUBCELL;
         player->spawned = true;
     }
     if (in.tool == PAINT || in.tool == PAINT_END)
@@ -534,14 +566,16 @@ static bool edit(World *w, Input in, int slot, bool external) {
         return true;
     if (in.tool == DIG) {
         in.x = player->x / SUBCELL + PLAYER_W / 2;
-        in.y = player->y / SUBCELL + PLAYER_H + 4;
+        in.y = player->y / SUBCELL + PLAYER_H + DIG_DEPTH;
         in.tool = ERASE;
-        in.radius = 6;
+        in.radius = DIG_RADIUS;
     }
     int r = in.tool == CUT ? MAX_RADIUS : in.radius;
     bool erase = in.tool == CUT || in.tool == ERASE;
     uint8_t material = paint[in.tool];
-    for (int y = in.y - r; y <= in.y + r; ++y)
+    // Keep edits inside a scripted page, including cuts through its drain.
+    int height = station ? STATION_H : ROOM_H;
+    for (int y = in.y - r; y <= in.y + r && y < height; ++y)
         for (int x = in.x - r; x <= in.x + r; ++x) {
             int a = x - in.x, b = y - in.y;
             if (!inside(x, y) || a * a + b * b > r * r)
@@ -575,22 +609,17 @@ static bool edit(World *w, Input in, int slot, bool external) {
 static void detonate(World *w, bool full) {
     int n = 0;
     for (int row = 0; row < ROWS; ++row) {
-        WorkSet pending = sim_columns(0, ROOM_W - 1) & ~w->blocked;
-        if (!full) {
-            WorkSet candidates = pending;
-            pending = 0;
-            while (candidates) {
-                int col = work_pop(&candidates);
-                if (w->tiles[row * COLS + col].fuses)
-                    work_add(&pending, col);
-            }
+        int pending[COLS], count = 0;
+        for (int col = 0; col < COLS; ++col) {
+            int t = row * COLS + col;
+            if (!sim_marked(&w->blocked, t) && (full || w->tiles[t].fuses))
+                pending[count++] = col;
         }
-        if (!pending)
+        if (!count)
             continue;
         for (int y = row * TILE; y < (row + 1) * TILE; ++y) {
-            WorkSet columns = pending;
-            while (columns) {
-                int x = work_pop(&columns) * TILE;
+            for (int k = 0; k < count; ++k) {
+                int x = pending[k] * TILE;
                 for (int i = x; i < x + TILE; ++i)
                     if (sim_at(w, i, y) == FUSE)
                         w->component[n++] = y * ROOM_W + i;
@@ -602,7 +631,7 @@ static void detonate(World *w, bool full) {
         for (int b = -BLAST_RADIUS; b <= BLAST_RADIUS; ++b)
             for (int a = -BLAST_RADIUS; a <= BLAST_RADIUS; ++a) {
                 int x = cx + a, y = cy + b;
-                if (!inside(x, y) || sim_blocked(w, x) ||
+                if (!inside(x, y) || sim_blocked(w, x, y) ||
                     a * a + b * b > BLAST_RADIUS * BLAST_RADIUS)
                     continue;
                 if (w->rigid && rigid_foreground_at(w, x, y)) {
@@ -657,7 +686,7 @@ static void move(World *w, int x, int y, uint8_t c, int side) {
         if (sim_is_water(dest)) {
             // Water drag delays about one in four swaps. Stagger by cell and
             // tick to break up wide sheets of submerged sand.
-            uint64_t sample = sim_mix(sim_mix(w->seed, w->tick), sim_cell_key(a, b)) *
+            uint64_t sample = sim_mix(sim_mix(w->seed, w->tick), sim_cell_key(w, a, b)) *
                               UINT64_C(11400714819323198485);
             if ((sample >> 62) == 0) {
                 wake(w, x, y);
@@ -814,7 +843,7 @@ static void react(World *w, int x, int y, uint8_t c, bool wood_nearby) {
     for (int d = 0; d < 4; ++d) {
         int a = x + dx[d], b = y + dy[d];
         // A moving prop may touch the flame for only this tick.
-        if (w->rigid && inside(a, b) && !sim_blocked(w, a))
+        if (w->rigid && inside(a, b) && !sim_blocked(w, a, b))
             rigid_edit(w, a, b, IGNITE);
         if (sim_at(w, a, b) == OIL)
             change(w, a, b, FUSE);
@@ -850,7 +879,10 @@ static bool skip_row(const World *w, int t, int y, enum Pass pass) {
     // Only a solid ceiling can start a pressure search. A remote outlet
     // can affect the whole connected pool, even outside the dirty span.
     if (pass == PRESSURE) {
+        // A sleeping tile above the fluid acts as a sealed ceiling.
         int above = sim_tile(t % COLS * TILE, y - 1);
+        if (sim_marked(&w->blocked, above))
+            return false;
         if (!sim_marked(&w->prop_tiles, above) &&
             !(w->tiles[above].solids[(y - 1) % TILE] & tile->fluid[y % TILE]))
             return true;
@@ -898,12 +930,10 @@ static void scan_row(World *w, int y, enum Pass pass, bool full, const TileSet *
                 right = bounds.right + 1;
         }
     }
-    WorkSet columns = sim_columns(left, right - 1) & ~w->blocked;
-    while (columns) {
-        int tx = direction > 0 ? __builtin_ctzll(columns) : 63 - __builtin_clzll(columns);
-        columns &= ~(UINT64_C(1) << tx);
+    int first = left / TILE, last = (right - 1) / TILE;
+    for (int tx = direction > 0 ? first : last; tx >= first && tx <= last; tx += direction) {
         int t = y / TILE * COLS + tx;
-        if (!full && skip_row(w, t, y, pass))
+        if (sim_marked(&w->blocked, t) || (!full && skip_row(w, t, y, pass)))
             continue;
         int begin = left > tx * TILE ? left - tx * TILE : 0;
         int end = right < (tx + 1) * TILE ? right - tx * TILE : TILE;
@@ -936,20 +966,25 @@ static void scan_row(World *w, int y, enum Pass pass, bool full, const TileSet *
 }
 
 void sim_clear_scratch(const World *w, void *entries, size_t stride) {
-    if (!w->blocked) {
+    if (!sim_count(&w->blocked)) {
         memset(entries, 0, CELLS * stride);
         return;
     }
     // Clear contiguous runs so widely separated players don't pay for the gap.
-    WorkSet columns = sim_columns(0, ROOM_W - 1) & ~w->blocked;
-    while (columns) {
-        int first = __builtin_ctzll(columns);
-        int count = __builtin_ctzll(~(columns >> first));
-        int x = first * TILE;
-        size_t bytes = count * TILE * stride;
-        for (int y = 0; y < ROOM_H; ++y)
-            memset((uint8_t *)entries + (y * ROOM_W + x) * stride, 0, bytes);
-        columns &= ~sim_columns(x, x + count * TILE - 1);
+    for (int row = 0; row < ROWS; ++row) {
+        int col = 0;
+        while (col < COLS) {
+            if (sim_marked(&w->blocked, row * COLS + col)) {
+                ++col;
+                continue;
+            }
+            int first = col++;
+            while (col < COLS && !sim_marked(&w->blocked, row * COLS + col))
+                ++col;
+            size_t bytes = (col - first) * TILE * stride;
+            for (int y = row * TILE; y < (row + 1) * TILE; ++y)
+                memset((uint8_t *)entries + (y * ROOM_W + first * TILE) * stride, 0, bytes);
+        }
     }
 }
 
@@ -1020,8 +1055,7 @@ static void stain_row(World *w, int t, int row, int limit) {
 static void stain_contacts(World *w) {
     TileSet ready = {0};
     for (int t = 0; t < TILES; ++t)
-        if (!((w->blocked >> (t % COLS)) & 1) && w->stain_rows[t] &&
-            w->tiles[t].liquids[BLOOD - WATER])
+        if (!sim_marked(&w->blocked, t) && w->stain_rows[t] && w->tiles[t].liquids[BLOOD - WATER])
             sim_mark(&ready, t);
     // Changes can recur only on even ticks. Vary the starting rank
     // independently of that cadence and share the budget across tiles.
@@ -1038,7 +1072,7 @@ static void stain_contacts(World *w) {
 }
 
 static bool has_liquid(const World *w, int t, uint8_t liquid, bool full) {
-    if ((w->blocked >> (t % COLS)) & 1)
+    if (sim_marked(&w->blocked, t))
         return false;
     if (full)
         return memchr(w->cells[t], liquid, TILE * TILE) != NULL;
@@ -1113,64 +1147,97 @@ int sim_view_left(const Player *p) {
     return x < 0 ? 0 : x > ROOM_W - VIEW_W ? ROOM_W - VIEW_W : x;
 }
 
-WorkSet sim_active_columns(const World *w) {
-    if (!w->activity.limited)
-        return sim_columns(0, ROOM_W - 1);
-    WorkSet active = 0;
-    for (int i = 0; i < COLS; ++i)
-        if (w->activity.remaining[i])
-            work_add(&active, i);
+TileRect sim_rect(int left, int top, int right, int bottom) {
+    if (left > right || top > bottom || right < 0 || bottom < 0 || left >= ROOM_W || top >= ROOM_H)
+        return (TileRect){0};
+    return (TileRect){left < 0 ? 0 : left / TILE, top < 0 ? 0 : top / TILE,
+                      right >= ROOM_W ? COLS : right / TILE + 1,
+                      bottom >= ROOM_H ? ROWS : bottom / TILE + 1};
+}
+
+bool sim_include(TileSet *tiles, TileRect rect) {
+    bool grew = false;
+    for (int row = rect.top; row < rect.bottom; ++row)
+        for (int col = rect.left; col < rect.right; ++col) {
+            int t = row * COLS + col;
+            grew |= !sim_marked(tiles, t);
+            sim_mark(tiles, t);
+        }
+    return grew;
+}
+
+TileSet sim_active_tiles(const World *w) {
+    TileSet active = {0};
+    for (int t = 0; t < TILES; ++t)
+        if (!w->activity.limited || w->activity.remaining[t])
+            sim_mark(&active, t);
     return active;
 }
 
 // Use committed positions and sealed inputs on every replica. A queued stamp
 // can outlive its original view. Include its target before any interaction.
 static void activate(World *w, const Frame *frame) {
-    WorkSet previous = sim_active_columns(w), near = 0, cuts = 0;
+    TileSet near = {0}, cuts = {0};
+    const int margin = GUARD * TILE;
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
         if (!in.radius)
             continue;
         const Player *p = &w->players[i];
-        int left = p->spawned ? sim_view_left(p) : 0;
-        near |= sim_columns(left - GUARD * TILE, left + VIEW_W - 1 + GUARD * TILE);
-        if (in.tool == ERASE || in.tool == CUT || in.tool == DIG) {
-            int x = in.tool == DIG ? p->x / SUBCELL + PLAYER_W / 2 : in.x;
-            cuts |= sim_columns(x - MAX_RADIUS, x + MAX_RADIUS);
-        }
+        int left = sim_view_left(p);
+        int feet = p->spawned ? p->y / SUBCELL + PLAYER_H : SURFACE_Y + SPAWN_FLOOR;
+        int top = feet - PLAYER_H / 2 - VIEW_H / 2;
+        sim_include(&near, sim_rect(left - margin, top - margin, left + VIEW_W - 1 + margin,
+                                    top + VIEW_H - 1 + margin));
         // Local actions use the player's position. Cosmetic brushes can
         // change a paused surface without advancing any timers or bodies.
-        if (frame_places_prop(in.tool))
-            near |= sim_columns(in.x - 2 * TILE, in.x + 2 * TILE);
-        else if ((in.tool >= POUR_SAND && in.tool <= CUT) || in.tool == POUR_BLOOD ||
-                 in.tool == GRAB || in.tool == DRAG || in.tool == TOSS)
-            near |= sim_columns(in.x - MAX_RADIUS, in.x + MAX_RADIUS);
+        if (in.tool == DIG) {
+            int x = p->spawned ? p->x / SUBCELL + PLAYER_W / 2 : spawn_centers[i];
+            int y = feet + DIG_DEPTH;
+            sim_include(&cuts,
+                        sim_rect(x - DIG_RADIUS, y - DIG_RADIUS, x + DIG_RADIUS, y + DIG_RADIUS));
+        } else if (frame_places_prop(in.tool)) {
+            sim_include(&near, sim_rect(in.x - 2 * TILE, in.y - 2 * TILE, in.x + 2 * TILE,
+                                        in.y + 2 * TILE));
+        } else if ((in.tool >= POUR_SAND && in.tool <= CUT) || in.tool == POUR_BLOOD ||
+                   in.tool == GRAB || in.tool == DRAG || in.tool == TOSS) {
+            TileRect target = sim_rect(in.x - MAX_RADIUS, in.y - MAX_RADIUS, in.x + MAX_RADIUS,
+                                       in.y + MAX_RADIUS);
+            sim_include(&near, target);
+            if (in.tool == ERASE || in.tool == CUT)
+                sim_include(&cuts, target);
+        }
     }
-    for (int i = 0; i < COLS; ++i) {
-        uint8_t *remaining = &w->activity.remaining[i];
-        if ((near >> i) & 1)
+    TileSet previous = {0}, active = {0};
+    for (int t = 0; t < TILES; ++t) {
+        uint8_t *remaining = &w->activity.remaining[t];
+        if (*remaining)
+            sim_mark(&previous, t);
+        if (sim_marked(&near, t))
             *remaining = GRACE + 1;
         else if (*remaining)
             --*remaining;
+        if (*remaining)
+            sim_mark(&active, t);
     }
-    WorkSet active = sim_active_columns(w);
-    if (w->rigid) {
-        WorkSet base = active;
-        active = rigid_activate(w, base, cuts);
-        // Swept bounds are reevaluated every tick. Extending the guard here
-        // must never grant an unattended moving body another grace period.
-        WorkSet extra = active & ~base;
-        while (extra)
-            w->activity.remaining[work_pop(&extra)] = 1;
+    if (w->rigid)
+        rigid_activate(w, &active, &cuts);
+    for (int t = 0; t < TILES; ++t) {
+        bool open = sim_marked(&active, t);
+        if (!open)
+            sim_mark(&w->blocked, t);
+        else if (!w->activity.remaining[t])
+            w->activity.remaining[t] = 1; // Reevaluate swept prop bounds next tick.
+        if (open == sim_marked(&previous, t))
+            continue;
+        // Fall and spread inspect the neighboring rows of each dirty span.
+        int left = t % COLS * TILE, top = t / COLS * TILE;
+        for (int y = top; y < top + TILE; ++y)
+            include(&w->dirty[y], left, left + TILE);
     }
-    w->blocked = sim_columns(0, ROOM_W - 1) & ~active;
-    // Reconsider both sides of every reopened seam, including settled pools.
-    if (active != previous)
-        for (int y = 0; y < ROOM_H; ++y)
-            w->dirty[y] = (DirtySpan){0, ROOM_W};
 }
 
-static bool step(World *w, const Frame *frame, bool full_scan, unsigned external, WorkSet blocked) {
+static bool step(World *w, const Frame *frame, bool full_scan, unsigned external, bool station) {
     if (w->tick == UINT64_MAX || frame->tick != w->tick + 1)
         return false;
     // Tests and local tools can supply frames directly. Reject the whole frame
@@ -1187,13 +1254,15 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     w->stains = 0;
     if (w->rigid)
         rigid_begin(w);
-    w->blocked = blocked;
+    // A station's right wall needs a collider in the adjacent tile.
+    if (station)
+        sim_include(&w->blocked, sim_rect(STATION_W + TILE, 0, ROOM_W - 1, ROOM_H - 1));
     if (w->activity.limited)
         activate(w, frame);
     detonate(w, full_scan);
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
-        if (!edit(w, in, i, (external >> i) & 1))
+        if (!edit(w, in, i, (external >> i) & 1, station))
             return false;
         if (frame_places_prop(in.tool) && !rigid_spawn(w, in))
             return false;
@@ -1230,7 +1299,7 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     unsigned landings = 0;
     for (int i = 0; i < PLAYERS; ++i) {
         Player *player = &w->players[i];
-        if (!player->spawned || sim_blocked(w, player->x / SUBCELL))
+        if (!player->spawned || sim_blocked(w, player->x / SUBCELL, player->y / SUBCELL))
             continue;
         if (player_step(player, w, frame->slots[i]))
             landings |= 1u << i;
@@ -1240,17 +1309,16 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     }
     if (w->rigid && !rigid_impacts(w, landings))
         return false;
-    w->blocked = 0;
+    w->blocked = (TileSet){0};
     memcpy(w->previous, frame->slots, sizeof w->previous);
     sim_commit(w, full_scan);
     return true;
 }
 
 bool sim_step(World *w, const Frame *frame, bool full_scan) {
-    return step(w, frame, full_scan, 0, 0);
+    return step(w, frame, full_scan, 0, false);
 }
 
 bool sim_step_station(World *w, const Frame *frame, bool full_scan, unsigned external) {
-    // The right wall at x = STATION_W needs a collider in the adjacent tile.
-    return step(w, frame, full_scan, external, sim_columns(STATION_W + TILE, ROOM_W - 1));
+    return step(w, frame, full_scan, external, true);
 }
