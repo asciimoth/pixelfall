@@ -1,3 +1,4 @@
+#include "stream_check.h"
 #include "rigid.h"
 #include "session.h"
 
@@ -40,11 +41,13 @@ static void compare(const Session *host, const Session *other) {
 
 int main(void) {
     Session *host = malloc(sizeof *host), *peer = malloc(sizeof *peer);
+    TestStream *link = calloc(1, sizeof *link);
+    assert(link);
     FILE *file = tmpfile();
     assert(host && peer && file);
     session_init(host, ROOM_SEED);
     session_init(peer, ROOM_SEED);
-    assert(session_beam(host) && session_beam(peer));
+    assert(session_beam(host));
     for (int y = SURFACE_Y + 71; y < SURFACE_Y + 112; ++y)
         for (int x = 465; x < 600; ++x)
             assert(sim_at(&host->world, x, y) == WATER);
@@ -62,8 +65,7 @@ int main(void) {
         assert(session_beam_demo(host));
         const Record *r = session_seal(host);
         assert(r && session_save(host, file));
-        assert(session_receive(peer, r->bytes, r->bytes[0] + 9) && session_advance(peer));
-        compare(host, peer);
+        stream_check(link, host, 1);
         // Compare tile skipping with all passes and hashes recomputed.
         const Frame *f = &session_view(host, UINT64_MAX)->frame;
         assert(sim_step(&reference->world, f, true));
@@ -141,6 +143,7 @@ int main(void) {
     free(reference);
     rigid_close(&peer->world);
     rigid_close(w);
+    free(link);
     free(peer);
     free(host);
     return 0;

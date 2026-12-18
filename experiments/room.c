@@ -74,9 +74,7 @@ int main(void) {
     for (int i = 0; i < 2; ++i)
         sim_init(&worlds[i], ROOM_SEED);
     memcpy(baseline, worlds->cells, CELLS);
-    size_t state = 0, commands = 0;
-    Record recent[3];
-    uint8_t batch[BATCH_BYTES];
+    size_t state = 0;
     double times[2][STEPS];
     for (int t = 0; t < STEPS; ++t) {
         Frame frame = {.tick = t + 1};
@@ -88,9 +86,7 @@ int main(void) {
                         6,
                         0,
                         0};
-        Record *record = &recent[t % 3];
-        record->tick = frame.tick;
-        uint8_t *bytes = record->bytes;
+        uint8_t bytes[FRAME_BYTES + 1];
         bytes[0] = frame_encode(bytes + 1, FRAME_BYTES, &frame);
         if (!frame_decode(&frame, bytes + 1, bytes[0]))
             return EXIT_FAILURE;
@@ -106,15 +102,6 @@ int main(void) {
             fprintf(stderr, "Diverged at tick %d\n", t + 1);
             return EXIT_FAILURE;
         }
-        frame_put(bytes + 1 + bytes[0], worlds->digest, 8);
-        const Record *records[3];
-        int count = t < 2 ? t + 1 : 3;
-        for (int i = 0; i < count; ++i)
-            records[i] = &recent[(t + 1 - count + i) % 3];
-        size_t packed = session_pack(batch, records, count);
-        if (!packed)
-            return EXIT_FAILURE;
-        commands += 1 + packed;
         if (t % 2) {
             const uint8_t *cells = (const uint8_t *)&worlds[0].cells;
             for (int i = 0; i < CELLS; ++i)
@@ -130,7 +117,7 @@ int main(void) {
                times[i][569], times[i][593]);
     }
     double scale = 4.0 * 8 * HZ / STEPS / 1e6;
-    printf("Four peers Mbit/s: state %.3f, commands %.3f\n", state * scale, commands * scale);
+    printf("Four peers full-map state Mbit/s: %.3f\n", state * scale);
     free(delta);
     free(baseline);
     free(worlds);

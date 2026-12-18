@@ -1,4 +1,4 @@
-#include "session.h"
+#include "stream_check.h"
 #include "checkpoint.h"
 #include "rigid.h"
 #include "texture.h"
@@ -8,6 +8,11 @@
 #include <string.h>
 
 static void join_room(const Session *host, Session *peer) {
+    // A new viewer sees the same pixels even mid-impact or during a burn.
+    TestStream *link = calloc(1, sizeof *link);
+    assert(link);
+    stream_check(link, host, 0);
+    free(link);
     size_t size;
     uint8_t *data = session_checkpoint(host, &size);
     assert(data && size <= CHECKPOINT_LIMIT);
@@ -48,8 +53,9 @@ static void join_room(const Session *host, Session *peer) {
 }
 
 static void advance(Session *host, Session *peer) {
-    const Record *r = session_seal(host);
-    assert(r && session_receive(peer, r->bytes, r->bytes[0] + 9) && session_advance(peer));
+    // Exercise local checkpoint continuation under identical controls.
+    memcpy(peer->controls, host->controls, sizeof host->controls);
+    assert(session_seal(host) && session_seal(peer));
     assert(host->world.digest == peer->world.digest);
     const Snapshot *a = session_view(host, UINT64_MAX), *b = session_view(peer, UINT64_MAX);
     assert(!memcmp(a->overlay.texel, b->overlay.texel, CELLS));
@@ -542,11 +548,11 @@ static void breaking_beam(Session *host, Session *peer) {
     session_init(host, ROOM_SEED);
     session_init(peer, ROOM_SEED);
     assert(session_beam(host) && session_beam(peer));
-    for (int i = 1; i <= HISTORY + 120; ++i) {
+    for (int i = 1; i <= 12 * HZ; ++i) {
         assert(session_beam_demo(host));
         if (i == 1)
             assert(session_input(host, 2, (Input){490, SURFACE_Y + 32, SPRAY, 1, 1, 0}));
-        if (i == 80 || i == 104 || i == 110 || i == HISTORY + 1) {
+        if (i == 80 || i == 104 || i == 110 || i == 10 * HZ + 1) {
             assert(session_seal(host));
             if (i == 80)
                 body_mapping(&host->world);

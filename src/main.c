@@ -13,7 +13,7 @@ typedef struct {
     uint16_t port;
     uint64_t ticks;
     Route route;
-    bool headless, demo, loss, beam, beam_test, delay_load, stream;
+    bool headless, demo, loss, beam, beam_test, delay_load;
 } Options;
 
 static unsigned number(const char *s, unsigned max) {
@@ -31,7 +31,7 @@ static bool parse(Options *o, int argc, char **argv) {
             fprintf(stderr, "PIXELFALL_PORT must be between 1 and 65535\n");
         return o->port != 0;
     }
-    bool solo = false;
+    bool solo = false, stream = false;
     for (int i = 1; i < argc; ++i) {
         const char *arg = argv[i];
         if (!strcmp(arg, "--host") || !strcmp(arg, "--join")) {
@@ -65,7 +65,7 @@ static bool parse(Options *o, int argc, char **argv) {
             if (!(o->ticks = number(argv[i], 1000000000)))
                 return false;
         } else if (!strcmp(arg, "--stream"))
-            o->stream = true;
+            stream = true;
         else if (!strcmp(arg, "--demo"))
             o->demo = true;
         else if (!strcmp(arg, "--headless"))
@@ -77,9 +77,9 @@ static bool parse(Options *o, int argc, char **argv) {
         else
             return false;
     }
-    if (o->stream && (!o->port || o->route || o->beam_test))
+    if (stream && !o->port)
         return false;
-    if (o->delay_load && (o->route != TRAVEL || !o->ip))
+    if (o->delay_load && (o->route != TRAVEL || o->ip))
         return false;
     if (o->route && (o->beam || o->demo || o->record || o->replay))
         return false;
@@ -115,12 +115,6 @@ static bool stamp(void *context, Input in) {
     in.action = player->sent + 1;
     player->items[player->sent++ % QUEUE] = in;
     return true;
-}
-
-static void confirm(LocalPlayer *player, const Session *s, int slot) {
-    const Snapshot *v = session_view(s, UINT64_MAX);
-    if (player->sent > player->accepted && v->frame.slots[slot].action == player->accepted + 1)
-        ++player->accepted;
 }
 
 static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t, Prediction *pending) {
@@ -216,7 +210,10 @@ static bool stream_client(const Options *o, Net *net, View *view) {
     Prediction pending = {0};
     const StreamView *cache = net->streams[0];
     const StreamState *state = &cache->state;
-    Stats stats = {.mode = "STREAM", .demo = o->demo};
+    Stats stats = {.mode = o->route       ? "REGIONS"
+                           : o->beam_test ? "BEAM TEST"
+                                          : "STREAM",
+                   .demo = o->demo};
     uint64_t start = SDL_GetTicksNS(), traffic = start, previous = 0, steps = 0, draw = 0;
     uint64_t closing = 0, arrival = start;
     bool quit = false;
@@ -231,9 +228,9 @@ static bool stream_client(const Options *o, Net *net, View *view) {
             fprintf(stderr, "Stream connection timed out on UDP %u.\n", o->port);
             return false;
         }
-        player.accepted = net->accepted;
+        player.accepted = state->accepted;
         bool finished = net->ending || (o->ticks && state->frame.tick >= o->ticks);
-        bool can_edit = net->slot && !closing && !finished;
+        bool can_edit = !net->script && net->slot && !closing && !finished;
         if (can_edit && player.sent == player.accepted)
             player.flight_selected = state->players[net->slot].flying;
         if (view && !view_poll(view, &player.cursor, can_edit ? stamp : NULL, &player, &quit))
@@ -245,7 +242,7 @@ static bool stream_client(const Options *o, Net *net, View *view) {
         if (closing && (player.accepted == player.sent || SDL_GetTicks() >= closing))
             quit = true;
         uint64_t target = (now - start) * HZ / SDL_NS_PER_SECOND;
-        if (!finished && !quit && net->slot && target > steps) {
+        if (!net->script && !finished && !quit && net->slot && target > steps) {
             steps = target;
             player.demo = o->demo && !closing && (!view || !view_holding(view));
             if (!sample(NULL, net, &player, steps, &pending))
@@ -257,7 +254,9 @@ static bool stream_client(const Options *o, Net *net, View *view) {
                 traffic = now;
                 previous = net->received;
             }
-            stats.slot = net->slot;
+            stats.slot = net->slot && net->script ? -1 : net->slot;
+            if (o->beam_test)
+                stats.camera = session_follow(&state->players[net->slot]);
             stats.verified = state->frame.tick;
             stats.rtt = net_rtt(net);
             stats.waiting = closing || now - arrival > SDL_NS_PER_SECOND / 5;
@@ -282,24 +281,22 @@ static bool stream_client(const Options *o, Net *net, View *view) {
 static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file, Costs *costs) {
     LocalPlayer player = {.cursor.radius = view || o->demo ? DEFAULT_RADIUS : 0};
     uint64_t start = SDL_GetTicksNS(), draw = 0, steps = 0, traffic = start, previous = 0;
-    uint64_t arrival = start, estimate = 0, closing = 0;
+    uint64_t closing = 0;
     bool script = o->beam_test || s->regions;
     Stats stats = {.demo = o->demo,
-                   .mode = s->regions    ? "REGIONS"
-                           : script      ? "BEAM TEST"
-                           : o->replay   ? "REPLAY"
-                           : net->server ? "JOIN"
-                           : o->port     ? "HOST"
-                                         : "SOLO"};
+                   .mode = s->regions  ? "REGIONS"
+                           : script    ? "BEAM TEST"
+                           : o->replay ? "REPLAY"
+                           : o->port   ? "HOST"
+                                       : "SOLO"};
     RigidProfile profile = {0};
     uint64_t ejected = 0, landed = 0, spills = 0, trace = 0;
     bool quit = false, fast = o->headless && !o->port;
-    bool waiting = (o->beam || s->regions) && o->port && !net->server;
+    bool waiting = (o->beam || s->regions) && o->port;
     while (!quit && (!o->ticks || s->verified < o->ticks)) {
-        bool can_edit = !waiting && !script && !closing && !o->replay &&
-                        (!net->server || (net->slot && !net->ending && net->sync == NET_PLAYING));
+        bool can_edit = !waiting && !script && !closing && !o->replay;
         if (can_edit && player.sent == player.accepted)
-            player.flight_selected = s->world.players[net->slot].flying;
+            player.flight_selected = s->world.players[0].flying;
         if (view && !view_poll(view, &player.cursor, can_edit ? stamp : NULL, &player, &quit))
             return false;
         // A tap and Escape can be delivered in the same event poll. Give already
@@ -311,41 +308,17 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
         // Placement sends just one stamp. Keep the automatic brush paused
         // until release even though subsequent held samples are idle.
         player.demo = o->demo && !closing && (!view || !view_holding(view));
-        uint64_t before = s->latest;
         if (net->host && !net_pump(net, s))
             return false;
         uint64_t now = SDL_GetTicksNS();
-        if (s->regions)
-            s->camera = net->slot;
         if (waiting) {
-            waiting = !net_has_peer(net);
-            if (s->regions)
-                for (int i = 1; i < PLAYERS; ++i)
-                    waiting |= !net->ready[i];
+            int viewers = 0;
+            for (int i = 1; i < PLAYERS; ++i)
+                viewers += net->streams[i] != NULL;
+            waiting = viewers < (s->regions ? PLAYERS - 1 : 1);
             start = now;
         }
         uint64_t target = fast ? steps + 8 : (now - start) * HZ / SDL_NS_PER_SECOND;
-        if (net->server) {
-            // The host may have sealed our pending stamp while its confirmation
-            // was missing. Retry only actions beyond the checkpoint.
-            if (net->accepted > player.sent)
-                return false;
-            if (net->accepted > player.accepted)
-                player.accepted = net->accepted;
-            if (!net->slot && now - start > 10 * SDL_NS_PER_SECOND) {
-                fprintf(stderr,
-                        "Connection timed out on UDP %u. The room may be full or the port in use "
-                        "by another application.\n",
-                        o->port);
-                return false;
-            }
-            if (!quit && net->slot && net->sync == NET_PLAYING && target > steps && !net->ending &&
-                (!o->ticks || s->verified < o->ticks)) {
-                steps = target;
-                if (!script && !sample(s, net, &player, steps, NULL))
-                    return false;
-            }
-        }
         for (int i = 0; i < 8 && !quit; ++i) {
             if (o->ticks && s->verified >= o->ticks)
                 break;
@@ -355,38 +328,30 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             // iteration resumes at the same fixed step without dropping work.
             if (i && !fast && begin - now >= SDL_NS_PER_SECOND / HZ)
                 break;
-            if (net->server) {
-                NetStep result = net_advance(net, s);
-                if (result == NET_WAITING)
-                    break;
-                if (result == NET_FAILED)
+            if (steps >= target)
+                break;
+            ++steps;
+            if (o->replay) {
+                if (!session_load(s, file, &quit)) {
+                    fprintf(stderr, "%s: invalid or incomplete replay after tick %" PRIu64 "\n",
+                            o->replay, s->verified);
                     return false;
-                confirm(&player, s, net->slot);
-            } else {
-                if (steps >= target)
-                    break;
-                ++steps;
-                if (o->replay) {
-                    if (!session_load(s, file, &quit)) {
-                        fprintf(stderr, "%s: invalid or incomplete replay after tick %" PRIu64 "\n",
-                                o->replay, s->verified);
-                        return false;
-                    }
-                } else {
-                    if (!(s->regions ? regions_demo(s)
-                          : script   ? session_beam_demo(s)
-                                     : sample(s, net, &player, steps, NULL)))
-                        return false;
-                    if (!session_seal(s))
-                        return false;
-                    confirm(&player, s, 0);
-                    if (o->record && !session_save(s, file)) {
-                        perror(o->record);
-                        return false;
-                    }
-                    if (net->host && !net_broadcast(net, s))
-                        return false;
                 }
+            } else {
+                if (!(s->regions ? regions_demo(s)
+                      : script   ? session_beam_demo(s)
+                                 : sample(s, net, &player, steps, NULL)))
+                    return false;
+                if (!session_seal(s))
+                    return false;
+                if (!script)
+                    player.accepted = s->controls[0].accepted;
+                if (o->record && !session_save(s, file)) {
+                    perror(o->record);
+                    return false;
+                }
+                if (net->host)
+                    net_broadcast(net, s);
             }
             if (s->world.rigid && !quit) {
                 rigid_accumulate(&s->world, &profile);
@@ -405,21 +370,6 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
         }
         if (closing && SDL_GetTicks() >= closing)
             quit = true;
-        if (net->ending && net->end_tick == s->verified)
-            quit = true;
-        // Keep draining the two verified views during silence. Extrapolate only
-        // the display deadline, never the input stream or simulation.
-        if (before != s->latest)
-            arrival = now;
-        uint64_t clock_tick = s->latest;
-        if (net->slot && !net->ending)
-            clock_tick += (now - arrival) * HZ / SDL_NS_PER_SECOND;
-        if (clock_tick > estimate) {
-            uint64_t available = s->verified + DELAY;
-            if (clock_tick > available)
-                stats.misses += clock_tick - (estimate > available ? estimate : available);
-            estimate = clock_tick;
-        }
         bool finished = quit || (o->ticks && s->verified >= o->ticks);
         uint64_t ready = SDL_GetTicksNS();
         if (view && (ready >= draw || finished)) {
@@ -428,9 +378,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
                 traffic = ready;
                 previous = net->bytes;
             }
-            stats.slot =
-                waiting || script || o->replay || (net->server && !net->slot) ? -1 : net->slot;
-            stats.latest = s->latest;
+            stats.slot = waiting || script || o->replay ? -1 : 0;
             stats.verified = s->verified;
             stats.digest = s->verified_digest;
             if (s->regions) {
@@ -439,10 +387,8 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
                 stats.footprint = regions.tiles;
             }
             stats.rtt = net->host ? net_rtt(net) : 0;
-            stats.recovering = net->attempts && net->sync != NET_PLAYING;
-            stats.waiting = waiting || closing || net->sync != NET_PLAYING ||
-                            (net->server && (!net->slot || estimate > s->verified + DELAY));
-            const Snapshot *displayed = session_view(s, finished ? UINT64_MAX : estimate);
+            stats.waiting = waiting || closing;
+            const Snapshot *displayed = session_view(s, finished ? UINT64_MAX : s->verified);
             stats.camera = s->regions ? (Camera){0} : session_camera(displayed, stats.slot);
             if (!view_draw(view, displayed, player.cursor, &stats)) {
                 SDL_Log("Draw failed: %s", SDL_GetError());
@@ -460,7 +406,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
         perror(o->record);
         return false;
     }
-    if (net->host && !net->server) {
+    if (net->host) {
         if (!net_finish(net, s))
             return false;
         uint64_t deadline = SDL_GetTicks() + CLOSE_TIMEOUT_MS;
@@ -487,10 +433,8 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
                percentile(costs, 95), percentile(costs, 99), costs->max, costs->changed,
                costs->tested, costs->colliders, costs->ejected, costs->landed, costs->spills);
     }
-    printf("tick=%" PRIu64 " digest=%016" PRIx64 " repairs=%" PRIu64 " dropped=%" PRIu64
-           " tx=%" PRIu64 " missed=%" PRIu64 " actions=%u\n",
-           s->verified, s->verified_digest, net->repairs, net->dropped, net->bytes, stats.misses,
-           player.accepted);
+    printf("tick=%" PRIu64 " digest=%016" PRIx64 " dropped=%" PRIu64 " tx=%" PRIu64 " actions=%u\n",
+           s->verified, s->verified_digest, net->dropped, net->bytes, player.accepted);
     return true;
 }
 
@@ -498,9 +442,9 @@ static void usage(FILE *file) {
     fputs(
         "Usage: pixelfall [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
         "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
-        "  [--stream]  Use partial views on both --host and --join (interactive rooms).\n"
+        "  All network games stream local views. --stream is accepted for compatibility.\n"
         "  [--regions shared|split|travel]  Five scripted players. Hosts wait for four peers.\n"
-        "  --delay-load  Stall a travel peer for 100 ms on its first cold load.\n"
+        "  --delay-load  Stall the travel simulation for 100 ms on its first cold load.\n"
         "  pixelfall --hourglass\n"
         "  With no arguments, host or join a local room on UDP 24680 (PIXELFALL_PORT).\n"
         "  --solo       Play an independent room.\n"
@@ -509,7 +453,7 @@ static void usage(FILE *file) {
         "  --beam-test  Run the read-only two-player beam script. Includes --beam.\n"
         "  --record     Save the solo or host session. --replay plays it read-only.\n"
         "  --headless   Skip the window. --ticks N stops at tick N.\n"
-        "  --loss-test  Drop selected host updates to exercise repair.\n"
+        "  --loss-test  Skip selected host views to exercise coalescing.\n"
         "  Click a toolbar tool or press 1 through 9 for shortcuts.\n"
         "  Use the toolbar arrows or scroll over it for more tools, including Box and Barrel.\n"
         "  Click with Fir to pin its base in the background. Erase across the trunk to fell it.\n"
@@ -535,44 +479,52 @@ int main(int argc, char **argv) {
         usage(stderr);
         return EXIT_FAILURE;
     }
-    bool streaming = options.stream && options.ip;
     Session *s = NULL;
-    if (!streaming) {
-        s = malloc(sizeof *s);
-        if (!s) {
-            perror("Cannot allocate session");
-            return EXIT_FAILURE;
-        }
-        // Headless stream hosts still publish the tile and hit-test layers.
-        if (options.headless && !options.stream)
-            session_init_headless(s, ROOM_SEED);
-        else
-            session_init(s, ROOM_SEED);
-    }
     bool ok = false;
     Net net = {0};
     FILE *file = NULL;
     View *view = NULL;
     Costs *costs = NULL;
+    NetScript script = options.beam_test         ? BEAM_SCRIPT
+                       : options.route == SHARED ? SHARED_SCRIPT
+                       : options.route == SPLIT  ? SPLIT_SCRIPT
+                       : options.route == TRAVEL ? TRAVEL_SCRIPT
+                                                 : INTERACTIVE;
+    // Bind first. Automatic loopback sharing discovers its role here.
+    if (options.port &&
+        !net_open(&net, options.ip, options.port, options.loss, argc == 1, script)) {
+        fprintf(stderr, "Cannot open ENet on port %u\n", options.port);
+        goto done;
+    }
+    if (!options.headless && !(view = view_open()))
+        goto done;
+    if (net.server) {
+        net.join_limit = options.ticks;
+        fprintf(stderr, "Joining %s on UDP %u\n", options.ip ? options.ip : "127.0.0.1",
+                options.port);
+        ok = stream_client(&options, &net, view);
+        goto done;
+    }
+    s = malloc(sizeof *s);
+    if (!s) {
+        perror("Cannot allocate session");
+        goto done;
+    }
+    // Region streams rasterize each viewer's crop separately.
+    if (options.headless && (!options.port || options.route))
+        session_init_headless(s, ROOM_SEED);
+    else
+        session_init(s, ROOM_SEED);
     if (options.route && (!regions_open(s, options.route) || !(costs = calloc(1, sizeof *costs))))
         goto done;
     if (costs) {
         costs->delay_load = options.delay_load;
         regions_configure(s, false, observe, costs);
     }
-    if (!streaming && options.beam && !session_beam(s)) {
+    if (options.beam && !session_beam(s)) {
         fprintf(stderr, "Cannot initialize beam scene\n");
         goto done;
     }
-    NetMode mode = options.stream                       ? NET_STREAM
-                   : options.beam_test || options.route ? NET_SCRIPT
-                                                        : NET_ROOM;
-    if (options.port && !net_open(&net, options.ip, options.port, options.loss, argc == 1, mode)) {
-        fprintf(stderr, "Cannot open ENet on port %u\n", options.port);
-        goto done;
-    }
-    if (!options.headless && !(view = view_open()))
-        goto done;
     if (options.record || options.replay) {
         const char *path = options.record ? options.record : options.replay;
         file = fopen(path, options.record ? "wb" : "rb");
@@ -588,20 +540,13 @@ int main(int argc, char **argv) {
             goto done;
         }
     }
-    if (net.server) {
-        net.join_limit = options.ticks;
-        fprintf(stderr, "Joining %s on UDP %u\n", options.ip ? options.ip : "127.0.0.1",
-                options.port);
-    } else if (options.port) {
+    if (options.port) {
         fprintf(stderr, "Listening on UDP %u\n", options.port);
         if (options.beam)
-            fprintf(stderr, "Waiting for a peer using %s\n",
-                    options.stream      ? "--stream"
-                    : options.beam_test ? "--beam-test"
-                                        : "--beam");
+            fprintf(stderr, "Waiting for a peer%s\n",
+                    options.beam_test ? " using --beam-test" : "");
     }
-    ok = streaming ? stream_client(&options, &net, view)
-                   : loop(&options, s, &net, view, file, costs);
+    ok = loop(&options, s, &net, view, file, costs);
 done:
     if (file && fclose(file)) {
         perror(options.record ? options.record : options.replay);

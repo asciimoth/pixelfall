@@ -1,16 +1,20 @@
 # pixelfall
 ## Architecture for a shared, destructible pixel world
 
-**Decision record · 16 December 2026 · Experimental C17 engine · 2–5 players on a trusted LAN**
+**Decision record · 18 December 2026 · Experimental C17 engine · 2–5 players on a trusted LAN**
 
-The experimental [streaming mode](#streaming-a-local-view) now tests a bounded
-client alongside the original command protocol described below.
-
-Start with **one listen server that seals a command frame for each 60 Hz tick**. The host plays too. Each machine runs the same CPU simulation of the union of active regions. The host sends the decisions that enter the simulation, plus a digest of the result. Clients verify each tick before showing it. Terrain snapshots are for startup and recovery. Render only the local view.
+The host simulates all active areas once at 60 Hz and sends each viewer a
+[local view](#streaming-a-local-view). All network games use this protocol,
+including automatic loopback sharing and scripted traces. Only the host and
+file replay consume sealed command frames. Full-world client simulation,
+frame backfill and network checkpoint recovery have been retired.
 
 The first playable test is a room with a water tank, burning supports and a cuttable beam. Two people work on it at once. Both must see the beam split, the same fragments fall, the same water escape and the same exit open. Then put all five players in separate rooms, keep every room busy, and bring everyone back together. This second test determines whether the architecture survives.
 
-**Main risk.** The slowest participating CPU has to simulate all five active areas. A second risk is one inconsistent rigid contact contaminating thousands of subsequent cell moves. Test both before developing an engine framework. If either fails, there are two different fallbacks in §8.
+**Main risk.** Busy, overlapping views can cost more bandwidth than the
+original command protocol. Measure encoding time, queue age, retransmission
+and visible latency on the intended LAN. The host must sustain the union of
+active areas while preparing up to four independent streams.
 
 **Assumptions to verify.** One of five players hosts, identical executable and content at first, 60 simulation ticks/s, approximately 640 × 384 visible cells, and finite activity around players. A distant, unattended region can eventually freeze with its contents saved. The design handles simultaneous activity at opposite ends of a world. Unbounded real-time simulation of every abandoned region would require a different resource budget. All timing and capacity targets below are proposed experiments.
 
@@ -71,15 +75,18 @@ Two later changes are especially useful. [PR 507](https://github.com/IntQuant/no
 
 | Model | Cost grows with | Failure mode in this game | Decision |
 |---|---|---|---|
-| Host sends visible state and deltas | Area changed, update rate, client count and entropy | Fire, water and debris move at once. Bursts arrive precisely when the deadline is tightest. | Keep a measured fallback for constrained views and a checkpoint codec. |
+| Host sends visible state and deltas | Area changed, update rate, client count and entropy | Fire, water and debris move at once. Bursts arrive precisely when the deadline is tightest. | **Current network protocol.** Bound each client cache and the number of queued views. |
 | Every peer waits for every input | Small input stream, slowest peer’s delivery time | One missing packet stalls everyone. | Centralize final input selection. |
-| **Host seals commands, peers replay** | Inputs, external decisions, sum of active CPU work on each peer | A slow client falls behind. Any nondeterministic branch can spread. | **First experiment.** Fixed playout delay and mandatory digest checks. |
+| **Host seals commands, peers replay** | Inputs, external decisions, sum of active CPU work on each peer | A slow client falls behind. Any nondeterministic branch can spread. | Retired for networking. Kept as the local replay model. |
 | Predict and roll back the whole world | Dirty history, rollback depth and mistake frequency | A correction during collapse pays for multiple expensive ticks and solver restores. | Defer until real LAN latency measurements justify it. |
 | Peers own nearby areas | Ownership transitions, boundaries, shared contacts | Two players meet as a body spans regions. The engine must reconcile histories. | Avoid multiplayer ownership transfer. |
 
 [Factorio’s server-selected inputs](https://factorio.com/blog/post/fff-147) are a strong model for letting the host advance through a late client. [Fiedler’s lockstep analysis](https://gafferongames.com/post/deterministic_lockstep/) motivates redundant small packets. [GGPO](https://github.com/pond3r/ggpo) and the Signs of Danger experiments show what speculative simulation buys when latency matters. On a LAN try two or three ticks of buffering before accepting the cost of frequent full-world replay.
 
-**Why this contract works.** Let `S[t] = step(S[t−1], F[t])`. All machines start at the same verified state, then execute the same sealed frame once in order. If the step is deterministic, equality follows tick by tick. The digest detects a violation with high probability. It cannot create determinism, prove equality mathematically or guarantee delivery on time. No peer may infer a missing frame from a quiet network.
+**Replay contract.** Let `S[t] = step(S[t−1], F[t])`. The host and replay
+start at the same verified state and execute each sealed frame once in order.
+The digest detects a violation with high probability. A network viewer may
+skip intermediate ticks because it receives the resulting visible state.
 
 ## 3. What the probe measured
 
@@ -135,8 +142,7 @@ across seams. This also avoids having to serialize sleep or wake queues.
 These are encoded sizes for this workload. The state alternative gets a perfect
 baseline, with no metadata or fragmentation charges. Both omit startup, repairs,
 uplink and transport overhead. The command stream stays small through the busy
-scene and the measured CPU cost fits the one-room budget. Keep the compressed
-grid for joining. Repeat on target machines before extrapolating to five regions.
+scene and the measured CPU cost fits the one-room budget. The command row is historical. Repeat on target machines before extrapolating to five regions.
 
 **Current tick contract.** Resolve pending oil blasts, then apply circular
 edits in ascending slot order. Placement needs air, ignition also accepts wood
@@ -510,8 +516,7 @@ in-room point. Testing the squared distance to that segment gives a continuous
 stroke with round ends, even for a quick flick. Bound each row
 using the Manhattan length as an upper bound on the segment length. Trim both
 ends with the exact squared distance test. Convexity guarantees that every
-pixel between them is covered. A joining peer recovers the previous position
-from the completed frame in the checkpoint. Local saves retain the same frame
+pixel between them is covered. The host keeps the previous position in the completed frame. Local saves retain the same frame
 so a host can resume a stroke and immediately publish a checkpoint.
 
 Each delayed view composites walls and props into one color grid. Each slot
@@ -773,41 +778,20 @@ settle. Physical two-machine qualification is still open.
 
 #### Current wire contract
 
-ENet connections scope slot identity and action
-counters. The connection exchanges a protocol revision, rules fingerprint and
-tick-zero digest. Interactive sessions use protocol 19. The read-only beam
-script uses protocol 20. Beam hosts wait for the first ready peer. The
-script owns both action sequences, so disconnecting a viewer leaves it running.
+Protocol 23 uses [streamed local views](#streaming-a-local-view). ENet
+connections scope slot identity and action counters. Both endpoints must agree
+on the script. Interactive rooms accept an ordinary viewer even when the host
+starts with a beam. Read-only scripts own their controls on the host. Viewers
+send no samples and receive zero action acknowledgments. Disconnecting a viewer
+leaves all scripted actions intact.
 
-At tick zero JOIN confirms the digest of the locally built scene. For later
-joins the host takes one checkpoint at a completed tick and sends it over
-the reliable control channel with Zstandard compression. A four-byte action
-acknowledgment precedes the compressed payload. The payload includes a
-checksum, digest, players, grid, wall colors and the completed tick's length-prefixed
-frame. Each grid has a 64-bit row mask per tile. Begin with a blank row
-at each tile boundary. A set bit supplies 64 literal bytes and a clear bit
-repeats the previous row. Validate the combined length from the masks
-before expanding either grid.
-
-The completed frame supplies avatars and cursor positions for the first view.
-The peer starts stepping at the following tick. With physics active the
-checkpoint also includes the transfer ledger, next IDs, grip anchors, last
-solved terrain rows, dirty flags, airborne particles, piece masks, prop art
-and the Box2D image. Pixelfall fields
-use explicit little-endian encodings. Body references keep the solver index
-and generation. On load we substitute the new solver's world slot, verify
-terrain origins and check that each piece has its own body of the type
-required by its surviving mask. The client rebuilds caches and coverage in
-a separate world. It checks the digest and requested tick limit before
-publishing the view and sending READY.
-
-The Box2D image requires a trusted host and the same build. The checksum
-detects corruption but cannot authenticate the sender. The uncompressed
-checkpoint limit is 16 MiB. Oversized checkpoints fail the join without
-stopping live play. Host work and transfer size depend on world complexity.
-The existing 600-frame repair ring covers ticks elapsed during transfer.
-The host creates no replay file unless recording is requested. The rolling
-beam trace and transfer totals cover only the ticks simulated locally.
+**Local checkpoints.** Page storage and solver continuation tests still use
+the checkpoint codec. It stores grid and wall rows, the completed frame,
+players, activity, transfer ledger, rigid masks, grip anchors, airborne
+particles, textures and the solver image. Check the checksum and digest,
+rebuild caches and verify solver references in a separate world before
+publishing. Solver images require the same build. The network never transfers
+these checkpoints.
 
 Each eight-byte player record contains 16-bit x and y, vertical speed biased
 by 64 in one byte, 16-bit damage and one byte of flags. Bits 0 through 5 store
@@ -818,95 +802,31 @@ Present slots carry two 16-bit coordinates, a tool byte, radius byte and
 32-bit action number followed by one byte for movement, cursor visibility and prop layer.
 A record adds a one-byte frame length and eight-byte
 post-step digest. Recordings add tile hashes for diagnostics and an explicit
-end marker. All participants consume the decoded frame, including the host.
-
-Each live or repair batch carries the first tick and a one-byte count.
-Each consecutive tick carries a slot mask, a mask of slots with updated
-attributes, the inputs in slot order and the digest. Present slots always
-supply coordinates. They supply the remaining seven bytes on their first
-appearance in the packet and whenever those bytes change. Every packet
-is independently decodable after loss or reordering. Reconstruct the
-original records and validate the entire batch before updating history.
-The file replay format is unchanged.
+end marker. The host and replay consume the same decoded frame.
 
 The host takes the last received held sample at cutoff and retains it for
 two missed ticks. On the third it clears the slot, including the cursor.
 Moving the pointer outside the room hides the cursor and releases the brush
 while keeping keyboard input live.
-A player repeats the oldest queued stamp until it appears in a verified frame.
+A player repeats the oldest queued stamp until the host acknowledges it in a view.
 The host accepts its number once per connection. Retries carry the latest
 movement keys so steering continues during confirmation. Queue overflow stops the
 session with a diagnostic. On normal exit the player waits up to 2.5 seconds
 for outstanding stamps before reporting any unconfirmed edits.
-Three-frame batches use sequenced
-unreliable delivery. A gap requests up to twelve records on a separate reliable
-channel. Conflicting copies fail the session. Playout estimates deadlines
-from the newest tick's local arrival time.
-
-A connected room peer requests a checkpoint on digest mismatch, a valid
-batch beyond its 600-tick receive window or a gap the host can no longer
-fill. The minimum ENet timeout is 20 seconds for room peers so a ten-second
-history can expire while the connection survives. The application keeps
-the last verified view and digest available while the peer waits. The
-failed step has already mutated its working world. Only a verified restore
-can resume stepping. File replay stops at the first mismatch.
-
-The host clears the affected player's held sample and pauses broadcasts to
-that peer during transfer. Each repair increments a per-connection generation
-on both sides. The four-byte generation on input samples excludes delayed
-controls from before the repair. The checkpoint acknowledges the last sealed
-action for this slot, so the peer can retry any remaining queued actions in
-order. Scripted beam controls stay with the host.
-
-After READY the host sends its current tick as a catch-up target and resumes
-broadcasts. The peer waits for TARGET before requesting gaps, even if the
-host has already announced the final tick. Otherwise a gap request on the
-repair channel could arrive before READY on the control channel.
-The peer verifies each frame and enables input once it reaches the target
-and trails the latest known host tick by at most two ticks.
-
-A rejected replacement or another expired window triggers a fresh request.
-The client stops after three failed requests. Verifying 600 consecutive
-ticks renews that budget. Initial join failures and oversized snapshots
-still fail the connection explicitly.
-
-The host keeps 600 ticks of subsystem and tile hashes (about 4.2 MiB). A
-diverging peer logs its sealed frame and both digests, then sends its hashes
-with the request. The host compares the same tick and reports differing
-subsystems and the first differing tile if still retained. The rigid body
-hash includes the transfer ledger.
-
-The [recovery test](../tests/net/recovery.c) changes a beam mask at tick 80 and
-a grid cell at tick 110. It also stalls one simulation for 601 ticks, rejects
-a checkpoint with an incorrect digest and verifies the retry. A second peer
-checks every tick throughout the exercise. Separate cases cover a request
-that outlives the host's history and three consecutive rejected checkpoints.
-
-`make test-network` starts four clients at staggered times. The host omits
-one isolated send and six consecutive sends per second. The run ends at tick
-149 during a burst, so clients must use the final tick announcement to detect
-the last gap. All four loopback clients recovered missing frames, reported
-estimated deadline misses and agreed with the host and file replay. A separate client compiled
-with the sand and water brushes exchanged was refused before play. These are
-local protocol checks. The physical Wi-Fi run in the plan remains open.
 
 The [simulated Wi-Fi test](../README.md#simulate-wi-fi) routes each client's
-UDP traffic through a separate loopback socket. Applying faults below ENet
-exercises its sequencing and retransmission as well as the game's gap repair.
-Each direction has a fixed random stream indexed by datagram arrival order.
-The disrupted link also drops traffic from 2.9 to 3.15 seconds after its first
-datagram, spanning the second scripted cut. The run requires observed loss
-and reordering, repair after missed deadlines, two confirmed cuts per player
-and the same tick-240 digest on host, clients and replay. Reading the recorded
-frames checks that each cut appeared exactly once. These checks cover recovery
-on a shared machine. Radio contention and presentation latency still need the
-physical tests in the [plan](pixelfall-plan.md).
+UDP traffic through a separate loopback socket. Faults below ENet exercise
+sequencing and retransmission. The disrupted link drops traffic from 2.9 to
+3.15 seconds after its first datagram, spanning the second scripted cut.
+Check for two confirmed cuts per player and compare the tick-240 digest on
+host and replay. Reading the recorded frames verifies that each cut appeared
+exactly once. Radio contention and presentation latency still need physical
+tests.
 
 ### Streaming a local view
 
-Run [`--stream` on both endpoints](../README.md#stream-a-local-view) to try
-protocol 22 in an interactive room. The host still advances and records every
-sealed tick. The client allocates a `StreamView` and a bounded decode buffer.
+[Host or join](../README.md#share-the-room) to use streaming. The host
+advances every sealed tick and optionally writes a recording. The client allocates a `StreamView` and a bounded decode buffer.
 It never builds the initial room, loads a full checkpoint, runs Box2D or
 compares a local view to the global digest. Screen-space culling of commands
 would break the simulation. A pressure pass can follow a connected pool out
@@ -924,7 +844,7 @@ limited to 40 cells from confirmed center, leaving room for an 80-cell fir.
 These subscriptions never affect host simulation activity.
 
 **Transport.** The connection checks the protocol and rules fingerprint.
-The final eight hello bytes carry an optional stop tick. If that tick has
+The hello carries an eight-byte optional stop tick and a one-byte script ID. If that tick has
 passed, the host refuses the join before sending terrain. On the reliable
 ordered control channel, send a compressed local baseline, then differences
 from the last queued view. Updates carry base and target ticks, cumulative
@@ -961,8 +881,8 @@ can cause a visible correction.
 
 **Measured application downlink.** Run `make bench-stream`. One 360-tick
 simulation has two players breaking the beam and one hovering over the dunes.
-Compare actual compressed view messages per remote player with the usual
-three-frame command batches on the same ticks. The interval sweep also
+Measure compressed view messages per remote player. The command row below
+comes from the retired protocol on the same ticks. The interval sweep also
 sends early on a newly accepted action and forces the last tick. The table
 excludes initial views, ENet headers, acknowledgments, retransmissions and
 uplink. Measurements used GCC 16.2.0, `-O2 -g`, Zstandard 1.5.7 and an
@@ -999,7 +919,7 @@ against a demo host. Over 40 actions the median time from sampling through
 send and local pose prediction was 35 microseconds. Median confirmation
 time was 38.1 ms and p95 was 40.6 ms. This excludes the input sampling
 wait, drawing and display latency. Measure visible corrections and actual
-Wi-Fi traffic before changing the default.
+Wi-Fi traffic on the intended machines.
 
 The host still uses the resident finite map and 16-bit input coordinates.
 For on-demand generation, first separate signed global tile keys from local
@@ -1008,10 +928,6 @@ version and revisions of edited pages on the host. Load saved changes before
 publishing a generated tile. Never treat an unavailable page as air. A
 client needs only the resulting subscribed tiles.
 
-### How to falsify the recommendation
-
-Use recordings from the same busy room for the next comparison. Keep a counterfactual encoder alongside the command stream in the test harness. Feed it a detached copy of the visible material and collision fields, use the true acknowledged baseline at that peer’s RTT, and account for fragmented packets and resends. If this stays inside the measured link budget at p99 while the replicated CPU step misses on a target laptop, a host stream becomes an attractive primary design for that hardware. Keep the benchmark even after choosing a model.
-
 ## 4. Engine boundaries
 
 Keep one reusable simulation library. A replay file, a test harness and the live session all supply the same input to it. The listen server runs the simulation once and retains verified output for its own delayed view. It does not need a second local copy.
@@ -1019,24 +935,21 @@ Keep one reusable simulation library. A replay file, a test harness and the live
 ```mermaid
 flowchart TD
     A["Player inputs and one-shot actions"] --> H["Host selects frame t"]
-    L["Host Lua decisions from t−1"] --> H
     H --> S["Host CPU step"]
-    S --> F["Sealed frame and digest"]
-    F --> R["Client CPU step in tick order"]
-    R --> V{"Digest matches?"}
-    V -->|Yes| P["Present verified tick"]
-    V -->|No| C["Hold last view and restore checkpoint"]
-    C --> R
-    S --> P
-    S --> L
+    S --> F["Optional recording with frame and digest"]
+    F --> R["Local replay verifies every tick"]
+    S --> P["Host display"]
+    S --> W["Per-slot view delta"]
+    W --> V["Client validates and updates cache"]
+    V --> D["Display with local input preview"]
 ```
 
 | Component | Owns | Boundary to enforce |
 |---|---|---|
 | `pf_sim` in C17 | World pages, tiles, cells, deterministic queues, players, body masks and particles | Only a fixed tick and an ordered frame change the world. No sockets, real time, GPU or script callbacks in the cell loop. |
 | `pf_rigid` | Box2D adapter, collider cache, shape generation, stable body IDs | Build and mutate solver objects in stable order. Keep the solver behind a small interface so recorded body effects can replace it. |
-| `pf_session` | Authority, tick clock, input policy, history, checksums and checkpoint lifecycle | The same frame bytes feed replay, network and desync traces. |
-| `pf_net` | Datagram transport, pacing, repair requests and bulk transfers | Explicit byte encoding and bounded queues. The network thread never mutates a tile. |
+| `pf_session` | Authority, tick clock, input policy, checksums and capture | The same frame bytes feed simulation and replay. |
+| `pf_net` | Datagram transport, pacing, view baselines and acknowledgments | Explicit byte encoding and bounded queues. The network thread never mutates a tile. |
 | `pf_view` | Local camera, textures, sound, cursor, optional presentation prediction | Reads immutable snapshots. Cosmetic randomness never affects simulation. |
 | Later, `pf_game` | Gameplay objects in [Flecs](https://github.com/SanderMertens/flecs), scripted decisions in [Lua](https://www.lua.org/manual/5.4/) | Give actors stable game IDs. Collect and sort system outputs. Only the host runs state-changing scripts. |
 
@@ -1137,7 +1050,7 @@ The [travel test](../tests/travel.c) walks the entire route in both directions
 while a second player stays at spawn. Replay follows the first participating slot
 so a headless host can record a distant guest's journey.
 
-**Simulation activity and camera visibility are separate.** Each replica derives activity from the same committed player positions and scheduled effects. Camera shake, monitor resolution, zoom, packet arrival and how fast the local disk loads are irrelevant to physics.
+**Simulation activity and camera visibility are separate.** The host derives activity from the same committed player positions and scheduled effects. Camera shake, monitor resolution, zoom, packet arrival and how fast the local disk loads are irrelevant to physics.
 
 1. Give each player a fixed simulation footprint with a guard band. Start with a tile-aligned 10 × 6 tile core and two tiles on each side. If a freely moving view straddles one more tile, reserve it or reduce the guaranteed visible area. The guard must cover the remaining camera offset, motion before the next activation and the longest permitted interaction. Add explicit swept paths for exceptional fast effects.
 2. Union all footprints, pending transfers, material fronts still allowed to run and reachable body bounds. Deduplicate by global tile coordinate. Assign no player ownership. A body that spans three tiles is still one object stepped once. Splitting and rejoining player groups simply changes this union.
@@ -1150,12 +1063,14 @@ so a headless host can record a distant guest's journey.
 
 ### Five-player trace
 
-[Run the traces](../README.md#split-and-reunite-five-players) with the same
-frame codec, 60 Hz host, ENet history, two-tick playout and verification as
-the beam test. The host supplies all five slots. Each process steps the
-union, including rooms outside its camera. A route starts only after all
-four peers have acknowledged tick zero. The initial digest distinguishes
-routes. File recordings and live joins still use the single-room format.
+[Run the traces](../README.md#split-and-reunite-five-players) with a 60 Hz
+host supplying all five scripted slots. The host waits for four connections
+before advancing. Each client receives its own pre-cropped 10 × 6 tile view
+in station coordinates. The camera follows the assigned slot, including
+during teleports and the approach to the central walkway. These read-only
+views need no prediction or extra tile ring. Only the host loads cold pages,
+runs the solver and reports simulation timing. File recording is unavailable
+for these traces.
 
 **Storage and activation.** [Regions](../src/regions.c) indexes 64 × 64
 tiles by signed coordinate, using floor division on both axes. A sparse
@@ -1188,11 +1103,10 @@ rebuilt. A sleeping tile has no scan visits in that tick. Timers, pressure
 searches, reactions and the solver can still wake it.
 
 After 120 unattended ticks, freeze the local clock and save the page with
-the same row encoding as a late join. Keep the seed and digest alongside
+the local checkpoint row encoding. Keep the seed and digest alongside
 the checkpoint so the global hash can include a frozen page directly.
-Local saves can exceed the 16 MiB transport limit. Loading blocks that
-replica at the scheduled tick until it
-verifies the restored digest. Allocation or verification failure stops
+Loading blocks the host at the scheduled tick until it verifies the
+restored digest. Allocation or verification failure stops
 the session. The global hash folds page keys, grace deadlines and page
 digests in row order, including frozen pages. It also covers player
 locations, including walkers on the approaches. Disk timing, residency
@@ -1211,7 +1125,7 @@ page buffers occupied 3.15 MB with row encoding and 61.88 MB with full
 grids. These are the sums of the allocations' usable sizes, excluding active
 worlds and scratch space.
 
-The following headless run predates the wider default world. Its station
+The following headless run used the retired command protocol and predates the wider default world. Its station
 arrays held 10 × 6 tiles. The current trace keeps those logical bounds
 inside the larger world arrays. The run used the i7-12800H's eight efficiency cores
 (`taskset -c 12-19 make bench-regions test-regions`), GCC 16.2.0,
@@ -1245,66 +1159,37 @@ qualification.
 
 Use a star with a listen server and up to four remote peers. Direct IP and port are sufficient. Start with [ENet](https://github.com/lsalzman/enet) and its [independently sequenced channels](https://github.com/lsalzman/enet/blob/master/docs/design.dox). No encryption, matchmaking, accounts, host migration or relay are in scope. On host departure, end the session cleanly. Check packet sizes, tick ranges, IDs, counts and decompressed lengths even on a trusted network.
 
-- Negotiate protocol revision, simulation build fingerprint, material and script hashes, world generation version, tick rate, solver build and precision, seed and session epoch. Reject incompatible peers before allocating world state. Assign each player a stable slot plus generation.
-- For tick t the host accepts inputs until a fixed deadline. It runs its own player through the same policy. Use the freshest eligible continuous sample for each slot, keep the previous held state for at most two missed ticks, then neutralize. Never synthesize a new jump, cut or cast from a repeated held state.
-- One-shot actions carry a monotonically increasing ID per slot generation. Retain until explicitly accepted or rejected. Deduplicate both original and retransmitted copies, and move a late valid first arrival to the next open tick if within the agreed age limit. Reject stale actions explicitly. Resolve simultaneous actions in slot, then action-ID order. Host decisions never rewrite a sealed past.
-- A host frame contains all effective inputs, accepted actions, host-only commands and ordered lifecycle changes. Deterministic simulation results such as fire spread do not also arrive as commands. For a chain reaction, choose a single owner of the decision. Log frame t even if empty.
+The [current wire contract](#current-wire-contract) and [view format](#streaming-a-local-view)
+describe the messages. All integers use explicit little-endian encoding.
 
-### Logical messages
-
-Use little-endian fixed-width fields with explicit lengths, a session epoch and monotonic sequence numbers. Keep simulation ticks 64-bit, use slot generations for reconnects and reject stale epochs. The table specifies semantics for the engine, separate from the compact probe format.
-
-| Channel | Typical payload | Delivery |
+| Channel | Messages | Delivery |
 |---|---|---|
-| 0 · control | Hello, readiness, roster assignment, clock samples, pause or resume negotiation | Reliable ordered for lifecycle. Time-sensitive probes may use a dedicated unreliable path. Physics changes still require a tick frame. |
-| 1 · input | Target tick, sample sequence, quantized axes and aim, held bits, unacknowledged action IDs, highest contiguous verified tick | Unreliable sequenced at 60 Hz with recent samples repeated. Retry outstanding one-shots until resolved. |
-| 2 · frames | Latest sealed frames, tick, selected input sequences, effective actions, extra commands and post-step digest | Unreliable sequenced with rolling redundancy. Begin with current plus previous two complete frames. Process embedded ticks in ascending order. |
-| 3 · repairs | Missing range request, exact immutable frames, larger command blocks and their content IDs | Reliable delivery independent of checkpoints. Reject conflicting copies. |
-| 4 · bulk | Checkpoint manifest, compressed blocks, changed page revisions, integrity data | Reliable, split into bounded blocks and paced below live traffic. Include an epoch and checkpoint ID on every block. |
+| Control | HELLO, WINDOW, WINDOW_ACK, END | Reliable and ordered. The host queues the final view before END. |
+| Input | SAMPLE with a monotonically increasing sequence and one player input | Unreliable and sequenced. Retry the oldest unconfirmed action with fresh movement. |
 
-Independent channels still compete for link capacity. Give fresh frames and input a reserved send budget. Aim for datagrams around or below 1,200 bytes **including transport framing**, measure actual packets and avoid IP fragmentation. Serialize a whole new frame first, then only as much redundancy as fits. Put oversize content on the repair path by ID, reserve an activation tick and stage in advance where possible. A client missing any constituent waits for completion. Enforce per-tick script budgets and deterministic overflow queues. Avoid relying on a large all-or-nothing unreliable payload. See [packet fragmentation and reassembly](https://gafferongames.com/post/packet_fragmentation_and_reassembly/).
-
-As an engineering allowance, a 24-byte envelope and three 128-byte frames cost 408 bytes per peer per tick. Four copies at 60 Hz cost about 0.78 Mbit/s application downlink. A 64-byte uplink per peer per tick adds 0.12 Mbit/s. Record repairs, headers and checkpoints separately. The measured radio path, especially with a wireless host, matters more than nominal router speed.
-
-### Timing and perceived latency
-
-Call the host cutoff for simulation tick t **H(t)**. Its period is 16.67 ms. Estimate the host clock with repeated ping/echo timestamps and smooth the offset using low-RTT samples. Never vary the physics timestep to track the clock. Initial settings are one tick of input lead and two ticks of presentation delay.
-
-| Time relative to H(t) | Work |
-|---|---|
-| About −16.7 ms | Sample and send input for t. Update the local cursor and aim immediately. |
-| 0 | Close t, decide missing input, advance the host. |
-| Example +8 ms | Host finishes, hashes, stores and transmits the sealed result. |
-| Example +13 ms | A receiving peer has the frame after 5 ms of one-way transit. It simulates and verifies immediately. |
-| Example +21 ms | Client has finished an 8 ms step, leaving about 12 ms of slack. |
-| +33.3 ms | All displays, host included, target t. Present only if verified. |
-
-This schedule costs roughly **50–67 ms from input to the scheduled view**, depending on sample phase, plus display latency and any misses. The numbers above illustrate one tick. At 12 ms per machine and 10 ms transit the same schedule already misses. Measure the joint distribution `host step + send queue + delivery + client step`. If it is too tight, send the finalized input vector at cutoff while the host simulates, then a small verification digest on completion. Clients may compute in parallel, but still wait for the digest before publish.
-
-For missing t, buffer future frames, request the gap as soon as it becomes evident, and retry before the history expires. Do not block the host on that client. Hold its last verified view for a short gap. Catch up by stepping every frame in order with a bounded work allowance and omitting intermediate draws. For a longer gap show an explicit resync state and neutralize the affected player. Never let an unverified client commit interactions. Consider a coordinated pause on sustained overload during private co-op.
-
-If needed, use [player-only prediction and reconciliation](https://www.gabrielgambetta.com/client-side-prediction-server-reconciliation.html) for the local avatar against the last confirmed collision field. Keep the prediction in a presentation copy. Predicting a hole, a fragment, an item pickup or a flame that can damage someone would undermine the consistency goal. [Interpolate](https://gafferongames.com/post/snapshot_interpolation/) remote actors only between compatible verified states. A topology change is a hard boundary. At fracture, display the matching masks and terrain atomically.
+The host rejects incompatible scripts before sending a baseline. It can skip
+unsent ticks independently per connection. Each receiver applies all queued
+deltas in order. A missing fragment delays that viewer while ENet retransmits.
+A client holding an invalid update keeps its last complete view and exits.
+Reconnecting establishes a new baseline and resets input sequences.
 
 ### A concrete collision between inputs
 
-At tick 419 the beam straddles x = 63 and 64, a tile seam. Player two cuts the only pixel connecting its two halves at x = 63. Player four ignites the same pixel. The host accepts both attempts in slot order for tick 420. The cut removes the connection. Ignition sees air and has no effect. The fracture pass creates two pieces once. The solver steps them, displaced water enters the droplet queue and everyone hashes the resulting state.
+At tick 419 the beam straddles x = 63 and 64, a tile seam. Player two cuts the only pixel connecting its two halves at x = 63. Player four ignites the same pixel. The host accepts both attempts in slot order for tick 420. The cut removes the connection. Ignition sees air and has no effect. The fracture pass creates two pieces once. The solver steps them, displaced water enters the droplet queue and the host hashes the resulting state.
 
-One peer misses the tick 420 packet. The packet for 421 contains both frames. It first executes 420 locally, checks its digest, then executes 421. A repeated cut with the same action ID causes no second edit. If 420 is still unavailable at its deadline, that peer briefly holds 419. A peer that substitutes a guessed ignition could create a permanent, spreading discrepancy. Include this sequence as a regression fixture.
+If a viewer has three outstanding windows at tick 420, the host can
+skip sending that tick. Its next delta includes the resulting fracture and
+the cumulative action acknowledgment. A repeated cut with the same action ID
+causes no second edit. The recording preserves the complete tick sequence.
 
-### Verification and repair
-
-**Hash what affects the future.** Start with a full canonical serialization in tests. For production, update digests for changed tiles and fold them into a stable tree keyed by world coordinate. Include cold page revision roots, player state, sorted bodies and masks, solver continuation state, particles, queue order, pending commands, dirty work that affects outcomes, counters, allocator IDs and RNG state. Exclude pointers, padding, cosmetic data, local clocks, network acknowledgments and render caches. Compare matching tick numbers. Periodically recompute from scratch to catch missed invalidations. A fast 128-bit digest is sufficient for diagnostics. Maintain subsystem and per-tile digests to locate the first difference.
-
-**Fast repair** uses the exact missing frames from a bounded host history, initially 600 ticks. A newer frame never substitutes for a gap. When a duplicate has the same tick and different bytes, preserve both versions and fail the session test.
-
-**For divergence, late join or expired history**, use a consistent checkpoint
-and subsequent frames, as in [Factorio’s background catch-up](https://factorio.com/blog/post/fff-149).
-The [room protocol](#current-wire-contract) stages the resident world in one
-bounded transfer. A single-tile patch can miss consequences that have already
-spread to neighboring cells and bodies. Measure bulk traffic and live frame
-lateness together before deciding whether to split and pace the transfer.
+**Verification.** Compare the host and replay digest at every recorded tick.
+For a streamed view, compare the composited grid, textures, masks, players
+and tool poses with the host at that same tick. A viewer has no global hash.
 
 ## 8. Failure modes and alternatives
+
+The following alternatives were considered during the full-replica experiment.
+They are design notes for future comparisons.
 
 | Failed experiment | First action | Larger change only if required |
 |---|---|---|
@@ -1326,6 +1211,6 @@ If only clients fail the CPU test, keep the host authoritative over all active t
 
 Before islands can interact, prefetch their union at a common tick and replay to a scheduled merge barrier. A body crossing the seam, fast particle or remote terrain operation invalidates isolation. Guard width must cover maximum propagation over the preload interval plus the read halo. For unbounded operations schedule a barrier or deliver exact host state. If preparation fails, hold the crossing coherently. Camera cropping alone is incorrect for a continuous fluid.
 
-The [stream experiment](#streaming-a-local-view) tests host-simulated, view-specific state streaming. Further options follow. Send material, collision-relevant flags, visual heat and compatible entity/mask versions for one presentation tick. Encode changed subtiles with a bitmap, runs, XOR or full replacement, selected by measured size. Delta against a **per-peer acknowledged baseline** with a base revision and target revision. Replace stale baselines, repeat final changes until acknowledged, and stage related body/terrain changes as one transaction. Prioritize hazards and contact zones, then age other updates to avoid starvation. See [snapshot compression](https://gafferongames.com/post/snapshot_compression/) and [state synchronization](https://gafferongames.com/post/state_synchronization/). Re-run the busy-scene bandwidth and latency gates before adopting it.
-
-**Recommendation.** Keep the shared command path as the LAN default and replay reference. Compare streaming on the slowest intended machine when client memory, CPU or world size makes a full replica impractical.
+**Decision.** Stream the host's visible state. Keep deterministic command
+replay for local verification. Repeat busy-scene bandwidth and latency
+measurements before setting LAN capacity limits.

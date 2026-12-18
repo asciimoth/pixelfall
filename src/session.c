@@ -26,7 +26,7 @@ static void publish(Session *s, const Frame *frame) {
         return;
     }
     if (s->regions) {
-        regions_draw(s, v, frame);
+        regions_draw(s, v, 0);
         s->verified = frame->tick;
         return;
     }
@@ -34,7 +34,7 @@ static void publish(Session *s, const Frame *frame) {
     v->active_tiles = sim_active_tiles(&s->world);
     v->active_cells = s->world.active;
     // Each delayed view keeps its own stale tiles. Reuse never writes into
-    // the other verified views, even while catching up on repaired frames.
+    // the other verified views.
     for (int i = 0; i <= DELAY; ++i)
         for (int j = 0; j < TILE_WORDS; ++j)
             s->pending[i].words[j] |= s->world.redraw.words[j];
@@ -51,13 +51,12 @@ static void publish(Session *s, const Frame *frame) {
 }
 
 void session_start(Session *s) {
-    s->mismatch = s->expired = false;
-    s->latest = s->start = s->world.tick;
+    s->start = s->world.tick;
     TileSet all = {0};
     sim_include(&all, (TileRect){0, 0, COLS, ROWS});
     for (int i = 0; i <= DELAY; ++i)
         s->pending[i] = all;
-    memset(s->records, 0, sizeof s->records);
+    s->record.tick = 0;
     memset(s->controls, 0, sizeof s->controls);
     // A checkpoint of this view must carry the same stroke origins as the world.
     Frame completed = {.tick = s->world.tick};
@@ -68,9 +67,7 @@ void session_start(Session *s) {
 static void init(Session *s, uint64_t seed, bool headless) {
     s->headless = headless;
     s->regions = NULL;
-    s->camera = 0;
     sim_init(&s->world, seed);
-    s->initial = s->world.digest;
     session_start(s);
 }
 
@@ -98,7 +95,6 @@ bool session_beam(Session *s) {
         rigid_close(w);
         return false;
     }
-    s->initial = w->digest;
     session_start(s);
     return true;
 }
@@ -122,8 +118,8 @@ bool session_beam_demo(Session *s) {
 }
 
 const Snapshot *session_view(const Session *s, uint64_t estimate) {
-    if (estimate < s->latest)
-        estimate = s->latest;
+    if (estimate < s->verified)
+        estimate = s->verified;
     uint64_t target = estimate - s->start > DELAY ? estimate - DELAY : s->start;
     if (target > s->verified)
         target = s->verified;
@@ -178,151 +174,6 @@ bool session_input(Session *s, int slot, Input input) {
     return true;
 }
 
-const Record *session_find(const Session *s, uint64_t tick) {
-    const Record *record = &s->records[tick % HISTORY];
-    return tick && record->tick == tick ? record : NULL;
-}
-
-// A zero tick on success means that history already covers this record.
-static bool validate_record(const Session *s, const uint8_t *data, size_t size, uint64_t *tick) {
-    *tick = 0;
-    if (size < 18 || size > RECORD_BYTES || size != (size_t)data[0] + 9)
-        return false;
-    // Most live records are redundant. An exact match was already validated.
-    const Record *prior = session_find(s, frame_get(data + 1, 8));
-    if (prior)
-        return !memcmp(prior->bytes, data, size);
-    Frame f;
-    if (!frame_decode(&f, data + 1, data[0]))
-        return false;
-    if (f.tick <= s->world.tick)
-        return true; // a redundant copy older than retained history
-    *tick = f.tick;
-    return true;
-}
-
-static void buffer_record(Session *s, uint64_t tick, const uint8_t *data) {
-    if (!tick)
-        return;
-    Record *record = &s->records[tick % HISTORY];
-    record->tick = tick;
-    memcpy(record->bytes, data, data[0] + 9);
-    if (tick > s->latest)
-        s->latest = tick;
-}
-
-bool session_receive(Session *s, const uint8_t *data, size_t size) {
-    uint64_t tick;
-    if (!validate_record(s, data, size, &tick) || (tick && tick - s->world.tick > HISTORY))
-        return false;
-    buffer_record(s, tick, data);
-    return true;
-}
-
-// Each present slot sends fresh coordinates. The remaining seven bytes
-// (tool, radius, action and controls) can repeat within this packet only.
-// A lost packet never changes how the next live or repair batch decodes.
-enum { POSITION_BYTES = 4, ATTRIBUTE_BYTES = INPUT_BYTES - POSITION_BYTES };
-
-size_t session_pack(uint8_t out[BATCH_BYTES], const Record *const records[], size_t count) {
-    if (!count || count > MAX_BATCH || !records[0])
-        return 0;
-    uint64_t first = records[0]->tick;
-    if (!first || first > UINT64_MAX - (count - 1))
-        return 0;
-    frame_put(out, first, 8);
-    out[8] = count;
-    size_t used = 9;
-    const uint8_t *previous[PLAYERS] = {0};
-    for (size_t i = 0; i < count; ++i) {
-        const Record *r = records[i];
-        if (!r || r->tick != first + i)
-            return 0;
-        const uint8_t *in = r->bytes + 1 + 8;
-        uint8_t mask = *in++;
-        out[used++] = mask;
-        uint8_t *changed = &out[used++];
-        *changed = 0;
-        for (int slot = 0; slot < PLAYERS; ++slot) {
-            if (!(mask & (1u << slot)))
-                continue;
-            memcpy(out + used, in, POSITION_BYTES);
-            used += POSITION_BYTES;
-            in += POSITION_BYTES;
-            if (!previous[slot] || memcmp(previous[slot], in, ATTRIBUTE_BYTES)) {
-                *changed |= 1u << slot;
-                memcpy(out + used, in, ATTRIBUTE_BYTES);
-                used += ATTRIBUTE_BYTES;
-                previous[slot] = in;
-            }
-            in += ATTRIBUTE_BYTES;
-        }
-        memcpy(out + used, in, 8);
-        used += 8;
-    }
-    return used;
-}
-
-bool session_receive_batch(Session *s, const uint8_t *data, size_t size) {
-    s->expired = false;
-    if (size < 9 || size > BATCH_BYTES)
-        return false;
-    uint64_t first = frame_get(data, 8);
-    unsigned count = data[8];
-    if (!first || !count || count > MAX_BATCH || first > UINT64_MAX - (count - 1))
-        return false;
-    // Check the complete packet before replacing any history slots. Consecutive
-    // ticks in a batch have distinct slots and cannot conflict with each other.
-    _Static_assert(MAX_BATCH <= HISTORY, "a batch must fit in the history ring");
-    Record pending[MAX_BATCH];
-    size_t pos = 9;
-    const uint8_t *previous[PLAYERS] = {0};
-    for (unsigned i = 0; i < count; ++i) {
-        if (size - pos < 2)
-            return false;
-        uint8_t mask = data[pos++], changed = data[pos++];
-        if (mask >= (1u << PLAYERS) || (changed & ~mask))
-            return false;
-        size_t payload = work_count(mask) * POSITION_BYTES + work_count(changed) * ATTRIBUTE_BYTES;
-        if (size - pos < payload + 8)
-            return false;
-        Record *record = &pending[i];
-        frame_put(record->bytes + 1, first + i, 8);
-        record->bytes[9] = mask;
-        size_t used = 10;
-        for (int slot = 0; slot < PLAYERS; ++slot) {
-            if (!(mask & (1u << slot)))
-                continue;
-            memcpy(record->bytes + used, data + pos, POSITION_BYTES);
-            pos += POSITION_BYTES;
-            used += POSITION_BYTES;
-            if (changed & (1u << slot)) {
-                previous[slot] = data + pos;
-                pos += ATTRIBUTE_BYTES;
-            }
-            if (!previous[slot])
-                return false;
-            memcpy(record->bytes + used, previous[slot], ATTRIBUTE_BYTES);
-            used += ATTRIBUTE_BYTES;
-        }
-        record->bytes[0] = used - 1;
-        memcpy(record->bytes + used, data + pos, 8);
-        pos += 8;
-        if (!validate_record(s, record->bytes, used + 8, &record->tick))
-            return false;
-    }
-    if (pos != size)
-        return false;
-    uint64_t last = first + count - 1;
-    if (last > s->world.tick && last - s->world.tick > HISTORY) {
-        s->expired = true;
-        return false;
-    }
-    for (unsigned i = 0; i < count; ++i)
-        buffer_record(s, pending[i].tick, pending[i].bytes);
-    return true;
-}
-
 static bool advance(Session *s, Record *record, bool host, const uint8_t hashes[TILES * 8]) {
     Frame f;
     uint8_t *data = record->bytes;
@@ -345,7 +196,6 @@ static bool advance(Session *s, Record *record, bool host, const uint8_t hashes[
         }
     }
     if (frame_get(hash, 8) != s->world.digest) {
-        s->mismatch = true;
         fprintf(stderr,
                 "Digest mismatch at tick %" PRIu64 " expected %016" PRIx64 " got %016" PRIx64 "\n",
                 f.tick, frame_get(hash, 8), s->world.digest);
@@ -359,12 +209,6 @@ static bool advance(Session *s, Record *record, bool host, const uint8_t hashes[
     return true;
 }
 
-bool session_advance(Session *s) {
-    uint64_t next = s->world.tick + 1;
-    return s->verified == s->world.tick && session_find(s, next) &&
-           advance(s, &s->records[next % HISTORY], false, NULL);
-}
-
 const Record *session_seal(Session *s) {
     if (s->verified != s->world.tick || s->world.tick == UINT64_MAX)
         return NULL;
@@ -375,7 +219,7 @@ const Record *session_seal(Session *s) {
             c->latest = (Input){0};
         f.slots[i] = c->latest;
     }
-    Record *r = &s->records[f.tick % HISTORY];
+    Record *r = &s->record;
     r->tick = f.tick;
     r->bytes[0] = frame_encode(r->bytes + 1, FRAME_BYTES, &f);
     if (!r->bytes[0] || !advance(s, r, true, NULL))
@@ -393,7 +237,6 @@ const Record *session_seal(Session *s) {
                 c->latest.tool = IDLE;
         }
     }
-    s->latest = f.tick;
     return r;
 }
 
@@ -417,7 +260,7 @@ JoinResult session_join_until(Session *s, const uint8_t *data, size_t size, uint
     if (!staged)
         return JOIN_INVALID;
     bool late = limit && staged->tick > limit;
-    if (late || staged->tick > UINT64_MAX - HISTORY) {
+    if (late || staged->tick == UINT64_MAX) {
         if (late)
             fprintf(stderr, "Room at tick %" PRIu64 ", past requested tick %" PRIu64 "\n",
                     staged->tick, limit);
@@ -455,8 +298,8 @@ bool session_header(Session *s, FILE *file, bool write) {
 }
 
 bool session_save(const Session *s, FILE *file) {
-    const Record *r = session_find(s, s->world.tick);
-    if (!r || s->verified != s->world.tick)
+    const Record *r = &s->record;
+    if (!r->tick || r->tick != s->world.tick || s->verified != s->world.tick)
         return false;
     size_t n = r->bytes[0] + 9;
     uint8_t hashes[TILES * 8];
@@ -487,7 +330,6 @@ bool session_load(Session *s, FILE *file, bool *done) {
         fread(hashes, 1, sizeof hashes, file) != sizeof hashes ||
         !advance(s, &record, false, hashes))
         return false;
-    s->records[next % HISTORY] = record;
-    s->latest = next;
+    s->record = record;
     return true;
 }

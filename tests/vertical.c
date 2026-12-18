@@ -1,3 +1,4 @@
+#include "stream_check.h"
 #include "session.h"
 
 #include <assert.h>
@@ -33,6 +34,8 @@ int main(void) {
     Session *s = malloc(sizeof *s);
     assert(s);
     session_init(s, ROOM_SEED);
+    TestStream *links = calloc(3, sizeof *links);
+    assert(links);
     terrain(&s->world);
     assert(session_camera(session_view(s, 0), 0).top == SURFACE_Y);
 
@@ -53,7 +56,8 @@ int main(void) {
         assert(session_seal(s));
         const Snapshot *v = session_view(s, UINT64_MAX);
         for (int i = 0; i < 3; ++i) {
-            int top = session_camera(v, i).top;
+            const StreamView *client = stream_check(&links[i], s, i);
+            int top = session_follow(&client->state.players[i]).top;
             int y = v->players[i].y / SUBCELL;
             assert(top + VIEW_H / 2 == y + PLAYER_H / 2);
             assert(!v->players[i].damage);
@@ -65,6 +69,7 @@ int main(void) {
         assert(players[i].grounded && players[i].y == (ROOM_H - 16 - PLAYER_H) * SUBCELL);
         assert(session_camera(v, i).top + VIEW_H > ROOM_H);
     }
+    free(links);
     free(s);
     return 0;
 }

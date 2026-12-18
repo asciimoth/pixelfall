@@ -104,10 +104,19 @@ int main(int argc, char **argv) {
     assert(session_header(s, file, false));
     bool done = false;
     assert(session_load(s, file, &done) && !done);
-    flip_byte(file, ftell(file) - 1);
+    long end = ftell(file);
+    flip_byte(file, end - 1);
     assert(session_header(s, file, false));
     assert(!session_load(s, file, &done) && !done);
     assert(session_view(s, UINT64_MAX)->frame.tick == 0);
+
+    // Corrupt just the frame digest. A failed step cannot be published or saved.
+    flip_byte(file, end - 1);
+    flip_byte(file, end - TILES * 8 - 1);
+    assert(session_header(s, file, false));
+    assert(!session_load(s, file, &done) && !done);
+    assert(!session_view(s, UINT64_MAX)->frame.tick && !session_seal(s));
+    assert(!session_save(s, file));
 
     // Alter the rules fingerprint, then try a truncated record.
     flip_byte(file, 4);

@@ -140,10 +140,10 @@ bool rigid_step(World *w);
 // After all players move, resolve strong contacts and hard landings (one bit
 // per player slot). False on contact capacity or fracture failure.
 bool rigid_impacts(World *w, unsigned landings);
-// Also record the solver, mask and particle hashes for diagnostics.
-uint64_t rigid_digest(World *w);
+// Hash the solver, masks, particles and remaining deterministic rigid state.
+uint64_t rigid_digest(const World *w);
 
-// Cross-world checkpoint for a trusted host with the same Box2D build.
+// Local checkpoint for the same Box2D build.
 // At a completed tick, query the byte count (zero on failure), then encode
 // into exactly that much storage. Decode into a restored grid-only staging
 // world. On success the world owns the new solver until rigid_close.

@@ -8,9 +8,9 @@ typedef struct {
     const char *mode;
     int slot;
     Camera camera;
-    uint64_t latest, verified, digest, misses, bytes_sec;
+    uint64_t verified, digest, bytes_sec;
     unsigned rtt, step_us, frozen, footprint;
-    bool waiting, recovering, demo;
+    bool waiting, demo;
 } Stats;
 
 // Owns SDL video, window and renderer until view_close. NULL means setup failed.
@@ -28,7 +28,7 @@ bool view_holding(const View *view);
 bool view_draw(View *view, const Snapshot *snapshot, Input cursor, const Stats *stats);
 
 // Present a confirmed local cache, with pending movement and tool previews
-// applied to a private display copy. Slot zero shows the connection screen.
+// applied to a private display copy. Slot zero connects. Slot -1 watches a script.
 bool view_stream(View *view, const StreamView *stream, const Prediction *pending, Input cursor,
                  const Stats *stats);
 

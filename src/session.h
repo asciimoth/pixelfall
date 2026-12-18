@@ -4,14 +4,7 @@
 #include "rigid.h"
 #include <stdio.h>
 
-enum {
-    HISTORY = 600,
-    DELAY = 2,
-    RECORD_BYTES = 1 + FRAME_BYTES + 8,
-    MAX_BATCH = 12,
-    BATCH_BYTES = 9 + MAX_BATCH * (2 + PLAYERS * INPUT_BYTES + 8),
-    KICK_POSE_TICKS = 8
-};
+enum { DELAY = 2, RECORD_BYTES = 1 + FRAME_BYTES + 8, KICK_POSE_TICKS = 8 };
 #define ROOM_SEED UINT64_C(57017)
 
 // A length-prefixed frame followed by its expected post-step digest.
@@ -54,26 +47,23 @@ typedef struct {
     uint32_t accepted;
 } Control;
 
-// Heap allocate. History slots are immutable until overwritten after HISTORY ticks.
+// Heap allocate. Only the latest record is retained for capture.
 // Only verified snapshots are published, including the initial tick.
 typedef struct {
     struct Regions *regions;
-    int camera;
     bool headless;
     World world;
     Snapshot views[DELAY + 1];
     TileSet pending[DELAY + 1];
-    Record records[HISTORY];
+    Record record;
     Control controls[PLAYERS];
-    uint64_t latest, verified, verified_digest, start, initial;
-    bool mismatch, expired;
+    uint64_t verified, verified_digest, start;
 } Session;
 
 void session_init(Session *s, uint64_t seed);
-// Omit image publication on headless hosts, peers and replay. Only the
-// frame field of session_view is available for input confirmation and joins.
+// Skip image publication for local simulation and replay. Only the frame is available.
 void session_init_headless(Session *s, uint64_t seed);
-// Publish a validated world and its completed frame. Reset history and live controls.
+// Publish a validated world and its completed frame. Reset capture and live controls.
 void session_start(Session *s);
 // Upgrade a fresh room to the solver scene. False if the solver could not start.
 // This scene, prop placement and replay can all attach a solver. Release with
@@ -86,31 +76,19 @@ enum { CHECKPOINT_LIMIT = 16 * 1024 * 1024 };
 // Capture a verified tick after tick zero. Caller frees the uncompressed
 // bytes. Returns NULL and sets *size to zero on failure or size limit.
 uint8_t *session_checkpoint(const Session *s, size_t *size);
-// Accept only a trusted host with the same build and initial room. The
+// Restore a local checkpoint from the same build and initial room. The
 // session takes ownership of any restored solver. False leaves s intact.
 bool session_join(Session *s, const uint8_t *data, size_t size);
-// A tick-limited client must reject a newer world before replacing its view.
+// Optionally reject a newer world before replacing the current view.
 // Zero allows any tick. Both failure results leave the session intact.
 typedef enum { JOIN_INVALID, JOIN_TOO_LATE, JOIN_VERIFIED } JoinResult;
 JoinResult session_join_until(Session *s, const uint8_t *data, size_t size, uint64_t limit);
 // Supply a valid sample at the host, with sequential action IDs per connection.
 // False for an invalid sample or out-of-order action. Retries update movement only.
 bool session_input(Session *s, int slot, Input input);
-// Seal, decode and apply one tick locally. Returns NULL on failure.
+// Seal, decode and apply one tick locally. Borrow until next step. NULL on failure.
 const Record *session_seal(Session *s);
-// Validate one complete incoming record. False for a conflict or expired history.
-bool session_receive(Session *s, const uint8_t *data, size_t size);
-const Record *session_find(const Session *s, uint64_t tick);
-
-// Pack 1..MAX_BATCH consecutive sealed records into one independent packet.
-// Return bytes written or zero on failure. The caller supplies BATCH_BYTES.
-size_t session_pack(uint8_t out[BATCH_BYTES], const Record *const records[], size_t count);
-// False leaves history intact. Set expired for a valid batch beyond the ring.
-bool session_receive_batch(Session *s, const uint8_t *data, size_t size);
-// A digest mismatch sets mismatch and blocks stepping until a verified restore.
-bool session_advance(Session *s);
-// Borrow until the next step. Estimate may run ahead between packets, but the
-// view always stops at the latest verified tick.
+// Borrow until the next step. UINT64_MAX selects the latest verified view.
 const Snapshot *session_view(const Session *s, uint64_t estimate);
 
 typedef struct {

@@ -29,6 +29,7 @@ typedef struct {
 // Zero-initialize on the heap per connection. The rectangle identifies the
 // valid slots. Leaving the rectangle evicts a tile even if its slot is unused.
 typedef struct {
+    bool station; // Set on both endpoints for pre-cropped region views.
     StreamState state;
     StreamTile tiles[STREAM_TILES];
 } StreamView;

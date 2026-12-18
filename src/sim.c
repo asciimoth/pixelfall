@@ -54,7 +54,6 @@ void sim_commit(World *w, bool full) {
     if (w->activity.limited)
         for (int i = 0; i < TILES; ++i)
             hash = sim_mix(hash, w->activity.remaining[i]);
-    w->hashes = (SimHashes){.activity = hash};
     w->active = 0;
     for (int i = 0; i < TILES; ++i) {
         TileInfo *tile = &w->tiles[i];
@@ -80,12 +79,10 @@ void sim_commit(World *w, bool full) {
         uint8_t bytes[PLAYER_BYTES];
         player_encode(bytes, sizeof bytes, &w->players[i]);
         uint64_t player = frame_get(bytes, sizeof bytes);
-        w->hashes.players = sim_mix(w->hashes.players, player);
         hash = sim_mix(hash, player);
     }
     if (w->rigid) {
         uint64_t rigid = rigid_digest(w);
-        w->hashes.rigid = hash_transfers(rigid, w->transfers);
         hash = hash_transfers(sim_mix(hash, rigid), w->transfers);
     }
     w->digest = hash;
@@ -1202,7 +1199,7 @@ TileSet sim_active_tiles(const World *w) {
     return active;
 }
 
-// Use committed positions and sealed inputs on every replica. A queued stamp
+// Use committed positions and sealed inputs. A queued stamp
 // can outlive its original view. Include its target before any interaction.
 static void activate(World *w, const Frame *frame) {
     TileSet near = {0}, cuts = {0};

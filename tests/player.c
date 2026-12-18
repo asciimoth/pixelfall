@@ -1,3 +1,4 @@
+#include "stream_check.h"
 #include "player.h"
 #include "rigid.h"
 #include "session.h"
@@ -234,7 +235,8 @@ static void water(World *w) {
 static void flight(Session *s) {
     session_init(s, ROOM_SEED);
     FILE *file = tmpfile();
-    assert(file && session_header(s, file, true));
+    TestStream *link = calloc(1, sizeof *link);
+    assert(link && file && session_header(s, file, true));
     Player *p = &s->world.players[0];
     Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
     for (int t = 1; t <= 90; ++t) {
@@ -250,6 +252,7 @@ static void flight(Session *s) {
             in.action = 2;
         }
         assert(session_input(s, 0, in) && session_seal(s) && session_save(s, file));
+        stream_check(link, s, 0);
         assert(p->flying == (t < 90) && !p->swimming);
         if (t <= 4)
             assert(p->grounded && p->y == (SURFACE_Y + 113) * SUBCELL && !p->vy);
@@ -259,6 +262,7 @@ static void flight(Session *s) {
             assert(!p->vy && p->y == (SURFACE_Y + 14) * SUBCELL && !p->grounded);
     }
     assert(p->vy == 4 && p->y == (SURFACE_Y + 14) * SUBCELL + 4);
+    free(link);
     assert(session_finish(file));
     rewind(file);
     assert(session_header(s, file, false));

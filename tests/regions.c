@@ -1,3 +1,4 @@
+#include "stream_check.h"
 #include "regions.h"
 
 #include <assert.h>
@@ -28,18 +29,16 @@ static int flames(const World *w) {
 
 // A camera switch must change the crop, leave the verified snapshot
 // intact and not change any subsequent simulation decision.
-static void camera(Session *s, const Frame *frame) {
+static void camera(Session *s) {
     Snapshot *other = malloc(sizeof *other);
     assert(other);
     const Snapshot *local = session_view(s, UINT64_MAX);
     uint64_t digest = s->world.digest;
-    s->camera = 3;
-    regions_draw(s, other, frame);
+    regions_draw(s, other, 3);
     assert(other->players[3].spawned && !other->players[0].spawned);
     assert(local->players[0].spawned && !local->players[3].spawned);
     assert(memcmp(local->cells, other->cells, CELLS));
     assert(s->world.digest == digest);
-    s->camera = 0;
     free(other);
 }
 
@@ -89,15 +88,23 @@ int main(void) {
     transfer();
     Session *a = open_route(TRAVEL), *b = open_route(TRAVEL);
     regions_configure(b, true, NULL, NULL);
+    TestStream *link = calloc(1, sizeof *link);
+    Snapshot *crop = malloc(sizeof *crop);
+    assert(link && crop);
+    link->client.station = link->base.station = true;
     uint64_t frozen = 0, ejected = 0, landed = 0, crossings = 0;
     bool negative = false, crossed = false;
     for (int i = 1; i <= ROUTE_TICKS; ++i) {
         assert(regions_demo(a));
         const Record *record = session_seal(a);
         assert(record);
+        regions_draw(a, crop, 3);
+        const StreamView *client = stream_update(link, crop, 3, 0);
+        assert(client->state.live.right == VIEW_W / TILE &&
+               client->state.live.bottom == VIEW_H / TILE);
+        assert(client->state.players[3].spawned);
         Frame f;
         assert(frame_decode(&f, record->bytes + 1, record->bytes[0]));
-        b->camera = i % PLAYERS;
         assert(regions_step(b, &f, true));
         if (a->world.digest != b->world.digest) {
             fprintf(stderr, "Different at tick %d\n", i);
@@ -128,7 +135,7 @@ int main(void) {
                 assert(home->players[slot].spawned == (slot < 2));
         }
         if (i == 198)
-            camera(a, &f);
+            camera(a);
         if (i == 420)
             assert(sim_at(regions_page(a, -60 * TILE, -18 * TILE), 591, 300) >= FIRE);
         if (i == 169)
@@ -181,6 +188,8 @@ int main(void) {
     printf("travel %016" PRIx64 " ejected %" PRIu64 " landed %" PRIu64 " crossings %" PRIu64 "\n",
            a->world.digest, ejected, landed, crossings);
     assert(crossed && ejected == 20 && landed == ejected && crossings == 8095);
+    free(crop);
+    free(link);
     close_route(a);
     close_route(b);
     return 0;

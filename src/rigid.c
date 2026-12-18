@@ -2200,11 +2200,8 @@ RigidStats rigid_stats(const World *w) {
     return stats;
 }
 
-uint64_t rigid_digest(World *w) {
+uint64_t rigid_digest(const World *w) {
     RigidStats s = rigid_stats(w);
-    w->hashes.solver = s.solver;
-    w->hashes.masks = s.masks;
-    w->hashes.particles = s.particles;
     // Rules tag includes the scalar, single-precision Box2D 3.2.0 build.
     uint64_t h = sim_mix(UINT64_C(0x0302002001), SCALE);
     h = sim_mix(sim_mix(h, SUBSTEPS), s.solver);

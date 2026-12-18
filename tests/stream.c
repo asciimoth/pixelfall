@@ -1,27 +1,8 @@
-#include "stream.h"
+#include "stream_check.h"
 
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
-
-static void compare(const StreamView *client, const Snapshot *view) {
-    const StreamState *s = &client->state;
-    assert(s->frame.tick == view->frame.tick);
-    TileRect r = s->live;
-    assert(r.right - r.left <= STREAM_COLS && r.bottom - r.top <= STREAM_ROWS);
-    for (int y = r.top; y < r.bottom; ++y)
-        for (int x = r.left; x < r.right; ++x) {
-            int t = y * COLS + x;
-            const StreamTile *tile = &client->tiles[stream_index(x, y)];
-            const RigidOverlay *o = &view->overlay;
-            assert(!memcmp(tile->cells, view->cells[t], sizeof tile->cells));
-            assert(!memcmp(tile->texels, o->texel[t], sizeof tile->texels));
-            assert(!memcmp(tile->foreground, o->foreground + t * TILE, sizeof tile->foreground));
-            assert(!memcmp(tile->background, o->background + t * TILE, sizeof tile->background));
-            assert(!memcmp(tile->pickable, o->pickable + t * TILE, sizeof tile->pickable));
-            assert(!memcmp(tile->airborne, o->airborne + t * TILE, sizeof tile->airborne));
-        }
-}
 
 // Unaligned camera, all actors present and every plane nonempty, including
 // the outer ring. Exercise the maximum packet and the final byte check.
@@ -44,7 +25,7 @@ static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
     assert(stream_read(client, slot, (StreamLimits){0}, data, n));
     TileRect r = client->state.cached;
     assert(r.right - r.left == STREAM_COLS && r.bottom - r.top == STREAM_ROWS);
-    compare(client, v);
+    check_tiles(client, v);
     for (int i = 0; i < STREAM_TILES; ++i)
         assert(!memcmp(&client->tiles[i], &base->tiles[i], sizeof(StreamTile)));
     free(v);
@@ -65,7 +46,7 @@ static void beam(StreamView *base, StreamView *client, uint8_t *data) {
         size_t n = stream_write(base, v, 1, action, i, data, STREAM_BYTES);
         assert(n && stream_read(client, 1, (StreamLimits){0, i, action}, data, n));
         assert(client->state.accepted == action && client->state.sample == (unsigned)i);
-        compare(client, v);
+        check_tiles(client, v);
     }
     rigid_close(&host->world);
     free(host);
@@ -91,7 +72,7 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     assert(client->state.live.right == edge && client->state.cached.right == edge + 1);
     const StreamTile *sleeping = &client->tiles[stream_index(edge, row)];
     assert(sleeping->cells[0] == ROCK);
-    compare(client, v);
+    check_tiles(client, v);
 
     // Changing a sleeping tile and a distant tile must have no effect on
     // the bytes sent to a stationary player.
@@ -139,7 +120,7 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     assert(!stream_read(client, 1, limits, data, n));
     assert(client->state.frame.slots[0].x == 305 && !client->state.players[0].spawned);
     assert(sleeping->cells[0] == WOOD && sleeping->texels[0] == BRUSH_INK);
-    compare(client, v);
+    check_tiles(client, v);
 
     // Visit both clipped extremes and force reuse of the same ring slots.
     for (int i = 0; i < 5; ++i) {
@@ -148,7 +129,7 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
         ++v->frame.tick;
         n = stream_write(base, v, 1, 2, 3, data, STREAM_BYTES);
         assert(n && stream_read(client, 1, limits, data, n));
-        compare(client, v);
+        check_tiles(client, v);
         if (!i) {
             assert(client->state.players[0].spawned);
             assert(client->state.frame.slots[0].controls & HIDE_CURSOR);

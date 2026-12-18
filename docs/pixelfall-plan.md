@@ -2,16 +2,16 @@
 
 **First goal** — Two computers on Wi-Fi can cut the same support, release water onto fire and agree on the falling pieces. **Capacity goal** — One host and four remote players can repeat the experiment together, in five distant regions, and after reuniting.
 
-Build a C17 simulation that accepts one ordered command frame per fixed 60 Hz tick. A player-hosted server decides the frame. Every participant simulates all active regions, verifies the same tick and shows a buffered view. The host follows the same presentation schedule. See **pixelfall-architecture.md** for the research, protocol and alternatives. **pixelfall-probe.c** is a reproducible cost experiment, separate from the planned engine. The shared-room prototype now runs on ENet. See the [run instructions](../README.md) and [room measurements](pixelfall-architecture.md#shared-room-experiment). Physical LAN qualification remains open.
+Build a C17 simulation that accepts one ordered command frame per fixed 60 Hz tick. A player-hosted server decides the frame. Only the host simulates the active regions. Clients stream nearby views and predict local movement. Replay verifies the recorded frames. See **pixelfall-architecture.md** for the research, protocol and alternatives. **pixelfall-probe.c** is a reproducible cost experiment, separate from the planned engine. The shared-room prototype now runs on ENet. See the [run instructions](../README.md) and [room measurements](pixelfall-architecture.md#shared-room-experiment). Physical LAN qualification remains open.
 
 ## Build order
 
 | Stop | Demonstration | Decision unlocked |
 |---|---|---|
-| A · First network session | Two windows on different machines edit one falling-sand room. | Can commands reproduce the same world over a real transport? |
+| A · First network session | Two windows on different machines edit one falling-sand room. | Do both players see the same edits and receive confirmations? |
 | B · Full interaction | A burning, cuttable body falls into water and splits identically. | Can the solver and grid share a deterministic tick? |
 | C · Five players | The group splits, stays busy and returns. | Does the weakest target machine have enough CPU? |
-| D · Recovery | A delayed, damaged or joining replica restores into live play. | Is the simulation state complete and recoverable? |
+| D · Recovery | A stalled or joining viewer catches up. | Can the host serve it without delaying other viewers? |
 | E · LAN qualification | Five physical machines pass the timing and visual checks. | Is it time to add content and production rendering? |
 
 Measure early. A real two-computer test happens at A. Make each stop independently runnable before adding another subsystem. Run short five-process tests as soon as A works.
@@ -25,18 +25,18 @@ The next milestone check is A2 on two physical Wi-Fi machines. The [B1 gate trac
 - [x] Create a small C17 build with a headless path and a temporary palette-texture viewer. Use one binary with host, join and replay modes. Keep each world in its own allocation so tests can run multiple instances.
 - [x] Split files by current need. Begin with `sim.c`, `frame.c`, `session.c`, `net_enet.c`, `view.c` and `tests/replay.c`. Add a solver adapter and a checkpoint codec when their first tests exist.
 - [x] Hard-code a 640 × 384 room, two visible player cursors, a platform, sand and water. Add place and erase tools. Use 64 × 64 tiles in a fixed array, integer updates, per-pass visited marks and a continuous world-row traversal with one worker.
-- [x] Define the frame encoder and decoder first. Write canonical byte fixtures for a no-op, simultaneous edits to the same pixel and an edit crossing four tiles. The host must step the decoded frame just as a client does.
+- [x] Define the frame encoder and decoder first. Write canonical byte fixtures for a no-op, simultaneous edits to the same pixel and an edit crossing four tiles. The host must step the decoded frame just as replay does.
 - [x] Save the seed, initial state fingerprint, frames and post-step digests. Replay 10,000 ticks twice at different display rates. Compare every tick. On mismatch, print the first tile and field.
 
 ### A2 · One host, one peer, immediately
 
-- [x] Connect by IP and port with ENet. Exchange protocol and content fingerprints, assign slots and agree on tick zero. Start from the same room and verify its digest. Reject a deliberately modified material table.
-- [x] Send held controls plus numbered discrete actions. The host closes each tick on its clock. Repeat the last two sealed frames with the latest. Implement a small history, gap request and resend. Hold the last verified view when a frame is missing.
-- [x] Render the host’s own view with the same target tick delay as the peer. Show the cursor immediately. Overlay host tick, local verified tick, displayed tick, digest, active cells, step time, RTT, missed deadlines and application bytes/s.
+- [x] Connect by IP and port with ENet. Check the protocol, rules fingerprint and script, assign a slot and send a compressed local view.
+- [x] Send held controls plus numbered discrete actions. Deduplicate retries. Stream changes from the previous queued view and hold the last confirmed state during a gap.
+- [x] Show immediate cursor feedback and bounded player prediction. Report view tick, RTT, unconfirmed samples and incoming bytes on the client. Report simulation costs, digest and outgoing bytes on the host.
 - [x] Run a host and four clients with [injected UDP delays and loss](../README.md#simulate-wi-fi). Check recovery, exactly-once cuts and headless replay.
 - [ ] Run two physical machines on the access point. Both players dig, fill and erase while a pool crosses tile edges. Play back the captured log headlessly.
 
-**Pass A** — Ten minutes at 60 Hz gives 36,000 comparable ticks per peer. Every applied frame matches. Dropping a packet cannot duplicate an edit or silently skip a tick. Delaying one peer does not stop the host. Measure visible holds separately. Exercise gaps beyond retained history at D.
+**Pass A** — Ten minutes at 60 Hz gives 36,000 host ticks. Every recorded tick matches replay. Each received view matches the host at its tick. Dropping packets cannot duplicate an edit. Delaying one viewer leaves other players running.
 
 ## B · Prove the hard interactions
 
@@ -55,13 +55,13 @@ The next milestone check is A2 on two physical Wi-Fi machines. The [B1 gate trac
 - [x] Implement solid-only collider invalidation, wake on removal, sleeping and neighbor-seam tests. Log collider builds and time separately from the solver step. Add an asymmetric rotating fragment to expose rounding errors.
 - [x] Save and restore the solver locally in a test now, including a stack at rest and a breaking beam. Replay the next 5,000 ticks. Test two CPUs with the same binary. Check the solver’s continuation, ordered contacts, masks, impulses, particles and active queues.
 
-**Pass B** — Both players see the same fracture tick, fragment IDs, masks, water release and damage events. A saved tick continues identically. Show the same test on two machines for 30 minutes with no unplanned state repair. If the first mismatch is in the solver and cannot be isolated quickly, record host-generated quantized body influences and replay them through the grid on both peers. Repeat B before expanding the world.
+**Pass B** — The stream reproduces the host's visible fracture, water release and damage at matching ticks. Replay preserves every fragment ID and mask. A saved tick continues identically.
 
 - [ ] Run the [30-minute agreement test](../README.md#break-a-burning-beam) on two physical machines. Local runs use two cores of one host.
 
 ## C · Five players and a moving active area
 
-The [five-player trace](pixelfall-architecture.md#five-player-trace) passes locally. Run `make bench-regions` for the fixed baseline and `make test-regions` for split, freeze and reunion. The slowest local replica met the proposed CPU budget with one worker. Five-machine qualification remains at E.
+The [five-player trace](pixelfall-architecture.md#five-player-trace) passes locally. Run `make bench-regions` for the fixed baseline and `make test-regions` for split, freeze and reunion. Five-machine qualification remains at E.
 
 The [default playable world](pixelfall-architecture.md#6-five-cameras-in-one-world) uses the same two-tile guard and 120-tick grace period on a continuous resident map. The scripted `--regions` trace also exercises eviction and reload.
 
@@ -70,21 +70,22 @@ The [default playable world](pixelfall-architecture.md#6-five-cameras-in-one-wor
 - [x] Add deterministic dirty rectangles and tile sleep. Check against an always-scanned reference on the same scenes. A newly opened outlet must wake the water above it. Track the difference between changed cells, tested cells and tiles whose colliders changed.
 - **Conditional, deferred.** Parallelize only if the timing budget needs it. Preserve dependencies across connected rows, bound all reads and writes, use private job outputs, sort merges and test shuffled schedules. Compare one worker against 2, 4 and 8 on the same logs.
 - [x] Put players in one group, then two groups of two and three, then five independent regions. Cross x = −1 and tile corners. Walk toward each other while water crosses an edge and a beam spans two active rectangles. Leave an ignited room and revisit after the freeze threshold. Test a remote activation and a teleport.
-- [x] Add cold page persistence only after the resident test passes. Start with a memory-backed page store. Restore sleeping timers, edited terrain and bodies. Delay one peer’s load artificially. Verify that wall time and camera position never decide when cells become active.
+- [x] Add cold page persistence only after the resident test passes. Start with a memory-backed page store. Restore sleeping timers, edited terrain and bodies. Delay the host’s first cold load artificially. Verify that wall time and camera position never decide when cells become active.
 
-**Pass C** — No duplicated body, missing spill, reset terrain or double-stepped overlap. A camera-only change leaves the digest unchanged. The slowest machine sustains the mandatory union. Log the cost of keeping abandoned fires active separately. If only clients fail, test host-owned regional replication with preloaded merge barriers. If the host fails too, optimize mandatory work or revise capacity before continuing.
+**Pass C** — No duplicated body, missing spill, reset terrain or double-stepped overlap. A camera-only change leaves the digest unchanged. The host sustains the mandatory union. Log the cost of keeping abandoned fires active separately.
 
-## D · Repair and join
+## D · Stream recovery and join
 
-The [recovery test](../tests/net/recovery.c) passes locally for the resident world. Run `make test-network` for live repair and `make test-unit` for checkpoint validation and replay. The [wire contract](pixelfall-architecture.md#current-wire-contract) describes the same-build LAN protocol. The scripted `--regions` traces start at tick zero.
+Run `make test-network` for the [ENet recovery test](../tests/net/recovery.c)
+and impaired links. See the [wire contract](pixelfall-architecture.md#current-wire-contract).
+Local checkpoint validation and replay remain part of `make test-unit`.
 
-- [x] Keep 600 sealed frames. Backfill ordinary loss from this history and reject conflicting copies.
-- [x] On divergence, hold the last verified view and record the failed tick, sealed frame and both digests. Compare subsystem and tile hashes at that tick.
-- [x] Join or repair a running room from a compressed checkpoint. Stage the terrain, players, activity timers, pending reactions, prop masks, grips, particles and solver continuation. Verify before publishing. Reject incomplete or corrupt state.
-- [x] Recover a connected peer after a mismatch or expired history. Replay subsequent frames in order, verify through the host's catch-up tick and resume controls. Preserve action acknowledgments and discard stale input. Bound retries when the checkpoint fails or history expires again.
-- [x] Join during a burn, damage a body mask at fracture and change a grid cell during the splash. Stall a peer for 601 ticks and reject a bad checkpoint before retrying. Check that another peer stays in agreement throughout.
+- [x] Join during a burn. Validate complete views before publication and reject wrong baselines, truncated updates and invalid acknowledgments.
+- [x] Bound each viewer's backlog to three ordinary updates. Coalesce unsent changes and force the final view before shutdown.
+- [x] Stall a viewer for over ten seconds, then resume. Verify that another viewer receives the fracture and splash while the first is stalled.
+- [x] Reconnect with a fresh cache and action sequence. Reject incompatible scripts and joins past the requested stop tick.
 
-**Pass D** — A damaged peer detects the first bad tick and returns to verified play in the same window. The host and healthy peers keep advancing. A pending cut takes effect once. The host can refuse an oversized restore and the client stops after repeated failures. Measure the impact on other players during LAN qualification at E.
+**Pass D** — A stalled viewer receives the correct final view. Other viewers keep advancing. Each numbered cut takes effect once. Measure the impact on other players during LAN qualification at E.
 
 ## E · Qualification on the intended Wi-Fi
 
@@ -97,13 +98,12 @@ These are **proposed thresholds**. Measure the real network first. A laptop runn
 | Split and reunite | At least 100 transitions, including overlaps and a cold return | No duplicate matter or fixture, missed wakeup, stale revision or ownership seam. |
 | Ordinary network model | Repeat traces at 5, 10 and 20 ms RTT, 0–5 ms added one-way jitter, 0%, 0.1% and 1% loss | Plot lateness and bandwidth. Find the point at which the normal targets fail. |
 | Disrupted network | 2% loss, bursts of 3–6 datagrams, reorder and duplicate, 250 ms outage and one 100 ms CPU stall | Temporary holds are acceptable here. No wrong interactions or permanent divergence. Measure gap recovery and backlog. |
-| Checkpoint pressure | Late join during burn, forced mismatch, corrupted block, then one client offline beyond history | Correct admission or explicit refusal. No silent rewind of unaffected players. |
+| Stream pressure | Late join during burn, invalid update and prolonged stall | No partial publication or silent rewind of unaffected players. |
 
-### Partial-client experiment
+### Streaming checks
 
-The [streaming experiment](pixelfall-architecture.md#streaming-a-local-view)
-runs alongside the full replicas. Keep the host replay as the reference.
-Compare stream clients with the host's visible layers at matching ticks.
+Use [streaming](pixelfall-architecture.md#streaming-a-local-view) for all network runs.
+Compare clients with the host's visible layers at matching ticks. Keep host replay as the full simulation reference.
 
 - [x] Bound client storage, prefetch a sleeping ring, filter updates per slot and check a stale tile on reentry. Compare the local material, art and hit masks across a skipped fracture.
 - [x] Predict the local controller against confirmed terrain, acknowledge numbered samples and measure view payloads at three update rates on the same beam trace.
@@ -115,9 +115,9 @@ Compare stream clients with the host's visible layers at matching ticks.
 
 | Metric | Initial target | How to measure |
 |---|---|---|
-| World agreement | Zero hash mismatches, unplanned checkpoint repairs, missing or repeated one-shots | Compare the same tick across machines, including host. For 30 minutes expect 108,000 ticks per replica. |
-| Simulation cost | p99 ≤ 12 ms per tick on every machine and no persistent backlog | Include hashing, solver, terrain rebuilds and frame handling. Retain 16.67 ms as the hard sustained period. |
-| Presentation deadline | p99 of host work + delivery + client work ≤ 30 ms with two-tick playout | Measure end-to-end slack directly. A sum of independently measured p99 values is a different statistic. |
+| World agreement | Zero replay mismatches, missing or repeated one-shots | Compare all 108,000 host ticks against replay for a 30-minute recording. |
+| Simulation cost | p99 ≤ 12 ms per tick on the host and no persistent backlog | Include hashing, solver, terrain rebuilds and frame handling. Retain 16.67 ms as the hard sustained period. |
+| Presentation deadline | p99 of host work + delivery + client work ≤ 30 ms for each transmitted view | Measure end-to-end slack directly. A sum of independently measured p99 values is a different statistic. |
 | Visible agreement | p99 displayed-tick skew ≤ 1 tick, no unexplained freeze longer than 2 ticks, fewer than 1 late presentation per 10,000 | Log target and actual display ticks with a synchronized test overlay. Record matching views of a shared hazard. |
 | Controls | p95 input to confirmed visible action ≤ 83 ms, immediate cursor response | Stamp action IDs from input sample through presentation. Check display latency separately with video if available. |
 | Live traffic | Start with < 2 Mbit/s aggregate host application downlink at steady load | Record one-second p95, 100 ms bursts, socket bytes, retransmits and queue age. Report bulk transfers separately. |

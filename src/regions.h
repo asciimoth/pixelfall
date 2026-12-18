@@ -19,10 +19,10 @@ typedef struct {
 // Signed cell to global tile, with column and row in [0, TILE).
 Position regions_tile(int x, int y);
 // Install a five-player trace on a fresh session. The caller owns the
-// region set until regions_close. Camera slot is presentation-only.
+// region set until regions_close.
 bool regions_open(Session *s, Route route);
 void regions_close(Session *s);
-// Optional application diagnostics. A load blocks this replica before activation.
+// Optional application diagnostics. A load blocks the simulation before activation.
 // The callback and context are borrowed until close. Resident mode skips eviction
 // but observes the same freeze boundaries.
 typedef enum { PAGE_LOAD, GRACE_BEGIN, GRACE_END } RegionEvent;
@@ -39,6 +39,7 @@ const World *regions_page(const Session *s, int x, int y);
 bool regions_demo(Session *s);
 // Session hooks for decoded frames and verified views.
 bool regions_step(Session *s, const Frame *frame, bool full_scan);
-void regions_draw(const Session *s, Snapshot *v, const Frame *frame);
+// Render the latest tick in station coordinates for slot in [0, PLAYERS).
+void regions_draw(const Session *s, Snapshot *v, int slot);
 
 #endif

@@ -26,7 +26,7 @@ static bool update(Link *link, const Session *host, int slot, int interval, uint
     size_t n = ZSTD_compress(packet, capacity, raw, used, STREAM_COMPRESSION);
     if (ZSTD_isError(n))
         return false;
-    ++n; // Include the message type, as for the command batches below.
+    ++n; // Include the message type.
     if (!tick)
         link->join = n;
     else {
@@ -55,22 +55,12 @@ int main(void) {
         (Player){.x = 2820 * SUBCELL, .y = 320 * SUBCELL, .spawned = true, .flying = true};
     sim_commit(&host->world, false);
     session_start(host);
-    size_t commands = 0;
     for (int tick = 0; tick <= TICKS; ++tick) {
         if (tick) {
             if (!session_beam_demo(host) ||
                 !session_input(host, 2, (Input){.radius = 1, .controls = HIDE_CURSOR}) ||
                 !session_seal(host))
                 goto done;
-            uint8_t batch[BATCH_BYTES];
-            const Record *records[3];
-            int count = tick < 3 ? tick : 3;
-            for (int i = 0; i < count; ++i)
-                records[i] = session_find(host, tick - count + i + 1);
-            size_t n = session_pack(batch, records, count);
-            if (!n)
-                goto done;
-            commands += 1 + n;
         }
         for (int i = 0; i < RATES * CLIENTS; ++i)
             if (!update(&links[i], host, 1 + i % CLIENTS, 1 << (i / CLIENTS), raw, packet,
@@ -79,7 +69,6 @@ int main(void) {
     }
     double rate = 8.0 * HZ / TICKS / 1000;
     printf("Client cache %zu bytes, decode buffer %d bytes\n", sizeof(StreamView), STREAM_BYTES);
-    printf("Commands per peer %.1f kbit/s\n", commands * rate);
     for (int i = 0; i < RATES * CLIENTS; ++i) {
         Link *l = &links[i];
         printf("%2d Hz %s: join %zu bytes, live %.1f kbit/s, peak %zu bytes\n", HZ >> (i / CLIENTS),

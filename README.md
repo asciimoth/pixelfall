@@ -9,11 +9,10 @@ right-hand starting tank and one above the marsh. The catch basins, lake and
 marsh reach almost to the bottom of the world. Hold **S** to dive, or fly down
 the dry shaft between the last two dunes at the eastern edge.
 
-Play alone or with up to four friends on a trusted LAN. By default every machine
-keeps the full map, simulates the same active areas at 60 ticks per second and
-checks each tick against the host. The experimental
-[streaming mode](#stream-a-local-view) keeps only nearby tiles on remote
-clients.
+Play alone or with up to four friends on a trusted LAN. The host runs the full
+simulation at 60 ticks per second. Each remote player receives a
+[stream of nearby tiles](#stream-a-local-view). Automatic sharing, explicit LAN
+games and scripted tests all use this protocol.
 
 ## Run
 
@@ -53,13 +52,14 @@ On the way back, jump from the bridge onto the lowest step and work your way up.
 Jump from the left edge of the highest step into the water.
 
 Your camera eases toward your character's center on both axes, including at the
-world edges. The minimap in the upper right shows each player as a dot in their
-suit color. Nearby dots spread apart slightly so you can see everyone. Matching
-outlines show the part of the world each player can see. Yours follows your
-camera and appears on top. Other outlines are centered on the players' shared
-positions. Teal tiles are active and dark blue tiles are sleeping. Press **M**
-to hide or show the minimap. The strip under the top bar shows your horizontal
-view in pale blue.
+world edges. The minimap in the upper right shows each visible player as a dot
+in their suit color. Nearby dots spread apart slightly so you can see everyone.
+Matching outlines show the part of the world each player can see. Yours follows
+your camera and appears on top. Other outlines are centered on the players'
+shared positions. On the host, teal tiles are active and dark blue tiles are
+sleeping. On a client, teal tiles are live and dark blue tiles are cached. Press
+**M** to hide or show the minimap. The strip under the top bar shows your
+horizontal view in pale blue.
 
 Each player keeps a 640 × 384 area active with a 128-cell margin on all four
 sides, rounded out to whole 64 × 64 tiles. Overlapping areas share one
@@ -185,59 +185,32 @@ protocol has no authentication or encryption.
 build/pixelfall --join 192.168.1.20 24680
 ```
 
-You can join or reconnect after someone places a prop. The host sends a
-compressed snapshot of the current room, including the physics solver. Only join
-a trusted host using the same build. If the snapshot exceeds 16 MiB before
-compression, the host declines the join and keeps the game running. The host
-keeps ten seconds of commands for packet repair. Only `--record` saves a full
-replay.
+You can join or reconnect mid-game, including after a prop breaks. The host
+sends a compressed view of the current area and then updates it. Use the same
+build on every machine. Older network protocols are incompatible. Restart the
+client after a disconnect to get a fresh view.
 
-**F3** shows the latest host tick, verified tick and hash, displayed tick,
-active cell count, step time, round trip time, estimated missed deadlines and
-outgoing application bytes per second. The panel shows the displayed view's
-world coordinates and tile counts. Compare hashes at the same verified tick. The
-cursor moves immediately. The room trails by two ticks and holds during a gap.
-
-If a peer's simulation disagrees with the host or falls more than ten seconds
-behind, it holds the last verified view and requests a fresh checkpoint.
-**RESYNCING...** appears while that peer restores and catches up. The host and
-other players can keep playing. Once controls return, press again to resume a
-brush stroke or drag. Restart the client after a disconnect or if recovery stops
-after three attempts.
+**F3** on the host shows the verified tick and hash, displayed tick, active
+cells, step time, round trip time and outgoing application bytes per second. Use
+`--record` on the host to save a full replay.
 
 ## Stream a local view
 
-Use `--stream` on **both** sides to try a smaller client. Start the host with
-
-```sh
-build/pixelfall --host 24680 --stream --record build/game.pfr
-```
-
-Then join from another terminal or computer with the host's IPv4 address.
-
-```sh
-build/pixelfall --join 127.0.0.1 24680 --stream
-```
-
-The host runs the usual physics and can replay its recording without `--stream`.
-A client downloads the area around its player, including two live tiles beyond
-the view on each side. One more ring of tiles waits in the cache. Travel to load
-new terrain and evict distant tiles. The minimap shows live and cached tiles and
-nearby players. **F3** shows incoming view bytes per second and the number of
-unconfirmed input samples.
+Streaming is automatic. Existing commands with `--stream` on either endpoint
+also work. A client downloads the area around its player, including two live
+tiles beyond the view on each side. One more ring of tiles waits in the cache.
+Travel to load new terrain and evict distant tiles. The minimap shows live and
+cached tiles and nearby players. **F3** shows incoming view bytes per second and
+the number of unconfirmed input samples.
 
 Movement, jumps and kicks respond locally for up to eight samples. During a
 short stall the preview holds there. After a second it falls back to the last
 confirmed pose. Pending brush strokes and cuts have a temporary tint. The host
 confirms edits, collisions, damage and moving props. A prediction can change
 when the next update arrives. The host normally sends 30 views per second and
-can skip views on a slow connection. A busy pool can use more bandwidth than the
-default command protocol. Run `make bench-stream` to compare both on the
-[same beam trace](docs/pixelfall-architecture.md#streaming-a-local-view).
-
-Use this mode for interactive rooms, including `--beam` on the host. The
-scripted `--beam-test` and `--regions` runs still use full replicas. The host
-still stores the fixed map. Procedural generation is future work.
+can skip views on a slow connection. A busy pool can use more bandwidth than a
+quiet area. Run `make bench-stream` to compare rates near and far from the
+[same breaking beam](docs/pixelfall-architecture.md#streaming-a-local-view).
 
 ## Break a burning beam
 
@@ -251,9 +224,9 @@ still work.
 Use `make run ARGS="--solo --beam-test"` to watch the read-only two-player
 script. It supplies both players' inputs and cannot be combined with `--demo`.
 
-For the 30-minute agreement test, use the same build on both machines. Run the
-host first. It waits for the first peer at tick zero. Later peers load a
-snapshot at the current tick.
+For the 30-minute streaming test, use the same build on both machines. Run the
+host first. It waits for the first peer at tick zero. Later peers load a local
+view at the current tick.
 
 ```sh
 build/pixelfall --host 24680 --beam-test --ticks 108000 --record build/beam.pfr
@@ -270,12 +243,10 @@ The host runs both scripted players even if a viewer leaves. For interactive
 play, use `--beam` on both sides. The host enables controls when the first peer
 joins. Add `--headless` on either side to skip rendering.
 
-Compare `tick=108000`, `digest`, the rolling `beam trace` over all ticks and the
-transfer counts. The trace and counts cover only locally simulated ticks. After
-a late join or checkpoint repair, compare the final tick and digest with the
-host. The collider and solver times are separate totals in milliseconds and will
-vary by machine. A digest mismatch or automatic checkpoint repair during the
-agreement test counts as a failure even if the final digests match.
+Check for `tick=108000` on both machines. Viewers report received bytes and
+confirmed actions. Only the host and replay compute a full-world digest, rolling
+`beam trace` and transfer counts. Compare those values to verify the recording.
+Collider and solver times will vary by machine.
 
 Replay the capture with `build/pixelfall --headless --replay build/beam.pfr`.
 The recording selects the scene. See the
@@ -289,16 +260,16 @@ runs a separate scripted test with distant rooms and page loading.
 
 Run `make run ARGS="--regions travel --ticks 1092"` to watch the five-player
 trace. Five scripted players split into groups of two and three, spread out to
-five rooms, leave fires behind and return. The camera follows one slot. The
-bottom bar shows the union of the players' footprints and the number of frozen
-pages. Press **F3** for timing and agreement metrics.
+five rooms, leave fires behind and return. The host sends each viewer a crop for
+its slot. The host’s bottom bar shows the union of the players' footprints and
+the number of frozen pages. Press **F3** for timing and agreement metrics.
 
 `make bench-regions` compares 840 ticks in one shared room and five separate
-rooms, then runs the split trace with a host and four independent peers on
-loopback. `make test-regions` runs the travel trace with one peer delayed by 100
-ms on its first cold load. Check `build/regions-split/` and
-`build/regions-travel/` for individual logs. Each process reports tick costs in
-microseconds and the time spent advancing abandoned rooms during grace.
+rooms, then runs the split trace with a host and four viewers on loopback.
+`make test-regions` runs the travel trace with a 100 ms delay on the host's
+first cold load. Check `build/regions-split/` and `build/regions-travel/` for
+individual logs. The host reports tick costs in microseconds and time spent
+advancing abandoned rooms during grace.
 
 To measure the target CPUs, start a host and run the second command on each of
 four peers with the host's address. Use the same build and route on all five.
@@ -309,11 +280,10 @@ build/pixelfall --host 24680 --headless --regions split --ticks 840
 build/pixelfall --join 192.168.1.20 24680 --headless --regions split
 ```
 
-The host waits for all four peers. Compare the final tick and digest, then check
-p99 on the slowest machine against 12 ms. Repeat with `travel` and 1,092 ticks
-on the host. Add `--delay-load` on one travel peer to exercise the load stall.
-These are read-only traces. They start at tick zero and do not support late
-joins or room recording. See the
+The host waits for all four peers. Check the final tick on each client and
+compare the host's p99 with the 12 ms target. Repeat with `travel` and 1,092
+ticks on the host. Add `--delay-load` to the travel host to exercise the load
+stall. These read-only traces do not support room recording. See the
 [measurements and scope](docs/pixelfall-architecture.md#five-player-trace).
 
 ## Record and replay
@@ -344,7 +314,7 @@ client watches without sending brush input.
 
 `--ticks N` stops at world tick N. A client joining after that tick reports an
 error. A headless solo run requires a tick limit. A headless host runs at 60 Hz.
-Add `--loss-test` to the host to suppress isolated and burst frame sends.
+Add `--loss-test` to the host to skip individual views and bursts of views.
 
 ## Development
 
@@ -360,55 +330,43 @@ check builds the viewer, checks formatting and spelling, runs linters and Git
 hooks, and runs these tests without a physical display or GPU.
 
 - `make test-unit` covers frame bytes, material movement and reactions, tile
-  seams, movement, digging, oil chains, input ordering, history, replay and the
-  hourglass. A player walks and jumps to the far edge, opens the cistern and
-  returns to the starting tank without taking damage. The test checks a late
-  join and a replay of the round trip. Activity tests cover overlapping views,
-  frozen props, water at a paused edge, delayed paint strokes, a row of rooted
-  trees and a late join during the countdown. The suite prints the gate trace
-  and compares all five players on the host, peer and replay for 250 ticks. It
-  checks the beam trace for 360 ticks and compares 5,000 ticks after restoring a
-  sleeping stack and a breaking beam. The checkpoint tests restore held,
-  sleeping and burning props in a separate world and reject incomplete or
-  inconsistent snapshots. A simulated link drops, reorders and duplicates live
-  batches during a five-player test with 100 props, paint and blood. After
-  repair the test checks the colors and hit masks against a full redraw.
-- The stream tests check eviction, stale cached tiles becoming live, skipped
-  updates during a fracture, movement prediction and rejection of incomplete
-  views. Network tests run a stream host with a delayed, lossy client and verify
-  the host recording. The window test pauses a stream host to check that a local
-  rock preview appears before the confirmed edit.
-- `make test-network` checks spectator recordings and recovery from missing
-  frames. A late peer joins after the first 600 ticks expire from the repair
-  buffer and verifies the final state over a delayed, lossy connection. The
-  recovery test corrupts a prop and the grid, stalls a connected peer beyond
-  history and checks recovery after a bad checkpoint. The suite also runs four
-  clients over [simulated Wi-Fi](#simulate-wi-fi) and checks their edits and
-  final digests against a headless replay.
+  seams, movement, digging, oil chains, input ordering, replay and the
+  hourglass. Stream tests compare live materials, textures, collision and
+  picking masks, avatars, kicks and grips against the host. They cover the
+  five-player gate release, beam fracture, prop tools, vertical flight, the
+  cistern trip, eviction, prediction, skipped views and malformed updates. Local
+  checkpoint tests cover sleeping, held and burning props. The solver tests
+  compare 5,000 ticks after restoring a sleeping stack and a breaking beam.
+- `make test-network` checks spectators, reconnects, late joins during a burn, a
+  stalled viewer, bounded queues and final view delivery. It runs four clients
+  over [simulated Wi-Fi](#simulate-wi-fi) and checks each player's actions
+  against a headless replay of the host recording.
+- `make test-regions` streams a five-player split and reunion with a delayed
+  cold load on the host.
 - `make test-window` checks the hourglass, automatic local sharing, toolbar
   edits, floating, flight, digging, edits after scrolling and resizing, edits at
   shutdown, demo controls and read-only playback under Xvfb with Lavapipe and
   Vulkan validation. It also checks a peer using Paint and Spray on a barrel and
   rock, pouring blood, planting a fir, placing a box, blocked placements, a
   third player joining and editing after placement, lifting a beam and placing a
-  boat. Inspect screenshots and logs in `build/`, including `room.png`,
-  `join.png`, `blocked.png`, `barrel.png`, `spray.png`, `paint.png`,
-  `blood-brush.png`, `join-fir.png`, `join-box.png`, `background.png`,
-  `background-water.png`, `background-grab.png`, `background-lift.png`,
-  `grab-ready.png`, `grab.png`, `boat-preview.png` and `replay-window.log`.
+  boat. It pauses a host to check the local rock preview before confirmation.
+  Inspect screenshots and logs in `build/`, including `room.png`, `join.png`,
+  `blocked.png`, `barrel.png`, `spray.png`, `paint.png`, `blood-brush.png`,
+  `join-fir.png`, `join-box.png`, `background.png`, `background-water.png`,
+  `background-grab.png`, `background-lift.png`, `grab-ready.png`, `grab.png`,
+  `boat-preview.png` and `replay-window.log`.
 - `make test-probe` compares the standalone
   [replication probe](docs/pixelfall-probe.c) with its expected digests.
 
 For longer checks run `make test-replay` (10,000 ticks replayed twice) and
-`make bench-room` (tile skipping versus full scans and commands versus
-compressed state). The room benchmark also drops 49 and 192 wooden boxes into
-water and oil and reports how many ticks exceed the 60 Hz budget.
-`make bench-textures` measures five-player brush strokes and 320 barrels at
-rest, sprayed, leaking or removed. It also cycles through every barrel size,
-checking that each batch releases its texture memory after removal. It compares
-each restored view with the host and reports tick time, live prop texture bytes
-and checkpoint sizes. `make probe` and `make bench` run the separate synthetic
-experiments.
+`make bench-room` (tile skipping versus full scans and full-map compression).
+The room benchmark also drops 49 and 192 wooden boxes into water and oil and
+reports how many ticks exceed the 60 Hz budget. `make bench-textures` measures
+five-player brush strokes and 320 barrels at rest, sprayed, leaking or removed.
+It also cycles through every barrel size, checking that each batch releases its
+texture memory after removal. It compares each restored view with the host and
+reports tick time, live prop texture bytes and checkpoint sizes. `make probe`
+and `make bench` run the separate synthetic experiments.
 
 See the [engineering practices](CONTRIBUTING.md), the
 [architecture and measurements](docs/pixelfall-architecture.md) and the

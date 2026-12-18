@@ -148,11 +148,6 @@ typedef struct {
     unsigned added, converted, removed, ejected, landed, spills;
 } Transfers;
 
-// Intermediate hashes from the last commit, for same-tick desync reports.
-typedef struct {
-    uint64_t activity, players, solver, masks, particles, rigid;
-} SimHashes;
-
 // Heap allocate. Cells (including queued blasts), activity, players, seed and tick persist.
 // Rebuild derived caches with sim_resume after loading into a staging world.
 typedef struct {
@@ -164,7 +159,6 @@ typedef struct {
     Transfers transfers;     // this tick, excluding movement and timer decrements
     Player players[PLAYERS];
     uint64_t seed, tick, digest;
-    SimHashes hashes;
     TileInfo tiles[TILES];
     int active;
     Activity activity;

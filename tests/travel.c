@@ -1,14 +1,14 @@
+#include "stream_check.h"
 #include "session.h"
 
 #include <assert.h>
 #include <stdlib.h>
 
-static const Record *step(Session *s, FILE *file, Input in) {
+static void step(Session *s, FILE *file, Input in) {
     assert(session_input(s, 0, in));
     assert(session_input(s, 1, (Input){.radius = 1}));
     const Record *r = session_seal(s);
     assert(r && session_save(s, file));
-    return r;
 }
 
 // Walk from the starting gate to the eastern dunes. Jump over the tank rims,
@@ -41,7 +41,7 @@ static unsigned cross_world(Session *s, FILE *file) {
 
 // Start from the far edge after opening the cistern. Jump up the quay,
 // over the house, up the quarry and back over the lake to the starting tank.
-static void return_home(Session *s, FILE *file, unsigned action) {
+static void return_home(Session *s, FILE *file, unsigned action, TestStream *link) {
     const int jumps[] = {3180, 2560, 1936, 1896, 1490, 1452, 1414, 1376, 1338, 1300, 992,
                          944,  896,  848,  800,  752,  704,  644,  500,  459,  419};
     unsigned next = 0;
@@ -56,6 +56,8 @@ static void return_home(Session *s, FILE *file, unsigned action) {
             ++next;
         }
         step(s, file, in);
+        if (i % 2 == 0)
+            stream_check(link, s, 0);
         int left = session_camera(session_view(s, UINT64_MAX), 0).left;
         assert(left <= last && left >= last - 2);
         last = left;
@@ -70,6 +72,8 @@ static void return_home(Session *s, FILE *file, unsigned action) {
 
 int main(void) {
     Session *host = malloc(sizeof *host), *peer = malloc(sizeof *peer);
+    TestStream *link = calloc(1, sizeof *link);
+    assert(link);
     FILE *file = tmpfile();
     assert(host && peer && file);
     session_init(host, ROOM_SEED);
@@ -81,29 +85,26 @@ int main(void) {
     step(host, file, (Input){3060, SURFACE_Y + 350, PAINT, 3, ++action, 0});
     step(host, file, (Input){3140, SURFACE_Y + 262, SPAWN_BOX, 6, ++action, 0});
     assert(sim_marked(&host->world.prop_tiles, sim_tile(3140, SURFACE_Y + 262)));
-    size_t size;
-    uint8_t *data = session_checkpoint(host, &size);
-    assert(data && session_join(peer, data, size));
-    free(data);
-    const Snapshot *v = session_view(peer, UINT64_MAX);
-    assert(session_texel(v, 3060, SURFACE_Y + 350) == BRUSH_INK &&
-           rigid_marked(v->overlay.pickable, 3140, SURFACE_Y + 262));
-    assert(session_camera(v, 1).left == 334 - VIEW_W / 2);
-    assert(session_camera(v, 0).left == ROOM_W - PLAYER_W / 2 - VIEW_W / 2);
+    const StreamView *v = stream_check(link, host, 0);
+    const StreamTile *paint = &v->tiles[stream_index(3060 / TILE, (SURFACE_Y + 350) / TILE)];
+    assert(paint->texels[sim_index(3060, SURFACE_Y + 350)] == BRUSH_INK);
+    const StreamTile *box = &v->tiles[stream_index(3140 / TILE, (SURFACE_Y + 262) / TILE)];
+    assert(box->pickable[(SURFACE_Y + 262) % TILE] & (UINT64_C(1) << (3140 % TILE)));
+    assert(!v->state.players[1].spawned);
+    assert(session_follow(&v->state.players[0]).left == ROOM_W - PLAYER_W / 2 - VIEW_W / 2);
 
     // Break the cistern plug and keep the western player at spawn.
     for (int i = 0; i < 40; ++i) {
         Input in = i ? (Input){.radius = 1} : (Input){2880, SURFACE_Y + 197, CUT, 10, ++action, 0};
-        const Record *r = step(host, file, in);
-        assert(session_receive(peer, r->bytes, r->bytes[0] + 9) && session_advance(peer));
-        assert(host->world.digest == peer->world.digest);
+        step(host, file, in);
+        stream_check(link, host, 0);
     }
-    assert(sim_at(&peer->world, 2880, SURFACE_Y + 217) == WATER);
-    return_home(host, file, action);
+    const StreamTile *water = &v->tiles[stream_index(2880 / TILE, (SURFACE_Y + 217) / TILE)];
+    assert(water->cells[sim_index(2880, SURFACE_Y + 217)] == WATER);
+    return_home(host, file, action, link);
+    assert(!stream_contains(v->state.cached, 3060 / TILE, (SURFACE_Y + 350) / TILE));
     assert(session_finish(file));
     rewind(file);
-    rigid_close(&peer->world);
-    session_init(peer, ROOM_SEED);
     assert(session_header(peer, file, false));
     bool done = false;
     while (!done)
@@ -113,6 +114,7 @@ int main(void) {
     fclose(file);
     rigid_close(&peer->world);
     rigid_close(&host->world);
+    free(link);
     free(peer);
     free(host);
     return 0;

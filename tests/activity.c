@@ -1,3 +1,4 @@
+#include "stream_check.h"
 #include "session.h"
 
 #include <assert.h>
@@ -19,17 +20,21 @@ static void advance(Session *s, Session *peer, bool second) {
     assert(session_input(s, 0, idle));
     if (second)
         assert(session_input(s, 1, idle));
-    const Record *r = session_seal(s);
-    assert(r);
+    if (peer)
+        memcpy(peer->controls, s->controls, sizeof s->controls);
+    assert(session_seal(s));
     if (peer) {
-        assert(session_receive(peer, r->bytes, r->bytes[0] + 9));
-        assert(session_advance(peer) && peer->world.digest == s->world.digest);
+        assert(session_seal(peer) && peer->world.digest == s->world.digest);
         const Snapshot *a = session_view(s, UINT64_MAX), *b = session_view(peer, UINT64_MAX);
         assert(!memcmp(&a->active_tiles, &b->active_tiles, sizeof(TileSet)));
     }
 }
 
 static void join(Session *s, Session *peer) {
+    TestStream *link = calloc(1, sizeof *link);
+    assert(link);
+    stream_check(link, s, 0);
+    free(link);
     size_t n;
     uint8_t *data = session_checkpoint(s, &n);
     assert(data && session_join(peer, data, n));
@@ -223,8 +228,8 @@ static void forest(Session *s, Session *peer) {
     join(s, peer);
     int trees = rigid_stats(w).bodies;
     assert(session_input(s, 0, (Input){first, 85, ERASE, 3, 1, 0}));
-    const Record *r = session_seal(s);
-    assert(r && session_receive(peer, r->bytes, r->bytes[0] + 9) && session_advance(peer));
+    memcpy(peer->controls, s->controls, sizeof s->controls);
+    assert(session_seal(s) && session_seal(peer));
     assert(w->digest == peer->world.digest);
     assert(active(w, first + TILE, 20));
     assert(!active(w, first + 4 * TILE, 20));
@@ -259,8 +264,8 @@ static void vertical_split(Session *s, Session *peer) {
     assert(!active(w, 3160, 0) && active(w, 3160, ROOM_H - 1));
     assert(!sim_marked(&w->work.scanned, sim_tile(3160, 550)));
     assert(session_input(s, 0, (Input){3160, 180, BUILD_ROCK, 1, 1, 0}));
-    const Record *r = session_seal(s);
-    assert(r && session_receive(peer, r->bytes, r->bytes[0] + 9) && session_advance(peer));
+    memcpy(peer->controls, s->controls, sizeof s->controls);
+    assert(session_seal(s) && session_seal(peer));
     assert(w->digest == peer->world.digest && sim_at(w, 3160, 180) == ROCK);
     assert(active(w, 3160, 180) && !active(w, 3160, 550));
     w->players[0].y = peer->world.players[0].y = 550 * SUBCELL;

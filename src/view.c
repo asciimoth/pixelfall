@@ -1027,7 +1027,7 @@ static void follow(View *v, const Stats *stats, const StreamView *local) {
         v->camera_left += (target.left - v->camera_left) * weight;
         v->camera_top += (target.top - v->camera_top) * weight;
     }
-    if (local) {
+    if (local && stats->slot >= 0) {
         // After a long network stall the eased view could lag far behind
         // the new cache. Leave room for the tallest tool (an 80-cell fir).
         Camera c = session_follow(&local->state.players[stats->slot]);
@@ -1037,7 +1037,8 @@ static void follow(View *v, const Stats *stats, const StreamView *local) {
     v->camera_time = now;
     v->camera_slot = stats->slot;
     v->camera = (Camera){(int)SDL_round(v->camera_left), (int)SDL_round(v->camera_top)};
-    v->sky_top = SKY_EXTRA + (stats->footprint ? SKY_TOP : v->camera.top / 2);
+    bool station = stats->footprint || (local && local->station);
+    v->sky_top = SKY_EXTRA + (station ? SKY_TOP : v->camera.top / 2);
 }
 
 // A translucent stamp gives feedback before a round trip. Do not change
@@ -1079,12 +1080,13 @@ static void pending_edits(View *v, const Picture *s, int slot) {
 static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     SDL_Renderer *r = v->renderer;
     follow(v, stats, s->local);
-    v->map_visible = !v->hide_map && !stats->footprint && (!stats->waiting || stats->verified);
-    bool in_room = !stats->recovering && pointer_target(v, &held);
+    bool station = stats->footprint || (s->local && s->local->station);
+    v->map_visible = !v->hide_map && !station && (!stats->waiting || stats->verified);
+    bool in_room = pointer_target(v, &held);
     Input in = held;
     if (in.tool == IDLE)
         in.tool = selected(v);
-    bool picking = !stats->recovering && stats->slot >= 0 && in.tool == GRAB;
+    bool picking = stats->slot >= 0 && in.tool == GRAB;
     bool ready = picking && in_room && sample(s, in.x, in.y).pickable;
     for (int y = v->camera.top; y < v->camera.top + VIEW_H; ++y)
         for (int x = v->camera.left; x < v->camera.left + VIEW_W; ++x) {
@@ -1098,7 +1100,7 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
             if (c >= FIRE)
                 flames(v, s, x, y);
         }
-    if (s->local)
+    if (s->local && stats->slot >= 0)
         pending_edits(v, s, stats->slot);
     if ((in.tool == SPRAY || in.tool == PAINT) && stats->slot >= 0 && in_room)
         paint_preview(v, s, in);
@@ -1184,10 +1186,9 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     }
     color(r, stats->waiting ? 0xffc662 : 0x99abc9);
     SDL_RenderDebugText(r, 536, 6,
-                        stats->recovering  ? "RESYNCING..."
-                        : stats->waiting   ? "WAITING..."
-                        : stats->footprint ? "F3  METRICS"
-                                           : "M MAP F3 HUD");
+                        stats->waiting ? "WAITING..."
+                        : station      ? "F3  METRICS"
+                                       : "M MAP F3 HUD");
     if (!stats->footprint && (stats->slot >= 0 || (s->full && sim_count(&s->full->active_tiles))))
         draw_positions(r, s, v->camera.left);
     if (stats->slot >= 0) {
@@ -1233,13 +1234,11 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
             return SDL_RenderPresent(r);
         }
         SDL_RenderDebugTextFormat(r, 8, top + 4,
-                                  "HOST %" PRIu64 "  VERIFIED %" PRIu64 "  VIEW %" PRIu64
-                                  "  HASH %016" PRIx64,
-                                  stats->latest, stats->verified, s->frame.tick, stats->digest);
+                                  "VERIFIED %" PRIu64 "  VIEW %" PRIu64 "  HASH %016" PRIx64,
+                                  stats->verified, s->frame.tick, stats->digest);
         SDL_RenderDebugTextFormat(
-            r, 8, top + 17,
-            "ACTIVE CELLS %d  STEP %u us  RTT %u ms  MISSED %" PRIu64 "  TX %" PRIu64 " B/s",
-            s->full->active_cells, stats->step_us, stats->rtt, stats->misses, stats->bytes_sec);
+            r, 8, top + 17, "ACTIVE CELLS %d  STEP %u us  RTT %u ms  TX %" PRIu64 " B/s",
+            s->full->active_cells, stats->step_us, stats->rtt, stats->bytes_sec);
         if (!stats->footprint) {
             unsigned count = sim_count(&s->full->active_tiles);
             SDL_RenderDebugTextFormat(
@@ -1274,16 +1273,20 @@ bool view_stream(View *v, const StreamView *stream, const Prediction *pending, I
     const StreamState *s = &stream->state;
     Player players_here[PLAYERS];
     SDL_memcpy(players_here, s->players, sizeof players_here);
-    StreamPreview preview = stream_predict(stream, stats->slot, pending);
-    players_here[stats->slot] = preview.player;
+    StreamPreview preview = {0};
     Stats local = *stats;
-    local.camera = session_follow(&players_here[stats->slot]);
+
     Picture picture = {.local = stream,
                        .preview = &preview,
                        .frame = s->frame,
                        .players = players_here,
                        .kicks = s->kicks,
                        .grips = s->grips};
+    if (stats->slot < 0)
+        return draw(v, &picture, held, stats);
+    preview = stream_predict(stream, stats->slot, pending);
+    players_here[stats->slot] = preview.player;
+    local.camera = session_follow(&preview.player);
     // The host expires held input after a short gap. The local avatar and
     // its map marker remain present while the connection catches up.
     Input *input = &picture.frame.slots[stats->slot];

@@ -1,3 +1,4 @@
+#include "stream_check.h"
 #include "session.h"
 #include "player.h"
 
@@ -51,6 +52,8 @@ static void compare(const Observation *expected, const Session *s) {
 int main(void) {
     Session *host = malloc(sizeof *host), *peer = malloc(sizeof *peer);
     Observation *trace = calloc(TICKS + 1, sizeof *trace);
+    TestStream *link = calloc(1, sizeof *link);
+    assert(link);
     FILE *file = tmpfile();
     assert(host && peer && file && trace);
     session_init(host, ROOM_SEED);
@@ -67,9 +70,8 @@ int main(void) {
         }
         const Record *r = session_seal(host);
         assert(r && session_save(host, file));
-        assert(session_receive(peer, r->bytes, r->bytes[0] + 9) && session_advance(peer));
+        stream_check(link, host, 1);
         trace[t] = observe(host);
-        compare(&trace[t], peer);
         if (trace[t].released >= 0 && !release)
             release = t;
         if (trace[t].water > trace[peak].water)
@@ -96,6 +98,7 @@ int main(void) {
     rigid_close(&peer->world);
     rigid_close(&host->world);
     free(trace);
+    free(link);
     free(peer);
     free(host);
     return 0;

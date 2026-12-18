@@ -50,7 +50,7 @@ build/room build/textures build/stream: build/%: experiments/%.c $(CORE) $(HEADE
 bench-stream: build/stream ## Compare per-client traffic near and far from a breaking beam
 	./$<
 
-bench-room: build/room ## Compare simulation and replication methods on identical edits
+bench-room: build/room ## Compare tile and full scans and measure full-map compression
 	./$<
 
 bench-textures: build/textures ## Measure drawing, prop storage and late joins
@@ -80,7 +80,7 @@ bench-regions: build/pixelfall ## Compare five players together and apart, then 
 	./$< --regions split --headless --ticks 840
 	timeout 45s bash tests/regions.sh ./$< split 840
 
-test-regions: build/pixelfall ## Split and reunite five ENet replicas with a delayed cold load
+test-regions: build/pixelfall ## Split and reunite five players over streaming ENet with a delayed cold load
 	timeout 45s bash tests/regions.sh ./$< travel 1092
 
 test-window: build/pixelfall ## Test Vulkan presentation and shutdown under Xvfb

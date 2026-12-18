@@ -12,7 +12,9 @@ enum {
 _Static_assert(sizeof(StreamTile) == 2 * PIXELS + 4 * MASK, "packed tile planes");
 _Static_assert(HEADER + PLAYERS * ACTOR <= 256, "stream header allowance");
 
-static TileRect area(const Player *player, int tiles) {
+static TileRect area(const StreamView *base, const Player *player, int tiles) {
+    if (base->station)
+        return (TileRect){0, 0, VIEW_W / TILE, VIEW_H / TILE};
     Camera c = session_follow(player);
     int margin = tiles * TILE;
     return sim_rect(c.left - margin, c.top - margin, c.left + VIEW_W + margin - 1,
@@ -35,8 +37,8 @@ static size_t actors(const Snapshot *v, int slot, TileRect live, uint8_t *data) 
     for (int i = 0; i < PLAYERS; ++i) {
         const Player *p = &v->players[i];
         Input in = v->frame.slots[i];
-        bool avatar =
-            i == slot || (in.radius && p->spawned && nearby(live, p->x / SUBCELL, p->y / SUBCELL));
+        bool avatar = i == slot || (in.radius && p->spawned && p->x >= 0 && p->y >= 0 &&
+                                    nearby(live, p->x / SUBCELL, p->y / SUBCELL));
         bool cursor = in.radius && !(in.controls & HIDE_CURSOR) && nearby(live, in.x, in.y);
         GripPose grip = v->grips[i];
         if (!grip.id || !nearby(live, grip.x, grip.y))
@@ -148,8 +150,8 @@ size_t stream_write(StreamView *base, const Snapshot *view, int slot, uint32_t a
         (s->cached.right && view->frame.tick <= s->frame.tick) || sample < s->sample ||
         accepted < s->accepted || accepted > sample)
         return 0;
-    TileRect live = area(&view->players[slot], STREAM_MARGIN);
-    TileRect cached = area(&view->players[slot], STREAM_MARGIN + 1);
+    TileRect live = area(base, &view->players[slot], STREAM_MARGIN);
+    TileRect cached = area(base, &view->players[slot], STREAM_MARGIN + 1);
     frame_put(data, baseline(s), 8);
     frame_put(data + 8, view->frame.tick, 8);
     frame_put(data + 16, accepted, 4);
@@ -216,8 +218,8 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
         }
 
     // Validate all plane lengths before changing even the first cache slot.
-    next.live = area(&next.players[slot], STREAM_MARGIN);
-    next.cached = area(&next.players[slot], STREAM_MARGIN + 1);
+    next.live = area(base, &next.players[slot], STREAM_MARGIN);
+    next.cached = area(base, &next.players[slot], STREAM_MARGIN + 1);
     const uint8_t *updates[STREAM_TILES] = {0};
     for (int y = next.cached.top; y < next.cached.bottom; ++y)
         for (int x = next.cached.left; x < next.cached.right; ++x) {
