@@ -420,6 +420,7 @@ void sim_spawn(World *w, int slot, bool station) {
     Origin center = sim_spawn_center(slot);
     player->x = (center.x - PLAYER_W / 2 - w->origin.x) * SUBCELL;
     player->y = (center.y - PLAYER_H / 2 - (station ? SURFACE_Y : 0) - w->origin.y) * SUBCELL;
+    player->vy = 0;
     player->spawned = true;
 }
 
@@ -1190,6 +1191,11 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     // A station's right wall needs a collider in the adjacent tile.
     if (station)
         sim_include(&w->blocked, sim_rect(STATION_W + TILE, 0, ROOM_W - 1, ROOM_H - 1));
+    // Frontier windows already placed returning players during partitioning.
+    if (!w->endless)
+        for (int i = 0; i < PLAYERS; ++i)
+            if (frame->slots[i].tool == RETURN_TO_SPAWN && !(external & (1u << i)))
+                sim_spawn(w, i, station);
     if (w->activity.limited && !activate(w, frame, neighbors))
         return false;
     detonate(w, full_scan);

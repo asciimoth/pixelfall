@@ -11,7 +11,7 @@
 enum Channel { CONTROL, INPUT, CHANNELS };
 enum Message { HELLO, SAMPLE, END, WINDOW, WINDOW_ACK };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK };
-enum { PROTOCOL = 24, HELLO_BYTES = 18 };
+enum { PROTOCOL = 25, HELLO_BYTES = 18 };
 
 static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *data, size_t size) {
     bool reliable = channel == CONTROL;

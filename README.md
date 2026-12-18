@@ -53,6 +53,8 @@ surface. Use **A** and **D** to move, **W** to jump from land or water, and
 float up again. You can walk up and down sand slopes and tilted props one cell
 at a time.
 
+Press **R** to return to your starting spot in the western tank.
+
 To travel east, jump out of the starting tank onto its right rim. Jump across
 the stone ledge to the next tank and follow the descending steps to the bridge.
 On the way back, jump from the bridge onto the lowest step and work your way up.

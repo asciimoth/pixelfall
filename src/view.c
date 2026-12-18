@@ -401,6 +401,9 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             case SDL_SCANCODE_F:
                 action.tool = TOGGLE_FLIGHT;
                 break;
+            case SDL_SCANCODE_R:
+                action.tool = RETURN_TO_SPAWN;
+                break;
             default:
                 continue;
             }

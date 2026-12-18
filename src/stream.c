@@ -288,6 +288,8 @@ StreamPreview stream_predict(const StreamView *view, int slot, const Prediction 
         Input in = pending->inputs[seq % STREAM_HISTORY];
         if (in.action && in.action <= action)
             in.tool = IDLE;
+        else if (in.tool == RETURN_TO_SPAWN)
+            break; // The destination can be outside the streamed collision field.
         else if (in.action)
             action = in.action;
         int64_t x = (int64_t)in.x - s->origin.x, y = (int64_t)in.y - s->origin.y;

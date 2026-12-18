@@ -409,12 +409,23 @@ static void replay(Session *s) {
     assert(frontier_world(s, 1) != w);
     assert(x_at(w, 0) < 0 && y_at(w, 0) < 0);
     assert(sim_at(w, -240 - w->origin.x, -120 - w->origin.y) == ROCK);
-    for (int i = 0; i < 200; ++i) {
-        assert(session_input(s, 1, (Input){.radius = 1}));
-        step(s, 0, (Input){.radius = 1, .controls = MOVE_DOWN});
+    assert(session_input(s, 1, (Input){.radius = 1}));
+    Input home = {-240, -120, RETURN_TO_SPAWN, 1, 3, HIDE_CURSOR};
+    step(s, 0, home);
+    assert(session_save(s, file));
+    assert(frontier_world(s, 1) == w);
+    Origin spawn = sim_spawn_center(0);
+    assert(x_at(w, 0) == spawn.x - PLAYER_W / 2);
+    assert(y_at(w, 0) == spawn.y - PLAYER_H / 2);
+    assert(w->players[0].flying && !w->players[0].vy);
+    assert(x_at(w, 1) == sim_spawn_center(1).x - PLAYER_W / 2);
+    // A retried key press carries new movement without teleporting again.
+    home.controls |= MOVE_UP;
+    for (int i = 0; i < LOAD_TICKS + 2; ++i) {
+        step(s, 0, home);
         assert(session_save(s, file));
     }
-    assert(frontier_world(s, 1) == w);
+    assert(y_at(w, 0) < spawn.y - PLAYER_H / 2);
     assert(session_finish(file));
     uint64_t digest = w->digest;
     session_close(s);

@@ -270,7 +270,8 @@ static Input local_input(Input in, Origin origin, bool external) {
     // movement and avatar actions, never redirect a stamp to the new origin.
     in.x = in.y = 0;
     in.controls = (in.controls & MOVEMENT) | HIDE_CURSOR;
-    if (in.tool != TOGGLE_FLIGHT && in.tool != KICK && in.tool != DIG && in.tool != JUMP) {
+    if (in.tool != TOGGLE_FLIGHT && in.tool != KICK && in.tool != DIG && in.tool != JUMP &&
+        in.tool != RETURN_TO_SPAWN) {
         in.tool = IDLE;
         in.action = 0;
     }
@@ -307,9 +308,10 @@ static bool arrange(Session *s, const Frame *frame) {
             previous[i].x += w->origin.x;
             previous[i].y += w->origin.y;
         }
-        Origin center = p.spawned ? (Origin){w->origin.x + p.x / SUBCELL + PLAYER_W / 2,
-                                             w->origin.y + p.y / SUBCELL + PLAYER_H / 2}
-                                  : sim_spawn_center(i);
+        Origin center = sim_spawn_center(i);
+        if (p.spawned && frame->slots[i].tool != RETURN_TO_SPAWN)
+            center = (Origin){w->origin.x + p.x / SUBCELL + PLAYER_W / 2,
+                              w->origin.y + p.y / SUBCELL + PLAYER_H / 2};
         positions[i] = regions_tile(center.x, center.y);
     }
     if (!slots)
@@ -375,9 +377,10 @@ static bool arrange(Session *s, const Frame *frame) {
                 w->previous[i] = local_input(previous[i], w->origin, !owner);
             if (!owner)
                 continue;
-            if (!players[i].spawned)
+            if (!players[i].spawned || frame->slots[i].tool == RETURN_TO_SPAWN) {
+                w->players[i] = players[i];
                 sim_spawn(w, i, false);
-            else if (move[j]) {
+            } else if (move[j]) {
                 Player p = players[i];
                 p.x += (origins[i].x - w->origin.x) * SUBCELL;
                 p.y += (origins[i].y - w->origin.y) * SUBCELL;
