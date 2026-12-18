@@ -1,5 +1,6 @@
 #include "session.h"
 #include "checkpoint.h"
+#include "frontier.h"
 #include "regions.h"
 #include "rigid.h"
 
@@ -14,6 +15,26 @@ KickPose session_kick(KickPose previous, Input input, bool facing_left) {
         return (KickPose){0};
     --previous.ticks_left;
     return previous;
+}
+
+void session_capture(const World *w, Snapshot *v, const Snapshot *previous, TileSet *pending) {
+    v->origin = w->origin;
+    v->neighbor_count = 0;
+    v->active_tiles = sim_active_tiles(w);
+    v->loaded_tiles = (TileSet){0};
+    for (int t = 0; t < TILES; ++t)
+        if (!w->activity.wait[t])
+            sim_mark(&v->loaded_tiles, t);
+    v->active_cells = w->active;
+    *pending = rigid_refresh(w, v->cells, &v->overlay, pending);
+    v->frame.tick = w->tick;
+    memcpy(v->frame.slots, w->previous, sizeof w->previous);
+    for (int i = 0; i < PLAYERS; ++i) {
+        v->grips[i].id = rigid_grip(w, i, &v->grips[i].x, &v->grips[i].y);
+        KickPose pose = previous ? previous->kicks[i] : (KickPose){0};
+        v->kicks[i] = session_kick(pose, v->frame.slots[i], w->players[i].facing_left);
+    }
+    memcpy(v->players, w->players, sizeof v->players);
 }
 
 static void publish(Session *s, const Frame *frame) {
@@ -31,26 +52,15 @@ static void publish(Session *s, const Frame *frame) {
         return;
     }
     const Snapshot *previous = frame->tick > s->start ? &s->views[s->verified % (DELAY + 1)] : NULL;
-    v->active_tiles = sim_active_tiles(&s->world);
-    v->loaded_tiles = (TileSet){0};
-    for (int t = 0; t < TILES; ++t)
-        if (!s->world.activity.wait[t])
-            sim_mark(&v->loaded_tiles, t);
-    v->active_cells = s->world.active;
     // Each delayed view keeps its own stale tiles. Reuse never writes into
     // the other verified views.
     for (int i = 0; i <= DELAY; ++i)
         for (int j = 0; j < TILE_WORDS; ++j)
             s->pending[i].words[j] |= s->world.redraw.words[j];
     s->world.redraw = (TileSet){0};
-    s->pending[slot] = rigid_refresh(&s->world, v->cells, &v->overlay, &s->pending[slot]);
-    for (int i = 0; i < PLAYERS; ++i) {
-        v->grips[i].id = rigid_grip(&s->world, i, &v->grips[i].x, &v->grips[i].y);
-        KickPose pose = previous ? previous->kicks[i] : (KickPose){0};
-        v->kicks[i] = session_kick(pose, frame->slots[i], s->world.players[i].facing_left);
-    }
-    memcpy(v->players, s->world.players, sizeof v->players);
-    v->frame = *frame;
+    session_capture(&s->world, v, previous, &s->pending[slot]);
+    if (s->frontier)
+        frontier_publish(s, v);
     s->verified = frame->tick;
 }
 
@@ -68,8 +78,15 @@ void session_start(Session *s) {
     publish(s, &completed);
 }
 
+void session_close(Session *s) {
+    frontier_close(s);
+    regions_close(s);
+    rigid_close(&s->world);
+}
+
 void session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode) {
     s->headless = headless;
+    s->frontier = NULL;
     s->regions = NULL;
     sim_init_room(&s->world, seed, mode);
     session_start(s);
@@ -134,7 +151,7 @@ Camera session_camera(const Snapshot *view, int slot) {
     // A recording from a headless host can have only remote players.
     if (slot == -1)
         for (slot = 0; slot < PLAYERS; ++slot)
-            if (view->frame.slots[slot].radius)
+            if (view->frame.slots[slot].radius && view->players[slot].spawned)
                 break;
     return session_follow((unsigned)slot < PLAYERS ? &view->players[slot] : NULL);
 }
@@ -146,8 +163,69 @@ Camera session_follow(const Player *p) {
                     p->y / SUBCELL + PLAYER_H / 2 - VIEW_H / 2};
 }
 
+static Minimap map_layer(const Frame *frame, const Player players[PLAYERS], TileSet active,
+                         TileSet loaded) {
+    Minimap map = {.active = active, .loaded = loaded};
+    for (int i = 0; i < PLAYERS; ++i) {
+        if (!frame->slots[i].radius || !players[i].spawned)
+            continue;
+        map.slots |= 1u << i;
+        map.centers[i] =
+            (Origin){players[i].x / SUBCELL + PLAYER_W / 2, players[i].y / SUBCELL + PLAYER_H / 2};
+    }
+    return map;
+}
+
+void session_add_neighbor(Snapshot *host, const Snapshot *v) {
+    Minimap map = map_layer(&v->frame, v->players, v->active_tiles, v->loaded_tiles);
+    host->neighbors[host->neighbor_count++] = (MapLayer){v->origin, map};
+}
+
+static void project(Minimap *chart, const Minimap *layer, int64_t dx, int64_t dy) {
+    // Include centers up to half a viewport beyond the chart for clipped outlines.
+    if (dx < -ROOM_W - VIEW_W / 2 || dx > ROOM_W + VIEW_W / 2 || dy < -ROOM_H - VIEW_H / 2 ||
+        dy > ROOM_H + VIEW_H / 2)
+        return;
+    for (int i = 0; i < PLAYERS; ++i) {
+        if (!(layer->slots & (1u << i)))
+            continue;
+        chart->slots |= 1u << i;
+        chart->centers[i] = (Origin){layer->centers[i].x + dx, layer->centers[i].y + dy};
+    }
+    for (int word = 0; word < TILE_WORDS; ++word) {
+        WorkSet installed = layer->loaded.words[word];
+        while (installed) {
+            int t = 64 * word + work_pop(&installed);
+            int x = t % COLS + dx / TILE, y = t / COLS + dy / TILE;
+            if ((unsigned)x >= COLS || (unsigned)y >= ROWS)
+                continue;
+            sim_mark(&chart->loaded, y * COLS + x);
+            if (sim_marked(&layer->active, t))
+                sim_mark(&chart->active, y * COLS + x);
+        }
+    }
+}
+
+Minimap session_local_map(const Frame *frame, const Player players[PLAYERS], TileSet active,
+                          TileSet loaded, Camera chart) {
+    Minimap map = {0}, layer = map_layer(frame, players, active, loaded);
+    project(&map, &layer, -chart.left, -chart.top);
+    return map;
+}
+
+Minimap session_minimap(const Snapshot *v, Camera chart) {
+    Minimap map = session_local_map(&v->frame, v->players, v->active_tiles, v->loaded_tiles, chart);
+    for (int i = 0; i < v->neighbor_count; ++i) {
+        const MapLayer *layer = &v->neighbors[i];
+        project(&map, &layer->map, (int64_t)layer->origin.x - v->origin.x - chart.left,
+                (int64_t)layer->origin.y - v->origin.y - chart.top);
+    }
+    return map;
+}
+
 bool session_input(Session *s, int slot, Input input) {
-    if ((unsigned)slot >= PLAYERS || !input.radius || !frame_valid_slot(input))
+    if ((unsigned)slot >= PLAYERS || !input.radius ||
+        !(s->frontier ? frame_valid_slot(input) : frame_local_slot(input)))
         return false;
     Control *c = &s->controls[slot];
     if (input.action) {
@@ -182,7 +260,9 @@ static bool advance(Session *s, Record *record, bool host, const uint8_t hashes[
     Frame f;
     uint8_t *data = record->bytes;
     if (data[0] > FRAME_BYTES || !frame_decode(&f, data + 1, data[0]) ||
-        !(s->regions ? regions_step(s, &f, false) : sim_step(&s->world, &f, false)))
+        !(s->regions    ? regions_step(s, &f, false)
+          : s->frontier ? frontier_step(s, &f)
+                        : sim_step(&s->world, &f, false)))
         return false;
     uint8_t *hash = data + 1 + data[0];
     if (host)
@@ -237,7 +317,11 @@ const Record *session_seal(Session *s) {
             c->latest.action = 0;
             c->latest.controls &= ~BACKGROUND_PROP;
             // Keep the brush down across retries until release or the sample timeout.
-            if (c->latest.tool != PAINT && !rigid_resume_drag(&s->world, i, &c->latest))
+            if (c->latest.tool == PAINT)
+                continue;
+            bool held = s->frontier ? frontier_resume_drag(s, i, &c->latest)
+                                    : rigid_resume_drag(&s->world, i, &c->latest);
+            if (!held)
                 c->latest.tool = IDLE;
         }
     }
@@ -245,7 +329,7 @@ const Record *session_seal(Session *s) {
 }
 
 uint8_t *session_checkpoint(const Session *s, size_t *size) {
-    if (s->regions || !s->world.tick || s->verified != s->world.tick) {
+    if (s->regions || s->frontier || !s->world.tick || s->verified != s->world.tick) {
         *size = 0;
         return NULL;
     }
@@ -257,7 +341,7 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
 }
 
 JoinResult session_join_until(Session *s, const uint8_t *data, size_t size, uint64_t limit) {
-    if (s->regions || size > CHECKPOINT_LIMIT)
+    if (s->regions || s->frontier || size > CHECKPOINT_LIMIT)
         return JOIN_INVALID;
     World *staged =
         checkpoint_decode(data, size, s->world.seed, s->verified, s->world.rigid != NULL);
@@ -283,8 +367,8 @@ JoinResult session_join_until(Session *s, const uint8_t *data, size_t size, uint
 bool session_header(Session *s, FILE *file, bool write) {
     if (s->regions)
         return false;
-    // Low bit selects the beam, upper bits select the deterministic load schedule.
-    uint8_t scene = 2 * s->world.activity.mode + (s->world.rigid != NULL);
+    // Bit 7 selects signed world coordinates, bit 0 the beam, bits 1-6 the load schedule.
+    uint8_t scene = 2 * s->world.activity.mode + (s->world.rigid != NULL) + (s->frontier ? 128 : 0);
     uint8_t header[28] = {'P', 'F', 'R', scene};
     frame_put(header + 4, sim_fingerprint(), 8);
     frame_put(header + 12, s->world.seed, 8);
@@ -293,11 +377,13 @@ bool session_header(Session *s, FILE *file, bool write) {
         return !s->world.tick && fwrite(header, 1, sizeof header, file) == sizeof header;
     uint8_t read[sizeof header];
     if (fread(read, 1, sizeof read, file) != sizeof read || memcmp(header, read, 3) ||
-        read[3] / 2 > SLOW_CHUNKS || memcmp(header + 4, read + 4, 8))
+        (read[3] & 127) / 2 > SLOW_CHUNKS || memcmp(header + 4, read + 4, 8))
         return false;
-    rigid_close(&s->world);
-    session_init_room(s, frame_get(read + 12, 8), s->headless, read[3] / 2);
+    session_close(s);
+    session_init_room(s, frame_get(read + 12, 8), s->headless, (read[3] & 127) / 2);
     if ((read[3] & 1) && !session_beam(s))
+        return false;
+    if ((read[3] & 128) && !frontier_open(s))
         return false;
     return s->world.digest == frame_get(read + 20, 8);
 }

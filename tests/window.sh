@@ -133,28 +133,25 @@ wait_for_frame "$peer" "$joined" build/join.png "
 # The spawn points project one pixel apart. Both markers should be readable,
 # with the host to the left and the joined player's viewport on top.
 wait_for_frame "$peer" "$joined" build/minimap-spawn.png '
-    p{984,102}.g > 0.95 && p{984,102}.r < 0.5 && p{988,102}.g < 0.1 &&
-    p{992,102}.r > 0.95 && p{992,102}.b > 0.7 && p{996,84}.r > 0.95 &&
-    p{974,66}.g < 0.25'
+    p{1104,114}.g > 0.95 && p{1104,114}.r < 0.5 && p{1108,114}.g < 0.1 &&
+    p{1112,114}.r > 0.95 && p{1112,114}.b > 0.7 && p{1116,96}.r > 0.95 &&
+    p{980,66}.g < 0.1'
 # The minimap intercepts clicks and cuts over terrain.
 xdotool mousemove --window "$joined" 1100 110 click 1 key space
 # W after a flight toggle is continuous movement, even before confirmation.
-# At the ceiling the player is centered, with the island near the lower edge.
-xdotool key f keydown w
-wait_for_frame "$peer" "$joined" build/ceiling.png '
-    p{636,414}.r > 0.95 && p{642,418}.g > 0.95 &&
-    p{872,734}.g > 0.75 && p{872,736}.g < 0.55'
-# At the ceiling the host is outside the live area. Check the local suit,
-# its outline, teal live tiles and the dark area beyond the cache.
+# Fly beyond the old ceiling. The scrolling map keeps the local suit
+# centered even after the host leaves its live rectangle.
+xdotool key f keydown w sleep 6.1 keyup w
+sleep 0.4
 wait_for_frame "$peer" "$joined" build/minimap-test.png '
-    p{990,58}.r > 0.95 && p{996,60}.r > 0.95 && p{990,76}.r > 0.95 &&
-    p{988,102}.g < 0.25 && p{996,84}.g > 0.5 && p{996,84}.g < 0.6 &&
-    p{974,66}.g > 0.5 && p{1081,66}.g < 0.25 && p{974,156}.g < 0.25'
+    p{636,414}.r > 0.95 && p{642,418}.g > 0.95 &&
+    (p{1110,112}.r > 0.95 || p{1110,114}.r > 0.95) &&
+    p{1093,109}.g > 0.5 && p{1093,109}.g < 0.6 && p{980,66}.g < 0.1'
 # Hide the map to reach the terrain behind it.
 xdotool key m
 wait_for_frame "$peer" "$joined" build/minimap-test-hidden.png 'p{952,52}.g < 0.3'
 # Descend to the gate, which stops flight. Wait for the stone rim to settle.
-xdotool keyup w keydown s
+xdotool keydown s
 wait_for_frame "$peer" "$joined" build/flight.png '
     p{636,414}.r > 0.95 && p{478,278}.r < 0.5 && p{478,280}.r > 0.55 &&
     p{582,442}.r > 0.55'
@@ -291,8 +288,11 @@ xdotool key m
 wait_for_frame "$peer" "$joined" build/minimap-resized.png '
     p{714,75}.g > 0.4 && p{724,170}.g > 0.5 && p{827,170}.g < 0.25'
 
-# Exit immediately after two taps. Both must be sealed and reach the peer.
-xdotool windowfocus "$window" mousemove --window "$window" 1168 "$((210 + host_dy))" key F3
+# Return focus to the host before testing two taps and an immediate exit.
+xdotool windowraise "$window" windowfocus --sync "$window" \
+    mousemove --window "$window" 1168 "$((210 + host_dy))" key F3
+sleep 0.1
+# Both taps must be sealed and reach the peer.
 xdotool key --delay 0 space mousedown 3 mouseup 3 key --delay 0 Escape
 wait "$pid"
 wait "$peer"
@@ -316,7 +316,10 @@ fi
 # and the rock painted after moving with the mouse button still down.
 peer=
 log=build/demo.log
-"$1" --solo --beam --demo --ticks 240 --record build/window.pfr >"$log" 2>&1 &
+# Allow the boat to settle after the software renderer has captured the
+# intermediate frames. Five seconds still includes exactly two demo cuts.
+demo_ticks=300
+"$1" --solo --beam --demo --ticks "$demo_ticks" --record build/window.pfr >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
 room_dx=28
@@ -370,7 +373,7 @@ room_frame "$pid" "$window" build/boat.png '
     p{1022+dx,178+dy}.r > 0.6 && p{1022+dx,178+dy}.g < 0.55 &&
     p{1068+dx,178+dy}.r < 0.55'
 wait "$pid"
-result=$(awk '/^tick=240 / {print $1, $2}' "$log")
+result=$(awk -v end="tick=$demo_ticks" '$1 == end {print $1, $2}' "$log")
 test -n "$result"
 # Six manual actions must leave both scheduled demo cuts intact.
 grep -q 'actions=8$' "$log"
@@ -391,31 +394,24 @@ if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
     exit 1
 fi
 
-# Fly diagonally up and west, then descend along the world edge. The player
-# stays centered with the exterior on the left. Edits in that space are ignored.
+# Fly diagonally into the western sky. Stamp rock at negative world X,
+# then cut it while hovering. The map should still follow the player.
 log=build/scroll.log
 "$1" --solo >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
 xdotool windowfocus "$window" mousemove --window "$window" 400 420
 wait_for_frame "$pid" "$window" build/scroll-start.png 'p{636,414}.g > 0.95'
-xdotool key f key 3 keydown w keydown a
-wait_for_frame "$pid" "$window" build/scroll-west.png 'p{2,34}.g > 0.95'
-xdotool keyup w keyup a
-wait_for_frame "$pid" "$window" build/scroll-edge.png '
-    p{636,414}.g > 0.95 && p{400,408}.g < 0.55 && p{2,34}.g > 0.95'
-xdotool click 1 key space mousemove --window "$window" 780 330 keydown s
-# The edge of the sand tray settles in the lower right while the player
-# continues to hover over the western edge of the terrain.
-wait_for_frame "$pid" "$window" build/scroll-down.png '
-    p{848,532}.r > 0.8 && p{848,532}.b < 0.65'
-xdotool keyup s
-sleep 0.35
-xdotool click 1 mousemove --window "$window" 400 420
+xdotool key f key 3 keydown w keydown a sleep 4.2 keyup w keyup a
+sleep 0.5
+wait_for_frame "$pid" "$window" build/scroll-west.png '
+    p{636,414}.g > 0.95 && p{400,420}.g < 0.55 && (p{1110,114}.g > 0.95 || p{1108,112}.g > 0.95 ||
+    p{1108,114}.g > 0.95 || p{1110,112}.g > 0.95)'
+xdotool click 1 mousemove --window "$window" 780 330
 wait_for_frame "$pid" "$window" build/scroll-rock.png '
-    p{636,414}.g > 0.95 && p{780,318}.r > 0.52 && p{780,318}.b > 0.65 && p{780,330}.b > 0.25'
-xdotool mousemove --window "$window" 780 330 key space mousemove --window "$window" 400 420
-wait_for_frame "$pid" "$window" build/scroll-cut.png 'p{780,318}.r < 0.3 || p{780,330}.g < 0.18'
+    p{400,408}.r > 0.52 && p{400,408}.b > 0.65 && p{400,420}.b > 0.25'
+xdotool mousemove --window "$window" 400 420 key space mousemove --window "$window" 780 330
+wait_for_frame "$pid" "$window" build/scroll-cut.png 'p{400,408}.r < 0.3'
 xdotool key Escape
 wait "$pid"
 grep -q 'actions=3$' "$log"
@@ -433,8 +429,8 @@ pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --pid "$pid" --name '^Pixelfall$')
 xdotool windowfocus "$window"
 wait_for_frame "$pid" "$window" build/stream-ready.png '
-    p{636,414}.r > 0.95 && p{636,414}.g < 0.6 && p{960,72}.g > 0.5 &&
-    p{1038,72}.g > 0.18 && p{1038,72}.g < 0.24 && p{1080,72}.g < 0.1'
+    p{636,414}.r > 0.95 && p{636,414}.g < 0.6 && p{1092,108}.g > 0.5 &&
+    p{1158,108}.g > 0.18 && p{1158,108}.g < 0.24 && p{1200,96}.g < 0.1'
 xdotool key f key 3 key F3 mousemove --window "$window" 870 190
 sleep 0.4
 kill -STOP "$stream_host"
@@ -445,7 +441,7 @@ kill -CONT "$stream_host"
 wait_for_frame "$pid" "$window" build/stream.png '
     p{870,178}.r > 0.52 && p{870,178}.b > 0.65 &&
     p{636,414}.r > 0.95 && p{636,414}.g < 0.6 &&
-    (p{990,102}.r > 0.95 || p{990,108}.r > 0.95)'
+    (p{1110,108}.r > 0.95 || p{1110,114}.r > 0.95)'
 xdotool key Escape
 wait "$pid"
 grep -q 'actions=2$' "$log"
@@ -464,7 +460,7 @@ pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$pid" --name '^Pixelfall$')
 # The host map leaves the pending chunks and the distant world blank.
 wait_for_frame "$pid" "$window" build/slow-map-loading.png '
-    p{973,110}.g < 0.1 && p{979,110}.g > 0.5 && p{1081,110}.g < 0.1'
+    p{1093,122}.g < 0.1 && p{1099,122}.g > 0.5 && p{1201,122}.g < 0.1'
 "$1" >"$peer_log" 2>&1 &
 peer=$!
 joined=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$peer" --name '^Pixelfall$')
@@ -478,8 +474,8 @@ wait_for_frame "$peer" "$joined" build/slow-loaded.png '
 # The pending chunks appear as active or sleeping once they are installed.
 xdotool windowraise "$window"
 wait_for_frame "$pid" "$window" build/slow-map-loaded.png '
-    p{973,110}.g > 0.5 && p{1033,110}.g > 0.18 && p{1033,110}.g < 0.24 &&
-    p{1081,110}.g < 0.1'
+    p{1093,122}.g > 0.5 && p{1159,122}.g > 0.18 && p{1159,122}.g < 0.24 &&
+    p{1201,122}.g < 0.1'
 grep -q "^Listening on UDP $PIXELFALL_PORT" "$log"
 grep -q '^Joined as player 2 .* (stream)' "$peer_log"
 xdotool windowfocus "$window" key Escape

@@ -28,6 +28,29 @@ static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
     check_tiles(client, v);
     for (int i = 0; i < STREAM_TILES; ++i)
         assert(!memcmp(&client->tiles[i], &base->tiles[i], sizeof(StreamTile)));
+
+    // Identical cache indices now refer to a completely different area.
+    // Reject a misaligned or overflowing origin before retiring any old tile.
+    ++v->frame.tick;
+    v->origin = (Origin){INT32_MIN, INT32_MAX - ROOM_H + 1};
+    memset(v->cells, 0, sizeof v->cells);
+    memset(&v->overlay, 0, sizeof v->overlay);
+    n = stream_write(base, v, slot, 0, 0, data, STREAM_BYTES);
+    assert(n);
+    data[24] |= 1;
+    assert(!stream_read(client, slot, (StreamLimits){0}, data, n));
+    data[24] &= ~1u;
+    frame_put(data + 28, v->origin.y + TILE, 4);
+    assert(!stream_read(client, slot, (StreamLimits){0}, data, n));
+    frame_put(data + 28, v->origin.y, 4);
+    assert(!stream_read(client, slot, (StreamLimits){0}, data, n - 1));
+    assert(client->state.frame.tick == 4000 && !client->state.origin.x && !client->state.origin.y);
+    for (int i = 0; i < STREAM_TILES; ++i)
+        assert(client->tiles[i].cells[0] == NEW_SMOKE && client->tiles[i].texels[0] == 1);
+    assert(stream_read(client, slot, (StreamLimits){0}, data, n));
+    check_tiles(client, v);
+    for (int i = 0; i < STREAM_TILES; ++i)
+        assert(!memcmp(&client->tiles[i], &base->tiles[i], sizeof(StreamTile)));
     free(v);
 }
 
@@ -157,6 +180,13 @@ static void prediction(StreamView *client) {
     StreamPreview preview = stream_predict(client, 1, &inputs);
     assert(preview.player.flying && preview.player.x == p->x + 3 * SUBCELL && !p->flying);
     assert(preview.count == 2 && preview.inputs[1].tool == IDLE);
+    s->origin = (Origin){-2 * TILE, -3 * TILE};
+    inputs.inputs[0].x = -TILE;
+    inputs.inputs[0].y = -2 * TILE;
+    preview = stream_predict(client, 1, &inputs);
+    assert(preview.inputs[0].x == TILE && preview.inputs[0].y == TILE);
+    assert(inputs.inputs[0].x == -TILE && inputs.inputs[0].y == -2 * TILE);
+    s->origin = (Origin){0};
 
     // A quarter-second stall holds the short preview. Rebase on confirmation
     // without toggling twice, then fall back if the history is overwritten.

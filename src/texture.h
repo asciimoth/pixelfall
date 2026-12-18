@@ -25,6 +25,11 @@ static inline uint32_t texture_noise(uint32_t x, uint32_t y) {
     return v ^ (v >> 16);
 }
 
+// Height in cells of a repeating mountain silhouette. Column is in
+// [0, SKY_W) and layer zero is the most distant ridge.
+enum { SKY_W = 1440, SKY_LAYERS = 5 };
+int texture_ridge(int column, int layer);
+
 // Return the number of edge pixels around an in-bounds hit, clipped to the
 // room or the prop's original local bounds. The caller checks the material.
 int texture_splatter(int x, int y, int width, int height, StainPixel pixels[STAIN_PIXELS]);

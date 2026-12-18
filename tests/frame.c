@@ -19,6 +19,14 @@ static void fixture(Frame frame, const uint8_t *bytes, size_t n) {
 int main(void) {
     uint8_t empty[] = {1, 0, 0, 0, 0, 0, 0, 0, 0};
     fixture((Frame){.tick = 1}, empty, sizeof empty);
+    uint8_t world[] = {1,   0,   0,   0,   0,   0, 0, 0, 129, 0, 0, 0,
+                       128, 255, 255, 255, 127, 3, 2, 1, 0,   0, 0, 0};
+    fixture((Frame){1, {{INT32_MIN, INT32_MAX, BUILD_ROCK, 2, 1, 0}}}, world, sizeof world);
+    // Only coordinates outside the compact range can select the wide frame.
+    memset(world + 9, 0, 8);
+    assert(!frame_decode(&(Frame){0}, world, sizeof world));
+    world[8] = 128;
+    assert(!frame_decode(&(Frame){0}, world, 9));
     uint8_t conflict[] = {0xa4, 1, 0, 0, 0,  0, 0,  0, 3, 63, 0, 64, 0, 8, 4, 1,
                           0,    0, 0, 2, 63, 0, 64, 0, 5, 3,  0, 0,  0, 0, 0};
     fixture((Frame){420, {{63, 64, CUT, 4, 1, WALK_RIGHT}, {63, 64, IGNITE, 3, 0, 0}}}, conflict,

@@ -1,5 +1,8 @@
 #include "frame.h"
 
+enum { WIDE = 1 << 7, SLOT_MASK = (1 << PLAYERS) - 1 };
+_Static_assert(SLOT_MASK < WIDE, "slot mask must leave room for coordinate width");
+
 void frame_put(uint8_t *dst, uint64_t value, size_t n) {
     for (size_t i = 0; i < n; ++i)
         dst[i] = (uint8_t)(value >> (8 * i));
@@ -23,8 +26,7 @@ bool frame_valid_slot(Input input) {
         return false;
     if ((input.controls & MOVE_UP) && (input.controls & MOVE_DOWN))
         return false;
-    if (input.x >= ROOM_W || input.y >= ROOM_H || input.radius > MAX_RADIUS ||
-        input.tool > SPAWN_FIR)
+    if (input.radius > MAX_RADIUS || input.tool > SPAWN_FIR)
         return false;
     if (input.tool == DRAG || input.tool == IDLE)
         return !input.action;
@@ -32,31 +34,50 @@ bool frame_valid_slot(Input input) {
     return input.tool < CUT || input.tool == PAINT || input.tool == POUR_BLOOD || input.action;
 }
 
+bool frame_local_slot(Input input) {
+    return (unsigned)input.x < ROOM_W && (unsigned)input.y < ROOM_H && frame_valid_slot(input);
+}
+
 bool frame_write_input(uint8_t *dst, size_t size, Input input) {
-    if (size != INPUT_BYTES || !input.radius || !frame_valid_slot(input))
+    bool wide = size == WORLD_INPUT_BYTES;
+    if ((!wide && size != INPUT_BYTES) || !input.radius ||
+        !(wide ? frame_valid_slot(input) : frame_local_slot(input)))
         return false;
-    frame_put(dst, input.x, 2);
-    frame_put(dst + 2, input.y, 2);
-    dst[4] = input.tool;
-    dst[5] = input.radius;
-    frame_put(dst + 6, input.action, 4);
-    dst[10] = input.controls;
+    size_t width = wide ? 4 : 2;
+    frame_put(dst, input.x, width);
+    frame_put(dst + width, input.y, width);
+    dst += 2 * width;
+    dst[0] = input.tool;
+    dst[1] = input.radius;
+    frame_put(dst + 2, input.action, 4);
+    dst[6] = input.controls;
     return true;
 }
 
 bool frame_read_input(Input *input, const uint8_t *src, size_t size) {
-    if (size != INPUT_BYTES)
+    bool wide = size == WORLD_INPUT_BYTES;
+    if (!wide && size != INPUT_BYTES)
         return false;
-    *input = (Input){
-        frame_get(src, 2), frame_get(src + 2, 2), src[4], src[5], frame_get(src + 6, 4), src[10]};
-    return input->radius && frame_valid_slot(*input);
+    int32_t x = wide ? frame_coord(src) : (int32_t)frame_get(src, 2);
+    int32_t y = wide ? frame_coord(src + 4) : (int32_t)frame_get(src + 2, 2);
+    src += wide ? 8 : 4;
+    Input result = {x, y, src[0], src[1], frame_get(src + 2, 4), src[6]};
+    if (!result.radius || !(wide ? frame_valid_slot(result) : frame_local_slot(result)))
+        return false;
+    *input = result;
+    return true;
 }
 
 size_t frame_encode(uint8_t *dst, size_t capacity, const Frame *frame) {
     if (!frame->tick || capacity < 9)
         return 0;
     frame_put(dst, frame->tick, 8);
-    dst[8] = 0;
+    // Bit 7 selects wide coordinates for the entire frame.
+    size_t stride = INPUT_BYTES;
+    for (int i = 0; i < PLAYERS; ++i)
+        if (!frame_local_slot(frame->slots[i]))
+            stride = WORLD_INPUT_BYTES;
+    dst[8] = stride == WORLD_INPUT_BYTES ? WIDE : 0;
     size_t used = 9;
     for (int i = 0; i < PLAYERS; ++i) {
         Input input = frame->slots[i];
@@ -65,28 +86,30 @@ size_t frame_encode(uint8_t *dst, size_t capacity, const Frame *frame) {
                 return 0;
             continue;
         }
-        if (capacity - used < INPUT_BYTES || !frame_write_input(dst + used, INPUT_BYTES, input))
+        if (capacity - used < stride || !frame_write_input(dst + used, stride, input))
             return 0;
         dst[8] |= 1u << i;
-        used += INPUT_BYTES;
+        used += stride;
     }
     return used;
 }
 
 bool frame_decode(Frame *frame, const uint8_t *src, size_t size) {
-    if (size < 9 || src[8] >= (1u << PLAYERS))
+    if (size < 9 || (src[8] & ~(WIDE | SLOT_MASK)))
         return false;
+    size_t stride = src[8] & WIDE ? WORLD_INPUT_BYTES : INPUT_BYTES;
+    bool needs_wide = false;
     Frame result = {.tick = frame_get(src, 8)};
     size_t used = 9;
     for (int i = 0; i < PLAYERS; ++i) {
         if (!(src[8] & (1u << i)))
             continue;
-        if (size - used < INPUT_BYTES ||
-            !frame_read_input(&result.slots[i], src + used, INPUT_BYTES))
+        if (size - used < stride || !frame_read_input(&result.slots[i], src + used, stride))
             return false;
-        used += INPUT_BYTES;
+        needs_wide |= !frame_local_slot(result.slots[i]);
+        used += stride;
     }
-    if (used != size || !result.tick)
+    if (used != size || !result.tick || (stride == WORLD_INPUT_BYTES && !needs_wide))
         return false;
     *frame = result;
     return true;

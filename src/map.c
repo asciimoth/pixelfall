@@ -4,6 +4,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum {
+    SHAFT_LEFT = 3148,
+    SHAFT_WIDTH = 24,
+    WEST_GROUND = SURFACE_Y + 256,
+    SEA_LEVEL = SURFACE_Y + 328,
+    SEA_DEPTH = 56,
+    SAND_DEPTH = 16
+};
+
 static uint8_t at(const RoomMap *w, int x, int y) {
     return w->cells[sim_tile(x, y)][sim_index(x, y)];
 }
@@ -196,7 +205,7 @@ static void underground(RoomMap *w) {
     box(w, 0, BED, ROOM_W, ROOM_H - BED, ROCK);
     // Open the shaft in the bare gap between the last two dunes.
     int mouth = SURFACE_Y + 328;
-    box(w, 3148, mouth, 24, BED - mouth, AIR);
+    box(w, SHAFT_LEFT, mouth, SHAFT_WIDTH, ROOM_H - mouth, AIR);
 }
 
 // A grassy landing above a tapering, jagged outcrop.
@@ -230,9 +239,40 @@ void map_build(RoomMap *w, bool station) {
     island(w, 2190, 94, 68);
 }
 
+void map_generate(const RoomMap *map, Origin origin, uint8_t *cells, uint8_t *wall) {
+    if ((unsigned)origin.x < ROOM_W && (unsigned)origin.y < ROOM_H) {
+        int t = sim_tile(origin.x, origin.y);
+        memcpy(cells, map->cells[t], TILE * TILE);
+        memcpy(wall, map->wall[t], TILE * TILE);
+        return;
+    }
+    memset(wall, 0, TILE * TILE);
+    for (int row = 0; row < TILE; ++row) {
+        int y = origin.y + row;
+        uint8_t material = AIR;
+        if (origin.x < 0)
+            material = y < WEST_GROUND ? AIR : ROCK;
+        else if (origin.x >= ROOM_W)
+            material = y < SEA_LEVEL                            ? AIR
+                       : y < SEA_LEVEL + SEA_DEPTH              ? WATER
+                       : y < SEA_LEVEL + SEA_DEPTH + SAND_DEPTH ? GRAIN
+                                                                : ROCK;
+        else if (y >= ROOM_H)
+            material = ROCK;
+        uint8_t *line = cells + row * TILE;
+        memset(line, material, TILE);
+        if (y >= ROOM_H && origin.x == SHAFT_LEFT / TILE * TILE)
+            memset(line + SHAFT_LEFT % TILE, AIR, SHAFT_WIDTH);
+    }
+}
+
+static Origin tile_origin(const World *w, int t) {
+    return (Origin){w->origin.x + t % COLS * TILE, w->origin.y + t / COLS * TILE};
+}
+
 // Prop positions use the same anchors and sizes as the placement tools.
-// The boat and the fir span tile seams. A placement belongs to the tick
-// when the last tile under its bounds arrives, even if that tile is asleep.
+// The boat and the fir span tile seams. Try each placement when one grid
+// first owns all the installed tiles under it, even if they are asleep.
 static const Input props[] = {
     {1040, SURFACE_Y + 300, SPAWN_BOAT, 8, 0, 0},
     {1190, SURFACE_Y + 210, SPAWN_FIR, 7, 0, 0},
@@ -241,6 +281,7 @@ static const Input props[] = {
     {2240, SURFACE_Y + 301, SPAWN_BOX, 10, 0, BACKGROUND_PROP},
     {2716, SURFACE_Y + 227, SPAWN_BARREL, 8, 0, 0},
 };
+_Static_assert(sizeof props / sizeof *props <= 32, "placement flags must fit in resolved_props");
 
 static bool occupied(const World *w, PropShape shape) {
     PropRect b = shape.bounds;
@@ -259,7 +300,11 @@ static bool occupied(const World *w, PropShape shape) {
 }
 
 static bool arrived(const World *w, const TileSet *ready, PropRect b) {
-    bool changed = false;
+    if (b.x < 0 || b.y < 0 || b.x > ROOM_W - b.width || b.y > ROOM_H - b.height)
+        return false;
+    // Separate grids can load both halves of a prop before a reunion.
+    // Bounded checkpoints instead infer placement from the last tile arrival.
+    bool changed = w->endless;
     TileRect r = sim_rect(b.x, b.y, b.x + b.width - 1, b.y + b.height - 1);
     for (int y = r.top; y < r.bottom; ++y)
         for (int x = r.left; x < r.right; ++x) {
@@ -278,15 +323,17 @@ static void install(World *w, int t) {
     if (w->rigid)
         rigid_load_tile(w, t);
     int left = t % COLS * TILE, top = t / COLS * TILE;
+    uint8_t cells[TILE * TILE], wall[TILE * TILE];
+    map_generate(&w->source, tile_origin(w, t), cells, wall);
     for (int k = 0; k < TILE * TILE; ++k) {
-        uint8_t cell = w->source.cells[t][k];
+        uint8_t cell = cells[k];
         if (!cell || w->cells[t][k])
             continue;
         int x = left + k % TILE, y = top + k / TILE;
         if (sim_marked(&w->prop_tiles, t) && rigid_at(w, x, y))
             continue;
         sim_write(w, x, y, cell);
-        w->wall[t][k] = w->source.wall[t][k];
+        w->wall[t][k] = wall[k];
         ++w->transfers.added;
     }
     // Even an empty tile replaces a visible, solid placeholder.
@@ -379,14 +426,50 @@ bool map_complete(World *w) {
             install(w, t);
         }
     }
-    if (!sim_count(&ready))
+    bool installed = sim_count(&ready) != 0;
+    if (!installed && !w->endless)
         return true;
-    for (int i = 0; i < PLAYERS; ++i)
-        if (w->players[i].spawned)
-            rescue(w, &w->players[i]);
+    if (installed)
+        for (int i = 0; i < PLAYERS; ++i)
+            if (w->players[i].spawned)
+                rescue(w, &w->players[i]);
     for (size_t i = 0; i < sizeof props / sizeof *props; ++i) {
-        PropShape shape = rigid_shape(props[i]);
-        if (arrived(w, &ready, shape.bounds) && !occupied(w, shape) && !rigid_spawn(w, props[i]))
+        if (w->resolved_props & (1u << i))
+            continue;
+        Input in = props[i];
+        int64_t x = (int64_t)in.x - w->origin.x, y = (int64_t)in.y - w->origin.y;
+        if (x < 0 || x >= ROOM_W || y < 0 || y >= ROOM_H)
+            continue;
+        in.x = x;
+        in.y = y;
+        PropShape shape = rigid_shape(in);
+        if (!arrived(w, &ready, shape.bounds))
+            continue;
+        if (w->endless)
+            w->resolved_props |= 1u << i;
+        if (!occupied(w, shape) && !rigid_spawn(w, in))
+            return false;
+    }
+    if (!installed)
+        return true;
+    // A western fir fits wholly in the air tile above the ground. The tile
+    // owns its one placement even when the foreground has since been cleared.
+    for (int t = 0; t < TILES; ++t) {
+        if (!sim_marked(&ready, t))
+            continue;
+        Origin origin = tile_origin(w, t);
+        if (origin.x >= 0 || origin.y != WEST_GROUND - TILE)
+            continue;
+        uint64_t roll = sim_random_word(w->seed, (uint32_t)(origin.x / TILE));
+        if (roll % 4)
+            continue;
+        Input tree = {t % COLS * TILE + 14 + (roll >> 8) % 36,
+                      (t / COLS + 1) * TILE - 1,
+                      SPAWN_FIR,
+                      4 + (roll >> 16) % 7,
+                      0,
+                      0};
+        if (!occupied(w, rigid_shape(tree)) && !rigid_spawn(w, tree))
             return false;
     }
     return true;
@@ -402,9 +485,12 @@ void map_request(World *w, const TileSet *active, TileSet forecast) {
                         sim_rect(x - TILE, y - TILE, x + 2 * TILE - 1, y + 2 * TILE - 1));
         }
     for (int t = 0; t < TILES; ++t)
-        if (w->activity.wait[t] == COLD && sim_marked(&forecast, t))
+        if (w->activity.wait[t] == COLD && sim_marked(&forecast, t) &&
+            !sim_marked(&w->excluded, t)) {
+            uint64_t key = sim_tile_key(w, t);
             w->activity.wait[t] =
                 w->activity.mode == SLOW_CHUNKS
-                    ? SLOW_MIN + sim_random_word(w->seed, t) % (SLOW_MAX - SLOW_MIN + 1)
+                    ? SLOW_MIN + sim_random_word(w->seed, key) % (SLOW_MAX - SLOW_MIN + 1)
                     : LOAD_TICKS;
+        }
 }

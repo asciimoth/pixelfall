@@ -18,6 +18,7 @@ typedef struct {
 } StreamTile;
 
 typedef struct {
+    Origin origin;
     Frame frame; // Only nearby avatars and cursor samples. Never used as simulation input.
     Player players[PLAYERS];
     KickPose kicks[PLAYERS];

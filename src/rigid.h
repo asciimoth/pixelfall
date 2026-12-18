@@ -160,4 +160,14 @@ typedef struct RigidSave RigidSave;
 RigidSave *rigid_save(const World *w);
 bool rigid_restore(World *w, const RigidSave *save);
 
+// At a tick boundary transfer bodies and particles between local grids and
+// the session's sparse store. Stop on failure and release both owners.
+typedef struct {
+    struct FrozenPiece *pieces;
+    struct FrozenDrop *drops;
+} RigidStore;
+bool rigid_unload(World *world, RigidStore *store);
+bool rigid_reload(World *world, RigidStore *store);
+void rigid_discard(RigidStore *store);
+
 #endif

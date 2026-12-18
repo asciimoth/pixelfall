@@ -85,6 +85,8 @@ static const uint8_t *read_grid(Grid *grid, const uint8_t *masks, const uint8_t 
 
 uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size) {
     *size = 0;
+    if (w->endless)
+        return NULL;
     Frame completed = {.tick = w->tick};
     memcpy(completed.slots, w->previous, sizeof completed.slots);
     uint8_t frame[FRAME_BYTES];
@@ -131,6 +133,9 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
     if (base > size || !frame_decode(&frame, data + offset + 1, n) || frame.tick < first_tick ||
         (require_solver && size == base))
         return NULL;
+    for (int i = 0; i < PLAYERS; ++i)
+        if (!frame_local_slot(frame.slots[i]))
+            return NULL;
     World *staged = calloc(1, sizeof *staged);
     if (!staged)
         return NULL;

@@ -778,7 +778,7 @@ settle. Physical two-machine qualification is still open.
 
 #### Current wire contract
 
-Protocol 23 uses [streamed local views](#streaming-a-local-view). ENet
+Protocol 24 uses [streamed local views](#streaming-a-local-view). ENet
 connections scope slot identity and action counters. Both endpoints must agree
 on the script. Interactive rooms accept an ordinary viewer even when the host
 starts with a beam. Read-only scripts own their controls on the host. Viewers
@@ -798,11 +798,14 @@ by 64 in one byte, 16-bit damage and one byte of flags. Bits 0 through 5 store
 spawn, ground, heat, flight, swimming and left-facing state in that order.
 The fixed seed is part of the initial digest.
 A frame starts with a little-endian 64-bit tick and a one-byte slot mask.
-Present slots carry two 16-bit coordinates, a tool byte, radius byte and
-32-bit action number followed by one byte for movement, cursor visibility and prop layer.
-A record adds a one-byte frame length and eight-byte
-post-step digest. Recordings add tile hashes for diagnostics and an explicit
-end marker. The host and replay consume the same decoded frame.
+Bit 7 selects signed 32-bit world coordinates for the entire frame if any
+sample lies outside the starting rectangle. Otherwise the frame uses the
+compact 16-bit representation. Each present slot carries x and y, a tool byte,
+a radius byte and a 32-bit action number followed by one byte for movement,
+cursor visibility and prop layer. A record adds a one-byte frame length and
+eight-byte post-step digest. Recordings add the primary grid's tile hashes
+for diagnostics and an explicit end marker. The host and replay consume the
+same decoded frame.
 
 The host takes the last received held sample at cutoff and retains it for
 two missed ticks. On the third it clears the slot, including the cursor.
@@ -921,13 +924,11 @@ time was 38.1 ms and p95 was 40.6 ms. This excludes the input sampling
 wait, drawing and display latency. Measure visible corrections and actual
 Wi-Fi traffic on the intended machines.
 
-The host uses a finite backing map and 16-bit input coordinates for
-[on-demand tile loading](#6-five-cameras-in-one-world). Before extending beyond
-that map, separate signed global tile keys from local cell offsets and version
-the coordinate encodings. Keep the seed, generator
-version and revisions of edited pages on the host. Load saved changes before
-publishing a generated tile. Never treat an unavailable page as air. A
-client needs only the resulting subscribed tiles.
+Protocol 24 sends signed 32-bit cell positions for input. Each streamed
+view includes its signed, tile-aligned origin. The actor and tile payloads
+use local coordinates. Both endpoints discard the old delta baseline when
+the origin changes. Camera easing, parallax and queued tools stay in world
+space across this change. See [on-demand loading](#6-five-cameras-in-one-world).
 
 ## 4. Engine boundaries
 
@@ -1017,16 +1018,33 @@ Freeze the phase work list. Give each task private wakeup lists, dirty bounds, p
 
 ## 6. Five cameras in one world
 
-**Default playable world.** The 3,200 × 1,152 grid spans 50 × 18 tiles in one
-solver. The host reserves space for 900 tiles. Remote peers receive only their
-subscribed views. Per-tile work sets use fifteen 64-bit words in row-major
-order. Player positions still fit in 16-bit subcell fields.
+**Default playable world.** The host addresses chunks by signed tile
+coordinates, using floor division on both axes. A local 50 × 18 tile grid
+keeps the solver near zero and player positions within 16-bit subcell fields.
+At a tick boundary the host moves that grid in whole tiles to follow the
+players. If the group outgrows the grid, the host partitions along a gap
+between players. Each chunk belongs to one grid. A cut applies only where
+another grid covers the chunk. At a corner outside every partition's clipped
+bounds, the first covering grid in partition order takes ownership. A distant
+cut or a new player joining an unchanged grid leaves its solver intact.
+Separate solvers have closed edges at the partition until the players reunite.
+When a viewport crosses the cut, the host copies the neighboring grid's visible
+pixels, poses and grip anchors for that tick. Project the guarded view and
+forecast into each overlapping grid before stepping any solver. Each grid
+applies the part of a brush stroke that falls on its own installed cells.
+A rigid prop must fit in one grid. A grab follows its prop across transfers
+at the tick boundary and expires if the prop goes into cold storage.
 
-**Loading the map.** The host builds a separate read-only image of the original
-terrain and wall art. This costs two additional bytes per cell. It copies the
-starting area into the simulation at tick zero. Subsequent 64 × 64 chunks
-arrive on demand. Installed chunks stay in memory, including any edits.
-The region trace still uses its own storage and eviction rules.
+**Loading the map.** The host builds a read-only image of the original
+3,200 × 1,152 terrain and wall art, with the floor opened under the shaft.
+Outside that rectangle the generator fills 64 × 64 chunks on demand.
+Each western fir belongs to one chunk and uses a seed and signed column.
+The session keeps a sparse in-memory table for evicted chunks. It regenerates
+pristine bytes and stores modified materials and paint. Detached prop masks,
+poses, velocities, grip targets and drops travel between local solvers through
+the same session. The host rebuilds the collision geometry on transfer.
+Recordings select the signed world with scene bit 7. The local single-grid
+checkpoint format is reserved for bounded tests and region traces.
 
 Project each participating player's guarded footprint one second ahead using
 the horizontal controls and vertical velocity or flight controls. Also request
@@ -1038,7 +1056,9 @@ One byte per tile tracks loading independently of activity. A value of 255
 means unrequested, zero means installed and all other values count down in
 ticks. Repeated requests share a timer. Normal requests take two ticks.
 `--slow-chunks` starts with just the tanks and samples 180 through 240 ticks
-from the seed and tile index. No clock or thread scheduling enters replay.
+from the seed and signed chunk position. Fire cycles and liquid mixing also
+use world positions so moving the grid preserves their samples. No clock or
+thread scheduling enters replay.
 The digest and checkpoints include these bytes and the mode. Checkpoint
 restore rebuilds the backing image. The recording header selects the mode.
 
@@ -1051,8 +1071,10 @@ Live material and prop pixels take priority. Move a buried avatar to the
 nearest clear pose within 64 cells by Manhattan distance, breaking ties by
 row then column. If no pose fits, carve an opening through newly imported
 terrain. Move the opening if necessary to preserve live edits. Try each
-map prop once, in map order, when its whole footprint is
-available. Skip occupied placements. The [map tests](../tests/map.c) exercise
+map prop once, in map order, when its whole footprint is available in a single
+grid. Track completed placement attempts across splits, including occupied
+placements. This lets a boat spanning two grids appear on reunion without
+replacing a boat a player removed. The [map tests](../tests/map.c) exercise
 these cases, including a stopped body resuming after the boundary opens.
 
 Before each tick, build a 640 × 384 simulation area from each participating
@@ -1076,7 +1098,10 @@ until reactivation. There is no catch-up on return. The global tick keeps
 advancing for all active regions.
 
 Each window eases its 640 × 384 view toward the local player in the
-displayed verified snapshot. The backdrop extends past the map edges.
+displayed verified snapshot. The minimap tracks a 50 × 18 tile area around that camera.
+The host combines installed chunks and player positions from all grids at
+the displayed tick. The [frontier tests](../tests/frontier.c) cover split
+views, the minimap during loading, signed limits, return travel and replay.
 Resolve input against the last presented view before queuing a stamp.
 A stationary held brush follows the scrolling terrain. The frame contains
 world coordinates, so retries, late joins and replays need no camera state.

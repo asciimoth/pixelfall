@@ -1,4 +1,5 @@
 #include "net_enet.h"
+#include "frontier.h"
 #include "regions.h"
 
 #include <errno.h>
@@ -10,7 +11,7 @@
 enum Channel { CONTROL, INPUT, CHANNELS };
 enum Message { HELLO, SAMPLE, END, WINDOW, WINDOW_ACK };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK };
-enum { PROTOCOL = 23, HELLO_BYTES = 18 };
+enum { PROTOCOL = 24, HELLO_BYTES = 18 };
 
 static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *data, size_t size) {
     bool reliable = channel == CONTROL;
@@ -136,7 +137,7 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     } else {
         if (s->headless || s->regions)
             return false;
-        view = session_view(s, UINT64_MAX);
+        view = s->frontier ? frontier_view(s, slot) : session_view(s, UINT64_MAX);
     }
     size_t size =
         stream_write(base, view, slot, accepted, net->samples[slot], net->raw, STREAM_BYTES);
@@ -210,10 +211,10 @@ void net_broadcast(Net *net, Session *s) {
 bool net_input(Net *net, Input input) {
     if (!net->slot || net->script || net->ending || net->samples[net->slot] == UINT32_MAX)
         return false;
-    uint8_t data[5 + INPUT_BYTES] = {SAMPLE};
+    uint8_t data[5 + WORLD_INPUT_BYTES] = {SAMPLE};
     uint32_t sequence = net->samples[net->slot] + 1;
     frame_put(data + 1, sequence, 4);
-    if (!frame_write_input(data + 5, INPUT_BYTES, input) ||
+    if (!frame_write_input(data + 5, WORLD_INPUT_BYTES, input) ||
         !send_packet(net, net->server, INPUT, data, sizeof data))
         return false;
     net->samples[net->slot] = sequence;
@@ -255,8 +256,8 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
         --net->outstanding[slot];
         return;
     }
-    if (net->streams[slot] && !net->script && channel == INPUT && n == 5 + INPUT_BYTES &&
-        data[0] == SAMPLE && frame_read_input(&input, data + 5, INPUT_BYTES)) {
+    if (net->streams[slot] && !net->script && channel == INPUT && n == 5 + WORLD_INPUT_BYTES &&
+        data[0] == SAMPLE && frame_read_input(&input, data + 5, WORLD_INPUT_BYTES)) {
         uint32_t sample = frame_get(data + 1, 4);
         if (sample <= net->samples[slot])
             return;

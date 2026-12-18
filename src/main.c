@@ -1,5 +1,6 @@
 #include "net_enet.h"
 #include "view.h"
+#include "frontier.h"
 #include "regions.h"
 #include "rigid.h"
 
@@ -131,7 +132,9 @@ static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t, Predic
         in.controls &= ~HIDE_CURSOR;
         int slot = net->slot;
         const Player *p = pending ? &net->streams[0]->state.players[slot] : &s->world.players[slot];
-        in.x = sim_view_left(p) + (t * 2 + slot * 107) % VIEW_W;
+        Origin origin = pending ? net->streams[0]->state.origin : s->world.origin;
+        int left = p->spawned ? origin.x + sim_view_left(p) : 0;
+        in.x = left + (int)((t * 2 + slot * 107) % VIEW_W);
         in.y = SURFACE_Y + 50 + slot * 48;
         in.tool = (t / 80 + slot) % POUR_OIL + 1;
         // Manual edits share the action queue but don't count as scripted cuts.
@@ -530,6 +533,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Cannot initialize beam scene\n");
         goto done;
     }
+    if (!options.route && !options.replay && !options.beam_test && !frontier_open(s))
+        goto done;
     if (options.record || options.replay) {
         const char *path = options.record ? options.record : options.replay;
         file = fopen(path, options.record ? "wb" : "rb");
@@ -568,8 +573,7 @@ done:
         net_close(&net);
     free(costs);
     if (s) {
-        regions_close(s);
-        rigid_close(&s->world);
+        session_close(s);
         free(s);
     }
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;

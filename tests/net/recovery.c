@@ -1,4 +1,6 @@
 #include "net_enet.h"
+#include "frontier.h"
+#include "map.h"
 #include "../stream_check.h"
 
 // Exercise the real compressed, ordered channel without client sessions.
@@ -7,7 +9,8 @@ static void follow(Net *host, Session *s, Net *peer) {
         assert(net_pump(host, s) && net_pump(peer, NULL));
     } while (!peer->slot || peer->streams[0]->state.frame.tick < s->verified ||
              host->outstanding[peer->slot]);
-    check_view(peer->streams[0], session_view(s, UINT64_MAX), peer->slot);
+    const Snapshot *v = s->frontier ? frontier_view(s, peer->slot) : session_view(s, UINT64_MAX);
+    check_view(peer->streams[0], v, peer->slot);
 }
 
 static void stalled_viewer(Session *s) {
@@ -51,6 +54,11 @@ static void stalled_viewer(Session *s) {
 static void reconnect(Session *s) {
     Net host, peer;
     session_init(s, ROOM_SEED);
+    assert(frontier_open(s));
+    // Keep the host far enough east to give the client a separate solver.
+    s->world.players[0] =
+        (Player){.spawned = true, .flying = true, .x = 3000 * SUBCELL, .y = 500 * SUBCELL};
+    assert(session_input(s, 0, (Input){.radius = 1}) && session_seal(s));
     assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
     for (int i = 0; i < 2; ++i) {
         assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
@@ -65,12 +73,33 @@ static void reconnect(Session *s) {
         follow(&host, s, &peer);
         assert(peer.streams[0]->state.accepted == 1);
         assert(peer.streams[0]->state.players[1].flying == (i == 0));
+        World *remote = frontier_world(s, 1);
+        assert(remote != &s->world);
+        if (!i) {
+            // Send a signed stamp over ENet once the western sky is installed.
+            for (int t = 0; t < LOAD_TICKS; ++t)
+                assert(session_seal(s));
+            assert(net_input(&peer, (Input){-32, 390, BUILD_ROCK, 3, 2, 0}));
+            while (host.samples[1] < 2)
+                assert(net_pump(&host, s));
+            assert(session_seal(s));
+            net_broadcast(&host, s);
+            follow(&host, s, &peer);
+            assert(peer.streams[0]->state.accepted == 2);
+        }
+        // The next connection reuses the slot and gets the edited tile.
+        int x = -32 - remote->origin.x, y = 390 - remote->origin.y;
+        assert(!remote->activity.wait[sim_tile(x, y)] && sim_at(remote, x, y) == ROCK);
+        const StreamView *view = peer.streams[0];
+        assert(stream_contains(view->state.live, x / TILE, y / TILE));
+        assert(view->tiles[stream_index(x / TILE, y / TILE)].cells[sim_index(x, y)] == ROCK);
         net_close(&peer);
         while (host.streams[1])
             assert(net_pump(&host, s));
         assert(!host.samples[1] && !s->controls[1].accepted && !s->controls[1].latest.radius);
     }
     net_close(&host);
+    session_close(s);
 }
 
 int main(void) {

@@ -2682,3 +2682,138 @@ bool rigid_decode(World *w, const uint8_t *data, size_t size) {
     sim_commit(w, false);
     return true;
 }
+
+// Keep the editable masks, private paint and velocities while their chunks
+// are cold. Poses stay relative to a nearby origin even during distant travel.
+typedef struct FrozenPiece {
+    struct FrozenPiece *next;
+    Origin origin;
+    uint64_t tick;
+    Piece *piece;
+    Grip grips[PLAYERS];
+} FrozenPiece;
+
+typedef struct FrozenDrop {
+    struct FrozenDrop *next;
+    Drop drop;
+} FrozenDrop;
+
+bool rigid_unload(World *w, RigidStore *store) {
+    Rigid *r = w->rigid;
+    if (!r)
+        return true;
+    State *s = &r->state;
+    for (int i = s->count - 1; i >= 0; --i) {
+        FrozenPiece *item = calloc(1, sizeof *item);
+        if (!item)
+            return false;
+        Piece *p = r->pieces[i];
+        item->origin = w->origin;
+        item->tick = w->tick;
+        item->piece = p;
+        p->previous = b2Body_GetTransform(p->body);
+        if (b2Body_IsEnabled(p->body)) {
+            p->velocity = b2Body_GetLinearVelocity(p->body);
+            p->omega = b2Body_GetAngularVelocity(p->body);
+        }
+        for (int j = 0; j < PLAYERS; ++j)
+            if (s->grips[j].id == p->id)
+                item->grips[j] = s->grips[j];
+        release_art(r, p);
+        r->pieces[i] = NULL;
+        item->next = store->pieces;
+        store->pieces = item;
+    }
+    for (int i = s->drops.count - 1; i >= 0; --i) {
+        FrozenDrop *item = malloc(sizeof *item);
+        if (!item)
+            return false;
+        item->drop = s->drops.items[i];
+        item->drop.x += w->origin.x;
+        item->drop.y += w->origin.y;
+        item->next = store->drops;
+        store->drops = item;
+    }
+    rigid_close(w);
+    return true;
+}
+
+static bool owns(const World *w, int64_t x, int64_t y) {
+    return x >= 0 && x < ROOM_W && y >= 0 && y < ROOM_H &&
+           !sim_marked(&w->excluded, sim_tile(x, y));
+}
+
+bool rigid_reload(World *w, RigidStore *store) {
+    FrozenPiece **link = &store->pieces;
+    while (*link) {
+        FrozenPiece *item = *link;
+        Piece *p = item->piece;
+        int64_t dx = (int64_t)item->origin.x - w->origin.x;
+        int64_t dy = (int64_t)item->origin.y - w->origin.y;
+        b2WorldTransform pose = p->previous;
+        b2Vec2 center = {(p->left + p->right) / (2.f * SCALE),
+                         (p->top + p->bottom) / (2.f * SCALE)};
+        b2Pos point = b2TransformWorldPoint(pose, center);
+        if (!owns(w, dx + (int)floorf(point.x * SCALE), dy + (int)floorf(point.y * SCALE))) {
+            link = &item->next;
+            continue;
+        }
+        if ((!w->rigid && !rigid_open(w)) || !reserve_pieces(w->rigid, 1) ||
+            !share_art(w->rigid, p))
+            return false;
+        Rigid *r = w->rigid;
+        pose.p.x += dx / SCALE;
+        pose.p.y += dy / SCALE;
+        create(r, p, pose, p->velocity, p->omega);
+        p->id = ++r->state.next;
+        r->pieces[r->state.count++] = p;
+        for (int i = 0; i < PLAYERS; ++i) {
+            Grip g = item->grips[i];
+            // A grip crosses grids with the prop, even if the avatar stays
+            // behind. An evicted prop must never revive an old grip on return.
+            if (g.id && item->tick == w->tick && g.x + dx >= 0 && g.x + dx < ROOM_W &&
+                g.y + dy >= 0 && g.y + dy < ROOM_H)
+                r->state.grips[i] = (Grip){p->id, g.local, g.x + dx, g.y + dy};
+        }
+        *link = item->next;
+        free(item);
+    }
+    FrozenDrop **next = &store->drops;
+    while (*next) {
+        FrozenDrop *item = *next;
+        Drop d = item->drop;
+        int64_t x = (int64_t)d.x - w->origin.x, y = (int64_t)d.y - w->origin.y;
+        if (!owns(w, x, y)) {
+            next = &item->next;
+            continue;
+        }
+        if (!w->rigid && !rigid_open(w))
+            return false;
+        Particles *drops = &w->rigid->state.drops;
+        if (drops->count == DROPS)
+            return false;
+        d.x = x;
+        d.y = y;
+        d.id = ++drops->next;
+        drops->items[drops->count++] = d;
+        *next = item->next;
+        free(item);
+    }
+    if (w->rigid)
+        stamp(w, RESTORE);
+    return true;
+}
+
+void rigid_discard(RigidStore *store) {
+    while (store->pieces) {
+        FrozenPiece *item = store->pieces;
+        store->pieces = item->next;
+        free(item->piece);
+        free(item);
+    }
+    while (store->drops) {
+        FrozenDrop *item = store->drops;
+        store->drops = item->next;
+        free(item);
+    }
+}

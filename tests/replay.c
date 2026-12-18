@@ -19,7 +19,8 @@ static void flip_byte(FILE *file, long offset) {
 // The four-peer Wi-Fi demo issues two numbered cuts per player.
 static bool check_demo(Session *s, FILE *file) {
     uint32_t actions[PLAYERS] = {0};
-    session_init(s, ROOM_SEED);
+    // Inspect sealed world inputs, including actions outside the host's view.
+    session_init_headless(s, ROOM_SEED);
     if (!session_header(s, file, false))
         return false;
     for (;;) {
@@ -56,6 +57,8 @@ int main(int argc, char **argv) {
     if (argc == 2) {
         FILE *demo = fopen(argv[1], "rb");
         bool ok = s && demo && check_demo(s, demo);
+        if (s && demo)
+            session_close(s);
         if (demo)
             fclose(demo);
         free(s);

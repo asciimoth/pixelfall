@@ -1,13 +1,20 @@
 # pixelfall
 
-Explore a shared 3,200 × 1,152 world through a 640 × 384 window. Head east from
-the starting tank, cross the lake and sand quarry, then follow the marsh walkway
-to the cistern. Cut the wooden plug under the cistern to flood the dunes.
+Explore a shared world through a 640 × 384 window. Head east from the starting
+tank, cross the lake and sand quarry, then follow the marsh walkway to the
+cistern. Cut the wooden plug under the cistern to flood the dunes.
 
 Press **F** and fly up with **W** to find two floating islands, one above the
 right-hand starting tank and one above the marsh. The catch basins, lake and
-marsh reach almost to the bottom of the world. Hold **S** to dive, or fly down
-the dry shaft between the last two dunes at the eastern edge.
+marsh extend deep underground. Hold **S** to dive, or descend the bottomless
+shaft between the last two dunes.
+
+The original 3,200 × 1,152 map starts at (0, 0). Head west for flat stone and
+scattered firs, or east past the dunes for a shallow sea over sand and stone.
+Above the islands the sky continues indefinitely. Below the map, the shaft cuts
+through solid stone. The host generates terrain as you explore, up to the limits
+of signed 32-bit cell coordinates on each axis. Edits persist in memory for the
+session.
 
 Play alone or with up to four friends on a trusted LAN. The host runs the full
 simulation at 60 ticks per second. Each remote player receives a
@@ -51,28 +58,34 @@ the stone ledge to the next tank and follow the descending steps to the bridge.
 On the way back, jump from the bridge onto the lowest step and work your way up.
 Jump from the left edge of the highest step into the water.
 
-Your camera eases toward your character's center on both axes, including at the
-world edges. The minimap in the upper right shows each visible player as a dot
-in their suit color. Nearby dots spread apart slightly so you can see everyone.
-Matching outlines show the part of the world each player can see. Yours follows
-your camera and appears on top. Other outlines are centered on the players'
-shared positions. The host minimap shows chunks as they load. Teal tiles are
-active and dark blue tiles are sleeping. On a client, teal tiles are live and
-dark blue tiles are cached. Press **M** to hide or show the minimap. The strip
-under the top bar shows your horizontal view in pale blue.
+Your camera eases toward your character's center on both axes. The minimap in
+the upper right scrolls with your camera and covers 50 × 18 nearby chunks. It
+shows each visible player as a dot in their suit color. Nearby dots spread apart
+slightly so you can see everyone. Matching outlines show the part of the world
+each player can see. Yours follows your camera and appears on top. Other
+outlines are centered on the players' shared positions. The host minimap shows
+chunks as they load. Teal tiles are active and dark blue tiles are sleeping. On
+a client, teal tiles are live and dark blue tiles are cached. Press **M** to
+hide or show the minimap. The strip under the top bar shows your horizontal view
+in pale blue.
 
 Each player keeps a 640 × 384 area active with a 128-cell margin on all four
-sides, rounded out to whole 64 × 64 tiles. Overlapping areas share one
-simulation. After the last player leaves a tile, it runs for two more seconds.
-Water, fire, particles and props then pause until someone returns. Queued
-physical edits can wake their targets. Paint and Spray only change color. Moving
-props keep enough space active to finish each step.
+sides, rounded out to whole 64 × 64 tiles. Overlapping areas share tiles. After
+the last player leaves a tile, it runs for two more seconds. Water, fire,
+particles and props then pause until someone returns. Queued physical edits can
+wake their targets. Paint and Spray only change color. Moving props keep enough
+space active to finish each step.
 
-The host keeps a pristine copy of the map and loads 64 × 64 chunks ahead of
-players. Look for a boat under the bridge, a fir on the bridge, barrels by the
-quarry and cistern, a box on the marsh walkway and another fir on the eastern
-island. They appear as their chunks load. Your changes persist when you leave
-and return.
+When players spread out, the host splits the simulation between them. You can
+still see and edit across the boundary, including painting and grabbing props.
+Water and moving props stop at the boundary until the grids reunite. A new prop
+must fit entirely on one side.
+
+The host keeps a pristine copy of the starting map and loads 64 × 64 chunks
+ahead of players. Look for a boat under the bridge, a fir on the bridge, barrels
+by the quarry and cistern, a box on the marsh walkway and another fir on the
+eastern island. They appear as their chunks load. Your changes persist when you
+leave and return.
 
 Start with `make run ARGS="--slow-chunks"`, then run `make run` in another
 terminal to see late arrivals as the second player. The first window sets the
@@ -90,8 +103,7 @@ sends a default-size box flying with a small spin. You can also scatter a little
 sand from a nearby pile or splash the surface of water or oil.
 
 Press **F** to toggle free flight. Use **WASD** to fly and release the keys to
-hover, even underwater. Rock, wood, sand and the room edges still block
-movement.
+hover, even underwater. Rock, wood and sand still block movement.
 
 **DMG** tracks damage up to 65,535. A kick from another player, a hard landing
 or a hit from a fast foreground prop adds one point. A normal jump on level
@@ -309,7 +321,7 @@ jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
 Use the same build for all players and for replay. The game uses rules revision
-**45**. Recordings from earlier revisions will not load. Playback automatically
+**48**. Recordings from earlier revisions will not load. Playback automatically
 selects the recorded scene and chunk loading speed. Playback is read-only. The
 camera follows the first active player, including in games recorded by a
 headless host. **F3** toggles the metrics and **Esc** exits. Replay stops at the
@@ -347,13 +359,15 @@ hooks, and runs these tests without a physical display or GPU.
 - `make test-unit` covers frame bytes, material movement and reactions, tile
   seams, movement, digging, oil chains, input ordering, replay and the
   hourglass. Map tests cover prefetching, slow arrivals, blocked seams, prop
-  spawning, collision recovery and restoring pending loads. Stream tests compare
-  live materials, textures, collision and picking masks, avatars, kicks and
-  grips against the host. They cover the five-player gate release, beam
-  fracture, prop tools, vertical flight, the cistern trip, eviction, prediction,
-  skipped views and malformed updates. Local checkpoint tests cover sleeping,
-  held and burning props. The solver tests compare 5,000 ticks after restoring a
-  sleeping stack and a breaking beam.
+  spawning, collision recovery and restoring pending loads. Frontier tests cover
+  signed coordinates, edits across splits, returning to an evicted chunk and
+  replay through a split and reunion. Stream tests compare live materials,
+  textures, collision and picking masks, avatars, kicks and grips against the
+  host. They cover the five-player gate release, beam fracture, prop tools,
+  vertical flight, the cistern trip, eviction, prediction, skipped views and
+  malformed updates. Local checkpoint tests cover sleeping, held and burning
+  props. The solver tests compare 5,000 ticks after restoring a sleeping stack
+  and a breaking beam.
 - `make test-network` checks spectators, reconnects, late joins during a burn, a
   stalled viewer, bounded queues and final view delivery. It runs four clients
   over [simulated Wi-Fi](#simulate-wi-fi) and checks each player's actions

@@ -4,7 +4,7 @@
 #include <string.h>
 
 enum {
-    HEADER = 8 + 8 + 4 + 4 + 1,
+    HEADER = 8 + 8 + 4 + 4 + 8 + 1,
     ACTOR = PLAYER_BYTES + INPUT_BYTES + 1 + 1 + 2 + 2,
     PIXELS = TILE * TILE,
     MASK = TILE * 8
@@ -156,9 +156,14 @@ size_t stream_write(StreamView *base, const Snapshot *view, int slot, uint32_t a
     frame_put(data + 8, view->frame.tick, 8);
     frame_put(data + 16, accepted, 4);
     frame_put(data + 20, sample, 4);
+    frame_put(data + 24, view->origin.x, 4);
+    frame_put(data + 28, view->origin.y, 4);
     size_t used = actors(view, slot, live, data);
     if (!used)
         return 0;
+    if (s->origin.x != view->origin.x || s->origin.y != view->origin.y)
+        s->cached = (TileRect){0};
+    s->origin = view->origin;
     for (int y = cached.top; y < cached.bottom; ++y)
         for (int x = cached.left; x < cached.right; ++x) {
             StreamTile *old = &base->tiles[stream_index(x, y)];
@@ -202,6 +207,13 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
     StreamState next = {.frame.tick = frame_get(data + 8, 8),
                         .accepted = frame_get(data + 16, 4),
                         .sample = frame_get(data + 20, 4)};
+    next.origin = (Origin){frame_coord(data + 24), frame_coord(data + 28)};
+    if (next.origin.x % TILE || next.origin.y % TILE || next.origin.x > INT32_MAX - (ROOM_W - 1) ||
+        next.origin.y > INT32_MAX - (ROOM_H - 1))
+        return false;
+    TileRect prior = s->cached;
+    if (s->origin.x != next.origin.x || s->origin.y != next.origin.y)
+        prior = (TileRect){0};
     unsigned mask = data[HEADER - 1];
     if (mask >= 1u << PLAYERS || !(mask & (1u << slot)) ||
         (s->cached.right && next.frame.tick <= s->frame.tick) ||
@@ -223,7 +235,7 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
     const uint8_t *updates[STREAM_TILES] = {0};
     for (int y = next.cached.top; y < next.cached.bottom; ++y)
         for (int x = next.cached.left; x < next.cached.right; ++x) {
-            if (stream_contains(s->cached, x, y) && !stream_contains(next.live, x, y))
+            if (stream_contains(prior, x, y) && !stream_contains(next.live, x, y))
                 continue;
             if (used == size || data[used] >= 64)
                 return false;
@@ -241,7 +253,7 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
             if (!updates[index])
                 continue;
             StreamTile *tile = &base->tiles[index];
-            if (!stream_contains(s->cached, x, y))
+            if (!stream_contains(prior, x, y))
                 memset(tile, 0, sizeof *tile);
             apply_tile(tile, updates[index], next.frame.tick - s->frame.tick);
         }
@@ -278,6 +290,9 @@ StreamPreview stream_predict(const StreamView *view, int slot, const Prediction 
             in.tool = IDLE;
         else if (in.action)
             action = in.action;
+        int64_t x = (int64_t)in.x - s->origin.x, y = (int64_t)in.y - s->origin.y;
+        in.x = x >= 0 && x < ROOM_W ? (int)x : -TILE;
+        in.y = y >= 0 && y < ROOM_H ? (int)y : -TILE;
         preview.inputs[preview.count++] = in;
         player_predict(&preview.player, (PlayerField){view, collision}, in);
         preview.kick = session_kick(preview.kick, in, preview.player.facing_left);

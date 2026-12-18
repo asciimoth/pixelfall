@@ -10,8 +10,6 @@
 enum {
     TOP = 20,
     PARALLAX = 4,
-    SKY_LEFT = (VIEW_W / 2) / PARALLAX,
-    SKY_W = 1440, // Repeat the decorative panorama independently of the world size.
     UNDERGROUND = SURFACE_Y + STATION_H,
     SKY_TOP = SURFACE_Y / 2,
     // Half-speed parallax needs a quarter view of sky above the map.
@@ -66,6 +64,7 @@ struct View {
     size_t page_starts[TOOL_COUNT + 1]; // Includes the final exclusive end.
     size_t tool, page, page_count;
     int button;
+    Origin origin; // Signed world coordinates of local cell (0, 0).
     Camera camera; // Origin of the last presented frame.
     double camera_left, camera_top;
     uint64_t camera_time;
@@ -138,16 +137,18 @@ static uint32_t blend(uint32_t a, uint32_t b, int n, int d) {
     return c;
 }
 
-static int ridge(int x, int layer) {
-    int t = (x % 48 + 48) % 48;
-    int k = (x - t) / 48;
-    int a = texture_noise(k, layer) % 70, b = texture_noise(k + 1, layer) % 70;
-    return 155 + layer * 45 + (a * (48 - t) + b * t) / 48 + texture_noise(x / 3, layer) % 4;
+// C gives a negative remainder for negative coordinates.
+static int pattern_index(int x, int period) {
+    int index = x % period;
+    return index < 0 ? index + period : index;
 }
 
 static void backdrop(View *v) {
-    const uint32_t hills[] = {0x655479, 0x3e4266, 0x222e50, 0x18213b, 0x11192c};
-    for (int x = -SKY_LEFT; x < SKY_W - SKY_LEFT; ++x) {
+    const uint32_t hills[SKY_LAYERS] = {0x655479, 0x3e4266, 0x222e50, 0x18213b, 0x11192c};
+    for (int x = 0; x < SKY_W; ++x) {
+        int heights[SKY_LAYERS];
+        for (int i = 0; i < SKY_LAYERS; ++i)
+            heights[i] = texture_ridge(x, i);
         for (int row = 0; row < SKY_H; ++row) {
             int y = row - SKY_TOP - SKY_EXTRA;
             uint32_t c = y < 0     ? blend(0x090d23, 0x111832, SDL_max(y + SKY_TOP, 0), SKY_TOP)
@@ -159,18 +160,18 @@ static void backdrop(View *v) {
             int a = x - 429, b = y - 160;
             if (a * a + b * b <= 29 * 29 && !(b > 8 && y % 6 == 0))
                 c = 0xffdfa1;
-            for (int i = 0; i < 5; ++i)
-                if (y >= ridge(x, i))
+            for (int i = 0; i < SKY_LAYERS; ++i)
+                if (y >= heights[i])
                     c = hills[i];
-            v->sky[row][x + SKY_LEFT] = c;
+            v->sky[row][x] = c;
         }
     }
-    for (int x = 8; x < SKY_W - SKY_LEFT - 8; x += 5 + texture_noise(x, 0) % 10) {
-        int base = ridge(x, 3) + 3, h = 15 + texture_noise(x, 1) % 43;
+    for (int x = 8; x < SKY_W - 8; x += 5 + texture_noise(x, 0) % 10) {
+        int base = texture_ridge(x, 3) + 3, h = 15 + texture_noise(x, 1) % 43;
         for (int i = 0; i < h; ++i) {
             int r = (i % 10 + i / 3) / 4;
             for (int a = -r; a <= r; ++a)
-                v->sky[SKY_TOP + SKY_EXTRA + base - h + i][x + a + SKY_LEFT] = hills[3];
+                v->sky[SKY_TOP + SKY_EXTRA + base - h + i][x + a] = hills[3];
         }
     }
 }
@@ -178,11 +179,15 @@ static void backdrop(View *v) {
 // The backdrop scrolls at quarter speed horizontally and half speed vertically.
 static uint32_t sky(const View *v, int x, int y) {
     // Fade out the distant hills as the shaft and pools pass below ground.
-    if (y >= UNDERGROUND)
+    int64_t world_y = (int64_t)v->origin.y + y;
+    if (world_y >= UNDERGROUND)
         return 0x090d20;
-    int column = x - v->camera.left + v->camera.left / PARALLAX + SKY_LEFT;
-    uint32_t c = v->sky[y - v->camera.top + v->sky_top][column % SKY_W];
-    int depth = y - (UNDERGROUND - TILE);
+    int column = x - v->camera.left + ((int64_t)v->origin.x + v->camera.left) / PARALLAX;
+    int row = y - v->camera.top + v->sky_top;
+    if (row < 0)
+        return texture_noise(column, row) % 367 ? 0x090d23 : 0xd4c4db;
+    uint32_t c = v->sky[SDL_min(row, SKY_H - 1)][pattern_index(column, SKY_W)];
+    int64_t depth = world_y - (UNDERGROUND - TILE);
     return depth > 0 ? blend(c, 0x090d20, depth, TILE) : c;
 }
 
@@ -249,8 +254,8 @@ static bool pointer_target(const View *v, Input *in) {
                    world_x < ROOM_W && world_y >= 0 && world_y < ROOM_H &&
                    !(v->map_visible && SDL_PointInRectFloat(&v->pointer, &minimap_panel));
     if (in_room || dragging(v)) {
-        in->x = SDL_clamp(world_x, 0, ROOM_W - 1);
-        in->y = SDL_clamp(world_y, 0, ROOM_H - 1);
+        in->x = v->origin.x + (int)SDL_clamp(world_x, 0, ROOM_W - 1);
+        in->y = v->origin.y + (int)SDL_clamp(world_y, 0, ROOM_H - 1);
     }
     return in_room;
 }
@@ -500,13 +505,19 @@ static uint8_t pixel(const Picture *s, int x, int y) {
     return sample(s, x, y).material;
 }
 
+static int pattern_group(int x, int period) {
+    return x / period - (x % period < 0);
+}
+
 static uint32_t wood_color(uint8_t texel, bool surface, int x, int y) {
     if (texel && texel < GRAIN_BASE)
         return texture_color(texel);
     if (surface)
         return texel ? 0xffdf96 : 0xffca80;
     if (!texel)
-        return x % 14 < 2 ? 0x713640 : texture_noise(x / 6, y) % 3 ? 0xae5937 : 0xdd8645;
+        return pattern_index(x, 14) < 2                    ? 0x713640
+               : texture_noise(pattern_group(x, 6), y) % 3 ? 0xae5937
+                                                           : 0xdd8645;
     int u = (texel - GRAIN_BASE) % 16, row = (texel - GRAIN_BASE) / 16;
     if (!u || row == 7)
         return 0x864134;
@@ -519,17 +530,20 @@ static uint32_t fire_color(const Picture *s, unsigned n) {
     return (uint32_t[]){0xff492e, 0xffce53, 0xff7823}[(n + s->frame.tick / 3) % 3];
 }
 
-static uint32_t background_prop(const Picture *s, int x, int y) {
+static uint32_t background_prop(const View *v, const Picture *s, int x, int y) {
     uint8_t texel = sample(s, x, y).texel;
     bool surface = !y || !sample(s, x, y - 1).background || !sample(s, x, y - 1).texel;
-    uint32_t rgb = texel ? wood_color(texel, surface, x, y) : fire_color(s, texture_noise(x, y));
+    int wx = v->origin.x + x, wy = v->origin.y + y;
+    uint32_t rgb =
+        texel ? wood_color(texel, surface, wx, wy) : fire_color(s, texture_noise(wx, wy));
     return blend(rgb, 0x10162c, 1, 3);
 }
 
 static uint32_t shade(const View *v, const Picture *s, int x, int y, uint8_t c) {
     if (!c)
-        return sample(s, x, y).background ? background_prop(s, x, y) : sky(v, x, y);
-    unsigned n = texture_noise(x, y);
+        return sample(s, x, y).background ? background_prop(v, s, x, y) : sky(v, x, y);
+    int wx = v->origin.x + x, wy = v->origin.y + y;
+    unsigned n = texture_noise(wx, wy);
     uint8_t above = y ? pixel(s, x, y - 1) : AIR;
     bool surface = above != c;
     switch (c) {
@@ -546,7 +560,7 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, uint8_t c) 
             return 0x98a4b8;
         if (!x || pixel(s, x - 1, y) != c)
             return 0x63728a;
-        if ((x + 8 * (y / 7)) % 17 == 0 || y % 7 == 0)
+        if (((int64_t)wx + 8LL * pattern_group(wy, 7)) % 17 == 0 || wy % 7 == 0)
             return 0x253044;
         return (n % 11 == 0 ? 0x515b75 : 0x3d4962);
     }
@@ -563,18 +577,18 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, uint8_t c) 
             return 0xff3045;
         uint32_t blood = above == AIR ? 0xf32542 : n % 7 ? 0xab092c : 0xc10f34;
         if (sample(s, x, y).background)
-            return blend(background_prop(s, x, y), blood, 2, 3);
+            return blend(background_prop(v, s, x, y), blood, 2, 3);
         return blood;
     }
     case WATER: {
         // Skip waterline highlights under single-cell air bubbles.
         bool waterline = above == AIR && (y < 2 || !sim_is_water(pixel(s, x, y - 2)));
         uint32_t water = (n + s->frame.tick / 4) % 99 == 0 ? 0x59d3ff : 0x118adc;
-        if (y > UNDERGROUND)
-            water = blend(water, 0x073b8c, y - UNDERGROUND, ROOM_H - UNDERGROUND);
+        if (wy > UNDERGROUND)
+            water = blend(water, 0x073b8c, SDL_min(wy, ROOM_H) - UNDERGROUND, ROOM_H - UNDERGROUND);
         if (sample(s, x, y).background) {
             // Retain the wood grain through the blue tint and the bright surface.
-            uint32_t prop = background_prop(s, x, y);
+            uint32_t prop = background_prop(v, s, x, y);
             return waterline ? blend(prop, 0x90faff, 2, 3) : blend(prop, water, 1, 2);
         }
         return waterline ? 0x90faff : blend(sky(v, x, y), water, 2, 3);
@@ -584,7 +598,7 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, uint8_t c) 
     case FUSE:
         return 0xfff4ae;
     case WOOD:
-        return wood_color(sample(s, x, y).texel, surface, x, y);
+        return wood_color(sample(s, x, y).texel, surface, wx, wy);
     case EMBER:
         return 0xff7530;
     default:
@@ -853,10 +867,11 @@ static void draw_palette(const View *v, Tool tool, bool flying) {
 // Short flickering tips above exposed fire are cosmetic. Never obscure material.
 static void flames(View *v, const Picture *s, int x, int y) {
     unsigned t = s->frame.tick / 5;
-    unsigned flicker = texture_noise(x / 9, t);
+    int wx = v->origin.x + x;
+    unsigned flicker = texture_noise(pattern_group(wx, 9), t);
     int center = 3 + flicker % 3;
     int peak = 7 + (flicker >> 8) % 10;
-    int h = 3 + peak * (5 - abs(x % 9 - center)) / 5 + texture_noise(x, t) % 3;
+    int h = 3 + peak * (5 - abs(pattern_index(wx, 9) - center)) / 5 + texture_noise(wx, t) % 3;
     for (int i = 1; i <= h && i <= y && i <= y - v->camera.top; ++i) {
         if (pixel(s, x, y - i) != AIR)
             break;
@@ -879,36 +894,47 @@ static bool grab_edge(const Picture *s, int x, int y) {
             sample(s, x, y - 1).background || sample(s, x, y + 1).background);
 }
 
-// The pale segment shows the viewport. Players keep their suit colors
-// even when they leave one another's views.
-static void draw_positions(SDL_Renderer *r, const Picture *s, int camera) {
+// Scroll in whole chunks so the tile grid stays crisp and a simulation
+// rebase moves neither the markers nor the camera outline.
+static int chart_start(int camera, int view, int extent) {
+    return ((camera + view / 2 + TILE / 2) / TILE) * TILE - extent / 2;
+}
+
+static Minimap minimap(const Picture *s, Camera *camera) {
+    Camera chart = {chart_start(camera->left, VIEW_W, ROOM_W),
+                    chart_start(camera->top, VIEW_H, ROOM_H)};
+    camera->left -= chart.left;
+    camera->top -= chart.top;
+    if (s->full)
+        return session_minimap(s->full, chart);
+    TileSet active = {0}, loaded = {0};
+    sim_include(&active, s->local->state.live);
+    sim_include(&loaded, s->local->state.cached);
+    return session_local_map(&s->frame, s->players, active, loaded, chart);
+}
+
+// The strip uses the same projected chunks, viewport and markers as the map.
+static void draw_positions(SDL_Renderer *r, const Minimap *m, int camera) {
     color(r, 0x283450);
     SDL_RenderFillRect(r, &(SDL_FRect){0, TOP - 2, VIEW_W, 2});
     color(r, 0x385866);
-    TileRect live = s->local ? s->local->state.live : (TileRect){0};
-    if (s->local)
-        SDL_RenderFillRect(r, &(SDL_FRect){live.left * VIEW_W / COLS, TOP - 2,
-                                           (live.right - live.left) * VIEW_W / COLS, 2});
-    for (int col = 0; s->full && col < COLS; ++col) {
+    for (int col = 0; col < COLS; ++col) {
         int row = 0;
-        while (row < ROWS && !sim_marked(&s->full->active_tiles, row * COLS + col))
+        while (row < ROWS && !sim_marked(&m->active, row * COLS + col))
             ++row;
         if (row == ROWS)
             continue;
-        int left = col * VIEW_W / COLS;
-        int right = (col + 1) * VIEW_W / COLS;
+        int left = col * VIEW_W / COLS, right = (col + 1) * VIEW_W / COLS;
         SDL_RenderFillRect(r, &(SDL_FRect){left, TOP - 2, right - left, 2});
     }
     color(r, 0x91a6bd);
-    int left = SDL_max(0, camera) * VIEW_W / ROOM_W;
-    int right = SDL_min(ROOM_W, camera + VIEW_W) * VIEW_W / ROOM_W;
+    int left = camera * VIEW_W / ROOM_W, right = (camera + VIEW_W) * VIEW_W / ROOM_W;
     SDL_RenderFillRect(r, &(SDL_FRect){left, TOP - 2, right - left, 2});
     for (int i = 0; i < PLAYERS; ++i) {
-        if (!s->frame.slots[i].radius || !s->players[i].spawned)
+        if (!(m->slots & (1u << i)) || (unsigned)m->centers[i].x >= ROOM_W)
             continue;
-        int center = s->players[i].x / SUBCELL + PLAYER_W / 2;
         color(r, players[i]);
-        SDL_RenderFillRect(r, &(SDL_FRect){center * VIEW_W / ROOM_W - 1, TOP - 4, 3, 4});
+        SDL_RenderFillRect(r, &(SDL_FRect){m->centers[i].x * VIEW_W / ROOM_W - 1, TOP - 4, 3, 4});
     }
 }
 
@@ -956,28 +982,29 @@ static void map_outline(SDL_Renderer *r, SDL_Rect map, float scale, Camera view,
     }
 }
 
-static void map_players(SDL_Renderer *r, const Picture *s, Camera camera, int slot, SDL_Rect map,
+static void map_players(SDL_Renderer *r, const Minimap *m, Camera camera, int slot, SDL_Rect map,
                         float scale) {
     MapMarker markers[PLAYERS];
     int count = 0;
     for (int i = 0; i < PLAYERS; ++i) {
-        if (!s->frame.slots[i].radius || !s->players[i].spawned)
+        if (!(m->slots & (1u << i)))
             continue;
         if (slot < 0)
             slot = i; // Replay follows the first participating player.
+        int x = m->centers[i].x, y = m->centers[i].y;
         if (i != slot)
-            map_outline(r, map, scale, session_follow(&s->players[i]), i);
-        const Player *p = &s->players[i];
+            map_outline(r, map, scale, (Camera){x - VIEW_W / 2, y - VIEW_H / 2}, i);
+        if (!in_world(x, y))
+            continue;
         int index = count++;
-        while (index > 0 && s->players[markers[index - 1].slot].x > p->x) {
+        while (index > 0 && m->centers[markers[index - 1].slot].x > x) {
             markers[index] = markers[index - 1];
             --index;
         }
-        markers[index] = (MapMarker){i, map.x + (int)((p->x / SUBCELL + PLAYER_W / 2) * scale),
-                                     map.y + (int)((p->y / SUBCELL + PLAYER_H / 2) * scale)};
+        markers[index] = (MapMarker){i, map.x + (int)(x * scale), map.y + (int)(y * scale)};
     }
     // Keep the eased local view on top when several outlines coincide.
-    if (slot >= 0 && s->frame.slots[slot].radius && s->players[slot].spawned)
+    if (slot >= 0 && (m->slots & (1u << slot)))
         map_outline(r, map, scale, camera, slot);
     // The panel padding keeps the entire marker visible even at a world edge.
     space_markers(markers, count, map);
@@ -990,7 +1017,7 @@ static void map_players(SDL_Renderer *r, const Picture *s, Camera camera, int sl
     }
 }
 
-static void draw_minimap(SDL_Renderer *r, const Picture *s, Camera camera, int slot) {
+static void draw_minimap(SDL_Renderer *r, const Minimap *m, Camera camera, int slot, bool local) {
     const uint32_t active = 0x418d92, sleeping = 0x283450;
     const float scale = SDL_min((float)MAP_W / ROOM_W, (float)MAP_H / ROOM_H);
     const int width = (int)SDL_round(ROOM_W * scale), height = (int)SDL_round(ROOM_H * scale);
@@ -1002,34 +1029,36 @@ static void draw_minimap(SDL_Renderer *r, const Picture *s, Camera camera, int s
     SDL_RenderRect(r, &minimap_panel);
     float tile = TILE * scale;
     float gap = tile >= 3 ? 1 : 0;
-    TileRect area = s->local ? s->local->state.cached : (TileRect){0, 0, COLS, ROWS};
-    for (int row = area.top; row < area.bottom; ++row)
-        for (int col = area.left; col < area.right; ++col) {
-            int t = row * COLS + col;
-            if (s->full && !sim_marked(&s->full->loaded_tiles, t))
-                continue;
-            bool live = s->local ? stream_contains(s->local->state.live, col, row)
-                                 : sim_marked(&s->full->active_tiles, t);
-            color(r, live ? active : sleeping);
-            SDL_RenderFillRect(
-                r, &(SDL_FRect){x + col * tile, y + row * tile, tile - gap, tile - gap});
-        }
-    map_players(r, s, camera, slot, (SDL_Rect){x, y, width, height}, scale);
+    for (int t = 0; t < TILES; ++t) {
+        if (!sim_marked(&m->loaded, t))
+            continue;
+        color(r, sim_marked(&m->active, t) ? active : sleeping);
+        SDL_RenderFillRect(
+            r, &(SDL_FRect){x + t % COLS * tile, y + t / COLS * tile, tile - gap, tile - gap});
+    }
+    map_players(r, m, camera, slot, (SDL_Rect){x, y, width, height}, scale);
     const int legend_x = MAP_LEFT + MAP_PAD, legend_y = MAP_TOP + MAP_PAD + MAP_H + 3;
     color(r, active);
     SDL_RenderFillRect(r, &(SDL_FRect){legend_x, legend_y, 7, 7});
     color(r, sleeping);
     SDL_RenderFillRect(r, &(SDL_FRect){legend_x + 68, legend_y, 7, 7});
     color(r, 0xc2cae0);
-    SDL_RenderDebugText(r, legend_x + 11, legend_y, s->local ? "LIVE" : "ACTIVE");
-    SDL_RenderDebugText(r, legend_x + 79, legend_y, s->local ? "CACHED" : "SLEEPING");
+    SDL_RenderDebugText(r, legend_x + 11, legend_y, local ? "LIVE" : "ACTIVE");
+    SDL_RenderDebugText(r, legend_x + 79, legend_y, local ? "CACHED" : "SLEEPING");
 }
 
-static void follow(View *v, const Stats *stats, const StreamView *local) {
+static void follow(View *v, const Stats *stats, const Picture *s) {
+    const StreamView *local = s->local;
+    Origin origin = local ? local->state.origin : s->full->origin;
+    v->camera_left += (double)v->origin.x - origin.x;
+    v->camera_top += (double)v->origin.y - origin.y;
+    v->origin = origin;
     const Camera target = stats->camera;
     uint64_t now = SDL_GetTicksNS();
     // Use a 65 ms time constant so the motion is independent of draw rate.
-    if (!v->camera_time || v->camera_slot != stats->slot) {
+    if (!v->camera_time || v->camera_slot != stats->slot ||
+        SDL_fabs(v->camera_left - target.left) > VIEW_W ||
+        SDL_fabs(v->camera_top - target.top) > VIEW_H) {
         v->camera_left = target.left;
         v->camera_top = target.top;
     } else {
@@ -1048,7 +1077,7 @@ static void follow(View *v, const Stats *stats, const StreamView *local) {
     v->camera_slot = stats->slot;
     v->camera = (Camera){(int)SDL_round(v->camera_left), (int)SDL_round(v->camera_top)};
     bool station = stats->footprint || (local && local->station);
-    v->sky_top = SKY_EXTRA + (station ? SKY_TOP : v->camera.top / 2);
+    v->sky_top = SKY_EXTRA + (station ? SKY_TOP : ((int64_t)origin.y + v->camera.top) / 2);
 }
 
 // A translucent stamp gives feedback before a round trip. Do not change
@@ -1092,11 +1121,13 @@ static void pending_edits(View *v, const Picture *s, int slot) {
 
 static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     SDL_Renderer *r = v->renderer;
-    follow(v, stats, s->local);
+    follow(v, stats, s);
     bool station = stats->footprint || (s->local && s->local->station);
     v->map_visible = !v->hide_map && !station && (!stats->waiting || stats->verified);
     bool in_room = pointer_target(v, &held);
     Input in = held;
+    in.x = in_room || dragging(v) ? held.x - v->origin.x : 0;
+    in.y = in_room || dragging(v) ? held.y - v->origin.y : 0;
     if (in.tool == IDLE)
         in.tool = selected(v);
     bool picking = stats->slot >= 0 && in.tool == GRAB;
@@ -1137,7 +1168,7 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     for (int i = 0; i < PLAYERS; ++i) {
         Input sample = s->frame.slots[i];
         if (s->grips[i].id) {
-            Input target = i == stats->slot ? held : sample;
+            Input target = i == stats->slot ? in : sample;
             int x = s->grips[i].x - v->camera.left, y = TOP + s->grips[i].y - v->camera.top;
             color(r, players[i]);
             if (target.tool == DRAG || target.tool == GRAB)
@@ -1202,8 +1233,10 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
                         stats->waiting ? "WAITING..."
                         : station      ? "F3  METRICS"
                                        : "M MAP F3 HUD");
-    if (!stats->footprint && (stats->slot >= 0 || (s->full && sim_count(&s->full->active_tiles))))
-        draw_positions(r, s, v->camera.left);
+    Camera viewport = v->camera;
+    Minimap map = station ? (Minimap){0} : minimap(s, &viewport);
+    if (!station && (stats->slot >= 0 || sim_count(&map.active)))
+        draw_positions(r, &map, viewport.left);
     if (stats->slot >= 0) {
         draw_palette(v, in.tool, s->players[stats->slot].flying);
     } else {
@@ -1216,8 +1249,10 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
         SDL_RenderDebugText(r, 566, BAR_TOP + 10, "ESC EXIT");
     }
     if (v->map_visible)
-        draw_minimap(r, s, v->camera, stats->slot);
+        draw_minimap(r, &map, viewport, stats->slot, s->local != NULL);
     if (v->stats) {
+        int64_t left = (int64_t)v->origin.x + v->camera.left;
+        int64_t world_top = (int64_t)v->origin.y + v->camera.top;
         // Keep a high-flying player and their arrow clear of the metrics.
         int height = stats->footprint ? 29 : 42;
         int top = v->map_visible ? MAP_TOP + (int)minimap_panel.h + 3 : TOP + 3;
@@ -1241,9 +1276,9 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
                                       s->frame.tick, n, total - n, stats->rtt);
             SDL_RenderDebugTextFormat(r, 8, top + 17, "RX %" PRIu64 " B/s   UNCONFIRMED SAMPLES %u",
                                       stats->bytes_sec, s->preview->unconfirmed);
-            SDL_RenderDebugTextFormat(r, 8, top + 30, "VIEW X %d-%d Y %d-%d", v->camera.left,
-                                      v->camera.left + VIEW_W - 1, v->camera.top,
-                                      v->camera.top + VIEW_H - 1);
+            SDL_RenderDebugTextFormat(r, 8, top + 30,
+                                      "VIEW X %" PRId64 "..%" PRId64 " Y %" PRId64 "..%" PRId64,
+                                      left, left + VIEW_W - 1, world_top, world_top + VIEW_H - 1);
             return SDL_RenderPresent(r);
         }
         SDL_RenderDebugTextFormat(r, 8, top + 4,
@@ -1255,9 +1290,9 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
         if (!stats->footprint) {
             unsigned count = sim_count(&s->full->active_tiles);
             SDL_RenderDebugTextFormat(
-                r, 8, top + 30, "SIMULATING %u / %d TILES   PAUSED %u   VIEW X %d-%d Y %d-%d",
-                count, TILES, TILES - count, v->camera.left, v->camera.left + VIEW_W - 1,
-                v->camera.top, v->camera.top + VIEW_H - 1);
+                r, 8, top + 30,
+                "ACTIVE %u   VIEW X %" PRId64 "..%" PRId64 " Y %" PRId64 "..%" PRId64, count, left,
+                left + VIEW_W - 1, world_top, world_top + VIEW_H - 1);
         }
     }
     return SDL_RenderPresent(r);

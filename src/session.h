@@ -26,9 +26,25 @@ typedef struct {
     unsigned id;
 } GripPose;
 
+// Small per-grid summaries let the host draw the same tick across a split
+// without borrowing another solver's mutable view.
 typedef struct {
+    TileSet active, loaded;
+    unsigned slots;
+    Origin centers[PLAYERS];
+} Minimap;
+
+typedef struct {
+    Origin origin;
+    Minimap map;
+} MapLayer;
+
+typedef struct {
+    Origin origin;
     TileSet active_tiles;
     TileSet loaded_tiles; // Chunks installed at this snapshot's tick.
+    int neighbor_count;
+    MapLayer neighbors[PLAYERS - 1];
     int active_cells;
     Grid cells;
     RigidOverlay overlay;
@@ -51,6 +67,7 @@ typedef struct {
 // Heap allocate. Only the latest record is retained for capture.
 // Only verified snapshots are published, including the initial tick.
 typedef struct {
+    struct Frontier *frontier;
     struct Regions *regions;
     bool headless;
     World world;
@@ -61,8 +78,14 @@ typedef struct {
     uint64_t verified, verified_digest, start;
 } Session;
 
-// Normal and headless sessions default to ON_DEMAND. Loading map props can
-// attach a solver. Call rigid_close(&s->world) before resetting or freeing s.
+// Refresh one local image from a completed tick. Previous may alias the
+// destination. Pending holds both changed and transient overlay tiles.
+void session_capture(const World *world, Snapshot *view, const Snapshot *previous,
+                     TileSet *pending);
+
+// Normal and headless sessions default to ON_DEMAND. Release any solvers,
+// extra grids and sleeping chunks with session_close before resetting or freeing s.
+void session_close(Session *s);
 void session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode);
 void session_init(Session *s, uint64_t seed);
 // Skip image publication for local simulation and replay. Only the frame is available.
@@ -70,8 +93,7 @@ void session_init_headless(Session *s, uint64_t seed);
 // Publish a validated world and its completed frame. Reset capture and live controls.
 void session_start(Session *s);
 // Upgrade a fresh room to the solver scene. False if the solver could not start.
-// This scene, prop placement and replay can all attach a solver. Release with
-// rigid_close(&s->world) before reinitialization or destruction.
+// This scene, prop placement and replay can all attach a solver.
 bool session_beam(Session *s);
 // Submit both players' scripted controls for the next frame at the host.
 bool session_beam_demo(Session *s);
@@ -98,6 +120,15 @@ const Snapshot *session_view(const Session *s, uint64_t estimate);
 typedef struct {
     int left, top;
 } Camera;
+
+// Project installed chunks and suit centers onto a tile-aligned chart relative
+// to the primary grid. Centers in the result are relative to the chart.
+Minimap session_minimap(const Snapshot *view, Camera chart);
+// Project a single client cache with its local predicted pose.
+Minimap session_local_map(const Frame *frame, const Player players[PLAYERS], TileSet active,
+                          TileSet loaded, Camera chart);
+// Add the neighboring grid's map metadata to a host snapshot at the same tick.
+void session_add_neighbor(Snapshot *host, const Snapshot *neighbor);
 
 // Camera target in world cells. The centered view can extend past the map.
 // A NULL or unspawned avatar starts at the original western surface view.

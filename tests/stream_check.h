@@ -11,6 +11,7 @@
 static inline void check_tiles(const StreamView *client, const Snapshot *view) {
     const StreamState *s = &client->state;
     assert(s->frame.tick == view->frame.tick);
+    assert(s->origin.x == view->origin.x && s->origin.y == view->origin.y);
     TileRect r = s->live;
     assert(r.left < r.right && r.top < r.bottom);
     assert(r.right - r.left <= STREAM_COLS && r.bottom - r.top <= STREAM_ROWS);

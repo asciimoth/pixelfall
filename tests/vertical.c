@@ -14,7 +14,7 @@ static void terrain(const World *w) {
             assert(sim_at(w, pools[i], y) == WATER);
 
     for (int x = 0; x < ROOM_W; ++x) {
-        assert(sim_at(w, x, ROOM_H - 1) == ROCK);
+        assert(sim_at(w, x, ROOM_H - 1) == (x >= 3148 && x < 3172 ? AIR : ROCK));
         uint8_t above = sim_at(w, x, SURFACE_Y + 368);
         uint8_t expected = x >= 3148 && x < 3172 ? AIR : above == WATER ? WATER : ROCK;
         for (int y = SURFACE_Y + 369; y < ROOM_H - 16; ++y)
@@ -66,10 +66,10 @@ int main(void) {
     }
     const Snapshot *v = session_view(s, UINT64_MAX);
     assert(!players[0].y && session_camera(v, -1).top == PLAYER_H / 2 - VIEW_H / 2);
-    for (int i = 1; i < 3; ++i) {
-        assert(players[i].grounded && players[i].y == (ROOM_H - 16 - PLAYER_H) * SUBCELL);
+    assert(players[2].grounded && players[2].y == (ROOM_H - PLAYER_H) * SUBCELL);
+    assert(players[1].grounded && players[1].y == (ROOM_H - 16 - PLAYER_H) * SUBCELL);
+    for (int i = 1; i < 3; ++i)
         assert(session_camera(v, i).top + VIEW_H > ROOM_H);
-    }
     rigid_close(&s->world);
     free(links);
     free(s);

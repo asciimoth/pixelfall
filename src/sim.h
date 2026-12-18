@@ -171,6 +171,10 @@ typedef struct {
     TileInfo tiles[TILES];
     int active;
     Activity activity;
+    bool endless;
+    Origin origin;             // Signed cell at the top left of this local simulation grid.
+    unsigned resolved_props;   // Built-in placements already tried in this endless world.
+    TileSet excluded;          // Owned by another simulation grid during split play.
     TileSet blocked;           // Temporary closed edges during a simulation step only.
     int stains;                // Cosmetic contacts handled this tick. Excluded from the digest.
     WorkSet stain_rows[TILES]; // Rows that received blood or a new contact this tick.
@@ -191,12 +195,19 @@ _Static_assert(offsetof(World, component) + CELLS * sizeof(int) == sizeof(World)
 // Number stations from the original terrain so extending the map doesn't
 // change the random drag and splash samples there. Standalone stations
 // and grid fixtures start at row zero.
-static inline int sim_cell_key(const World *w, int x, int y) {
+static inline uint64_t sim_cell_key(const World *w, int x, int y) {
+    if (w->endless)
+        return (uint64_t)(uint32_t)(w->origin.y + y) << 32 | (uint32_t)(w->origin.x + x);
     if (w->activity.limited)
         y = (y + ROOM_H - SURFACE_Y) % ROOM_H;
     int band = y / STATION_H;
     int station = band * (ROOM_W / STATION_W) + x / STATION_W;
     return (station * STATION_H + y % STATION_H) * STATION_W + x % STATION_W;
+}
+
+// Stable sampling key for the chunk, including when a solver moves.
+static inline uint64_t sim_tile_key(const World *w, int t) {
+    return w->endless ? sim_cell_key(w, t % COLS * TILE, t / COLS * TILE) : (uint64_t)t;
 }
 
 // Both coordinates must be in bounds. Frozen material stays readable between ticks.
@@ -232,6 +243,13 @@ uint64_t sim_mix(uint64_t hash, uint64_t word);
 // Independent deterministic sample for a stable simulation index.
 uint64_t sim_random_word(uint64_t seed, uint64_t index);
 uint64_t sim_fingerprint(void);
+// Rebuild derived grid state after moving a tile-aligned simulation window.
+// The caller has already restored materials, art and activity, with no solver attached.
+void sim_rebuild(World *world);
+// World cell at the center of a slot's starting pose in the shared map.
+Origin sim_spawn_center(int slot);
+// Spawn a participating slot at its original world position.
+void sim_spawn(World *world, int slot, bool station);
 // Load a guarded starting area from the separate room map, or the full terrain
 // without map props (RESIDENT) for isolated grid experiments.
 void sim_init_room(World *world, uint64_t seed, LoadMode mode);
@@ -249,6 +267,19 @@ bool sim_resume(World *world, uint64_t seed, uint64_t tick, Activity activity);
 // An exhausted solver or particle pool also returns false. Stop that session.
 // full_scan disables tile skips and cached hashes for comparison with the reference.
 bool sim_step(World *world, const Frame *frame, bool full_scan);
+typedef struct {
+    TileSet active, forecast;
+} Footprint;
+
+// Add a guarded view and its one-second forecast. The top left of the
+// viewport is in local cells and can lie outside this grid.
+void sim_include_view(Footprint *area, const Player *player, uint8_t controls, int left, int top);
+// Can an external stamp or a viewport-length paint segment reach this grid
+// from the given local cell? Direct picking always requires an in-bounds cell.
+bool sim_brush_reaches(Tool tool, int64_t x, int64_t y);
+// Step one endless grid. Neighboring views can wake tiles and send edits
+// across a cut, but only owning slots spawn avatars.
+bool sim_step_window(World *world, const Frame *frame, unsigned slots, const Footprint *neighbors);
 
 // Step the first STATION_W cells of each row. Each external bit identifies a tool
 // from outside this page. Do not spawn a second avatar for that slot.

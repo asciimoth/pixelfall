@@ -1,0 +1,453 @@
+#include "frontier.h"
+#include "checkpoint.h"
+#include "map.h"
+#include "stream_check.h"
+
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void terrain(const RoomMap *source) {
+    uint8_t cells[TILE * TILE], wall[TILE * TILE];
+    map_generate(source, (Origin){INT32_MIN, -TILE}, cells, wall);
+    for (int i = 0; i < TILE * TILE; ++i)
+        assert(!cells[i] && !wall[i]);
+    map_generate(source, (Origin){-TILE, 640}, cells, wall);
+    for (int i = 0; i < TILE * TILE; ++i)
+        assert(cells[i] == ROCK);
+    map_generate(source, (Origin){INT32_MAX - TILE + 1, 704}, cells, wall);
+    for (int i = 0; i < TILE * TILE; ++i)
+        assert(cells[i] == (i / TILE < 8 ? AIR : WATER));
+    map_generate(source, (Origin){ROOM_W, 768}, cells, wall);
+    for (int i = 0; i < TILE * TILE; ++i)
+        assert(cells[i] == (i / TILE < 16 ? GRAIN : ROCK));
+    for (int i = 0; i < 3; ++i) {
+        int y = (int[]){ROOM_H - TILE, ROOM_H, INT32_MAX - TILE + 1}[i];
+        map_generate(source, (Origin){3136, y}, cells, wall);
+        for (int k = 0; k < TILE * TILE; ++k)
+            assert(cells[k] == (k % TILE >= 12 && k % TILE < 36 ? AIR : ROCK));
+    }
+}
+
+static Player hover(int x, int y) {
+    return (Player){.x = x * SUBCELL, .y = y * SUBCELL, .spawned = true, .flying = true};
+}
+
+static int x_at(const World *w, int slot) {
+    return w->origin.x + w->players[slot].x / SUBCELL;
+}
+
+static int y_at(const World *w, int slot) {
+    return w->origin.y + w->players[slot].y / SUBCELL;
+}
+
+static void step(Session *s, int slot, Input in) {
+    assert(session_input(s, slot, in));
+    assert(session_seal(s));
+}
+
+// The same chunk can be at different offsets in two solver grids. A change
+// of origin alone must not change the fire cycle or liquid mixing samples.
+static void reactions(World *w) {
+    uint64_t reference[12];
+    memset(w->players, 0, sizeof w->players);
+    for (int offset = 1; offset <= 2; ++offset) {
+        memset(w->cells, 0, sizeof w->cells);
+        int t = sim_tile(offset * TILE, TILE);
+        uint8_t *cells = w->cells[t];
+        cells[5 * TILE + 5] = EMBER;
+        cells[5 * TILE + 6] = WOOD;
+        for (int y = 30; y <= 50; ++y)
+            for (int x = 20; x <= 50; ++x)
+                cells[y * TILE + x] = x == 20 || x == 50 || y == 50 ? ROCK
+                                      : (x + y) % 2                 ? WATER
+                                                                    : BLOOD;
+        assert(sim_restore(w, ROOM_SEED, 0));
+        w->endless = true;
+        w->origin = (Origin){-(offset + 1) * TILE, -2 * TILE};
+        for (int i = 0; i < 12; ++i) {
+            assert(sim_step(w, &(Frame){.tick = i + 1}, false));
+            if (offset == 1)
+                reference[i] = w->tiles[t].hash;
+            else
+                assert(reference[i] == w->tiles[t].hash);
+        }
+    }
+}
+
+static void split_boat(Session *s) {
+    session_init(s, ROOM_SEED);
+    assert(frontier_open(s));
+    World *w = &s->world;
+    w->players[0] = hover(32, 500);
+    w->players[1] = hover(32 * TILE + 32, 500);
+    Input idle = {.radius = 1};
+    assert(session_input(s, 1, idle));
+    step(s, 0, idle);
+    // The boat crosses the cut at column 16. Prefetch each half separately.
+    int y = SURFACE_Y + 300;
+    assert(frontier_world(s, 1) != w);
+    for (int i = 0; i < 2; ++i) {
+        World *part = frontier_world(s, i);
+        int t = sim_tile((15 + i) * TILE - part->origin.x, y - part->origin.y);
+        TileSet forecast = {0};
+        sim_mark(&forecast, t);
+        map_request(part, &(TileSet){0}, forecast);
+        assert(part->activity.wait[t] == LOAD_TICKS);
+    }
+    for (int tick = 0; tick < LOAD_TICKS; ++tick)
+        step(s, 0, idle);
+    assert(!rigid_at(w, 1008 - w->origin.x, y - w->origin.y));
+    w->players[0].x += 6 * TILE * SUBCELL;
+    step(s, 0, idle);
+    assert(frontier_world(s, 1) == w);
+    assert(rigid_at(w, 1008 - w->origin.x, y - w->origin.y) == WOOD);
+    assert(rigid_at(w, 1040 - w->origin.x, y - w->origin.y) == WOOD);
+    // Removing a pixel must survive another split and reunion.
+    step(s, 0, (Input){1040, y, CUT, 3, 1, 0});
+    w->players[0].x -= 6 * TILE * SUBCELL;
+    step(s, 0, idle);
+    w->players[0].x += 6 * TILE * SUBCELL;
+    step(s, 0, idle);
+    assert(!rigid_at(w, 1040 - w->origin.x, y - w->origin.y));
+    session_close(s);
+}
+
+static void split_map(Session *s, TestStream *link) {
+    session_init_room(s, ROOM_SEED, false, SLOW_CHUNKS);
+    assert(frontier_open(s));
+    World *host = &s->world;
+    // Three players fit on the host's map but occupy two solver grids.
+    int rows[] = {6, 0, 11};
+    for (int i = 0; i < 3; ++i)
+        host->players[i] = hover(317, rows[i] * TILE + 8);
+    for (int tick = 0; tick <= SLOW_MAX; ++tick) {
+        for (int i = 0; i < 3; ++i)
+            assert(session_input(s, i, (Input){.radius = 1}));
+        assert(session_seal(s));
+        if (tick && tick != SLOW_MAX)
+            continue;
+        const Snapshot *v = session_view(s, UINT64_MAX);
+        assert(v->neighbor_count == 1);
+        Camera chart = {-20 * TILE - v->origin.x, -3 * TILE - v->origin.y};
+        Minimap map = session_minimap(v, chart);
+        assert(map.slots == 7);
+        for (int i = 0; i < 3; ++i) {
+            World *w = frontier_world(s, i);
+            assert(map.centers[i].x == x_at(w, i) + PLAYER_W / 2 + 20 * TILE);
+            assert(map.centers[i].y == y_at(w, i) + PLAYER_H / 2 + 3 * TILE);
+            int t = sim_tile(map.centers[i].x, map.centers[i].y);
+            // Only the starting tank is installed while both other players wait.
+            assert(sim_marked(&map.loaded, t) == (i == 0 || tick == SLOW_MAX));
+            assert(sim_marked(&map.active, t) == sim_marked(&map.loaded, t));
+        }
+        assert(!sim_marked(&map.loaded, 0));
+    }
+    // The bottom of player 2's view extends a few cells past the partition.
+    // That edge must show the owning grid and accept a stamp on both sides.
+    memset(link, 0, sizeof *link);
+    int x = 320, y = 3 * TILE;
+    const Snapshot *v = frontier_view(s, 1);
+    int u = x - v->origin.x, b = y - v->origin.y;
+    assert(v->cells[sim_tile(u, b)][sim_index(u, b)] == AIR);
+    assert(session_input(s, 0, (Input){.radius = 1}));
+    assert(session_input(s, 2, (Input){.radius = 1}));
+    step(s, 1, (Input){x, y, BUILD_ROCK, 2, 1, 0});
+    v = frontier_view(s, 1);
+    const StreamView *peer = stream_update(link, v, 1, 1);
+    for (int j = -1; j <= 1; ++j) {
+        World *owner = j < 0 ? frontier_world(s, 1) : host;
+        assert(sim_at(owner, x - owner->origin.x, y + j - owner->origin.y) == ROCK);
+        int idx = stream_index(u / TILE, (b + j) / TILE);
+        assert(peer->tiles[idx].cells[sim_index(u, b + j)] == ROCK);
+    }
+    // Moving the cut during a drag must not break the paint stroke on the
+    // grid across the cut, even though it has no avatar for this slot.
+    y = 4 * TILE;
+    step(s, 1, (Input){x, y, BUILD_ROCK, 8, 2, 0});
+    step(s, 1, (Input){x, y - 6, PAINT, 1, 3, 0});
+    host->players[0].y += TILE * SUBCELL;
+    step(s, 1, (Input){x, y + 6, PAINT_END, 1, 4, 0});
+    for (int j = -6; j <= 6; ++j) {
+        World *owner = j < 0 ? frontier_world(s, 1) : host;
+        int a = x - owner->origin.x, b = y + j - owner->origin.y;
+        assert(owner->wall[sim_tile(a, b)][sim_index(a, b)] == BRUSH_INK);
+    }
+    session_close(s);
+}
+
+static void guarded_views(Session *s, TestStream *link) {
+    session_init(s, ROOM_SEED);
+    assert(frontier_open(s));
+    World *host = &s->world;
+    host->players[0] = hover(317, 4 * TILE + 8);
+    Input idle = {.radius = 1};
+    step(s, 0, idle);
+    Camera camera = session_follow(&host->players[0]);
+    assert(camera.top >= GUARD * TILE && camera.top + VIEW_H + GUARD * TILE <= ROOM_H);
+    size_t size = 1;
+    assert(!session_checkpoint(s, &size) && !size);
+    assert(!checkpoint_encode(host, CHECKPOINT_LIMIT, &size) && !size);
+    session_close(s);
+
+    // A view reaches past a horizontal cut. No player on the other side
+    // is close enough to load these chunks on their own.
+    session_init(s, ROOM_SEED);
+    assert(frontier_open(s));
+    host->players[0] = hover(317, 6 * TILE + 8);
+    host->players[1] = hover(1250, 8);
+    host->players[2] = hover(317, 11 * TILE + 8);
+    for (int tick = 0; tick <= LOAD_TICKS; ++tick) {
+        assert(session_input(s, 0, idle) && session_input(s, 2, idle));
+        step(s, 1, idle);
+    }
+    assert(frontier_world(s, 1) != host);
+    int x = 1250 - host->origin.x, y = 3 * TILE - host->origin.y;
+    assert(!host->activity.wait[sim_tile(x, y)]);
+    assert(host->activity.remaining[sim_tile(x, y)] == GRACE + 1);
+    const Snapshot *v = frontier_view(s, 1);
+    x = 1250 - v->origin.x;
+    y = 3 * TILE - v->origin.y;
+    assert(v->cells[sim_tile(x, y)][sim_index(x, y)] == AIR);
+
+    // A visible box across the cut must respond to the same grab, hotkey
+    // and release sequence as a box in the player's own grid.
+    int target = 3 * TILE + 7;
+    step(s, 1, (Input){1250, target, SPAWN_BOX, 8, 1, 0});
+    v = frontier_view(s, 1);
+    assert(rigid_marked(v->overlay.pickable, x, y + 7));
+    step(s, 1, (Input){1250, target, GRAB, 1, 2, 0});
+    assert(s->controls[1].latest.tool == DRAG);
+    memset(link, 0, sizeof *link);
+    v = frontier_view(s, 1);
+    const StreamView *peer = stream_update(link, v, 1, 2);
+    assert(peer->state.grips[1].id && peer->state.grips[1].x == x);
+    step(s, 1, (Input){.tool = JUMP, .action = 3, .radius = 1});
+    assert(s->controls[1].latest.tool == DRAG && s->controls[1].latest.x == 1250);
+    // Move the cut past the held box, then back. The grip follows the mask.
+    for (int dir = 1; dir >= -1; dir -= 2) {
+        host->players[0].y += dir * TILE * SUBCELL;
+        step(s, 1, (Input){1250, target, DRAG, 1, 0, 0});
+        v = frontier_view(s, 1);
+        assert(stream_update(link, v, 1, 3)->state.grips[1].id);
+    }
+    step(s, 1, (Input){1270, target, TOSS, 1, 4, 0});
+    assert(!frontier_view(s, 1)->grips[1].id);
+    session_close(s);
+}
+
+static void independent_travel(Session *s) {
+    session_init_headless(s, ROOM_SEED);
+    assert(frontier_open(s));
+    World *host = &s->world;
+    host->players[0] = hover(300, 500);
+    host->players[1] = hover(3000, 500);
+    Input idle = {.radius = 1};
+    assert(session_input(s, 1, idle));
+    step(s, 0, idle);
+    for (int i = 0; i < 6; ++i) {
+        World *remote = frontier_world(s, 1);
+        assert(remote != host);
+        remote->players[1].x += 1200 * SUBCELL;
+        host->redraw = (TileSet){0};
+        assert(session_input(s, 1, idle));
+        step(s, 0, idle);
+        // Once the grids no longer overlap, only the moving one is rebuilt.
+        if (i >= 3)
+            assert(sim_count(&host->redraw) < TILES);
+    }
+    session_close(s);
+}
+
+static void diagonal_split(Session *s) {
+    session_init(s, ROOM_SEED);
+    assert(frontier_open(s));
+    World *host = &s->world;
+    host->players[0] = hover(317, 6 * TILE + 8);
+    host->players[1] = hover(2100, 8);
+    host->players[2] = hover(317, 11 * TILE + 8);
+    Input idle = {.radius = 1};
+    for (int tick = 0; tick <= LOAD_TICKS; ++tick) {
+        assert(session_input(s, 0, idle) && session_input(s, 2, idle));
+        step(s, 1, idle);
+    }
+    // The lower grid ends partway across the upper player's viewport.
+    // Both sides of that corner must be installed and editable.
+    World *upper = frontier_world(s, 1);
+    int edge = host->origin.x + ROOM_W, y = 3 * TILE + 6;
+    assert(upper != host && edge > upper->origin.x && edge < upper->origin.x + ROOM_W);
+    step(s, 1, (Input){edge, y, BUILD_ROCK, 2, 1, 0});
+    const Snapshot *v = frontier_view(s, 1);
+    for (int x = edge - 1; x <= edge + 1; ++x) {
+        int u = x - v->origin.x, b = y - v->origin.y;
+        assert(session_texel(v, u, b) != LOADING_INK);
+        assert(v->cells[sim_tile(u, b)][sim_index(u, b)] == ROCK);
+        int t = sim_tile(u, b);
+        assert(sim_marked(&upper->excluded, t) == (x < edge));
+    }
+    session_close(s);
+}
+
+static void limits(Session *s, TestStream *link, bool east) {
+    memset(link, 0, sizeof *link);
+    session_init(s, ROOM_SEED);
+    assert(frontier_open(s));
+    // Start cold in the far corner of the sky, a few steps from both limits.
+    World *w = &s->world;
+    memset(w->activity.wait, COLD, TILES);
+    w->origin = (Origin){east ? INT32_MAX - (ROOM_W - 1) : INT32_MIN, INT32_MIN};
+    w->players[0] = hover(east ? ROOM_W - 10 : 3, 5);
+    Input in = {east ? INT32_MAX : INT32_MIN,
+                INT32_MIN,
+                IDLE,
+                2,
+                0,
+                MOVE_UP | (east ? WALK_RIGHT : WALK_LEFT)};
+    for (int i = 0; i < 12; ++i)
+        step(s, 0, in);
+    assert(w->players[0].y == 0);
+    assert(w->players[0].x == (east ? ROOM_W - PLAYER_W : 0) * SUBCELL);
+    in.y += TILE;
+    in.tool = BUILD_ROCK;
+    in.action = 1;
+    step(s, 0, in);
+    assert(sim_at(w, east ? ROOM_W - 1 : 0, TILE) == ROCK);
+    const StreamState *peer = &stream_check(link, s, 0)->state;
+    assert(peer->origin.x == w->origin.x && peer->origin.y == w->origin.y);
+    session_close(s);
+}
+
+static void travel(Session *s, TestStream *link) {
+    session_init(s, ROOM_SEED);
+    assert(frontier_open(s));
+    World *w = &s->world;
+    w->players[0] = hover(3, 500);
+    w->players[1] = hover(3157, ROOM_H - 24);
+    Input west = {.radius = 1, .controls = WALK_LEFT};
+    Input down = {.radius = 1, .controls = MOVE_DOWN};
+    for (int i = 0; i < 520; ++i) {
+        assert(session_input(s, 1, down));
+        step(s, 0, west);
+        World *shaft = frontier_world(s, 1);
+        assert(shaft != w);
+        if (i % 32 == 0) {
+            const Snapshot *v = frontier_view(s, 1);
+            const StreamView *peer = stream_update(link, v, 1, 0);
+            assert(peer->state.origin.y == shaft->origin.y);
+        }
+    }
+    assert(x_at(w, 0) < -740);
+    assert(y_at(frontier_world(s, 1), 1) > ROOM_H + 700);
+    assert(rigid_stats(w).bodies);
+    int x = x_at(w, 0);
+    step(s, 0, (Input){x, 460, BUILD_ROCK, 4, 1, 0});
+    assert(sim_at(w, x - w->origin.x, 460 - w->origin.y) == ROCK);
+    // Force several grid shifts without a long real-time walk. Restore the
+    // painted chunk after it leaves the entire local physics grid.
+    for (int dir = -1; dir <= 1; dir += 2) {
+        for (int i = 0; i < 3; ++i) {
+            w->players[0].x += dir * 1200 * SUBCELL;
+            for (int j = 0; j <= LOAD_TICKS; ++j)
+                step(s, 0, (Input){.radius = 1});
+        }
+        if (dir < 0)
+            assert(w->origin.x + ROOM_W < x);
+    }
+    assert(x_at(w, 0) == x);
+    assert(sim_at(w, x - w->origin.x, 460 - w->origin.y) == ROCK);
+    // A fresh stream after eviction receives the restored edit at the same
+    // signed position, including the correct tile and cell offsets.
+    memset(link, 0, sizeof *link);
+    const StreamView *late = stream_check(link, s, 0);
+    int u = x - late->state.origin.x, v = 460 - late->state.origin.y;
+    assert(late->tiles[stream_index(u / TILE, v / TILE)].cells[sim_index(u, v)] == ROCK);
+    session_close(s);
+}
+
+static void sea(Session *s) {
+    session_init(s, ROOM_SEED);
+    assert(frontier_open(s));
+    World *w = &s->world;
+    w->players[0] = hover(ROOM_W - 20, 650);
+    Input east = {.radius = 1, .controls = WALK_RIGHT};
+    for (int i = 0; i < 120; ++i)
+        step(s, 0, east);
+    int x = x_at(w, 0);
+    assert(x > ROOM_W + TILE);
+    assert(sim_at(w, x - w->origin.x, 712 - w->origin.y) == WATER);
+    assert(sim_at(w, x - w->origin.x, 774 - w->origin.y) == GRAIN);
+    assert(sim_at(w, x - w->origin.x, 784 - w->origin.y) == ROCK);
+    // A late player appears at the tank, even when the first player is
+    // several thousand cells east. The two windows merge on the return trip.
+    step(s, 1, (Input){.radius = 1});
+    assert(frontier_world(s, 1) != w);
+    assert(x_at(frontier_world(s, 1), 1) == 331);
+    w->players[0] = hover(1800 - w->origin.x, 400 - w->origin.y);
+    step(s, 0, (Input){.radius = 1});
+    assert(frontier_world(s, 1) == w && x_at(w, 1) == 331 && x_at(w, 0) == 1800);
+    session_close(s);
+}
+
+static void replay(Session *s) {
+    session_init(s, ROOM_SEED);
+    assert(frontier_open(s));
+    FILE *file = tmpfile();
+    assert(file && session_header(s, file, true));
+    for (int i = 0; i < 420; ++i) {
+        Input fly = {.radius = 1, .controls = MOVE_UP | WALK_LEFT};
+        if (!i) {
+            fly.tool = TOGGLE_FLIGHT;
+            fly.action = 1;
+        }
+        if (i == 390)
+            fly = (Input){-240, -120, BUILD_ROCK, 2, 2, MOVE_UP | WALK_LEFT};
+        assert(session_input(s, 1, (Input){.radius = 1}));
+        step(s, 0, fly);
+        assert(session_save(s, file));
+    }
+    World *w = &s->world;
+    assert(frontier_world(s, 1) != w);
+    assert(x_at(w, 0) < 0 && y_at(w, 0) < 0);
+    assert(sim_at(w, -240 - w->origin.x, -120 - w->origin.y) == ROCK);
+    for (int i = 0; i < 200; ++i) {
+        assert(session_input(s, 1, (Input){.radius = 1}));
+        step(s, 0, (Input){.radius = 1, .controls = MOVE_DOWN});
+        assert(session_save(s, file));
+    }
+    assert(frontier_world(s, 1) == w);
+    assert(session_finish(file));
+    uint64_t digest = w->digest;
+    session_close(s);
+    session_init_headless(s, ROOM_SEED);
+    rewind(file);
+    assert(session_header(s, file, false));
+    bool done = false;
+    while (!done)
+        assert(session_load(s, file, &done));
+    assert(w->digest == digest);
+    fclose(file);
+    session_close(s);
+}
+
+int main(void) {
+    Session *s = malloc(sizeof *s);
+    TestStream *link = calloc(1, sizeof *link);
+    assert(s && link);
+    map_build(&s->world.source, false);
+    terrain(&s->world.source);
+    reactions(&s->world);
+    split_boat(s);
+    split_map(s, link);
+    guarded_views(s, link);
+    diagonal_split(s);
+    memset(link, 0, sizeof *link);
+    independent_travel(s);
+    travel(s, link);
+    limits(s, link, false);
+    limits(s, link, true);
+    sea(s);
+    replay(s);
+    free(link);
+    free(s);
+    return 0;
+}

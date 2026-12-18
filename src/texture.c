@@ -16,6 +16,16 @@ uint32_t texture_color(uint8_t texel) {
     return palette[texel];
 }
 
+int texture_ridge(int column, int layer) {
+    enum { STEP = 48, PEAKS = SKY_W / STEP };
+    _Static_assert(SKY_W % STEP == 0, "panorama must contain whole ridge segments");
+    // Interpolate back to the first peak at the panorama seam.
+    int k = column / STEP, t = column % STEP;
+    int a = texture_noise(k, layer) % 70, b = texture_noise((k + 1) % PEAKS, layer) % 70;
+    int height = (a * (STEP - t) + b * t) / STEP;
+    return 155 + layer * 45 + height + texture_noise(column / 3, layer) % 4;
+}
+
 int texture_splatter(int x, int y, int width, int height, StainPixel pixels[STAIN_PIXELS]) {
     int count = 0;
     for (int b = y - STAIN_RADIUS; b <= y + STAIN_RADIUS; ++b) {

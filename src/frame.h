@@ -18,7 +18,8 @@ enum {
     DEFAULT_RADIUS = 6,
     MAX_RADIUS = 16,
     INPUT_BYTES = 11,
-    FRAME_BYTES = 9 + PLAYERS * INPUT_BYTES
+    WORLD_INPUT_BYTES = 15,
+    FRAME_BYTES = 9 + PLAYERS * WORLD_INPUT_BYTES
 };
 
 typedef enum {
@@ -65,7 +66,13 @@ enum {
 };
 
 typedef struct {
-    uint16_t x, y;
+    int32_t x, y;
+} Origin;
+
+// Signed world cells on the wire. Simulation and display use cells relative to
+// a tile-aligned origin so even very distant bodies keep subcell precision.
+typedef struct {
+    int32_t x, y;
     uint8_t tool, radius; // radius zero means absent
     uint32_t action;      // nonzero for a single stamp, zero for held input
     uint8_t controls;     // movement, cursor visibility and placement layer
@@ -80,12 +87,22 @@ typedef struct {
 void frame_put(uint8_t *dst, uint64_t value, size_t n);
 uint64_t frame_get(const uint8_t *src, size_t n);
 
+// Convert a two's-complement wire coordinate without an out-of-range signed cast.
+static inline int32_t frame_coord(const uint8_t *src) {
+    int64_t word = frame_get(src, 4);
+    return word <= INT32_MAX ? word : word - INT64_C(4294967296);
+}
+
 // A frame slot is either entirely zero (absent) or a valid player sample.
 bool frame_valid_slot(Input input);
+// True for slots that can be passed directly to a local simulation grid.
+bool frame_local_slot(Input input);
 // Encode into the indicated capacity. Return bytes used or zero for invalid input.
 // Decoders require an exact length. Tick zero is reserved for the initial world.
 size_t frame_encode(uint8_t *dst, size_t capacity, const Frame *frame);
 bool frame_decode(Frame *frame, const uint8_t *src, size_t size);
+// Exactly INPUT_BYTES for compact local coordinates or WORLD_INPUT_BYTES
+// for signed world coordinates. Absent slots have no standalone encoding.
 bool frame_write_input(uint8_t *dst, size_t size, Input input);
 bool frame_read_input(Input *input, const uint8_t *src, size_t size);
 

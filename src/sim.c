@@ -32,7 +32,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 45;
+    uint64_t hash = 48;
     const unsigned config[] = {ROOM_W,     ROOM_H,    TILE,          HZ,           PLAYERS,
                                MAX_RADIUS, EMBER,     SMOKE,         NEW_SMOKE,    FIRE,
                                NEW_FIRE,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL,
@@ -52,6 +52,8 @@ static uint64_t hash_transfers(uint64_t hash, Transfers a) {
 
 void sim_commit(World *w, bool full) {
     uint64_t hash = sim_mix(sim_mix(sim_fingerprint(), w->seed), w->tick);
+    if (w->endless)
+        hash = sim_mix(hash, w->resolved_props);
     if (w->activity.limited) {
         hash = sim_mix(hash, w->activity.mode);
         for (int i = 0; i < TILES; ++i)
@@ -131,6 +133,10 @@ bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
               (wait != COLD && wait > (activity.mode == SLOW_CHUNKS ? SLOW_MAX : LOAD_TICKS)))))
             return false;
     }
+    w->endless = false;
+    w->resolved_props = 0;
+    w->origin = (Origin){0};
+    w->excluded = (TileSet){0};
     w->activity = activity;
     if (activity.mode != RESIDENT)
         map_build(&w->source, false);
@@ -163,6 +169,23 @@ bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
         }
     sim_commit(w, true);
     return true;
+}
+
+void sim_rebuild(World *w) {
+    memset(w->tiles, 0, sizeof w->tiles);
+    memset(w->stain_rows, 0, sizeof w->stain_rows);
+    w->last_props = w->prop_tiles = (TileSet){0};
+    sim_clear_visits(w);
+    for (int y = 0; y < ROOM_H; ++y)
+        w->dirty[y] = (DirtySpan){0, ROOM_W};
+    for (int t = 0; t < TILES; ++t) {
+        w->tiles[t].dirty = true;
+        if (w->activity.wait[t])
+            continue;
+        for (int k = 0; k < TILE * TILE; ++k)
+            if (w->cells[t][k])
+                count(&w->tiles[t], k / TILE, k % TILE, w->cells[t][k], 1);
+    }
 }
 
 static bool inside(int x, int y) {
@@ -388,16 +411,24 @@ static bool brush(World *w, Input previous, Input in) {
     return true;
 }
 
+Origin sim_spawn_center(int slot) {
+    return (Origin){spawn_centers[slot], SURFACE_Y + SPAWN_FLOOR - PLAYER_H / 2};
+}
+
+void sim_spawn(World *w, int slot, bool station) {
+    Player *player = &w->players[slot];
+    Origin center = sim_spawn_center(slot);
+    player->x = (center.x - PLAYER_W / 2 - w->origin.x) * SUBCELL;
+    player->y = (center.y - PLAYER_H / 2 - (station ? SURFACE_Y : 0) - w->origin.y) * SUBCELL;
+    player->spawned = true;
+}
+
 static bool edit(World *w, Input in, int slot, bool external, bool station) {
     Player *player = &w->players[slot];
     if (!in.radius)
         return true;
-    if (!player->spawned && !external) {
-        // Stagger the five starting positions across the gate.
-        player->x = (spawn_centers[slot] - PLAYER_W / 2) * SUBCELL;
-        player->y = ((station ? 0 : SURFACE_Y) + SPAWN_FLOOR - PLAYER_H) * SUBCELL;
-        player->spawned = true;
-    }
+    if (!player->spawned && !external)
+        sim_spawn(w, slot, station);
     if (in.tool == PAINT || in.tool == PAINT_END)
         return brush(w, w->previous[slot], in);
     if (in.tool == SPRAY)
@@ -405,6 +436,8 @@ static bool edit(World *w, Input in, int slot, bool external, bool station) {
     if (in.tool == IDLE || (in.tool >= JUMP && in.tool != POUR_BLOOD))
         return true;
     if (in.tool == DIG) {
+        if (external)
+            return true;
         in.x = player->x / SUBCELL + PLAYER_W / 2;
         in.y = player->y / SUBCELL + PLAYER_H + DIG_DEPTH;
         in.tool = ERASE;
@@ -695,15 +728,17 @@ static void react(World *w, int x, int y, uint8_t c, bool wood_nearby) {
         if (sim_at(w, a, b) == OIL)
             change(w, a, b, FUSE);
     }
-    // Stagger ignition. Embers can also relight the air above them.
-    if ((wood_nearby || c == EMBER) && (w->tick + w->seed + x + 3 * y) % 6 == 0)
+    // Stagger ignition by world position so a grid shift cannot restart
+    // the cycle. Embers can also relight the air above them.
+    uint64_t column = w->origin.x + x, row = w->origin.y + y;
+    if ((wood_nearby || c == EMBER) && (w->tick + w->seed + column + 3 * row) % 6 == 0)
         for (int d = 0; d < (wood_nearby ? 4 : 1); ++d) {
             int a = x + dx[d], b = y + dy[d];
             uint8_t next = sim_at(w, a, b);
             if ((wood_nearby && next == WOOD) || (c == EMBER && d == 0 && next == AIR)) {
                 // Vary the hearth's flame cycle by column so the entire fire
                 // doesn't expire together.
-                uint8_t life = c == EMBER ? NEW_FIRE - (x * 13 + w->tick / 6) % 25 : NEW_FIRE;
+                uint8_t life = c == EMBER ? NEW_FIRE - (column * 13 + w->tick / 6) % 25 : NEW_FIRE;
                 change(w, a, b, life);
                 // Fresh flames cannot propagate until the next tick.
                 sim_visit(w, b * ROOM_W + a, 1);
@@ -917,7 +952,8 @@ static void stain_contacts(World *w) {
     for (int remaining = sim_count(&jobs); remaining && w->stains < STAIN_LIMIT; --remaining) {
         int limit = w->stains + (STAIN_LIMIT - w->stains + remaining - 1) / remaining;
         int t = pop_tile(&jobs);
-        WorkSet rows = work_slice(w->stain_rows[t], sim_random_word(sample, t), STAIN_ROWS);
+        uint64_t key = sim_tile_key(w, t);
+        WorkSet rows = work_slice(w->stain_rows[t], sim_random_word(sample, key), STAIN_ROWS);
         while (rows && w->stains < limit)
             stain_row(w, t, work_pop(&rows), limit);
     }
@@ -950,9 +986,10 @@ static void mixing_tiles(const World *w, uint8_t a, uint8_t b, bool full, TileSe
 static void diffuse_tile(World *w, int t, int phase, uint64_t random) {
     bool vertical = phase >= 2;
     int parity = phase % 2;
+    uint64_t first = w->endless ? sim_tile_key(w, t) : (uint64_t)t * TILE;
     for (int line = 0; line < TILE; ++line) {
         // Matching set bits in both halves select each pair with probability 1/4.
-        uint64_t bits = sim_random_word(random, t * TILE + line);
+        uint64_t bits = sim_random_word(random, first + line);
         WorkSet pairs = bits & (bits >> 32);
         while (pairs) {
             int start = 2 * work_pop(&pairs) + parity;
@@ -1027,9 +1064,27 @@ TileSet sim_active_tiles(const World *w) {
     return active;
 }
 
+void sim_include_view(Footprint *area, const Player *p, uint8_t controls, int left, int top) {
+    const int margin = GUARD * TILE;
+    int right = left + VIEW_W - 1 + margin, bottom = top + VIEW_H - 1 + margin;
+    left -= margin;
+    top -= margin;
+    sim_include(&area->active, sim_rect(left, top, right, bottom));
+    if (!p->spawned)
+        return;
+
+    // Projection only requests data. Activation uses the committed pose.
+    int vx = controls & WALK_LEFT ? -PLAYER_SPEED : controls & WALK_RIGHT ? PLAYER_SPEED : 0;
+    int vy = p->vy;
+    if (p->flying)
+        vy = controls & MOVE_UP ? -PLAYER_SPEED : controls & MOVE_DOWN ? PLAYER_SPEED : 0;
+    int dx = vx * HZ / SUBCELL, dy = vy * HZ / SUBCELL;
+    sim_include(&area->forecast, sim_rect(left + dx, top + dy, right + dx, bottom + dy));
+}
+
 // Use committed positions and sealed inputs. A queued stamp
 // can outlive its original view. Include its target before any interaction.
-static bool activate(World *w, const Frame *frame) {
+static bool activate(World *w, const Frame *frame, const Footprint *neighbors) {
     // Capture the old open edges before installation so even an arrival
     // containing only air wakes the settled rows on its loaded side.
     TileSet previous = {0};
@@ -1039,50 +1094,35 @@ static bool activate(World *w, const Frame *frame) {
     if (w->activity.mode != RESIDENT && !map_complete(w))
         return false;
 
-    TileSet near = {0}, cuts = {0}, forecast = {0};
-    const int margin = GUARD * TILE;
+    Footprint area = neighbors ? *neighbors : (Footprint){0};
+    TileSet cuts = {0};
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
         if (!in.radius)
             continue;
         const Player *p = &w->players[i];
-        int left = sim_view_left(p);
+        int left = w->endless ? p->x / SUBCELL + PLAYER_W / 2 - VIEW_W / 2 : sim_view_left(p);
         int feet = p->spawned ? p->y / SUBCELL + PLAYER_H : SURFACE_Y + SPAWN_FLOOR;
         int top = feet - PLAYER_H / 2 - VIEW_H / 2;
-        sim_include(&near, sim_rect(left - margin, top - margin, left + VIEW_W - 1 + margin,
-                                    top + VIEW_H - 1 + margin));
-        // Project the guarded footprint one second along the current
-        // heading. This only requests data. The actual active set uses the
-        // committed pose and retains its ordinary grace period.
-        if (p->spawned && w->activity.mode != RESIDENT) {
-            int vx = in.controls & WALK_LEFT    ? -PLAYER_SPEED
-                     : in.controls & WALK_RIGHT ? PLAYER_SPEED
-                                                : 0;
-            int vy = p->vy;
-            if (p->flying)
-                vy = in.controls & MOVE_UP     ? -PLAYER_SPEED
-                     : in.controls & MOVE_DOWN ? PLAYER_SPEED
-                                               : 0;
-            int dx = vx * HZ / SUBCELL, dy = vy * HZ / SUBCELL;
-            sim_include(&forecast,
-                        sim_rect(left - margin + dx, top - margin + dy,
-                                 left + VIEW_W - 1 + margin + dx, top + VIEW_H - 1 + margin + dy));
-        }
+        if (!w->endless || p->spawned)
+            sim_include_view(&area, p, in.controls, left, top);
         // Local actions use the player's position. Cosmetic brushes can
         // change a paused surface without advancing any timers or bodies.
         if (in.tool == DIG) {
+            if (w->endless && !p->spawned)
+                continue;
             int x = p->spawned ? p->x / SUBCELL + PLAYER_W / 2 : spawn_centers[i];
             int y = feet + DIG_DEPTH;
             sim_include(&cuts,
                         sim_rect(x - DIG_RADIUS, y - DIG_RADIUS, x + DIG_RADIUS, y + DIG_RADIUS));
         } else if (frame_places_prop(in.tool)) {
-            sim_include(&near, sim_rect(in.x - 2 * TILE, in.y - 2 * TILE, in.x + 2 * TILE,
-                                        in.y + 2 * TILE));
+            sim_include(&area.active, sim_rect(in.x - 2 * TILE, in.y - 2 * TILE, in.x + 2 * TILE,
+                                               in.y + 2 * TILE));
         } else if ((in.tool >= POUR_SAND && in.tool <= CUT) || in.tool == POUR_BLOOD ||
                    in.tool == GRAB || in.tool == DRAG || in.tool == TOSS) {
             TileRect target = sim_rect(in.x - MAX_RADIUS, in.y - MAX_RADIUS, in.x + MAX_RADIUS,
                                        in.y + MAX_RADIUS);
-            sim_include(&near, target);
+            sim_include(&area.active, target);
             if (in.tool == ERASE || in.tool == CUT)
                 sim_include(&cuts, target);
         }
@@ -1090,7 +1130,7 @@ static bool activate(World *w, const Frame *frame) {
     TileSet active = {0};
     for (int t = 0; t < TILES; ++t) {
         uint8_t *remaining = &w->activity.remaining[t];
-        if (sim_marked(&near, t))
+        if (sim_marked(&area.active, t))
             *remaining = GRACE + 1;
         else if (*remaining)
             --*remaining;
@@ -1100,7 +1140,7 @@ static bool activate(World *w, const Frame *frame) {
     if (w->rigid)
         rigid_activate(w, &active, &cuts);
     if (w->activity.mode != RESIDENT)
-        map_request(w, &active, forecast);
+        map_request(w, &active, area.forecast);
     for (int t = 0; t < TILES; ++t) {
         bool open = sim_marked(&active, t) && !w->activity.wait[t];
         if (!open)
@@ -1117,14 +1157,27 @@ static bool activate(World *w, const Frame *frame) {
     return true;
 }
 
-static bool step(World *w, const Frame *frame, bool full_scan, unsigned external, bool station) {
+bool sim_brush_reaches(Tool tool, int64_t x, int64_t y) {
+    bool stroke = tool == PAINT || tool == PAINT_END;
+    if (!stroke && !(tool >= POUR_SAND && tool <= CUT) && tool != POUR_BLOOD && tool != SPRAY)
+        return false;
+    int dx = MAX_RADIUS + (stroke ? VIEW_W : 0), dy = MAX_RADIUS + (stroke ? VIEW_H : 0);
+    return x >= -dx && x < ROOM_W + dx && y >= -dy && y < ROOM_H + dy;
+}
+
+static bool step(World *w, const Frame *frame, bool full_scan, unsigned external, bool station,
+                 const Footprint *neighbors) {
     if (w->tick == UINT64_MAX || frame->tick != w->tick + 1)
         return false;
     // Tests and local tools can supply frames directly. Reject the whole frame
     // before any player changes the grid.
-    for (int i = 0; i < PLAYERS; ++i)
-        if (!frame_valid_slot(frame->slots[i]))
+    for (int i = 0; i < PLAYERS; ++i) {
+        Input in = frame->slots[i];
+        if (!frame_local_slot(in) &&
+            !(w->endless && (external & (1u << i)) && frame_valid_slot(in) &&
+              sim_brush_reaches(in.tool, in.x, in.y)))
             return false;
+    }
     uint16_t damage[PLAYERS];
     for (int i = 0; i < PLAYERS; ++i)
         damage[i] = w->players[i].damage;
@@ -1137,7 +1190,7 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     // A station's right wall needs a collider in the adjacent tile.
     if (station)
         sim_include(&w->blocked, sim_rect(STATION_W + TILE, 0, ROOM_W - 1, ROOM_H - 1));
-    if (w->activity.limited && !activate(w, frame))
+    if (w->activity.limited && !activate(w, frame, neighbors))
         return false;
     detonate(w, full_scan);
     for (int i = 0; i < PLAYERS; ++i) {
@@ -1151,7 +1204,8 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
         return false;
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
-        if (in.tool == KICK && !rigid_kick(w, i, player_faces_left(&w->players[i], in.controls)))
+        if (in.tool == KICK && !(external & (1u << i)) &&
+            !rigid_kick(w, i, player_faces_left(&w->players[i], in.controls)))
             return false;
     }
     // Coverage is separate from the grid. Removing a prop can open a
@@ -1194,9 +1248,13 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
 }
 
 bool sim_step(World *w, const Frame *frame, bool full_scan) {
-    return step(w, frame, full_scan, 0, false);
+    return step(w, frame, full_scan, 0, false, NULL);
+}
+
+bool sim_step_window(World *w, const Frame *frame, unsigned slots, const Footprint *neighbors) {
+    return step(w, frame, false, ~slots, false, neighbors);
 }
 
 bool sim_step_station(World *w, const Frame *frame, bool full_scan, unsigned external) {
-    return step(w, frame, full_scan, external, true);
+    return step(w, frame, full_scan, external, true, NULL);
 }
