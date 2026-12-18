@@ -316,7 +316,7 @@ log=build/demo.log
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
 room_dx=28
-xdotool windowfocus "$window"
+xdotool windowmove "$window" 0 0 windowfocus "$window"
 wait_for_frame "$pid" "$window" build/demo-ready.png '
     p{636,414}.g > 0.95'
 xdotool key m key f
@@ -346,7 +346,16 @@ room_input "$window" room 880 380
 room_frame "$pid" "$window" build/grab.png '
     p{820,820}.g > 0.8 && p{820,820}.b > 0.75 &&
     p{846+dx,482+dy}.r < 0.48 && p{880+dx,380+dy}.g > 0.9'
-room_input "$window" room 1020 360 mouseup 2
+# The toolbar and window edge must both preserve the grab. Release on the
+# desktop below the window. The final action count includes this toss.
+xdotool mousemove --window "$window" 1020 830
+wait_for_frame "$pid" "$window" build/grab-toolbar.png '
+    p{820,820}.g > 0.8 && p{820,820}.b > 0.75 && p{936,820}.r > 0.16'
+xdotool mousemove 1160 874
+wait_for_frame "$pid" "$window" build/grab-outside.png '
+    p{820,820}.g > 0.8 && p{820,820}.b > 0.75 && p{936,820}.r < 0.16'
+xdotool mouseup 2
+wait_for_frame "$pid" "$window" build/toss-outside.png 'p{704,820}.r > 0.9'
 # The boat preview shows the bottom and both sides, with room inside.
 room_input "$window" key 9 room 1068 160
 room_frame "$pid" "$window" build/boat-preview.png '

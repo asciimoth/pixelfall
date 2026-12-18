@@ -238,18 +238,21 @@ static bool in_world(int x, int y) {
     return (unsigned)x < ROOM_W && (unsigned)y < ROOM_H;
 }
 
+static bool dragging(const View *v) {
+    return v->button && v->held_tool == DRAG;
+}
+
 static bool pointer_target(const View *v, Input *in) {
     float x = v->pointer.x, y = v->pointer.y;
-    if (!(x >= 0 && x < VIEW_W && y >= TOP && y < BAR_TOP))
-        return false;
-    if (v->map_visible && SDL_PointInRectFloat(&v->pointer, &minimap_panel))
-        return false;
-    int world_x = v->camera.left + (int)x, world_y = v->camera.top + (int)y - TOP;
-    if (!in_world(world_x, world_y))
-        return false;
-    in->x = world_x;
-    in->y = world_y;
-    return true;
+    float world_x = v->camera.left + x, world_y = v->camera.top + (y - TOP);
+    bool in_room = x >= 0 && x < VIEW_W && y >= TOP && y < BAR_TOP && world_x >= 0 &&
+                   world_x < ROOM_W && world_y >= 0 && world_y < ROOM_H &&
+                   !(v->map_visible && SDL_PointInRectFloat(&v->pointer, &minimap_panel));
+    if (in_room || dragging(v)) {
+        in->x = SDL_clamp(world_x, 0, ROOM_W - 1);
+        in->y = SDL_clamp(world_y, 0, ROOM_H - 1);
+    }
+    return in_room;
 }
 
 static void aim(View *v, Input *in, float x, float y) {
@@ -273,7 +276,7 @@ static bool finish_paint(View *v, Input in, Stamp stamp, void *context) {
 }
 
 static bool stop_outside(View *v, Input in, Stamp stamp, void *context) {
-    if (v->in_room || !v->button)
+    if (v->in_room || !v->button || dragging(v))
         return true;
     v->button = 0;
     return finish_paint(v, in, stamp, context);
@@ -335,9 +338,16 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             aim(v, held, e.wheel.mouse_x, e.wheel.mouse_y);
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP)
             aim(v, held, e.button.x, e.button.y);
-        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+        // SDL's automatic mouse capture delivers motion and release outside the window.
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST ||
+            (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE && !dragging(v))) {
             v->in_room = false;
             v->pointer = (SDL_FPoint){-1, -1};
+        }
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+            v->button = 0;
+            if (!finish_paint(v, *held, stamp, context))
+                return false;
         }
         if (!stop_outside(v, *held, stamp, context))
             return false;
@@ -403,16 +413,16 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
         if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == v->button) {
             if (!finish_paint(v, *held, stamp, context))
                 return false;
-            if (v->held_tool == DRAG) {
+            if (dragging(v)) {
                 Input release = *held;
                 release.tool = TOSS;
-                release.controls = 0;
+                release.controls = v->in_room ? 0 : HIDE_CURSOR;
                 if (!stamp(context, release))
                     return false;
             }
             v->button = 0;
         }
-        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !dragging(v)) {
             if (!v->in_room) {
                 if (e.button.button == SDL_BUTTON_LEFT)
                     palette_click(v);
