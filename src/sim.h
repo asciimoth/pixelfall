@@ -14,6 +14,7 @@ enum {
 };
 
 enum { GUARD = 2, GRACE = 2 * HZ };
+enum { DIG_DEPTH = 4, DIG_RADIUS = 6 };
 _Static_assert(ROOM_W % TILE == 0 && ROOM_H % TILE == 0, "world must contain whole tiles");
 typedef struct {
     bool limited;

@@ -99,6 +99,18 @@ These are **proposed thresholds**. Measure the real network first. A laptop runn
 | Disrupted network | 2% loss, bursts of 3–6 datagrams, reorder and duplicate, 250 ms outage and one 100 ms CPU stall | Temporary holds are acceptable here. No wrong interactions or permanent divergence. Measure gap recovery and backlog. |
 | Checkpoint pressure | Late join during burn, forced mismatch, corrupted block, then one client offline beyond history | Correct admission or explicit refusal. No silent rewind of unaffected players. |
 
+### Partial-client experiment
+
+The [streaming experiment](pixelfall-architecture.md#streaming-a-local-view)
+runs alongside the full replicas. Keep the host replay as the reference.
+Compare stream clients with the host's visible layers at matching ticks.
+
+- [x] Bound client storage, prefetch a sleeping ring, filter updates per slot and check a stale tile on reentry. Compare the local material, art and hit masks across a skipped fracture.
+- [x] Predict the local controller against confirmed terrain, acknowledge numbered samples and measure view payloads at three update rates on the same beam trace.
+- [ ] Compare input-to-preview and input-to-confirmation latency, corrections, queue age, CPU and socket bytes with five physical machines. Repeat in overlapping and separated views, during noisy liquid motion and under loss.
+- [ ] Test command replay inside isolated regions against the stream baseline. Include merge and split costs and fall back to authoritative results when a dependency crosses the boundary.
+- [ ] Replace fixed host addressing with versioned signed coordinates before testing on-demand generation. Check a modified page through eviction, regeneration and a late join.
+
 ### Acceptance targets for normal play
 
 | Metric | Initial target | How to measure |

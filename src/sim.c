@@ -8,8 +8,6 @@
 
 enum {
     SPAWN_FLOOR = 123,
-    DIG_DEPTH = 4,
-    DIG_RADIUS = 6,
     FLOW_RATE = 5,
     PRESSURE_RATE = 12,
     BLAST_RADIUS = 4,

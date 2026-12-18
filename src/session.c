@@ -7,6 +7,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+KickPose session_kick(KickPose previous, Input input, bool facing_left) {
+    if (input.tool == KICK)
+        return (KickPose){KICK_POSE_TICKS, facing_left};
+    if (previous.ticks_left <= 1)
+        return (KickPose){0};
+    --previous.ticks_left;
+    return previous;
+}
+
 static void publish(Session *s, const Frame *frame) {
     s->verified_digest = s->world.digest;
     int slot = frame->tick % (DELAY + 1);
@@ -34,13 +43,7 @@ static void publish(Session *s, const Frame *frame) {
     for (int i = 0; i < PLAYERS; ++i) {
         v->grips[i].id = rigid_grip(&s->world, i, &v->grips[i].x, &v->grips[i].y);
         KickPose pose = previous ? previous->kicks[i] : (KickPose){0};
-        if (frame->slots[i].tool == KICK)
-            pose = (KickPose){KICK_POSE_TICKS, s->world.players[i].facing_left};
-        else if (pose.ticks_left > 1)
-            --pose.ticks_left;
-        else
-            pose = (KickPose){0};
-        v->kicks[i] = pose;
+        v->kicks[i] = session_kick(pose, frame->slots[i], s->world.players[i].facing_left);
     }
     memcpy(v->players, s->world.players, sizeof v->players);
     v->frame = *frame;
@@ -133,9 +136,12 @@ Camera session_camera(const Snapshot *view, int slot) {
         for (slot = 0; slot < PLAYERS; ++slot)
             if (view->frame.slots[slot].radius)
                 break;
-    if ((unsigned)slot >= PLAYERS || !view->players[slot].spawned)
+    return session_follow((unsigned)slot < PLAYERS ? &view->players[slot] : NULL);
+}
+
+Camera session_follow(const Player *p) {
+    if (!p || !p->spawned)
         return (Camera){0, SURFACE_Y};
-    const Player *p = &view->players[slot];
     return (Camera){p->x / SUBCELL + PLAYER_W / 2 - VIEW_W / 2,
                     p->y / SUBCELL + PLAYER_H / 2 - VIEW_H / 2};
 }

@@ -1,9 +1,10 @@
 #ifndef PIXELFALL_NET_ENET_H
 #define PIXELFALL_NET_ENET_H
 
-#include "session.h"
+#include "stream.h"
 #include <enet/enet.h>
 
+typedef enum { NET_ROOM, NET_SCRIPT, NET_STREAM } NetMode;
 typedef enum { NET_PLAYING, NET_RESTORING, NET_WAIT_TARGET, NET_CATCHING_UP } NetSync;
 typedef enum { NET_ADVANCED, NET_WAITING, NET_FAILED } NetStep;
 
@@ -14,7 +15,8 @@ typedef enum { NET_ADVANCED, NET_WAITING, NET_FAILED } NetStep;
 typedef struct {
     ENetHost *host;
     ENetPeer *server;
-    bool ready[PLAYERS], ending, loss_test, script;
+    bool ready[PLAYERS], ending, loss_test;
+    NetMode mode;
     int slot;
     uint64_t join_limit; // Latest acceptable starting tick. Zero allows any tick.
     uint64_t bytes, requested, end_tick, repairs, dropped;
@@ -24,22 +26,31 @@ typedef struct {
     uint32_t accepted; // Last action already included in the restored world.
     uint64_t target;
     unsigned attempts;
+    // A streaming peer has no Session. Slot zero holds its local cache.
+    // A streaming host keeps one independent baseline per connected slot.
+    StreamView *streams[PLAYERS];
+    uint8_t *raw, *compressed;
+    unsigned outstanding[PLAYERS];
+    uint64_t limits[PLAYERS], received;
+    uint32_t samples[PLAYERS], sent_action;
 } Net;
 
 bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool local,
-              bool script);
+              NetMode mode);
 void net_close(Net *net);
+// Pass NULL for s only for a streaming client.
 // Service bounded work without waiting. False indicates a fatal transport or protocol error.
 bool net_pump(Net *net, Session *s);
 // Try one client tick. NET_WAITING holds the verified view through a gap or
 // checkpoint request. NET_FAILED stops the client. Only NET_ADVANCED publishes.
 NetStep net_advance(Net *net, Session *s);
-// True once any client has acknowledged the host's initial scene.
+// True once any client is ready to receive live updates.
 bool net_has_peer(const Net *net);
 bool net_input(Net *net, Input input);
-bool net_broadcast(Net *net, const Session *s);
+// May retire a stream peer and clear its controls if queuing its view fails.
+bool net_broadcast(Net *net, Session *s);
 // Announce the final tick. Continue serving repairs until clients disconnect.
-bool net_finish(Net *net, uint64_t tick);
+bool net_finish(Net *net, const Session *s);
 unsigned net_rtt(const Net *net);
 
 #endif

@@ -11,6 +11,13 @@ void player_damage(Player *player);
 bool player_faces_left(const Player *player, uint8_t controls);
 // Recheck grounding and buoyancy after removing support, without a second movement.
 void player_refresh_support(Player *player, const World *world);
+// Read an in-bounds cell for movement. Report foreground props as GRAIN
+// (solid, with climbable edges). Predict only the pose, never damage.
+typedef struct {
+    const void *context;
+    uint8_t (*at)(const void *context, int x, int y);
+} PlayerField;
+void player_predict(Player *player, PlayerField field, Input input);
 // Run after grid reactions, once per spawned slot. Velocity is in subcells/tick.
 // Return true on a hard landing, so the supporting prop can take damage too.
 bool player_step(Player *player, const World *world, Input input);

@@ -16,7 +16,7 @@ static Replica open_room(uint16_t port, bool viewer) {
     else
         session_init_headless(r.s, ROOM_SEED);
     assert(session_beam(r.s));
-    assert(net_open(&r.net, port ? "127.0.0.1" : NULL, port, false, false, false));
+    assert(net_open(&r.net, port ? "127.0.0.1" : NULL, port, false, false, NET_ROOM));
     return r;
 }
 
@@ -227,7 +227,7 @@ int main(void) {
     step(&host, &observer);
     detect_mismatch(&host, &peer);
     step(&host, &observer);
-    assert(net_finish(&host.net, host.s->verified));
+    assert(net_finish(&host.net, host.s));
     while (!peer.net.ending)
         pump(&peer);
     assert(peer.net.sync == NET_WAIT_TARGET && !peer.net.requested);

@@ -20,6 +20,11 @@ cleanup() {
         kill "$peer" 2>/dev/null || true
         cat build/join.log
     fi
+    if [[ -n ${stream_host:-} ]]; then
+        kill -CONT "$stream_host" 2>/dev/null || true
+        kill "$stream_host" 2>/dev/null || true
+        cat build/stream-host.log
+    fi
     cat "$log"
 }
 trap cleanup EXIT
@@ -415,6 +420,38 @@ wait_for_frame "$pid" "$window" build/scroll-cut.png 'p{780,318}.r < 0.3 || p{78
 xdotool key Escape
 wait "$pid"
 grep -q 'actions=3$' "$log"
+if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
+    exit 1
+fi
+
+# A remote player sees a local preview while the stream host is paused.
+# Once the host resumes, the same rock has its confirmed, shaded top edge.
+log=build/stream-client.log
+"$1" --headless --host "$PIXELFALL_PORT" --beam --stream --ticks 180 >build/stream-host.log 2>&1 &
+stream_host=$!
+"$1" --join 127.0.0.1 "$PIXELFALL_PORT" --stream >"$log" 2>&1 &
+pid=$!
+window=$(timeout 10s xdotool search --sync --onlyvisible --pid "$pid" --name '^Pixelfall$')
+xdotool windowfocus "$window"
+wait_for_frame "$pid" "$window" build/stream-ready.png '
+    p{636,414}.r > 0.95 && p{636,414}.g < 0.6 && p{960,72}.g > 0.5 &&
+    p{1038,72}.g > 0.18 && p{1038,72}.g < 0.24 && p{1080,72}.g < 0.1'
+xdotool key f key 3 key F3 mousemove --window "$window" 870 190
+sleep 0.4
+kill -STOP "$stream_host"
+xdotool click 1 mousemove --window "$window" 450 320
+wait_for_frame "$pid" "$window" build/stream-preview.png '
+    p{870,178}.r > 0.35 && p{870,178}.r < 0.5 && p{870,178}.b > 0.5'
+kill -CONT "$stream_host"
+wait_for_frame "$pid" "$window" build/stream.png '
+    p{870,178}.r > 0.52 && p{870,178}.b > 0.65 &&
+    p{636,414}.r > 0.95 && p{636,414}.g < 0.6 &&
+    (p{990,102}.r > 0.95 || p{990,108}.r > 0.95)'
+xdotool key Escape
+wait "$pid"
+grep -q 'actions=2$' "$log"
+wait "$stream_host"
+stream_host=
 if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
     exit 1
 fi

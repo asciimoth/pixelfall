@@ -3,6 +3,9 @@
 
 **Decision record · 16 December 2026 · Experimental C17 engine · 2–5 players on a trusted LAN**
 
+The experimental [streaming mode](#streaming-a-local-view) now tests a bounded
+client alongside the original command protocol described below.
+
 Start with **one listen server that seals a command frame for each 60 Hz tick**. The host plays too. Each machine runs the same CPU simulation of the union of active regions. The host sends the decisions that enter the simulation, plus a digest of the result. Clients verify each tick before showing it. Terrain snapshots are for startup and recovery. Render only the local view.
 
 The first playable test is a room with a water tank, burning supports and a cuttable beam. Two people work on it at once. Both must see the beam split, the same fragments fall, the same water escape and the same exit open. Then put all five players in separate rooms, keep every room busy, and bring everyone back together. This second test determines whether the architecture survives.
@@ -899,6 +902,112 @@ frames checks that each cut appeared exactly once. These checks cover recovery
 on a shared machine. Radio contention and presentation latency still need the
 physical tests in the [plan](pixelfall-plan.md).
 
+### Streaming a local view
+
+Run [`--stream` on both endpoints](../README.md#stream-a-local-view) to try
+protocol 22 in an interactive room. The host still advances and records every
+sealed tick. The client allocates a `StreamView` and a bounded decode buffer.
+It never builds the initial room, loads a full checkpoint, runs Box2D or
+compares a local view to the global digest. Screen-space culling of commands
+would break the simulation. A pressure pass can follow a connected pool out
+of view and back in one tick. A cut can affect a distant part of a rigid body.
+
+**Interest and lifetime.** The host uses each slot's confirmed player position
+to center a 640 × 384 view. It adds two live tiles per side for camera easing,
+shading and tool previews, then one prefetched ring. Rounding out and clipping
+gives at most 15 × 11 live tiles and 17 × 13 total. The outer ring freezes at
+its last transmitted contents even if the host changes those tiles. On entry
+to the live area, send the difference from those cached contents. On eviction,
+forget the baseline. A newly covered coordinate always starts from zero,
+including when its ring slot used to hold a different tile. Camera lag is
+limited to 40 cells from confirmed center, leaving room for an 80-cell fir.
+These subscriptions never affect host simulation activity.
+
+**Transport.** The connection checks the protocol and rules fingerprint.
+The final eight hello bytes carry an optional stop tick. If that tick has
+passed, the host refuses the join before sending terrain. On the reliable
+ordered control channel, send a compressed local baseline, then differences
+from the last queued view. Updates carry base and target ticks, cumulative
+action and input sample acknowledgments, and nearby avatars, cursors and
+grips. A remote stroke can be visible while its owner is far away. Filter the
+two positions independently. For each live or newly cached tile in row order
+send a change mask, then XOR bytes for changed planes only. The planes are
+composited material, palette index, pickable, airborne, foreground and
+background. On changed material planes, first predict aging fire and rising
+smoke from the old tile and tick gap. Both endpoints use the same guess,
+even for a stale tile. The XOR difference corrects every miss. Unchanged
+tiles never advance on their own. Skip prediction for gaps longer than a
+smoke particle's lifetime. Compress with Zstandard level 8 and use ENet's
+packet checksum. Publish all layers together after checking the base, tick
+range, lengths and acknowledgments against the samples and actions sent.
+A broken stream terminates the connection. Rejoin for a fresh local baseline.
+
+Normally send every second tick, sooner on a newly accepted action. After
+three outstanding views, wait for an application acknowledgment and combine
+further changes into the next update. The final tick or requested stop tick
+can force one more send. Reliable delivery can still delay later views
+behind a lost fragment. The queue limit bounds outstanding views, not delay
+or bandwidth. Other peers have independent baselines and queues.
+
+**Feedback.** The client samples at 60 Hz and uses the shared player
+controller against confirmed cells and foreground masks. Rebuild the
+displayed pose by replaying up to eight unacknowledged samples, applying
+each jump, kick or flight toggle once. Keep one second of input history
+so a brief stall holds the predicted pose at the eight-sample limit. Once
+the history runs out, fall back to the confirmed pose. Tint pending edits
+separately. Damage, terrain, fragments and the
+next collision field always come from the host. A skipped or delayed input
+can cause a visible correction.
+
+**Measured application downlink.** Run `make bench-stream`. One 360-tick
+simulation has two players breaking the beam and one hovering over the dunes.
+Compare actual compressed view messages per remote player with the usual
+three-frame command batches on the same ticks. The interval sweep also
+sends early on a newly accepted action and forces the last tick. The table
+excludes initial views, ENet headers, acknowledgments, retransmissions and
+uplink. Measurements used GCC 16.2.0, `-O2 -g`, Zstandard 1.5.7 and an
+i7-12800H. Rates are decimal kbit/s.
+
+| Protocol | Beam peer | Dunes peer |
+|---|---:|---:|
+| Commands at 60 Hz | 46.7 | 46.7 |
+| Stream at 60 Hz | 362.6 | 20.8 |
+| Stream at 30 Hz (playable) | 208.5 | 10.4 |
+| Stream at 15 Hz | 134.3 | 5.2 |
+
+The initial views were 3,068 and 3,608 bytes. The largest live 30 Hz beam
+update was 2,361 bytes. On the same beam trace at 30 Hz, plain XOR with
+level 1 used 291.1 kbit/s. Predicting fire and smoke reduced it to 238.2
+kbit/s. Level 8 reduced it further to 208.5 kbit/s at the cost of extra
+encoding work. On this build the client cache and decode buffer
+each use about 2.16 MiB, excluding ENet, compression and rendering. The host
+also holds a cache per peer. This trace favors commands for busy overlapping
+views. Try [isolated regional replay](#escape-route-b--regional-replication)
+where dependencies permit it.
+
+**Local checks.** With a headless demo host and four streaming demo clients
+on loopback, one client paused for two seconds. All four reached tick 450
+with three confirmed actions each. The full host recording replayed to the
+same digest. The host queued 1,901,755 application bytes over 7.5 seconds,
+about 2.03 Mbit/s including joins. This exceeds the initial 2 Mbit/s target
+on average even before transport overhead. Staggered joins and the pause
+make this a stress observation, separate from the controlled trace above.
+
+In a separate headless check, the relay added 20 ms base round trip, up to
+5 ms jitter each way and no loss. A client toggled flight every eight ticks
+against a demo host. Over 40 actions the median time from sampling through
+send and local pose prediction was 35 microseconds. Median confirmation
+time was 38.1 ms and p95 was 40.6 ms. This excludes the input sampling
+wait, drawing and display latency. Measure visible corrections and actual
+Wi-Fi traffic before changing the default.
+
+The host still uses the resident finite map and 16-bit input coordinates.
+For on-demand generation, first separate signed global tile keys from local
+cell offsets and version the coordinate encodings. Keep the seed, generator
+version and revisions of edited pages on the host. Load saved changes before
+publishing a generated tile. Never treat an unavailable page as air. A
+client needs only the resulting subscribed tiles.
+
 ### How to falsify the recommendation
 
 Use recordings from the same busy room for the next comparison. Keep a counterfactual encoder alongside the command stream in the test harness. Feed it a detached copy of the visible material and collision fields, use the true acknowledged baseline at that peer’s RTT, and account for fragmented packets and resends. If this stays inside the measured link budget at p99 while the replicated CPU step misses on a target laptop, a host stream becomes an attractive primary design for that hardware. Keep the benchmark even after choosing a model.
@@ -1217,6 +1326,6 @@ If only clients fail the CPU test, keep the host authoritative over all active t
 
 Before islands can interact, prefetch their union at a common tick and replay to a scheduled merge barrier. A body crossing the seam, fast particle or remote terrain operation invalidates isolation. Guard width must cover maximum propagation over the preload interval plus the read halo. For unbounded operations schedule a barrier or deliver exact host state. If preparation fails, hold the crossing coherently. Camera cropping alone is incorrect for a continuous fluid.
 
-For less capable clients, a separate fallback is host-simulated, view-specific state streaming. Send material, collision-relevant flags, visual heat and compatible entity/mask versions for one presentation tick. Encode changed subtiles with a bitmap, runs, XOR or full replacement, selected by measured size. Delta against a **per-peer acknowledged baseline** with a base revision and target revision. Replace stale baselines, repeat final changes until acknowledged, and stage related body/terrain changes as one transaction. Prioritize hazards and contact zones, then age other updates to avoid starvation. See [snapshot compression](https://gafferongames.com/post/snapshot_compression/) and [state synchronization](https://gafferongames.com/post/state_synchronization/). Re-run the busy-scene bandwidth and latency gates before adopting it.
+The [stream experiment](#streaming-a-local-view) tests host-simulated, view-specific state streaming. Further options follow. Send material, collision-relevant flags, visual heat and compatible entity/mask versions for one presentation tick. Encode changed subtiles with a bitmap, runs, XOR or full replacement, selected by measured size. Delta against a **per-peer acknowledged baseline** with a base revision and target revision. Replace stale baselines, repeat final changes until acknowledged, and stage related body/terrain changes as one transaction. Prioritize hazards and contact zones, then age other updates to avoid starvation. See [snapshot compression](https://gafferongames.com/post/snapshot_compression/) and [state synchronization](https://gafferongames.com/post/state_synchronization/). Re-run the busy-scene bandwidth and latency gates before adopting it.
 
-**Recommendation.** Build the shared command path first. It produces useful debugging infrastructure under every fallback. The decisive capacity test is the five-region replay with a breaking body on the slowest intended machine. If it passes, distributed region ownership and continuous pixel streaming have bought nothing essential for this LAN game.
+**Recommendation.** Keep the shared command path as the LAN default and replay reference. Compare streaming on the slowest intended machine when client memory, CPU or world size makes a full replica impractical.

@@ -1,7 +1,7 @@
 #ifndef PIXELFALL_VIEW_H
 #define PIXELFALL_VIEW_H
 
-#include "session.h"
+#include "stream.h"
 
 typedef struct View View;
 typedef struct {
@@ -26,5 +26,10 @@ bool view_poll(View *view, Input *held, Stamp stamp, void *context, bool *quit);
 bool view_holding(const View *view);
 // Snapshot and stats are borrowed for this call only. False on SDL failure.
 bool view_draw(View *view, const Snapshot *snapshot, Input cursor, const Stats *stats);
+
+// Present a confirmed local cache, with pending movement and tool previews
+// applied to a private display copy. Slot zero shows the connection screen.
+bool view_stream(View *view, const StreamView *stream, const Prediction *pending, Input cursor,
+                 const Stats *stats);
 
 #endif

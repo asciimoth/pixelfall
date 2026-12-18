@@ -6,7 +6,7 @@ typedef enum { CLEAR, STEP, WALL } Obstacle;
 
 // Check each newly entered row or column, even at terminal speed. Only the
 // leading edge blocks motion so players can walk out of newly painted rock.
-static Obstacle obstacle(const World *w, const Player *p, bool vertical, int sign) {
+static Obstacle obstacle(PlayerField w, const Player *p, bool vertical, int sign) {
     int along = vertical ? p->y : p->x;
     int extent = vertical ? PLAYER_H : PLAYER_W;
     int limit = vertical ? ROOM_H : ROOM_W;
@@ -20,10 +20,8 @@ static Obstacle obstacle(const World *w, const Player *p, bool vertical, int sig
     Obstacle result = CLEAR;
     for (int i = across / SUBCELL; i <= last; ++i) {
         int x = vertical ? i : edge, y = vertical ? edge : i;
-        uint8_t c = sim_at(w, x, y);
-        // The grid reports prop coverage as rock. Its stair-stepped outline
-        // can be followed like sand, while painted walls still block walking.
-        if (c == GRAIN || (c == ROCK && w->rigid && rigid_foreground_at(w, x, y)))
+        uint8_t c = w.at(w.context, x, y);
+        if (c == GRAIN)
             result = STEP;
         else if (c == ROCK || c == WOOD)
             return WALL;
@@ -32,7 +30,7 @@ static Obstacle obstacle(const World *w, const Player *p, bool vertical, int sig
 }
 
 // Check both head clearance and the raised leading edge before climbing one cell.
-static bool step_up(Player *p, const World *w, int sign) {
+static bool step_up(Player *p, PlayerField w, int sign) {
     if (!obstacle(w, p, true, 1) || obstacle(w, p, true, -1))
         return false;
     Player raised = *p;
@@ -43,7 +41,7 @@ static bool step_up(Player *p, const World *w, int sign) {
     return true;
 }
 
-static void travel(Player *p, const World *w, bool vertical, int distance) {
+static void travel(Player *p, PlayerField w, bool vertical, int distance) {
     int sign = distance > 0 ? 1 : -1;
     int *pos = vertical ? &p->y : &p->x;
     bool walking = !vertical && !p->flying;
@@ -81,7 +79,7 @@ static bool hot(const World *w, const Player *p) {
 // Count the submerged height in subcells. Sample column centers, requiring
 // half a row of water so stray drops cannot lift the player. Clip the top
 // and bottom rows so a fractional approach settles exactly at the surface.
-static int submerged(const World *w, const Player *p) {
+static int submerged(PlayerField w, const Player *p) {
     int left = (p->x + SUBCELL / 2) / SUBCELL;
     int bottom = p->y + PLAYER_H * SUBCELL;
     int depth = 0;
@@ -92,7 +90,7 @@ static int submerged(const World *w, const Player *p) {
             next = bottom;
         int water = 0;
         for (int x = left; x < left + PLAYER_W; ++x)
-            water += sim_is_water(sim_at(w, x, row));
+            water += sim_is_water(w.at(w.context, x, row));
         if (2 * water >= PLAYER_W)
             depth += next - top;
         top = next;
@@ -100,7 +98,7 @@ static int submerged(const World *w, const Player *p) {
     return depth;
 }
 
-static int vertical_speed(const World *w, const Player *p, Input in) {
+static int vertical_speed(PlayerField w, const Player *p, Input in) {
     if (p->flying)
         return in.controls & MOVE_UP ? -WALK : in.controls & MOVE_DOWN ? WALK : 0;
     // The tank surface can move a row between ticks. Allow a jump within
@@ -134,14 +132,25 @@ void player_damage(Player *p) {
         ++p->damage;
 }
 
-void player_refresh_support(Player *p, const World *w) {
+static uint8_t terrain(const void *context, int x, int y) {
+    const World *w = context;
+    uint8_t c = sim_at(w, x, y);
+    // Walk up a prop's stair-stepped outline like sand. Painted walls still block walking.
+    return c == ROCK && w->rigid && rigid_foreground_at(w, x, y) ? GRAIN : c;
+}
+
+static void support(Player *p, PlayerField w) {
     p->grounded = obstacle(w, p, true, 1);
     if (p->grounded)
         p->vy = 0;
     p->swimming = !p->flying && !p->grounded && submerged(w, p) >= FLOAT_DEPTH / 2;
 }
 
-bool player_step(Player *p, const World *w, Input in) {
+void player_refresh_support(Player *p, const World *w) {
+    support(p, (PlayerField){w, terrain});
+}
+
+static bool move(Player *p, PlayerField w, Input in) {
     p->facing_left = player_faces_left(p, in.controls);
     if (in.tool == TOGGLE_FLIGHT) {
         p->flying = !p->flying;
@@ -155,8 +164,18 @@ bool player_step(Player *p, const World *w, Input in) {
     p->vy = vertical_speed(w, p, in);
     bool fast = previous_vy == SPEED_LIMIT && p->vy == SPEED_LIMIT;
     travel(p, w, true, p->vy);
-    player_refresh_support(p, w);
-    bool hard_landing = fast && p->grounded && submerged(w, p) < FLOAT_DEPTH / 2;
+    support(p, w);
+    return fast;
+}
+
+void player_predict(Player *p, PlayerField w, Input in) {
+    move(p, w, in);
+}
+
+bool player_step(Player *p, const World *w, Input in) {
+    PlayerField field = {w, terrain};
+    bool fast = move(p, field, in);
+    bool hard_landing = fast && p->grounded && submerged(field, p) < FLOAT_DEPTH / 2;
     if (hard_landing)
         player_damage(p);
     p->burning = hot(w, p);

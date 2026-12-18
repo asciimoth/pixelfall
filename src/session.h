@@ -25,6 +25,14 @@ typedef struct {
     bool facing_left;
 } KickPose;
 
+// Advance the display animation once for a confirmed or predicted input.
+KickPose session_kick(KickPose previous, Input input, bool facing_left);
+
+typedef struct {
+    int x, y;
+    unsigned id;
+} GripPose;
+
 typedef struct {
     TileSet active_tiles;
     int active_cells;
@@ -33,10 +41,7 @@ typedef struct {
     Player players[PLAYERS];
     Frame frame;
     KickPose kicks[PLAYERS]; // Derived from verified frames, for presentation only.
-    struct {
-        int x, y;
-        unsigned id;
-    } grips[PLAYERS];
+    GripPose grips[PLAYERS];
 } Snapshot;
 
 static inline uint8_t session_texel(const Snapshot *s, int x, int y) {
@@ -113,8 +118,9 @@ typedef struct {
 } Camera;
 
 // Camera target in world cells. The centered view can extend past the map.
+// A NULL or unspawned avatar starts at the original western surface view.
+Camera session_follow(const Player *player);
 // Pass -1 to follow the first participating player in a replay.
-// A slot without an avatar starts at the original western surface view.
 Camera session_camera(const Snapshot *view, int slot);
 
 // Caller owns the stream. Pass write=true for capture, false for playback.

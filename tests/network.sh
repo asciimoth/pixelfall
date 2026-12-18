@@ -109,7 +109,9 @@ start_peer() {
     relays+=("$!")
     wait_listening "$log"
     listen=$(awk '/^Listening on UDP / {print $4}' "$log")
-    "$game" --headless --join 127.0.0.1 "$listen" "$mode" >"$dir/$name.log" 2>&1 &
+    local -a options=("$mode")
+    if [[ $mode == --stream ]]; then options+=(--demo); fi
+    "$game" --headless --join 127.0.0.1 "$listen" "${options[@]}" >"$dir/$name.log" 2>&1 &
     pids+=("$!")
 }
 
@@ -207,3 +209,23 @@ start_host beam-leave 100 --beam-test --record "$dir/beam-leave.pfr"
 wait_players
 "$game" --headless --beam-test --ticks 100 --record "$dir/beam-solo.pfr" >"$dir/beam-solo.log"
 cmp "$dir/beam-leave.pfr" "$dir/beam-solo.pfr"
+
+# Stream clients skip updates under pressure and have no world digest. Check
+# the final reliable view, cumulative acknowledgments and the host replay.
+start_host stream 245 --stream --loss-test --demo --record "$dir/stream.pfr"
+start_peer stream-wifi --stream 20 5 10 --disrupt
+sleep 0.3
+"$game" --headless --stream --join 127.0.0.1 "$port" --ticks 89 >"$dir/stream-stop.log" 2>&1
+grep -q '^tick=89 stream ' "$dir/stream-stop.log"
+if "$game" --headless --stream --join 127.0.0.1 "$port" --ticks 1 >"$dir/stream-past.log" 2>&1; then
+    exit 1
+fi
+check_past_tick "$dir/stream-past.log"
+wait_players
+stop_relays
+grep -Eq '^tick=245 stream rx=[1-9][0-9]* .* actions=2$' "$dir/stream-wifi.log"
+grep -Eq '^down .* burst=6 outage=[1-9]' "$dir/stream-wifi-link.log"
+"$game" --headless --replay "$dir/stream.pfr" >"$dir/stream-replay.log"
+result=$(awk '/^tick=245 / {print $1, $2}' "$dir/stream.log")
+test -n "$result"
+grep -Fq "$result " "$dir/stream-replay.log"

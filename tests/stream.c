@@ -1,0 +1,236 @@
+#include "stream.h"
+
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void compare(const StreamView *client, const Snapshot *view) {
+    const StreamState *s = &client->state;
+    assert(s->frame.tick == view->frame.tick);
+    TileRect r = s->live;
+    assert(r.right - r.left <= STREAM_COLS && r.bottom - r.top <= STREAM_ROWS);
+    for (int y = r.top; y < r.bottom; ++y)
+        for (int x = r.left; x < r.right; ++x) {
+            int t = y * COLS + x;
+            const StreamTile *tile = &client->tiles[stream_index(x, y)];
+            const RigidOverlay *o = &view->overlay;
+            assert(!memcmp(tile->cells, view->cells[t], sizeof tile->cells));
+            assert(!memcmp(tile->texels, o->texel[t], sizeof tile->texels));
+            assert(!memcmp(tile->foreground, o->foreground + t * TILE, sizeof tile->foreground));
+            assert(!memcmp(tile->background, o->background + t * TILE, sizeof tile->background));
+            assert(!memcmp(tile->pickable, o->pickable + t * TILE, sizeof tile->pickable));
+            assert(!memcmp(tile->airborne, o->airborne + t * TILE, sizeof tile->airborne));
+        }
+}
+
+// Unaligned camera, all actors present and every plane nonempty, including
+// the outer ring. Exercise the maximum packet and the final byte check.
+static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
+    Snapshot *v = calloc(1, sizeof *v);
+    assert(v);
+    v->frame.tick = 4000;
+    for (int i = 0; i < PLAYERS; ++i) {
+        v->players[i] = (Player){.x = 1600 * SUBCELL, .y = 576 * SUBCELL, .spawned = true};
+        v->frame.slots[i] = (Input){.radius = 1, .controls = HIDE_CURSOR};
+    }
+    memset(v->cells, NEW_SMOKE, sizeof v->cells);
+    memset(&v->overlay, 1, sizeof v->overlay);
+    int slot = PLAYERS - 1;
+    assert(!stream_write(base, v, slot, 0, 0, data, STREAM_BYTES - 1));
+    size_t n = stream_write(base, v, slot, 0, 0, data, STREAM_BYTES);
+    assert(n > STREAM_TILES * sizeof(StreamTile) && n <= STREAM_BYTES);
+    assert(!stream_read(client, slot, (StreamLimits){0}, data, n - 1));
+    assert(!client->state.cached.right);
+    assert(stream_read(client, slot, (StreamLimits){0}, data, n));
+    TileRect r = client->state.cached;
+    assert(r.right - r.left == STREAM_COLS && r.bottom - r.top == STREAM_ROWS);
+    compare(client, v);
+    for (int i = 0; i < STREAM_TILES; ++i)
+        assert(!memcmp(&client->tiles[i], &base->tiles[i], sizeof(StreamTile)));
+    free(v);
+}
+
+static void beam(StreamView *base, StreamView *client, uint8_t *data) {
+    Session *host = calloc(1, sizeof *host);
+    assert(host);
+    session_init(host, ROOM_SEED);
+    assert(session_beam(host));
+    for (int i = 0; i <= 180; ++i) {
+        if (i)
+            assert(session_beam_demo(host) && session_seal(host));
+        if ((i % 2) || (i > 76 && i < 88))
+            continue; // Coalesce a whole fracture into the following view.
+        const Snapshot *v = session_view(host, UINT64_MAX);
+        uint32_t action = host->controls[1].accepted;
+        size_t n = stream_write(base, v, 1, action, i, data, STREAM_BYTES);
+        assert(n && stream_read(client, 1, (StreamLimits){0, i, action}, data, n));
+        assert(client->state.accepted == action && client->state.sample == (unsigned)i);
+        compare(client, v);
+    }
+    rigid_close(&host->world);
+    free(host);
+}
+
+static void travel(StreamView *base, StreamView *client, uint8_t *data) {
+    StreamLimits limits = {0};
+    Snapshot *v = calloc(1, sizeof *v);
+    assert(v);
+    v->players[0] = (Player){.x = 3180 * SUBCELL, .y = 1120 * SUBCELL, .spawned = true};
+    v->frame.slots[0] = (Input){3100, 1100, BUILD_ROCK, 5, 0, 0};
+    v->players[1] = (Player){.x = 317 * SUBCELL, .y = 571 * SUBCELL, .spawned = true};
+    v->frame.slots[1] = (Input){.radius = 1};
+    int edge = 12, row = 8;
+    int t = row * COLS + edge;
+    v->cells[t][0] = ROCK;
+    v->cells[t][TILE * 7] = NEW_SMOKE;
+    v->cells[t][TILE * TILE - 1] = NEW_FIRE;
+    v->cells[t + 1][1] = WATER;
+    size_t n = stream_write(base, v, 1, 0, 0, data, STREAM_BYTES);
+    assert(n && stream_read(client, 1, limits, data, n));
+    assert(!client->state.players[0].spawned && !client->state.frame.slots[0].radius);
+    assert(client->state.live.right == edge && client->state.cached.right == edge + 1);
+    const StreamTile *sleeping = &client->tiles[stream_index(edge, row)];
+    assert(sleeping->cells[0] == ROCK);
+    compare(client, v);
+
+    // Changing a sleeping tile and a distant tile must have no effect on
+    // the bytes sent to a stationary player.
+    v->frame.tick = 1;
+    v->grips[0] = (GripPose){333, 550, 42};
+    StreamView *copy = malloc(sizeof *copy);
+    uint8_t *other = malloc(STREAM_BYTES);
+    assert(copy && other);
+    memcpy(copy, base, sizeof *copy);
+    n = stream_write(copy, v, 1, 0, 0, other, STREAM_BYTES);
+    v->cells[t][0] = WOOD;
+    v->cells[t][TILE * 7] = WATER;
+    v->cells[t][TILE * TILE - 1] = NEW_SMOKE;
+    v->overlay.texel[t][0] = BRUSH_INK;
+    v->cells[TILES - 1][0] = NEW_FIRE;
+    v->frame.slots[0].tool = ERASE;
+    assert(n == stream_write(base, v, 1, 0, 0, data, STREAM_BYTES));
+    assert(!memcmp(data, other, n));
+    assert(stream_read(client, 1, limits, data, n));
+    assert(sleeping->cells[0] == ROCK && sleeping->cells[TILE * 7] == NEW_SMOKE);
+    assert(client->state.grips[0].id && client->state.grips[0].x == 333);
+    assert(!client->state.players[0].spawned && !client->state.frame.slots[0].x);
+    free(other);
+
+    // Promote stale contents and prefetch a new column. Decode all lengths
+    // before mutating any part of the previous image.
+    v->frame.tick = 7;
+    v->players[1].x += SUBCELL;
+    v->frame.slots[0].x = 305;
+    v->frame.slots[0].y = 560;
+    n = stream_write(base, v, 1, 2, 3, data, STREAM_BYTES);
+    assert(n);
+    memcpy(copy, client, sizeof *copy);
+    assert(!stream_read(client, 1, (StreamLimits){6, 3, 2}, data, n));
+    assert(!stream_read(client, 1, (StreamLimits){7, 2, 2}, data, n));
+    assert(!stream_read(client, 1, (StreamLimits){7, 3, 1}, data, n));
+    limits = (StreamLimits){0, 3, 2};
+    assert(!stream_read(client, 1, limits, data, n - 1));
+    assert(!stream_read(client, 1, limits, data, n + 1));
+    data[0] ^= 1;
+    assert(!stream_read(client, 1, limits, data, n));
+    data[0] ^= 1;
+    assert(!memcmp(copy, client, sizeof *copy));
+    assert(stream_read(client, 1, limits, data, n));
+    assert(!stream_read(client, 1, limits, data, n));
+    assert(client->state.frame.slots[0].x == 305 && !client->state.players[0].spawned);
+    assert(sleeping->cells[0] == WOOD && sleeping->texels[0] == BRUSH_INK);
+    compare(client, v);
+
+    // Visit both clipped extremes and force reuse of the same ring slots.
+    for (int i = 0; i < 5; ++i) {
+        v->players[1].x = (int[]){3180, 0, 1420, 2530, 318}[i] * SUBCELL;
+        v->players[1].y = (int[]){1120, 0, 580, 381, 571}[i] * SUBCELL;
+        ++v->frame.tick;
+        n = stream_write(base, v, 1, 2, 3, data, STREAM_BYTES);
+        assert(n && stream_read(client, 1, limits, data, n));
+        compare(client, v);
+        if (!i) {
+            assert(client->state.players[0].spawned);
+            assert(client->state.frame.slots[0].controls & HIDE_CURSOR);
+            assert(!client->state.frame.slots[0].x);
+            assert(!stream_contains(client->state.cached, edge, row));
+            v->cells[t][0] = OIL;
+        }
+    }
+    assert(sleeping->cells[0] == OIL);
+
+    free(copy);
+    free(v);
+}
+
+static void prediction(StreamView *client) {
+    StreamState *s = &client->state;
+    s->live = (TileRect){.right = 2, .bottom = 2};
+    Player *p = &s->players[1];
+    *p = (Player){.x = (TILE - PLAYER_W) * SUBCELL, .y = TILE * SUBCELL, .spawned = true};
+    s->sample = STREAM_HISTORY - 1;
+    // A repeated flight toggle still moves on every step, across the ring boundary.
+    Prediction inputs = {.sent = s->sample + 2};
+    for (int i = 0; i < STREAM_LEAD; ++i)
+        inputs.inputs[i] = (Input){5, 5, TOGGLE_FLIGHT, 1, 1, WALK_RIGHT};
+    StreamPreview preview = stream_predict(client, 1, &inputs);
+    assert(preview.player.flying && preview.player.x == p->x + 3 * SUBCELL && !p->flying);
+    assert(preview.count == 2 && preview.inputs[1].tool == IDLE);
+
+    // A quarter-second stall holds the short preview. Rebase on confirmation
+    // without toggling twice, then fall back if the history is overwritten.
+    inputs.sent = s->sample + HZ / 4;
+    preview = stream_predict(client, 1, &inputs);
+    assert(preview.count == STREAM_LEAD && preview.unconfirmed == HZ / 4);
+    assert(preview.player.flying && preview.player.x == p->x + 12 * SUBCELL);
+    inputs.sent = s->sample + STREAM_HISTORY + 1;
+    assert(!stream_predict(client, 1, &inputs).player.flying);
+    p->flying = true;
+    ++s->sample;
+    s->accepted = 1;
+    inputs.sent = s->sample + 1;
+    assert(stream_predict(client, 1, &inputs).player.flying);
+
+    // The next column is in another tile. A prop blocks flight even while
+    // burning. An airborne grain at the same position doesn't.
+    StreamTile *tile = &client->tiles[stream_index(1, 1)];
+    tile->cells[0] = NEW_FIRE;
+    tile->foreground[0] = 1;
+    assert(stream_predict(client, 1, &inputs).player.x == p->x);
+    tile->foreground[0] = 0;
+    tile->cells[0] = GRAIN;
+    tile->airborne[0] = 1;
+    assert(stream_predict(client, 1, &inputs).player.x > p->x);
+    tile->airborne[0] = 0;
+    assert(stream_predict(client, 1, &inputs).player.x == p->x);
+
+    p->flying = false;
+    client->tiles[stream_index(0, 1)].cells[PLAYER_H * TILE + TILE - 1] = ROCK;
+    inputs.inputs[1] = (Input){.tool = JUMP, .action = 2};
+    assert(stream_predict(client, 1, &inputs).player.y < p->y);
+    inputs.inputs[1] = inputs.inputs[2] = (Input){.tool = KICK, .action = 2, .controls = WALK_LEFT};
+    ++inputs.sent;
+    preview = stream_predict(client, 1, &inputs);
+    assert(preview.kick.facing_left && preview.kick.ticks_left == KICK_POSE_TICKS - 1);
+    assert(!s->kicks[1].ticks_left);
+}
+
+int main(void) {
+    assert(STREAM_TILES < (int)TILES && sizeof(StreamView) < sizeof(Snapshot));
+    StreamView *base = calloc(1, sizeof *base), *client = calloc(1, sizeof *client);
+    uint8_t *data = malloc(STREAM_BYTES);
+    assert(base && client && data);
+    prediction(client);
+    memset(client, 0, sizeof *client);
+    full_cache(base, client, data);
+    memset(base, 0, sizeof *base);
+    memset(client, 0, sizeof *client);
+    travel(base, client, data);
+    memset(base, 0, sizeof *base);
+    memset(client, 0, sizeof *client);
+    beam(base, client, data);
+    free(data);
+    free(client);
+    free(base);
+    return 0;
+}

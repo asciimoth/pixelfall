@@ -9,9 +9,11 @@ right-hand starting tank and one above the marsh. The catch basins, lake and
 marsh reach almost to the bottom of the world. Hold **S** to dive, or fly down
 the dry shaft between the last two dunes at the eastern edge.
 
-Play alone or with up to four friends on a trusted LAN. Every machine keeps the
-full map in memory and simulates the same active areas at 60 ticks per second.
-Peers check each tick against the host.
+Play alone or with up to four friends on a trusted LAN. By default every machine
+keeps the full map, simulates the same active areas at 60 ticks per second and
+checks each tick against the host. The experimental
+[streaming mode](#stream-a-local-view) keeps only nearby tiles on remote
+clients.
 
 ## Run
 
@@ -203,6 +205,40 @@ other players can keep playing. Once controls return, press again to resume a
 brush stroke or drag. Restart the client after a disconnect or if recovery stops
 after three attempts.
 
+## Stream a local view
+
+Use `--stream` on **both** sides to try a smaller client. Start the host with
+
+```sh
+build/pixelfall --host 24680 --stream --record build/game.pfr
+```
+
+Then join from another terminal or computer with the host's IPv4 address.
+
+```sh
+build/pixelfall --join 127.0.0.1 24680 --stream
+```
+
+The host runs the usual physics and can replay its recording without `--stream`.
+A client downloads the area around its player, including two live tiles beyond
+the view on each side. One more ring of tiles waits in the cache. Travel to load
+new terrain and evict distant tiles. The minimap shows live and cached tiles and
+nearby players. **F3** shows incoming view bytes per second and the number of
+unconfirmed input samples.
+
+Movement, jumps and kicks respond locally for up to eight samples. During a
+short stall the preview holds there. After a second it falls back to the last
+confirmed pose. Pending brush strokes and cuts have a temporary tint. The host
+confirms edits, collisions, damage and moving props. A prediction can change
+when the next update arrives. The host normally sends 30 views per second and
+can skip views on a slow connection. A busy pool can use more bandwidth than the
+default command protocol. Run `make bench-stream` to compare both on the
+[same beam trace](docs/pixelfall-architecture.md#streaming-a-local-view).
+
+Use this mode for interactive rooms, including `--beam` on the host. The
+scripted `--beam-test` and `--regions` runs still use full replicas. The host
+still stores the fixed map. Procedural generation is future work.
+
 ## Break a burning beam
 
 Run `make run ARGS="--solo --beam"` to start with a beam. Adding `--demo` turns
@@ -337,6 +373,11 @@ hooks, and runs these tests without a physical display or GPU.
   inconsistent snapshots. A simulated link drops, reorders and duplicates live
   batches during a five-player test with 100 props, paint and blood. After
   repair the test checks the colors and hit masks against a full redraw.
+- The stream tests check eviction, stale cached tiles becoming live, skipped
+  updates during a fracture, movement prediction and rejection of incomplete
+  views. Network tests run a stream host with a delayed, lossy client and verify
+  the host recording. The window test pauses a stream host to check that a local
+  rock preview appears before the confirmed edit.
 - `make test-network` checks spectator recordings and recovery from missing
   frames. A late peer joins after the first 600 ticks expire from the repair
   buffer and verifies the final state over a delayed, lossy connection. The
