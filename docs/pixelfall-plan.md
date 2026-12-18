@@ -36,7 +36,7 @@ The next milestone check is A2 on two physical Wi-Fi machines. The [B1 gate trac
 - [x] Run a host and four clients with [injected UDP delays and loss](../README.md#simulate-wi-fi). Check recovery, exactly-once cuts and headless replay.
 - [ ] Run two physical machines on the access point. Both players dig, fill and erase while a pool crosses tile edges. Play back the captured log headlessly.
 
-**Pass A** — Ten minutes at 60 Hz gives 36,000 comparable ticks per peer. Every applied frame matches. Dropping a packet cannot duplicate an edit or silently skip a tick. Delaying one peer does not stop the host. Measure visible holds separately. For gaps beyond retained history, report a clean session restart until D exists.
+**Pass A** — Ten minutes at 60 Hz gives 36,000 comparable ticks per peer. Every applied frame matches. Dropping a packet cannot duplicate an edit or silently skip a tick. Delaying one peer does not stop the host. Measure visible holds separately. Exercise gaps beyond retained history at D.
 
 ## B · Prove the hard interactions
 
@@ -76,16 +76,15 @@ The [default playable world](pixelfall-architecture.md#6-five-cameras-in-one-wor
 
 ## D · Repair and join
 
-- [x] Retain 600 sealed frames and backfill a short loss from that history.
-- [x] Hold the last verified view on a digest mismatch and report the first bad tick. File replay also reports the first differing tile when its hash differs.
-- [x] Join a running finite room from a compressed grid snapshot. Validate the grid and digest before showing it.
-- [x] Join a trusted same-build room from a verified solver checkpoint after prop placement, including beyond the 600-tick repair history. Check continued agreement across fracture, fire, airborne particles and held props.
-- [ ] Preserve the full last verified simulation state and first bad tick for repair. Compare subsystem hashes, then tile and body records.
-- [ ] Start with a coordinated pause and full checkpoint. Include active cells, cold page roots and data, work queues, body masks, solver continuation, particles, stable IDs and scheduled actions. Stage and verify the checkpoint before replacing a live world.
-- [ ] Force a changed fuel byte, missing page, altered body mask and stale packet from an earlier session. Reject an incomplete checkpoint. Confirm the old view remains usable and the bad state is never presented.
-- [ ] Allow transfer during play once paused restore works. Pace bulk blocks. Buffer the frame suffix, catch up at greater than 60 steps/s, verify, then schedule admission. Cancel and reseed if the suffix exceeds retention or staging memory limits.
+The [recovery test](../tests/net/recovery.c) passes locally for the resident world. Run `make test-network` for live repair and `make test-unit` for checkpoint validation and replay. The [wire contract](pixelfall-architecture.md#current-wire-contract) describes the same-build LAN protocol. The scripted `--regions` traces start at tick zero.
 
-**Pass D** — Ordinary packet loss needs only the short history. Induced corruption is detected on the affected tick and recovered by checkpoint and replay. A client joining during a collapse enters with the correct terrain, debris and pending reactions. The other players’ input and frame queues remain bounded.
+- [x] Keep 600 sealed frames. Backfill ordinary loss from this history and reject conflicting copies.
+- [x] On divergence, hold the last verified view and record the failed tick, sealed frame and both digests. Compare subsystem and tile hashes at that tick.
+- [x] Join or repair a running room from a compressed checkpoint. Stage the terrain, players, activity timers, pending reactions, prop masks, grips, particles and solver continuation. Verify before publishing. Reject incomplete or corrupt state.
+- [x] Recover a connected peer after a mismatch or expired history. Replay subsequent frames in order, verify through the host's catch-up tick and resume controls. Preserve action acknowledgments and discard stale input. Bound retries when the checkpoint fails or history expires again.
+- [x] Join during a burn, damage a body mask at fracture and change a grid cell during the splash. Stall a peer for 601 ticks and reject a bad checkpoint before retrying. Check that another peer stays in agreement throughout.
+
+**Pass D** — A damaged peer detects the first bad tick and returns to verified play in the same window. The host and healthy peers keep advancing. A pending cut takes effect once. The host can refuse an oversized restore and the client stops after repeated failures. Measure the impact on other players during LAN qualification at E.
 
 ## E · Qualification on the intended Wi-Fi
 

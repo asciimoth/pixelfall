@@ -7,9 +7,54 @@
 #include <zstd.h>
 
 enum Channel { CONTROL, INPUT, LIVE, REPAIR, CHANNELS };
-enum Message { HELLO, JOIN, READY, SAMPLE, BATCH, GAP, BACKFILL, END, CHECKPOINT };
-enum { BAD_VERSION = 1, BAD_PACKET, EXPIRED, STOPPING, NO_CHECKPOINT };
-enum { PROTOCOL = 17, SCRIPT_PROTOCOL = 18 };
+enum Message {
+    HELLO,
+    JOIN,
+    READY,
+    SAMPLE,
+    BATCH,
+    GAP,
+    BACKFILL,
+    END,
+    CHECKPOINT,
+    RESYNC,
+    TARGET,
+    EXPIRED
+};
+enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_CHECKPOINT };
+enum { PROTOCOL = 19, SCRIPT_PROTOCOL = 20, MAX_ATTEMPTS = 3, CHECKPOINT_HEADER = 5 };
+
+// Keep the committed hashes beside the frame history on the host. Only a
+// diverging peer sends its breakdown, and only for the first failed tick.
+typedef struct TickHashes {
+    uint64_t tick, tiles[TILES];
+    SimHashes parts;
+} TickHashes;
+
+enum { REPORT_HEADER = 1 + 8 * 7, REPORT_BYTES = REPORT_HEADER + 8 * TILES };
+
+static void report_mismatch(int slot, const TickHashes *history, const uint8_t *data) {
+    uint64_t tick = frame_get(data + 1, 8);
+    const TickHashes *entry = &history[tick % HISTORY];
+    if (!tick || entry->tick != tick) {
+        fprintf(stderr, "Player %d mismatch at tick %" PRIu64 " outside history\n", slot + 1, tick);
+        return;
+    }
+    SimHashes h = entry->parts;
+    const uint64_t expected[] = {h.activity, h.players, h.solver, h.masks, h.particles, h.rigid};
+    const char *names[] = {"activity", "players", "solver", "masks", "particles", "rigid"};
+    fprintf(stderr, "Player %d mismatch at tick %" PRIu64, slot + 1, tick);
+    for (int i = 0; i < 6; ++i)
+        if (frame_get(data + 9 + 8 * i, 8) != expected[i])
+            fprintf(stderr, " %s", names[i]);
+    for (int i = 0; i < TILES; ++i) {
+        if (frame_get(data + REPORT_HEADER + 8 * i, 8) != entry->tiles[i]) {
+            fprintf(stderr, " first differing tile (%d,%d)", i % COLS, i / COLS);
+            break;
+        }
+    }
+    fputc('\n', stderr);
+}
 
 static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *data, size_t size) {
     bool reliable = channel == CONTROL || channel == REPAIR;
@@ -57,12 +102,16 @@ bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool
     if (!net->host)
         goto fail;
     net->host->checksum = enet_crc32;
-    net->host->maximumPacketSize = 1 + ZSTD_compressBound(CHECKPOINT_LIMIT);
+    net->host->maximumPacketSize = CHECKPOINT_HEADER + ZSTD_compressBound(CHECKPOINT_LIMIT);
     net->host->maximumWaitingData = 4 * net->host->maximumPacketSize;
     if (join) {
         net->server =
             enet_host_connect(net->host, &endpoint, CHANNELS, script ? SCRIPT_PROTOCOL : PROTOCOL);
         if (!net->server)
+            goto fail;
+    } else {
+        net->history = calloc(HISTORY, sizeof *net->history);
+        if (!net->history)
             goto fail;
     }
     return true;
@@ -72,6 +121,7 @@ fail:
 }
 
 void net_close(Net *net) {
+    free(net->history);
     if (net->host) {
         for (size_t i = 0; i < net->host->peerCount; ++i)
             enet_peer_disconnect_now(&net->host->peers[i], 0);
@@ -101,31 +151,34 @@ static bool send_checkpoint(Net *net, ENetPeer *peer, const Session *s) {
     size_t size;
     uint8_t *raw = session_checkpoint(s, &size);
     size_t capacity = ZSTD_compressBound(size);
-    uint8_t *data = raw ? malloc(1 + capacity) : NULL;
+    uint8_t *data = raw ? malloc(CHECKPOINT_HEADER + capacity) : NULL;
     bool ok = false;
     if (data) {
         data[0] = CHECKPOINT;
-        size_t n = ZSTD_compress(data + 1, capacity, raw, size, 1);
-        ok = !ZSTD_isError(n) && send_packet(net, peer, CONTROL, data, 1 + n);
+        int slot = peer->incomingPeerID + 1;
+        frame_put(data + 1, net->script ? 0 : s->controls[slot].accepted, 4);
+        size_t n = ZSTD_compress(data + CHECKPOINT_HEADER, capacity, raw, size, 1);
+        ok = !ZSTD_isError(n) && send_packet(net, peer, CONTROL, data, CHECKPOINT_HEADER + n);
     }
     free(data);
     free(raw);
     return ok;
 }
 
-static void welcome(Net *net, ENetPeer *peer, const Session *s) {
+static bool welcome(Net *net, ENetPeer *peer, const Session *s) {
     // Both scenes have already been constructed locally at tick zero.
     if (!s->world.tick) {
         uint8_t start[9] = {JOIN};
         frame_put(start + 1, s->initial, 8);
         if (send_packet(net, peer, CONTROL, start, sizeof start))
-            return;
+            return true;
     } else if (send_checkpoint(net, peer, s)) {
-        return;
+        return true;
     }
     // A failed or oversized snapshot must not end the existing game.
     fprintf(stderr, "Cannot send join checkpoint at tick %" PRIu64 "\n", s->world.tick);
     enet_peer_disconnect_now(peer, NO_CHECKPOINT);
+    return false;
 }
 
 static size_t batch(uint8_t data[1 + BATCH_BYTES], const Session *s, uint64_t first, bool repair) {
@@ -144,6 +197,15 @@ static size_t batch(uint8_t data[1 + BATCH_BYTES], const Session *s, uint64_t fi
 
 bool net_broadcast(Net *net, const Session *s) {
     uint64_t tick = s->world.tick;
+    // The only peer may be restoring. Keep diagnostics for the frames it
+    // will replay between the checkpoint and its catch-up target.
+    if (!s->regions && net->host->connectedPeers) {
+        TickHashes *entry = &net->history[tick % HISTORY];
+        entry->tick = tick;
+        entry->parts = s->world.hashes;
+        for (int i = 0; i < TILES; ++i)
+            entry->tiles[i] = s->world.tiles[i].hash;
+    }
     uint8_t data[1 + BATCH_BYTES];
     size_t size = 0;
     for (int i = 1; i < PLAYERS; ++i) {
@@ -163,8 +225,11 @@ bool net_broadcast(Net *net, const Session *s) {
 }
 
 bool net_input(Net *net, Input input) {
-    uint8_t data[1 + INPUT_BYTES] = {SAMPLE};
-    if (!frame_write_input(data + 1, INPUT_BYTES, input) ||
+    if (!net->slot || net->sync != NET_PLAYING || net->ending)
+        return false;
+    uint8_t data[5 + INPUT_BYTES] = {SAMPLE};
+    frame_put(data + 1, net->generation[net->slot], 4);
+    if (!frame_write_input(data + 5, INPUT_BYTES, input) ||
         !send_packet(net, net->server, INPUT, data, sizeof data))
         return false;
     enet_host_flush(net->host);
@@ -179,7 +244,9 @@ bool net_has_peer(const Net *net) {
 }
 
 static void release_slot(Net *net, Session *s, int slot) {
+    net->host->peers[slot - 1].data = NULL;
     net->ready[slot] = false;
+    net->generation[slot] = 0;
     // In the beam test the host owns both action sequences. Connected
     // viewers only consume the frames, even when assigned slot two.
     if (!net->script)
@@ -190,7 +257,7 @@ static bool receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
                            int channel) {
     ENetPeer *peer = &net->host->peers[slot - 1];
     Input input;
-    if (net->ending && !net->ready[slot]) {
+    if (net->ending && !peer->data) {
         enet_peer_disconnect_now(peer, STOPPING);
         return true;
     }
@@ -201,22 +268,41 @@ static bool receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
             enet_peer_disconnect_now(peer, BAD_VERSION);
             return true;
         }
-        peer->data = net;
-        welcome(net, peer, s);
+        if (welcome(net, peer, s))
+            peer->data = net;
+        return true;
+    }
+    if ((n == 1 || n == REPORT_BYTES) && data[0] == RESYNC && channel == CONTROL && peer->data &&
+        !s->regions && s->world.tick) {
+        if (n == REPORT_BYTES)
+            report_mismatch(slot, net->history, data);
+        // Preserve the connection's action sequence across the checkpoint.
+        // Any unsealed stamp will be retried by the client after catch-up.
+        if (!net->script)
+            s->controls[slot].latest = (Input){0};
+        ++net->generation[slot];
+        net->ready[slot] = false;
+        if (!welcome(net, peer, s))
+            release_slot(net, s, slot);
         return true;
     }
     if (n == 1 && data[0] == READY && channel == CONTROL && peer->data && !net->ready[slot]) {
         net->ready[slot] = true;
-        fprintf(stderr, "Player %d joined\n", slot + 1);
-        return true;
+        fprintf(stderr, "Player %d %s\n", slot + 1,
+                net->generation[slot] ? "restored a checkpoint" : "joined");
+        uint8_t target[9] = {TARGET};
+        frame_put(target + 1, s->world.tick, 8);
+        return send_packet(net, peer, CONTROL, target, sizeof target);
     }
-    if (!net->script && n == 1 + INPUT_BYTES && data[0] == SAMPLE && channel == INPUT &&
-        frame_read_input(&input, data + 1, INPUT_BYTES)) {
-        // An unreliable sample can overtake READY. Its action will be repeated.
-        if (!net->ready[slot] || session_input(s, slot, input))
+    if (!net->script && n == 5 + INPUT_BYTES && data[0] == SAMPLE && channel == INPUT &&
+        frame_read_input(&input, data + 5, INPUT_BYTES)) {
+        if (!net->ready[slot] || frame_get(data + 1, 4) != net->generation[slot] ||
+            session_input(s, slot, input))
             return true;
     }
-    if (n == 9 && data[0] == GAP && channel == REPAIR && net->ready[slot]) {
+    if (n == 9 && data[0] == GAP && channel == REPAIR && peer->data) {
+        if (!net->ready[slot])
+            return true;
         uint64_t first = frame_get(data + 1, 8);
         if (first && first <= s->world.tick) {
             if (session_find(s, first)) {
@@ -224,9 +310,9 @@ static bool receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
                 size_t size = batch(reply, s, first, true);
                 return size && send_packet(net, peer, REPAIR, reply, size);
             }
-            release_slot(net, s, slot);
-            enet_peer_disconnect_now(peer, EXPIRED);
-            return true;
+            uint8_t expired[9] = {EXPIRED};
+            frame_put(expired + 1, first, 8);
+            return send_packet(net, peer, REPAIR, expired, sizeof expired);
         }
     }
     // A malformed remote input must not stop other players.
@@ -235,23 +321,62 @@ static bool receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
     return true;
 }
 
-static bool restore_checkpoint(Session *s, const uint8_t *data, size_t n) {
+static bool request_checkpoint(Net *net, const Session *s) {
+    if (!net->server || !net->slot || s->regions)
+        return false;
+    if (net->sync != NET_RESTORING && s->verified - s->start >= HISTORY)
+        net->attempts = 0;
+    if (++net->attempts > MAX_ATTEMPTS) {
+        fprintf(stderr, "Repeated checkpoint recovery failed at tick %" PRIu64 "\n", s->verified);
+        return false;
+    }
+    uint8_t request[REPORT_BYTES];
+    request[0] = RESYNC;
+    size_t size = 1;
+    if (s->mismatch && net->sync != NET_RESTORING) {
+        SimHashes h = s->world.hashes;
+        const uint64_t fields[] = {s->world.tick, h.activity,  h.players, h.solver,
+                                   h.masks,       h.particles, h.rigid};
+        for (int i = 0; i < 7; ++i)
+            frame_put(request + 1 + 8 * i, fields[i], 8);
+        for (int i = 0; i < TILES; ++i)
+            frame_put(request + REPORT_HEADER + 8 * i, s->world.tiles[i].hash, 8);
+        size = REPORT_BYTES;
+    }
+    fprintf(stderr, "Requesting checkpoint after verified tick %" PRIu64 "\n", s->verified);
+    ++net->generation[net->slot];
+    net->sync = NET_RESTORING;
+    net->requested = 0;
+    return send_packet(net, net->server, CONTROL, request, size);
+}
+
+NetStep net_advance(Net *net, Session *s) {
+    if (net->sync == NET_RESTORING || !session_find(s, s->verified + 1))
+        return NET_WAITING;
+    if (session_advance(s))
+        return NET_ADVANCED;
+    if (s->mismatch && request_checkpoint(net, s))
+        return NET_WAITING;
+    return NET_FAILED;
+}
+
+static JoinResult restore_checkpoint(Session *s, const uint8_t *data, size_t n, uint64_t limit) {
     // Zstandard also returns out-of-range sentinels for unknown or invalid sizes.
     unsigned long long size = ZSTD_getFrameContentSize(data, n);
     if (!size || size > CHECKPOINT_LIMIT) {
-        fprintf(stderr, "Invalid join checkpoint size.\n");
-        return false;
+        fprintf(stderr, "Invalid checkpoint size.\n");
+        return JOIN_INVALID;
     }
     uint8_t *raw = malloc(size);
     if (!raw) {
-        perror("Cannot allocate join checkpoint");
-        return false;
+        perror("Cannot allocate checkpoint");
+        return JOIN_INVALID;
     }
-    bool ok = ZSTD_decompress(raw, size, data, n) == size && session_join(s, raw, size);
+    JoinResult result = JOIN_INVALID;
+    if (ZSTD_decompress(raw, size, data, n) == size)
+        result = session_join_until(s, raw, size, limit);
     free(raw);
-    if (!ok)
-        fprintf(stderr, "Invalid or incompatible join checkpoint. Check both builds.\n");
-    return ok;
+    return result;
 }
 
 static bool receive_join(Net *net, Session *s, const uint8_t *data, size_t n) {
@@ -259,13 +384,17 @@ static bool receive_join(Net *net, Session *s, const uint8_t *data, size_t n) {
         if (n != 9 || frame_get(data + 1, 8) != s->initial)
             return false;
     } else if (data[0] == CHECKPOINT) {
-        if (!restore_checkpoint(s, data + 1, n - 1))
+        JoinResult result = JOIN_INVALID;
+        if (n > CHECKPOINT_HEADER)
+            result = restore_checkpoint(s, data + CHECKPOINT_HEADER, n - CHECKPOINT_HEADER,
+                                        net->join_limit);
+        if (result == JOIN_TOO_LATE)
             return false;
-        if (net->join_limit && s->start > net->join_limit) {
-            fprintf(stderr, "Room at tick %" PRIu64 ", past requested tick %" PRIu64 "\n", s->start,
-                    net->join_limit);
-            return false;
+        if (result == JOIN_INVALID) {
+            fprintf(stderr, "Rejected invalid or incompatible checkpoint.\n");
+            return net->slot && request_checkpoint(net, s);
         }
+        net->accepted = frame_get(data + 1, 4);
         fprintf(stderr, "Restored checkpoint at tick %" PRIu64 " (%zu bytes)\n", s->start, n);
     } else {
         return false;
@@ -274,7 +403,11 @@ static bool receive_join(Net *net, Session *s, const uint8_t *data, size_t n) {
     if (slot >= PLAYERS || !send_packet(net, net->server, CONTROL, (uint8_t[]){READY}, 1))
         return false;
     net->slot = slot;
-    fprintf(stderr, "Joined as player %d\n", slot + 1);
+    net->sync = NET_WAIT_TARGET;
+    if (net->ending)
+        s->latest = net->end_tick;
+    if (!net->generation[slot])
+        fprintf(stderr, "Joined as player %d\n", slot + 1);
     return true;
 }
 
@@ -286,16 +419,42 @@ static bool receive_server(Net *net, Session *s, const uint8_t *data, size_t n, 
     if (channel == CONTROL && data[0] == END && n == 9 && !net->ending) {
         net->ending = true;
         net->end_tick = frame_get(data + 1, 8);
-        if (net->end_tick < s->latest || net->end_tick - s->world.tick > HISTORY)
+        if (net->end_tick < s->latest)
             return false;
         s->latest = net->end_tick;
+        if (net->sync != NET_RESTORING && s->latest - s->verified > HISTORY)
+            return request_checkpoint(net, s);
         return true;
+    }
+    if (net->sync == NET_RESTORING) {
+        // CONTROL is ordered. In-flight live records and gap replies precede
+        // the new snapshot and cannot repair a divergent world.
+        if (channel == CONTROL && data[0] == CHECKPOINT)
+            return receive_join(net, s, data, n);
+        return channel == LIVE || channel == REPAIR || (channel == CONTROL && data[0] == TARGET);
+    }
+    if (channel == CONTROL && data[0] == TARGET && n == 9 && net->sync == NET_WAIT_TARGET) {
+        net->target = frame_get(data + 1, 8);
+        if (net->target < s->start)
+            return false;
+        if (net->target > s->latest)
+            s->latest = net->target;
+        if (s->latest - s->verified > HISTORY)
+            return request_checkpoint(net, s);
+        net->sync = NET_CATCHING_UP;
+        return true;
+    }
+    if (channel == REPAIR && data[0] == EXPIRED && n == 9) {
+        uint64_t first = frame_get(data + 1, 8);
+        if (first != net->requested || first <= s->verified || session_find(s, first))
+            return true;
+        return request_checkpoint(net, s);
     }
     bool repair = channel == REPAIR && data[0] == BACKFILL;
     if (!repair && !(channel == LIVE && data[0] == BATCH))
         return false;
     if (!session_receive_batch(s, data + 1, n - 1))
-        return false;
+        return s->expired && request_checkpoint(net, s);
     if (repair)
         ++net->repairs;
     return true;
@@ -311,6 +470,10 @@ bool net_pump(Net *net, Session *s) {
             break;
         int slot = ev.peer->incomingPeerID + 1;
         if (ev.type == ENET_EVENT_TYPE_CONNECT) {
+            // Keep the slot through an outage longer than the frame ring.
+            // ENet can otherwise time out a low-RTT peer after five seconds.
+            if (!s->regions)
+                enet_peer_timeout(ev.peer, 0, 2 * HISTORY * 1000 / HZ, 0);
             ev.peer->data = NULL;
             if (net->server) {
                 uint8_t data[17];
@@ -325,7 +488,6 @@ bool net_pump(Net *net, Session *s) {
                 const char *reason = ev.data == BAD_VERSION ? "Incompatible protocol or room"
                                      : ev.data == NO_CHECKPOINT
                                          ? "Host could not send a join checkpoint"
-                                     : ev.data == EXPIRED    ? "History expired"
                                      : ev.data == BAD_PACKET ? "Invalid input"
                                                              : "Host disconnected";
                 fprintf(stderr, "%s.\n", reason);
@@ -342,8 +504,17 @@ bool net_pump(Net *net, Session *s) {
                 return false;
         }
     }
-    uint64_t next = s->world.tick + 1;
-    if (net->slot && next <= s->latest && !session_find(s, next) && net->requested != next) {
+    if (net->sync == NET_CATCHING_UP && s->verified >= net->target &&
+        s->latest - s->verified <= DELAY) {
+        net->sync = NET_PLAYING;
+        if (net->generation[net->slot])
+            fprintf(stderr, "Resumed at verified tick %" PRIu64 "\n", s->verified);
+    }
+    uint64_t next = s->verified + 1;
+    // GAP is on a different channel from READY. TARGET confirms the host
+    // can serve it, even if END arrived during the checkpoint transfer.
+    if (net->slot && (net->sync == NET_PLAYING || net->sync == NET_CATCHING_UP) &&
+        next <= s->latest && !session_find(s, next) && net->requested != next) {
         uint8_t gap[9] = {GAP};
         frame_put(gap + 1, next, 8);
         net->requested = next;
@@ -359,7 +530,8 @@ bool net_finish(Net *net, uint64_t tick) {
     uint8_t end[9] = {END};
     frame_put(end + 1, tick, 8);
     for (int i = 1; i < PLAYERS; ++i)
-        if (net->ready[i] && !send_packet(net, &net->host->peers[i - 1], CONTROL, end, sizeof end))
+        if (net->host->peers[i - 1].data &&
+            !send_packet(net, &net->host->peers[i - 1], CONTROL, end, sizeof end))
             return false;
     enet_host_flush(net->host);
     return true;

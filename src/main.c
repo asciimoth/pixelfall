@@ -212,9 +212,9 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
     uint64_t ejected = 0, landed = 0, spills = 0, trace = 0;
     bool quit = false, fast = o->headless && !o->port;
     bool waiting = (o->beam || s->regions) && o->port && !net->server;
-    while (!quit && (!o->ticks || s->world.tick < o->ticks)) {
+    while (!quit && (!o->ticks || s->verified < o->ticks)) {
         bool can_edit = !waiting && !script && !closing && !o->replay &&
-                        (!net->server || (net->slot && !net->ending));
+                        (!net->server || (net->slot && !net->ending && net->sync == NET_PLAYING));
         if (can_edit && player.sent == player.accepted)
             player.flight_selected = s->world.players[net->slot].flying;
         if (view && !view_poll(view, &player.cursor, can_edit ? stamp : NULL, &player, &quit))
@@ -243,6 +243,12 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
         }
         uint64_t target = fast ? steps + 8 : (now - start) * HZ / SDL_NS_PER_SECOND;
         if (net->server) {
+            // The host may have sealed our pending stamp while its confirmation
+            // was missing. Retry only actions beyond the checkpoint.
+            if (net->accepted > player.sent)
+                return false;
+            if (net->accepted > player.accepted)
+                player.accepted = net->accepted;
             if (!net->slot && now - start > 10 * SDL_NS_PER_SECOND) {
                 fprintf(stderr,
                         "Connection timed out on UDP %u. The room may be full or the port in use "
@@ -250,15 +256,15 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
                         o->port);
                 return false;
             }
-            if (!quit && net->slot && target > steps && !net->ending &&
-                (!o->ticks || s->world.tick < o->ticks)) {
+            if (!quit && net->slot && net->sync == NET_PLAYING && target > steps && !net->ending &&
+                (!o->ticks || s->verified < o->ticks)) {
                 steps = target;
                 if (!script && !sample(s, net, &player, steps))
                     return false;
             }
         }
         for (int i = 0; i < 8 && !quit; ++i) {
-            if (o->ticks && s->world.tick >= o->ticks)
+            if (o->ticks && s->verified >= o->ticks)
                 break;
             uint64_t begin = SDL_GetTicksNS();
             // A burst of expensive liquid impacts can leave several ticks due.
@@ -267,9 +273,10 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             if (i && !fast && begin - now >= SDL_NS_PER_SECOND / HZ)
                 break;
             if (net->server) {
-                if (!session_find(s, s->world.tick + 1))
+                NetStep result = net_advance(net, s);
+                if (result == NET_WAITING)
                     break;
-                if (!session_advance(s))
+                if (result == NET_FAILED)
                     return false;
                 confirm(&player, s, net->slot);
             } else {
@@ -315,7 +322,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
         }
         if (closing && SDL_GetTicks() >= closing)
             quit = true;
-        if (net->ending && net->end_tick == s->world.tick)
+        if (net->ending && net->end_tick == s->verified)
             quit = true;
         // Keep draining the two verified views during silence. Extrapolate only
         // the display deadline, never the input stream or simulation.
@@ -325,12 +332,12 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
         if (net->slot && !net->ending)
             clock_tick += (now - arrival) * HZ / SDL_NS_PER_SECOND;
         if (clock_tick > estimate) {
-            uint64_t available = s->world.tick + DELAY;
+            uint64_t available = s->verified + DELAY;
             if (clock_tick > available)
                 stats.misses += clock_tick - (estimate > available ? estimate : available);
             estimate = clock_tick;
         }
-        bool finished = quit || (o->ticks && s->world.tick >= o->ticks);
+        bool finished = quit || (o->ticks && s->verified >= o->ticks);
         uint64_t ready = SDL_GetTicksNS();
         if (view && (ready >= draw || finished)) {
             if (ready - traffic >= SDL_NS_PER_SECOND) {
@@ -341,16 +348,17 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             stats.slot =
                 waiting || script || o->replay || (net->server && !net->slot) ? -1 : net->slot;
             stats.latest = s->latest;
-            stats.verified = s->world.tick;
-            stats.digest = s->world.digest;
+            stats.verified = s->verified;
+            stats.digest = s->verified_digest;
             if (s->regions) {
                 RegionStats regions = regions_stats(s);
                 stats.frozen = regions.frozen;
                 stats.footprint = regions.tiles;
             }
             stats.rtt = net->host ? net_rtt(net) : 0;
-            stats.waiting = waiting || closing ||
-                            (net->server && (!net->slot || estimate > s->world.tick + DELAY));
+            stats.recovering = net->attempts && net->sync != NET_PLAYING;
+            stats.waiting = waiting || closing || net->sync != NET_PLAYING ||
+                            (net->server && (!net->slot || estimate > s->verified + DELAY));
             const Snapshot *displayed = session_view(s, finished ? UINT64_MAX : estimate);
             stats.camera = s->regions ? (Camera){0} : session_camera(displayed, stats.slot);
             if (!view_draw(view, displayed, player.cursor, &stats)) {
@@ -398,7 +406,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
     }
     printf("tick=%" PRIu64 " digest=%016" PRIx64 " repairs=%" PRIu64 " dropped=%" PRIu64
            " tx=%" PRIu64 " missed=%" PRIu64 " actions=%u\n",
-           s->world.tick, s->world.digest, net->repairs, net->dropped, net->bytes, stats.misses,
+           s->verified, s->verified_digest, net->repairs, net->dropped, net->bytes, stats.misses,
            player.accepted);
     return true;
 }

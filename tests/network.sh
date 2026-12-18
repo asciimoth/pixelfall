@@ -6,7 +6,9 @@ dir=build/network
 mkdir -p "$dir"
 pids=()
 relays=()
+stalled=
 cleanup() {
+    if [[ -n $stalled ]]; then kill -CONT "$stalled" 2>/dev/null || true; fi
     for pid in "${pids[@]}" "${relays[@]}"; do
         kill "$pid" 2>/dev/null || true
     done
@@ -54,7 +56,15 @@ wait_players() {
 
 check_past_tick() {
     grep -q 'past requested tick 1' "$1"
+    grep -q '^Session failed at tick 0$' "$1"
     if grep -q '^Joined as player ' "$1"; then exit 1; fi
+}
+
+check_no_resync() {
+    if grep -q '^Requesting checkpoint ' "$@"; then
+        echo "Unexpected checkpoint request in $*" >&2
+        exit 1
+    fi
 }
 
 # A spectator has no brush. Its presence must leave even the recorded slot mask
@@ -85,6 +95,7 @@ grep -Eq 'dropped=[1-9]' "$dir/host.log"
 for i in {1..4}; do
     grep -Fq "$result " "$dir/peer$i.log"
     grep -Eq 'repairs=[1-9].*missed=[1-9].*actions=[1-9]' "$dir/peer$i.log"
+    check_no_resync "$dir/peer$i.log"
 done
 grep -Fq "$result " "$dir/replay.log"
 
@@ -126,6 +137,7 @@ grep -Fq "$result " "$dir/wifi-replay.log"
 for name in wifi near home busy disrupted; do
     grep -F "$result " "$dir/$name.log" | grep -q ' actions=2$'
     if grep -q 'unconfirmed edits' "$dir/$name.log"; then exit 1; fi
+    check_no_resync "$dir/$name.log"
 done
 for direction in up down; do
     grep -Eq "^$direction packets=[1-9][0-9]* lost=0 " "$dir/near-link.log"
@@ -148,8 +160,20 @@ for _ in {1..100}; do
     sleep 0.02
 done
 grep -q 'Player 2 joined' "$dir/beam.log"
-"$game" --headless --join 127.0.0.1 "$port" --beam-test --ticks 610 >"$dir/beam-clock.log" 2>&1
-grep -q '^tick=610 ' "$dir/beam-clock.log"
+# Suspend an actual client, including ENet servicing, beyond the repair ring.
+"$game" --headless --join 127.0.0.1 "$port" --beam-test >"$dir/stalled.log" 2>&1 &
+stalled=$!
+pids+=("$stalled")
+for _ in {1..100}; do
+    if grep -q 'Player 3 joined' "$dir/beam.log"; then break; fi
+    sleep 0.02
+done
+grep -q 'Player 3 joined' "$dir/beam.log"
+kill -STOP "$stalled"
+"$game" --headless --join 127.0.0.1 "$port" --beam-test --ticks 700 >"$dir/beam-clock.log" 2>&1
+grep -q '^tick=700 ' "$dir/beam-clock.log"
+kill -CONT "$stalled"
+stalled=
 if "$game" --headless --join 127.0.0.1 "$port" --beam-test --ticks 1 >"$dir/beam-past.log" 2>&1; then
     exit 1
 fi
@@ -165,8 +189,13 @@ for name in beam beam-peer beam-replay; do
     awk '/^beam / {print $2,$3,$4,$5,$6} /^tick=/ {print $1,$2}' "$dir/$name.log" >"$dir/$name.trace"
 done
 cmp "$dir/beam.trace" "$dir/beam-peer.trace"
-awk '/^Restored checkpoint at tick / && $5 >= 610 {ok = 1} END {exit !ok}' "$dir/beam-late.log"
+check_no_resync "$dir"/beam-{peer,clock,late}.log
+awk '/^Restored checkpoint at tick / && $5 >= 700 {ok = 1} END {exit !ok}' "$dir/beam-late.log"
 result=$(awk '/^tick=810 / {print $1,$2}' "$dir/beam.log")
+test "$(grep -c '^Requesting checkpoint after verified tick ' "$dir/stalled.log")" = 1
+grep -q '^Resumed at verified tick ' "$dir/stalled.log"
+awk '/^Restored checkpoint at tick / && $5 >= 700 {ok = 1} END {exit !ok}' "$dir/stalled.log"
+grep -Fq "$result " "$dir/stalled.log"
 grep -Fq "$result " "$dir/beam-late.log"
 grep -Eq 'repairs=[1-9]' "$dir/beam-late.log"
 cmp "$dir/beam.trace" "$dir/beam-replay.trace"

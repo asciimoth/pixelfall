@@ -289,6 +289,12 @@ bool view_holding(const View *v) {
 }
 
 bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
+    // A release can arrive while edits are suspended for a checkpoint.
+    // Require a fresh press before resuming a brush or drag.
+    if (!stamp) {
+        v->button = 0;
+        v->paint_moved = false;
+    }
     // A stationary pointer also moves through the world while scrolling.
     // Stamps queued by earlier polls already have their world coordinates.
     aim(v, held, v->pointer.x, v->pointer.y);
@@ -982,11 +988,11 @@ bool view_draw(View *v, const Snapshot *s, Input held, const Stats *stats) {
     SDL_Renderer *r = v->renderer;
     follow(v, stats);
     v->map_visible = !v->hide_map && !stats->footprint && (!stats->waiting || stats->verified);
-    bool in_room = pointer_target(v, &held);
+    bool in_room = !stats->recovering && pointer_target(v, &held);
     Input in = held;
     if (in.tool == IDLE)
         in.tool = selected(v);
-    bool picking = stats->slot >= 0 && in.tool == GRAB;
+    bool picking = !stats->recovering && stats->slot >= 0 && in.tool == GRAB;
     bool ready = picking && in_room && rigid_marked(s->overlay.pickable, in.x, in.y);
     for (int y = v->camera.top; y < v->camera.top + VIEW_H; ++y)
         for (int x = v->camera.left; x < v->camera.left + VIEW_W; ++x) {
@@ -1084,7 +1090,8 @@ bool view_draw(View *v, const Snapshot *s, Input held, const Stats *stats) {
     }
     color(r, stats->waiting ? 0xffc662 : 0x99abc9);
     SDL_RenderDebugText(r, 536, 6,
-                        stats->waiting     ? "WAITING..."
+                        stats->recovering  ? "RESYNCING..."
+                        : stats->waiting   ? "WAITING..."
                         : stats->footprint ? "F3  METRICS"
                                            : "M MAP F3 HUD");
     if (!stats->footprint && (stats->slot >= 0 || sim_count(&s->active_tiles)))

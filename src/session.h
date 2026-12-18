@@ -60,7 +60,8 @@ typedef struct {
     TileSet pending[DELAY + 1];
     Record records[HISTORY];
     Control controls[PLAYERS];
-    uint64_t latest, verified, start, initial;
+    uint64_t latest, verified, verified_digest, start, initial;
+    bool mismatch, expired;
 } Session;
 
 void session_init(Session *s, uint64_t seed);
@@ -83,6 +84,10 @@ uint8_t *session_checkpoint(const Session *s, size_t *size);
 // Accept only a trusted host with the same build and initial room. The
 // session takes ownership of any restored solver. False leaves s intact.
 bool session_join(Session *s, const uint8_t *data, size_t size);
+// A tick-limited client must reject a newer world before replacing its view.
+// Zero allows any tick. Both failure results leave the session intact.
+typedef enum { JOIN_INVALID, JOIN_TOO_LATE, JOIN_VERIFIED } JoinResult;
+JoinResult session_join_until(Session *s, const uint8_t *data, size_t size, uint64_t limit);
 // Supply a valid sample at the host, with sequential action IDs per connection.
 // False for an invalid sample or out-of-order action. Retries update movement only.
 bool session_input(Session *s, int slot, Input input);
@@ -95,9 +100,9 @@ const Record *session_find(const Session *s, uint64_t tick);
 // Pack 1..MAX_BATCH consecutive sealed records into one independent packet.
 // Return bytes written or zero on failure. The caller supplies BATCH_BYTES.
 size_t session_pack(uint8_t out[BATCH_BYTES], const Record *const records[], size_t count);
-// Expand and validate a live or repair batch. False leaves history intact.
+// False leaves history intact. Set expired for a valid batch beyond the ring.
 bool session_receive_batch(Session *s, const uint8_t *data, size_t size);
-// Apply the next buffered record. On failure the session must stop.
+// A digest mismatch sets mismatch and blocks stepping until a verified restore.
 bool session_advance(Session *s);
 // Borrow until the next step. Estimate may run ahead between packets, but the
 // view always stops at the latest verified tick.

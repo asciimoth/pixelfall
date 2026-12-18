@@ -195,8 +195,13 @@ active cell count, step time, round trip time, estimated missed deadlines and
 outgoing application bytes per second. The panel shows the displayed view's
 world coordinates and tile counts. Compare hashes at the same verified tick. The
 cursor moves immediately. The room trails by two ticks and holds during a gap.
-Restart the client to rejoin after a disconnect, expired history or verification
-failure.
+
+If a peer's simulation disagrees with the host or falls more than ten seconds
+behind, it holds the last verified view and requests a fresh checkpoint.
+**RESYNCING...** appears while that peer restores and catches up. The host and
+other players can keep playing. Once controls return, press again to resume a
+brush stroke or drag. Restart the client after a disconnect or if recovery stops
+after three attempts.
 
 ## Break a burning beam
 
@@ -230,10 +235,11 @@ play, use `--beam` on both sides. The host enables controls when the first peer
 joins. Add `--headless` on either side to skip rendering.
 
 Compare `tick=108000`, `digest`, the rolling `beam trace` over all ticks and the
-transfer counts. On late joins the trace and counts start at the checkpoint, so
-compare only the tick and digest with the host. The collider and solver times
-are separate totals in milliseconds and will vary by machine. Gap repairs resend
-commands. A state mismatch stops play.
+transfer counts. The trace and counts cover only locally simulated ticks. After
+a late join or checkpoint repair, compare the final tick and digest with the
+host. The collider and solver times are separate totals in milliseconds and will
+vary by machine. A digest mismatch or automatic checkpoint repair during the
+agreement test counts as a failure even if the final digests match.
 
 Replay the capture with `build/pixelfall --headless --replay build/beam.pfr`.
 The recording selects the scene. See the
@@ -333,9 +339,11 @@ hooks, and runs these tests without a physical display or GPU.
   repair the test checks the colors and hit masks against a full redraw.
 - `make test-network` checks spectator recordings and recovery from missing
   frames. A late peer joins after the first 600 ticks expire from the repair
-  buffer and verifies the final state over a delayed, lossy connection. It also
-  runs four clients over [simulated Wi-Fi](#simulate-wi-fi) and checks their
-  edits and final digests against a headless replay.
+  buffer and verifies the final state over a delayed, lossy connection. The
+  recovery test corrupts a prop and the grid, stalls a connected peer beyond
+  history and checks recovery after a bad checkpoint. The suite also runs four
+  clients over [simulated Wi-Fi](#simulate-wi-fi) and checks their edits and
+  final digests against a headless replay.
 - `make test-window` checks the hourglass, automatic local sharing, toolbar
   edits, floating, flight, digging, edits after scrolling and resizing, edits at
   shutdown, demo controls and read-only playback under Xvfb with Lavapipe and

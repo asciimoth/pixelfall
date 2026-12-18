@@ -8,6 +8,7 @@
 #include <string.h>
 
 static void publish(Session *s, const Frame *frame) {
+    s->verified_digest = s->world.digest;
     int slot = frame->tick % (DELAY + 1);
     Snapshot *v = &s->views[slot];
     if (s->headless) {
@@ -47,6 +48,7 @@ static void publish(Session *s, const Frame *frame) {
 }
 
 void session_start(Session *s) {
+    s->mismatch = s->expired = false;
     s->latest = s->start = s->world.tick;
     TileSet all = {0};
     sim_include(&all, (TileRect){0, 0, COLS, ROWS});
@@ -189,10 +191,6 @@ static bool validate_record(const Session *s, const uint8_t *data, size_t size, 
         return false;
     if (f.tick <= s->world.tick)
         return true; // a redundant copy older than retained history
-    if (f.tick - s->world.tick > HISTORY) {
-        fprintf(stderr, "History expired. Restart the connection.\n");
-        return false;
-    }
     *tick = f.tick;
     return true;
 }
@@ -209,7 +207,7 @@ static void buffer_record(Session *s, uint64_t tick, const uint8_t *data) {
 
 bool session_receive(Session *s, const uint8_t *data, size_t size) {
     uint64_t tick;
-    if (!validate_record(s, data, size, &tick))
+    if (!validate_record(s, data, size, &tick) || (tick && tick - s->world.tick > HISTORY))
         return false;
     buffer_record(s, tick, data);
     return true;
@@ -260,6 +258,7 @@ size_t session_pack(uint8_t out[BATCH_BYTES], const Record *const records[], siz
 }
 
 bool session_receive_batch(Session *s, const uint8_t *data, size_t size) {
+    s->expired = false;
     if (size < 9 || size > BATCH_BYTES)
         return false;
     uint64_t first = frame_get(data, 8);
@@ -308,6 +307,11 @@ bool session_receive_batch(Session *s, const uint8_t *data, size_t size) {
     }
     if (pos != size)
         return false;
+    uint64_t last = first + count - 1;
+    if (last > s->world.tick && last - s->world.tick > HISTORY) {
+        s->expired = true;
+        return false;
+    }
     for (unsigned i = 0; i < count; ++i)
         buffer_record(s, pending[i].tick, pending[i].bytes);
     return true;
@@ -335,9 +339,14 @@ static bool advance(Session *s, Record *record, bool host, const uint8_t hashes[
         }
     }
     if (frame_get(hash, 8) != s->world.digest) {
+        s->mismatch = true;
         fprintf(stderr,
                 "Digest mismatch at tick %" PRIu64 " expected %016" PRIx64 " got %016" PRIx64 "\n",
                 f.tick, frame_get(hash, 8), s->world.digest);
+        fprintf(stderr, "Sealed frame ");
+        for (unsigned i = 1; i <= data[0]; ++i)
+            fprintf(stderr, "%02x", data[i]);
+        fputc('\n', stderr);
         return false;
     }
     publish(s, &f);
@@ -391,23 +400,31 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
 }
 
 bool session_join(Session *s, const uint8_t *data, size_t size) {
+    return session_join_until(s, data, size, 0) == JOIN_VERIFIED;
+}
+
+JoinResult session_join_until(Session *s, const uint8_t *data, size_t size, uint64_t limit) {
     if (s->regions || size > CHECKPOINT_LIMIT)
-        return false;
+        return JOIN_INVALID;
     World *staged =
         checkpoint_decode(data, size, s->world.seed, s->verified, s->world.rigid != NULL);
     if (!staged)
-        return false;
-    if (staged->tick > UINT64_MAX - HISTORY) {
+        return JOIN_INVALID;
+    bool late = limit && staged->tick > limit;
+    if (late || staged->tick > UINT64_MAX - HISTORY) {
+        if (late)
+            fprintf(stderr, "Room at tick %" PRIu64 ", past requested tick %" PRIu64 "\n",
+                    staged->tick, limit);
         rigid_close(staged);
         free(staged);
-        return false;
+        return late ? JOIN_TOO_LATE : JOIN_INVALID;
     }
     rigid_close(&s->world);
     memcpy(&s->world, staged, offsetof(World, component));
     free(staged);
     // Publish the completed frame without replaying its edits or inheriting held inputs.
     session_start(s);
-    return true;
+    return JOIN_VERIFIED;
 }
 
 bool session_header(Session *s, FILE *file, bool write) {

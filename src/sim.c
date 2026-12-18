@@ -46,11 +46,17 @@ uint64_t sim_fingerprint(void) {
     return hash;
 }
 
+static uint64_t hash_transfers(uint64_t hash, Transfers a) {
+    hash = sim_mix(sim_mix(sim_mix(hash, a.added), a.converted), a.removed);
+    return sim_mix(sim_mix(sim_mix(hash, a.ejected), a.landed), a.spills);
+}
+
 void sim_commit(World *w, bool full) {
     uint64_t hash = sim_mix(sim_mix(sim_fingerprint(), w->seed), w->tick);
     if (w->activity.limited)
         for (int i = 0; i < TILES; ++i)
             hash = sim_mix(hash, w->activity.remaining[i]);
+    w->hashes = (SimHashes){.activity = hash};
     w->active = 0;
     for (int i = 0; i < TILES; ++i) {
         TileInfo *tile = &w->tiles[i];
@@ -75,13 +81,14 @@ void sim_commit(World *w, bool full) {
     for (int i = 0; i < PLAYERS; ++i) {
         uint8_t bytes[PLAYER_BYTES];
         player_encode(bytes, sizeof bytes, &w->players[i]);
-        hash = sim_mix(hash, frame_get(bytes, sizeof bytes));
+        uint64_t player = frame_get(bytes, sizeof bytes);
+        w->hashes.players = sim_mix(w->hashes.players, player);
+        hash = sim_mix(hash, player);
     }
     if (w->rigid) {
-        hash = sim_mix(hash, rigid_digest(w));
-        Transfers a = w->transfers;
-        hash = sim_mix(sim_mix(sim_mix(hash, a.added), a.converted), a.removed);
-        hash = sim_mix(sim_mix(sim_mix(hash, a.ejected), a.landed), a.spills);
+        uint64_t rigid = rigid_digest(w);
+        w->hashes.rigid = hash_transfers(rigid, w->transfers);
+        hash = hash_transfers(sim_mix(hash, rigid), w->transfers);
     }
     w->digest = hash;
 }

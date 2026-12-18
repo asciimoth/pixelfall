@@ -140,7 +140,8 @@ bool rigid_step(World *w);
 // After all players move, resolve strong contacts and hard landings (one bit
 // per player slot). False on contact capacity or fracture failure.
 bool rigid_impacts(World *w, unsigned landings);
-uint64_t rigid_digest(const World *w);
+// Also record the solver, mask and particle hashes for diagnostics.
+uint64_t rigid_digest(World *w);
 
 // Cross-world checkpoint for a trusted host with the same Box2D build.
 // At a completed tick, query the byte count (zero on failure), then encode

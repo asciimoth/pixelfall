@@ -437,7 +437,13 @@ static void held_beam(Session *host, Session *peer) {
     join_room(host, peer);
     assert(session_input(host, 0, (Input){320, 30, SPAWN_BEAM, 8, 1, 0}));
     assert(session_seal(host));
-    join_room(host, peer);
+    uint8_t *placed = session_checkpoint(host, &size);
+    assert(placed && session_join_until(peer, placed, size, 1) == JOIN_TOO_LATE);
+    assert(peer->verified == 1 && !peer->world.rigid);
+    assert(session_view(peer, UINT64_MAX)->frame.tick == 1);
+    assert(session_join_until(peer, placed, size, 2) == JOIN_VERIFIED);
+    assert(peer->verified == 2 && peer->world.digest == host->world.digest);
+    free(placed);
     assert(session_input(host, 0, (Input){346, 30, GRAB, 6, 2, 0}));
     advance(host, peer);
     assert(session_view(host, UINT64_MAX)->grips[0].id);

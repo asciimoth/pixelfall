@@ -772,13 +772,14 @@ settle. Physical two-machine qualification is still open.
 
 ENet connections scope slot identity and action
 counters. The connection exchanges a protocol revision, rules fingerprint and
-tick-zero digest. Interactive sessions use protocol 17. The read-only beam
-script uses protocol 18. Beam hosts wait for the first ready peer. The
+tick-zero digest. Interactive sessions use protocol 19. The read-only beam
+script uses protocol 20. Beam hosts wait for the first ready peer. The
 script owns both action sequences, so disconnecting a viewer leaves it running.
 
 At tick zero JOIN confirms the digest of the locally built scene. For later
 joins the host takes one checkpoint at a completed tick and sends it over
-the reliable control channel with Zstandard compression. It includes a
+the reliable control channel with Zstandard compression. A four-byte action
+acknowledgment precedes the compressed payload. The payload includes a
 checksum, digest, players, grid, wall colors and the completed tick's length-prefixed
 frame. Each grid has a 64-bit row mask per tile. Begin with a blank row
 at each tile boundary. A set bit supplies 64 literal bytes and a clear bit
@@ -794,8 +795,8 @@ use explicit little-endian encodings. Body references keep the solver index
 and generation. On load we substitute the new solver's world slot, verify
 terrain origins and check that each piece has its own body of the type
 required by its surviving mask. The client rebuilds caches and coverage in
-a separate world and checks its digest before publishing the view.
-It sends READY only if the checkpoint also meets the requested tick limit.
+a separate world. It checks the digest and requested tick limit before
+publishing the view and sending READY.
 
 The Box2D image requires a trusted host and the same build. The checksum
 detects corruption but cannot authenticate the sender. The uncompressed
@@ -836,10 +837,47 @@ session with a diagnostic. On normal exit the player waits up to 2.5 seconds
 for outstanding stamps before reporting any unconfirmed edits.
 Three-frame batches use sequenced
 unreliable delivery. A gap requests up to twelve records on a separate reliable
-channel. Keep 600 ticks and stop on expired history, conflicting records or
-divergence. Rejoin for a fresh snapshot. Playout estimates deadlines by
-extrapolating from the newest tick's local arrival time. A synchronized clock,
-stale sample age limits and live checkpoint repair remain future work.
+channel. Conflicting copies fail the session. Playout estimates deadlines
+from the newest tick's local arrival time.
+
+A connected room peer requests a checkpoint on digest mismatch, a valid
+batch beyond its 600-tick receive window or a gap the host can no longer
+fill. The minimum ENet timeout is 20 seconds for room peers so a ten-second
+history can expire while the connection survives. The application keeps
+the last verified view and digest available while the peer waits. The
+failed step has already mutated its working world. Only a verified restore
+can resume stepping. File replay stops at the first mismatch.
+
+The host clears the affected player's held sample and pauses broadcasts to
+that peer during transfer. Each repair increments a per-connection generation
+on both sides. The four-byte generation on input samples excludes delayed
+controls from before the repair. The checkpoint acknowledges the last sealed
+action for this slot, so the peer can retry any remaining queued actions in
+order. Scripted beam controls stay with the host.
+
+After READY the host sends its current tick as a catch-up target and resumes
+broadcasts. The peer waits for TARGET before requesting gaps, even if the
+host has already announced the final tick. Otherwise a gap request on the
+repair channel could arrive before READY on the control channel.
+The peer verifies each frame and enables input once it reaches the target
+and trails the latest known host tick by at most two ticks.
+
+A rejected replacement or another expired window triggers a fresh request.
+The client stops after three failed requests. Verifying 600 consecutive
+ticks renews that budget. Initial join failures and oversized snapshots
+still fail the connection explicitly.
+
+The host keeps 600 ticks of subsystem and tile hashes (about 4.2 MiB). A
+diverging peer logs its sealed frame and both digests, then sends its hashes
+with the request. The host compares the same tick and reports differing
+subsystems and the first differing tile if still retained. The rigid body
+hash includes the transfer ledger.
+
+The [recovery test](../tests/net/recovery.c) changes a beam mask at tick 80 and
+a grid cell at tick 110. It also stalls one simulation for 601 ticks, rejects
+a checkpoint with an incorrect digest and verifies the retry. A second peer
+checks every tick throughout the exercise. Separate cases cover a request
+that outlives the host's history and three consecutive rejected checkpoints.
 
 `make test-network` starts four clients at staggered times. The host omits
 one isolated send and six consecutive sends per second. The run ends at tick
@@ -1150,14 +1188,12 @@ One peer misses the tick 420 packet. The packet for 421 contains both frames. It
 
 **Fast repair** uses the exact missing frames from a bounded host history, initially 600 ticks. A newer frame never substitutes for a gap. When a duplicate has the same tick and different bytes, preserve both versions and fail the session test.
 
-**For divergence, late join or expired history**, use a consistent checkpoint and subsequent frames, as in [Factorio’s background catch-up](https://factorio.com/blog/post/fff-149). For the first finite-room prototype allow a short explicit group pause.
-
-1. After completing tick K, capture the entire necessary world state at one boundary. Include schema, build, seed, K, page manifest, active and frozen contents or verified content references, pending effects, stable ID mappings and a compatible solver snapshot. A local camera crop is insufficient. Initially copy a finite world. Later use immutable page versions and asynchronous compression.
-2. Transfer individually checked, bounded blocks. Buffer frames K+1 onward while receiving. New clients remain spectators. Pin the needed log or abandon that attempt and issue a newer checkpoint if budget is exceeded.
-3. Restore into a separate staging world. Reinstall host-independent callbacks, task hooks and body mappings. Box2D snapshots are layout-specific and omit application user data. Validate the solver and complete digest at K. Discard the staging world on any restore error.
-4. Replay the contiguous suffix faster than real time until caught up. Verify, atomically swap, then schedule a future activation frame. If the machine cannot catch up, pause together or decline admission. If the same trace fails twice at the same tick, stop retrying and preserve a reproducible failure case.
-
-Retain recent frames, the first differing tick, build flags, page and body digests, scene seed and the first mismatching field. A single-tile patch at the present tick is unsafe after a divergence has already moved a neighboring body. Repair the complete dependent state or replay from an earlier clean boundary.
+**For divergence, late join or expired history**, use a consistent checkpoint
+and subsequent frames, as in [Factorio’s background catch-up](https://factorio.com/blog/post/fff-149).
+The [room protocol](#current-wire-contract) stages the resident world in one
+bounded transfer. A single-tile patch can miss consequences that have already
+spread to neighboring cells and bodies. Measure bulk traffic and live frame
+lateness together before deciding whether to split and pace the transfer.
 
 ## 8. Failure modes and alternatives
 

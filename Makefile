@@ -37,6 +37,10 @@ build/test-link: tests/net/link.c tests/net/link.h
 build/relay: tests/net/relay.c tests/net/link.c tests/net/link.h Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $@
 
+build/recovery: tests/net/recovery.c src/net_enet.c $(CORE) $(HEADERS) Makefile | build/
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags libenet libzstd) \
+		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs libenet libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
+
 build/test-%: tests/%.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(RIGID_LIBS) $(LDLIBS) -o $@
 
@@ -64,7 +68,8 @@ test-unit: $(TESTS) ## Run C unit tests without a display
 test-replay: build/test-replay ## Verify 10,000 ticks twice at different draw rates
 	PIXELFALL_LONG_TEST=1 ./$<
 
-test-network: build/pixelfall build/relay build/test-replay ## Test ENet loss recovery, simulated Wi-Fi and replay
+test-network: build/pixelfall build/relay build/test-replay build/recovery ## Test ENet loss recovery, simulated Wi-Fi and replay
+	timeout 15s ./build/recovery
 	timeout 30s bash tests/network.sh ./$< ./build/relay ./build/test-replay
 
 bench-regions: build/pixelfall ## Compare five players together and apart, then run five ENet processes

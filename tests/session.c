@@ -88,6 +88,17 @@ static void batches(Session *host, Session *peer) {
         assert(session_advance(peer));
     }
     assert(peer->world.digest == host->world.digest);
+
+    // A complete batch one tick beyond retention needs a new checkpoint.
+    // Truncation is a protocol error, even if the tick range also expired.
+    uint64_t last = peer->verified + HISTORY;
+    frame_put(data, last - 2, 8);
+    assert(!session_receive_batch(peer, data, n) && peer->expired);
+    assert(!session_receive_batch(peer, data, n - 1) && !peer->expired);
+    assert(peer->latest == peer->verified && !session_find(peer, last - 2));
+    frame_put(data, last - 3, 8);
+    assert(session_receive_batch(peer, data, n) && !peer->expired);
+    assert(peer->latest == last && session_find(peer, last));
 }
 
 int main(void) {
