@@ -8,7 +8,8 @@
 
 enum {
     ACTIVITY_OFFSET = 16 + PLAYERS * PLAYER_BYTES,
-    ROW_MASKS = ACTIVITY_OFFSET + 1 + TILES,
+    LOAD_OFFSET = ACTIVITY_OFFSET + 1 + TILES,
+    ROW_MASKS = LOAD_OFFSET + 1 + TILES,
     ROW_DATA = ROW_MASKS + 2 * TILES * 8
 };
 _Static_assert(TILE == 64, "one mask bit per tile row");
@@ -101,6 +102,8 @@ uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size) {
         player_encode(data + 16 + i * PLAYER_BYTES, PLAYER_BYTES, &w->players[i]);
     data[ACTIVITY_OFFSET] = w->activity.limited;
     memcpy(data + ACTIVITY_OFFSET + 1, w->activity.remaining, TILES);
+    data[LOAD_OFFSET] = w->activity.mode;
+    memcpy(data + LOAD_OFFSET + 1, w->activity.wait, TILES);
     uint8_t *out = write_grid(&w->cells, cells, data + ROW_MASKS, data + ROW_DATA);
     out = write_grid(&w->wall, wall, data + ROW_MASKS + TILES * 8, out);
     *out = n;
@@ -137,7 +140,8 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
     const uint8_t *wall = read_grid(&staged->cells, data + ROW_MASKS, data + ROW_DATA);
     if (data[ACTIVITY_OFFSET] > 1)
         goto fail;
-    Activity area = {.limited = data[ACTIVITY_OFFSET]};
+    Activity area = {.limited = data[ACTIVITY_OFFSET], .mode = data[LOAD_OFFSET]};
+    memcpy(area.wait, data + LOAD_OFFSET + 1, TILES);
     memcpy(area.remaining, data + ACTIVITY_OFFSET + 1, TILES);
     if (!sim_resume(staged, seed, frame.tick, area) ||
         (size > base && !rigid_decode(staged, data + base, size - base)) ||

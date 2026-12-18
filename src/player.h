@@ -3,7 +3,7 @@
 
 #include "sim.h"
 
-enum { PLAYER_BYTES = 8 };
+enum { PLAYER_BYTES = 8, PLAYER_SPEED = 24 }; // Walking and flight in subcells per tick.
 
 // Add one point, saturating at the limit. sim_step emits blood for each increase.
 void player_damage(Player *player);

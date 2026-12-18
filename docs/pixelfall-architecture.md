@@ -921,9 +921,10 @@ time was 38.1 ms and p95 was 40.6 ms. This excludes the input sampling
 wait, drawing and display latency. Measure visible corrections and actual
 Wi-Fi traffic on the intended machines.
 
-The host still uses the resident finite map and 16-bit input coordinates.
-For on-demand generation, first separate signed global tile keys from local
-cell offsets and version the coordinate encodings. Keep the seed, generator
+The host uses a finite backing map and 16-bit input coordinates for
+[on-demand tile loading](#6-five-cameras-in-one-world). Before extending beyond
+that map, separate signed global tile keys from local cell offsets and version
+the coordinate encodings. Keep the seed, generator
 version and revisions of edited pages on the host. Load saved changes before
 publishing a generated tile. Never treat an unavailable page as air. A
 client needs only the resulting subscribed tiles.
@@ -1017,9 +1018,42 @@ Freeze the phase work list. Give each task private wakeup lists, dirty bounds, p
 ## 6. Five cameras in one world
 
 **Default playable world.** The 3,200 × 1,152 grid spans 50 × 18 tiles in one
-solver. All 900 tiles remain resident on every peer. Per-tile work sets
-use fifteen 64-bit words in row-major order. Player
-positions still fit in 16-bit subcell fields.
+solver. The host reserves space for 900 tiles. Remote peers receive only their
+subscribed views. Per-tile work sets use fifteen 64-bit words in row-major
+order. Player positions still fit in 16-bit subcell fields.
+
+**Loading the map.** The host builds a separate read-only image of the original
+terrain and wall art. This costs two additional bytes per cell. It copies the
+starting area into the simulation at tick zero. Subsequent 64 × 64 chunks
+arrive on demand. Installed chunks stay in memory, including any edits.
+The region trace still uses its own storage and eviction rules.
+
+Project each participating player's guarded footprint one second ahead using
+the horizontal controls and vertical velocity or flight controls. Also request
+one tile in every direction around the union of active tiles, including tool
+targets, grace and swept props. That margin covers two ticks at the prop speed
+limit even after a turn. Prefetching alone does not advance a tile's simulation.
+
+One byte per tile tracks loading independently of activity. A value of 255
+means unrequested, zero means installed and all other values count down in
+ticks. Repeated requests share a timer. Normal requests take two ticks.
+`--slow-chunks` starts with just the tanks and samples 180 through 240 ticks
+from the seed and tile index. No clock or thread scheduling enters replay.
+The digest and checkpoints include these bytes and the mode. Checkpoint
+restore rebuilds the backing image. The recording header selects the mode.
+
+Until installation, the host closes the tile to movement, transfers and
+editing. A temporary solid collider holds props. The streamed view uses rock
+with a reserved texture index so clients predict the same boundary. At the
+start of a tick, install completed tiles in row-major order, wake newly opened
+seams even for empty tiles, and resolve conflicts before computing activity.
+Live material and prop pixels take priority. Move a buried avatar to the
+nearest clear pose within 64 cells by Manhattan distance, breaking ties by
+row then column. If no pose fits, carve an opening through newly imported
+terrain. Move the opening if necessary to preserve live edits. Try each
+map prop once, in map order, when its whole footprint is
+available. Skip occupied placements. The [map tests](../tests/map.c) exercise
+these cases, including a stopped body resuming after the boundary opens.
 
 Before each tick, build a 640 × 384 simulation area from each participating
 player's committed position. Add 128 cells on all four sides, round outward

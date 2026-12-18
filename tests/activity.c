@@ -84,12 +84,14 @@ static void split(Session *s, Session *peer) {
     advance(s, peer, true);
     assert(!active(w, 2800, 20));
     assert(active(w, 160, 210));
+    rigid_close(w);
+    rigid_close(&peer->world);
 }
 
 // Freeze the entire far scene at tick zero, including a queued explosion,
 // a burning moving prop, a falling grain and a drop from a player hit.
 static void freeze(Session *s, Session *peer, bool vertical) {
-    session_init(s, ROOM_SEED);
+    session_init_room(s, ROOM_SEED, false, RESIDENT);
     session_init(peer, ROOM_SEED);
     World *w = &s->world;
     hover(&w->players[1], 2800);
@@ -209,7 +211,7 @@ static void paint_asleep(World *w, World *plain) {
 // Tall stationary trees must not form a chain of overlapping fall zones
 // that wakes every tile. Only the cut tree needs room for its crown to fall.
 static void forest(Session *s, Session *peer) {
-    session_init(s, ROOM_SEED);
+    session_init_room(s, ROOM_SEED, false, RESIDENT);
     session_init(peer, ROOM_SEED);
     World *w = &s->world;
     hover(&w->players[0], 306);
@@ -243,7 +245,7 @@ static void forest(Session *s, Session *peer) {
 // Two players at the same x coordinate leave a sleeping band between them.
 // Restore halfway through the upper player's grace period, then return.
 static void vertical_split(Session *s, Session *peer) {
-    session_init(s, ROOM_SEED);
+    session_init_room(s, ROOM_SEED, false, RESIDENT);
     session_init(peer, ROOM_SEED);
     World *w = &s->world;
     hover(&w->players[0], 3157);

@@ -64,19 +64,19 @@ void session_start(Session *s) {
     publish(s, &completed);
 }
 
-static void init(Session *s, uint64_t seed, bool headless) {
+void session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode) {
     s->headless = headless;
     s->regions = NULL;
-    sim_init(&s->world, seed);
+    sim_init_room(&s->world, seed, mode);
     session_start(s);
 }
 
 void session_init(Session *s, uint64_t seed) {
-    init(s, seed, false);
+    session_init_room(s, seed, false, ON_DEMAND);
 }
 
 void session_init_headless(Session *s, uint64_t seed) {
-    init(s, seed, true);
+    session_init_room(s, seed, true, ON_DEMAND);
 }
 
 bool session_beam(Session *s) {
@@ -279,8 +279,9 @@ JoinResult session_join_until(Session *s, const uint8_t *data, size_t size, uint
 bool session_header(Session *s, FILE *file, bool write) {
     if (s->regions)
         return false;
-    enum { GRID_RECORDING = 2, BEAM_RECORDING = 3 };
-    uint8_t header[28] = {'P', 'F', 'R', s->world.rigid ? BEAM_RECORDING : GRID_RECORDING};
+    // Low bit selects the beam, upper bits select the deterministic load schedule.
+    uint8_t scene = 2 * s->world.activity.mode + (s->world.rigid != NULL);
+    uint8_t header[28] = {'P', 'F', 'R', scene};
     frame_put(header + 4, sim_fingerprint(), 8);
     frame_put(header + 12, s->world.seed, 8);
     frame_put(header + 20, s->world.digest, 8);
@@ -288,11 +289,11 @@ bool session_header(Session *s, FILE *file, bool write) {
         return !s->world.tick && fwrite(header, 1, sizeof header, file) == sizeof header;
     uint8_t read[sizeof header];
     if (fread(read, 1, sizeof read, file) != sizeof read || memcmp(header, read, 3) ||
-        (read[3] != GRID_RECORDING && read[3] != BEAM_RECORDING) || memcmp(header + 4, read + 4, 8))
+        read[3] / 2 > SLOW_CHUNKS || memcmp(header + 4, read + 4, 8))
         return false;
     rigid_close(&s->world);
-    init(s, frame_get(read + 12, 8), s->headless);
-    if (read[3] == BEAM_RECORDING && !session_beam(s))
+    session_init_room(s, frame_get(read + 12, 8), s->headless, read[3] / 2);
+    if ((read[3] & 1) && !session_beam(s))
         return false;
     return s->world.digest == frame_get(read + 20, 8);
 }

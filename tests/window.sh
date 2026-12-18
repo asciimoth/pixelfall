@@ -18,7 +18,7 @@ cleanup() {
     fi
     if [[ -n ${peer:-} ]]; then
         kill "$peer" 2>/dev/null || true
-        cat build/join.log
+        cat "${peer_log:-build/join.log}"
     fi
     if [[ -n ${stream_host:-} ]]; then
         kill -CONT "$stream_host" 2>/dev/null || true
@@ -452,5 +452,33 @@ grep -q 'actions=2$' "$log"
 wait "$stream_host"
 stream_host=
 if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
+    exit 1
+fi
+
+# A flagless second window sees the host's loading stripes. A paint preview
+# over the hopper floor should appear only after the real rock arrives.
+log=build/slow-room.log
+peer_log=build/slow-join.log
+"$1" --slow-chunks >"$log" 2>&1 &
+pid=$!
+window=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$pid" --name '^Pixelfall$')
+"$1" >"$peer_log" 2>&1 &
+peer=$!
+joined=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$peer" --name '^Pixelfall$')
+xdotool windowfocus "$joined" key 1 keydown Shift_L key Tab Tab Tab keyup Shift_L \
+    mousemove --window "$joined" 254 554
+wait_for_frame "$peer" "$joined" build/slow-loading.png '
+    p{308,818}.g > 0.9 && p{254,554}.g < 0.25 && p{254,554}.b > 0.24 &&
+    p{580,414}.g > 0.95 && p{636,414}.r > 0.9'
+wait_for_frame "$peer" "$joined" build/slow-loaded.png '
+    p{254,554}.g > 0.65 && p{254,554}.b > 0.65 && p{180,510}.r > 0.8'
+grep -q "^Listening on UDP $PIXELFALL_PORT" "$log"
+grep -q '^Joined as player 2 .* (stream)' "$peer_log"
+xdotool windowfocus "$window" key Escape
+wait "$pid"
+wait "$peer"
+result=$(awk '/^tick=/ { print $1 }' "$log")
+grep -Eq "^$result stream rx=[1-9]" "$peer_log"
+if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log" "$peer_log"; then
     exit 1
 fi

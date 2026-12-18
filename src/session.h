@@ -60,6 +60,9 @@ typedef struct {
     uint64_t verified, verified_digest, start;
 } Session;
 
+// Normal and headless sessions default to ON_DEMAND. Loading map props can
+// attach a solver. Call rigid_close(&s->world) before resetting or freeing s.
+void session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode);
 void session_init(Session *s, uint64_t seed);
 // Skip image publication for local simulation and replay. Only the frame is available.
 void session_init_headless(Session *s, uint64_t seed);

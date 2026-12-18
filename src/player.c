@@ -1,7 +1,7 @@
 #include "player.h"
 #include "rigid.h"
 
-enum { WALK = 24, GRAVITY = 4, SPEED_LIMIT = 64, FLOAT_DEPTH = 6 * SUBCELL };
+enum { WALK = PLAYER_SPEED, GRAVITY = 4, SPEED_LIMIT = 64, FLOAT_DEPTH = 6 * SUBCELL };
 typedef enum { CLEAR, STEP, WALL } Obstacle;
 
 // Check each newly entered row or column, even at terminal speed. Only the

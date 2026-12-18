@@ -16,7 +16,12 @@ enum {
 enum { GUARD = 2, GRACE = 2 * HZ };
 enum { DIG_DEPTH = 4, DIG_RADIUS = 6 };
 _Static_assert(ROOM_W % TILE == 0 && ROOM_H % TILE == 0, "world must contain whole tiles");
+// One countdown per tile. Zero is installed, COLD has never been requested.
+enum { COLD = UINT8_MAX };
+typedef enum { RESIDENT, ON_DEMAND, SLOW_CHUNKS } LoadMode;
 typedef struct {
+    LoadMode mode;
+    uint8_t wait[TILES];
     bool limited;
     uint8_t remaining[TILES]; // Row-major ticks including the current tick. Zero pauses a tile.
 } Activity;
@@ -88,6 +93,10 @@ static inline bool sim_is_liquid(uint8_t c) {
 }
 
 typedef uint8_t Grid[TILES][TILE * TILE];
+
+typedef struct {
+    Grid cells, wall;
+} RoomMap;
 
 static inline int sim_tile(int x, int y) {
     return (y / TILE) * COLS + x / TILE;
@@ -171,6 +180,7 @@ typedef struct {
     TileSet redraw; // Material or wall changes accumulated until the next view publication.
     ScratchBlocks visits;
     uint8_t visited[CELLS];
+    RoomMap source; // Pristine terrain and art. Never mutated by simulation or sent to peers.
     // Write before read. Initialization and checkpoint installation omit this trailing queue.
     int component[CELLS];
 } World;
@@ -208,7 +218,7 @@ int sim_view_left(const Player *player);
 // Active tiles for the completed tick, including grace and transfers.
 TileSet sim_active_tiles(const World *w);
 
-// Read grid and foreground masks, returning ROCK beyond the room.
+// Read grid and foreground masks, returning ROCK outside or in an unloaded tile.
 // Transfers use sim_write on in-bounds grid coordinates and account separately.
 uint8_t sim_at(const World *w, int x, int y);
 // Sand also collides with background props.
@@ -222,6 +232,9 @@ uint64_t sim_mix(uint64_t hash, uint64_t word);
 // Independent deterministic sample for a stable simulation index.
 uint64_t sim_random_word(uint64_t seed, uint64_t index);
 uint64_t sim_fingerprint(void);
+// Load a guarded starting area from the separate room map, or the full terrain
+// without map props (RESIDENT) for isolated grid experiments.
+void sim_init_room(World *world, uint64_t seed, LoadMode mode);
 void sim_init(World *world, uint64_t seed);
 // Bounded starting room for the independent region traces.
 void sim_init_station(World *world, uint64_t seed);
@@ -231,7 +244,7 @@ bool sim_restore(World *world, uint64_t seed, uint64_t tick);
 // Restore the same grid with the saved player activity timers.
 bool sim_resume(World *world, uint64_t seed, uint64_t tick, Activity activity);
 // Reject invalid slots and out-of-sequence ticks without changing the world.
-// Placing a prop, kicking loose material or taking damage can attach a solver. Call rigid_close
+// Loading or placing props, kicks and damage can attach a solver. Call rigid_close
 // before freeing or resetting.
 // An exhausted solver or particle pool also returns false. Stop that session.
 // full_scan disables tile skips and cached hashes for comparison with the reference.

@@ -6,6 +6,7 @@
 // Indexed pixel art. Zero means use the material's normal color.
 // The upper half of the byte addresses the repeating 16 x 8 grain pattern.
 enum { HOUSE_W = 56, HOUSE_H = 48, SPRAY_W = 13, SPRAY_H = 11, GRAIN_BASE = 128 };
+enum { LOADING_INK = 1 }; // Snapshot only. Never stored on a painted wall.
 enum { BLOOD_INK = 'K', BLOOD_EDGE = 'k' };
 enum {
     STAIN_RADIUS = 3,

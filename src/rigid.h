@@ -122,6 +122,8 @@ bool rigid_paint(World *w, int x, int y, uint8_t texel);
 void rigid_stain(World *w, int x, int y);
 void rigid_edit(World *w, int x, int y, Tool tool);
 void rigid_cut(World *w, int x, int y, int radius);
+// Retire an unloaded tile collider before writing new cells. Requires an open solver.
+void rigid_load_tile(World *w, int t);
 // Mirror in-bounds changes to sand and solid terrain before the next solve.
 void rigid_update_cell(World *w, int x, int y, uint8_t cell);
 // Include swept prop bounds and suspend bodies outside the resulting tiles.

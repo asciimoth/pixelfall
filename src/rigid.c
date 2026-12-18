@@ -258,6 +258,10 @@ static void init_terrain(Rigid *r, const World *w) {
     for (int t = 0; t < TILES; ++t) {
         Terrain *tile = &r->state.terrain[t];
         tile->dirty = true;
+        // Each missing tile is one solid rectangle until the first active
+        // refit. This also stops a fast body crossing a late boundary.
+        if (w->activity.wait[t])
+            memset(tile->solid, 0xff, sizeof tile->solid);
         for (int i = 0; i < TILE * TILE; ++i)
             if (w->cells[t][i])
                 terrain_cell(tile, i % TILE, i / TILE, w->cells[t][i]);
@@ -348,6 +352,14 @@ static void create(Rigid *r, Piece *p, b2WorldTransform pose, b2Vec2 v, float om
         b2Body_SetAngularVelocity(p->body, omega);
     }
     ++r->stats.builds;
+}
+
+void rigid_load_tile(World *w, int t) {
+    Terrain *tile = &w->rigid->state.terrain[t];
+    // Drop the placeholder from raster tests even when this prefetched tile
+    // is asleep. Its solver geometry is refitted before the first active step.
+    memset(tile->solid, 0, sizeof tile->solid);
+    tile->dirty = true;
 }
 
 void rigid_update_cell(World *w, int x, int y, uint8_t cell) {
@@ -627,12 +639,20 @@ static TileSet composite(const World *w, Grid cells, RigidOverlay *overlay) {
     return covered;
 }
 
+static void placeholder(Grid cells, RigidOverlay *overlay, int t) {
+    memset(cells[t], ROCK, TILE * TILE);
+    memset(overlay->texel[t], LOADING_INK, TILE * TILE);
+}
+
 void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
     memset(overlay->pickable, 0, sizeof overlay->pickable);
     memset(overlay->airborne, 0, sizeof overlay->airborne);
     memset(overlay->foreground, 0, sizeof overlay->foreground);
     memset(overlay->background, 0, sizeof overlay->background);
     memcpy(overlay->texel, w->wall, sizeof overlay->texel);
+    for (int t = 0; t < TILES; ++t)
+        if (w->activity.wait[t])
+            placeholder(cells, overlay, t);
     composite(w, cells, overlay);
 }
 
@@ -641,8 +661,12 @@ TileSet rigid_refresh(const World *w, Grid cells, RigidOverlay *overlay, const T
         WorkSet tiles = pending->words[i];
         while (tiles) {
             int t = 64 * i + work_pop(&tiles);
-            memcpy(cells[t], w->cells[t], TILE * TILE);
-            memcpy(overlay->texel[t], w->wall[t], TILE * TILE);
+            if (w->activity.wait[t]) {
+                placeholder(cells, overlay, t);
+            } else {
+                memcpy(cells[t], w->cells[t], TILE * TILE);
+                memcpy(overlay->texel[t], w->wall[t], TILE * TILE);
+            }
             memset(overlay->pickable + t * TILE, 0, TILE * sizeof(uint64_t));
             memset(overlay->airborne + t * TILE, 0, TILE * sizeof(uint64_t));
             memset(overlay->foreground + t * TILE, 0, TILE * sizeof(uint64_t));
@@ -984,6 +1008,8 @@ static bool fits(const World *w, PropShape shape) {
             if (!rigid_filled(shape, x, y))
                 continue;
             int col = b.x + x, row = b.y + y;
+            if (w->activity.wait[sim_tile(col, row)])
+                return false;
             uint8_t cell = shape.background ? w->cells[sim_tile(col, row)][sim_index(col, row)]
                                             : sim_at(w, col, row);
             if (!rigid_can_place(shape, cell))

@@ -33,10 +33,11 @@ static void terrain(const World *w) {
 int main(void) {
     Session *s = malloc(sizeof *s);
     assert(s);
+    sim_init(&s->world, ROOM_SEED);
+    terrain(&s->world);
     session_init(s, ROOM_SEED);
     TestStream *links = calloc(3, sizeof *links);
     assert(links);
-    terrain(&s->world);
     assert(session_camera(session_view(s, 0), 0).top == SURFACE_Y);
 
     // Fly from spawn while another player dives through the old floor and
@@ -69,6 +70,7 @@ int main(void) {
         assert(players[i].grounded && players[i].y == (ROOM_H - 16 - PLAYER_H) * SUBCELL);
         assert(session_camera(v, i).top + VIEW_H > ROOM_H);
     }
+    rigid_close(&s->world);
     free(links);
     free(s);
     return 0;

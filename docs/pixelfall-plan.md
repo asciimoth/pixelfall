@@ -63,7 +63,7 @@ The next milestone check is A2 on two physical Wi-Fi machines. The [B1 gate trac
 
 The [five-player trace](pixelfall-architecture.md#five-player-trace) passes locally. Run `make bench-regions` for the fixed baseline and `make test-regions` for split, freeze and reunion. Five-machine qualification remains at E.
 
-The [default playable world](pixelfall-architecture.md#6-five-cameras-in-one-world) uses the same two-tile guard and 120-tick grace period on a continuous resident map. The scripted `--regions` trace also exercises eviction and reload.
+The [default playable world](pixelfall-architecture.md#6-five-cameras-in-one-world) uses the same two-tile guard and 120-tick grace period on a continuous finite map with on-demand tile loading. The scripted `--regions` trace also exercises eviction and reload.
 
 - [x] Before streaming, create five fixed rooms separated by empty coordinate ranges. Run one tool and one moving body in each. Measure one process doing the union versus a shared room. Then run a host plus four independent peers. Record the worst machine’s p50, p95, p99 and maximum tick costs.
 - [x] Replace the array with sparse, signed tile coordinates. Keep a fixed player-centered activity radius, two-tile starting guard, bounded off-screen grace period and explicit transfer wakeups. Global tile IDs survive travel. Render only the local camera.
@@ -109,7 +109,8 @@ Compare clients with the host's visible layers at matching ticks. Keep host repl
 - [x] Predict the local controller against confirmed terrain, acknowledge numbered samples and measure view payloads at three update rates on the same beam trace.
 - [ ] Compare input-to-preview and input-to-confirmation latency, corrections, queue age, CPU and socket bytes with five physical machines. Repeat in overlapping and separated views, during noisy liquid motion and under loss.
 - [ ] Test command replay inside isolated regions against the stream baseline. Include merge and split costs and fall back to authoritative results when a dependency crosses the boundary.
-- [ ] Replace fixed host addressing with versioned signed coordinates before testing on-demand generation. Check a modified page through eviction, regeneration and a late join.
+- [x] Exercise on-demand loading from a finite in-memory map, including predictive requests, late arrivals, prop spawning and replay.
+- [ ] Replace fixed host addressing with versioned signed coordinates before expanding generation beyond the finite map. Check a modified page through eviction, regeneration and a late join.
 
 ### Acceptance targets for normal play
 

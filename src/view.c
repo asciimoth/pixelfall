@@ -535,6 +535,11 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, uint8_t c) 
     switch (c) {
     case ROCK: {
         uint8_t wall = sample(s, x, y).texel;
+        if (wall == LOADING_INK) {
+            if (!(x % TILE) || !(y % TILE))
+                return 0x425475;
+            return (x + y) % 16 < 4 ? 0x293854 : 0x1d2941;
+        }
         if (wall)
             return texture_color(wall);
         if (surface)
@@ -633,8 +638,10 @@ static void paint_preview(View *v, const Picture *s, Input in) {
             if (!ink || !in_world(x, y) || (unsigned)(x - v->camera.left) >= VIEW_W ||
                 (unsigned)(y - v->camera.top) >= VIEW_H)
                 continue;
-            uint8_t c = pixel(s, x, y);
-            if (sim_is_solid(c) || (sample(s, x, y).background && sample(s, x, y).texel))
+            Pixel target = sample(s, x, y);
+            if (target.texel == LOADING_INK)
+                continue;
+            if (sim_is_solid(target.material) || (target.background && target.texel))
                 v->pixels[y - v->camera.top][x - v->camera.left] = blend(
                     v->pixels[y - v->camera.top][x - v->camera.left], texture_color(ink), 2, 3);
         }
@@ -1071,7 +1078,10 @@ static void pending_edits(View *v, const Picture *s, int slot) {
                 if (i * i + j * j > radius * radius || (unsigned)u >= VIEW_W ||
                     (unsigned)w >= VIEW_H || !in_world(x, y))
                     continue;
-                if (erase || in.tool == IGNITE || pixel(s, x, y) == AIR)
+                Pixel target = sample(s, x, y);
+                if (target.texel == LOADING_INK)
+                    continue;
+                if (erase || in.tool == IGNITE || target.material == AIR)
                     v->pixels[w][u] = blend(tint, v->pixels[w][u], 1, 2);
             }
     }

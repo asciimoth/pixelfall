@@ -30,10 +30,10 @@ window hosts on `127.0.0.1:24680`. Up to four more windows can join. Closing the
 host ends the session for everyone. Set `PIXELFALL_PORT` in each terminal to use
 a different local port.
 
-Automatic sharing applies only when you pass no arguments. Use
-`make run ARGS="--solo"` for an independent room. You can combine `--solo` with
-options such as `--record` and `--demo`. Run `build/pixelfall --help` for all
-options.
+Automatic sharing applies when you pass no arguments or just `--slow-chunks`.
+Use `make run ARGS="--solo"` for an independent room. You can combine `--solo`
+with options such as `--record` and `--demo`. Run `build/pixelfall --help` for
+all options.
 
 Pass Pixelfall options through `ARGS`. For example,
 `make run ARGS="--host 24680"` starts a host and
@@ -67,6 +67,21 @@ simulation. After the last player leaves a tile, it runs for two more seconds.
 Water, fire, particles and props then pause until someone returns. Queued
 physical edits can wake their targets. Paint and Spray only change color. Moving
 props keep enough space active to finish each step.
+
+The host keeps a pristine copy of the map and loads 64 × 64 chunks ahead of
+players. Look for a boat under the bridge, a fir on the bridge, barrels by the
+quarry and cistern, a box on the marsh walkway and another fir on the eastern
+island. They appear as their chunks load. Your changes persist when you leave
+and return.
+
+Start with `make run ARGS="--slow-chunks"`, then run `make run` in another
+terminal to see late arrivals as the second player. The first window sets the
+loading speed. Add `--solo` for a private room. Only the starting tanks are
+ready immediately. Each requested chunk takes three to four simulated seconds to
+arrive. Blue diagonal stripes mark solid temporary boundaries. Tools skip the
+striped cells, so wait for the stripes to clear before editing there. If the
+starting area has already loaded when you join, press **F**, fly above the tanks
+with **W**, then hold **D** to see new chunks arrive toward the bridge.
 
 Use **A** or **D** to face left or right. Your player keeps facing that way when
 you stop. Press **Q** to kick from your feet in the direction you face. A close
@@ -294,9 +309,9 @@ jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
 Use the same build for all players and for replay. The game uses rules revision
-**44**. Recordings from earlier revisions will not load. Recording version 2
-selects the ordinary room and version 3 selects the beam. Playback is read-only.
-The camera follows the first active player, including in games recorded by a
+**45**. Recordings from earlier revisions will not load. Playback automatically
+selects the recorded scene and chunk loading speed. Playback is read-only. The
+camera follows the first active player, including in games recorded by a
 headless host. **F3** toggles the metrics and **Esc** exits. Replay stops at the
 first mismatch. Add `--headless` to check a replay at full speed without a
 display.
@@ -331,12 +346,14 @@ hooks, and runs these tests without a physical display or GPU.
 
 - `make test-unit` covers frame bytes, material movement and reactions, tile
   seams, movement, digging, oil chains, input ordering, replay and the
-  hourglass. Stream tests compare live materials, textures, collision and
-  picking masks, avatars, kicks and grips against the host. They cover the
-  five-player gate release, beam fracture, prop tools, vertical flight, the
-  cistern trip, eviction, prediction, skipped views and malformed updates. Local
-  checkpoint tests cover sleeping, held and burning props. The solver tests
-  compare 5,000 ticks after restoring a sleeping stack and a breaking beam.
+  hourglass. Map tests cover prefetching, slow arrivals, blocked seams, prop
+  spawning, collision recovery and restoring pending loads. Stream tests compare
+  live materials, textures, collision and picking masks, avatars, kicks and
+  grips against the host. They cover the five-player gate release, beam
+  fracture, prop tools, vertical flight, the cistern trip, eviction, prediction,
+  skipped views and malformed updates. Local checkpoint tests cover sleeping,
+  held and burning props. The solver tests compare 5,000 ticks after restoring a
+  sleeping stack and a breaking beam.
 - `make test-network` checks spectators, reconnects, late joins during a burn, a
   stalled viewer, bounded queues and final view delivery. It runs four clients
   over [simulated Wi-Fi](#simulate-wi-fi) and checks each player's actions

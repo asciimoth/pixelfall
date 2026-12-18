@@ -13,7 +13,7 @@ typedef struct {
     uint16_t port;
     uint64_t ticks;
     Route route;
-    bool headless, demo, loss, beam, beam_test, delay_load;
+    bool headless, demo, loss, beam, beam_test, delay_load, slow_chunks, automatic;
 } Options;
 
 static unsigned number(const char *s, unsigned max) {
@@ -24,13 +24,6 @@ static unsigned number(const char *s, unsigned max) {
 }
 
 static bool parse(Options *o, int argc, char **argv) {
-    if (argc == 1) {
-        const char *port = getenv("PIXELFALL_PORT");
-        o->port = port ? number(port, 65535) : 24680;
-        if (!o->port)
-            fprintf(stderr, "PIXELFALL_PORT must be between 1 and 65535\n");
-        return o->port != 0;
-    }
     bool solo = false, stream = false;
     for (int i = 1; i < argc; ++i) {
         const char *arg = argv[i];
@@ -70,6 +63,8 @@ static bool parse(Options *o, int argc, char **argv) {
             o->demo = true;
         else if (!strcmp(arg, "--headless"))
             o->headless = true;
+        else if (!strcmp(arg, "--slow-chunks"))
+            o->slow_chunks = true;
         else if (!strcmp(arg, "--delay-load"))
             o->delay_load = true;
         else if (!strcmp(arg, "--loss-test"))
@@ -77,7 +72,18 @@ static bool parse(Options *o, int argc, char **argv) {
         else
             return false;
     }
+    // A load-speed override alone keeps the default local sharing behavior.
+    if (argc == 1 || (argc == 2 && o->slow_chunks)) {
+        o->automatic = true;
+        const char *port = getenv("PIXELFALL_PORT");
+        o->port = port ? number(port, 65535) : 24680;
+        if (!o->port)
+            fprintf(stderr, "PIXELFALL_PORT must be between 1 and 65535\n");
+        return o->port != 0;
+    }
     if (stream && !o->port)
+        return false;
+    if (o->slow_chunks && (o->ip || o->route || o->replay))
         return false;
     if (o->delay_load && (o->route != TRAVEL || o->ip))
         return false;
@@ -446,7 +452,8 @@ static void usage(FILE *file) {
         "  [--regions shared|split|travel]  Five scripted players. Hosts wait for four peers.\n"
         "  --delay-load  Stall the travel simulation for 100 ms on its first cold load.\n"
         "  pixelfall --hourglass\n"
-        "  With no arguments, host or join a local room on UDP 24680 (PIXELFALL_PORT).\n"
+        "  With no arguments or just --slow-chunks, host or join on UDP 24680 (PIXELFALL_PORT).\n"
+        "  --slow-chunks  Simulate 3-4 second tile loads when hosting or playing solo.\n"
         "  --solo       Play an independent room.\n"
         "  --beam       Start with a beam over the tank. Network hosts wait for a peer.\n"
         "  --demo       Auto-paint when idle. You can still move and edit.\n"
@@ -492,7 +499,7 @@ int main(int argc, char **argv) {
                                                  : INTERACTIVE;
     // Bind first. Automatic loopback sharing discovers its role here.
     if (options.port &&
-        !net_open(&net, options.ip, options.port, options.loss, argc == 1, script)) {
+        !net_open(&net, options.ip, options.port, options.loss, options.automatic, script)) {
         fprintf(stderr, "Cannot open ENet on port %u\n", options.port);
         goto done;
     }
@@ -511,10 +518,8 @@ int main(int argc, char **argv) {
         goto done;
     }
     // Region streams rasterize each viewer's crop separately.
-    if (options.headless && (!options.port || options.route))
-        session_init_headless(s, ROOM_SEED);
-    else
-        session_init(s, ROOM_SEED);
+    bool headless = options.headless && (!options.port || options.route);
+    session_init_room(s, ROOM_SEED, headless, options.slow_chunks ? SLOW_CHUNKS : ON_DEMAND);
     if (options.route && (!regions_open(s, options.route) || !(costs = calloc(1, sizeof *costs))))
         goto done;
     if (costs) {

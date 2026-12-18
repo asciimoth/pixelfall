@@ -418,7 +418,8 @@ static void background(Session *host, TestStream *peer) {
 
 static void growth(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    session_init(host, ROOM_SEED);
+    // Use the bare terrain so the world-wide brush cannot add map props to the ID test.
+    session_init_room(host, ROOM_SEED, false, RESIDENT);
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
