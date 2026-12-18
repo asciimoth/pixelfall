@@ -462,6 +462,9 @@ peer_log=build/slow-join.log
 "$1" --slow-chunks >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$pid" --name '^Pixelfall$')
+# The host map leaves the pending chunks and the distant world blank.
+wait_for_frame "$pid" "$window" build/slow-map-loading.png '
+    p{973,110}.g < 0.1 && p{979,110}.g > 0.5 && p{1081,110}.g < 0.1'
 "$1" >"$peer_log" 2>&1 &
 peer=$!
 joined=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$peer" --name '^Pixelfall$')
@@ -472,6 +475,11 @@ wait_for_frame "$peer" "$joined" build/slow-loading.png '
     p{580,414}.g > 0.95 && p{636,414}.r > 0.9'
 wait_for_frame "$peer" "$joined" build/slow-loaded.png '
     p{254,554}.g > 0.65 && p{254,554}.b > 0.65 && p{180,510}.r > 0.8'
+# The pending chunks appear as active or sleeping once they are installed.
+xdotool windowraise "$window"
+wait_for_frame "$pid" "$window" build/slow-map-loaded.png '
+    p{973,110}.g > 0.5 && p{1033,110}.g > 0.18 && p{1033,110}.g < 0.24 &&
+    p{1081,110}.g < 0.1'
 grep -q "^Listening on UDP $PIXELFALL_PORT" "$log"
 grep -q '^Joined as player 2 .* (stream)' "$peer_log"
 xdotool windowfocus "$window" key Escape

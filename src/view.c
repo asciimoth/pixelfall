@@ -1005,8 +1005,11 @@ static void draw_minimap(SDL_Renderer *r, const Picture *s, Camera camera, int s
     TileRect area = s->local ? s->local->state.cached : (TileRect){0, 0, COLS, ROWS};
     for (int row = area.top; row < area.bottom; ++row)
         for (int col = area.left; col < area.right; ++col) {
+            int t = row * COLS + col;
+            if (s->full && !sim_marked(&s->full->loaded_tiles, t))
+                continue;
             bool live = s->local ? stream_contains(s->local->state.live, col, row)
-                                 : sim_marked(&s->full->active_tiles, row * COLS + col);
+                                 : sim_marked(&s->full->active_tiles, t);
             color(r, live ? active : sleeping);
             SDL_RenderFillRect(
                 r, &(SDL_FRect){x + col * tile, y + row * tile, tile - gap, tile - gap});

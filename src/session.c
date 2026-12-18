@@ -32,6 +32,10 @@ static void publish(Session *s, const Frame *frame) {
     }
     const Snapshot *previous = frame->tick > s->start ? &s->views[s->verified % (DELAY + 1)] : NULL;
     v->active_tiles = sim_active_tiles(&s->world);
+    v->loaded_tiles = (TileSet){0};
+    for (int t = 0; t < TILES; ++t)
+        if (!s->world.activity.wait[t])
+            sim_mark(&v->loaded_tiles, t);
     v->active_cells = s->world.active;
     // Each delayed view keeps its own stale tiles. Reuse never writes into
     // the other verified views.

@@ -28,6 +28,7 @@ typedef struct {
 
 typedef struct {
     TileSet active_tiles;
+    TileSet loaded_tiles; // Chunks installed at this snapshot's tick.
     int active_cells;
     Grid cells;
     RigidOverlay overlay;

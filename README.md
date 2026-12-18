@@ -56,10 +56,10 @@ world edges. The minimap in the upper right shows each visible player as a dot
 in their suit color. Nearby dots spread apart slightly so you can see everyone.
 Matching outlines show the part of the world each player can see. Yours follows
 your camera and appears on top. Other outlines are centered on the players'
-shared positions. On the host, teal tiles are active and dark blue tiles are
-sleeping. On a client, teal tiles are live and dark blue tiles are cached. Press
-**M** to hide or show the minimap. The strip under the top bar shows your
-horizontal view in pale blue.
+shared positions. The host minimap shows chunks as they load. Teal tiles are
+active and dark blue tiles are sleeping. On a client, teal tiles are live and
+dark blue tiles are cached. Press **M** to hide or show the minimap. The strip
+under the top bar shows your horizontal view in pale blue.
 
 Each player keeps a 640 × 384 area active with a 128-cell margin on all four
 sides, rounded out to whole 64 × 64 tiles. Overlapping areas share one
