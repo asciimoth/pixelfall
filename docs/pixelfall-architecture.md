@@ -511,14 +511,22 @@ pixel between them is covered. A joining peer recovers the previous position
 from the completed frame in the checkpoint. Local saves retain the same frame
 so a host can resume a stroke and immediately publish a checkpoint.
 
-Each delayed view composites walls and props into one color grid. A checkpoint
-stores a bitset and the nonempty wall tiles, plus each prop's texture ID and
-any private pixels. Each process rebuilds shared images and reference counts
+Each delayed view composites walls and props into one color grid. Each slot
+in the ring remembers which tiles need a fresh copy of the grid and wall art.
+Accumulate material writes and cosmetic changes for all slots, even for
+paint on sleeping tiles. A slot also remembers the tiles where it last drew
+props or drops. Restore those tiles and clear their hit masks before drawing
+the new overlay. This removes old silhouettes without touching earlier
+verified views. Headless sessions publish only the verified frame for input
+confirmation and checkpoints.
+
+The checkpoint includes the grid and wall colors, plus each prop's texture
+ID and any private pixels. Each process rebuilds shared images and reference counts
 locally. The existing slot order decides overlapping edits. Simulation hashes
 exclude the art, so replica tests also compare colors directly. Collision,
 heat and buoyancy use the material grid and surviving wood masks.
 
-**Texture measurements.** Run `make bench-textures` for the five-player
+**Earlier texture measurements.** Run `make bench-textures` for the five-player
 headless workloads. On an i7-12800H with GCC `-O2 -g`, the median of three
 alternating runs pinned to the same CPU gave the following p50 host times.
 Each run measures 240 ticks after 60 warm-up ticks. Times include simulation,
@@ -547,6 +555,38 @@ compares cells, wall colors, overlay and live texture bytes. A separate
 workload runs 80 cycles across all 16 sizes. Each cycle spawns five matching
 barrels, sprays them and cuts them away. It checks that their image count
 goes from one to five to zero.
+
+**Large room measurements.** The 3,200 × 1,152 world uses 256-cell blocks
+to track writes to the visited and swept path arrays. Clear touched blocks
+before reusing the arrays. Test each band of 64 rows for relevant material on
+entry so earlier writes are visible to later scans. Keep the flood queue
+uninitialized until use. During the prop sweep it holds pairs of cell positions
+and impact codes, with a single bit per cell for duplicate suppression and
+cancellation. Each impacted liquid cell requires a distinct air cell above it,
+so the pairs fit in the existing queue.
+
+These are medians of three alternating runs of `build/textures` before and
+after the changes on CPU 6 of an i7-12800H with GCC 16.2.0 and `-O2 -g`.
+The benchmark still publishes complete views. Linux `perf stat` counted
+user-mode cycles and instructions over all eight scenes, including setup
+and checkpoint verification. Peak resident memory comes from separate
+runs of the same binary with host and joining peer in one process.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Cycles per instruction | 0.406 | 0.222 |
+| Total cycles, billions | 25.32 | 10.29 |
+| Peak resident memory, KiB | 159,208 | 117,104 |
+| Five diagonal strokes, p50 ms/tick | 1.196 | 0.118 |
+| 320 sprayed barrels, p50 ms/tick | 3.180 | 1.574 |
+| 320 leaking barrels, p50 ms/tick | 3.338 | 1.769 |
+| Sprayed barrel checkpoint, bytes before Zstandard | 6,101,757 | 2,634,437 |
+
+The compressed sprayed barrel checkpoint changed only slightly, from about
+203 kB to 201 kB. All eight scene digests matched the earlier build. In
+`make bench-room`, the four peers' aggregate command payload changed from
+0.422 to 0.259 Mbit/s over the same 600 frames, including redundant frames
+and excluding repairs, startup and transport headers.
 
 **Coupling.** The Nix build pins Box2D C 3.2.0 at
 `178495ba35695aefe9c321e569d2277f06db3b90` with scalar single precision,
@@ -667,6 +707,15 @@ first, then around the moving mask if a pocket has no outlet. A sealed
 cavity holds displaced material in the queue at zero velocity for retry.
 Grid-to-grid transfers conserve mass without counting as ejections.
 
+When many props enter a pool together, successive searches revisit the
+same submerged cells. Keep the water or oil class of unobstructed liquid
+in the existing visit byte across searches with fixed masks. Layer exchanges
+update the class. Sand checks background coverage separately. Clear these
+bits between displacement and particle motion. This saves collision queries
+without changing queue order or the chosen outlets. During catch-up the
+viewer returns to drawing, input and network service after a tick takes the
+batch past one frame interval. Remaining ticks stay due.
+
 Trace airborne droplets and grains in ID order across cell boundaries,
 blocking a corner if either side is occupied. Deposit at
 the last free cell and remove the particle. After three blocked attempts,
@@ -723,15 +772,20 @@ settle. Physical two-machine qualification is still open.
 
 ENet connections scope slot identity and action
 counters. The connection exchanges a protocol revision, rules fingerprint and
-tick-zero digest. Interactive sessions use protocol 15. The read-only beam
-script uses protocol 16. Beam hosts wait for the first ready peer. The
+tick-zero digest. Interactive sessions use protocol 17. The read-only beam
+script uses protocol 18. Beam hosts wait for the first ready peer. The
 script owns both action sequences, so disconnecting a viewer leaves it running.
 
 At tick zero JOIN confirms the digest of the locally built scene. For later
 joins the host takes one checkpoint at a completed tick and sends it over
 the reliable control channel with Zstandard compression. It includes a
 checksum, digest, players, grid, wall colors and the completed tick's length-prefixed
-frame. This frame supplies avatars and cursor positions for the first view.
+frame. Each grid has a 64-bit row mask per tile. Begin with a blank row
+at each tile boundary. A set bit supplies 64 literal bytes and a clear bit
+repeats the previous row. Validate the combined length from the masks
+before expanding either grid.
+
+The completed frame supplies avatars and cursor positions for the first view.
 The peer starts stepping at the following tick. With physics active the
 checkpoint also includes the transfer ledger, next IDs, grip anchors, last
 solved terrain rows, dirty flags, airborne particles, piece masks, prop art
@@ -761,6 +815,15 @@ Present slots carry two 16-bit coordinates, a tool byte, radius byte and
 A record adds a one-byte frame length and eight-byte
 post-step digest. Recordings add tile hashes for diagnostics and an explicit
 end marker. All participants consume the decoded frame, including the host.
+
+Each live or repair batch carries the first tick and a one-byte count.
+Each consecutive tick carries a slot mask, a mask of slots with updated
+attributes, the inputs in slot order and the digest. Present slots always
+supply coordinates. They supply the remaining seven bytes on their first
+appearance in the packet and whenever those bytes change. Every packet
+is independently decodable after loss or reordering. Reconstruct the
+original records and validate the entire batch before updating history.
+The file replay format is unchanged.
 
 The host takes the last received held sample at cutoff and retains it for
 two missed ticks. On the third it clears the slot, including the cursor.
@@ -894,8 +957,8 @@ Freeze the phase work list. Give each task private wakeup lists, dirty bounds, p
 ## 6. Five cameras in one world
 
 **Default playable world.** The 3,200 × 1,152 grid spans 50 × 18 tiles in one
-solver. All 900 tiles remain resident on every peer. Per-tile work sets and
-the checkpoint wall mask use fifteen 64-bit words in row-major order. Player
+solver. All 900 tiles remain resident on every peer. Per-tile work sets
+use fifteen 64-bit words in row-major order. Player
 positions still fit in 16-bit subcell fields.
 
 Before each tick, build a 640 × 384 simulation area from each participating
@@ -977,9 +1040,11 @@ addresses written, cell visits in the five scan passes and terrain tiles
 rebuilt. A sleeping tile has no scan visits in that tick. Timers, pressure
 searches, reactions and the solver can still wake it.
 
-After 120 unattended ticks, freeze the local clock and retain the page
-revision, digest, grid with remaining timers, wall art and solver snapshot
-in memory. Loading blocks that replica at the scheduled tick until it
+After 120 unattended ticks, freeze the local clock and save the page with
+the same row encoding as a late join. Keep the seed and digest alongside
+the checkpoint so the global hash can include a frozen page directly.
+Local saves can exceed the 16 MiB transport limit. Loading blocks that
+replica at the scheduled tick until it
 verifies the restored digest. Allocation or verification failure stops
 the session. The global hash folds page keys, grace deadlines and page
 digests in row order, including frozen pages. It also covers player
@@ -993,7 +1058,11 @@ after tick 420. It freezes at 541, wakes remotely at 651 and receives its
 player again at 701. At 785 the two guards meet at x = 0. A beam spans
 the boundary, water crosses a tile corner and both groups walk to one
 140-tile footprint. The test checks the original edits, fire lifetimes,
-body masks, spill conservation, player ownership and camera independence.
+body masks, wall colors, spill conservation, player ownership and camera
+independence. At tick 1,092 of the headless travel trace, the eight frozen
+page buffers occupied 3.15 MB with row encoding and 61.88 MB with full
+grids. These are the sums of the allocations' usable sizes, excluding active
+worlds and scratch space.
 
 The following headless run predates the wider default world. Its station
 arrays held 10 × 6 tiles. The current trace keeps those logical bounds

@@ -1,4 +1,5 @@
 #include "session.h"
+#include "checkpoint.h"
 #include "rigid.h"
 #include "texture.h"
 
@@ -52,6 +53,36 @@ static void advance(Session *host, Session *peer) {
     assert(host->world.digest == peer->world.digest);
     const Snapshot *a = session_view(host, UINT64_MAX), *b = session_view(peer, UINT64_MAX);
     assert(!memcmp(a->overlay.texel, b->overlay.texel, CELLS));
+}
+
+// Alternating rows force both planes to use every bit of every tile mask.
+static void dense_paint(Session *host, Session *peer) {
+    session_init_headless(host, ROOM_SEED);
+    session_init(peer, ROOM_SEED);
+    World *w = &host->world;
+    for (int t = 0; t < TILES; ++t)
+        for (int y = 0; y < TILE; ++y)
+            memset(w->cells[t] + y * TILE, y % 2 ? WOOD : ROCK, TILE);
+    assert(sim_restore(w, ROOM_SEED, 0));
+    for (int t = 0; t < TILES; ++t)
+        for (int y = 0; y < TILE; ++y)
+            memset(w->wall[t] + y * TILE, y % 2 ? BLOOD_INK : BRUSH_INK, TILE);
+    assert(session_seal(host));
+    size_t size;
+    uint8_t *data = session_checkpoint(host, &size);
+    assert(data && size > 2 * CELLS && session_join(peer, data, size));
+    assert(!memcmp(w->cells, peer->world.cells, CELLS));
+    assert(!memcmp(w->wall, peer->world.wall, CELLS));
+    free(data);
+    size_t limit = size - 1;
+    assert(!checkpoint_encode(w, limit, &size) && !size);
+
+    // The checksum and simulation digest both pass for an unknown palette entry.
+    w->wall[TILES - 1][TILE * TILE - 1] = 1;
+    data = session_checkpoint(host, &size);
+    assert(data && !session_join(peer, data, size));
+    assert(peer->world.wall[TILES - 1][TILE * TILE - 1] == BLOOD_INK);
+    free(data);
 }
 
 static void rooted_fir(Session *host, Session *peer) {
@@ -528,6 +559,7 @@ static void breaking_beam(Session *host, Session *peer) {
 int main(void) {
     Session *host = malloc(sizeof *host), *peer = malloc(sizeof *peer);
     assert(host && peer);
+    dense_paint(host, peer);
     rooted_fir(host, peer);
     shared_barrels(host, peer);
     cropped_art(host, peer);

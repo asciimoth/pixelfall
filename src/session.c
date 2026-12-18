@@ -1,15 +1,20 @@
 #include "session.h"
-#include "player.h"
+#include "checkpoint.h"
 #include "regions.h"
 #include "rigid.h"
-#include "texture.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 
 static void publish(Session *s, const Frame *frame) {
-    Snapshot *v = &s->views[frame->tick % (DELAY + 1)];
+    int slot = frame->tick % (DELAY + 1);
+    Snapshot *v = &s->views[slot];
+    if (s->headless) {
+        v->frame = *frame;
+        s->verified = frame->tick;
+        return;
+    }
     if (s->regions) {
         regions_draw(s, v, frame);
         s->verified = frame->tick;
@@ -18,8 +23,13 @@ static void publish(Session *s, const Frame *frame) {
     const Snapshot *previous = frame->tick > s->start ? &s->views[s->verified % (DELAY + 1)] : NULL;
     v->active_tiles = sim_active_tiles(&s->world);
     v->active_cells = s->world.active;
-    memcpy(v->cells, s->world.cells, sizeof v->cells);
-    rigid_draw(&s->world, v->cells, &v->overlay);
+    // Each delayed view keeps its own stale tiles. Reuse never writes into
+    // the other verified views, even while catching up on repaired frames.
+    for (int i = 0; i <= DELAY; ++i)
+        for (int j = 0; j < TILE_WORDS; ++j)
+            s->pending[i].words[j] |= s->world.redraw.words[j];
+    s->world.redraw = (TileSet){0};
+    s->pending[slot] = rigid_refresh(&s->world, v->cells, &v->overlay, &s->pending[slot]);
     for (int i = 0; i < PLAYERS; ++i) {
         v->grips[i].id = rigid_grip(&s->world, i, &v->grips[i].x, &v->grips[i].y);
         KickPose pose = previous ? previous->kicks[i] : (KickPose){0};
@@ -38,6 +48,10 @@ static void publish(Session *s, const Frame *frame) {
 
 void session_start(Session *s) {
     s->latest = s->start = s->world.tick;
+    TileSet all = {0};
+    sim_include(&all, (TileRect){0, 0, COLS, ROWS});
+    for (int i = 0; i <= DELAY; ++i)
+        s->pending[i] = all;
     memset(s->records, 0, sizeof s->records);
     memset(s->controls, 0, sizeof s->controls);
     // A checkpoint of this view must carry the same stroke origins as the world.
@@ -46,12 +60,21 @@ void session_start(Session *s) {
     publish(s, &completed);
 }
 
-void session_init(Session *s, uint64_t seed) {
+static void init(Session *s, uint64_t seed, bool headless) {
+    s->headless = headless;
     s->regions = NULL;
     s->camera = 0;
     sim_init(&s->world, seed);
     s->initial = s->world.digest;
     session_start(s);
+}
+
+void session_init(Session *s, uint64_t seed) {
+    init(s, seed, false);
+}
+
+void session_init_headless(Session *s, uint64_t seed) {
+    init(s, seed, true);
 }
 
 bool session_beam(Session *s) {
@@ -152,38 +175,148 @@ const Record *session_find(const Session *s, uint64_t tick) {
     return tick && record->tick == tick ? record : NULL;
 }
 
-static bool unpack(Frame *frame, const uint8_t *data, size_t size) {
-    return size >= 9 && size <= RECORD_BYTES && size == (size_t)data[0] + 9 &&
-           frame_decode(frame, data + 1, data[0]);
-}
-
-bool session_receive(Session *s, const uint8_t *data, size_t size) {
-    Frame f;
-    if (!unpack(&f, data, size))
+// A zero tick on success means that history already covers this record.
+static bool validate_record(const Session *s, const uint8_t *data, size_t size, uint64_t *tick) {
+    *tick = 0;
+    if (size < 18 || size > RECORD_BYTES || size != (size_t)data[0] + 9)
         return false;
-    if (f.tick <= s->start)
-        return true;
-    const Record *prior = session_find(s, f.tick);
+    // Most live records are redundant. An exact match was already validated.
+    const Record *prior = session_find(s, frame_get(data + 1, 8));
     if (prior)
         return !memcmp(prior->bytes, data, size);
+    Frame f;
+    if (!frame_decode(&f, data + 1, data[0]))
+        return false;
     if (f.tick <= s->world.tick)
         return true; // a redundant copy older than retained history
     if (f.tick - s->world.tick > HISTORY) {
         fprintf(stderr, "History expired. Restart the connection.\n");
         return false;
     }
-    Record *record = &s->records[f.tick % HISTORY];
-    record->tick = f.tick;
-    memcpy(record->bytes, data, size);
-    if (f.tick > s->latest)
-        s->latest = f.tick;
+    *tick = f.tick;
+    return true;
+}
+
+static void buffer_record(Session *s, uint64_t tick, const uint8_t *data) {
+    if (!tick)
+        return;
+    Record *record = &s->records[tick % HISTORY];
+    record->tick = tick;
+    memcpy(record->bytes, data, data[0] + 9);
+    if (tick > s->latest)
+        s->latest = tick;
+}
+
+bool session_receive(Session *s, const uint8_t *data, size_t size) {
+    uint64_t tick;
+    if (!validate_record(s, data, size, &tick))
+        return false;
+    buffer_record(s, tick, data);
+    return true;
+}
+
+// Each present slot sends fresh coordinates. The remaining seven bytes
+// (tool, radius, action and controls) can repeat within this packet only.
+// A lost packet never changes how the next live or repair batch decodes.
+enum { POSITION_BYTES = 4, ATTRIBUTE_BYTES = INPUT_BYTES - POSITION_BYTES };
+
+size_t session_pack(uint8_t out[BATCH_BYTES], const Record *const records[], size_t count) {
+    if (!count || count > MAX_BATCH || !records[0])
+        return 0;
+    uint64_t first = records[0]->tick;
+    if (!first || first > UINT64_MAX - (count - 1))
+        return 0;
+    frame_put(out, first, 8);
+    out[8] = count;
+    size_t used = 9;
+    const uint8_t *previous[PLAYERS] = {0};
+    for (size_t i = 0; i < count; ++i) {
+        const Record *r = records[i];
+        if (!r || r->tick != first + i)
+            return 0;
+        const uint8_t *in = r->bytes + 1 + 8;
+        uint8_t mask = *in++;
+        out[used++] = mask;
+        uint8_t *changed = &out[used++];
+        *changed = 0;
+        for (int slot = 0; slot < PLAYERS; ++slot) {
+            if (!(mask & (1u << slot)))
+                continue;
+            memcpy(out + used, in, POSITION_BYTES);
+            used += POSITION_BYTES;
+            in += POSITION_BYTES;
+            if (!previous[slot] || memcmp(previous[slot], in, ATTRIBUTE_BYTES)) {
+                *changed |= 1u << slot;
+                memcpy(out + used, in, ATTRIBUTE_BYTES);
+                used += ATTRIBUTE_BYTES;
+                previous[slot] = in;
+            }
+            in += ATTRIBUTE_BYTES;
+        }
+        memcpy(out + used, in, 8);
+        used += 8;
+    }
+    return used;
+}
+
+bool session_receive_batch(Session *s, const uint8_t *data, size_t size) {
+    if (size < 9 || size > BATCH_BYTES)
+        return false;
+    uint64_t first = frame_get(data, 8);
+    unsigned count = data[8];
+    if (!first || !count || count > MAX_BATCH || first > UINT64_MAX - (count - 1))
+        return false;
+    // Check the complete packet before replacing any history slots. Consecutive
+    // ticks in a batch have distinct slots and cannot conflict with each other.
+    _Static_assert(MAX_BATCH <= HISTORY, "a batch must fit in the history ring");
+    Record pending[MAX_BATCH];
+    size_t pos = 9;
+    const uint8_t *previous[PLAYERS] = {0};
+    for (unsigned i = 0; i < count; ++i) {
+        if (size - pos < 2)
+            return false;
+        uint8_t mask = data[pos++], changed = data[pos++];
+        if (mask >= (1u << PLAYERS) || (changed & ~mask))
+            return false;
+        size_t payload = work_count(mask) * POSITION_BYTES + work_count(changed) * ATTRIBUTE_BYTES;
+        if (size - pos < payload + 8)
+            return false;
+        Record *record = &pending[i];
+        frame_put(record->bytes + 1, first + i, 8);
+        record->bytes[9] = mask;
+        size_t used = 10;
+        for (int slot = 0; slot < PLAYERS; ++slot) {
+            if (!(mask & (1u << slot)))
+                continue;
+            memcpy(record->bytes + used, data + pos, POSITION_BYTES);
+            pos += POSITION_BYTES;
+            used += POSITION_BYTES;
+            if (changed & (1u << slot)) {
+                previous[slot] = data + pos;
+                pos += ATTRIBUTE_BYTES;
+            }
+            if (!previous[slot])
+                return false;
+            memcpy(record->bytes + used, previous[slot], ATTRIBUTE_BYTES);
+            used += ATTRIBUTE_BYTES;
+        }
+        record->bytes[0] = used - 1;
+        memcpy(record->bytes + used, data + pos, 8);
+        pos += 8;
+        if (!validate_record(s, record->bytes, used + 8, &record->tick))
+            return false;
+    }
+    if (pos != size)
+        return false;
+    for (unsigned i = 0; i < count; ++i)
+        buffer_record(s, pending[i].tick, pending[i].bytes);
     return true;
 }
 
 static bool advance(Session *s, Record *record, bool host, const uint8_t hashes[TILES * 8]) {
     Frame f;
     uint8_t *data = record->bytes;
-    if (!unpack(&f, data, data[0] + 9) ||
+    if (data[0] > FRAME_BYTES || !frame_decode(&f, data + 1, data[0]) ||
         !(s->regions ? regions_step(s, &f, false) : sim_step(&s->world, &f, false)))
         return false;
     uint8_t *hash = data + 1 + data[0];
@@ -249,128 +382,32 @@ const Record *session_seal(Session *s) {
     return r;
 }
 
-enum {
-    GRID_OFFSET = 16 + PLAYERS * PLAYER_BYTES,
-    ACTIVITY_OFFSET = GRID_OFFSET + CELLS,
-    WALL_BITS = ACTIVITY_OFFSET + 1 + TILES,
-    WALL_OFFSET = WALL_BITS + 8 * TILE_WORDS
-};
-
-// Check the complete byte stream before passing an opaque image to Box2D.
-// This detects accidental corruption. It does not authenticate the host.
-static uint64_t checksum(const uint8_t *data, size_t size) {
-    uint64_t hash = size;
-    for (size_t i = 0; i < size; i += 8)
-        hash = sim_mix(hash, frame_get(data + i, size - i < 8 ? size - i : 8));
-    return hash;
-}
-
 uint8_t *session_checkpoint(const Session *s, size_t *size) {
-    const World *w = &s->world;
-    *size = 0;
-    if (s->regions || !w->tick || s->verified != w->tick)
-        return NULL;
-    uint8_t frame[FRAME_BYTES];
-    size_t n = frame_encode(frame, sizeof frame, &session_view(s, UINT64_MAX)->frame);
-    static const uint8_t plain[TILE * TILE] = {0};
-    TileSet painted = {0};
-    size_t base = WALL_OFFSET + 1 + n;
-    for (int i = 0; i < TILES; ++i)
-        if (memcmp(w->wall[i], plain, sizeof plain)) {
-            sim_mark(&painted, i);
-            base += sizeof plain;
-        }
-    size_t extra = rigid_checkpoint_size(w);
-    if (!n || (w->rigid && !extra) || extra > CHECKPOINT_LIMIT - base)
-        return NULL;
-    uint8_t *data = malloc(base + extra);
-    if (!data)
-        return NULL;
-    frame_put(data + 8, w->digest, 8);
-    for (int i = 0; i < PLAYERS; ++i)
-        player_encode(data + 16 + i * PLAYER_BYTES, PLAYER_BYTES, &w->players[i]);
-    memcpy(data + GRID_OFFSET, w->cells, CELLS);
-    data[ACTIVITY_OFFSET] = w->activity.limited;
-    memcpy(data + ACTIVITY_OFFSET + 1, w->activity.remaining, TILES);
-    for (int i = 0; i < TILE_WORDS; ++i)
-        frame_put(data + WALL_BITS + i * 8, painted.words[i], 8);
-    size_t offset = WALL_OFFSET;
-    for (int i = 0; i < TILES; ++i)
-        if (sim_marked(&painted, i)) {
-            memcpy(data + offset, w->wall[i], sizeof plain);
-            offset += sizeof plain;
-        }
-    data[offset] = n;
-    memcpy(data + offset + 1, frame, n);
-    if (extra && !rigid_encode(w, data + base, extra)) {
-        free(data);
+    if (s->regions || !s->world.tick || s->verified != s->world.tick) {
+        *size = 0;
         return NULL;
     }
-    *size = base + extra;
-    frame_put(data, checksum(data + 8, *size - 8), 8);
-    return data;
+    return checkpoint_encode(&s->world, CHECKPOINT_LIMIT, size);
 }
 
 bool session_join(Session *s, const uint8_t *data, size_t size) {
-    if (s->regions || size <= WALL_OFFSET || size > CHECKPOINT_LIMIT ||
-        frame_get(data, 8) != checksum(data + 8, size - 8))
+    if (s->regions || size > CHECKPOINT_LIMIT)
         return false;
-    TileSet painted;
-    for (int i = 0; i < TILE_WORDS; ++i)
-        painted.words[i] = frame_get(data + WALL_BITS + i * 8, 8);
-    if (TILES % 64 && (painted.words[TILE_WORDS - 1] >> (TILES % 64)))
-        return false;
-    size_t offset = WALL_OFFSET;
-    for (int i = 0; i < TILES; ++i)
-        if (sim_marked(&painted, i))
-            offset += TILE * TILE;
-    if (offset >= size)
-        return false;
-    Frame frame;
-    size_t n = data[offset], base = offset + 1 + n;
-    if (base > size || !frame_decode(&frame, data + offset + 1, n) ||
-        frame.tick > UINT64_MAX - HISTORY || frame.tick < s->verified ||
-        (s->world.rigid && size == base))
-        return false;
-    World *staged = calloc(1, sizeof *staged);
+    World *staged =
+        checkpoint_decode(data, size, s->world.seed, s->verified, s->world.rigid != NULL);
     if (!staged)
         return false;
-    bool ok = false;
-    for (int i = 0; i < PLAYERS; ++i)
-        if (!player_decode(&staged->players[i], data + 16 + i * PLAYER_BYTES, PLAYER_BYTES))
-            goto done;
-    memcpy(staged->cells, data + GRID_OFFSET, CELLS);
-    if (data[ACTIVITY_OFFSET] > 1)
-        goto done;
-    Activity area = {.limited = data[ACTIVITY_OFFSET]};
-    memcpy(area.remaining, data + ACTIVITY_OFFSET + 1, TILES);
-    if (!sim_resume(staged, s->world.seed, frame.tick, area) ||
-        (size > base && !rigid_decode(staged, data + base, size - base)) ||
-        staged->digest != frame_get(data + 8, 8))
-        goto done;
-    offset = WALL_OFFSET;
-    for (int i = 0; i < TILES; ++i) {
-        if (!sim_marked(&painted, i))
-            continue;
-        for (int j = 0; j < TILE * TILE; ++j) {
-            uint8_t texel = data[offset++];
-            if (texel && (!sim_is_solid(staged->cells[i][j]) || !texture_color(texel)))
-                goto done;
-            staged->wall[i][j] = texel;
-        }
+    if (staged->tick > UINT64_MAX - HISTORY) {
+        rigid_close(staged);
+        free(staged);
+        return false;
     }
-    memcpy(staged->previous, frame.slots, sizeof staged->previous);
     rigid_close(&s->world);
-    s->world = *staged;
-    staged->rigid = NULL;
-    // The checkpoint is already the result of this frame. Publish it once
-    // for the viewer without replaying its edits or inheriting held inputs.
-    session_start(s);
-    ok = true;
-done:
-    rigid_close(staged);
+    memcpy(&s->world, staged, offsetof(World, component));
     free(staged);
-    return ok;
+    // Publish the completed frame without replaying its edits or inheriting held inputs.
+    session_start(s);
+    return true;
 }
 
 bool session_header(Session *s, FILE *file, bool write) {
@@ -388,7 +425,7 @@ bool session_header(Session *s, FILE *file, bool write) {
         (read[3] != GRID_RECORDING && read[3] != BEAM_RECORDING) || memcmp(header + 4, read + 4, 8))
         return false;
     rigid_close(&s->world);
-    session_init(s, frame_get(read + 12, 8));
+    init(s, frame_get(read + 12, 8), s->headless);
     if (read[3] == BEAM_RECORDING && !session_beam(s))
         return false;
     return s->world.digest == frame_get(read + 20, 8);

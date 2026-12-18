@@ -261,6 +261,11 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             if (o->ticks && s->world.tick >= o->ticks)
                 break;
             uint64_t begin = SDL_GetTicksNS();
+            // A burst of expensive liquid impacts can leave several ticks due.
+            // Service input, packets and drawing between slow ticks. The next
+            // iteration resumes at the same fixed step without dropping work.
+            if (i && !fast && begin - now >= SDL_NS_PER_SECOND / HZ)
+                break;
             if (net->server) {
                 if (!session_find(s, s->world.tick + 1))
                     break;
@@ -326,10 +331,11 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             estimate = clock_tick;
         }
         bool finished = quit || (o->ticks && s->world.tick >= o->ticks);
-        if (view && (now >= draw || finished)) {
-            if (now - traffic >= SDL_NS_PER_SECOND) {
-                stats.bytes_sec = (net->bytes - previous) * SDL_NS_PER_SECOND / (now - traffic);
-                traffic = now;
+        uint64_t ready = SDL_GetTicksNS();
+        if (view && (ready >= draw || finished)) {
+            if (ready - traffic >= SDL_NS_PER_SECOND) {
+                stats.bytes_sec = (net->bytes - previous) * SDL_NS_PER_SECOND / (ready - traffic);
+                traffic = ready;
                 previous = net->bytes;
             }
             stats.slot =
@@ -351,9 +357,9 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
                 SDL_Log("Draw failed: %s", SDL_GetError());
                 return false;
             }
-            draw = now + SDL_NS_PER_SECOND / HZ;
+            draw = ready + SDL_NS_PER_SECOND / HZ;
         }
-        if (!fast)
+        if (!fast && ready - now < SDL_NS_PER_SECOND / HZ)
             SDL_Delay(1);
     }
     if (player.accepted < player.sent)
@@ -442,7 +448,10 @@ int main(int argc, char **argv) {
         perror("Cannot allocate session");
         return EXIT_FAILURE;
     }
-    session_init(s, ROOM_SEED);
+    if (options.headless)
+        session_init_headless(s, ROOM_SEED);
+    else
+        session_init(s, ROOM_SEED);
     bool ok = false;
     Net net = {0};
     FILE *file = NULL;

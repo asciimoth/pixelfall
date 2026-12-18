@@ -328,7 +328,9 @@ hooks, and runs these tests without a physical display or GPU.
   checks the beam trace for 360 ticks and compares 5,000 ticks after restoring a
   sleeping stack and a breaking beam. The checkpoint tests restore held,
   sleeping and burning props in a separate world and reject incomplete or
-  inconsistent snapshots.
+  inconsistent snapshots. A simulated link drops, reorders and duplicates live
+  batches during a five-player test with 100 props, paint and blood. After
+  repair the test checks the colors and hit masks against a full redraw.
 - `make test-network` checks spectator recordings and recovery from missing
   frames. A late peer joins after the first 600 ticks expire from the repair
   buffer and verifies the final state over a delayed, lossy connection. It also
@@ -350,12 +352,14 @@ hooks, and runs these tests without a physical display or GPU.
 
 For longer checks run `make test-replay` (10,000 ticks replayed twice) and
 `make bench-room` (tile skipping versus full scans and commands versus
-compressed state). `make bench-textures` measures five-player brush strokes and
-320 barrels at rest, sprayed, leaking or removed. It also cycles through every
-barrel size, checking that each batch releases its texture memory after removal.
-It compares each restored view with the host and reports tick time, live prop
-texture bytes and checkpoint sizes. `make probe` and `make bench` run the
-separate synthetic experiments.
+compressed state). The room benchmark also drops 49 and 192 wooden boxes into
+water and oil and reports how many ticks exceed the 60 Hz budget.
+`make bench-textures` measures five-player brush strokes and 320 barrels at
+rest, sprayed, leaking or removed. It also cycles through every barrel size,
+checking that each batch releases its texture memory after removal. It compares
+each restored view with the host and reports tick time, live prop texture bytes
+and checkpoint sizes. `make probe` and `make bench` run the separate synthetic
+experiments.
 
 See the [engineering practices](CONTRIBUTING.md), the
 [architecture and measurements](docs/pixelfall-architecture.md) and the

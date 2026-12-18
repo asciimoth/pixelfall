@@ -123,8 +123,10 @@ struct Rigid {
     int foreground; // Foreground samples precede all background samples in touched[].
     // Positive owner (index + 1) at the old pose, negative on the swept path.
     int path[CELLS];
+    ScratchBlocks paths;
     // First swept pixel to touch each exposed mobile cell this tick.
-    int impact[CELLS], hits;
+    WorkSet impact[CELLS / 64];
+    int hits;
     b2ContactData contacts[CONTACTS];
 };
 
@@ -568,21 +570,18 @@ bool rigid_paint(World *w, int x, int y, uint8_t texel) {
     return true;
 }
 
-void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
+static TileSet composite(const World *w, Grid cells, RigidOverlay *overlay) {
     const Rigid *r = w->rigid;
-    memset(overlay->pickable, 0, sizeof overlay->pickable);
-    memset(overlay->airborne, 0, sizeof overlay->airborne);
-    memset(overlay->foreground, 0, sizeof overlay->foreground);
-    memset(overlay->background, 0, sizeof overlay->background);
-    memcpy(overlay->texel, w->wall, sizeof overlay->texel);
+    TileSet covered = w->prop_tiles;
     if (!r)
-        return;
+        return covered;
     for (int i = 0; i < r->state.drops.count; ++i) {
         const Drop *d = &r->state.drops.items[i];
         uint8_t *c = &cells[sim_tile(d->x, d->y)][sim_index(d->x, d->y)];
         if (*c == AIR && !rigid_foreground_at(w, d->x, d->y)) {
-            int pos = d->y * ROOM_W + d->x;
-            overlay->airborne[pos / 64] |= UINT64_C(1) << (pos % 64);
+            int tile = sim_tile(d->x, d->y);
+            sim_mark(&covered, tile);
+            work_add(&overlay->airborne[tile * TILE + d->y % TILE], d->x % TILE);
             *c = d->material;
         }
     }
@@ -609,21 +608,48 @@ void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
             else
                 art = NULL;
         }
+        int row = sim_tile(x, y) * TILE + y % TILE;
         if (available)
-            overlay->pickable[pos / 64] |= UINT64_C(1) << (pos % 64);
+            work_add(&overlay->pickable[row], x % TILE);
         int local = code % PIXELS;
         if (p->background) {
             // Keep the liquid in the view grid so it can be blended over this pixel.
-            overlay->background[pos / 64] |= UINT64_C(1) << (pos % 64);
+            work_add(&overlay->background[row], x % TILE);
             if (p->mask[local] >= FIRE)
                 continue;
         } else {
-            overlay->foreground[pos / 64] |= UINT64_C(1) << (pos % 64);
+            work_add(&overlay->foreground[row], x % TILE);
             *cell = p->mask[local];
         }
         // The original mask coordinates survive both rotation and fracture.
         overlay->texel[sim_tile(x, y)][sim_index(x, y)] = art ? art[local] : sample(p, local);
     }
+    return covered;
+}
+
+void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
+    memset(overlay->pickable, 0, sizeof overlay->pickable);
+    memset(overlay->airborne, 0, sizeof overlay->airborne);
+    memset(overlay->foreground, 0, sizeof overlay->foreground);
+    memset(overlay->background, 0, sizeof overlay->background);
+    memcpy(overlay->texel, w->wall, sizeof overlay->texel);
+    composite(w, cells, overlay);
+}
+
+TileSet rigid_refresh(const World *w, Grid cells, RigidOverlay *overlay, const TileSet *pending) {
+    for (int i = 0; i < TILE_WORDS; ++i) {
+        WorkSet tiles = pending->words[i];
+        while (tiles) {
+            int t = 64 * i + work_pop(&tiles);
+            memcpy(cells[t], w->cells[t], TILE * TILE);
+            memcpy(overlay->texel[t], w->wall[t], TILE * TILE);
+            memset(overlay->pickable + t * TILE, 0, TILE * sizeof(uint64_t));
+            memset(overlay->airborne + t * TILE, 0, TILE * sizeof(uint64_t));
+            memset(overlay->foreground + t * TILE, 0, TILE * sizeof(uint64_t));
+            memset(overlay->background + t * TILE, 0, TILE * sizeof(uint64_t));
+        }
+    }
+    return composite(w, cells, overlay);
 }
 
 static void ignite(World *w, uint8_t *c) {
@@ -754,7 +780,7 @@ static void mark_players(World *w) {
     Rigid *r = w->rigid;
     if (!r->state.count)
         return;
-    sim_clear_scratch(w, w->visited, sizeof *w->visited);
+    sim_clear_visits(w);
     for (int slot = 0; slot < PLAYERS; ++slot) {
         const Player *p = &w->players[slot];
         if (!p->spawned || sim_blocked(w, p->x / SUBCELL, p->y / SUBCELL))
@@ -763,7 +789,7 @@ static void mark_players(World *w) {
         for (int y = b.y; y < b.y + b.height; ++y)
             for (int x = b.x; x < b.x + b.width; ++x) {
                 int pos = y * ROOM_W + x;
-                w->visited[pos] |= 1u << slot;
+                sim_visit(w, pos, w->visited[pos] | (1u << slot));
                 int code = foreground_code(r, pos);
                 if (code)
                     r->pieces[(code - 1) / PIXELS]->touching |= 1u << slot;
@@ -841,8 +867,10 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
             if (!final) {
                 // A foreground sweep can carry liquid through an old background pose.
                 int old = r->path[pos];
-                if (!old || (old > 0 && !p->background && r->pieces[old - 1]->background))
+                if (!old || (old > 0 && !p->background && r->pieces[old - 1]->background)) {
+                    sim_touch(&r->paths, pos);
                     r->path[pos] = -(index + 1);
+                }
             }
             if (sweep && (w->visited[pos] & ~p->touching))
                 strike_players(w, p, local, w->visited[pos] & ~p->touching);
@@ -854,9 +882,13 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
                         stain_piece(w, code - 1);
                         p = r->pieces[index]; // First paint can relocate the piece.
                     }
-                    if (!r->impact[pos] && exposed(w, x, y)) {
-                        r->impact[pos] = code;
+                    if (!((r->impact[pos / 64] >> (pos % 64)) & 1) && exposed(w, x, y)) {
+                        // Each hit requires air directly above it. No liquid moves
+                        // during rasterization, so at most half the cells can hit.
+                        assert(r->hits <= CELLS - 2);
+                        work_add(&r->impact[pos / 64], pos % 64);
                         w->component[r->hits++] = pos;
+                        w->component[r->hits++] = code;
                     }
                 } else {
                     if (cell == EMBER || cell >= FIRE)
@@ -1880,7 +1912,7 @@ static bool splash(World *w, int pos, int code) {
             continue;
         if (w->visited[b * ROOM_W + a])
             break;
-        w->visited[b * ROOM_W + a] = 1;
+        sim_visit(w, b * ROOM_W + a, 1);
         Drop d = {.x = a, .y = b, .vx = vx, .vy = vy};
         return particle_eject(w, &r->state.drops, x, y, d);
     }
@@ -1929,7 +1961,8 @@ static void lift_stack(World *w, int pos) {
     }
     for (int y = top; y < from; ++y) {
         uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
-        r->impact[y * ROOM_W + x] = 0;
+        int source = y * ROOM_W + x;
+        r->impact[source / 64] &= ~(UINT64_C(1) << (source % 64));
         sim_write(w, x, y - rise, c);
         sim_write(w, x, y, AIR);
     }
@@ -1943,19 +1976,20 @@ static bool displace(World *w) {
         if (!sim_blocked(w, r->touched[i] % ROOM_W, r->touched[i] / ROOM_W))
             lift_stack(w, r->touched[i]);
     if (r->hits) {
-        sim_clear_scratch(w, w->visited, sizeof *w->visited);
-        for (int i = 0; i < r->hits; ++i) {
+        sim_clear_visits(w);
+        for (int i = 0; i < r->hits; i += 2) {
             int pos = w->component[i];
-            if (r->impact[pos] && !splash(w, pos, r->impact[pos] - 1))
+            WorkSet bit = UINT64_C(1) << (pos % 64);
+            if ((r->impact[pos / 64] & bit) && !splash(w, pos, w->component[i + 1] - 1))
                 return false;
-            r->impact[pos] = 0;
+            r->impact[pos / 64] &= ~bit;
         }
         r->hits = 0;
     }
     int end = drops->count;
     // Only the final mask needs space. The rest of a submerged sweep
     // leaves liquid in place. Relocation can now reuse the impact scratch.
-    sim_clear_scratch(w, w->visited, sizeof *w->visited);
+    sim_clear_visits(w);
     for (int i = 0; i < r->used; ++i) {
         int pos = r->touched[i], x = pos % ROOM_W, y = pos / ROOM_W;
         if (sim_blocked(w, x, y))
@@ -2077,9 +2111,10 @@ bool rigid_step(World *w) {
     if (!contacts(r, true))
         return false;
     mark_players(w);
-    sim_clear_scratch(w, r->path, sizeof *r->path);
+    sim_clear_blocks(&r->paths, r->path, sizeof *r->path);
     for (int i = 0; i < r->used; ++i) {
         int pos = r->touched[i];
+        sim_touch(&r->paths, pos);
         r->path[pos] = 1 + (r->map[pos] - 1) / PIXELS;
     }
     stamp(w, FINAL_POSE);

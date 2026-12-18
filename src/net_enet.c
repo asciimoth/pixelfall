@@ -9,8 +9,7 @@
 enum Channel { CONTROL, INPUT, LIVE, REPAIR, CHANNELS };
 enum Message { HELLO, JOIN, READY, SAMPLE, BATCH, GAP, BACKFILL, END, CHECKPOINT };
 enum { BAD_VERSION = 1, BAD_PACKET, EXPIRED, STOPPING, NO_CHECKPOINT };
-enum { PROTOCOL = 15, SCRIPT_PROTOCOL = 16 };
-enum { MAX_BATCH = 12 };
+enum { PROTOCOL = 17, SCRIPT_PROTOCOL = 18 };
 
 static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *data, size_t size) {
     bool reliable = channel == CONTROL || channel == REPAIR;
@@ -129,24 +128,24 @@ static void welcome(Net *net, ENetPeer *peer, const Session *s) {
     enet_peer_disconnect_now(peer, NO_CHECKPOINT);
 }
 
-static bool batch(Net *net, ENetPeer *peer, const Session *s, uint64_t first, uint64_t last,
-                  bool repair) {
-    uint8_t data[1 + MAX_BATCH * RECORD_BYTES];
-    size_t used = 1;
-    data[0] = repair ? BACKFILL : BATCH;
-    for (uint64_t tick = first; tick <= last && tick - first < MAX_BATCH; ++tick) {
-        const Record *r = session_find(s, tick);
-        if (!r)
-            return false;
-        size_t n = r->bytes[0] + 9;
-        memcpy(data + used, r->bytes, n);
-        used += n;
+static size_t batch(uint8_t data[1 + BATCH_BYTES], const Session *s, uint64_t first, bool repair) {
+    if (!first || first > s->world.tick)
+        return 0;
+    const Record *records[MAX_BATCH];
+    size_t count = 0;
+    while (count < MAX_BATCH && count <= s->world.tick - first) {
+        records[count] = session_find(s, first + count);
+        ++count;
     }
-    return send_packet(net, peer, repair ? REPAIR : LIVE, data, used);
+    data[0] = repair ? BACKFILL : BATCH;
+    size_t size = session_pack(data + 1, records, count);
+    return size ? 1 + size : 0;
 }
 
 bool net_broadcast(Net *net, const Session *s) {
     uint64_t tick = s->world.tick;
+    uint8_t data[1 + BATCH_BYTES];
+    size_t size = 0;
     for (int i = 1; i < PLAYERS; ++i) {
         if (!net->ready[i])
             continue;
@@ -154,7 +153,9 @@ bool net_broadcast(Net *net, const Session *s) {
             ++net->dropped;
             continue;
         }
-        if (!batch(net, &net->host->peers[i - 1], s, tick > 2 ? tick - 2 : 1, tick, false))
+        if (!size)
+            size = batch(data, s, tick > 2 ? tick - 2 : 1, false);
+        if (!size || !send_packet(net, &net->host->peers[i - 1], LIVE, data, size))
             return false;
     }
     enet_host_flush(net->host);
@@ -218,8 +219,11 @@ static bool receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
     if (n == 9 && data[0] == GAP && channel == REPAIR && net->ready[slot]) {
         uint64_t first = frame_get(data + 1, 8);
         if (first && first <= s->world.tick) {
-            if (session_find(s, first))
-                return batch(net, peer, s, first, s->world.tick, true);
+            if (session_find(s, first)) {
+                uint8_t reply[1 + BATCH_BYTES];
+                size_t size = batch(reply, s, first, true);
+                return size && send_packet(net, peer, REPAIR, reply, size);
+            }
             release_slot(net, s, slot);
             enet_peer_disconnect_now(peer, EXPIRED);
             return true;
@@ -234,7 +238,7 @@ static bool receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
 static bool restore_checkpoint(Session *s, const uint8_t *data, size_t n) {
     // Zstandard also returns out-of-range sentinels for unknown or invalid sizes.
     unsigned long long size = ZSTD_getFrameContentSize(data, n);
-    if (size < CELLS || size > CHECKPOINT_LIMIT) {
+    if (!size || size > CHECKPOINT_LIMIT) {
         fprintf(stderr, "Invalid join checkpoint size.\n");
         return false;
     }
@@ -290,14 +294,8 @@ static bool receive_server(Net *net, Session *s, const uint8_t *data, size_t n, 
     bool repair = channel == REPAIR && data[0] == BACKFILL;
     if (!repair && !(channel == LIVE && data[0] == BATCH))
         return false;
-    if (n == 1 || n > 1 + MAX_BATCH * RECORD_BYTES)
+    if (!session_receive_batch(s, data + 1, n - 1))
         return false;
-    for (size_t pos = 1; pos < n;) {
-        size_t size = data[pos] + 9;
-        if (size > n - pos || !session_receive(s, data + pos, size))
-            return false;
-        pos += size;
-    }
     if (repair)
         ++net->repairs;
     return true;

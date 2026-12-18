@@ -44,6 +44,55 @@ static void layers(World *w, Particles *p, int direction, bool mixed) {
         assert(blood == mixed);
 }
 
+// Sixteen pieces enter the same tank across two tile seams. Each search
+// raises the oil cap and changes which cells the next one can exchange.
+static void crowded_pool(World *w, Particles *p) {
+    Grid *expected = malloc(sizeof *expected);
+    assert(expected);
+    enum { WIDTH = 144, FLOOR = 96 };
+    for (int batch = 0; batch < 2; ++batch) {
+        memset(w->cells, AIR, CELLS);
+        assert(sim_restore(w, 0, 0) && rigid_open(w));
+        for (int x = 0; x < WIDTH; x += 9)
+            assert(rigid_add(w, x, 62, 8, 8, 0, 0));
+        int remaining[OIL + 1] = {0};
+        for (int y = 0; y <= FLOOR; ++y) {
+            sim_write(w, WIDTH, y, ROCK);
+            for (int x = 0; x < WIDTH; ++x) {
+                if (y == FLOOR)
+                    sim_write(w, x, y, ROCK);
+                else if (y >= 20) {
+                    uint8_t c = y < 40 ? OIL : x % 3 ? WATER : BLOOD;
+                    sim_write(w, x, y, c);
+                    ++remaining[c];
+                }
+            }
+        }
+        sim_clear_visits(w);
+        for (int x = 0; x < WIDTH; x += 9) {
+            if (!batch)
+                sim_clear_visits(w);
+            assert(particle_displace(w, p, x, 62));
+            assert(!p->count);
+        }
+        rigid_close(w);
+        for (int y = 0; y < FLOOR; ++y)
+            for (int x = 0; x < WIDTH; ++x) {
+                uint8_t c = sim_at(w, x, y);
+                if (y >= 62 && y < 70 && x % 9 < 8)
+                    assert(c == AIR);
+                if (sim_is_liquid(c))
+                    --remaining[c];
+            }
+        assert(!remaining[OIL] && !remaining[WATER] && !remaining[BLOOD]);
+        if (!batch)
+            memcpy(*expected, w->cells, CELLS);
+        else
+            assert(!memcmp(*expected, w->cells, CELLS));
+    }
+    free(expected);
+}
+
 // An overtaking piece can carry a drop as far as its edge. The adjacent
 // piece is a separate wall, even if the two masks touch at a tile seam.
 static void adjacent_wall(World *w, Particles *p, bool stationary) {
@@ -165,6 +214,7 @@ int main(void) {
     layers(w, p, 1, false);
     layers(w, p, -1, true);
     layers(w, p, 1, true);
+    crowded_pool(w, p);
     blood_impacts(w, p);
     adjacent_wall(w, p, false);
     adjacent_wall(w, p, true);

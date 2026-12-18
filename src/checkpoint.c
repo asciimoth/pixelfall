@@ -1,0 +1,162 @@
+#include "checkpoint.h"
+#include "player.h"
+#include "rigid.h"
+#include "texture.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+enum {
+    ACTIVITY_OFFSET = 16 + PLAYERS * PLAYER_BYTES,
+    ROW_MASKS = ACTIVITY_OFFSET + 1 + TILES,
+    ROW_DATA = ROW_MASKS + 2 * TILES * 8
+};
+_Static_assert(TILE == 64, "one mask bit per tile row");
+
+// Check the complete byte stream before passing an opaque image to Box2D.
+// This detects accidental corruption. It does not authenticate the host.
+static uint64_t checksum(const uint8_t *data, size_t size) {
+    uint64_t hash = size;
+    while (size >= 8) {
+        uint64_t word;
+        memcpy(&word, data, 8);
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+        word = __builtin_bswap64(word);
+#endif
+        hash = sim_mix(hash, word);
+        data += 8;
+        size -= 8;
+    }
+    return size ? sim_mix(hash, frame_get(data, size)) : hash;
+}
+
+// Each tile starts with an implicit blank row. Only store rows that
+// differ from their predecessor, including transitions back to blank.
+static size_t measure_grid(const Grid *grid, WorkSet rows[TILES]) {
+    static const uint8_t blank[TILE * TILE] = {0};
+    size_t size = 0;
+    for (int t = 0; t < TILES; ++t) {
+        const uint8_t *tile = (*grid)[t];
+        rows[t] = 0;
+        if (!memcmp(tile, blank, sizeof blank))
+            continue;
+        for (int y = 0; y < TILE; ++y) {
+            const uint8_t *row = tile + y * TILE;
+            if (memcmp(row, y ? row - TILE : blank, TILE))
+                work_add(&rows[t], y);
+        }
+        size += work_count(rows[t]) * TILE;
+    }
+    return size;
+}
+
+static uint8_t *write_grid(const Grid *grid, const WorkSet rows[TILES], uint8_t *masks,
+                           uint8_t *out) {
+    for (int t = 0; t < TILES; ++t) {
+        WorkSet pending = rows[t];
+        frame_put(masks + t * 8, pending, 8);
+        while (pending) {
+            memcpy(out, (*grid)[t] + work_pop(&pending) * TILE, TILE);
+            out += TILE;
+        }
+    }
+    return out;
+}
+
+// The caller checks the total payload against both masks before decoding.
+// The destination is zeroed, including the implicit leading rows.
+static const uint8_t *read_grid(Grid *grid, const uint8_t *masks, const uint8_t *in) {
+    for (int t = 0; t < TILES; ++t) {
+        WorkSet rows = frame_get(masks + t * 8, 8);
+        if (!rows)
+            continue;
+        for (int y = 0; y < TILE; ++y) {
+            uint8_t *row = (*grid)[t] + y * TILE;
+            if ((rows >> y) & 1) {
+                memcpy(row, in, TILE);
+                in += TILE;
+            } else if (y)
+                memcpy(row, row - TILE, TILE);
+        }
+    }
+    return in;
+}
+
+uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size) {
+    *size = 0;
+    Frame completed = {.tick = w->tick};
+    memcpy(completed.slots, w->previous, sizeof completed.slots);
+    uint8_t frame[FRAME_BYTES];
+    size_t n = frame_encode(frame, sizeof frame, &completed);
+    WorkSet cells[TILES], wall[TILES];
+    size_t base = ROW_DATA + 1 + n + measure_grid(&w->cells, cells) + measure_grid(&w->wall, wall);
+    size_t extra = rigid_checkpoint_size(w);
+    if (!n || (w->rigid && !extra) || base > limit || extra > limit - base)
+        return NULL;
+    uint8_t *data = malloc(base + extra);
+    if (!data)
+        return NULL;
+    frame_put(data + 8, w->digest, 8);
+    for (int i = 0; i < PLAYERS; ++i)
+        player_encode(data + 16 + i * PLAYER_BYTES, PLAYER_BYTES, &w->players[i]);
+    data[ACTIVITY_OFFSET] = w->activity.limited;
+    memcpy(data + ACTIVITY_OFFSET + 1, w->activity.remaining, TILES);
+    uint8_t *out = write_grid(&w->cells, cells, data + ROW_MASKS, data + ROW_DATA);
+    out = write_grid(&w->wall, wall, data + ROW_MASKS + TILES * 8, out);
+    *out = n;
+    memcpy(out + 1, frame, n);
+    if (extra && !rigid_encode(w, data + base, extra)) {
+        free(data);
+        return NULL;
+    }
+    *size = base + extra;
+    frame_put(data, checksum(data + 8, *size - 8), 8);
+    return data;
+}
+
+World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64_t first_tick,
+                         bool require_solver) {
+    if (size <= ROW_DATA || frame_get(data, 8) != checksum(data + 8, size - 8))
+        return NULL;
+    size_t offset = ROW_DATA;
+    for (int i = 0; i < 2 * TILES; ++i)
+        offset += work_count(frame_get(data + ROW_MASKS + i * 8, 8)) * TILE;
+    if (offset >= size)
+        return NULL;
+    Frame frame;
+    size_t n = data[offset], base = offset + 1 + n;
+    if (base > size || !frame_decode(&frame, data + offset + 1, n) || frame.tick < first_tick ||
+        (require_solver && size == base))
+        return NULL;
+    World *staged = calloc(1, sizeof *staged);
+    if (!staged)
+        return NULL;
+    for (int i = 0; i < PLAYERS; ++i)
+        if (!player_decode(&staged->players[i], data + 16 + i * PLAYER_BYTES, PLAYER_BYTES))
+            goto fail;
+    const uint8_t *wall = read_grid(&staged->cells, data + ROW_MASKS, data + ROW_DATA);
+    if (data[ACTIVITY_OFFSET] > 1)
+        goto fail;
+    Activity area = {.limited = data[ACTIVITY_OFFSET]};
+    memcpy(area.remaining, data + ACTIVITY_OFFSET + 1, TILES);
+    if (!sim_resume(staged, seed, frame.tick, area) ||
+        (size > base && !rigid_decode(staged, data + base, size - base)) ||
+        staged->digest != frame_get(data + 8, 8))
+        goto fail;
+    read_grid(&staged->wall, data + ROW_MASKS + TILES * 8, wall);
+    for (int i = 0; i < TILES; ++i) {
+        if (!frame_get(data + ROW_MASKS + (TILES + i) * 8, 8))
+            continue;
+        for (int j = 0; j < TILE * TILE; ++j) {
+            uint8_t texel = staged->wall[i][j];
+            if (texel && (!sim_is_solid(staged->cells[i][j]) || !texture_color(texel)))
+                goto fail;
+        }
+    }
+    memcpy(staged->previous, frame.slots, sizeof staged->previous);
+    return staged;
+fail:
+    rigid_close(staged);
+    free(staged);
+    return NULL;
+}

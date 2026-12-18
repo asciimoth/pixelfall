@@ -1,5 +1,6 @@
 #include "session.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,45 @@ enum { STEPS = 600 };
 static int compare(const void *a, const void *b) {
     double x = *(const double *)a, y = *(const double *)b;
     return (x > y) - (x < y);
+}
+
+// Impact bursts exercise displacement and retries that a steady pour misses.
+static bool pool(Session *s, uint8_t liquid, int width, int depth, int rows) {
+    enum { LEFT = 200, SURFACE = 300, SIZE = 16, TICKS = 180 };
+    session_init(s, ROOM_SEED);
+    World *w = &s->world;
+    memset(w->cells, AIR, CELLS);
+    for (int y = 1; y <= SURFACE + depth; ++y)
+        for (int x = LEFT - 1; x <= LEFT + width; ++x) {
+            bool wall = x == LEFT - 1 || x == LEFT + width || y == SURFACE + depth;
+            w->cells[sim_tile(x, y)][sim_index(x, y)] = wall ? ROCK : y >= SURFACE ? liquid : AIR;
+        }
+    if (!sim_restore(w, ROOM_SEED, 0) || !rigid_open(w))
+        return false;
+    int boxes = 0;
+    for (int row = 0; row < rows; ++row) {
+        int y = SURFACE - 35 - row * (SIZE + 6);
+        for (int x = LEFT + 2; x + SIZE < LEFT + width; x += SIZE + 4) {
+            if (!rigid_add(w, x, y, SIZE, SIZE, 15 + row, (boxes % 7 - 3) * 0.4f))
+                return false;
+            ++boxes;
+        }
+    }
+    session_start(s);
+    double times[TICKS];
+    int slow = 0;
+    for (int i = 0; i < TICKS; ++i) {
+        clock_t start = clock();
+        if (!session_seal(s))
+            return false;
+        times[i] = (clock() - start) * 1000.0 / CLOCKS_PER_SEC;
+        slow += times[i] > 1000.0 / HZ;
+    }
+    qsort(times, TICKS, sizeof *times, compare);
+    printf("%d boxes in %s CPU ms p95 %.3f max %.3f over budget %d/%d digest %016" PRIx64 "\n",
+           boxes, liquid == WATER ? "water" : "oil", times[TICKS * 95 / 100 - 1], times[TICKS - 1],
+           slow, TICKS, w->digest);
+    return true;
 }
 
 static size_t compressed(const uint8_t *cells, size_t size) {
@@ -35,6 +75,8 @@ int main(void) {
         sim_init(&worlds[i], ROOM_SEED);
     memcpy(baseline, worlds->cells, CELLS);
     size_t state = 0, commands = 0;
+    Record recent[3];
+    uint8_t batch[BATCH_BYTES];
     double times[2][STEPS];
     for (int t = 0; t < STEPS; ++t) {
         Frame frame = {.tick = t + 1};
@@ -46,11 +88,12 @@ int main(void) {
                         6,
                         0,
                         0};
-        uint8_t bytes[FRAME_BYTES];
-        size_t n = frame_encode(bytes, sizeof bytes, &frame);
-        if (!frame_decode(&frame, bytes, n))
+        Record *record = &recent[t % 3];
+        record->tick = frame.tick;
+        uint8_t *bytes = record->bytes;
+        bytes[0] = frame_encode(bytes + 1, FRAME_BYTES, &frame);
+        if (!frame_decode(&frame, bytes + 1, bytes[0]))
             return EXIT_FAILURE;
-        commands += 1 + (n + 9) * (t < 2 ? t + 1 : 3);
         for (int j = 0; j < 2; ++j) {
             int i = (t + j) % 2;
             clock_t start = clock();
@@ -63,6 +106,15 @@ int main(void) {
             fprintf(stderr, "Diverged at tick %d\n", t + 1);
             return EXIT_FAILURE;
         }
+        frame_put(bytes + 1 + bytes[0], worlds->digest, 8);
+        const Record *records[3];
+        int count = t < 2 ? t + 1 : 3;
+        for (int i = 0; i < count; ++i)
+            records[i] = &recent[(t + 1 - count + i) % 3];
+        size_t packed = session_pack(batch, records, count);
+        if (!packed)
+            return EXIT_FAILURE;
+        commands += 1 + packed;
         if (t % 2) {
             const uint8_t *cells = (const uint8_t *)&worlds[0].cells;
             for (int i = 0; i < CELLS; ++i)
@@ -82,4 +134,15 @@ int main(void) {
     free(delta);
     free(baseline);
     free(worlds);
+    Session *s = malloc(sizeof *s);
+    if (!s)
+        return EXIT_FAILURE;
+    bool ok = true;
+    for (int i = 0; ok && i < 4; ++i) {
+        uint8_t liquid = i < 2 ? WATER : OIL;
+        ok = i % 2 ? pool(s, liquid, 640, 220, 6) : pool(s, liquid, 145, 400, 7);
+        rigid_close(&s->world);
+    }
+    free(s);
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

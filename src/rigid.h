@@ -98,7 +98,8 @@ bool rigid_same_piece(const World *w, int a, int b);
 // During displacement, must this material avoid the previous footprint?
 bool rigid_blocks_wake(const World *w, int x, int y, uint8_t material);
 // Retain hit testing for the displayed tick. Airborne drops are visible but
-// don't block placement. Only free props can be picked up.
+// don't block placement. Only free props can be picked up. Each mask stores
+// one word per tile row in the same tile order as Grid.
 typedef struct {
     uint64_t pickable[CELLS / 64], airborne[CELLS / 64];
     uint64_t foreground[CELLS / 64], background[CELLS / 64];
@@ -106,10 +107,13 @@ typedef struct {
     Grid texel;
 } RigidOverlay;
 static inline bool rigid_marked(const uint64_t bits[CELLS / 64], int x, int y) {
-    int pos = y * ROOM_W + x;
+    int pos = sim_tile(x, y) * TILE * TILE + sim_index(x, y);
     return (bits[pos / 64] >> (pos % 64)) & 1;
 }
 void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay);
+// Refresh a reused view. Pending contains all changed tiles since its last use
+// (all tiles initially). Return tiles with transient overlays to undo next time.
+TileSet rigid_refresh(const World *w, Grid cells, RigidOverlay *overlay, const TileSet *pending);
 // Paint a visible wooden pixel under an in-bounds room coordinate. Requires
 // an open solver and a nonzero palette index. Hidden or absent pixels are skipped.
 // False if allocating the first private copy fails. Stop the session.

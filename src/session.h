@@ -4,7 +4,14 @@
 #include "rigid.h"
 #include <stdio.h>
 
-enum { HISTORY = 600, DELAY = 2, RECORD_BYTES = 1 + FRAME_BYTES + 8, KICK_POSE_TICKS = 8 };
+enum {
+    HISTORY = 600,
+    DELAY = 2,
+    RECORD_BYTES = 1 + FRAME_BYTES + 8,
+    MAX_BATCH = 12,
+    BATCH_BYTES = 9 + MAX_BATCH * (2 + PLAYERS * INPUT_BYTES + 8),
+    KICK_POSE_TICKS = 8
+};
 #define ROOM_SEED UINT64_C(57017)
 
 // A length-prefixed frame followed by its expected post-step digest.
@@ -47,14 +54,19 @@ typedef struct {
 typedef struct {
     struct Regions *regions;
     int camera;
+    bool headless;
     World world;
     Snapshot views[DELAY + 1];
+    TileSet pending[DELAY + 1];
     Record records[HISTORY];
     Control controls[PLAYERS];
     uint64_t latest, verified, start, initial;
 } Session;
 
 void session_init(Session *s, uint64_t seed);
+// Omit image publication on headless hosts, peers and replay. Only the
+// frame field of session_view is available for input confirmation and joins.
+void session_init_headless(Session *s, uint64_t seed);
 // Publish a validated world and its completed frame. Reset history and live controls.
 void session_start(Session *s);
 // Upgrade a fresh room to the solver scene. False if the solver could not start.
@@ -79,6 +91,12 @@ const Record *session_seal(Session *s);
 // Validate one complete incoming record. False for a conflict or expired history.
 bool session_receive(Session *s, const uint8_t *data, size_t size);
 const Record *session_find(const Session *s, uint64_t tick);
+
+// Pack 1..MAX_BATCH consecutive sealed records into one independent packet.
+// Return bytes written or zero on failure. The caller supplies BATCH_BYTES.
+size_t session_pack(uint8_t out[BATCH_BYTES], const Record *const records[], size_t count);
+// Expand and validate a live or repair batch. False leaves history intact.
+bool session_receive_batch(Session *s, const uint8_t *data, size_t size);
 // Apply the next buffered record. On failure the session must stop.
 bool session_advance(Session *s);
 // Borrow until the next step. Estimate may run ahead between packets, but the

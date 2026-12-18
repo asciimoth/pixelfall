@@ -64,6 +64,7 @@ void sim_commit(World *w, bool full) {
 #endif
                 h = sim_mix(h, word);
             }
+            sim_mark(&w->redraw, i);
             tile->hash = h;
             tile->dirty = false;
         }
@@ -119,6 +120,9 @@ bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
         if (activity.remaining[i] > (activity.limited ? GRACE + 1 : 0))
             return false;
     w->activity = activity;
+    w->redraw = (TileSet){0};
+    w->visits = (ScratchBlocks){0};
+    memset(w->visited, 0, sizeof w->visited);
     w->blocked = (TileSet){0};
     w->rigid = NULL;
     w->prop_tiles = w->last_props = (TileSet){0};
@@ -247,7 +251,7 @@ static void house(World *w, int x, int y) {
 }
 
 static void start_room(World *w, uint64_t seed, int top) {
-    memset(w, 0, sizeof *w);
+    memset(w, 0, offsetof(World, component));
     w->seed = seed;
     // A suspended sluice, two catch basins, and an open hopper.
     box(w, 0, top + 315, 134, 54, ROCK);
@@ -458,9 +462,12 @@ static bool paint_surface(World *w, int x, int y, uint8_t texel) {
     if (!texel || !inside(x, y))
         return true;
     int t = sim_tile(x, y), k = sim_index(x, y);
-    if (sim_is_solid(w->cells[t][k]))
-        w->wall[t][k] = texel;
-    else if (w->rigid)
+    if (sim_is_solid(w->cells[t][k])) {
+        if (w->wall[t][k] != texel) {
+            w->wall[t][k] = texel;
+            sim_mark(&w->redraw, t);
+        }
+    } else if (sim_marked(&w->prop_tiles, t))
         return rigid_paint(w, x, y, texel);
     return true;
 }
@@ -479,14 +486,17 @@ void sim_stain(World *w, int x, int y) {
         return;
     ++w->stains;
     w->wall[t][k] = BLOOD_INK;
+    sim_mark(&w->redraw, t);
     StainPixel pixels[STAIN_PIXELS];
     int count = texture_splatter(x, y, ROOM_W, ROOM_H, pixels);
     for (int i = 0; i < count; ++i) {
         int a = pixels[i].x, b = pixels[i].y;
         int tile = sim_tile(a, b), index = sim_index(a, b);
         if (!sim_blocked(w, a, b) && sim_is_solid(w->cells[tile][index]) &&
-            w->wall[tile][index] != BLOOD_INK)
+            w->wall[tile][index] != BLOOD_INK) {
             w->wall[tile][index] = BLOOD_EDGE;
+            sim_mark(&w->redraw, tile);
+        }
     }
 }
 
@@ -695,9 +705,9 @@ static void move(World *w, int x, int y, uint8_t c, int side) {
         }
         sim_write(w, x, y, dest);
         sim_write(w, a, b, c);
-        w->visited[q] = 1;
+        sim_visit(w, q, 1);
         if (displace)
-            w->visited[y * ROOM_W + x] = 1;
+            sim_visit(w, y * ROOM_W + x, 1);
         return;
     }
 }
@@ -735,8 +745,8 @@ static void flow(World *w, int x, int y, int direction, uint8_t liquid) {
         int from = dest == AIR ? y : y - 1;
         sim_write(w, source, from, dest);
         sim_write(w, edge, y, supply);
-        w->visited[from * ROOM_W + source] = 1;
-        w->visited[y * ROOM_W + edge] = 1;
+        sim_visit(w, from * ROOM_W + source, 1);
+        sim_visit(w, y * ROOM_W + edge, 1);
         uint8_t below = sim_at(w, edge, y + 1);
         if (below == AIR || displaces(supply, below))
             return;
@@ -785,16 +795,23 @@ static void equalize(World *w, int start, uint8_t liquid) {
     Surface high = {0}, low = {0};
     int n = 1;
     w->component[0] = start;
-    w->visited[start] = 1;
+    sim_visit(w, start, 1);
     for (int i = 0; i < n; ++i) {
         int p = w->component[i];
         int x = p % ROOM_W, y = p / ROOM_W;
-        if (sim_physics(sim_at(w, x, y - 1)) != liquid)
+        uint8_t above = sim_physics(sim_at(w, x, y - 1));
+        if (above != liquid)
             measure(w, x, y, liquid, &high, &low);
-        for (int d = 0; d < 4; ++d) {
+        else if (!w->visited[p - ROOM_W]) {
+            sim_visit(w, p - ROOM_W, 1);
+            w->component[n++] = p - ROOM_W;
+        }
+        // A submerged prop can start a search across the entire pool.
+        // Reject previously queued cells before querying the collision map.
+        for (int d = 1; d < 4; ++d) {
             int a = x + dx[d], b = y + dy[d], q = b * ROOM_W + a;
-            if (sim_physics(sim_at(w, a, b)) == liquid && !w->visited[q]) {
-                w->visited[q] = 1;
+            if (inside(a, b) && !w->visited[q] && sim_physics(sim_at(w, a, b)) == liquid) {
+                sim_visit(w, q, 1);
                 w->component[n++] = q;
             }
         }
@@ -809,10 +826,10 @@ static void equalize(World *w, int start, uint8_t liquid) {
         sim_write(w, from.x, from.top, AIR);
         if (to.top < to.y) {
             sim_write(w, to.x, to.top - 1, sim_at(w, to.x, to.y - 1));
-            w->visited[(to.top - 1) * ROOM_W + to.x] = 1;
+            sim_visit(w, (to.top - 1) * ROOM_W + to.x, 1);
         }
         sim_write(w, to.x, to.y - 1, unit);
-        w->visited[(to.y - 1) * ROOM_W + to.x] = 1;
+        sim_visit(w, (to.y - 1) * ROOM_W + to.x, 1);
     }
 }
 
@@ -859,7 +876,7 @@ static void react(World *w, int x, int y, uint8_t c, bool wood_nearby) {
                 uint8_t life = c == EMBER ? NEW_FIRE - (x * 13 + w->tick / 6) % 25 : NEW_FIRE;
                 change(w, a, b, life);
                 // Fresh flames cannot propagate until the next tick.
-                w->visited[b * ROOM_W + a] = 1;
+                sim_visit(w, b * ROOM_W + a, 1);
             }
         }
     if (c != EMBER)
@@ -881,31 +898,27 @@ static bool skip_row(const World *w, int t, int y, enum Pass pass) {
     if (pass == PRESSURE) {
         // A sleeping tile above the fluid acts as a sealed ceiling.
         int above = sim_tile(t % COLS * TILE, y - 1);
-        if (sim_marked(&w->blocked, above))
-            return false;
-        if (!sim_marked(&w->prop_tiles, above) &&
-            !(w->tiles[above].solids[(y - 1) % TILE] & tile->fluid[y % TILE]))
-            return true;
+        return !sim_marked(&w->blocked, above) && !sim_marked(&w->prop_tiles, above) &&
+               !(w->tiles[above].solids[(y - 1) % TILE] & tile->fluid[y % TILE]);
     }
-    // A row full of water-density liquid has no interior horizontal outlet.
+    // A homogeneous row has no interior horizontal outlet. Water and blood
+    // can displace oil, so mixed rows still need the ordinary traversal.
     // Check the cells beyond the span too, including diagonal fall paths.
-    if (tile->water_count[y % TILE] != TILE)
+    int water = tile->water_count[y % TILE];
+    if (water != TILE && (water || tile->fluid[y % TILE] != UINT64_MAX))
         return false;
     int left = t % COLS * TILE;
-    if (pass == PRESSURE) {
-        int above = sim_tile(left, y - 1);
-        return !sim_marked(&w->prop_tiles, above) &&
-               w->tiles[above].water_count[(y - 1) % TILE] == TILE;
-    }
     if (pass == FALL) {
         ++y;
         if (y == ROOM_H)
             return true;
-        if (w->tiles[sim_tile(left, y)].water_count[y % TILE] != TILE)
+        const TileInfo *below = &w->tiles[sim_tile(left, y)];
+        if (water ? below->water_count[y % TILE] != TILE : below->fluid[y % TILE] != UINT64_MAX)
             return false;
     }
-    return (left == 0 || sim_is_water(sim_at(w, left - 1, y))) &&
-           (left + TILE == ROOM_W || sim_is_water(sim_at(w, left + TILE, y)));
+    uint8_t a = sim_at(w, left - 1, y), b = sim_at(w, left + TILE, y);
+    return (sim_is_water(a) || sim_is_solid(a) || (!water && a == OIL)) &&
+           (sim_is_water(b) || sim_is_solid(b) || (!water && b == OIL));
 }
 
 // Traverse each world row continuously. Skipping empty tile spans must never
@@ -965,37 +978,47 @@ static void scan_row(World *w, int y, enum Pass pass, bool full, const TileSet *
     }
 }
 
-void sim_clear_scratch(const World *w, void *entries, size_t stride) {
-    if (!sim_count(&w->blocked)) {
-        memset(entries, 0, CELLS * stride);
-        return;
-    }
-    // Clear contiguous runs so widely separated players don't pay for the gap.
-    for (int row = 0; row < ROWS; ++row) {
-        int col = 0;
-        while (col < COLS) {
-            if (sim_marked(&w->blocked, row * COLS + col)) {
-                ++col;
-                continue;
-            }
-            int first = col++;
-            while (col < COLS && !sim_marked(&w->blocked, row * COLS + col))
-                ++col;
-            size_t bytes = (col - first) * TILE * stride;
-            for (int y = row * TILE; y < (row + 1) * TILE; ++y)
-                memset((uint8_t *)entries + (y * ROOM_W + first * TILE) * stride, 0, bytes);
+void sim_clear_blocks(ScratchBlocks *blocks, void *entries, size_t stride) {
+    size_t bytes = BLOCK_CELLS * stride;
+    for (int i = 0; i < BLOCK_WORDS; ++i) {
+        WorkSet dirty = blocks->words[i];
+        while (dirty) {
+            int block = i * 64 + work_pop(&dirty);
+            memset((uint8_t *)entries + block * bytes, 0, bytes);
         }
+        blocks->words[i] = 0;
     }
 }
 
+// Test each band on entry, after any writes from earlier rows. Without
+// a source anywhere in the band, no scan within it can produce one.
+static bool has_source(const World *w, int band, enum Pass pass) {
+    for (int i = band * COLS; i < (band + 1) * COLS; ++i) {
+        const TileInfo *tile = &w->tiles[i];
+        int count = pass == HEAT ? tile->hot : pass == RISE ? tile->smoke : tile->mobile;
+        if (count && !sim_marked(&w->blocked, i))
+            return true;
+    }
+    return false;
+}
+
 static void sweep(World *w, enum Pass pass, bool full) {
-    sim_clear_scratch(w, w->visited, sizeof *w->visited);
+    // Pressure shares the fall marks. Only submerged ceilings can start a search.
+    if (pass != PRESSURE)
+        sim_clear_visits(w);
     TileSet sources = pass == HEAT && !full ? wood_spread_sources(w) : (TileSet){0};
-    for (int line = 0; line < ROOM_H; ++line) {
-        int y = pass == RISE ? line : ROOM_H - 1 - line;
-        scan_row(w, y, pass, full, pass == HEAT ? &sources : NULL);
-        if (pass == FALL)
-            scan_row(w, y, SPREAD, full, NULL);
+    for (int band = 0; band < ROWS; ++band) {
+        int row = pass == RISE ? band : ROWS - 1 - band;
+        if (!full && !has_source(w, row, pass))
+            continue;
+        for (int line = 0; line < TILE; ++line) {
+            int y = row * TILE + (pass == RISE ? line : TILE - 1 - line);
+            if (pass == PRESSURE && !y)
+                break;
+            scan_row(w, y, pass, full, pass == HEAT ? &sources : NULL);
+            if (pass == FALL)
+                scan_row(w, y, SPREAD, full, NULL);
+        }
     }
 }
 
@@ -1287,9 +1310,7 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     memset(w->next, 0, sizeof w->next);
     sweep(w, FALL, full_scan);
     memcpy(w->dirty, w->next, sizeof w->dirty);
-    // Pressure shares the fall marks. Only submerged ceilings can start a search.
-    for (int y = ROOM_H - 1; y > 0; --y)
-        scan_row(w, y, PRESSURE, full_scan, NULL);
+    sweep(w, PRESSURE, full_scan);
     sweep(w, RISE, full_scan);
     sweep(w, HEAT, full_scan);
     if (w->rigid && !rigid_step(w))

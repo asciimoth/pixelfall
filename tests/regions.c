@@ -152,6 +152,7 @@ int main(void) {
                    sim_at(away, 400, 28) == ROCK);
             const World *resident = regions_page(b, -60 * TILE, -18 * TILE);
             assert(!memcmp(away->cells, resident->cells, CELLS));
+            assert(!memcmp(away->wall, resident->wall, CELLS));
             assert(rigid_stats(away).masks == rigid_stats(resident).masks);
         }
         if (i == 651)

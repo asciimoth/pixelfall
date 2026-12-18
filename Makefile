@@ -6,7 +6,7 @@ WARNINGS := -std=c17 -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -Isrc
 RIGID_FLAGS = -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
-CORE := src/regions.c src/texture.c src/rigid.c src/particle.c src/hourglass.c src/frame.c src/sim.c src/player.c src/session.c
+CORE := src/regions.c src/texture.c src/rigid.c src/particle.c src/hourglass.c src/frame.c src/sim.c src/player.c src/session.c src/checkpoint.c
 APP := src/main.c src/view.c src/hourglass_view.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))

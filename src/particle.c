@@ -48,12 +48,21 @@ static bool deposit(World *w, const Drop *d, int x, int y) {
 
 static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
+enum Mark {
+    VISITED = 1,
+    EXCHANGE = 2,
+    FILL_WATER = 4,
+    OPEN_WATER = 8,
+    OPEN_OIL = 16,
+    OPEN_LIQUID = OPEN_WATER | OPEN_OIL
+};
+
 // Batch contiguous material covered by the new mask. These cells seed one
 // pressure search, even if a wide beam pushes hundreds of cells at once.
 static int covered(World *w, int x, int y, uint8_t material) {
     int start = y * ROOM_W + x;
     w->component[0] = start;
-    w->visited[start] = 1;
+    sim_visit(w, start, VISITED);
     int count = 1;
     for (int i = 0; i < count; ++i) {
         int pos = w->component[i];
@@ -61,10 +70,10 @@ static int covered(World *w, int x, int y, uint8_t material) {
             int a = pos % ROOM_W + dx[k], b = pos / ROOM_W + dy[k];
             int q = b * ROOM_W + a;
             if ((unsigned)a < ROOM_W && (unsigned)b < ROOM_H && !sim_blocked(w, a, b) &&
-                !w->visited[q] &&
+                !(w->visited[q] & VISITED) &&
                 sim_physics(w->cells[sim_tile(a, b)][sim_index(a, b)]) == sim_physics(material) &&
                 rigid_same_piece(w, start, q)) {
-                w->visited[q] = 1;
+                sim_visit(w, q, VISITED);
                 w->component[count++] = q;
             }
         }
@@ -73,7 +82,6 @@ static int covered(World *w, int x, int y, uint8_t material) {
 }
 
 enum Search { POOL, CAVITY, RETRY };
-enum Mark { VISITED = 1, EXCHANGE, FILL_WATER };
 
 static int search_position(const World *w, int count, int i) {
     return i < count ? w->component[i] : w->component[CELLS - 1 - (i - count)];
@@ -95,7 +103,7 @@ static void settle_layers(World *w, int count, int surface, int rows[ROOM_H], ui
     int blood = 0;
     for (int i = 0; i < count + surface; ++i) {
         int pos = search_position(w, count, i);
-        if (w->visited[pos] != EXCHANGE)
+        if (!(w->visited[pos] & EXCHANGE))
             continue;
         int x = pos % ROOM_W, y = pos / ROOM_W;
         uint8_t unit = rows[y] ? material : other;
@@ -107,18 +115,45 @@ static void settle_layers(World *w, int count, int surface, int rows[ROOM_H], ui
         if (sim_physics(old) == unit)
             continue;
         if (unit == WATER)
-            w->visited[pos] = FILL_WATER;
-        else
+            w->visited[pos] = VISITED | FILL_WATER | OPEN_WATER;
+        else {
+            w->visited[pos] = VISITED | OPEN_OIL;
             blood += old == BLOOD;
+        }
         sim_write(w, x, y, unit);
     }
     for (int i = 0; blood && i < count + surface; ++i) {
         int pos = search_position(w, count, i);
-        if (w->visited[pos] == FILL_WATER) {
+        if (w->visited[pos] & FILL_WATER) {
             sim_write(w, pos % ROOM_W, pos / ROOM_W, BLOOD);
             --blood;
         }
     }
+}
+
+// Liquid outside the final masks stays traversable during displacement.
+// The visited bit lasts for one search. Remember the liquid until the next
+// scratch reset, updating its class on exchange in settle_layers.
+static inline void enqueue_open(World *w, int pos, int *count, int other, int rows[ROOM_H],
+                                bool *mixed) {
+    uint8_t mark = w->visited[pos];
+    if (mark & VISITED)
+        return;
+    if (mark & other) {
+        ++rows[pos / ROOM_W];
+        *mixed = true;
+        mark |= EXCHANGE;
+    }
+    w->visited[pos] = mark | VISITED;
+    w->component[(*count)++] = pos;
+}
+
+static inline void expand_open(World *w, int pos, int *count, int other, int rows[ROOM_H],
+                               bool *mixed) {
+    enqueue_open(w, pos - ROOM_W, count, other, rows, mixed);
+    enqueue_open(w, pos - 1, count, other, rows, mixed);
+    enqueue_open(w, pos + 1, count, other, rows, mixed);
+    enqueue_open(w, pos + ROOM_W, count, other, rows, mixed);
 }
 
 // Search from the first n positions in up, left, right, down order.
@@ -129,17 +164,34 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
     int count = n, surface = 0;
     int head = 0, layer = 0;
     uint8_t kind = sim_physics(material);
+    int other = search == POOL ? (kind == WATER ? OPEN_OIL : OPEN_WATER) : 0;
     int rows[ROOM_H] = {0};
     bool mixed = false;
     while (units && (head < count || layer < surface)) {
         int pos = head < count ? w->component[head++] : w->component[CELLS - 1 - layer++];
-        bool covered_now = w->rigid && rigid_at_for(w, pos % ROOM_W, pos / ROOM_W, material);
+        // Sand also collides with background props. Only liquid can reuse
+        // these classifications. A nonzero neighbor is open or already seen.
+        bool outside = kind != GRAIN && (w->visited[pos] & OPEN_LIQUID);
+        if (outside && pos >= ROOM_W && pos < CELLS - ROOM_W && pos % ROOM_W &&
+            pos % ROOM_W != ROOM_W - 1) {
+            uint8_t up = w->visited[pos - ROOM_W], left = w->visited[pos - 1];
+            uint8_t right = w->visited[pos + 1], down = w->visited[pos + ROOM_W];
+            if (up && left && right && down) {
+                if ((up | left | right | down) & other)
+                    expand_open(w, pos, &count, other, rows, &mixed);
+                else
+                    expand_open(w, pos, &count, 0, rows, &mixed);
+                continue;
+            }
+        }
+        bool covered_now =
+            !outside && w->rigid && rigid_at_for(w, pos % ROOM_W, pos / ROOM_W, material);
         for (int k = 0; k < 4 && units; ++k) {
             int x = pos % ROOM_W + dx[k], y = pos / ROOM_W + dy[k];
             if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H || sim_blocked(w, x, y))
                 continue;
             int q = y * ROOM_W + x;
-            if (w->visited[q])
+            if (w->visited[q] & VISITED)
                 continue;
             // Initial displacement stays on the leading face. A queued
             // drop inside a piece can search through its interior, even
@@ -147,6 +199,10 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
             if (covered_now && rigid_blocks_wake(w, x, y, material) &&
                 !(search == RETRY && rigid_same_piece(w, pos, q)))
                 continue;
+            if (kind != GRAIN && (w->visited[q] & OPEN_LIQUID)) {
+                enqueue_open(w, q, &count, other, rows, &mixed);
+                continue;
+            }
             uint8_t cell = sim_at_for(w, x, y, material);
             if (cell == AIR) {
                 --units;
@@ -176,12 +232,15 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
                     continue;
                 w->component[count++] = q;
             }
-            w->visited[q] = VISITED;
+            int mark = VISITED;
+            if (sim_is_liquid(cell))
+                mark |= cell == OIL ? OPEN_OIL : OPEN_WATER;
             if (search == POOL && sim_physics(cell) != kind) {
                 mixed |= cell != AIR;
-                w->visited[q] = EXCHANGE;
+                mark |= EXCHANGE;
                 ++rows[y];
             }
+            sim_visit(w, q, mark);
         }
     }
     // Later landings only consume air. Cache sealed cavities for this pass.
@@ -190,7 +249,7 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
     if (search == POOL && mixed && n > units)
         settle_layers(w, count, surface, rows, kind, n - units);
     for (int i = 0; i < count; ++i)
-        w->visited[w->component[i]] = 0;
+        w->visited[w->component[i]] &= OPEN_LIQUID;
     for (int i = 0; i < surface; ++i)
         w->visited[w->component[CELLS - 1 - i]] = 0;
     return units;
@@ -198,16 +257,16 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
 
 static bool relocate(World *w, const Drop *d) {
     int pos = d->y * ROOM_W + d->x;
-    if (w->visited[pos])
+    if (w->visited[pos] & VISITED)
         return false;
     w->component[0] = pos;
-    w->visited[pos] = 1;
+    sim_visit(w, pos, VISITED);
     // Prefer an outlet on the struck face before crossing the interior.
     // Otherwise a partly submerged beam can send a drop onto its dry top.
     if (w->rigid && rigid_at_for(w, d->x, d->y, d->material)) {
         if (!spread(w, 1, 1, d->material, CAVITY))
             return true;
-        w->visited[pos] = 1;
+        sim_visit(w, pos, VISITED);
     }
     return spread(w, 1, 1, d->material, RETRY) == 0;
 }
@@ -221,7 +280,7 @@ bool particle_displace(World *w, Particles *p, int x, int y) {
     // An isolated pocket may push through other loose material.
     if (left) {
         for (int i = 0; i < n; ++i)
-            w->visited[w->component[i]] = 1;
+            sim_visit(w, w->component[i], VISITED);
         left = spread(w, n, left, c, CAVITY);
     }
     for (int i = n - 1; i >= 0; --i) {
@@ -284,7 +343,7 @@ static bool advance(World *w, Drop *d) {
 void particle_step(World *w, Particles *p, int n) {
     if (!n)
         return;
-    sim_clear_scratch(w, w->visited, sizeof *w->visited);
+    sim_clear_visits(w);
     int kept = 0;
     for (int i = 0; i < n; ++i)
         if (sim_blocked(w, p->items[i].x, p->items[i].y) || !advance(w, &p->items[i]))

@@ -1,4 +1,5 @@
 #include "regions.h"
+#include "checkpoint.h"
 #include "player.h"
 
 #include <stdlib.h>
@@ -8,18 +9,13 @@ _Static_assert(VIEW_W == STATION_W && VIEW_H == STATION_H, "scripted stations us
 
 enum { PAGE_COLS = STATION_W / TILE, PAGE_ROWS = STATION_H / TILE };
 
-typedef struct {
-    Grid cells, wall;
-    uint64_t seed, tick, digest;
-    size_t size;
-    uint8_t solver[];
-} ColdPage;
-
 typedef struct Page {
     Position origin; // global top left tile
     struct Page *next;
     World *world;
-    ColdPage *cold;
+    uint8_t *cold;
+    size_t cold_size;
+    uint64_t seed, frozen_digest;
     WorkSet wanted;
     uint64_t until;
     bool room;
@@ -124,23 +120,12 @@ void regions_configure(Session *s, bool resident, RegionObserver observe, void *
 // tick is the revision. It stops with all timers, drops and pending reactions.
 static bool store(Page *p) {
     World *w = p->world;
-    size_t size = rigid_checkpoint_size(w);
-    if ((w->rigid && !size) || size > SIZE_MAX - sizeof(ColdPage))
+    // Local storage has no transport size limit.
+    p->cold = checkpoint_encode(w, SIZE_MAX, &p->cold_size);
+    if (!p->cold)
         return false;
-    ColdPage *c = malloc(sizeof *c + size);
-    if (!c)
-        return false;
-    if (size && !rigid_encode(w, c->solver, size)) {
-        free(c);
-        return false;
-    }
-    memcpy(c->cells, w->cells, CELLS);
-    memcpy(c->wall, w->wall, CELLS);
-    c->size = size;
-    c->tick = w->tick;
-    c->digest = w->digest;
-    c->seed = w->seed;
-    p->cold = c;
+    p->seed = w->seed;
+    p->frozen_digest = w->digest;
     release(p);
     return true;
 }
@@ -148,23 +133,20 @@ static bool store(Page *p) {
 static bool load(Regions *r, Page *p) {
     if (p->world)
         return true;
-    ColdPage *c = p->cold;
     if (r->observe)
         r->observe(r->context, PAGE_LOAD);
-    World *w = calloc(1, sizeof *w);
+    World *w = checkpoint_decode(p->cold, p->cold_size, p->seed, 0, false);
     if (!w)
         return false;
-    memcpy(w->cells, c->cells, CELLS);
-    if (!sim_restore(w, c->seed, c->tick) || (c->size && !rigid_decode(w, c->solver, c->size)) ||
-        w->digest != c->digest) {
+    if (w->digest != p->frozen_digest) {
         rigid_close(w);
         free(w);
         return false;
     }
-    memcpy(w->wall, c->wall, CELLS);
     p->world = w;
-    free(c);
+    free(p->cold);
     p->cold = NULL;
+    p->cold_size = 0;
     ++r->stats.loaded;
     return true;
 }
@@ -220,7 +202,7 @@ static void commit(Session *s) {
     root->active = 0;
     for (Page *p = r->pages; p; p = p->next) {
         hash = key_hash(hash, p->origin);
-        hash = sim_mix(sim_mix(hash, p->until), p->world ? p->world->digest : p->cold->digest);
+        hash = sim_mix(sim_mix(hash, p->until), p->world ? p->world->digest : p->frozen_digest);
         if (p->until >= root->tick)
             root->active += p->world->active;
     }
@@ -272,7 +254,7 @@ bool regions_open(Session *s, Route route) {
     for (Page *p = r->pages; p; p = p->next)
         sim_commit(p->world, false);
     uint64_t seed = s->world.seed;
-    memset(&s->world, 0, sizeof s->world);
+    memset(&s->world, 0, offsetof(World, component));
     s->world.seed = seed;
     for (int x = 0; x < STATION_W; ++x)
         sim_write(&s->world, x, WALKWAY, ROCK);
@@ -535,12 +517,13 @@ void regions_draw(const Session *s, Snapshot *v, const Frame *frame) {
     // Only rasterize visible pages. Picking is disabled in these read-only
     // traces, so only materials and texels need to survive in the view ring.
     Snapshot *scratch = &r->scratch;
+    TileSet visible = {0};
+    sim_include(&visible, (TileRect){0, 0, PAGE_COLS, PAGE_ROWS});
     for (Page *p = r->pages; p; p = p->next) {
         int left = p->origin.x - camera.x, top = p->origin.y - camera.y;
         if (!p->world || abs(left) >= PAGE_COLS || abs(top) >= PAGE_ROWS)
             continue;
-        memcpy(scratch->cells, p->world->cells, CELLS);
-        rigid_draw(p->world, scratch->cells, &scratch->overlay);
+        rigid_refresh(p->world, scratch->cells, &scratch->overlay, &visible);
         for (int i = 0; i < PAGE_COLS * PAGE_ROWS; ++i) {
             int t = i / PAGE_COLS * COLS + i % PAGE_COLS;
             int x = left + i % PAGE_COLS, y = top + i / PAGE_COLS;

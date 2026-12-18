@@ -127,6 +127,21 @@ typedef struct {
     WorkSet written[CELLS / TILE];
 } SimWork;
 
+// Track contiguous parts of row-major scratch arrays written since the last reset.
+enum { BLOCK_CELLS = 256, BLOCK_WORDS = (CELLS / BLOCK_CELLS + 63) / 64 };
+_Static_assert(CELLS % BLOCK_CELLS == 0, "scratch must contain whole blocks");
+typedef struct {
+    WorkSet words[BLOCK_WORDS];
+} ScratchBlocks;
+
+static inline void sim_touch(ScratchBlocks *blocks, int pos) {
+    int block = pos / BLOCK_CELLS;
+    work_add(&blocks->words[block / 64], block % 64);
+}
+
+// Reset touched blocks of a zero-initialized CELLS array with stride bytes per entry.
+void sim_clear_blocks(ScratchBlocks *blocks, void *entries, size_t stride);
+
 typedef struct Rigid Rigid;
 typedef struct {
     unsigned added, converted, removed, ejected, landed, spills;
@@ -137,7 +152,7 @@ typedef struct {
 typedef struct {
     Grid cells;
     Grid wall; // Presentation-only palette indices for rock and grid wood, zero for plain cells.
-    Input previous[PLAYERS]; // Previous frame for cosmetic brush strokes only.
+    Input previous[PLAYERS]; // Completed frame for brush continuity and checkpoints.
     Rigid *rigid;            // optional, never shallow copy a world with a solver
     TileSet prop_tiles;      // Tiles covered by either layer of the current prop map.
     Transfers transfers;     // this tick, excluding movement and timer decrements
@@ -152,9 +167,15 @@ typedef struct {
     SimWork work; // Per-tick diagnostics. Count distinct writes and scan visits separately.
     DirtySpan dirty[ROOM_H], next[ROOM_H];
     TileSet last_props;
+    TileSet redraw; // Material or wall changes accumulated until the next view publication.
+    ScratchBlocks visits;
     uint8_t visited[CELLS];
+    // Write before read. Initialization and checkpoint installation omit this trailing queue.
     int component[CELLS];
 } World;
+
+_Static_assert(offsetof(World, component) + CELLS * sizeof(int) == sizeof(World),
+               "initialization and restore skip only the trailing flood queue");
 
 // Number stations from the original terrain so extending the map doesn't
 // change the random drag and splash samples there. Standalone stations
@@ -172,8 +193,15 @@ static inline bool sim_blocked(const World *w, int x, int y) {
     return sim_marked(&w->blocked, sim_tile(x, y));
 }
 
-// Reset a row-major array of CELLS scratch entries in the open tiles.
-void sim_clear_scratch(const World *w, void *entries, size_t stride);
+static inline void sim_visit(World *w, int pos, uint8_t mark) {
+    sim_touch(&w->visits, pos);
+    w->visited[pos] = mark;
+}
+
+static inline void sim_clear_visits(World *w) {
+    sim_clear_blocks(&w->visits, w->visited, sizeof *w->visited);
+}
+
 // Start of the fixed simulation footprint before adding guard columns.
 int sim_view_left(const Player *player);
 // Active tiles for the completed tick, including grace and transfers.

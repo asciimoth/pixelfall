@@ -18,6 +18,39 @@ int main(void) {
     assert(sim_step(w, &(Frame){.tick = 1}, false));
     assert(CELL(w, 64, 63) == OIL && CELL(w, 64, 64) == WATER);
 
+    // A full tile of oil resting on water needs no scan. Open the first
+    // diagonal outlet across the seam, then put heavier liquid in the oil.
+    memset(w->cells, AIR, CELLS);
+    for (int y = 0; y <= TILE; ++y) {
+        for (int x = 0; x < TILE; ++x)
+            CELL(w, x, y) = y == TILE ? WATER : OIL;
+        CELL(w, TILE, y) = ROCK;
+    }
+    for (int x = 0; x <= TILE; ++x)
+        CELL(w, x, TILE + 1) = ROCK;
+    assert(sim_restore(w, 1, 0));
+    *other = *w;
+    for (int t = 1; t <= 3; ++t) {
+        if (t == 2) {
+            // Smoke allows a diagonal fall without letting the water
+            // spread sideways into the opening on the previous row.
+            sim_write(w, TILE, TILE, NEW_SMOKE);
+            sim_write(other, TILE, TILE, NEW_SMOKE);
+        }
+        if (t == 3) {
+            sim_write(w, 20, 10, BLOOD);
+            sim_write(other, 20, 10, BLOOD);
+        }
+        Frame f = {.tick = t};
+        assert(sim_step(w, &f, false) && sim_step(other, &f, true));
+        assert(w->digest == other->digest);
+        if (t == 1)
+            assert(!sim_marked(&w->work.scanned, 0));
+        if (t == 2)
+            assert(CELL(w, TILE, TILE) == OIL);
+    }
+    assert(CELL(w, 20, 11) == BLOOD);
+
     // Two overlapping blasts reach the same fuel across the tile corner.
     // The next two charges must fire on successive ticks, even after a join.
     memset(w->cells, 0, CELLS);

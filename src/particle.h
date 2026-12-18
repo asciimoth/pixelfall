@@ -23,7 +23,9 @@ bool particle_bleed(World *w, Particles *p, int slot);
 bool particle_eject(World *w, Particles *p, int x, int y, Drop launch);
 // Move the connected patch of the same liquid or sand under final rigid coverage
 // at (x,y) to nearby air. A sealed cavity queues it for retry. Borrows
-// component and zeroed visited scratch. False if the retry queue fills.
+// component and visited scratch. Call sim_clear_visits before the first
+// displacement and after any intervening edits to cells or masks.
+// False if the retry queue fills.
 bool particle_displace(World *w, Particles *p, int x, int y);
 // Advance only the first n (pre-step) drops, 0 <= n <= count. Borrows the
 // world's visited and component scratch. Compaction preserves ID order.
