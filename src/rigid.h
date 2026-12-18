@@ -129,19 +129,21 @@ void rigid_update_cell(World *w, int x, int y, uint8_t cell);
 // Include swept prop bounds and suspend bodies outside the resulting tiles.
 // cuts marks tiles where an edit can detach a rooted tree this tick.
 void rigid_activate(World *w, TileSet *active, const TileSet *cuts);
-// Repair cut masks before the cell passes, then couple and advance once.
-// Failure (capacity exceeded) stops the session before publication.
 void rigid_begin(World *w);
+// Sync character bodies and repair cut masks before kicks and cell passes.
+// Failure stops the session before publication.
 bool rigid_prepare(World *w, const Frame *frame);
 // Kick from a spawned player slot, using the prepared prop coverage if present.
-// False on solver setup, fracture or particle storage failure.
+// False on fracture or particle storage failure.
 bool rigid_kick(World *w, int slot, bool facing_left);
-// Launch one drop from a damaged player. False on solver setup or particle storage failure.
+// Launch one drop from a damaged player. False on particle storage failure.
 bool rigid_bleed(World *w, int slot);
-bool rigid_step(World *w);
-// After all players move, resolve strong contacts and hard landings (one bit
-// per player slot). False on contact capacity or fracture failure.
-bool rigid_impacts(World *w, unsigned landings);
+// Apply movement forces, solve all contacts and publish the resulting player poses.
+// False on contact capacity or material transfer failure.
+bool rigid_step(World *w, const Frame *frame);
+// After all players move, resolve strong contacts and hard landings.
+// False on contact capacity or fracture failure.
+bool rigid_impacts(World *w);
 // Hash the solver, masks, particles and remaining deterministic rigid state.
 uint64_t rigid_digest(const World *w);
 

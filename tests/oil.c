@@ -1,4 +1,5 @@
 #include "sim.h"
+#include "rigid.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -69,7 +70,12 @@ int main(void) {
     assert(CELL(w, 64, 64) == OIL && CELL(w, 62, 65) == ROCK);
     memcpy(other->cells, w->cells, CELLS);
     memcpy(other->players, w->players, sizeof w->players);
-    assert(sim_restore(other, w->seed, w->tick) && other->digest == w->digest);
+    assert(sim_restore(other, w->seed, w->tick));
+    size_t size = rigid_checkpoint_size(w);
+    uint8_t *data = malloc(size);
+    assert(data && rigid_encode(w, data, size) && rigid_decode(other, data, size));
+    free(data);
+    assert(other->digest == w->digest);
     for (int t = 2; t <= 4; ++t) {
         Frame f = {.tick = t};
         assert(sim_step(w, &f, false) && sim_step(other, &f, true));
@@ -80,17 +86,22 @@ int main(void) {
         assert((CELL(w, 72, 64) == ROCK) == (t < 4));
     }
     // Slot order permits pouring and lighting the same oil before it falls.
+    rigid_close(w);
+    rigid_close(other);
     sim_init(w, 1);
     Frame edits = {1, {{0, 0, POUR_OIL, 1, 0, 0}, {0, 0, IGNITE, 1, 0, 0}}};
     assert(sim_step(w, &edits, false) && CELL(w, 0, 0) == FUSE);
     assert(sim_step(w, &(Frame){.tick = 2}, false) && CELL(w, 0, 0) >= FIRE);
 
     // The queue can hold every cell, including both room edges.
+    rigid_close(w);
+    memset(w->players, 0, sizeof w->players);
     memset(w->cells, FUSE, CELLS);
     assert(sim_restore(w, 1, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
     for (int t = 0; t < TILES; ++t)
         assert(!w->tiles[t].fuses && w->tiles[t].hot == TILE * TILE);
+    rigid_close(w);
     free(other);
     free(w);
     return 0;

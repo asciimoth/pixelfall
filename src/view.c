@@ -1,4 +1,5 @@
 #include "view.h"
+#include "player.h"
 #include "rigid.h"
 #include "texture.h"
 
@@ -628,9 +629,12 @@ static bool placement_blocked(View *v, const Picture *s, PropShape shape) {
     bool blocked = false;
     for (int y = b.y; y < b.y + b.height; ++y)
         for (int x = b.x; x < b.x + b.width; ++x) {
-            if (!rigid_filled(shape, x - b.x, y - b.y) || sample(s, x, y).airborne ||
-                (shape.background && sample(s, x, y).foreground) ||
-                rigid_can_place(shape, pixel(s, x, y)))
+            if (!rigid_filled(shape, x - b.x, y - b.y))
+                continue;
+            bool occupied = !shape.background && player_occupies(s->players, x, y);
+            if (!occupied &&
+                (sample(s, x, y).airborne || (shape.background && sample(s, x, y).foreground) ||
+                 rigid_can_place(shape, pixel(s, x, y))))
                 continue;
             blocked = true;
             if ((unsigned)(x - v->camera.left) >= VIEW_W || (unsigned)(y - v->camera.top) >= VIEW_H)
@@ -752,17 +756,51 @@ static void cursor(SDL_Renderer *r, Input in, int slot, bool automated, Camera c
     SDL_RenderDebugText(r, left, top, label);
 }
 
+// The wand sits in the front hand. Tuck it away when another player's
+// face is in reach, and raise it clear of the boot during a kick.
+static void wand(SDL_Renderer *r, const Picture *s, int slot, int x, int y, bool left, bool raised,
+                 uint32_t suit) {
+    const Player *p = &s->players[slot];
+    int side = left ? -1 : 1;
+    for (int i = 0; i < PLAYERS; ++i) {
+        const Player *other = &s->players[i];
+        int ahead = side * (other->x - p->x);
+        if (other->spawned && ahead > 0 && ahead < (PLAYER_W + 3) * SUBCELL &&
+            abs(other->y - p->y) < PLAYER_H * SUBCELL)
+            return;
+    }
+    int hand = x + (left ? 0 : PLAYER_W - 1);
+    // Draw individual pixels so the shaft stays one cell wide at any scale.
+    int length = raised ? 6 : 4;
+    for (int j = 0; j < length; ++j) {
+        int u = hand + side * (raised ? (j + 1) / 2 : j);
+        int v = y + 7 - j;
+        color(r, 0x171128);
+        SDL_RenderPoint(r, u + side, v);
+        color(r, j == 0 || j == length - 1 ? 0xffbd52 : 0xc57c4c);
+        SDL_RenderPoint(r, u, v);
+    }
+    int tip = hand + side * (raised ? 3 : 4);
+    int top = y + 7 - length;
+    color(r, suit);
+    SDL_RenderPoint(r, tip - side, top);
+    SDL_RenderPoint(r, tip, top + 1);
+    color(r, 0xffffd9);
+    SDL_RenderPoint(r, tip, top);
+    if (s->frame.tick % 48 < 6)
+        SDL_RenderPoint(r, tip + side, top - 1);
+}
+
 static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Camera camera) {
     const Player *p = &s->players[slot];
     int x = p->x / SUBCELL - camera.left, y = p->y / SUBCELL - camera.top + TOP;
-    uint8_t move = s->frame.slots[slot].controls;
-    int stride = (move & (WALK_LEFT | WALK_RIGHT)) && (s->frame.tick / 6) % 2;
+    uint64_t tick = s->frame.tick;
     uint32_t suit = p->burning ? 0xff693b : players[slot];
 
     // Keep the local marker on screen even when hovering at the ceiling.
     if (local) {
         int side = y < TOP + 8 ? 1 : -1;
-        int tip = side > 0 ? y + PLAYER_H + 5 : y - 3;
+        int tip = side > 0 ? y + PLAYER_H + 5 : y - 6;
         color(r, 0x10162c);
         for (int i = 0; i < 3; ++i)
             SDL_RenderFillRect(r, &(SDL_FRect){x + 1 - i, tip + side * i - 1, 4 + i * 2, 3});
@@ -772,25 +810,68 @@ static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Came
     }
 
     KickPose kick = local && s->preview ? s->preview->kick : s->kicks[slot];
-    int reach = kick.ticks_left > KICK_POSE_TICKS / 2 ? 4 : 2;
-    int boot = kick.facing_left ? x - reach : x + PLAYER_W - 2;
-    color(r, 0x10162c);
+    bool left = kick.ticks_left ? kick.facing_left : p->facing_left;
+    bool thrown = abs(p->vx) > PLAYER_SPEED;
+    bool walking = p->grounded && p->vx && !p->flying && !thrown && !kick.ticks_left;
+    int stride = walking ? (int[]){1, 0, -1, 0}[(tick / 4) % 4] : 0;
+    int lean = stride != 0;
+    if (thrown)
+        lean = (p->vx < 0) == left ? -1 : 1;
     if (kick.ticks_left)
-        SDL_RenderFillRect(r, &(SDL_FRect){boot - 1, y + 6, reach + 4, 4});
-    SDL_RenderFillRect(r, &(SDL_FRect){x - 1, y - 1, PLAYER_W + 2, PLAYER_H + 1});
-    color(r, suit);
-    SDL_RenderFillRect(r, &(SDL_FRect){x, y, PLAYER_W, 5});
-    SDL_RenderFillRect(r, &(SDL_FRect){x + 1, y + 5, 4, 3});
-    SDL_RenderFillRect(r, &(SDL_FRect){x, y + 8, 2, 2 - stride});
-    SDL_RenderFillRect(r, &(SDL_FRect){x + 4, y + 8, 2, p->grounded ? 2 : 1 + stride});
-    if (kick.ticks_left)
-        SDL_RenderFillRect(r, &(SDL_FRect){boot, y + 7, reach + 2, 2});
-    color(r, 0x10162c);
-    SDL_RenderFillRect(r, &(SDL_FRect){x + 1, y + 2, 4, 2});
-    color(r, 0xffffff);
-    SDL_RenderPoint(r, x + (p->facing_left ? 1 : 4), y + 2);
+        lean = -1;
+
+    // Each row faces right. Mirror about the center of the six-cell body.
+    static const char robes[][12] = {
+        "  ####     ", " #++++###  ", " #g#d++h+# ", "  #d++++++#", "  #dv####d#", "  #dv#w#w##",
+        "   #d####g#", "  #++g+wg# ", " #+dvvggv# ", "#dv#vvgvd# ", "#v#dvvgv#g ", " #d++g++d# ",
+    };
+    uint32_t shade = ((suit >> 1) & 0x7f7f7f) + 0x100d28;
+    static const char symbols[] = "#+dvgwh";
+    const uint32_t inks[] = {
+        0x171128, suit, shade, 0x814598, 0xffbd52, 0xffffd9, blend(suit, 0xffffff, 1, 2)};
+    // Boots tuck up during a stride. A kick keeps its original direction
+    // even when the player turns before the animation finishes.
+    for (int foot = 0; foot < 2; ++foot) {
+        bool kicking = foot && kick.ticks_left;
+        int reach = kicking ? (kick.ticks_left > KICK_POSE_TICKS / 2 ? 6 : 4) : 0;
+        int toe = (foot ? 4 + stride : -stride) + reach;
+        int lift = kicking || (foot && !p->grounded);
+        if (walking && !stride)
+            lift = foot == (int)((tick / 8) % 2);
+        int bx = x + (left ? PLAYER_W - toe - 2 : toe);
+        color(r, 0x171128);
+        SDL_RenderFillRect(r, &(SDL_FRect){bx - (left ? 0 : reach), y + 8 - lift, 2 + reach, 2});
+        if (kicking) {
+            color(r, 0xffbd52);
+            SDL_RenderFillRect(r, &(SDL_FRect){bx, y + 7, 2, 1});
+            color(r, 0xffffd9);
+            SDL_RenderPoint(r, bx + (left ? -1 : 2), y + 6);
+        } else {
+            color(r, 0xa46456);
+            SDL_RenderPoint(r, bx + !left, y + 9 - lift);
+        }
+    }
+    for (int row = 0; row < (int)SDL_arraysize(robes); ++row)
+        for (int col = 0; robes[row][col]; ++col) {
+            char ink = robes[row][col];
+            if (ink == ' ')
+                continue;
+            int u = col - 4;
+            int v = row - 3;
+            if (row < 7)
+                u += lean;
+            if (col < 4 && row >= 7) {
+                if ((tick / 8) % 2)
+                    --v;
+                if (walking || thrown || p->vy > PLAYER_SPEED)
+                    --v;
+            }
+            color(r, inks[SDL_strchr(symbols, ink) - symbols]);
+            SDL_RenderPoint(r, x + (left ? PLAYER_W - 1 - u : u), y + v);
+        }
+    wand(r, s, slot, x, y, left, kick.ticks_left || thrown || p->vy < -PLAYER_SPEED, suit);
     if (p->flying && !p->grounded) {
-        // Short thruster trails distinguish hovering players in a replay.
+        // Short magic trails distinguish hovering players in a replay.
         int length = 1 + (s->frame.tick / 4) % 2;
         color(r, suit);
         SDL_RenderFillRect(r, &(SDL_FRect){x, y + 11, 1, length});
@@ -1162,11 +1243,11 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
         !SDL_RenderClear(r) || !SDL_RenderTexture(r, v->texture, NULL, &room))
         return false;
     SDL_SetRenderClipRect(r, &(SDL_Rect){0, TOP, VIEW_W, VIEW_H});
-    // Draw the local suit last when players share a cell.
+    // Draw the local character last where the cloaks overlap.
     for (int i = 0; i < PLAYERS; ++i)
-        if (i != stats->slot && s->frame.slots[i].radius && s->players[i].spawned)
+        if (i != stats->slot && s->players[i].spawned)
             avatar(r, s, i, false, v->camera);
-    if (stats->slot >= 0 && s->frame.slots[stats->slot].radius && s->players[stats->slot].spawned)
+    if (stats->slot >= 0 && s->players[stats->slot].spawned)
         avatar(r, s, stats->slot, true, v->camera);
     for (int i = 0; i < PLAYERS; ++i) {
         Input sample = s->frame.slots[i];

@@ -20,7 +20,7 @@ static void retry_movement(Session *host, TestStream *peer) {
         const Player *p = &v->players[1];
         assert(session_view(host, UINT64_MAX)->frame.slots[1].action == (t == 1));
         assert((v->frame.slots[1].controls & MOVEMENT) == toggle.controls);
-        assert(p->flying && p->vy == (t <= 4 ? -24 : t == 5 ? 24 : 0));
+        assert(p->flying && p->vy == (t == 1 || t == 5 ? -12 : t <= 4 ? -24 : 0));
     }
 }
 
@@ -29,6 +29,7 @@ int main(void) {
     TestStream *peer = calloc(1, sizeof *peer);
     assert(host && peer);
     retry_movement(host, peer);
+    session_close(host);
     memset(peer, 0, sizeof *peer);
     session_init(host, ROOM_SEED);
     Input cut = {260, SURFACE_Y + 128, CUT, 1, 1, 0};
@@ -56,6 +57,7 @@ int main(void) {
     assert(peer->client.state.frame.tick == 6);
     assert(session_view(host, 7)->frame.tick == 5 && session_view(host, 8)->frame.tick == 6);
     free(peer);
+    session_close(host);
     free(host);
     return 0;
 }

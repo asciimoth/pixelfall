@@ -339,6 +339,8 @@ static void travel(Session *s, TestStream *link) {
     assert(x_at(w, 0) < -740);
     assert(y_at(frontier_world(s, 1), 1) > ROOM_H + 700);
     assert(rigid_stats(w).bodies);
+    for (int i = 0; i < 2; ++i)
+        step(s, 0, (Input){.radius = 1});
     int x = x_at(w, 0);
     step(s, 0, (Input){x, 460, BUILD_ROCK, 4, 1, 0});
     assert(sim_at(w, x - w->origin.x, 460 - w->origin.y) == ROCK);

@@ -397,7 +397,8 @@ static void rescue(World *w, Player *p) {
         }
     if (!trapped)
         return;
-    p->vy = 0;
+    p->vx = p->vy = 0;
+    p->grounded = false;
     if (relocate(w, p, false))
         return;
     if (live && relocate(w, p, true)) {

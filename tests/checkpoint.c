@@ -247,8 +247,18 @@ static void body_mapping(const World *source) {
     memcpy(staged->players, source->players, sizeof staged->players);
     assert(sim_resume(staged, source->seed, source->tick, source->activity));
 
-    // The rigid header and grip records precede the fixed-width tile records.
-    enum { FIRST_TILE = 44 + 10 * PLAYERS, TILE_BYTES = 9 + 8 * TILE };
+    // The rigid header, grips and player body IDs precede the fixed-width tile records.
+    enum {
+        FIRST_PLAYER = 44 + 10 * PLAYERS,
+        FIRST_TILE = FIRST_PLAYER + 8 * PLAYERS,
+        TILE_BYTES = 9 + 8 * TILE
+    };
+    uint8_t *player = data + FIRST_PLAYER;
+    uint64_t handle = frame_get(player, 8);
+    assert(handle && frame_get(player + 8, 8));
+    frame_put(player, frame_get(player + 8, 8), 8);
+    assert(!rigid_decode(staged, data, size) && !staged->rigid);
+    frame_put(player, handle, 8);
     uint8_t *a = data + FIRST_TILE, *b = a + TILE_BYTES;
     uint64_t first = frame_get(a, 8), second = frame_get(b, 8);
     assert(first != second);
@@ -471,7 +481,7 @@ static void held_beam(Session *host, Session *peer) {
     rigid_close(&host->world);
 }
 
-// First damage can open the solver after the usual physics pass.
+// Join on the first tick of player damage in a room without props.
 static void first_drop(Session *host, Session *peer) {
     session_init(host, ROOM_SEED);
     session_init(peer, ROOM_SEED);
@@ -495,7 +505,7 @@ static void first_drop(Session *host, Session *peer) {
     rigid_close(w);
 }
 
-// Join before the strike, while the box still overlaps the player, and
+// Join before the strike, during knockback, and
 // on the tick when the box chips against the floor.
 static void impacts(Session *host, Session *peer) {
     session_init(host, ROOM_SEED);
@@ -510,9 +520,10 @@ static void impacts(Session *host, Session *peer) {
     assert(session_seal(host) && !w->players[0].damage);
     join_room(host, peer);
     advance(host, peer);
+    advance(host, peer);
     assert(w->players[0].damage == 1 && w->transfers.ejected == 1 && w->transfers.removed == 1);
     join_room(host, peer);
-    for (int i = 0; i < 20; ++i) {
+    for (int i = 0; i < 60; ++i) {
         advance(host, peer);
         if (w->transfers.removed)
             break;
@@ -522,6 +533,7 @@ static void impacts(Session *host, Session *peer) {
     join_room(host, peer);
     for (int i = 0; i < 60; ++i)
         advance(host, peer);
+    advance(host, peer);
     assert(w->players[0].damage == 1 && rigid_piece(w, 0, &box) && box.pixels == 34);
     rigid_close(&peer->world);
     rigid_close(w);

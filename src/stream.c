@@ -37,7 +37,8 @@ static size_t actors(const Snapshot *v, int slot, TileRect live, uint8_t *data) 
     for (int i = 0; i < PLAYERS; ++i) {
         const Player *p = &v->players[i];
         Input in = v->frame.slots[i];
-        bool avatar = i == slot || (in.radius && p->spawned && p->x >= 0 && p->y >= 0 &&
+        // A neutral slot still has a solid body that can be pushed or kicked.
+        bool avatar = i == slot || (p->spawned && p->x >= 0 && p->y >= 0 &&
                                     nearby(live, p->x / SUBCELL, p->y / SUBCELL));
         bool cursor = in.radius && !(in.controls & HIDE_CURSOR) && nearby(live, in.x, in.y);
         GripPose grip = v->grips[i];
@@ -282,6 +283,7 @@ StreamPreview stream_predict(const StreamView *view, int slot, const Prediction 
     preview.unconfirmed = pending->sent - s->sample;
     if (!preview.player.spawned || preview.unconfirmed > STREAM_HISTORY)
         return preview;
+    PlayerField field = {view, collision, s->players, slot};
     uint32_t action = s->accepted;
     while (preview.count < preview.unconfirmed && preview.count < STREAM_LEAD) {
         uint32_t seq = s->sample + preview.count + 1;
@@ -296,7 +298,7 @@ StreamPreview stream_predict(const StreamView *view, int slot, const Prediction 
         in.x = x >= 0 && x < ROOM_W ? (int)x : -TILE;
         in.y = y >= 0 && y < ROOM_H ? (int)y : -TILE;
         preview.inputs[preview.count++] = in;
-        player_predict(&preview.player, (PlayerField){view, collision}, in);
+        player_predict(&preview.player, field, in);
         preview.kick = session_kick(preview.kick, in, preview.player.facing_left);
     }
     return preview;

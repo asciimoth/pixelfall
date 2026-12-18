@@ -48,10 +48,13 @@ Pass Pixelfall options through `ARGS`. For example,
 a window.
 
 The arrow marks your player. You start on the wooden gate and float up to the
-surface. Use **A** and **D** to move, **W** to jump from land or water, and
-**E** to dig under your feet. Hold **S** to dive back to the gate. Release it to
-float up again. You can walk up and down sand slopes and tilted props one cell
-at a time.
+surface. Use **A** and **D** to accelerate, **W** to jump from land or water,
+and **E** to dig under your feet. Hold **S** to dive back to the gate. Release
+it to float up again. Release the movement keys to brake. You can walk up sand
+slopes and tilted props.
+
+Your character stays upright. Walk into another player or a loose prop to push
+it. Moving props can push you back, even while you fly.
 
 Press **R** to return to your starting spot in the western tank.
 
@@ -100,16 +103,17 @@ with **W**, then hold **D** to see new chunks arrive toward the bridge.
 
 Use **A** or **D** to face left or right. Your player keeps facing that way when
 you stop. Press **Q** to kick from your feet in the direction you face. A close
-kick hurts another player or chips one pixel off a prop on either layer. A kick
-sends a default-size box flying with a small spin. You can also scatter a little
-sand from a nearby pile or splash the surface of water or oil.
+kick hurts another player and knocks them up and away, or chips one pixel off a
+prop on either layer. A kick sends a default-size box flying with a small spin.
+You can also scatter a little sand from a nearby pile or splash the surface of
+water or oil.
 
 Press **F** to toggle free flight. Use **WASD** to fly and release the keys to
 hover, even underwater. Rock, wood and sand still block movement.
 
 **DMG** tracks damage up to 65,535. A kick from another player, a hard landing
 or a hit from a fast foreground prop adds one point. A normal jump on level
-ground is safe. Falling more than 34 cells from rest onto dry ground hurts.
+ground is safe. Landing on dry ground at more than four cells per tick hurts.
 Water cushions the landing if you're at least three cells deep. Kicks and hard
 impacts chip props at the point of contact and can split them apart.
 
@@ -178,7 +182,8 @@ prop before the fire can spread.
 1. Select **BEAM**, **BOX**, **BOAT** or **BARREL**. You can also hold **Shift**
    with the beam selected to place a box. Scroll over the room to resize the
    outline and left-click to place the prop. A red outline means the prop won't
-   fit. Inside the room, stripes show which cells are in the way.
+   fit. Stripes mark the blocked cells. Foreground props need room clear of
+   players. Rock and wood brushes skip cells occupied by a character.
 1. Hold **Ctrl** as you left-click to place a dimmer background prop. It falls
    through water, oil, players and all other props. It still rests on solid
    walls and sand, and catches falling sand. You can see and grab it through
@@ -327,7 +332,7 @@ jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
 Use the same build for all players and for replay. The game uses rules revision
-**48**. Recordings from earlier revisions will not load. Playback automatically
+**52**. Recordings from earlier revisions will not load. Playback automatically
 selects the recorded scene and chunk loading speed. Playback is read-only. The
 camera follows the first active player, including in games recorded by a
 headless host. **F3** toggles the metrics and **Esc** exits. Replay stops at the

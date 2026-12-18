@@ -43,7 +43,7 @@ The next milestone check is A2 on two physical Wi-Fi machines. The [B1 gate trac
 ### B1 · Burning material and a cuttable support
 
 - [x] Add wood, timed fire and smoke, water extinguishing and a circular destructive edit. Use an explicit reaction pass, keep active timers updating and apply simultaneous edits in player-slot order.
-- [x] Add a small kinematic player controller with integer or fixed-point movement. Track grounded state, subcell position, contact damage and one interaction action. Confirm that a removed floor affects every player on the same tick.
+- [x] Give players dynamic bodies with fixed rotation, force-based movement and kick impulses. Track grounded state, subcell position, contact damage and one interaction action. Confirm that a removed floor affects every player on the same tick.
 - [x] Add a wooden gate to the room above the hearth and below the water tank. Test both players cutting opposite ends on the same tick, with the remaining wood staying fixed as water drains onto the hearth.
 - [x] Record water movement, the first exposed cell and player support in the gate scenario.
 - [x] Add oil and defer secondary detonations into a stable queue.

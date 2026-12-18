@@ -1,4 +1,5 @@
 #include "sim.h"
+#include "rigid.h"
 #include "texture.h"
 
 #include <assert.h>
@@ -39,7 +40,7 @@ static void level_pool(World *w) {
     assert(!sim_count(&w->work.scanned) && !w->work.changed);
     // Open the floor on the seam. The pool must start draining immediately.
     Frame drain = {121, {{64, 73, ERASE, 1, 1, 0}}};
-    assert(sim_step(w, &drain, false));
+    assert(sim_step_window(w, &drain, 0, NULL));
     assert(CELL(w, 64, 72) == WATER && total(w, WATER) == 192);
     assert(sim_count(&w->work.scanned) && w->work.changed && w->work.tested < CELLS);
     for (int i = 122; i <= 460; ++i) {
@@ -110,7 +111,7 @@ static void connected_tanks(World *w, uint8_t liquid) {
 
     // Cut through the divider near the bottom, leaving the liquid intact.
     Frame open = {2, {{64, 30, ERASE, 1, 1, 0}}};
-    assert(sim_step(w, &open, false));
+    assert(sim_step_window(w, &open, 0, NULL));
     assert(total(w, liquid) == 512);
     for (int i = 3; i <= 160; ++i) {
         assert(sim_step(w, &(Frame){.tick = i}, false));
@@ -182,7 +183,7 @@ static void layers(World *w, World *other) {
             f.slots[0] = (Input){64, 38, POUR_OIL, 16, 0, 0};
         if (t == 151)
             f.slots[0] = (Input){49, 38, POUR_WATER, 13, 0, 0};
-        assert(sim_step(w, &f, false));
+        assert(sim_step_window(w, &f, 0, NULL));
         assert(total(w, WATER) == (t <= 150 ? 768 : 1297) && total(w, OIL) == 797);
         if (t == 150)
             check_layers(w, 8, 16);
@@ -516,7 +517,8 @@ static void spray_walls(World *w, World *plain) {
     for (int i = 0; i < PLAYERS; ++i)
         idle.slots[i].radius = 1;
     assert(sim_step(w, &painted, false) && sim_step(plain, &idle, false));
-    assert(!w->rigid && w->digest == plain->digest && !memcmp(w->cells, plain->cells, CELLS));
+    assert(!rigid_stats(w).bodies && w->digest == plain->digest &&
+           !memcmp(w->cells, plain->cells, CELLS));
     for (int slot = 0; slot < PLAYERS; ++slot)
         for (int j = 0; j < SPRAY_H; ++j)
             for (int i = 0; i < SPRAY_W; ++i) {
@@ -554,7 +556,7 @@ static void paint_walls(World *w, World *plain) {
     assert(!w->wall[sim_tile(50, ROOM_H - 32)][sim_index(50, ROOM_H - 32)]);
     for (int x = 0; x <= 20; ++x)
         assert(w->wall[sim_tile(x, ROOM_H - 1 - x)][sim_index(x, ROOM_H - 1 - x)] == BRUSH_INK);
-    assert(!w->rigid);
+    assert(!rigid_stats(w).bodies);
 }
 
 // Compare the clipped row spans against an independent full-room distance test.
@@ -565,6 +567,7 @@ static void stroke_edges(World *w) {
                               {0, 0, 0, 0, 16},           {490, 380, 190, 380, 6}};
     memset(w->cells, ROCK, CELLS);
     for (size_t i = 0; i < sizeof strokes / sizeof *strokes; ++i) {
+        rigid_close(w);
         const int *line = strokes[i];
         int dx = line[2] - line[0], dy = line[3] - line[1], r = line[4];
         int length2 = dx * dx + dy * dy;
@@ -704,6 +707,9 @@ int main(void) {
     stain_budget(w);
     periodic_stains(w);
     fixed_wood(w, other);
+    rigid_close(w);
+    rigid_close(other);
+    memset(w->players, 0, sizeof w->players);
     sinking_sheet(w);
     wood_front(w);
     wood_spread_seams(w, other);
@@ -764,7 +770,12 @@ int main(void) {
     int wood = total(w, WOOD);
     memcpy(other->cells, w->cells, CELLS);
     memcpy(other->players, w->players, sizeof w->players);
-    assert(sim_resume(other, w->seed, w->tick, w->activity) && other->digest == w->digest);
+    assert(sim_resume(other, w->seed, w->tick, w->activity));
+    size_t size = rigid_checkpoint_size(w);
+    uint8_t *data = malloc(size);
+    assert(data && rigid_encode(w, data, size) && rigid_decode(other, data, size));
+    free(data);
+    assert(other->digest == w->digest);
     for (int i = 3; i <= 400; ++i) {
         Frame f = {.tick = i, .slots = {{.radius = 1}}};
         assert(sim_step(w, &f, false) && sim_step(other, &f, true));
@@ -773,10 +784,19 @@ int main(void) {
         assert(total(w, WOOD) == wood && CELL(w, 320, SURFACE_Y + 123) == WOOD);
     }
     assert(total(w, EMBER) < 58 * 3); // The side streams reach the hearth.
+    rigid_close(w);
+    rigid_close(other);
     wooden_house(w, other);
+    rigid_close(w);
+    rigid_close(other);
     spray_walls(w, other);
+    rigid_close(w);
+    rigid_close(other);
     paint_walls(w, other);
+    rigid_close(w);
+    rigid_close(other);
     stroke_edges(w);
+    rigid_close(w);
     free(other);
     free(w);
     return 0;

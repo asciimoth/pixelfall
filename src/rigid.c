@@ -53,10 +53,12 @@ typedef struct {
     b2WorldTransform previous;
     b2Vec2 velocity;
     float omega;
-    unsigned touching; // Player slots already intersected by this sweep.
     // At most one solid contact and one new strike per player. Queue local
     // pixels until all players have moved against the same unbroken mask.
-    int strikes[1 + PLAYERS], strike_count;
+    struct {
+        float impulse;
+        int pixel;
+    } strikes[PLAYERS + 1];
     uint8_t surrounding; // A continuous bath can flow back into the wake.
     PropTexture texture;
     bool painted;
@@ -105,6 +107,7 @@ typedef struct {
 
 typedef struct {
     Grip grips[PLAYERS];
+    b2BodyId players[PLAYERS];
     int count;
     unsigned next;
     Terrain terrain[TILES];
@@ -118,6 +121,8 @@ struct Rigid {
     SharedArt *templates;
     int capacity;
     RigidStats stats;
+    b2Vec2 kicks[PLAYERS];
+    b2BodyId landings[PLAYERS];
     // Zero or 1 + piece index * PIXELS + local pixel. Only clear touched cells.
     int map[CELLS], touched[CELLS], used;
     int foreground; // Foreground samples precede all background samples in touched[].
@@ -208,7 +213,7 @@ static bool detach_art(Rigid *r, Piece **slot) {
     return true;
 }
 
-enum { TERRAIN = 1, FOREGROUND = 2, BACKGROUND = 4 };
+enum { TERRAIN = 1, FOREGROUND = 2, BACKGROUND = 4, CHARACTER = 8 };
 
 static void rectangle(b2BodyId body, int x, int y, int width, int height, int category) {
     b2ShapeDef def = b2DefaultShapeDef();
@@ -459,6 +464,13 @@ static void sand_support(World *w) {
         if (b2Body_IsEnabled(p->body))
             sim_include(&near, swept_tiles(p));
     }
+    for (int i = 0; i < PLAYERS; ++i)
+        if (B2_IS_NON_NULL(r->state.players[i])) {
+            int x = w->players[i].x / SUBCELL, y = w->players[i].y / SUBCELL;
+            int margin = MAX_SPEED * SCALE / HZ + 1;
+            sim_include(&near, sim_rect(x - margin, y - margin, x + PLAYER_W + margin,
+                                        y + PLAYER_H + margin));
+        }
     // Propagate support across vertical tile seams after the grid settles.
     // A prop's own cargo and falling sheets must never become static walls.
     uint64_t support[COLS];
@@ -797,53 +809,6 @@ static PropRect player_bounds(const Player *p) {
                       PLAYER_H + (p->y % SUBCELL != 0)};
 }
 
-// Mark the players on the pre-solve map. Exclude continuing overlaps so a
-// prop passing through a player cannot hit again on every tick of its transit.
-static void mark_players(World *w) {
-    _Static_assert(PLAYERS <= 8, "player bits fit in visited");
-    Rigid *r = w->rigid;
-    if (!r->state.count)
-        return;
-    sim_clear_visits(w);
-    for (int slot = 0; slot < PLAYERS; ++slot) {
-        const Player *p = &w->players[slot];
-        if (!p->spawned || sim_blocked(w, p->x / SUBCELL, p->y / SUBCELL))
-            continue;
-        PropRect b = player_bounds(p);
-        for (int y = b.y; y < b.y + b.height; ++y)
-            for (int x = b.x; x < b.x + b.width; ++x) {
-                int pos = y * ROOM_W + x;
-                sim_visit(w, pos, w->visited[pos] | (1u << slot));
-                int code = foreground_code(r, pos);
-                if (code)
-                    r->pieces[(code - 1) / PIXELS]->touching |= 1u << slot;
-            }
-    }
-}
-
-static void queue_strike(Piece *p, int local) {
-    assert(p->strike_count < 1 + PLAYERS && local >= 0 && local < p->width * p->height);
-    p->strikes[p->strike_count++] = local;
-}
-
-static void strike_players(World *w, Piece *p, int local, unsigned slots) {
-    p->touching |= slots;
-    // Use incoming point velocity when a nearby obstacle shortens the
-    // sweep. Travel also catches a prop accelerated during the solve.
-    b2Vec2 center = local_center(p, local);
-    b2Vec2 offset = b2Sub(center, b2Body_GetLocalCenter(p->body));
-    b2Vec2 spin = b2CrossSV(p->omega, b2RotateVector(p->previous.q, offset));
-    b2Pos from = b2TransformWorldPoint(p->previous, center);
-    b2Pos to = b2Body_GetWorldPoint(p->body, center);
-    if (b2LengthSquared(b2Add(p->velocity, spin)) < HIT_SPEED * HIT_SPEED &&
-        b2Distance(from, to) * HZ < HIT_SPEED)
-        return;
-    queue_strike(p, local);
-    for (int i = 0; i < PLAYERS; ++i)
-        if (slots & (1u << i))
-            player_damage(&w->players[i]);
-}
-
 enum RasterPass { BEFORE_STEP, SWEEP, FINAL_POSE, RESTORE };
 
 // Quantize once, then inverse-map world cell centers to half-open local
@@ -896,8 +861,6 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
                     r->path[pos] = -(index + 1);
                 }
             }
-            if (sweep && (w->visited[pos] & ~p->touching))
-                strike_players(w, p, local, w->visited[pos] & ~p->touching);
             if (sweep && cell && cell != GRAIN) {
                 if (sim_is_liquid(cell)) {
                     // Capture the striking pixel before displacement moves
@@ -1012,7 +975,8 @@ static bool fits(const World *w, PropShape shape) {
                 return false;
             uint8_t cell = shape.background ? w->cells[sim_tile(col, row)][sim_index(col, row)]
                                             : sim_at(w, col, row);
-            if (!rigid_can_place(shape, cell))
+            if (!rigid_can_place(shape, cell) ||
+                (!shape.background && player_occupies(w->players, col, row)))
                 return false;
         }
     return true;
@@ -1475,7 +1439,144 @@ static bool repair(World *w, enum RasterPass pass, int cleanup_budget) {
     return true;
 }
 
+// Keep solver precision between ticks. Only spawns, teleports and transfers
+// between world windows import a quantized pose.
+enum { UNITS = SCALE * SUBCELL };
+static const float speed_unit = (float)HZ / UNITS;
+
+static int position(float meters, int extent, int limit) {
+    float left = meters * UNITS - extent * SUBCELL / 2;
+    return (int)roundf(b2ClampFloat(left, 0, (limit - extent) * SUBCELL));
+}
+
+static bool matches(b2BodyId body, const Player *p) {
+    b2Pos at = b2Body_GetPosition(body);
+    b2Vec2 v = b2Body_GetLinearVelocity(body);
+    return position(at.x, PLAYER_W, ROOM_W) == p->x && position(at.y, PLAYER_H, ROOM_H) == p->y &&
+           roundf(v.x / speed_unit) == p->vx && roundf(v.y / speed_unit) == p->vy;
+}
+
+static b2BodyId create_player(Rigid *r, const Player *p) {
+    b2BodyDef def = b2DefaultBodyDef();
+    def.type = b2_dynamicBody;
+    def.motionLocks.angularZ = true;
+    def.position = (b2Pos){(p->x + PLAYER_W * SUBCELL / 2) / (float)UNITS,
+                           (p->y + PLAYER_H * SUBCELL / 2) / (float)UNITS};
+    def.linearVelocity = (b2Vec2){p->vx * speed_unit, p->vy * speed_unit};
+    def.gravityScale = PLAYER_GRAVITY * speed_unit * HZ / GRAVITY;
+    b2BodyId body = b2CreateBody(r->solver, &def);
+    // Rounded feet ride over pixel steps. The straight sides can slide
+    // along a wall without the motor's horizontal force arresting a fall.
+    float radius = (float)PLAYER_RADIUS / UNITS;
+    b2Polygon box = b2MakeRoundedBox(0.5f * PLAYER_W / SCALE - radius,
+                                     0.5f * PLAYER_H / SCALE - radius, radius);
+    b2ShapeDef shape = b2DefaultShapeDef();
+    shape.material.friction = 0;
+    shape.filter.categoryBits = CHARACTER;
+    shape.enableHitEvents = true;
+    b2CreatePolygonShape(body, &shape, &box);
+    return body;
+}
+
+static bool sync_players(World *w) {
+    for (int i = 0; i < PLAYERS; ++i) {
+        Player *p = &w->players[i];
+        bool active = p->spawned && !sim_blocked(w, p->x / SUBCELL, p->y / SUBCELL);
+        if (!w->rigid && active && !rigid_open(w))
+            return false;
+        if (!w->rigid)
+            continue;
+        b2BodyId *body = &w->rigid->state.players[i];
+        if (B2_IS_NON_NULL(*body) && (!active || !matches(*body, p))) {
+            b2DestroyBody(*body);
+            *body = b2_nullBodyId;
+            if (active)
+                p->grounded = false;
+        }
+        if (active && B2_IS_NULL(*body))
+            *body = create_player(w->rigid, p);
+    }
+    return true;
+}
+
+static b2BodyId footing(Rigid *r, b2BodyId body, int vy) {
+    int n = b2Body_GetContactData(body, r->contacts, CONTACTS);
+    for (int j = 0; j < n; ++j) {
+        const b2ContactData *c = &r->contacts[j];
+        bool first = B2_ID_EQUALS(body, b2Shape_GetBody(c->shapeIdA));
+        float down = first ? c->manifold.normal.y : -c->manifold.normal.y;
+        if (down < 0.5f)
+            continue;
+        for (int k = 0; k < c->manifold.pointCount; ++k) {
+            const b2ManifoldPoint *pt = &c->manifold.points[k];
+            if (pt->totalNormalImpulse > 0 || (pt->separation < 0.01f && !vy)) {
+                return b2Shape_GetBody(first ? c->shapeIdB : c->shapeIdA);
+            }
+        }
+    }
+    return b2_nullBodyId;
+}
+
+static void drive(World *w, const Frame *frame, b2Vec2 forces[PLAYERS]) {
+    for (int i = 0; i < PLAYERS; ++i) {
+        b2BodyId body = w->rigid->state.players[i];
+        if (B2_IS_NULL(body))
+            continue;
+        Player *p = &w->players[i];
+        // This tick's edits may have removed last tick's support.
+        if (frame->slots[i].tool == JUMP && p->grounded)
+            p->grounded = B2_IS_NON_NULL(footing(w->rigid, body, p->vy));
+        PlayerMotion m = player_control(p, w, frame->slots[i]);
+        float mass = b2Body_GetMass(body);
+        b2Vec2 v = b2Body_GetLinearVelocity(body);
+        b2Vec2 target = {m.vx * speed_unit, m.vy * speed_unit};
+        if (m.jump) {
+            b2Body_ApplyLinearImpulseToCenter(body, (b2Vec2){0, mass * (target.y - v.y)}, true);
+            v.y = target.y;
+        }
+        // Subtract the solver's gravity contribution. The motor is bounded
+        // before contacts, so the solve can impart arbitrary additional motion.
+        target.y -= PLAYER_GRAVITY * speed_unit;
+        forces[i] = b2MulSV(mass * HZ, b2Sub(target, v));
+        b2Vec2 kick = w->rigid->kicks[i];
+        if (kick.y)
+            b2Body_ApplyLinearImpulseToCenter(body, b2MulSV(mass, kick), true);
+        // Box2D sweeps bullets against ordinary dynamic bodies. Reserve
+        // this for fast motion so a resting player can be hit by a fast prop.
+        b2Body_SetBullet(body, kick.y || abs(m.vy) > PLAYER_SPEED || abs(m.vx) > PLAYER_SPEED);
+    }
+}
+
+static bool read_players(World *w) {
+    Rigid *r = w->rigid;
+    for (int i = 0; i < PLAYERS; ++i) {
+        b2BodyId body = r->state.players[i];
+        if (B2_IS_NULL(body))
+            continue;
+        Player *p = &w->players[i];
+        b2Pos at = b2Body_GetPosition(body);
+        b2Vec2 v = b2Body_GetLinearVelocity(body);
+        p->x = position(at.x, PLAYER_W, ROOM_W);
+        p->y = position(at.y, PLAYER_H, ROOM_H);
+        int incoming = p->vy;
+        p->vx = (int)roundf(v.x / speed_unit);
+        p->vy = (int)roundf(v.y / speed_unit);
+        if (b2Body_GetContactCapacity(body) > CONTACTS)
+            return false;
+        b2BodyId support = footing(r, body, p->vy);
+        p->grounded = B2_IS_NON_NULL(support);
+        r->landings[i] = player_finish(p, w, incoming) ? support : b2_nullBodyId;
+    }
+    return true;
+}
+
 bool rigid_prepare(World *w, const Frame *frame) {
+    if (!sync_players(w))
+        return false;
+    if (!w->rigid)
+        return true;
+    memset(w->rigid->kicks, 0, sizeof w->rigid->kicks);
+    memset(w->rigid->landings, 0, sizeof w->rigid->landings);
     burn(w);
     // Check repaired masks once per simulated second, before restamping coverage.
     int cleanup_budget = w->tick && w->tick % HZ == 0 ? CLEANUP_PIECES : 0;
@@ -1485,12 +1586,15 @@ bool rigid_prepare(World *w, const Frame *frame) {
     return true;
 }
 
+static b2Vec2 kick_velocity(int side) {
+    return (b2Vec2){14 * side, -6};
+}
+
 static void kick_piece(const World *w, const Piece *p, int slot, int side) {
     // Reference the default box mass and cap the speed gain for small fragments.
     float area = DEFAULT_RADIUS * DEFAULT_RADIUS;
     float reference_mass = b2Body_GetMass(p->body) * area / fmaxf(p->pixels, area / 2);
-    b2Body_ApplyLinearImpulseToCenter(
-        p->body, (b2Vec2){14 * side * reference_mass, -6 * reference_mass}, true);
+    b2Body_ApplyLinearImpulseToCenter(p->body, b2MulSV(reference_mass, kick_velocity(side)), true);
 
     uint64_t key = ((uint64_t)p->id << 32) | (unsigned)slot;
     uint64_t sample = sim_mix(sim_mix(w->seed, w->tick), key) * UINT64_C(11400714819323198485);
@@ -1513,6 +1617,8 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
         int x, y;
         Drop launch;
     } KickSpray;
+    if (!w->rigid || B2_IS_NULL(w->rigid->state.players[slot]))
+        return true;
     const Player *p = &w->players[slot];
     int side = facing_left ? -1 : 1;
     int edge = facing_left ? p->x / SUBCELL - 1 : (p->x + SUBCELL - 1) / SUBCELL + PLAYER_W;
@@ -1554,10 +1660,11 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
             }
             for (int i = 0; i < PLAYERS; ++i) {
                 Player *target = &w->players[i];
-                if (i == slot || !target->spawned)
+                if (i == slot || B2_IS_NULL(w->rigid->state.players[i]))
                     continue;
                 PropRect b = player_bounds(target);
                 if (x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height) {
+                    w->rigid->kicks[i] = b2Add(w->rigid->kicks[i], kick_velocity(side));
                     player_damage(target);
                     return true;
                 }
@@ -1580,8 +1687,6 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
     }
     if (!count)
         return true;
-    if (!w->rigid && !rigid_open(w))
-        return false;
     for (int i = 0; i < count; ++i) {
         KickSpray spray = loose[i];
         if (!particle_eject(w, &w->rigid->state.drops, spray.x, spray.y, spray.launch)) {
@@ -1593,13 +1698,6 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
 }
 
 bool rigid_bleed(World *w, int slot) {
-    if (!w->rigid) {
-        if (!rigid_open(w))
-            return false;
-        // Damage happens after the solve. A checkpoint at this tick already
-        // needs valid terrain body IDs, even with no props in the room.
-        terrain(w);
-    }
     return particle_bleed(w, &w->rigid->state.drops, slot);
 }
 
@@ -1638,7 +1736,8 @@ static int contact_pixel(const Piece *p, b2Vec2 offset) {
     return best;
 }
 
-static bool contacts(Rigid *r, bool collect_hits) {
+static bool contacts(World *w, bool collect_hits) {
+    Rigid *r = w->rigid;
     RigidStats *out = &r->stats;
     out->contacts = out->impulses = 0;
     out->points = 0;
@@ -1650,12 +1749,15 @@ static bool contacts(Rigid *r, bool collect_hits) {
             fprintf(stderr, "Rigid piece %u exceeded %d contact candidates\n", p->id, CONTACTS);
             return false;
         }
-        float strongest = 0;
-        b2Vec2 offset = b2Vec2_zero;
         int n = b2Body_GetContactData(p->body, r->contacts, CONTACTS);
         for (int j = 0; j < n; ++j) {
             const b2ContactData *c = &r->contacts[j];
             const b2Manifold *m = &c->manifold;
+            bool first = B2_ID_EQUALS(p->body, b2Shape_GetBody(c->shapeIdA));
+            b2BodyId other = b2Shape_GetBody(first ? c->shapeIdB : c->shapeIdA);
+            int slot = 0;
+            while (slot < PLAYERS && !B2_ID_EQUALS(other, r->state.players[slot]))
+                ++slot;
             uint64_t h = sim_mix(out->contacts, p->id);
             h = sim_mix(h, shape_key(c->shapeIdA));
             h = sim_mix(h, shape_key(c->shapeIdB));
@@ -1677,59 +1779,48 @@ static bool contacts(Rigid *r, bool collect_hits) {
                 // Only new contacts can strike. A drag can sustain a large
                 // impulse against the same wall. Keep the strongest point
                 // across fixtures so a flat face loses just one pixel.
-                if (collect_hits && !pt->persisted && pt->normalVelocity <= -HIT_SPEED &&
-                    pt->totalNormalImpulse > strongest) {
-                    strongest = pt->totalNormalImpulse;
-                    bool first = B2_ID_EQUALS(p->body, b2Shape_GetBody(c->shapeIdA));
-                    offset = first ? pt->anchorA : pt->anchorB;
+                if (!collect_hits || pt->totalNormalImpulse <= p->strikes[slot].impulse)
+                    continue;
+                b2Vec2 anchor = first ? pt->anchorA : pt->anchorB;
+                bool landing = slot < PLAYERS && B2_ID_EQUALS(p->body, r->landings[slot]);
+                if (!landing) {
+                    if (pt->persisted || pt->normalVelocity > -HIT_SPEED)
+                        continue;
+                    // A player jumping into a stationary prop isn't a prop strike.
+                    b2Vec2 v = b2Add(p->velocity, b2CrossSV(p->omega, anchor));
+                    if (slot < PLAYERS && b2LengthSquared(v) < HIT_SPEED * HIT_SPEED)
+                        continue;
                 }
+                p->strikes[slot].impulse = pt->totalNormalImpulse;
+                p->strikes[slot].pixel = contact_pixel(p, anchor);
             }
             out->contacts = h;
         }
-        if (strongest > 0)
-            queue_strike(p, contact_pixel(p, offset));
     }
     return true;
 }
 
-bool rigid_impacts(World *w, unsigned landings) {
+bool rigid_impacts(World *w) {
     Rigid *r = w->rigid;
     bool damaged = false;
     for (int i = 0; i < r->state.count; ++i) {
         Piece *p = r->pieces[i];
         if (!b2Body_IsEnabled(p->body))
             continue;
-        for (int k = 0; k < p->strike_count; ++k)
-            damaged |= damage_piece(w, p, p->strikes[k]);
-    }
-    // All players land on the same map. Take the first foreground support
-    // under the feet from left to right, even if another hit already cut it.
-    for (int slot = 0; slot < PLAYERS; ++slot) {
-        if (!(landings & (1u << slot)))
-            continue;
-        PropRect b = player_bounds(&w->players[slot]);
-        int y = b.y + b.height;
-        if (y >= ROOM_H)
-            continue;
-        for (int x = b.x; x < b.x + b.width; ++x) {
-            int code = foreground_code(r, y * ROOM_W + x) - 1;
-            if (code >= 0) {
-                Piece *p = r->pieces[code / PIXELS];
-                damaged |= damage_piece(w, p, code % PIXELS);
-                break;
-            }
-        }
+        for (int slot = 0; slot <= PLAYERS; ++slot)
+            if (p->strikes[slot].impulse > 0)
+                damaged |= damage_piece(w, p, p->strikes[slot].pixel);
     }
     // Fracture destroys old contacts. Hash only the contacts that a checkpoint
     // can reconstruct, without applying any damage again.
     if (!damaged)
         return true;
-    if (!repair(w, RESTORE, 0) || !contacts(r, false))
+    if (!repair(w, RESTORE, 0) || !contacts(w, false))
         return false;
     for (int slot = 0; slot < PLAYERS; ++slot)
-        if (w->players[slot].grounded &&
-            !sim_blocked(w, w->players[slot].x / SUBCELL, w->players[slot].y / SUBCELL))
-            player_refresh_support(&w->players[slot], w);
+        if (w->players[slot].grounded && B2_IS_NON_NULL(r->state.players[slot]))
+            w->players[slot].grounded =
+                B2_IS_NON_NULL(footing(r, r->state.players[slot], w->players[slot].vy));
     return true;
 }
 
@@ -2116,14 +2207,68 @@ static void leak_barrels(World *w, int ready) {
     }
 }
 
-bool rigid_step(World *w) {
+// Only request dynamic CCD for a prop that could hit a player this tick.
+// Include the player's own maximum travel on top of the prop's swept bounds.
+static bool near_player(const World *w, const Piece *piece) {
+    b2Pos center = b2Body_GetWorldCenter(piece->body);
+    int range = sweep_radius(piece) + MAX_SPEED * SCALE / HZ + 1;
+    for (int i = 0; i < PLAYERS; ++i) {
+        if (B2_IS_NULL(w->rigid->state.players[i]))
+            continue;
+        const Player *p = &w->players[i];
+        float dx = center.x * SCALE - p->x / SUBCELL - PLAYER_W / 2;
+        float dy = center.y * SCALE - p->y / SUBCELL - PLAYER_H / 2;
+        if (fabsf(dx) <= range + PLAYER_W / 2 && fabsf(dy) <= range + PLAYER_H / 2)
+            return true;
+    }
+    return false;
+}
+
+// Box2D sweeps a bullet against the final pose of a non-bullet. When
+// both objects move quickly they can cross before that sweep. Refresh
+// contact pairs during the tick if their swept bounds can meet.
+static int contact_steps(const Rigid *r, b2BodyId body, float spin) {
+    b2AABB box = b2Body_ComputeBounds(body);
+    b2Vec2 size = b2Sub(box.upperBound, box.lowerBound);
+    float rotation = fabsf(spin) * b2Length(size);
+    b2Vec2 velocity = b2Body_GetLinearVelocity(body);
+    int steps = 1;
+    for (int i = 0; i < PLAYERS; ++i) {
+        b2BodyId other = r->state.players[i];
+        if (B2_IS_NULL(other) || B2_ID_EQUALS(body, other))
+            continue;
+        b2Vec2 v = b2Body_GetLinearVelocity(other);
+        if (b2LengthSquared(v) < 1)
+            continue;
+        float travel = (b2Length(b2Sub(velocity, v)) + rotation) / HZ;
+        b2AABB player = b2Body_ComputeBounds(other);
+        if (box.upperBound.x + travel < player.lowerBound.x ||
+            box.upperBound.y + travel < player.lowerBound.y ||
+            player.upperBound.x + travel < box.lowerBound.x ||
+            player.upperBound.y + travel < box.lowerBound.y)
+            continue;
+        // Aim for at most a quarter of a character width between checks.
+        while (steps < 16 && travel * SCALE > steps * PLAYER_W * 0.25f)
+            steps *= 2;
+    }
+    return steps;
+}
+
+bool rigid_step(World *w, const Frame *frame) {
     Rigid *r = w->rigid;
     State *s = &r->state;
     int existing = s->drops.count;
     uint64_t start = b2GetTicks();
     terrain(w);
     r->stats.build_ms += b2GetMilliseconds(start);
-    water_force(w);
+    b2Vec2 forces[PLAYERS] = {0};
+    drive(w, frame, forces);
+    int steps = 1;
+    for (int i = 0; i < PLAYERS; ++i) {
+        b2BodyId body = s->players[i];
+        if (B2_IS_NON_NULL(body) && b2Body_IsBullet(body))
+            steps = b2MaxInt(steps, contact_steps(r, body, 0));
+    }
     int leaking = 0;
     for (int i = 0; i < s->count; ++i) {
         Piece *p = r->pieces[i];
@@ -2133,15 +2278,28 @@ bool rigid_step(World *w) {
         p->previous = b2Body_GetTransform(p->body);
         p->velocity = b2Body_GetLinearVelocity(p->body);
         p->omega = b2Body_GetAngularVelocity(p->body);
-        p->touching = 0;
-        p->strike_count = 0;
+        if (!p->background && !anchored(p)) {
+            bool fast =
+                (b2LengthSquared(p->velocity) > 16 || fabsf(p->omega) > 2) && near_player(w, p);
+            b2Body_SetBullet(p->body, fast);
+            if (fast)
+                steps = b2MaxInt(steps, contact_steps(r, p->body, p->omega));
+        }
+        memset(p->strikes, 0, sizeof p->strikes);
     }
-    start = b2GetTicks();
-    b2World_Step(r->solver, 1.0f / HZ, SUBSTEPS);
-    r->stats.step_ms = b2GetMilliseconds(start);
-    if (!contacts(r, true))
-        return false;
-    mark_players(w);
+    r->stats.step_ms = 0;
+    for (int step = 0; step < steps; ++step) {
+        // Each world step clears forces. Impulses and controls run only once.
+        water_force(w);
+        for (int i = 0; i < PLAYERS; ++i)
+            if (forces[i].x || forces[i].y)
+                b2Body_ApplyForceToCenter(s->players[i], forces[i], true);
+        start = b2GetTicks();
+        b2World_Step(r->solver, 1.0f / (steps * HZ), b2MaxInt(1, SUBSTEPS / steps));
+        r->stats.step_ms += b2GetMilliseconds(start);
+        if (step + 1 < steps && !contacts(w, true))
+            return false;
+    }
     sim_clear_blocks(&r->paths, r->path, sizeof *r->path);
     for (int i = 0; i < r->used; ++i) {
         int pos = r->touched[i];
@@ -2160,6 +2318,16 @@ bool rigid_step(World *w) {
     // Use the final waterline after displacement for these contacts.
     quench(w);
     heat_grid(w);
+    if (!read_players(w) || !contacts(w, true))
+        return false;
+    for (int i = 0; i < s->count; ++i) {
+        Piece *p = r->pieces[i];
+        if (!b2Body_IsEnabled(p->body))
+            continue;
+        for (int slot = 0; slot < PLAYERS; ++slot)
+            if (p->strikes[slot].impulse > 0 && !B2_ID_EQUALS(p->body, r->landings[slot]))
+                player_damage(&w->players[slot]);
+    }
     return true;
 }
 
@@ -2199,13 +2367,15 @@ RigidStats rigid_stats(const World *w) {
     const State *s = &r->state;
     RigidStats stats = r->stats;
     stats.solver = b2World_GetStateHash(r->solver);
-    stats.awake = b2World_GetAwakeBodyCount(r->solver);
+    // Prop diagnostics exclude characters, which have no material masks.
+    stats.awake = 0;
     stats.bodies = s->count;
     stats.airborne = s->drops.count;
     stats.particles = particle_digest(&s->drops);
     uint64_t hash = sim_mix(s->next, s->count);
     for (int i = 0; i < s->count; ++i) {
         const Piece *p = r->pieces[i];
+        stats.awake += b2Body_IsAwake(p->body);
         hash = sim_mix(hash, p->id);
         hash = sim_mix(hash, body_key(p->body));
         hash = sim_mix(hash, p->revision);
@@ -2242,6 +2412,7 @@ uint64_t rigid_digest(const World *w) {
     h = sim_mix(h, s.particles);
     h = sim_mix(h, s.coverage);
     for (int i = 0; i < PLAYERS; ++i) {
+        h = sim_mix(h, body_key(w->rigid->state.players[i]));
         Grip g = w->rigid->state.grips[i];
         if (g.id) {
             h = sim_mix(sim_mix(h, i), g.id);
@@ -2358,7 +2529,7 @@ bool rigid_restore(World *w, const RigidSave *save) {
     }
     r->stats = (RigidStats){0};
     stamp(w, RESTORE);
-    if (!contacts(r, false))
+    if (!contacts(w, false))
         return false;
     sim_commit(w, true);
     return w->digest == save->digest;
@@ -2374,7 +2545,7 @@ enum {
     GRIP_BYTES = 10,
     DROP_BYTES = 16,
     PIECE_HEADER = 45,
-    STATE_BYTES = STATE_HEADER + PLAYERS * GRIP_BYTES + TILES * TILE_BYTES
+    STATE_BYTES = STATE_HEADER + PLAYERS * (GRIP_BYTES + 8) + TILES * TILE_BYTES
 };
 
 static size_t state_size(const Rigid *r) {
@@ -2427,6 +2598,8 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         frame_put(data + 6, g.x, 2);
         frame_put(data + 8, g.y, 2);
     }
+    for (int i = 0; i < PLAYERS; ++i, data += 8)
+        frame_put(data, body_key(s->players[i]), 8);
     for (int i = 0; i < TILES; ++i, data += TILE_BYTES) {
         const Terrain *t = &s->terrain[i];
         frame_put(data, body_key(t->body), 8);
@@ -2567,7 +2740,7 @@ static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsign
 static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
     Rigid *r = w->rigid;
     State *s = &r->state;
-    if (b2World_GetCounters(r->solver).bodyCount != count + TILES + 1 || !reserve_pieces(r, count))
+    if (!reserve_pieces(r, count))
         return false;
     s->next = frame_get(data + 4, 4);
     s->drops.count = drops;
@@ -2576,6 +2749,20 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
     for (int i = 0; i < PLAYERS; ++i, data += GRIP_BYTES)
         s->grips[i] = (Grip){frame_get(data, 4), frame_get(data + 4, 2), frame_get(data + 6, 2),
                              frame_get(data + 8, 2)};
+    int bodies = count + TILES + 1;
+    for (int i = 0; i < PLAYERS; ++i, data += 8) {
+        if (!frame_get(data, 8))
+            continue;
+        b2BodyId *body = &s->players[i];
+        if (!w->players[i].spawned || !decode_body(body, r->solver, data, b2_dynamicBody) ||
+            !b2Body_GetMotionLocks(*body).angularZ || !matches(*body, &w->players[i]) ||
+            b2Body_GetUserData(*body))
+            return false;
+        b2Body_SetUserData(*body, body);
+        ++bodies;
+    }
+    if (b2World_GetCounters(r->solver).bodyCount != bodies)
+        return false;
     init_terrain(r, w);
     for (int i = 0; i < TILES; ++i, data += TILE_BYTES) {
         Terrain *t = &s->terrain[i];
@@ -2627,6 +2814,8 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
     for (int i = 0; i < count; ++i)
         b2Body_SetUserData(r->pieces[i]->body, NULL);
     for (int i = 0; i < PLAYERS; ++i) {
+        if (B2_IS_NON_NULL(s->players[i]))
+            b2Body_SetUserData(s->players[i], NULL);
         Grip g = s->grips[i];
         if (!g.id) {
             if (g.local || g.x || g.y)
@@ -2642,7 +2831,7 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
                 return false;
     }
     stamp(w, RESTORE);
-    return contacts(r, false);
+    return contacts(w, false);
 }
 
 bool rigid_decode(World *w, const uint8_t *data, size_t size) {

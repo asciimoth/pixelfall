@@ -52,7 +52,7 @@ static void play(Session *host, TestStream *peer) {
     step(host, peer, file, (Input){0, 0, SPAWN_BEAM, 6, 1, 0});
     step(host, peer, file, (Input){300, SURFACE_Y + 126, SPAWN_BEAM, 6, 2, 0});
     step(host, peer, file, (Input){300, SURFACE_Y + 126, GRAB, 6, 3, 0});
-    assert(!w->rigid && sim_at(w, 300, SURFACE_Y + 126) == WOOD);
+    assert(!rigid_stats(w).bodies && sim_at(w, 300, SURFACE_Y + 126) == WOOD);
 
     Input spawn = {320, 30, SPAWN_BEAM, 8, 4, 0};
     assert(session_input(host, 1, (Input){320, 30, SPAWN_BEAM, 8, 1, 0}));
@@ -265,7 +265,7 @@ static void fell_fir(Session *host, TestStream *peer) {
     World *w = &host->world;
     step(host, peer, file, (Input){430, 78, SPAWN_FIR, MAX_RADIUS, 1, 0});
     step(host, peer, file, (Input){430, SURFACE_Y + 226, SPAWN_FIR, MAX_RADIUS, 2, 0});
-    assert(!w->rigid); // Clipped tip and buried roots.
+    assert(!rigid_stats(w).bodies); // Clipped tip and buried roots.
     const Snapshot *v =
         step(host, peer, file, (Input){430, SURFACE_Y + 210, SPAWN_FIR, MAX_RADIUS, 3, 0});
     PieceInfo fir;
@@ -306,7 +306,7 @@ static void barrel(Session *host, TestStream *peer) {
     assert(file && session_header(host, file, true));
     World *w = &host->world;
     step(host, peer, file, (Input){600, SURFACE_Y + 300, SPAWN_BARREL, MAX_RADIUS, 1, 0});
-    assert(!w->rigid); // Blocked by the wooden house.
+    assert(!rigid_stats(w).bodies); // Blocked by the wooden house.
 
     Input in = {320, 30, SPAWN_BARREL, DEFAULT_RADIUS, 2, 0};
     const Snapshot *v = step(host, peer, file, in);
@@ -342,7 +342,7 @@ static void boat(Session *host, TestStream *peer) {
     assert(file && session_header(host, file, true));
     World *w = &host->world;
     step(host, peer, file, (Input){1, 30, SPAWN_BOAT, 1, 1, 0});
-    assert(!w->rigid);
+    assert(!rigid_stats(w).bodies);
 
     // Only the floor and short walls are solid, even at maximum size.
     step(host, peer, file, (Input){200, 30, SPAWN_BOAT, MAX_RADIUS, 2, 0});

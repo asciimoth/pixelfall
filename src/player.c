@@ -1,7 +1,9 @@
 #include "player.h"
 #include "rigid.h"
 
-enum { WALK = PLAYER_SPEED, GRAVITY = 4, SPEED_LIMIT = 64, FLOAT_DEPTH = 6 * SUBCELL };
+#include <stdlib.h>
+
+enum { WALK = PLAYER_SPEED };
 typedef enum { CLEAR, STEP, WALL } Obstacle;
 
 // Check each newly entered row or column, even at terminal speed. Only the
@@ -10,13 +12,28 @@ static Obstacle obstacle(PlayerField w, const Player *p, bool vertical, int sign
     int along = vertical ? p->y : p->x;
     int extent = vertical ? PLAYER_H : PLAYER_W;
     int limit = vertical ? ROOM_H : ROOM_W;
+    int across = vertical ? p->x : p->y;
+    int width = vertical ? PLAYER_W : PLAYER_H;
+    // A remote body can stop the preview between grid lines. If the solver
+    // left a small overlap, block only deeper motion along the contact normal.
+    if (w.players) {
+        for (int i = 0; i < PLAYERS; ++i) {
+            const Player *q = &w.players[i];
+            if (i == w.slot || !q->spawned)
+                continue;
+            int ahead = sign * ((vertical ? q->y : q->x) - along);
+            int depth = extent * SUBCELL - ahead;
+            int overlap = width * SUBCELL - abs((vertical ? q->x : q->y) - across);
+            if (ahead > 0 && depth >= 0 && depth < overlap)
+                return WALL;
+        }
+    }
     if (along % SUBCELL)
         return CLEAR;
     int edge = along / SUBCELL + (sign > 0 ? extent : -1);
     if (edge < 0 || edge >= limit)
         return WALL;
-    int across = vertical ? p->x : p->y;
-    int last = (across + SUBCELL - 1) / SUBCELL + (vertical ? PLAYER_W : PLAYER_H) - 1;
+    int last = (across + SUBCELL - 1) / SUBCELL + width - 1;
     Obstacle result = CLEAR;
     for (int i = across / SUBCELL; i <= last; ++i) {
         int x = vertical ? i : edge, y = vertical ? edge : i;
@@ -50,6 +67,8 @@ static void travel(Player *p, PlayerField w, bool vertical, int distance) {
         if (hit && !(walking && hit == STEP && step_up(p, w, sign))) {
             if (vertical)
                 p->vy = 0;
+            else
+                p->vx = 0;
             break;
         }
         // The trailing foot loses support only on a whole-cell boundary.
@@ -98,27 +117,22 @@ static int submerged(PlayerField w, const Player *p) {
     return depth;
 }
 
-static int vertical_speed(PlayerField w, const Player *p, Input in) {
-    if (p->flying)
-        return in.controls & MOVE_UP ? -WALK : in.controls & MOVE_DOWN ? WALK : 0;
-    // The tank surface can move a row between ticks. Allow a jump within
-    // one buoyancy step of the waterline, even while following a draining pool.
-    int depth = submerged(w, p);
-    bool surface = depth >= FLOAT_DEPTH - WALK && depth <= FLOAT_DEPTH + WALK;
-    if (in.tool == JUMP && (obstacle(w, p, true, 1) || surface))
-        return -SPEED_LIMIT;
-    int falling = p->vy + GRAVITY;
-    if (falling > SPEED_LIMIT)
-        falling = SPEED_LIMIT;
-    // Keep the impulse of a jump out of the water. Holding down lets gravity
-    // pull the player through water all the way to the floor.
-    if (depth && !(in.controls & MOVE_DOWN) && p->vy >= -WALK) {
-        int correction = FLOAT_DEPTH - depth;
-        if (correction > 0 && correction > falling)
-            return falling;
-        return correction < -WALK ? -WALK : correction > WALK ? WALK : correction;
+bool player_occupies(const Player players[PLAYERS], int x, int y) {
+    for (int i = 0; i < PLAYERS; ++i) {
+        const Player *p = &players[i];
+        if (!p->spawned)
+            continue;
+        // Measure separation between the cell and the box inside the rounded rim.
+        int dx = abs(x * SUBCELL + SUBCELL / 2 - p->x - PLAYER_W * SUBCELL / 2);
+        int dy = abs(y * SUBCELL + SUBCELL / 2 - p->y - PLAYER_H * SUBCELL / 2);
+        dx -= (PLAYER_W + 1) * SUBCELL / 2 - PLAYER_RADIUS;
+        dy -= (PLAYER_H + 1) * SUBCELL / 2 - PLAYER_RADIUS;
+        if (dx >= PLAYER_RADIUS || dy >= PLAYER_RADIUS)
+            continue;
+        if (dx <= 0 || dy <= 0 || dx * dx + dy * dy < PLAYER_RADIUS * PLAYER_RADIUS)
+            return true;
     }
-    return falling;
+    return false;
 }
 
 bool player_faces_left(const Player *p, uint8_t controls) {
@@ -134,54 +148,98 @@ void player_damage(Player *p) {
 
 static uint8_t terrain(const void *context, int x, int y) {
     const World *w = context;
-    uint8_t c = sim_at(w, x, y);
-    // Walk up a prop's stair-stepped outline like sand. Painted walls still block walking.
-    return c == ROCK && w->rigid && rigid_foreground_at(w, x, y) ? GRAIN : c;
+    return sim_at(w, x, y);
 }
 
-static void support(Player *p, PlayerField w) {
-    p->grounded = obstacle(w, p, true, 1);
-    if (p->grounded)
-        p->vy = 0;
-    p->swimming = !p->flying && !p->grounded && submerged(w, p) >= FLOAT_DEPTH / 2;
+// Bound the motor, including braking. A shove faster than walking speed
+// must have time to carry even an idle or hovering character away.
+static int steer(int speed, int target) {
+    int acceleration = speed < -WALK || speed > WALK ? 4 : 12;
+    if (target > speed + acceleration)
+        return speed + acceleration;
+    if (target < speed - acceleration)
+        return speed - acceleration;
+    return target;
 }
 
-void player_refresh_support(Player *p, const World *w) {
-    support(p, (PlayerField){w, terrain});
-}
-
-static bool move(Player *p, PlayerField w, Input in) {
+static PlayerMotion control(Player *p, PlayerField w, Input in) {
     p->facing_left = player_faces_left(p, in.controls);
-    if (in.tool == TOGGLE_FLIGHT) {
+    if (in.tool == TOGGLE_FLIGHT)
         p->flying = !p->flying;
-        p->vy = 0;
-    }
     int walk = in.controls & WALK_LEFT ? -WALK : in.controls & WALK_RIGHT ? WALK : 0;
-    travel(p, w, false, walk);
-    // A level jump lands on the first tick at terminal speed. Only a longer
-    // fall starts and ends the landing tick at that speed.
-    int previous_vy = p->vy;
-    p->vy = vertical_speed(w, p, in);
-    bool fast = previous_vy == SPEED_LIMIT && p->vy == SPEED_LIMIT;
-    travel(p, w, true, p->vy);
-    support(p, w);
-    return fast;
+    PlayerMotion m = {.vx = steer(p->vx, walk)};
+    if (p->flying) {
+        int vertical = in.controls & MOVE_UP ? -WALK : in.controls & MOVE_DOWN ? WALK : 0;
+        m.vy = steer(p->vy, vertical);
+        return m;
+    }
+    int depth = submerged(w, p);
+    bool surface = depth >= PLAYER_FLOAT - WALK && depth <= PLAYER_FLOAT + WALK;
+    if (in.tool == JUMP && (p->grounded || obstacle(w, p, true, 1) || surface)) {
+        m.jump = true;
+        m.vy = -PLAYER_JUMP;
+        return m;
+    }
+    m.vy = p->vy + PLAYER_GRAVITY;
+    if (m.vy > PLAYER_FALL_SPEED)
+        m.vy = p->vy > PLAYER_FALL_SPEED ? p->vy : PLAYER_FALL_SPEED;
+    // Keep the impulse of a jump out of the water. Dive to disable lift.
+    if (depth && !(in.controls & MOVE_DOWN) && p->vy >= -WALK) {
+        int correction = PLAYER_FLOAT - depth;
+        if (correction < m.vy || (p->vy < 0 && correction <= 0)) {
+            int target = correction < -WALK ? -WALK : correction > WALK ? WALK : correction;
+            int delta = target - p->vy;
+            m.vy = p->vy + (delta < -16 ? -16 : delta > 16 ? 16 : delta);
+        }
+    }
+    // Help the rounded feet over stair-stepped sand, including wet slopes.
+    // The solver still decides whether the head and sides have clearance.
+    if (walk && p->grounded && m.vy > -SUBCELL && p->vy <= SUBCELL) {
+        int x = walk < 0 ? p->x / SUBCELL : (p->x + PLAYER_W * SUBCELL - 1) / SUBCELL;
+        int y = (p->y + PLAYER_H * SUBCELL - 1) / SUBCELL;
+        if (w.at(w.context, x, y) == GRAIN && w.at(w.context, x, y - 2) != GRAIN)
+            m.vy = -SUBCELL;
+    }
+    return m;
 }
 
-void player_predict(Player *p, PlayerField w, Input in) {
-    move(p, w, in);
+PlayerMotion player_control(Player *p, const World *w, Input in) {
+    return control(p, (PlayerField){.context = w, .at = terrain}, in);
 }
 
-bool player_step(Player *p, const World *w, Input in) {
-    PlayerField field = {w, terrain};
-    bool fast = move(p, field, in);
-    bool hard_landing = fast && p->grounded && submerged(field, p) < FLOAT_DEPTH / 2;
-    if (hard_landing)
+bool player_finish(Player *p, const World *w, int incoming_vy) {
+    int depth = submerged((PlayerField){.context = w, .at = terrain}, p);
+    // CCD can reach the bottom on the previous tick. Count immersion
+    // there too, before the buoyancy force starts lifting the body away.
+    bool hard = p->grounded && incoming_vy >= PLAYER_HARD_LANDING && !p->swimming &&
+                depth < PLAYER_FLOAT / 2;
+    p->swimming = !p->flying && !p->grounded && depth >= PLAYER_FLOAT / 2;
+    if (hard)
         player_damage(p);
     p->burning = hot(w, p);
     if (p->burning)
         player_damage(p);
-    return hard_landing;
+    return hard;
+}
+
+// Match the solver's four semi-implicit substeps in free space.
+static int displacement(int speed, int target) {
+    int distance = 3 * speed + 5 * target;
+    return (distance + (distance < 0 ? -4 : 4)) / 8;
+}
+
+void player_predict(Player *p, PlayerField w, Input in) {
+    PlayerMotion m = control(p, w, in);
+    int dx = displacement(p->vx, m.vx);
+    int dy = m.jump ? m.vy : displacement(p->vy, m.vy);
+    p->vx = m.vx;
+    p->vy = m.vy;
+    travel(p, w, false, dx);
+    travel(p, w, true, dy);
+    p->grounded = obstacle(w, p, true, 1);
+    if (p->grounded && p->vy > 0)
+        p->vy = 0;
+    p->swimming = !p->flying && !p->grounded && submerged(w, p) >= PLAYER_FLOAT / 2;
 }
 
 _Static_assert(ROOM_W *SUBCELL <= UINT16_MAX && ROOM_H * SUBCELL <= UINT16_MAX,
@@ -192,10 +250,11 @@ bool player_encode(uint8_t *dst, size_t size, const Player *p) {
         return false;
     frame_put(dst, p->x, 2);
     frame_put(dst + 2, p->y, 2);
-    dst[4] = p->vy + SPEED_LIMIT;
-    frame_put(dst + 5, p->damage, 2);
-    dst[7] = p->spawned | (p->grounded << 1) | (p->burning << 2) | (p->flying << 3) |
-             (p->swimming << 4) | (p->facing_left << 5);
+    frame_put(dst + 4, p->vx + PLAYER_MAX_SPEED, 2);
+    frame_put(dst + 6, p->vy + PLAYER_MAX_SPEED, 2);
+    frame_put(dst + 8, p->damage, 2);
+    dst[10] = p->spawned | (p->grounded << 1) | (p->burning << 2) | (p->flying << 3) |
+              (p->swimming << 4) | (p->facing_left << 5);
     return true;
 }
 
@@ -204,19 +263,26 @@ bool player_decode(Player *p, const uint8_t *src, size_t size) {
         return false;
     Player next = {.x = frame_get(src, 2),
                    .y = frame_get(src + 2, 2),
-                   .vy = src[4] - SPEED_LIMIT,
-                   .damage = frame_get(src + 5, 2),
-                   .spawned = src[7] & 1,
-                   .grounded = src[7] & 2,
-                   .burning = src[7] & 4,
-                   .flying = src[7] & 8,
-                   .swimming = src[7] & 16,
-                   .facing_left = src[7] & 32};
+                   .vx = (int)frame_get(src + 4, 2) - PLAYER_MAX_SPEED,
+                   .vy = (int)frame_get(src + 6, 2) - PLAYER_MAX_SPEED,
+                   .damage = frame_get(src + 8, 2),
+                   .spawned = src[10] & 1,
+                   .grounded = src[10] & 2,
+                   .burning = src[10] & 4,
+                   .flying = src[10] & 8,
+                   .swimming = src[10] & 16,
+                   .facing_left = src[10] & 32};
     if (next.x > (ROOM_W - PLAYER_W) * SUBCELL || next.y > (ROOM_H - PLAYER_H) * SUBCELL ||
-        next.vy > SPEED_LIMIT || src[7] > 63 || (next.grounded && next.vy) ||
+        next.vx > PLAYER_MAX_SPEED || next.vy > PLAYER_MAX_SPEED || src[10] > 63 ||
         (next.swimming && (next.grounded || next.flying)) ||
-        (!next.spawned && (next.x || next.y || next.vy || next.damage || src[7])))
+        (!next.spawned && (next.x || next.y || next.vx || next.vy || next.damage || src[10])))
         return false;
     *p = next;
     return true;
+}
+
+uint64_t player_hash(uint64_t hash, const Player *p) {
+    uint8_t bytes[PLAYER_BYTES];
+    player_encode(bytes, sizeof bytes, p);
+    return sim_mix(sim_mix(hash, frame_get(bytes, 8)), frame_get(bytes + 8, PLAYER_BYTES - 8));
 }

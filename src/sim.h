@@ -121,7 +121,7 @@ enum { SUBCELL = 16, PLAYER_W = 6, PLAYER_H = 10 };
 
 // Top left in sixteenths of a cell, positive down. Damage saturates at UINT16_MAX.
 typedef struct {
-    int x, y, vy;
+    int x, y, vx, vy; // Velocity in subcells per tick.
     uint16_t damage;
     bool spawned, grounded, burning, flying, swimming, facing_left;
 } Player;
@@ -265,7 +265,7 @@ bool sim_restore(World *world, uint64_t seed, uint64_t tick);
 // Restore the same grid with the saved player activity timers.
 bool sim_resume(World *world, uint64_t seed, uint64_t tick, Activity activity);
 // Reject invalid slots and out-of-sequence ticks without changing the world.
-// Loading or placing props, kicks and damage can attach a solver. Call rigid_close
+// Spawning players or loading or placing props can attach a solver. Call rigid_close
 // before freeing or resetting.
 // An exhausted solver or particle pool also returns false. Stop that session.
 // full_scan disables tile skips and cached hashes for comparison with the reference.

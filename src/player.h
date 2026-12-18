@@ -3,27 +3,45 @@
 
 #include "sim.h"
 
-enum { PLAYER_BYTES = 8, PLAYER_SPEED = 24 }; // Walking and flight in subcells per tick.
+enum {
+    PLAYER_BYTES = 11,
+    PLAYER_RADIUS = 2 * SUBCELL + SUBCELL / 4, // Rounded box corner radius in subcells
+    PLAYER_SPEED = 24,                         // Subcells per tick
+    PLAYER_GRAVITY = 4,
+    PLAYER_JUMP = 61,
+    PLAYER_HARD_LANDING = 65,
+    PLAYER_FALL_SPEED = 72,
+    PLAYER_MAX_SPEED = 342, // Box2D's 80 m/s at 16 cells/m, rounded up
+    PLAYER_FLOAT = 6 * SUBCELL
+};
 
 // Add one point, saturating at the limit. sim_step emits blood for each increase.
 void player_damage(Player *player);
+// Does an in-bounds cell overlap a character collider? Touching an edge is allowed.
+bool player_occupies(const Player players[PLAYERS], int x, int y);
 // Resolve this tick's horizontal input before movement or a kick.
 bool player_faces_left(const Player *player, uint8_t controls);
-// Recheck grounding and buoyancy after removing support, without a second movement.
-void player_refresh_support(Player *player, const World *world);
-// Read an in-bounds cell for movement. Report foreground props as GRAIN
-// (solid, with climbable edges). Predict only the pose, never damage.
+// Read an in-bounds cell. Report foreground props as GRAIN for prediction.
 typedef struct {
     const void *context;
     uint8_t (*at)(const void *context, int x, int y);
+    const Player *players; // Optional confirmed poses for all PLAYERS, only for prediction.
+    int slot;              // Skip the local pose when testing for obstructions.
 } PlayerField;
+// Target velocity for this tick's force and one-shot jump impulse. Updates facing and flight.
+typedef struct {
+    int vx, vy;
+    bool jump;
+} PlayerMotion;
+PlayerMotion player_control(Player *player, const World *world, Input input);
+// After the solve, sample water and heat. Return true for a damaging landing.
+bool player_finish(Player *player, const World *world, int incoming_vy);
+// Predict only the local pose. Treat confirmed pixels and remote bodies as fixed.
 void player_predict(Player *player, PlayerField field, Input input);
-// Run after grid reactions, once per spawned slot. Velocity is in subcells/tick.
-// Return true on a hard landing, so the supporting prop can take damage too.
-bool player_step(Player *player, const World *world, Input input);
 // Canonical little-endian join and digest representation. Return false on
 // wrong length or if a decoded position, speed or flag is out of range.
 bool player_encode(uint8_t *dst, size_t size, const Player *player);
 bool player_decode(Player *player, const uint8_t *src, size_t size);
+uint64_t player_hash(uint64_t hash, const Player *player);
 
 #endif

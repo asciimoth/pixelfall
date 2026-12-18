@@ -174,11 +174,11 @@ static void slow(Session *s, Session *peer) {
         memcpy(peer->controls, s->controls, sizeof s->controls);
         assert(session_seal(s) && session_save(s, file));
         if (i == 1) {
-            assert(w->activity.remaining[t] && !w->rigid);
+            assert(w->activity.remaining[t] && !rigid_stats(w).bodies);
             assert(w->activity.wait[t] >= SLOW_MIN && w->activity.wait[t] <= SLOW_MAX);
             assert(w->activity.wait[t] != w->activity.wait[t + 1]);
         }
-        // Restore once with a bare grid and again with a body resting on
+        // Restore once without props and again with a body resting on
         // the temporary collider. Both must resume the same countdown.
         if (i == 1 || i == HZ) {
             if (i == HZ)

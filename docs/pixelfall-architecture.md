@@ -214,20 +214,28 @@ budget slowed the same run to about 1.13 ms per tick and kept wood active
 for longer.
 
 Each slot spawns on its first input. Neutral slots still simulate movement
-and contact damage. A returning player resumes that slot. After heat, move each 6 × 10
-player horizontally, then vertically, checking the leading edge against
-rock, wood, sand and room bounds at every cell crossing. This lets players leave a
-newly painted wall. A grounded walker can climb one cell per column on sand
-or a rigid mask when the head and raised leading edge are clear. Check mask
-coverage to distinguish a rotated prop from painted rock. When the trailing
-foot leaves sand or a prop, follow a one-cell drop to keep contact. Larger
-drops use gravity. In sixteenths of a cell per tick, walking speed is 24,
-jump speed is 64 upward and gravity adds 4 up to 64 downward. Check support
-on the updated grid for both jumping and landing. A landing hurts if the
-player was already at terminal speed before gravity and still falls at that
-speed with less than three cells submerged at touchdown. This keeps a level
-jump safe without tracking fall distance. A hard landing, kick or prop strike
-adds one point each. Fire or embers add one per tick. Damage saturates at
+and contact damage. A returning player resumes that slot. Each active player
+has a dynamic Box2D body with rotation locked and a single frictionless
+6 × 10 rounded box. The hood, cloak, staff and extended boot are visual details.
+The rounded feet help the player ride over steps. The sides slide along walls
+without turning horizontal input into a brake on a fall. Foreground props,
+other players and terrain share the same contact solve. Check the rounded
+box against each occupied cell of a proposed foreground prop. Reject the
+placement on overlap. Rock and wood brushes skip just the occupied cells.
+
+Apply a force through the center of mass to approach a walking speed of 24
+sixteenths of a cell per tick. Limit the change to 12 per tick, or 4 when
+already moving faster than walking speed so a shove carries the player.
+Gravity adds 4 per tick up to 72. A jump applies an impulse for an upward
+speed of 61. A small upward force helps the leading foot climb sand.
+Read support from upward contact normals after the solve. Before jumping,
+recheck support after terrain and prop edits. A dry landing
+hurts at an incoming downward speed of 65 or more, keeping a level jump safe.
+Keep the solver's full precision between ticks. Publish position and both
+velocity components in sixteenths of a cell and sixteenths per tick.
+
+A hard landing, kick or prop strike adds one point each. Fire or embers add
+one per tick. Damage saturates at
 65,535. Each increase launches one blood drop from the player after the
 particle pass. Seed, tick and slot determine its trajectory. Count it as both
 added mass and an airborne unit.
@@ -297,16 +305,15 @@ blood left of column 320 and water to its right.
 The settled cases benefit most from skipping blocked rows. Under load, the
 mixing budget trades slower diffusion in large pools for bounded work.
 
-Water supports the bottom six cells of a player at rest. Measure immersion
-after horizontal motion, counting the vertical overlap of each row with water
-at three or more of the six column centers. Correct the depth by up to 24
-subcells per tick. Allow a jump within 24 subcells of the target depth so a
-player can jump as the gate drains. A jump keeps its upward impulse. The HUD
-shows SWIM for an unsupported player immersed by at least three cells.
-Diving disables buoyancy until released. A numbered flight toggle clears vertical
-speed and switches between normal physics and direct movement at 24 subcells
-per axis per tick. Flight ignores gravity and water, retaining collisions and
-heat damage. With no direction held, the player hovers.
+Water supports the bottom six cells of a player at rest. Before the solve,
+measure the vertical overlap of each row with water at three or more of
+the six column centers. Apply a force toward the target depth with a speed
+limit of 24 subcells per tick. Allow a jump within 24 subcells of the target
+depth so a player can jump as the gate drains. A jump keeps its upward
+impulse. The HUD shows SWIM for an unsupported player immersed by at least
+three cells. Diving disables buoyancy until released. Flight counters gravity
+and steers toward 24 subcells per tick on each requested axis. Contacts and
+heat damage still apply. With no direction held, the player hovers.
 
 The canonical 64-bit diagnostic digest folds the rules fingerprint, seed,
 tick, tile hashes in row-major tile order and players in slot order. Each tile
@@ -362,10 +369,9 @@ observations.
 | 278 | All 13 water particles have landed. |
 | 360 | The left side still burns, with 117 and 11 pixels in its two pieces. The right fragment retains 317 pixels. |
 
-**Interactive props.** The first prop placement, kick that scatters loose
-material or player damage opens the solver. A beam measures 8r × r cells
-and a box measures r × r, with r from 1 to 16. A boat is an open hull of width
-8r with a floor and two uprights. The floor thickness, wall thickness and
+**Interactive props.** The first active player or prop opens the solver.
+A beam measures 8r × r cells and a box measures r × r, with r from 1 to 16.
+A boat is an open hull of width 8r with a floor and two uprights. The floor thickness, wall thickness and
 height above the floor are each r/2 rounded up. Barrels range from 7 × 8 to
 14 × 16 cells. Their ends narrow by one or two cells on each side. The
 preview, placement check and wood mask share the same silhouette. Fit
@@ -442,7 +448,10 @@ cells to that side from two rows below the feet to seven rows above, nearest
 column first and bottom to top within each column. Rock and grid wood block
 their row, and reach below the feet requires a clear path down the column.
 The first prop or other player in the scan takes the hit. Props win ties
-within one cell, then players in slot order. A prop on either layer receives
+within one cell, then players in slot order. A player takes one damage and
+receives a center impulse adding 14 m/s sideways and 6 m/s upward. Queue
+these impulses until after movement forces so simultaneous kicks use the
+same starting poses. A prop on either layer receives
 an upward and sideways impulse at its center. Size the impulse for the
 default 6 × 6 box and cap the speed gain for small fragments. A sample derived
 from the seed, tick, piece ID and player slot adds a small spin in either
@@ -459,23 +468,22 @@ including when the kick hits air.
 **Impact damage.** A hard Box2D hit requires a new contact point, a closing
 speed of at least 12 m/s along the normal and a positive normal impulse.
 Ignoring persistent contacts prevents a held prop from wearing away under
-steady pressure. Choose the greatest qualifying impulse per piece per tick
-so a flat face loses one pixel even across several fixtures. Break ties in
-solver order. Carve the nearest occupied local pixel, breaking distance ties
-in row-major order.
+steady pressure. On each piece, keep the strongest qualifying impulse for
+each player and one for all other contacts. Break ties in solver order.
+Carve the nearest occupied local pixel, breaking distance ties in row-major
+order. For a prop to hurt a player, its striking point must itself be moving
+at least 12 m/s, including spin. This keeps a jump into a stationary beam
+safe. A hard landing also chips the supporting prop at the contact point.
+Use continuous collision detection for fast players and fast or spinning
+foreground props near them. Two fast bodies can cross before a sweep
+against the other body's final position. If their bounds can meet, split
+the fixed tick into up to 16 shorter solver steps according to relative
+speed. Refresh contacts and forces each time, apply impulses only once
+and keep the strongest strike per target across the entire tick.
 
-Players have no solver bodies. Mark their cells before sweeping the foreground
-masks. For each newly intersected player, check the striking pixel's incoming
-speed and its average speed over the tick, including rotation. Either can
-qualify at 12 m/s. A ledge can stop a fast beam just after it hits, and
-another body can accelerate a prop during the solve. Ignore continued overlap
-until the prop clears the player.
-
-Resolve strikes after all players move. A hard landing also chips the first
-foreground support under the player's feet from left to right. Remove each
-struck pixel once, rebuild damaged masks, refresh the contact digest and
-recheck support. Restoring a checkpoint reads contacts without applying
-damage again.
+Resolve all strikes after the solve. Remove each struck pixel once, rebuild
+damaged masks, refresh the contact digest and recheck support. Restoring a
+checkpoint reads contacts without applying damage again.
 
 **Background props.** Bit 5 of the controls byte requests the background
 layer for props that allow a choice. Each piece keeps its layer through
@@ -612,7 +620,7 @@ and excluding repairs, startup and transport headers.
 **Coupling.** The Nix build pins Box2D C 3.2.0 at
 `178495ba35695aefe9c321e569d2277f06db3b90` with scalar single precision,
 fast math and contraction disabled. The adapter uses one serial solver,
-16 cells per metre, downward acceleration of 24 m/s² and four substeps per
+16 cells per metre, prop gravity of 24 m/s² and at least four substeps per
 1/60 second. The grid uses the previous pose for picking. Circular erasure
 also tests projected local centers so rotation cannot hide pixels between
 samples. Edits clear each local pixel at most once.
@@ -807,9 +815,12 @@ rebuild caches and verify solver references in a separate world before
 publishing. Solver images require the same build. The network never transfers
 these checkpoints.
 
-Each eight-byte player record contains 16-bit x and y, vertical speed biased
-by 64 in one byte, 16-bit damage and one byte of flags. Bits 0 through 5 store
-spawn, ground, heat, flight, swimming and left-facing state in that order.
+Each 11-byte player record contains 16-bit x and y, two 16-bit velocity
+components biased by 342, 16-bit damage and one byte of flags.
+Bits 0 through 5 store spawn, ground, heat, flight, swimming and left-facing
+state in that order. The rigid section stores one body handle per slot.
+Verify that each present handle maps to a distinct dynamic body with locked
+rotation and the player's published position and velocity.
 The fixed seed is part of the initial digest.
 A frame starts with a little-endian 64-bit tick and a one-byte slot mask.
 Bit 7 selects signed 32-bit world coordinates for the entire frame if any
@@ -887,7 +898,10 @@ behind a lost fragment. The queue limit bounds outstanding views, not delay
 or bandwidth. Other peers have independent baselines and queues.
 
 **Feedback.** The client samples at 60 Hz and uses the shared player
-controller against confirmed cells and foreground masks. Rebuild the
+controller against confirmed cells, foreground masks and other players'
+last known positions. A preview stops at another player until the host
+confirms the push. Approximate the four free-motion substeps with the incoming velocity plus five eighths of
+the velocity change. Only the host resolves pushes and impacts. Rebuild the
 displayed pose by replaying up to eight unacknowledged samples, applying
 each jump, kick or flight toggle once. Keep one second of input history
 so a brief stall holds the predicted pose at the eight-sample limit. Once
@@ -1159,9 +1173,10 @@ At each sealed tick, apply scheduled teleports and union the 14 × 10
 footprints around committed player centers. This includes a two-tile guard
 around each 10 × 6 camera. Empty gaps cost no cell storage. Activating part
 of a populated page keeps its connected pressure, collider, particle and
-body state together. Walkers move on a flat strip until wholly inside the
-room and change owners after that tick's solve. A drain wakes and loads its
-destination before removing liquid. A reserved drop lands after the basin
+body state together. Give each walker a separate starting position on a
+shared flat strip. Transfer the body to the room once the entire collider
+is inside, preserving both velocity components across the handoff. A drain
+wakes and loads its destination before removing liquid. A reserved drop lands after the basin
 step so it cannot move twice. The verified view crops the selected slot's
 camera, with no effect on the work list.
 
@@ -1190,8 +1205,9 @@ a fully scanned, resident copy. The players start together, split 2 + 3 at
 tick 85, occupy 700 distinct tiles at tick 169 and leave an ignited room
 after tick 420. It freezes at 541, wakes remotely at 651 and receives its
 player again at 701. At 785 the two guards meet at x = 0. A beam spans
-the boundary, water crosses a tile corner and both groups walk to one
-140-tile footprint. The test checks the original edits, fire lifetimes,
+the boundary and water crosses a tile corner. Both groups walk onto the
+same platform, push against each other and end with a combined footprint of
+150 tiles. The test checks the original edits, fire lifetimes,
 body masks, wall colors, spill conservation, player ownership and camera
 independence. At tick 1,092 of the headless travel trace, the eight frozen
 page buffers occupied 3.15 MB with row encoding and 61.88 MB with full

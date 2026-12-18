@@ -35,7 +35,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 50;
+    uint64_t hash = 52;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -91,12 +91,8 @@ void sim_commit(World *w, bool full) {
         if (!w->activity.limited || w->activity.remaining[i])
             w->active += tile->mobile + tile->hot + tile->fuses;
     }
-    for (int i = 0; i < PLAYERS; ++i) {
-        uint8_t bytes[PLAYER_BYTES];
-        player_encode(bytes, sizeof bytes, &w->players[i]);
-        uint64_t player = frame_get(bytes, sizeof bytes);
-        hash = sim_mix(hash, player);
-    }
+    for (int i = 0; i < PLAYERS; ++i)
+        hash = player_hash(hash, &w->players[i]);
     if (w->rigid) {
         uint64_t rigid = rigid_digest(w);
         hash = hash_transfers(sim_mix(hash, rigid), w->transfers);
@@ -431,7 +427,8 @@ void sim_spawn(World *w, int slot, bool station) {
     Origin center = sim_spawn_center(slot);
     player->x = (center.x - PLAYER_W / 2 - w->origin.x) * SUBCELL;
     player->y = (center.y - PLAYER_H / 2 - (station ? SURFACE_Y : 0) - w->origin.y) * SUBCELL;
-    player->vy = 0;
+    player->vx = player->vy = 0;
+    player->grounded = false;
     player->spawned = true;
 }
 
@@ -478,6 +475,8 @@ static bool edit(World *w, Input in, int slot, bool external, bool station) {
                     continue;
                 }
             }
+            if (sim_is_solid(material) && player_occupies(w->players, x, y))
+                continue;
             if (old == OIL && in.tool == IGNITE)
                 change(w, x, y, FUSE);
             else if (old == AIR || erase || (in.tool == IGNITE && old == WOOD))
@@ -1236,7 +1235,7 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
         if (frame_places_prop(in.tool) && !rigid_spawn(w, in))
             return false;
     }
-    if (w->rigid && !rigid_prepare(w, frame))
+    if (!rigid_prepare(w, frame))
         return false;
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
@@ -1260,22 +1259,19 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     sweep(w, PRESSURE, full_scan);
     sweep(w, RISE, full_scan);
     sweep(w, HEAT, full_scan);
-    if (w->rigid && !rigid_step(w))
+    if (w->rigid && !rigid_step(w, frame))
         return false;
     diffuse_liquids(w, full_scan);
     stain_contacts(w);
-    unsigned landings = 0;
     for (int i = 0; i < PLAYERS; ++i) {
         Player *player = &w->players[i];
         if (!player->spawned || sim_blocked(w, player->x / SUBCELL, player->y / SUBCELL))
             continue;
-        if (player_step(player, w, frame->slots[i]))
-            landings |= 1u << i;
         for (int point = damage[i]; point < player->damage; ++point)
             if (!rigid_bleed(w, i))
                 return false;
     }
-    if (w->rigid && !rigid_impacts(w, landings))
+    if (w->rigid && !rigid_impacts(w))
         return false;
     w->blocked = (TileSet){0};
     memcpy(w->previous, frame->slots, sizeof w->previous);

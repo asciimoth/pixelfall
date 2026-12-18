@@ -66,16 +66,12 @@ const World *regions_page(const Session *s, int x, int y) {
 // The two flat approaches extend half a room past either side of the
 // central walkway. Use the session grid as the local collision strip for
 // both. The final PLAYER_W cells overlap the walkway for a seamless handoff.
-enum { WALKWAY = 197 };
-
-static int bridge_offset(int slot) {
-    return (slot % 2 ? 1 : -3) * (STATION_W / 4);
-}
+enum { WALKWAY = 197, BRIDGE_LEFT = -480 };
 
 Position regions_position(const Session *s, int slot) {
     const Player *outside = &s->world.players[slot];
     if (outside->spawned)
-        return (Position){outside->x / SUBCELL + PLAYER_W / 2 + bridge_offset(slot),
+        return (Position){outside->x / SUBCELL + PLAYER_W / 2 + BRIDGE_LEFT,
                           outside->y / SUBCELL + PLAYER_H / 2 - STATION_H / 2};
     Page *p = s->regions->home[slot];
     const Player *player = &p->world->players[slot];
@@ -209,10 +205,10 @@ static void commit(Session *s) {
     }
     for (int i = 0; i < PLAYERS; ++i) {
         hash = key_hash(hash, r->home[i]->origin);
-        uint8_t bytes[PLAYER_BYTES];
-        player_encode(bytes, sizeof bytes, &root->players[i]);
-        hash = sim_mix(hash, frame_get(bytes, sizeof bytes));
+        hash = player_hash(hash, &root->players[i]);
     }
+    if (root->rigid)
+        hash = sim_mix(hash, rigid_digest(root));
     root->digest = hash;
 }
 
@@ -233,9 +229,10 @@ static bool arrive(Session *s, int slot, int station) {
     }
     r->home[slot] = p;
     player.spawned = true;
-    player.x = (slot % 2 ? 379 : 253) * SUBCELL;
+    int gap = (slot / 2) * (PLAYER_W + 2);
+    player.x = (slot % 2 ? 379 + gap : 253 - gap) * SUBCELL;
     player.y = (WALKWAY - PLAYER_H) * SUBCELL;
-    player.vy = 0;
+    player.vx = player.vy = 0;
     p->world->players[slot] = player;
     return true;
 }
@@ -257,7 +254,7 @@ bool regions_open(Session *s, Route route) {
     uint64_t seed = s->world.seed;
     memset(&s->world, 0, offsetof(World, component));
     s->world.seed = seed;
-    for (int x = 0; x < STATION_W; ++x)
+    for (int x = 0; x < -2 * BRIDGE_LEFT; ++x)
         sim_write(&s->world, x, WALKWAY, ROCK);
     commit(s);
     session_start(s);
@@ -314,22 +311,35 @@ static void start_walk(Session *s) {
         Player *outside = &s->world.players[i];
         *outside = *p;
         *p = (Player){0};
-        int x = i % 2 ? 462 : -447;
-        outside->x = (x - bridge_offset(i) - PLAYER_W / 2) * SUBCELL;
+        int gap = (i / 2) * (PLAYER_W + 2);
+        int x = i % 2 ? 462 + gap : -447 - gap;
+        outside->x = (x - BRIDGE_LEFT - PLAYER_W / 2) * SUBCELL;
         outside->y = (WALKWAY - PLAYER_H) * SUBCELL;
-        outside->vy = 0;
+        outside->vx = outside->vy = 0;
     }
 }
 
 // Move once, after the room solve, with a single owner even while the
 // avatar straddles the page boundary. The approaches have no hazards.
-static void walk(Session *s, const Frame *frame) {
+static bool walk(Session *s, const Frame *frame) {
+    Frame bridge = {.tick = frame->tick};
+    bool walking = false;
+    for (int i = 0; i < PLAYERS; ++i)
+        if (s->world.players[i].spawned) {
+            bridge.slots[i] = (Input){.radius = 1, .controls = frame->slots[i].controls & MOVEMENT};
+            walking = true;
+        }
+    if (!walking) {
+        rigid_close(&s->world);
+        return true;
+    }
+    if (!sim_step(&s->world, &bridge, false))
+        return false;
     for (int i = 0; i < PLAYERS; ++i) {
         Player *outside = &s->world.players[i];
         if (!outside->spawned)
             continue;
-        player_step(outside, &s->world, frame->slots[i]);
-        int x = outside->x + (bridge_offset(i) + STATION_W / 2) * SUBCELL;
+        int x = outside->x + (BRIDGE_LEFT + STATION_W / 2) * SUBCELL;
         if (x < 0 || x > (STATION_W - PLAYER_W) * SUBCELL)
             continue;
         World *dest = s->regions->home[i]->world;
@@ -338,6 +348,7 @@ static void walk(Session *s, const Frame *frame) {
         *outside = (Player){0};
         sim_commit(dest, false);
     }
+    return true;
 }
 
 static void footprint(Session *s, uint64_t tick) {
@@ -487,7 +498,8 @@ bool regions_step(Session *s, const Frame *frame, bool full_scan) {
         r->stats.landed += w->transfers.landed;
         r->stats.spills += w->transfers.spills;
     }
-    walk(s, frame);
+    if (!walk(s, frame))
+        return false;
     r->frame = *frame;
     s->world.tick = tick;
     commit(s);
@@ -544,7 +556,7 @@ void regions_draw(const Session *s, Snapshot *v, int slot) {
         v->players[i] = page->world->players[i];
         if (s->world.players[i].spawned) {
             v->players[i] = s->world.players[i];
-            v->players[i].x += (bridge_offset(i) + STATION_W / 2) * SUBCELL;
+            v->players[i].x += (BRIDGE_LEFT + STATION_W / 2) * SUBCELL;
         }
         v->players[i].x += dx * SUBCELL;
         v->players[i].y += dy * SUBCELL;

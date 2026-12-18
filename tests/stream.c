@@ -32,6 +32,7 @@ static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
     // Identical cache indices now refer to a completely different area.
     // Reject a misaligned or overflowing origin before retiring any old tile.
     ++v->frame.tick;
+    v->frame.slots[0] = (Input){0}; // No cursor, but the body is still solid.
     v->origin = (Origin){INT32_MIN, INT32_MAX - ROOM_H + 1};
     memset(v->cells, 0, sizeof v->cells);
     memset(&v->overlay, 0, sizeof v->overlay);
@@ -48,6 +49,7 @@ static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
     for (int i = 0; i < STREAM_TILES; ++i)
         assert(client->tiles[i].cells[0] == NEW_SMOKE && client->tiles[i].texels[0] == 1);
     assert(stream_read(client, slot, (StreamLimits){0}, data, n));
+    assert(client->state.players[0].spawned && !client->state.frame.slots[0].radius);
     check_tiles(client, v);
     for (int i = 0; i < STREAM_TILES; ++i)
         assert(!memcmp(&client->tiles[i], &base->tiles[i], sizeof(StreamTile)));
@@ -178,7 +180,7 @@ static void prediction(StreamView *client) {
     for (int i = 0; i < STREAM_LEAD; ++i)
         inputs.inputs[i] = (Input){5, 5, TOGGLE_FLIGHT, 1, 1, WALK_RIGHT};
     StreamPreview preview = stream_predict(client, 1, &inputs);
-    assert(preview.player.flying && preview.player.x == p->x + 3 * SUBCELL && !p->flying);
+    assert(preview.player.flying && preview.player.x == p->x + 28 && !p->flying);
     assert(preview.count == 2 && preview.inputs[1].tool == IDLE);
     s->origin = (Origin){-2 * TILE, -3 * TILE};
     inputs.inputs[0].x = -TILE;
@@ -193,7 +195,8 @@ static void prediction(StreamView *client) {
     inputs.sent = s->sample + HZ / 4;
     preview = stream_predict(client, 1, &inputs);
     assert(preview.count == STREAM_LEAD && preview.unconfirmed == HZ / 4);
-    assert(preview.player.flying && preview.player.x == p->x + 12 * SUBCELL);
+    assert(preview.player.flying &&
+           preview.player.x == p->x + 28 + (STREAM_LEAD - 2) * PLAYER_SPEED);
     inputs.sent = s->sample + STREAM_HISTORY + 1;
     assert(!stream_predict(client, 1, &inputs).player.flying);
     p->flying = true;
@@ -224,6 +227,23 @@ static void prediction(StreamView *client) {
     preview = stream_predict(client, 1, &inputs);
     assert(preview.kick.facing_left && preview.kick.ticks_left == KICK_POSE_TICKS - 1);
     assert(!s->kicks[1].ticks_left);
+
+    // The client cannot predict a push. Keep the local preview on this
+    // side of a confirmed player, even at full lead with knockback.
+    *p = (Player){.x = 30 * SUBCELL, .y = 24 * SUBCELL, .spawned = true, .flying = true, .vx = 60};
+    Player *other = &s->players[2];
+    *other = *p;
+    other->x += 9 * SUBCELL + 5;
+    inputs.sent = s->sample + STREAM_LEAD;
+    for (int i = 0; i < STREAM_LEAD; ++i)
+        inputs.inputs[(s->sample + i + 1) % STREAM_HISTORY] =
+            (Input){.radius = 1, .controls = WALK_RIGHT};
+    preview = stream_predict(client, 1, &inputs);
+    assert(preview.player.x + PLAYER_W * SUBCELL == other->x && !preview.player.vx);
+    assert(other->x == 39 * SUBCELL + 5 && other->vx == 60);
+    other->y += PLAYER_H * SUBCELL;
+    preview = stream_predict(client, 1, &inputs);
+    assert(preview.player.x > other->x + PLAYER_W * SUBCELL);
 }
 
 int main(void) {

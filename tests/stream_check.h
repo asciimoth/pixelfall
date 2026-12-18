@@ -38,7 +38,7 @@ static inline void check_view(const StreamView *client, const Snapshot *view, in
         const Player *p = &view->players[i];
         Input in = view->frame.slots[i];
         bool visible = i == slot ||
-                       (in.radius && p->spawned && p->x >= 0 && p->y >= 0 &&
+                       (p->spawned && p->x >= 0 && p->y >= 0 &&
                         stream_contains(s->live, p->x / (SUBCELL * TILE), p->y / (SUBCELL * TILE)));
         uint8_t a[PLAYER_BYTES], b[PLAYER_BYTES];
         assert(player_encode(a, sizeof a, visible ? p : &(Player){0}));
