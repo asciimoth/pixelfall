@@ -141,7 +141,11 @@ run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
 Use **4** to build with wood. Like rock, it stays where you put it, even
 underwater or without support. Cut both ends of the gate and the middle stays in
 place. Wood catches fire, including the roof, windows and door of the house.
-Burning or erasing wood also removes its paint.
+Fire spreads slowly through wood and wooden props. Each burning pixel has a
+1-in-24 chance per tick to light each of its four neighbors, so flames leave
+gaps and can die out on thin strips. Flames linger near wood, then rise and
+drift sideways through open air. Burning pixels on props move with the prop.
+Burning or erasing wood removes its paint.
 
 To draw freehand, select **PAINT** on the second toolbar page. Hold the left
 button and drag to paint turquoise on rock, wood or props. Scroll over the room

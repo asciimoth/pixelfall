@@ -185,9 +185,22 @@ Smoke rises in a top-down pass, then heat reacts.
 Water turns to vapor on contact with fire or embers. This takes priority over
 lighting adjacent oil. Freshly ignited wood waits a tick before spreading.
 Before the heat pass, select hot tiles with grid wood in the same tile or
-across a shared edge. Only those tiles check for wood ignition. Keep the
-staggered ignition cadence, water and oil contacts, prop ignition, and the
-hearth's ember-to-air ignition in the same pass.
+across a shared edge. Only those tiles check for grid wood ignition.
+Each flame or ember has a 1-in-24 chance per tick to light each adjacent
+wood pixel. Sample the seed, tick, source cell and direction independently
+of scan order. With one exposed edge, the mean wait under sustained heat
+is 24 ticks. A flame can expire before its neighbor catches. Embers still
+relight air above them on the staggered six-tick cycle.
+
+Resolve water, oil and wood contacts before moving a grid flame. Keep it
+at its source on its first heat pass and for the first 30 ticks while it
+touches unburned wood. Otherwise it has a 1-in-6 chance per tick to move
+one cell through air. Choose straight up half the time and either upper
+diagonal a quarter of the time each. Try the other upward paths before
+sliding sideways under a ceiling. Use the same sealed corners as smoke.
+Mark the destination visited so the flame ages and reacts only once.
+Embers stay fixed and burning prop pixels remain part of their masks.
+
 Direct ignition, heat and blasts mark oil with a stationary fuse. At the next
 tick, collect all fuses in world row order, left to right, before resolving
 any. Each radius-four blast removes rock and sand, ignites air and wood,
@@ -343,11 +356,11 @@ observations.
 | 2, 11 | Two cuts open the center gate. Water reaches (275, 516). |
 | 75 | P1 lights 49 local pixels on the right beam. |
 | 80 | The off-center cut leaves ID 1 with 410 pixels and ID 2 with 320. |
-| 81 | Fire spreads to 23 more pixels in the left fragment. |
+| 81 | One more pixel catches in the left fragment, bringing the total to 56. |
 | 92 | Both supports are erased while the fragments rotate in opposite directions. |
 | 103 | The first water leaves the grid for a particle. The left mask is still burning. |
-| 313 | All 15 water particles have landed. |
-| 360 | Two remnants of the left side have 44 and 8 pixels. The right fragment retains 317 pixels. |
+| 278 | All 13 water particles have landed. |
+| 360 | The left side still burns, with 117 and 11 pixels in its two pieces. The right fragment retains 317 pixels. |
 
 **Interactive props.** The first prop placement, kick that scatters loose
 material or player damage opens the solver. A beam measures 8r × r cells
@@ -604,14 +617,15 @@ fast math and contraction disabled. The adapter uses one serial solver,
 also tests projected local centers so rotation cannot hide pixels between
 samples. Edits clear each local pixel at most once.
 
-Grid fire and embers ignite touching wood on every heat pass. A moving mask
-also picks up fire as it sweeps through a hot cell. Between bodies, heat
-crosses shared edges in world space. Within a body, each burning pixel
-lights its four local neighbors every six ticks, even during rotation.
+The same ignition chance applies between the grid and props and between
+touching bodies. Sample shared edges in world space. Within a body, use
+the piece ID, local pixel index and local direction so rotation cannot
+change the spread. A moving mask that sweeps directly through a hot cell
+still picks up its fire immediately.
 Spread precedes timer updates so fresh pixels cannot propagate immediately.
 Water quenches exposed pixels before spread and again after displacement.
 After this second quench, burning mask pixels that have aged at least twice
-ignite adjacent grid wood and arm adjacent oil. Use the final pose so a
+can ignite adjacent grid wood and always arm adjacent oil. Use the final pose so a
 wet landing can prevent ignition. The grid's heat pass has already finished,
 so the new flames and fuses wait for the next tick. A checkpoint taken here
 retains both the pending blast and any terrain refit caused by burning wood.

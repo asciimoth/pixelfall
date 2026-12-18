@@ -1267,13 +1267,14 @@ static void heat_grid(World *w) {
             continue;
         int near[4];
         neighbors(pos, ROOM_W, near);
+        uint64_t source = sim_cell_key(w, pos % ROOM_W, pos / ROOM_W);
         for (int d = 0; d < 4; ++d) {
             int q = near[d];
             if ((unsigned)q >= CELLS)
                 continue;
             int x = q % ROOM_W, y = q / ROOM_W;
             uint8_t fuel = sim_at(w, x, y);
-            if (fuel == OIL || fuel == WOOD) {
+            if (fuel == OIL || (fuel == WOOD && sim_wood_ignites(w, source, d))) {
                 sim_write(w, x, y, fuel == OIL ? FUSE : NEW_FIRE);
                 ++w->transfers.converted;
             }
@@ -1294,12 +1295,14 @@ static void spread_fire(World *w) {
             continue;
         int near[4];
         neighbors(pos, ROOM_W, near);
+        uint64_t source = sim_cell_key(w, pos % ROOM_W, pos / ROOM_W);
         int body = (r->map[pos] - 1) / PIXELS;
         for (int d = 0; d < 4; ++d) {
             int q = near[d];
             if ((unsigned)q >= CELLS || !r->map[q] || sim_blocked(w, q % ROOM_W, q / ROOM_W))
                 continue;
-            if ((r->map[q] - 1) / PIXELS != body)
+            if ((r->map[q] - 1) / PIXELS != body && *pixel(r, q) == WOOD &&
+                sim_wood_ignites(w, source, d))
                 ignite(w, pixel(r, q));
         }
     }
@@ -1312,12 +1315,14 @@ static void spread_fire(World *w) {
         int area = p->width * p->height;
         for (int k = 0; k < area; ++k) {
             uint8_t c = p->mask[k];
-            if (c < FIRE || c == NEW_FIRE || (NEW_FIRE - c) % 6)
+            if (c < FIRE || c == NEW_FIRE)
                 continue;
             int near[4];
             neighbors(k, p->width, near);
+            uint64_t source = (uint64_t)p->id << 32 | (unsigned)k;
             for (int d = 0; d < 4; ++d)
-                if (near[d] >= 0 && near[d] < area)
+                if (near[d] >= 0 && near[d] < area && p->mask[near[d]] == WOOD &&
+                    sim_wood_ignites(w, source, d))
                     ignite(w, &p->mask[near[d]]);
         }
     }

@@ -242,6 +242,9 @@ void sim_commit(World *w, bool full);
 uint64_t sim_mix(uint64_t hash, uint64_t word);
 // Independent deterministic sample for a stable simulation index.
 uint64_t sim_random_word(uint64_t seed, uint64_t index);
+// One ignition attempt per tick from a stable world or prop-local pixel key.
+// Directions are up, left, right, down (0..3).
+bool sim_wood_ignites(const World *w, uint64_t source, int direction);
 uint64_t sim_fingerprint(void);
 // Rebuild derived grid state after moving a tile-aligned simulation window.
 // The caller has already restored materials, art and activity, with no solver attached.

@@ -384,8 +384,9 @@ static void sleeping_box(Session *host, Session *peer) {
 // A burning prop can remove a static collider after the solver has stepped.
 // Restore both the old collider and its pending refit, plus the queued blast.
 static void burning_box(Session *host, Session *peer) {
-    session_init(host, ROOM_SEED);
-    session_init(peer, ROOM_SEED);
+    // Choose a seed where the wood catches on the same tick as the oil.
+    session_init(host, 48);
+    session_init(peer, 48);
     World *w = &host->world;
     for (int x = 310; x < 330; ++x)
         sim_write(w, x, 40, ROCK);
@@ -409,11 +410,12 @@ static void burning_box(Session *host, Session *peer) {
 // A rotating tip overlaps a wood cell on the tick it catches fire. The
 // solved terrain still owns that cell until the next collider rebuild.
 static void burning_overlap(Session *host, Session *peer) {
-    session_init(host, ROOM_SEED);
-    session_init(peer, ROOM_SEED);
+    // Choose a seed where the tip lights the wood at tick 12.
+    session_init(host, 268);
+    session_init(peer, 268);
     World *w = &host->world;
     memset(w->cells, AIR, CELLS);
-    assert(sim_restore(w, ROOM_SEED, 0) && rigid_open(w));
+    assert(sim_restore(w, 268, 0) && rigid_open(w));
     for (int x = 30; x < 120; ++x) {
         sim_write(w, x, 80, ROCK);
         sim_write(w, x, 79, WOOD);

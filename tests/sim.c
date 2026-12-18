@@ -596,10 +596,10 @@ static void wooden_house(World *w, World *plain) {
             assert(!texel || texture_color(texel));
         }
 
-    // Ignite a painted window. The fire consumes the whole house, including
+    // Ignite a painted window. With this seed the fire consumes the whole house, including
     // its artwork, without damaging the ledge or the distant wooden gate.
     const int tile = sim_tile(587, SURFACE_Y + 298), index = sim_index(587, SURFACE_Y + 298);
-    for (int tick = 1; tick <= 300; ++tick) {
+    for (int tick = 1; tick <= 600; ++tick) {
         Frame f = {.tick = tick, .slots = {{.radius = 1}}};
         if (tick == 1)
             f.slots[0] = (Input){587, SURFACE_Y + 298, PAINT, 1, 1, 0};
@@ -620,14 +620,47 @@ static void wooden_house(World *w, World *plain) {
     assert(CELL(w, 587, SURFACE_Y + 315) == ROCK && CELL(w, 320, SURFACE_Y + 123) == WOOD);
 }
 
+// A straight fire line should leave gaps, then fill some of them on later ticks.
+// No fresh ignition can reach the second row in the same heat pass.
+static void wood_front(World *w) {
+    uint64_t previous = 0;
+    for (int seed = 0; seed < 2; ++seed) {
+        memset(w->cells, AIR, CELLS);
+        for (int x = 32; x < 96; ++x) {
+            CELL(w, x, 63) = NEW_FIRE;
+            CELL(w, x, 64) = CELL(w, x, 65) = WOOD;
+        }
+        assert(sim_restore(w, seed, 0));
+        uint64_t first = 0;
+        for (int t = 1; t <= 6; ++t) {
+            assert(sim_step(w, &(Frame){.tick = t}, false));
+            uint64_t lit = 0;
+            for (int x = 32; x < 96; ++x) {
+                if (CELL(w, x, 64) >= FIRE)
+                    lit |= UINT64_C(1) << (x - 32);
+                if (t == 1)
+                    assert(CELL(w, x, 65) == WOOD);
+            }
+            if (t == 1) {
+                assert(lit && lit != previous);
+                first = lit;
+            }
+            if (t == 6)
+                assert(lit != first && lit != UINT64_MAX);
+        }
+        previous = first;
+    }
+}
+
 static void wood_spread_seams(World *w, World *full) {
     const struct {
         int fire_x, fire_y, wood_x, wood_y, rock_x, rock_y;
+        uint64_t ignition;
     } cases[] = {
-        {63, 60, 64, 60, 64, 61},
-        {64, 85, 63, 85, 63, 86},
-        {90, 63, 90, 64, 90, 65},
-        {170, 64, 170, 63, 171, 63},
+        {63, 60, 64, 60, 64, 61, 11},
+        {64, 85, 63, 85, 63, 86, 20},
+        {90, 63, 90, 64, 90, 65, 14},
+        {170, 64, 170, 63, 171, 63, 24},
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
         memset(w->cells, 0, CELLS);
@@ -636,8 +669,8 @@ static void wood_spread_seams(World *w, World *full) {
         CELL(w, cases[i].rock_x, cases[i].rock_y) = ROCK;
         memcpy(full->cells, w->cells, CELLS);
         memcpy(full->players, w->players, sizeof w->players);
-        assert(sim_restore(w, 0, 0) && sim_restore(full, 0, 0));
-        uint64_t ignition = 6 - (cases[i].fire_x + 3 * cases[i].fire_y) % 6;
+        assert(sim_restore(w, 3, 0) && sim_restore(full, 3, 0));
+        uint64_t ignition = cases[i].ignition;
         for (uint64_t tick = 1; tick <= ignition; ++tick) {
             Frame frame = {.tick = tick};
             assert(sim_step(w, &frame, false) && sim_step(full, &frame, true));
@@ -672,6 +705,7 @@ int main(void) {
     periodic_stains(w);
     fixed_wood(w, other);
     sinking_sheet(w);
+    wood_front(w);
     wood_spread_seams(w, other);
     memset(w->cells, 0, CELLS);
     // A falling sheet must stay contiguous through a four-tile corner.
@@ -708,7 +742,7 @@ int main(void) {
     assert(sim_restore(w, 5, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
     assert(CELL(w, 2, 3) == NEW_SMOKE && CELL(w, 2, 4) == AIR);
-    assert(CELL(w, 62, 63) == NEW_FIRE);
+    assert(CELL(w, 62, 63) == WOOD);
     assert(CELL(w, 324, 59) >= FIRE); // Embers relight air even without nearby wood.
     CELL(w, 0, 0) = 255;
     assert(!sim_restore(w, 0, 0));

@@ -12,6 +12,9 @@ enum {
     FLOW_RATE = 5,
     PRESSURE_RATE = 12,
     BLAST_RADIUS = 4,
+    WOOD_IGNITION_ODDS = 24,
+    FIRE_RISE_ODDS = 6,
+    FIRE_LINGER_TICKS = 30,
     MIX_INTERVAL = 2,
     STAIN_TILES = 4,
     STAIN_ROWS = 4
@@ -32,12 +35,20 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 48;
-    const unsigned config[] = {ROOM_W,     ROOM_H,    TILE,          HZ,           PLAYERS,
-                               MAX_RADIUS, EMBER,     SMOKE,         NEW_SMOKE,    FIRE,
-                               NEW_FIRE,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL,
-                               PLAYER_W,   PLAYER_H,  MIX_INTERVAL,  MIX_TILES,    VIEW_W,
-                               VIEW_H,     GUARD,     GRACE};
+    uint64_t hash = 50;
+    const unsigned config[] = {ROOM_W,         ROOM_H,
+                               TILE,           HZ,
+                               PLAYERS,        MAX_RADIUS,
+                               EMBER,          SMOKE,
+                               NEW_SMOKE,      FIRE,
+                               NEW_FIRE,       FLOW_RATE,
+                               PRESSURE_RATE,  BLAST_RADIUS,
+                               SUBCELL,        PLAYER_W,
+                               PLAYER_H,       MIX_INTERVAL,
+                               MIX_TILES,      VIEW_W,
+                               VIEW_H,         GUARD,
+                               GRACE,          WOOD_IGNITION_ODDS,
+                               FIRE_RISE_ODDS, FIRE_LINGER_TICKS};
     for (size_t i = 0; i < sizeof config / sizeof *config; ++i)
         hash = sim_mix(hash, config[i]);
     for (size_t i = 0; i < sizeof paint; ++i)
@@ -533,9 +544,9 @@ static bool displaces(uint8_t c, uint8_t dest) {
     return sim_is_liquid(dest) && (c == GRAIN || density(c) > density(dest));
 }
 
-static void move(World *w, int x, int y, uint8_t c, int side) {
-    bool smoke = c >= SMOKE && c <= NEW_SMOKE;
-    if (smoke) {
+static void move(World *w, int x, int y, uint8_t c, int side, bool diagonal) {
+    bool rising = c >= SMOKE;
+    if (rising && c <= NEW_SMOKE) {
         c = c == SMOKE ? AIR : c - 1;
         sim_write(w, x, y, c);
         if (!c) {
@@ -543,11 +554,11 @@ static void move(World *w, int x, int y, uint8_t c, int side) {
             return;
         }
     }
-    int offsets[] = {0, side, -side, side, -side};
-    for (int i = 0; i < (smoke ? 5 : 3); ++i) {
-        int a = x + offsets[i], b = y + (i >= 3 ? 0 : smoke ? -1 : 1);
+    int offsets[] = {diagonal ? side : 0, diagonal ? 0 : side, -side, side, -side};
+    for (int i = 0; i < (rising ? 5 : 3); ++i) {
+        int a = x + offsets[i], b = y + (i >= 3 ? 0 : rising ? -1 : 1);
         uint8_t dest = sim_at_for(w, a, b, c);
-        bool displace = (!smoke && dest >= SMOKE && dest <= NEW_SMOKE) || displaces(c, dest);
+        bool displace = (!rising && dest >= SMOKE && dest <= NEW_SMOKE) || displaces(c, dest);
         if (dest != AIR && !displace)
             continue;
         // A diagonal gap between two touching solid corners is sealed.
@@ -712,6 +723,11 @@ static TileSet wood_spread_sources(const World *w) {
     return sources;
 }
 
+bool sim_wood_ignites(const World *w, uint64_t source, int direction) {
+    uint64_t sample = sim_random_word(w->seed, w->tick) + direction;
+    return sim_random_word(sample, source) % WOOD_IGNITION_ODDS == 0;
+}
+
 static void react(World *w, int x, int y, uint8_t c, bool wood_nearby) {
     for (int d = 0; d < 4; ++d) {
         int a = x + dx[d], b = y + dy[d];
@@ -721,32 +737,46 @@ static void react(World *w, int x, int y, uint8_t c, bool wood_nearby) {
             return;
         }
     }
+    bool touching_wood = false;
+    uint64_t source = sim_cell_key(w, x, y);
+    uint64_t column = w->origin.x + x, row = w->origin.y + y;
     for (int d = 0; d < 4; ++d) {
         int a = x + dx[d], b = y + dy[d];
-        // A moving prop may touch the flame for only this tick.
-        if (w->rigid && inside(a, b) && !sim_blocked(w, a, b))
-            rigid_edit(w, a, b, IGNITE);
-        if (sim_at(w, a, b) == OIL)
-            change(w, a, b, FUSE);
-    }
-    // Stagger ignition by world position so a grid shift cannot restart
-    // the cycle. Embers can also relight the air above them.
-    uint64_t column = w->origin.x + x, row = w->origin.y + y;
-    if ((wood_nearby || c == EMBER) && (w->tick + w->seed + column + 3 * row) % 6 == 0)
-        for (int d = 0; d < (wood_nearby ? 4 : 1); ++d) {
-            int a = x + dx[d], b = y + dy[d];
-            uint8_t next = sim_at(w, a, b);
-            if ((wood_nearby && next == WOOD) || (c == EMBER && d == 0 && next == AIR)) {
-                // Vary the hearth's flame cycle by column so the entire fire
-                // doesn't expire together.
-                uint8_t life = c == EMBER ? NEW_FIRE - (column * 13 + w->tick / 6) % 25 : NEW_FIRE;
-                change(w, a, b, life);
-                // Fresh flames cannot propagate until the next tick.
-                sim_visit(w, b * ROOM_W + a, 1);
-            }
+        if (w->rigid && inside(a, b) && !sim_blocked(w, a, b) && rigid_at(w, a, b) == WOOD) {
+            touching_wood = true;
+            if (sim_wood_ignites(w, source, d))
+                rigid_edit(w, a, b, IGNITE);
         }
-    if (c != EMBER)
-        change(w, x, y, c == FIRE ? NEW_SMOKE : c - 1);
+        uint8_t next = sim_at(w, a, b);
+        if (next == OIL) {
+            change(w, a, b, FUSE);
+        } else if (wood_nearby && next == WOOD) {
+            touching_wood = true;
+            if (!sim_wood_ignites(w, source, d))
+                continue;
+            change(w, a, b, NEW_FIRE);
+            // Fresh flames cannot propagate until the next tick.
+            sim_visit(w, b * ROOM_W + a, 1);
+        } else if (c == EMBER && d == 0 && next == AIR &&
+                   (w->tick + w->seed + column + 3 * row) % 6 == 0) {
+            // Stagger the hearth's flames by world column across grid shifts.
+            change(w, a, b, NEW_FIRE - (column * 13 + w->tick / 6) % 25);
+            sim_visit(w, b * ROOM_W + a, 1);
+        }
+    }
+    if (c == EMBER)
+        return;
+    change(w, x, y, c == FIRE ? NEW_SMOKE : c - 1);
+    // Give fresh flames time to ignite adjacent fuel before they lift off.
+    // A destination visit prevents a second heat reaction this tick.
+    if (c == FIRE || c == NEW_FIRE || (touching_wood && NEW_FIRE - c < FIRE_LINGER_TICKS))
+        return;
+    uint64_t sample = sim_random_word(sim_mix(w->seed, w->tick), source);
+    if (sample % FIRE_RISE_ODDS == 0) {
+        // Half of the steps in open air drift left or right as they rise.
+        int side = sample >> 63 ? 1 : -1;
+        move(w, x, y, c - 1, side, (sample >> 62) & 1);
+    }
 }
 
 enum Pass { FALL, SPREAD, PRESSURE, RISE, HEAT };
@@ -832,7 +862,7 @@ static void scan_row(World *w, int y, enum Pass pass, bool full, const TileSet *
                 continue;
             if ((pass == FALL && (c == GRAIN || sim_is_liquid(c))) ||
                 (pass == RISE && c >= SMOKE && c <= NEW_SMOKE))
-                move(w, x, y, c, side);
+                move(w, x, y, c, side, false);
             else if (pass == SPREAD && sim_is_liquid(c)) {
                 flow(w, x, y, -direction, c);
                 flow(w, x, y, direction, c);

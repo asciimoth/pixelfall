@@ -662,23 +662,21 @@ static void splashes(void) {
 }
 
 static void fire_contact(void) {
-    // Even the last tick of a flame must light a passing dry edge,
-    // regardless of the grid's staggered ignition phase.
-    for (int i = 0; i < 6; ++i) {
-        World *w = empty();
-        assert(rigid_add(w, 60, 40, 10, 2, 0, 0));
-        sim_write(w, 62 + i, 39, FIRE);
-        RigidStats a = step(w, (Input){0});
-        assert(a.burning == 1 && rigid_at(w, 62 + i, 40) >= FIRE);
-        assert(sim_at(w, 62 + i, 39) == NEW_SMOKE);
-        release(w);
-    }
+    // Two equally exposed pixels get independent chances on a flame's last tick.
+    World *w = empty();
+    assert(rigid_add(w, 48, 40, 10, 2, 0, 0));
+    sim_write(w, 50, 39, FIRE);
+    sim_write(w, 51, 39, FIRE);
+    RigidStats a = step(w, (Input){0});
+    assert(a.burning == 1 && rigid_at(w, 50, 40) == NEW_FIRE && rigid_at(w, 51, 40) == WOOD);
+    assert(sim_at(w, 50, 39) == NEW_SMOKE && sim_at(w, 51, 39) == NEW_SMOKE);
+    release(w);
 
     // Both endpoints miss the flame. Only the swept mask sees it.
-    World *w = empty();
+    w = empty();
     assert(rigid_add(w, 60, 40, 10, 2, 80, 0));
     sim_write(w, 65, 50, NEW_FIRE);
-    RigidStats a = step(w, (Input){0});
+    a = step(w, (Input){0});
     assert(piece(w, 0).y > 50 && sim_at(w, 65, 50) == AIR);
     assert(a.burning == 1 && w->transfers.converted == 1 && w->transfers.removed == 1);
     release(w);
@@ -686,21 +684,23 @@ static void fire_contact(void) {
     // Fire can cross a contact between pieces, but cannot cascade into a
     // third piece on the same tick or jump an air gap.
     w = empty();
-    for (int x = 60; x <= 64; ++x)
-        if (x != 63)
+    for (int x = 45; x <= 50; ++x) {
+        sim_write(w, x, 41, ROCK);
+        if (x != 45 && x != 49)
             assert(rigid_add(w, x, 40, 1, 1, 0, 0));
-    sim_write(w, 59, 40, EMBER);
-    assert(step(w, (Input){0}).burning == 1);
-    assert(step(w, (Input){0}).burning == 1);
-    assert(step(w, (Input){0}).burning == 2);
-    assert(step(w, (Input){0}).burning == 3);
-    assert(step(w, (Input){0}).burning == 3);
+    }
+    sim_write(w, 45, 40, EMBER);
+    for (int t = 1; t <= 30; ++t) {
+        a = step(w, (Input){0});
+        assert(a.burning == (t >= 2) + (t >= 11) + (t >= 16));
+        assert(rigid_at(w, 50, 40) == WOOD);
+    }
     release(w);
 }
 
 static void burning_prop(void) {
-    // Heat crosses the tile seam in both directions. The oil arms once,
-    // the wood waits until the next heat pass, and water wins over both.
+    // Oil arms across the seam even when the wood misses its ignition
+    // chance. Water still wins over both.
     for (int wet = 0; wet <= 1; ++wet) {
         World *w = empty();
         for (int x = 55; x <= 70; ++x)
@@ -718,30 +718,31 @@ static void burning_prop(void) {
         step(w, (Input){0});
         assert(sim_at(w, 61, 64) == OIL);
         assert(sim_at(w, 64, 64) == (wet ? OIL : FUSE));
-        assert(sim_at(w, 62, 64) == (wet ? WOOD : NEW_FIRE));
-        assert(w->transfers.converted == (wet ? 1u : 2u));
+        assert(sim_at(w, 62, 64) == WOOD);
+        assert(w->transfers.converted == 1);
         step(w, (Input){0});
         assert(sim_at(w, 64, 65) == (wet ? ROCK : AIR));
+        assert(wet ? sim_at(w, 62, 64) == WOOD : sim_at(w, 62, 64) >= FIRE);
         release(w);
     }
 }
 
 static void fire_spread(void) {
-    World *w = empty();
-    assert(rigid_add(w, 60, 40, 11, 1, 0, 4));
-    rigid_edit(w, 65, 40, IGNITE);
-    // A rotating, one-pixel strip must spread symmetrically in local
-    // coordinates even when a pixel is skipped or sampled twice.
-    for (int t = 1; t <= 90; ++t) {
-        RigidStats a = step(w, (Input){0});
-        if (t <= 31)
-            assert(a.burning == 1 + 2 * ((t - 1) / 6));
-        if (t == 60)
-            assert(a.bodies == 2 && a.burning == 10 && w->transfers.removed == 1);
-        if (t == 90)
-            assert(!a.bodies && !a.burning);
+    // The two sides catch at different times. Rotation must not change
+    // the local spread even when a pixel is skipped or sampled twice.
+    for (int spin = 0; spin <= 4; spin += 4) {
+        World *w = empty();
+        assert(rigid_add(w, 60, 40, 11, 1, 0, spin));
+        rigid_edit(w, 65, 40, IGNITE);
+        for (int t = 1; t <= 60; ++t) {
+            RigidStats a = step(w, (Input){0});
+            if (t < 60)
+                assert(a.burning == 1 + (t >= 5) + (t >= 15) + (t >= 20) + (t >= 30));
+            else
+                assert(a.bodies == 2 && a.burning == 4 && w->transfers.removed == 1);
+        }
+        release(w);
     }
-    release(w);
 }
 
 static void heat(void) {
@@ -800,12 +801,12 @@ static void topology(void) {
     assert(rigid_add(w, 60, 60, 2, 2, 0, 0));
     // Erase opposite corners, leaving two diagonal pixels. A simultaneous
     // cut and ignition of the same local pixel must not resurrect it.
-    // The flame in the cleared cell touches both surviving pixels.
+    // Both survivors touch fire, but only one catches on the first tick.
     Frame f = {1, {{59, 60, ERASE, 1, 0, 0}, {62, 61, ERASE, 1, 0, 0}, {60, 59, IGNITE, 1, 0, 0}}};
     assert(sim_step(w, &f, false));
     a = rigid_stats(w);
     assert(a.bodies == 2 && piece(w, 0).pixels == 1 && piece(w, 1).pixels == 1);
-    assert(rigid_at(w, 60, 60) == AIR && sim_at(w, 60, 60) >= FIRE && a.burning == 2);
+    assert(rigid_at(w, 60, 60) == AIR && sim_at(w, 60, 60) >= FIRE && a.burning == 1);
     release(w);
 }
 
