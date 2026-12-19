@@ -7,7 +7,7 @@ CPPFLAGS += -Isrc
 RIGID_FLAGS = -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
 CORE := src/frontier.c src/stream.c src/regions.c src/texture.c src/rigid.c src/particle.c src/hourglass.c src/frame.c src/map.c src/sim.c src/player.c src/session.c src/checkpoint.c
-APP := src/main.c src/view.c src/hourglass_view.c src/net_enet.c
+APP := src/main.c src/view.c src/motion.c src/hourglass_view.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
 SOURCES := $(wildcard src/*.c tests/*.c tests/net/*.c tests/net/*.h experiments/*.c shaders/*.vert shaders/*.frag shaders/*.comp shaders/*.glsl) $(HEADERS)
@@ -31,6 +31,8 @@ build/:
 build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags sdl3 vulkan libenet libzstd) \
 		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 vulkan libenet libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
+
+build/test-motion: src/motion.c
 
 build/test-link: tests/net/link.c tests/net/link.h
 

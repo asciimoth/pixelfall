@@ -257,15 +257,14 @@ static bool stream_client(const Options *o, Net *net, View *view) {
             if (!sample(NULL, net, &player, steps, &pending))
                 return false;
         }
-        if (view && (now >= draw || finished)) {
+        if (view && (target >= draw || finished)) {
             if (now - traffic >= SDL_NS_PER_SECOND) {
                 stats.bytes_sec = (net->received - previous) * SDL_NS_PER_SECOND / (now - traffic);
                 traffic = now;
                 previous = net->received;
             }
             stats.slot = net->slot && net->script ? -1 : net->slot;
-            if (o->beam_test)
-                stats.camera = session_follow(&state->players[net->slot]);
+            stats.focus = net->script && !o->beam_test ? -1 : net->slot;
             stats.verified = state->frame.tick;
             stats.rtt = net_rtt(net);
             stats.waiting = closing || now - arrival > SDL_NS_PER_SECOND / 5;
@@ -275,7 +274,7 @@ static bool stream_client(const Options *o, Net *net, View *view) {
                 SDL_Log("Stream draw failed: %s", SDL_GetError());
                 return false;
             }
-            draw = now + SDL_NS_PER_SECOND / HZ;
+            draw = target + 1;
         }
         SDL_Delay(1);
     }
@@ -325,10 +324,13 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             for (int i = 1; i < PLAYERS; ++i)
                 viewers += net->streams[i] != NULL;
             waiting = viewers < (s->regions ? PLAYERS - 1 : 1);
-            start = now;
+            if (!waiting) {
+                start = now;
+                draw = 0;
+            }
         }
         uint64_t target = fast ? steps + 8 : (now - start) * HZ / SDL_NS_PER_SECOND;
-        for (int i = 0; i < 8 && !quit; ++i) {
+        for (int i = 0; i < 8 && !quit && !waiting; ++i) {
             if (o->ticks && s->verified >= o->ticks)
                 break;
             uint64_t begin = SDL_GetTicksNS();
@@ -381,7 +383,9 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             quit = true;
         bool finished = quit || (o->ticks && s->verified >= o->ticks);
         uint64_t ready = SDL_GetTicksNS();
-        if (view && (ready >= draw || finished)) {
+        // Draw on the tick schedule. Starting a new interval after each
+        // redraw would accumulate scheduling delays and skip regular ticks.
+        if (view && (target >= draw || finished)) {
             if (ready - traffic >= SDL_NS_PER_SECOND) {
                 stats.bytes_sec = (net->bytes - previous) * SDL_NS_PER_SECOND / (ready - traffic);
                 traffic = ready;
@@ -398,12 +402,12 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             stats.rtt = net->host ? net_rtt(net) : 0;
             stats.waiting = waiting || closing;
             const Snapshot *displayed = session_view(s, finished ? UINT64_MAX : s->verified);
-            stats.camera = s->regions ? (Camera){0} : session_camera(displayed, stats.slot);
+            stats.focus = s->regions ? -1 : session_focus(displayed, stats.slot);
             if (!view_draw(view, displayed, player.cursor, &stats)) {
                 SDL_Log("Draw failed: %s", SDL_GetError());
                 return false;
             }
-            draw = ready + SDL_NS_PER_SECOND / HZ;
+            draw = target + 1;
         }
         if (!fast && ready - now < SDL_NS_PER_SECOND / HZ)
             SDL_Delay(1);

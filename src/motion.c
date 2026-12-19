@@ -1,0 +1,90 @@
+#include "motion.h"
+#include "player.h"
+
+#include <math.h>
+#include <stdlib.h>
+
+// Keep the previous pixel through small reversals around a rounding boundary.
+static double snap(double value, double previous, bool reset) {
+    // Allow five subcells past the midpoint, always less than a full cell.
+    const double threshold = 0.5 + 5.0 / SUBCELL;
+    return !reset && fabs(value - previous) < threshold ? previous : floor(value + 0.5);
+}
+
+static void follow(CameraAxis *axis, double target, double decay, double travel, bool reset) {
+    // Integrate a linearly moving target across skipped ticks. A duplicate
+    // draw holds the camera even if prediction corrects the current pose.
+    if (reset)
+        axis->eased = target;
+    else if (decay < 1)
+        axis->eased =
+            target + (axis->eased - axis->target) * decay - (target - axis->target) * travel;
+    axis->target = target;
+}
+
+static void project(AvatarPose *pose, const Player *player, uint8_t controls, double left,
+                    double top, uint64_t ticks, bool reset) {
+    if (!player->spawned) {
+        *pose = (AvatarPose){0};
+        return;
+    }
+    // Subtract before rounding. Rounding each world coordinate first
+    // can make a constant camera-relative offset alternate by one cell.
+    double x = player->x / (double)SUBCELL - left;
+    double y = player->y / (double)SUBCELL - top;
+    bool fresh = reset || !pose->visible;
+    pose->x = (int)snap(x, pose->x, fresh);
+    pose->y = (int)snap(y, pose->y, fresh);
+    pose->visible = true;
+
+    // Rounded feet briefly lose contact on stair-stepped slopes. Keep
+    // the stride through those gaps, but release immediately on a jump.
+    enum { GRACE = 8 };
+    if (player->grounded)
+        pose->airborne = 0;
+    else if (fresh || player->flying || player->swimming || abs(player->vy) > PLAYER_SPEED ||
+             ticks > GRACE - pose->airborne)
+        pose->airborne = GRACE;
+    else
+        pose->airborne += (unsigned)ticks;
+    pose->grounded = pose->airborne < GRACE;
+    pose->walking =
+        pose->grounded && !player->flying && player->vx && (controls & (WALK_LEFT | WALK_RIGHT));
+}
+
+Camera motion_update(Motion *m, Origin origin, int focus, uint64_t tick, const Frame *frame,
+                     const Player players[PLAYERS], const Player *confirmed) {
+    const Player *p = (unsigned)focus < PLAYERS ? &players[focus] : NULL;
+    Camera target = focus < 0 ? (Camera){0} : session_follow(p);
+    double left = (double)origin.x + target.left, top = (double)origin.y + target.top;
+    if (p && p->spawned) {
+        left += (p->x % SUBCELL) / (double)SUBCELL;
+        top += (p->y % SUBCELL) / (double)SUBCELL;
+    }
+    bool reset = !m->ready || m->focus != focus || tick < m->tick ||
+                 fabs(left - m->x.eased) > VIEW_W || fabs(top - m->y.eased) > VIEW_H;
+    uint64_t ticks = reset ? 0 : tick - m->tick;
+    // 65 ms exponential follow, evaluated on the displayed tick clock.
+    const double lag = HZ * 0.065;
+    double decay = exp(-(double)ticks / lag);
+    double travel = ticks ? lag * (1 - decay) / ticks : 0;
+    follow(&m->x, left, decay, travel, reset);
+    follow(&m->y, top, decay, travel, reset);
+    if (confirmed) {
+        // Keep the tallest placement preview inside the live stream margin.
+        Camera limit = session_follow(confirmed);
+        double x = (double)origin.x + limit.left, y = (double)origin.y + limit.top;
+        m->x.eased = fmax(x - 40, fmin(x + 40, m->x.eased));
+        m->y.eased = fmax(y - 40, fmin(y + 40, m->y.eased));
+    }
+    m->x.pixel = snap(m->x.eased, m->x.pixel, reset);
+    m->y.pixel = snap(m->y.eased, m->y.pixel, reset);
+    m->tick = tick;
+    m->focus = focus;
+    m->ready = true;
+
+    for (int i = 0; i < PLAYERS; ++i)
+        project(&m->poses[i], &players[i], frame->slots[i].controls, m->x.eased - origin.x,
+                m->y.eased - origin.y, ticks, reset);
+    return (Camera){(int)(m->x.pixel - origin.x), (int)(m->y.pixel - origin.y)};
+}

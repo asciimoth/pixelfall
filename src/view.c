@@ -1,4 +1,5 @@
 #include "view.h"
+#include "motion.h"
 #include "player.h"
 #include "rigid.h"
 #include "texture.h"
@@ -67,9 +68,7 @@ struct View {
     int button;
     Origin origin; // Signed world coordinates of local cell (0, 0).
     Camera camera; // Origin of the last presented frame.
-    double camera_left, camera_top;
-    uint64_t camera_time;
-    int camera_slot;
+    Motion motion;
     int sky_top;
     SDL_FPoint pointer;
     Tool held_tool;
@@ -791,10 +790,10 @@ static void wand(SDL_Renderer *r, const Picture *s, int slot, int x, int y, bool
         SDL_RenderPoint(r, tip + side, top - 1);
 }
 
-static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Camera camera,
+static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, AvatarPose pose,
                    uint32_t outline) {
     const Player *p = &s->players[slot];
-    int x = p->x / SUBCELL - camera.left, y = p->y / SUBCELL - camera.top + TOP;
+    int x = pose.x, y = pose.y + TOP;
     uint64_t tick = s->frame.tick;
     uint32_t suit = p->burning ? 0xff693b : players[slot];
 
@@ -812,10 +811,10 @@ static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Came
 
     KickPose kick = local && s->preview ? s->preview->kick : s->kicks[slot];
     bool left = kick.ticks_left ? kick.facing_left : p->facing_left;
-    bool thrown = abs(p->vx) > PLAYER_SPEED;
-    bool walking = p->grounded && p->vx && !p->flying && !thrown && !kick.ticks_left;
+    bool thrown = !pose.grounded && abs(p->vx) > PLAYER_SPEED;
+    bool walking = pose.walking && !kick.ticks_left;
     int stride = walking ? (int[]){1, 0, -1, 0}[(tick / 4) % 4] : 0;
-    int lean = stride != 0;
+    int lean = 0;
     if (thrown)
         lean = (p->vx < 0) == left ? -1 : 1;
     if (kick.ticks_left)
@@ -836,7 +835,7 @@ static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Came
         bool kicking = foot && kick.ticks_left;
         int reach = kicking ? (kick.ticks_left > KICK_POSE_TICKS / 2 ? 6 : 4) : 0;
         int toe = (foot ? 4 + stride : -stride) + reach;
-        int lift = kicking || (foot && !p->grounded);
+        int lift = kicking || (foot && !pose.grounded);
         if (walking && !stride)
             lift = foot == (int)((tick / 8) % 2);
         int bx = x + (left ? PLAYER_W - toe - 2 : toe);
@@ -1154,32 +1153,11 @@ static void draw_minimap(SDL_Renderer *r, const Minimap *m, Camera camera, int s
 static void follow(View *v, const Stats *stats, const Picture *s) {
     const StreamView *local = s->local;
     Origin origin = local ? local->state.origin : s->full->origin;
-    v->camera_left += (double)v->origin.x - origin.x;
-    v->camera_top += (double)v->origin.y - origin.y;
     v->origin = origin;
-    const Camera target = stats->camera;
-    uint64_t now = SDL_GetTicksNS();
-    // Use a 65 ms time constant so the motion is independent of draw rate.
-    if (!v->camera_time || v->camera_slot != stats->slot ||
-        SDL_fabs(v->camera_left - target.left) > VIEW_W ||
-        SDL_fabs(v->camera_top - target.top) > VIEW_H) {
-        v->camera_left = target.left;
-        v->camera_top = target.top;
-    } else {
-        double weight = 1.0 - SDL_exp(-(double)(now - v->camera_time) / 65000000.0);
-        v->camera_left += (target.left - v->camera_left) * weight;
-        v->camera_top += (target.top - v->camera_top) * weight;
-    }
-    if (local && stats->slot >= 0) {
-        // After a long network stall the eased view could lag far behind
-        // the new cache. Leave room for the tallest tool (an 80-cell fir).
-        Camera c = session_follow(&local->state.players[stats->slot]);
-        v->camera_left = SDL_clamp(v->camera_left, c.left - 40, c.left + 40);
-        v->camera_top = SDL_clamp(v->camera_top, c.top - 40, c.top + 40);
-    }
-    v->camera_time = now;
-    v->camera_slot = stats->slot;
-    v->camera = (Camera){(int)SDL_round(v->camera_left), (int)SDL_round(v->camera_top)};
+    const Player *confirmed = local && stats->slot >= 0 ? &local->state.players[stats->slot] : NULL;
+    uint64_t tick = s->frame.tick + (s->preview ? s->preview->count : 0);
+    v->camera =
+        motion_update(&v->motion, origin, stats->focus, tick, &s->frame, s->players, confirmed);
     bool station = stats->footprint || (local && local->station);
     v->sky_top = SKY_EXTRA + (station ? SKY_TOP : ((int64_t)origin.y + v->camera.top) / 2);
 }
@@ -1268,10 +1246,10 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     for (int i = 0; i < PLAYERS; ++i)
         if (i != stats->slot && s->players[i].spawned) {
             bool pickable = picking && !(blocked_players & (1u << i));
-            avatar(r, s, i, false, v->camera, pickable ? players[stats->slot] : 0x171128);
+            avatar(r, s, i, false, v->motion.poses[i], pickable ? players[stats->slot] : 0x171128);
         }
     if (stats->slot >= 0 && s->players[stats->slot].spawned)
-        avatar(r, s, stats->slot, true, v->camera, 0x171128);
+        avatar(r, s, stats->slot, true, v->motion.poses[stats->slot], 0x171128);
     for (int i = 0; i < PLAYERS; ++i) {
         Input sample = s->frame.slots[i];
         if (rigid_holding(s->grips[i])) {
@@ -1366,9 +1344,8 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
         for (int i = 0; i < PLAYERS; ++i) {
             if (!s->frame.slots[i].radius || (stats->slot >= 0 && i != stats->slot))
                 continue;
-            int x = s->players[i].x / SUBCELL - v->camera.left;
-            if (x > -PLAYER_W && x < VIEW_W &&
-                s->players[i].y / SUBCELL - v->camera.top < top - TOP + height + 9)
+            int x = v->motion.poses[i].x;
+            if (x > -PLAYER_W && x < VIEW_W && v->motion.poses[i].y < top - TOP + height + 9)
                 top = BAR_TOP - height - 3;
         }
         color(r, 0x10162c);
@@ -1429,7 +1406,6 @@ bool view_stream(View *v, const StreamView *stream, const Prediction *pending, I
     Player players_here[PLAYERS];
     SDL_memcpy(players_here, s->players, sizeof players_here);
     StreamPreview preview = {0};
-    Stats local = *stats;
 
     Picture picture = {.local = stream,
                        .preview = &preview,
@@ -1441,7 +1417,6 @@ bool view_stream(View *v, const StreamView *stream, const Prediction *pending, I
         return draw(v, &picture, held, stats);
     preview = stream_predict(stream, stats->slot, pending);
     players_here[stats->slot] = preview.player;
-    local.camera = session_follow(&preview.player);
     // The host expires held input after a short gap. The local avatar and
     // its map marker remain present while the connection catches up.
     Input *input = &picture.frame.slots[stats->slot];
@@ -1449,5 +1424,5 @@ bool view_stream(View *v, const StreamView *stream, const Prediction *pending, I
         *input = (Input){.radius = held.radius, .controls = HIDE_CURSOR};
     if (preview.count)
         input->controls = preview.inputs[preview.count - 1].controls;
-    return draw(v, &picture, held, &local);
+    return draw(v, &picture, held, stats);
 }

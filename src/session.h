@@ -129,6 +129,8 @@ void session_add_neighbor(Snapshot *host, const Snapshot *neighbor);
 // A NULL or unspawned avatar starts at the original western surface view.
 Camera session_follow(const Player *player);
 // Pass -1 to follow the first participating player in a replay.
+// Return PLAYERS if no one participates.
+int session_focus(const Snapshot *view, int slot);
 Camera session_camera(const Snapshot *view, int slot);
 
 // Caller owns the stream. Pass write=true for capture, false for playback.

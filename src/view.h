@@ -7,7 +7,7 @@ typedef struct View View;
 typedef struct {
     const char *mode;
     int slot;
-    Camera camera;
+    int focus; // Camera slot, -1 for a fixed station, PLAYERS for an empty replay.
     uint64_t verified, digest, bytes_sec;
     unsigned rtt, step_us, frozen, footprint;
     bool waiting, demo;

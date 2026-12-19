@@ -1166,7 +1166,17 @@ until reactivation. There is no catch-up on return. The global tick keeps
 advancing for all active regions.
 
 Each window eases its 640 × 384 view toward the local player in the
-displayed verified snapshot. The minimap tracks a 50 × 18 tile area around that camera.
+displayed verified snapshot or the stream client's predicted pose. The
+[viewer](../src/motion.c) advances its 65 ms camera easing by displayed
+ticks, assuming linear motion between samples when a draw skips ticks.
+It keeps the camera in world coordinates across grid changes and subtracts
+it from each subcell position before rounding. A small rounding margin
+prevents contact jitter from flipping a sprite between adjacent pixels.
+Walking requires directional input so a prop can carry an idle rider.
+The [motion tests](../tests/motion.c) cover skipped and repeated draws,
+grid changes and intermittent footing.
+
+The minimap tracks a 50 × 18 tile area around that camera.
 The host combines installed chunks and player positions from all grids at
 the displayed tick. The [frontier tests](../tests/frontier.c) cover split
 views, the minimap during loading, signed limits, return travel and replay.

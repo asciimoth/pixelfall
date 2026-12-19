@@ -147,12 +147,17 @@ const Snapshot *session_view(const Session *s, uint64_t estimate) {
     return &s->views[target % (DELAY + 1)];
 }
 
-Camera session_camera(const Snapshot *view, int slot) {
+int session_focus(const Snapshot *view, int slot) {
     // A recording from a headless host can have only remote players.
     if (slot == -1)
         for (slot = 0; slot < PLAYERS; ++slot)
             if (view->frame.slots[slot].radius && view->players[slot].spawned)
                 break;
+    return slot;
+}
+
+Camera session_camera(const Snapshot *view, int slot) {
+    slot = session_focus(view, slot);
     return session_follow((unsigned)slot < PLAYERS ? &view->players[slot] : NULL);
 }
 
