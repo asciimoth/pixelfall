@@ -383,26 +383,27 @@ JoinResult session_join_until(Session *s, const uint8_t *data, size_t size, uint
 bool session_header(Session *s, FILE *file, bool write) {
     if (s->regions)
         return false;
-    // Bit 7 selects signed world coordinates, bit 0 the beam, bits 1-6 the load schedule.
-    uint8_t scene = 2 * s->world.activity.mode + (s->world.rigid != NULL) + (s->frontier ? 128 : 0);
-    uint8_t header[28] = {'P', 'F', 'R', scene};
-    frame_put(header + 4, sim_fingerprint(), 8);
-    frame_put(header + 12, s->world.seed, 8);
-    frame_put(header + 20, s->world.digest, 8);
-    if (write)
+    uint8_t header[28];
+    if (write) {
+        memcpy(header, "PFR", 3);
+        // Bit 7 selects signed world coordinates, bit 0 the beam, bits 1-6 the load schedule.
+        header[3] = 2 * s->world.activity.mode + (s->world.rigid != NULL) + (s->frontier ? 128 : 0);
+        frame_put(header + 4, sim_fingerprint(), 8);
+        frame_put(header + 12, s->world.seed, 8);
+        frame_put(header + 20, s->world.digest, 8);
         return !s->world.tick && fwrite(header, 1, sizeof header, file) == sizeof header;
-    uint8_t read[sizeof header];
-    if (fread(read, 1, sizeof read, file) != sizeof read || memcmp(header, read, 3) ||
-        (read[3] & 127) / 2 > SLOW_CHUNKS || memcmp(header + 4, read + 4, 8))
+    }
+    if (fread(header, 1, sizeof header, file) != sizeof header || memcmp(header, "PFR", 3) ||
+        (header[3] & 127) / 2 > SLOW_CHUNKS || frame_get(header + 4, 8) != sim_fingerprint())
         return false;
     session_close(s);
-    if (!session_init_room(s, frame_get(read + 12, 8), s->headless, (read[3] & 127) / 2))
+    if (!session_init_room(s, frame_get(header + 12, 8), s->headless, (header[3] & 127) / 2))
         return false;
-    if ((read[3] & 1) && !session_beam(s))
+    if ((header[3] & 1) && !session_beam(s))
         return false;
-    if ((read[3] & 128) && !frontier_open(s))
+    if ((header[3] & 128) && !frontier_open(s))
         return false;
-    return s->world.digest == frame_get(read + 20, 8);
+    return s->world.digest == frame_get(header + 20, 8);
 }
 
 bool session_save(const Session *s, FILE *file) {

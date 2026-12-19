@@ -288,7 +288,7 @@ static bool finish_paint(View *v, Input in, Stamp stamp, void *context) {
     v->paint_moved = false;
     in.tool = PAINT_END;
     in.controls = v->in_room ? 0 : HIDE_CURSOR;
-    return !stamp || stamp(context, in);
+    return stamp(context, in);
 }
 
 static bool stop_outside(View *v, Input in, Stamp stamp, void *context) {
@@ -1379,13 +1379,13 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
                  sample.tool <= POUR_OIL && !sample.action)
             cursor(r, sample, i, true, v->camera);
     }
-    shape.bounds.x -= v->camera.left;
-    shape.bounds.y -= v->camera.top;
     // Keep the local outline visible when two players aim at the same cell.
     if (stats->slot >= 0 && in_room) {
-        if (placing)
+        if (placing) {
+            shape.bounds.x -= v->camera.left;
+            shape.bounds.y -= v->camera.top;
             preview(r, shape, blocked ? 0xff6356 : players[stats->slot]);
-        else
+        } else
             cursor(r, in, stats->slot, false, v->camera);
     }
     SDL_SetRenderClipRect(r, NULL);
@@ -1516,20 +1516,21 @@ bool view_stream(View *v, const StreamView *stream, const Prediction *pending, I
         return SDL_RenderPresent(r);
     }
     const StreamState *s = &stream->state;
-    Player players_here[PLAYERS];
-    SDL_memcpy(players_here, s->players, sizeof players_here);
     StreamPreview preview = {0};
 
     Picture picture = {.local = stream,
                        .preview = &preview,
                        .frame = s->frame,
-                       .players = players_here,
+                       .players = s->players,
                        .kicks = s->kicks,
                        .grips = s->grips};
     if (stats->slot < 0)
         return draw(v, &picture, held, stats);
+    Player players_here[PLAYERS];
+    SDL_memcpy(players_here, s->players, sizeof players_here);
     preview = stream_predict(stream, stats->slot, pending);
     players_here[stats->slot] = preview.player;
+    picture.players = players_here;
     // The host expires held input after a short gap. The local avatar and
     // its map marker remain present while the connection catches up.
     Input *input = &picture.frame.slots[stats->slot];
