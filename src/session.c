@@ -37,45 +37,45 @@ void session_capture(const World *w, Snapshot *v, const Snapshot *previous, Tile
     memcpy(v->players, w->players, sizeof v->players);
 }
 
-static void publish(Session *s, const Frame *frame) {
+static void publish(Session *s, const Input slots[PLAYERS]) {
+    uint64_t tick = s->world.tick;
     s->verified_digest = s->world.digest;
-    int slot = frame->tick % (DELAY + 1);
+    int slot = tick % (DELAY + 1);
     Snapshot *v = &s->views[slot];
     if (s->headless) {
-        v->frame = *frame;
-        s->verified = frame->tick;
-        return;
-    }
-    if (s->regions) {
+        v->frame.tick = tick;
+        memcpy(v->frame.slots, slots, sizeof v->frame.slots);
+    } else if (s->regions) {
         regions_draw(s, v, 0);
-        s->verified = frame->tick;
-        return;
+    } else {
+        const Snapshot *previous = NULL;
+        if (tick == s->start) {
+            TileSet all = {0};
+            sim_include(&all, (TileRect){0, 0, COLS, ROWS});
+            for (int i = 0; i <= DELAY; ++i)
+                s->pending[i] = all;
+        } else {
+            previous = &s->views[s->verified % (DELAY + 1)];
+            // Each delayed view keeps its own stale tiles. Reuse never writes into
+            // the other verified views.
+            for (int i = 0; i <= DELAY; ++i)
+                for (int j = 0; j < TILE_WORDS; ++j)
+                    s->pending[i].words[j] |= s->world.redraw.words[j];
+        }
+        s->world.redraw = (TileSet){0};
+        session_capture(&s->world, v, previous, &s->pending[slot]);
+        if (s->frontier)
+            frontier_publish(s, v);
     }
-    const Snapshot *previous = frame->tick > s->start ? &s->views[s->verified % (DELAY + 1)] : NULL;
-    // Each delayed view keeps its own stale tiles. Reuse never writes into
-    // the other verified views.
-    for (int i = 0; i <= DELAY; ++i)
-        for (int j = 0; j < TILE_WORDS; ++j)
-            s->pending[i].words[j] |= s->world.redraw.words[j];
-    s->world.redraw = (TileSet){0};
-    session_capture(&s->world, v, previous, &s->pending[slot]);
-    if (s->frontier)
-        frontier_publish(s, v);
-    s->verified = frame->tick;
+    s->verified = tick;
 }
 
 void session_start(Session *s) {
     s->start = s->world.tick;
-    TileSet all = {0};
-    sim_include(&all, (TileRect){0, 0, COLS, ROWS});
-    for (int i = 0; i <= DELAY; ++i)
-        s->pending[i] = all;
     s->record.tick = 0;
     memset(s->controls, 0, sizeof s->controls);
     // A checkpoint of this view must carry the same stroke origins as the world.
-    Frame completed = {.tick = s->world.tick};
-    memcpy(completed.slots, s->world.previous, sizeof completed.slots);
-    publish(s, &completed);
+    publish(s, s->world.previous);
 }
 
 void session_close(Session *s) {
@@ -305,7 +305,7 @@ static bool advance(Session *s, Record *record, const uint8_t hashes[TILES * 8])
             return false;
         }
     }
-    publish(s, &f);
+    publish(s, f.slots);
     return true;
 }
 
@@ -403,14 +403,18 @@ bool session_save(const Session *s, FILE *file) {
     if (!r->tick || r->tick != s->world.tick || s->verified != s->world.tick)
         return false;
     size_t n = r->bytes[0] + 9;
+    if (fwrite(r->bytes, 1, n, file) != n)
+        return false;
+    if (s->frontier) {
+        uint8_t progress[8];
+        frame_put(progress, r->map_tick, 8);
+        if (fwrite(progress, 1, sizeof progress, file) != sizeof progress)
+            return false;
+    }
     uint8_t hashes[TILES * 8];
     for (int i = 0; i < TILES; ++i)
         frame_put(hashes + i * 8, s->world.tiles[i].hash, 8);
-    uint8_t progress[8];
-    frame_put(progress, r->map_tick, 8);
-    return fwrite(r->bytes, 1, n, file) == n &&
-           (!s->frontier || fwrite(progress, 1, sizeof progress, file) == sizeof progress) &&
-           fwrite(hashes, 1, sizeof hashes, file) == sizeof hashes;
+    return fwrite(hashes, 1, sizeof hashes, file) == sizeof hashes;
 }
 
 bool session_finish(FILE *file) {

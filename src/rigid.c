@@ -2131,7 +2131,7 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
             }
             if (y > lowest)
                 continue;
-            if (w->rigid && w->rigid->map[pos]) {
+            if (w->rigid->map[pos]) {
                 int code = w->rigid->map[pos] - 1;
                 Piece *target = w->rigid->pieces[code / PIXELS];
                 if (!anchored(target))
@@ -2156,8 +2156,6 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
             loose[count++] = (KickSpray){x, y, launch};
         }
     }
-    if (!count)
-        return true;
     for (int i = 0; i < count; ++i) {
         KickSpray spray = loose[i];
         if (!particle_eject(w, &w->rigid->state.drops, spray.x, spray.y, spray.launch)) {

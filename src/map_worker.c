@@ -190,7 +190,7 @@ static void cistern(RoomMap *w) {
         int inset = i * 22;
         box(w, 2640 + inset, SURFACE_Y + 190 - i * 17, 480 - 2 * inset, 17, ROCK);
     }
-    box(w, 2808, SURFACE_Y + 88, 144, 102, AIR);
+    box(w, 2808, SURFACE_Y + 88, 144, 20, AIR);
     box(w, 2808, SURFACE_Y + 108, 144, 82, WATER);
     box(w, 2856, SURFACE_Y + 190, 48, 17, WOOD);
     for (int i = 0; i < 2; ++i) {
