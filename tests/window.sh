@@ -7,9 +7,6 @@ export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
 export MESA_SHADER_CACHE_DISABLE=true
 test -r "$VK_LAYER_PATH/VkLayer_khronos_validation.json"
 
-log=build/window.log
-"$1" --hourglass >"$log" 2>&1 &
-pid=$!
 cleanup() {
     kill "$pid" 2>/dev/null || true
     if [[ -n ${late:-} ]]; then
@@ -27,7 +24,7 @@ cleanup() {
     fi
     cat "$log"
 }
-trap cleanup EXIT
+
 # Poll the rendered result so slower software drivers can finish presenting.
 wait_for_frame() {
     local process=$1 id=$2 path=$3 condition=$4
@@ -73,27 +70,17 @@ room_input() {
     xdotool "${args[@]}"
 }
 
-window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
-# Wait for sand below the neck, with the dark background and coral top rail visible.
-wait_for_frame "$pid" "$window" build/window.png '
-    p{10,10}.r < 0.15 && p{480,66}.r > 0.8 && p{480,66}.b < 0.5 &&
-    p{483,330}.r > 0.9 && p{483,330}.g > 0.6'
-xdotool windowfocus "$window" key Escape
-wait "$pid"
-grep -q 'Vulkan device:' "$log"
-if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
-    exit 1
-fi
-
 # Exercise real coordinate conversion, a numbered stamp and the shared room HUD.
 log=build/room.log
 # Keep the test independent of a running local game.
 export PIXELFALL_PORT=$((20000 + RANDOM))
 "$1" >"$log" 2>&1 &
 pid=$!
+trap cleanup EXIT
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
 xdotool windowfocus "$window"
 sleep 0.4
+grep -q 'Vulkan device:' "$log"
 grep -q "Listening on UDP $PIXELFALL_PORT" "$log"
 # Select rock on the toolbar. Space outside the room must not stamp an edit.
 room_dx=28
@@ -304,7 +291,7 @@ grep -Eq 'actions=[1-9][0-9]*$' build/late-prop.log
 late=
 grep -q 'actions=4$' "$log"
 grep -q 'actions=19$' build/join.log
-grep -q '^beam trace=' "$log"
+grep -q '^room trace=' "$log"
 grep -Eq '^Joined as player 3 at tick [1-9]' build/late-prop.log
 result=$(awk '/^tick=/ { print $1 }' "$log")
 test -n "$result"

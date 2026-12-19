@@ -126,6 +126,9 @@ stop_relays
 
 "$game" --headless --replay "$dir/wifi.pfr" >"$dir/wifi-replay.log"
 "$check_replay" "$dir/wifi.pfr"
+for name in wifi wifi-replay; do
+    grep -q '^room trace=' "$dir/$name.log"
+done
 result=$(awk '/^tick=240 / {print $1, $2}' "$dir/wifi.log")
 test -n "$result"
 grep -Fq "$result " "$dir/wifi-replay.log"
@@ -203,12 +206,12 @@ cmp "$dir/beam-leave.pfr" "$dir/beam-solo.pfr"
 
 # Stream clients skip updates under pressure and have no world digest. Check
 # the final reliable view, cumulative acknowledgments and the host replay.
-start_host stream 245 --stream --loss-test --demo --record "$dir/stream.pfr"
+start_host stream 245 --loss-test --demo --record "$dir/stream.pfr"
 start_peer stream-wifi --demo 20 5 10 --disrupt
 sleep 0.3
-"$game" --headless --stream --join 127.0.0.1 "$port" --ticks 89 >"$dir/stream-stop.log" 2>&1
+"$game" --headless --join 127.0.0.1 "$port" --ticks 89 >"$dir/stream-stop.log" 2>&1
 grep -q '^tick=89 stream ' "$dir/stream-stop.log"
-if "$game" --headless --stream --join 127.0.0.1 "$port" --ticks 1 >"$dir/stream-past.log" 2>&1; then
+if "$game" --headless --join 127.0.0.1 "$port" --ticks 1 >"$dir/stream-past.log" 2>&1; then
     exit 1
 fi
 check_past_tick "$dir/stream-past.log"

@@ -2937,7 +2937,6 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
         memset(p->strikes, 0, sizeof p->strikes);
     }
     b2BodyId impacts[PLAYERS] = {0};
-    r->stats.step_ms = 0;
     for (int step = 0; step < steps; ++step) {
         // Each world step clears forces. Impulses and controls run only once.
         water_force(w);

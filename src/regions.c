@@ -17,9 +17,8 @@ typedef struct Page {
     uint8_t *cold;
     size_t cold_size;
     uint64_t seed, frozen_digest;
-    WorkSet wanted;
     uint64_t until;
-    bool room;
+    bool room, wanted;
     uint8_t incoming[STATION_W];
     WorkSet drained[PAGE_COLS];
 } Page;
@@ -356,7 +355,7 @@ static bool walk(Session *s, const Frame *frame) {
 static void footprint(Session *s, uint64_t tick) {
     Regions *r = s->regions;
     for (Page *p = r->pages; p; p = p->next)
-        p->wanted = 0;
+        p->wanted = false;
     Position centers[PLAYERS];
     for (int slot = 0; slot < PLAYERS; ++slot) {
         Position pos = regions_position(s, slot);
@@ -372,10 +371,10 @@ static void footprint(Session *s, uint64_t tick) {
                     continue;
                 ++r->stats.tiles;
                 Page *p = find(r, (Position){x, y});
-                if (!p)
+                if (!p || p->wanted)
                     continue;
-                work_add(&p->wanted, (y - p->origin.y) * PAGE_COLS + x - p->origin.x);
                 // Freeze the complete pressure, solver and particle island together.
+                p->wanted = true;
                 p->until = tick + GRACE;
             }
     }
@@ -478,7 +477,7 @@ bool regions_step(Session *s, const Frame *frame, bool full_scan) {
             return false;
         if (p->room)
             active_rooms[rooms++] = w;
-        if (!p->room) {
+        else {
             for (int x = 0; x < STATION_W; ++x) {
                 if (!p->incoming[x])
                     continue;

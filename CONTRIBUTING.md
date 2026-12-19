@@ -1,7 +1,7 @@
 # Pixelfall engineering practices
 
-Start with a small change you can demonstrate. The shared room is the default
-viewer. Run `make run ARGS="--hourglass"` for the original demo. The
+Start with a small change you can demonstrate. Use `make run` to host or join
+the local world, or `make run ARGS="--solo"` for an independent session. The
 [implementation plan](docs/pixelfall-plan.md) tracks the milestones. Add a
 subsystem when its first caller and test need it.
 
@@ -10,9 +10,8 @@ subsystem when its first caller and test need it.
 - Pass world state explicitly. Two worlds in one process must advance
   independently. Avoid mutable globals and shared random streams.
 - Keep the clock, SDL events, and rendering in the application. One call to
-  `sim_step` or `hourglass_step` advances one fixed tick. A slow redraw may
-  require several ticks. Camera position, frame rate, and wall time must never
-  change a tick.
+  `sim_step` advances one fixed tick. A slow redraw may require several ticks.
+  Camera position, frame rate, and wall time must never change a tick.
 - Keep CPU modules usable from a headless test. The Makefile links `CORE`
   into every unit test. Keep the viewer and network backend in `APP` so CPU
   tests can run without SDL, Vulkan, ENet or Zstandard.
@@ -25,15 +24,15 @@ subsystem when its first caller and test need it.
 
 - Pair each public module with a self-contained header. Include it first in
   its implementation. Keep private functions `static`. Follow `.clang-format`
-  and use module-prefixed names such as `hourglass_step`.
+  and use module-prefixed names such as `sim_step`.
 - Pass arrays with their element count. Use `size_t` for sizes, `const` for
   read-only access, and names such as `pitch_bytes` to distinguish units.
   Check signed coordinates before converting them to array indices. Check
   ranges before narrowing values or performing signed arithmetic that could
   overflow.
-- Document what a return value means. For example, `hourglass_step` returns
-  false when the sand settles. Reserve `assert` for invariants. Keep required
-  work and checks on external input outside assertions.
+- Document what a return value means. For example, `frame_encode` returns
+  zero for invalid input or insufficient space. Reserve `assert` for invariants.
+  Keep required work and checks on external input outside assertions.
 
 ## Own memory and handle failure
 
@@ -82,12 +81,12 @@ For memory diagnostics, run this example inside `nix develop`.
 mkdir -p build
 cc -std=c17 -O1 -g -Isrc -fno-omit-frame-pointer \
   -fsanitize=address,undefined -fno-sanitize-recover=all \
-  tests/hourglass.c src/hourglass.c -o build/hourglass-sanitize
-./build/hourglass-sanitize
+  tests/frame.c src/frame.c -o build/frame-sanitize
+./build/frame-sanitize
 ```
 
 Run `make check` before submitting. For visual changes, inspect
-`build/room.png`, `build/join.png` and `build/window.png`, then try `make run`.
+`build/room.png` and `build/join.png`, then try `make run`.
 For replay differences, find the first divergent tick and field before updating
 expected digests. For performance claims, compare the same workload and build
 flags on the same machine. Use `make bench-room` for the shared room and

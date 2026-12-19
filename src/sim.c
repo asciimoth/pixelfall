@@ -199,7 +199,7 @@ static bool inside(int x, int y) {
     return (unsigned)x < ROOM_W && (unsigned)y < ROOM_H;
 }
 
-static inline uint8_t collision_at(const World *w, int x, int y, uint8_t material) {
+uint8_t sim_at_for(const World *w, int x, int y, uint8_t material) {
     if (!inside(x, y) || sim_blocked(w, x, y))
         return ROCK;
     int t = sim_tile(x, y);
@@ -213,11 +213,7 @@ static inline uint8_t collision_at(const World *w, int x, int y, uint8_t materia
 }
 
 uint8_t sim_at(const World *w, int x, int y) {
-    return collision_at(w, x, y, AIR);
-}
-
-uint8_t sim_at_for(const World *w, int x, int y, uint8_t material) {
-    return collision_at(w, x, y, material);
+    return sim_at_for(w, x, y, AIR);
 }
 
 static void include(DirtySpan *span, int left, int right) {

@@ -25,7 +25,7 @@ static unsigned number(const char *s, unsigned max) {
 }
 
 static bool parse(Options *o, int argc, char **argv) {
-    bool solo = false, stream = false;
+    bool solo = false;
     for (int i = 1; i < argc; ++i) {
         const char *arg = argv[i];
         if (!strcmp(arg, "--host") || !strcmp(arg, "--join")) {
@@ -58,9 +58,7 @@ static bool parse(Options *o, int argc, char **argv) {
         } else if (!strcmp(arg, "--ticks") && !o->ticks && ++i < argc) {
             if (!(o->ticks = number(argv[i], 1000000000)))
                 return false;
-        } else if (!strcmp(arg, "--stream"))
-            stream = true;
-        else if (!strcmp(arg, "--demo"))
+        } else if (!strcmp(arg, "--demo"))
             o->demo = true;
         else if (!strcmp(arg, "--headless"))
             o->headless = true;
@@ -82,8 +80,6 @@ static bool parse(Options *o, int argc, char **argv) {
             fprintf(stderr, "PIXELFALL_PORT must be between 1 and 65535\n");
         return o->port != 0;
     }
-    if (stream && !o->port)
-        return false;
     if (o->slow_chunks && (o->ip || o->route || o->replay))
         return false;
     if (o->delay_load && (o->route != TRAVEL || o->ip))
@@ -150,14 +146,12 @@ static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t, Predic
         in = player->items[player->accepted % QUEUE];
         in.controls = (in.controls & ~MOVEMENT) | (player->cursor.controls & MOVEMENT);
     }
-    if (!net->server)
+    if (!pending)
         return session_input(s, 0, in);
     if (!net_input(net, in))
         return false;
-    if (pending) {
-        pending->sent = net->samples[net->slot];
-        pending->inputs[pending->sent % STREAM_HISTORY] = in;
-    }
+    pending->sent = net->samples[net->slot];
+    pending->inputs[pending->sent % STREAM_HISTORY] = in;
     return true;
 }
 
@@ -297,6 +291,9 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
                            : o->replay ? "REPLAY"
                            : o->port   ? "HOST"
                                        : "SOLO"};
+    // As in the replay header, only the beam scene starts with a solver.
+    // Ordinary rooms can acquire one later as props load or players place them.
+    const char *scene = s->world.rigid ? "beam" : "room";
     RigidProfile profile = {0};
     uint64_t ejected = 0, landed = 0, spills = 0, trace = 0;
     bool quit = false, fast = o->headless && !o->port;
@@ -430,9 +427,10 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
         }
     }
     if (s->world.rigid)
-        printf("beam trace=%016" PRIx64 " ejected=%" PRIu64 " landed=%" PRIu64 " spills=%" PRIu64
+        printf("%s trace=%016" PRIx64 " ejected=%" PRIu64 " landed=%" PRIu64 " spills=%" PRIu64
                " builds=%" PRIu64 " collider_ms=%.3f solver_ms=%.3f\n",
-               trace, ejected, landed, spills, profile.builds, profile.build_ms, profile.step_ms);
+               scene, trace, ejected, landed, spills, profile.builds, profile.build_ms,
+               profile.step_ms);
     if (costs && costs->count) {
         printf("grace_room_ticks=%" PRIu64 " grace_us=%" PRIu64 " crossings=%" PRIu64
                " loaded=%" PRIu64 " stored=%" PRIu64 " sleeping_tiles=%" PRIu64 "\n",
@@ -455,11 +453,8 @@ static void usage(FILE *file) {
     fputs(
         "Usage: pixelfall [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
         "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
-        "  All network games stream local views. --stream is accepted for compatibility.\n"
-        "  [--regions shared|split|travel]  Five scripted players. Hosts wait for four peers.\n"
-        "  --delay-load  Stall the travel simulation for 100 ms on its first cold load.\n"
-        "  pixelfall --hourglass\n"
-        "  With no arguments or just --slow-chunks, host or join on UDP 24680 (PIXELFALL_PORT).\n"
+        "\nWith no arguments or just --slow-chunks, host or join the local world on\n"
+        "UDP 24680 (PIXELFALL_PORT). All network games stream local views.\n\n"
         "  --slow-chunks  Simulate 3-4 second tile loads when hosting or playing solo.\n"
         "  --solo       Play an independent room.\n"
         "  --beam       Start with a beam over the tank. Network hosts wait for a peer.\n"
@@ -467,17 +462,22 @@ static void usage(FILE *file) {
         "  --beam-test  Run the read-only two-player beam script. Includes --beam.\n"
         "  --record     Save the solo or host session. --replay plays it read-only.\n"
         "  --headless   Skip the window. --ticks N stops at tick N.\n"
+        "  --regions shared|split|travel  Five scripted players. Hosts wait for four peers.\n"
+        "  --delay-load  Stall the travel simulation for 100 ms on its first cold load.\n"
         "  --loss-test  Skip selected host views to exercise coalescing.\n"
-        "  Click a toolbar tool or press 1 through 9 for shortcuts.\n"
-        "  Use the toolbar arrows or scroll over it for more tools, including Box and Barrel.\n"
-        "  Click with Fir to pin its base in the background. Erase across the trunk to fell it.\n"
-        "  Select Spray and click to stamp graffiti on rock, wood or a prop.\n"
-        "  Select Paint and drag to color rock, wood or props. Scroll to resize the brush.\n"
-        "  Tab selects the next tool and Shift+Tab selects the previous tool.\n"
-        "  Hold Shift with Beam selected for a box. Scroll over the room to resize.\n"
-        "  Hold Ctrl while placing a prop to put it in the background.\n"
-        "  8 or middle mouse grabs a prop or another player. Drag and release to throw.\n"
-        "  Press Q to kick players, props or loose material in front of you.\n",
+        "\nControls\n"
+        "  A/D move, W jumps, S dives, F toggles flight with WASD, R returns to spawn.\n"
+        "  E digs underfoot. Space cuts at the pointer. Q kicks in the direction you face.\n"
+        "  Aim and press G to shoot an arrow or Shift+G for a burning arrow.\n"
+        "  Left-click to use a tool, right-click to erase. Scroll over the world to resize.\n"
+        "  1 Sand, 2 Water, 3 Rock, 4 Wood, 5 Fire, 6 Oil, 7 Beam, 8 Grab, 9 Boat.\n"
+        "  Use toolbar arrows or scroll over the toolbar for Box, Barrel, Spray, Paint,\n"
+        "  Blood, Fir and Bomb. Tab and Shift+Tab cycle through tools.\n"
+        "  Click with Fir to pin its base. Erase across the trunk to fell it.\n"
+        "  On rock, wood or props, click with Spray to stamp or drag with Paint to draw.\n"
+        "  Hold Shift with Beam for a box. Hold Ctrl to place props in the background.\n"
+        "  Use Grab or hold middle mouse to drag a prop or player. Release to throw.\n"
+        "  M toggles the minimap, F3 toggles metrics, Esc quits.\n",
         file);
 }
 
@@ -486,8 +486,6 @@ int main(int argc, char **argv) {
         usage(stdout);
         return EXIT_SUCCESS;
     }
-    if (argc == 2 && !strcmp(argv[1], "--hourglass"))
-        return view_hourglass();
     Options options = {0};
     if (!parse(&options, argc, argv)) {
         usage(stderr);

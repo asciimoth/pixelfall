@@ -264,7 +264,8 @@ bool session_input(Session *s, int slot, Input input) {
     return true;
 }
 
-static bool advance(Session *s, Record *record, bool host, const uint8_t hashes[TILES * 8]) {
+// Only replay supplies expected tile hashes and a digest. Verify both before publishing.
+static bool advance(Session *s, Record *record, const uint8_t hashes[TILES * 8]) {
     Frame f;
     uint8_t *data = record->bytes;
     if (data[0] > FRAME_BYTES || !frame_decode(&f, data + 1, data[0]))
@@ -273,19 +274,16 @@ static bool advance(Session *s, Record *record, bool host, const uint8_t hashes[
     if (s->regions)
         ok = regions_step(s, &f, false);
     else if (s->frontier)
-        ok = frontier_step(s, &f, host ? f.tick : record->map_tick, host && s->poll_map);
+        ok = frontier_step(s, &f, hashes ? record->map_tick : f.tick, !hashes && s->poll_map);
     else
         ok = sim_step(&s->world, &f, false);
     if (!ok)
         return false;
     uint8_t *hash = data + 1 + data[0];
-    if (host) {
+    if (!hashes) {
         record->map_tick = s->world.map_tick;
         frame_put(hash, s->world.digest, 8);
-    }
-    // File replay has additional tile checks. Finish all verification before
-    // publishing so a failed tick cannot replace the last good view.
-    if (hashes) {
+    } else {
         for (int i = 0; i < TILES; ++i) {
             if (s->world.tiles[i].hash != frame_get(hashes + i * 8, 8)) {
                 fprintf(stderr,
@@ -294,16 +292,18 @@ static bool advance(Session *s, Record *record, bool host, const uint8_t hashes[
                 return false;
             }
         }
-    }
-    if (frame_get(hash, 8) != s->world.digest) {
-        fprintf(stderr,
-                "Digest mismatch at tick %" PRIu64 " expected %016" PRIx64 " got %016" PRIx64 "\n",
-                f.tick, frame_get(hash, 8), s->world.digest);
-        fprintf(stderr, "Sealed frame ");
-        for (unsigned i = 1; i <= data[0]; ++i)
-            fprintf(stderr, "%02x", data[i]);
-        fputc('\n', stderr);
-        return false;
+        uint64_t expected = frame_get(hash, 8);
+        if (expected != s->world.digest) {
+            fprintf(stderr,
+                    "Digest mismatch at tick %" PRIu64 " expected %016" PRIx64 " got %016" PRIx64
+                    "\n",
+                    f.tick, expected, s->world.digest);
+            fprintf(stderr, "Sealed frame ");
+            for (unsigned i = 1; i <= data[0]; ++i)
+                fprintf(stderr, "%02x", data[i]);
+            fputc('\n', stderr);
+            return false;
+        }
     }
     publish(s, &f);
     return true;
@@ -322,7 +322,7 @@ const Record *session_seal(Session *s) {
     Record *r = &s->record;
     r->tick = f.tick;
     r->bytes[0] = frame_encode(r->bytes + 1, FRAME_BYTES, &f);
-    if (!r->bytes[0] || !advance(s, r, true, NULL))
+    if (!r->bytes[0] || !advance(s, r, NULL))
         return NULL;
     // A keyboard action can interrupt a drag for one frame. Resume it only
     // if the anchor survived all players' edits and the ensuing fracture.
@@ -447,8 +447,7 @@ bool session_load(Session *s, FILE *file, bool *done) {
         if (record.map_tick < s->world.map_tick || record.map_tick > next)
             return false;
     }
-    if (fread(hashes, 1, sizeof hashes, file) != sizeof hashes ||
-        !advance(s, &record, false, hashes))
+    if (fread(hashes, 1, sizeof hashes, file) != sizeof hashes || !advance(s, &record, hashes))
         return false;
     s->record = record;
     return true;

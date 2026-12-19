@@ -2,12 +2,15 @@
 .DELETE_ON_ERROR:
 
 CFLAGS ?= -O2 -g
+# Each executable uses a different subset of the shared simulation modules.
+CFLAGS += -ffunction-sections -fdata-sections
+LDFLAGS += -Wl,--gc-sections
 WARNINGS := -std=c17 -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -Isrc
 RIGID_FLAGS = -pthread -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
-CORE := src/frontier.c src/stream.c src/regions.c src/texture.c src/rigid.c src/particle.c src/hourglass.c src/frame.c src/map.c src/map_worker.c src/sim.c src/player.c src/session.c src/checkpoint.c
-APP := src/main.c src/view.c src/motion.c src/hourglass_view.c src/net_enet.c
+CORE := src/frontier.c src/stream.c src/regions.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_worker.c src/sim.c src/player.c src/session.c src/checkpoint.c
+APP := src/main.c src/view.c src/motion.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
 SOURCES := $(wildcard src/*.c tests/*.c tests/net/*.c tests/net/*.h experiments/*.c shaders/*.vert shaders/*.frag shaders/*.comp shaders/*.glsl) $(HEADERS)
@@ -22,7 +25,7 @@ help: ## List available commands
 
 build: build/pixelfall ## Build the C17 viewer
 
-run: build/pixelfall ## Run Pixelfall with optional ARGS="--host 24680"
+run: build/pixelfall ## Host or join the local world, or pass ARGS="--solo" to play independently
 	./$< $(ARGS)
 
 build/:

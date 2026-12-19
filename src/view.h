@@ -16,7 +16,6 @@ typedef struct {
 // Owns SDL video, window and renderer until view_close. NULL means setup failed.
 View *view_open(void);
 void view_close(View *view);
-int view_hourglass(void);
 
 // Update held input and enqueue single stamps. False on queue overflow or SDL failure.
 // A NULL callback suspends edits and cancels held gestures until a fresh press.

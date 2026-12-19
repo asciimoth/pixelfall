@@ -151,8 +151,7 @@ then spreads beneath it. Light the oil with fire to start a chain reaction. Each
 blast can ignite nearby oil for the next tick. Hold the left button to paint,
 the right to erase. Scroll over the room to resize the brush. **Space** cuts a
 circle of radius 16 when the cursor is in the room. Try it at each end of the
-wooden gate under the center tank. **Esc** quits. Run
-`build/pixelfall --hourglass` for the original demo.
+wooden gate under the starting tank. **Esc** quits.
 
 The viewer needs a Wayland or X11 session and a Vulkan driver. Use
 `vulkaninfo --summary` to inspect devices. For software rendering in the shell,
@@ -273,12 +272,11 @@ cells, step time, round trip time and outgoing application bytes per second. Use
 
 ## Stream a local view
 
-Streaming is automatic. Existing commands with `--stream` on either endpoint
-also work. A client downloads the area around its player, including two live
-tiles beyond the view on each side. One more ring of tiles waits in the cache.
-Travel to load new terrain and evict distant tiles. The minimap shows live and
-cached tiles and nearby players. **F3** shows incoming view bytes per second and
-the number of unconfirmed input samples.
+Streaming is automatic. A client downloads the area around its player, including
+two live tiles beyond the view on each side. One more ring of tiles waits in the
+cache. Travel to load new terrain and evict distant tiles. The minimap shows
+live and cached tiles and nearby players. **F3** shows incoming view bytes per
+second and the number of unconfirmed input samples.
 
 Movement, jumps and kicks respond locally for up to eight samples. During a
 short stall the preview holds there. After a second it falls back to the last
@@ -407,31 +405,31 @@ check builds the viewer, checks formatting and spelling, runs linters and Git
 hooks, and runs these tests without a physical display or GPU.
 
 - `make test-unit` covers frame bytes, material movement and reactions, tile
-  seams, movement, digging, oil chains, input ordering, replay and the
-  hourglass. Map tests cover queue overflow, large batches, prefetching, slow
-  arrivals, blocked seams, prop spawning, collision recovery and restoring
-  pending loads. Frontier tests cover signed coordinates, edits across splits,
-  returning to an evicted chunk and replay through a split and reunion. Stream
-  tests compare live materials, textures, collision and picking masks, avatars,
-  kicks and grips against the host. They cover the five-player gate release,
-  beam fracture, prop tools, vertical flight, the cistern trip, eviction,
-  prediction, skipped views and malformed updates. Local checkpoint tests cover
-  sleeping, held and burning props. The solver tests compare 5,000 ticks after
-  restoring a sleeping stack and a breaking beam.
+  seams, movement, digging, oil chains, input ordering and replay. Map tests
+  cover queue overflow, large batches, prefetching, slow arrivals, blocked
+  seams, prop spawning, collision recovery and restoring pending loads. Frontier
+  tests cover signed coordinates, edits across splits, returning to an evicted
+  chunk and replay through a split and reunion. Stream tests compare live
+  materials, textures, collision and picking masks, avatars, kicks and grips
+  against the host. They cover the five-player gate release, beam fracture, prop
+  tools, vertical flight, the cistern trip, eviction, prediction, skipped views
+  and malformed updates. Local checkpoint tests cover sleeping, held and burning
+  props. The solver tests compare 5,000 ticks after restoring a sleeping stack
+  and a breaking beam.
 - `make test-network` checks spectators, reconnects, late joins during a burn, a
   stalled viewer, bounded queues and final view delivery. It runs four clients
   over [simulated Wi-Fi](#simulate-wi-fi) and checks each player's actions
   against a headless replay of the host recording.
 - `make test-regions` streams a five-player split and reunion with a delayed
   cold load on the host.
-- `make test-window` checks the hourglass, automatic local sharing, toolbar
-  edits, floating, flight, digging, edits after scrolling and resizing, edits at
-  shutdown, demo controls and read-only playback under Xvfb with Lavapipe and
-  Vulkan validation. It also checks a peer using Paint and Spray on a barrel and
-  rock, pouring blood, planting a fir, placing a box, blocked placements, a
-  third player joining and editing after placement, lifting a beam and placing a
-  boat. It pauses a host to check the local rock preview before confirmation.
-  Inspect screenshots and logs in `build/`, including `room.png`, `join.png`,
+- `make test-window` checks automatic local sharing, toolbar edits, floating,
+  flight, digging, edits after scrolling and resizing, edits at shutdown, demo
+  controls and read-only playback under Xvfb with Lavapipe and Vulkan
+  validation. It also checks a peer using Paint and Spray on a barrel and rock,
+  pouring blood, planting a fir, placing a box, blocked placements, a third
+  player joining and editing after placement, lifting a beam and placing a boat.
+  It pauses a host to check the local rock preview before confirmation. Inspect
+  screenshots and logs in `build/`, including `room.png`, `join.png`,
   `blocked.png`, `barrel.png`, `spray.png`, `paint.png`, `blood-brush.png`,
   `join-fir.png`, `join-box.png`, `background.png`, `background-water.png`,
   `background-grab.png`, `background-lift.png`, `grab-ready.png`, `grab.png`,

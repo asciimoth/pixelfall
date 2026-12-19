@@ -91,10 +91,10 @@ bool particle_bleed(World *w, Particles *p, int slot) {
     return true;
 }
 
-static bool deposit(World *w, const Drop *d, int x, int y) {
-    if (sim_at_for(w, x, y, d->material) != AIR)
+static bool deposit(World *w, const Drop *d) {
+    if (sim_at_for(w, d->x, d->y, d->material) != AIR)
         return false;
-    sim_write(w, x, y, d->material);
+    sim_write(w, d->x, d->y, d->material);
     return true;
 }
 
@@ -390,7 +390,7 @@ static bool advance(World *w, Drop *d) {
         return relocate(w, d);
     }
     if (d->retries == TRAPPED)
-        return deposit(w, d, d->x, d->y) || relocate(w, d);
+        return deposit(w, d) || relocate(w, d);
     int ax = abs(d->vx), ay = abs(d->vy);
     int sx = d->vx > 0 ? 1 : -1, sy = d->vy > 0 ? 1 : -1;
     int i = 0, j = 0;
@@ -398,7 +398,7 @@ static bool advance(World *w, Drop *d) {
         int a = (2 * i + 1) * ay, b = (2 * j + 1) * ax;
         int x = d->x + (a <= b ? sx : 0), y = d->y + (b <= a ? sy : 0);
         if (blocked(w, d, x, y) || (a == b && (blocked(w, d, x, d->y) || blocked(w, d, d->x, y))))
-            return deposit(w, d, d->x, d->y) || spill(w, d);
+            return deposit(w, d) || spill(w, d);
         d->x = x;
         d->y = y;
         i += a <= b;
