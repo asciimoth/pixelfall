@@ -102,10 +102,6 @@ uint8_t *session_checkpoint(const Session *s, size_t *size);
 // Restore a local checkpoint from the same build and initial room. The
 // session takes ownership of any restored solver. False leaves s intact.
 bool session_join(Session *s, const uint8_t *data, size_t size);
-// Optionally reject a newer world before replacing the current view.
-// Zero allows any tick. Both failure results leave the session intact.
-typedef enum { JOIN_INVALID, JOIN_TOO_LATE, JOIN_VERIFIED } JoinResult;
-JoinResult session_join_until(Session *s, const uint8_t *data, size_t size, uint64_t limit);
 // Supply a valid sample at the host, with sequential action IDs per connection.
 // False for an invalid sample or out-of-order action. Retries update movement only.
 bool session_input(Session *s, int slot, Input input);

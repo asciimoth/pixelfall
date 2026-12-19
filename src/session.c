@@ -353,31 +353,23 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
 }
 
 bool session_join(Session *s, const uint8_t *data, size_t size) {
-    return session_join_until(s, data, size, 0) == JOIN_VERIFIED;
-}
-
-JoinResult session_join_until(Session *s, const uint8_t *data, size_t size, uint64_t limit) {
     if (s->regions || s->frontier || size > CHECKPOINT_LIMIT)
-        return JOIN_INVALID;
+        return false;
     World *staged =
         checkpoint_decode(data, size, s->world.seed, s->verified, s->world.rigid != NULL);
     if (!staged)
-        return JOIN_INVALID;
-    bool late = limit && staged->tick > limit;
-    if (late || staged->tick == UINT64_MAX) {
-        if (late)
-            fprintf(stderr, "Room at tick %" PRIu64 ", past requested tick %" PRIu64 "\n",
-                    staged->tick, limit);
+        return false;
+    if (staged->tick == UINT64_MAX) {
         sim_close(staged);
         free(staged);
-        return late ? JOIN_TOO_LATE : JOIN_INVALID;
+        return false;
     }
     sim_close(&s->world);
     memcpy(&s->world, staged, offsetof(World, component));
     free(staged);
     // Publish the completed frame without replaying its edits or inheriting held inputs.
     session_start(s);
-    return JOIN_VERIFIED;
+    return true;
 }
 
 bool session_header(Session *s, FILE *file, bool write) {
