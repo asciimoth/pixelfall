@@ -21,11 +21,6 @@ typedef struct {
 // Advance the display animation once for a confirmed or predicted input.
 KickPose session_kick(KickPose previous, Input input, bool facing_left);
 
-typedef struct {
-    int x, y;
-    unsigned id;
-} GripPose;
-
 // Small per-grid summaries let the host draw the same tick across a split
 // without borrowing another solver's mutable view.
 typedef struct {

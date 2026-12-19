@@ -93,8 +93,17 @@ static uint8_t sample(const Piece *p, int local) {
 
 typedef struct {
     unsigned id;
-    int local, x, y; // durable mask pixel and last pointer target
+    // For a prop, local is its mask pixel. With id zero, a nonzero local
+    // packs the player slot and anchor pixel. An empty grip is all zero.
+    int local, x, y;
 } Grip;
+
+enum { PLAYER_GRIP_PIXELS = PLAYER_W * PLAYER_H };
+_Static_assert(PLAYERS *PLAYER_GRIP_PIXELS <= UINT16_MAX, "player grip must fit the checkpoint");
+
+static int grip_player(Grip g) {
+    return !g.id && g.local ? (g.local - 1) / PLAYER_GRIP_PIXELS : -1;
+}
 
 // One bit per column. Only supported grains become solver geometry.
 _Static_assert(TILE == 64, "terrain rows fit in one word");
@@ -122,6 +131,8 @@ struct Rigid {
     int capacity;
     RigidStats stats;
     b2Vec2 kicks[PLAYERS];
+    Grip pulls[PLAYERS];
+    int pull_count;
     b2BodyId landings[PLAYERS];
     // Zero or 1 + piece index * PIXELS + local pixel. Only clear touched cells.
     int map[CELLS], touched[CELLS], used;
@@ -1385,28 +1396,37 @@ static const Piece *held_piece(const Rigid *r, Grip g) {
     return NULL;
 }
 
-static b2Pos anchor(const Piece *p, int local) {
-    return b2Body_GetWorldPoint(p->body, local_center(p, local));
+static b2Vec2 player_anchor(Grip g) {
+    int pixel = (g.local - 1) % PLAYER_GRIP_PIXELS;
+    return (b2Vec2){(pixel % PLAYER_W + 0.5f - 0.5f * PLAYER_W) / SCALE,
+                    (pixel / PLAYER_W + 0.5f - 0.5f * PLAYER_H) / SCALE};
 }
 
-unsigned rigid_grip(const World *w, int slot, int *x, int *y) {
+GripPose rigid_grip(const World *w, int slot) {
     if (!w->rigid || (unsigned)slot >= PLAYERS)
-        return 0;
+        return (GripPose){0};
     Grip g = w->rigid->state.grips[slot];
-    const Piece *p = held_piece(w->rigid, g);
-    if (!p)
-        return 0;
-    b2Pos point = anchor(p, g.local);
-    *x = (int)floorf(point.x * SCALE);
-    *y = (int)floorf(point.y * SCALE);
-    return g.id;
+    int player = grip_player(g);
+    b2Pos point;
+    if (player >= 0) {
+        b2BodyId body = w->rigid->state.players[player];
+        if (B2_IS_NULL(body))
+            return (GripPose){0};
+        point = b2Body_GetWorldPoint(body, player_anchor(g));
+    } else {
+        const Piece *p = held_piece(w->rigid, g);
+        if (!p)
+            return (GripPose){0};
+        point = b2Body_GetWorldPoint(p->body, local_center(p, g.local));
+    }
+    return (GripPose){(int)floorf(point.x * SCALE), (int)floorf(point.y * SCALE), g.id, player + 1};
 }
 
 bool rigid_resume_drag(const World *w, int slot, Input *input) {
     if (!w->rigid || (unsigned)slot >= PLAYERS)
         return false;
     Grip g = w->rigid->state.grips[slot];
-    if (!g.id)
+    if (!g.id && !g.local)
         return false;
     input->tool = DRAG;
     input->x = g.x;
@@ -1417,9 +1437,8 @@ bool rigid_resume_drag(const World *w, int slot, Input *input) {
 // Drive the picked point toward the cursor. Limit the target speed even
 // for a one-tick flick across the screen. Correct the tangential impulse
 // for rotation about the center so a long lever cannot amplify the pull.
-static void pull(const Piece *p, Grip g) {
-    b2BodyId body = p->body;
-    b2Pos point = anchor(p, g.local);
+static void pull(b2BodyId body, b2Vec2 local, Grip g) {
+    b2Pos point = b2Body_GetWorldPoint(body, local);
     b2Pos target = {(g.x + 0.5f) / SCALE, (g.y + 0.5f) / SCALE};
     b2Vec2 desired = b2MulSV(20, b2Sub(target, point));
     float speed = b2Length(desired);
@@ -1429,9 +1448,40 @@ static void pull(const Piece *p, Grip g) {
     b2Vec2 tangent = b2LeftPerp(b2Sub(point, b2Body_GetWorldCenter(body)));
     float mass = b2Body_GetMass(body);
     float denom = b2Body_GetRotationalInertia(body) / mass + b2LengthSquared(tangent);
-    if (denom > 0)
+    if (!b2Body_GetMotionLocks(body).angularZ && denom > 0)
         delta = b2MulSub(delta, b2Dot(delta, tangent) / denom, tangent);
     b2Body_ApplyLinearImpulse(body, b2MulSV(0.5f * mass, delta), point, true);
+}
+
+static void pull_grip(Rigid *r, Grip g) {
+    if (g.id) {
+        const Piece *p = held_piece(r, g);
+        pull(p->body, local_center(p, g.local), g);
+    } else {
+        // Apply after computing the player's motor forces so the motor
+        // doesn't immediately cancel a drag or the final flick of a toss.
+        assert(r->pull_count < PLAYERS); // Each slot supplies at most one pull per tick.
+        r->pulls[r->pull_count++] = g;
+    }
+}
+
+static bool player_pickable(const State *s, int holder, int target) {
+    if (grip_player(s->grips[target]) == holder)
+        return false;
+    for (int i = 0; i < PLAYERS; ++i)
+        if (grip_player(s->grips[i]) == target)
+            return false;
+    return true;
+}
+
+static int pick_player(const World *w, int holder, int x, int y) {
+    const State *s = &w->rigid->state;
+    if (B2_IS_NULL(s->players[holder]) || sim_blocked(w, x, y))
+        return -1;
+    for (int i = 0; i < PLAYERS; ++i)
+        if (i != holder && B2_IS_NON_NULL(s->players[i]) && player_covers(&w->players[i], x, y))
+            return i;
+    return -1;
 }
 
 static void manipulate(World *w, const Frame *frame) {
@@ -1442,13 +1492,17 @@ static void manipulate(World *w, const Frame *frame) {
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
         Grip *g = &s->grips[i];
-        if (!g->id || in.tool == JUMP || in.tool == TOGGLE_FLIGHT || in.tool == CUT ||
-            in.tool == DIG || in.tool == KICK)
+        int player = grip_player(*g);
+        if (player >= 0 && (B2_IS_NULL(s->players[i]) || B2_IS_NULL(s->players[player]) ||
+                            frame->slots[player].tool == RETURN_TO_SPAWN))
+            *g = (Grip){0};
+        if ((!g->id && !g->local) || in.tool == JUMP || in.tool == TOGGLE_FLIGHT ||
+            in.tool == CUT || in.tool == DIG || in.tool == KICK)
             continue;
         if (in.tool == DRAG || (in.tool == TOSS && (in.x != g->x || in.y != g->y))) {
             g->x = in.x;
             g->y = in.y;
-            pull(held_piece(r, *g), *g);
+            pull_grip(r, *g);
         }
         if (in.tool != DRAG)
             *g = (Grip){0};
@@ -1457,6 +1511,18 @@ static void manipulate(World *w, const Frame *frame) {
         Input in = frame->slots[i];
         if (in.tool != GRAB)
             continue;
+        int player = pick_player(w, i, in.x, in.y);
+        if (player >= 0) {
+            if (player_pickable(s, i, player)) {
+                const Player *p = &w->players[player];
+                int x = b2MinInt(in.x - p->x / SUBCELL, PLAYER_W - 1);
+                int y = b2MinInt(in.y - p->y / SUBCELL, PLAYER_H - 1);
+                int local = 1 + player * PLAYER_GRIP_PIXELS + y * PLAYER_W + x;
+                s->grips[i] = (Grip){0, local, in.x, in.y};
+                pull_grip(r, s->grips[i]);
+            }
+            continue;
+        }
         int code = r->map[in.y * ROOM_W + in.x] - 1;
         if (code < 0)
             continue;
@@ -1464,7 +1530,7 @@ static void manipulate(World *w, const Frame *frame) {
         uint8_t cell = w->cells[sim_tile(in.x, in.y)][sim_index(in.x, in.y)];
         if (visible(p, cell) && pickable(s, p)) {
             s->grips[i] = (Grip){p->id, code % PIXELS, in.x, in.y};
-            pull(p, s->grips[i]);
+            pull_grip(r, s->grips[i]);
         }
     }
 }
@@ -1642,6 +1708,7 @@ bool rigid_prepare(World *w, const Frame *frame) {
         return true;
     memset(w->rigid->kicks, 0, sizeof w->rigid->kicks);
     memset(w->rigid->landings, 0, sizeof w->rigid->landings);
+    w->rigid->pull_count = 0;
     burn(w);
     // Check repaired masks once per simulated second, before restamping coverage.
     int cleanup_budget = w->tick && w->tick % HZ == 0 ? CLEANUP_PIECES : 0;
@@ -2386,6 +2453,12 @@ bool rigid_step(World *w, const Frame *frame) {
     r->stats.build_ms += b2GetMilliseconds(start);
     b2Vec2 forces[PLAYERS] = {0};
     drive(w, frame, forces);
+    for (int i = 0; i < r->pull_count; ++i) {
+        Grip g = r->pulls[i];
+        b2BodyId body = s->players[grip_player(g)];
+        pull(body, player_anchor(g), g);
+        b2Body_SetBullet(body, true);
+    }
     int steps = 1;
     int leaking = 0;
     for (int i = 0; i < s->count; ++i) {
@@ -2542,7 +2615,7 @@ uint64_t rigid_digest(const World *w) {
     for (int i = 0; i < PLAYERS; ++i) {
         h = sim_mix(h, body_key(w->rigid->state.players[i]));
         Grip g = w->rigid->state.grips[i];
-        if (g.id) {
+        if (g.id || g.local) {
             h = sim_mix(sim_mix(h, i), g.id);
             h = sim_mix(sim_mix(sim_mix(h, g.local), g.x), g.y);
         }
@@ -2944,18 +3017,29 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
         b2Body_SetUserData(s->terrain[i].body, NULL);
     for (int i = 0; i < count; ++i)
         b2Body_SetUserData(r->pieces[i]->body, NULL);
+    unsigned held_players = 0;
     for (int i = 0; i < PLAYERS; ++i) {
         if (B2_IS_NON_NULL(s->players[i]))
             b2Body_SetUserData(s->players[i], NULL);
         Grip g = s->grips[i];
-        if (!g.id) {
-            if (g.local || g.x || g.y)
+        if (!g.id && !g.local) {
+            if (g.x || g.y)
                 return false;
             continue;
         }
+        if (g.x >= ROOM_W || g.y >= ROOM_H)
+            return false;
+        int target = grip_player(g);
+        if (target >= 0) {
+            if (target >= PLAYERS || target == i || B2_IS_NULL(s->players[i]) ||
+                B2_IS_NULL(s->players[target]) || (held_players & (1u << target)) ||
+                grip_player(s->grips[target]) == i)
+                return false;
+            held_players |= 1u << target;
+            continue;
+        }
         const Piece *p = held_piece(r, g);
-        if (!p || anchored(p) || g.local >= p->width * p->height || !p->mask[g.local] ||
-            g.x >= ROOM_W || g.y >= ROOM_H)
+        if (!p || anchored(p) || g.local >= p->width * p->height || !p->mask[g.local])
             return false;
         for (int j = 0; j < i; ++j)
             if (s->grips[j].id == g.id)
@@ -3028,6 +3112,16 @@ bool rigid_unload(World *w, RigidStore *store) {
     if (!r)
         return true;
     State *s = &r->state;
+    for (int i = 0; i < PLAYERS; ++i) {
+        Grip g = s->grips[i];
+        if (grip_player(g) < 0)
+            continue;
+        store->player_grips[i].tick = w->tick;
+        store->player_grips[i].origin = w->origin;
+        store->player_grips[i].local = g.local;
+        store->player_grips[i].x = g.x;
+        store->player_grips[i].y = g.y;
+    }
     for (int i = s->count - 1; i >= 0; --i) {
         FrozenPiece *item = calloc(1, sizeof *item);
         if (!item)
@@ -3123,6 +3217,23 @@ bool rigid_reload(World *w, RigidStore *store) {
         drops->items[drops->count++] = d;
         *next = item->next;
         free(item);
+    }
+    for (int i = 0; i < PLAYERS; ++i) {
+        if (!w->players[i].spawned || !store->player_grips[i].local ||
+            store->player_grips[i].tick != w->tick)
+            continue;
+        Origin origin = store->player_grips[i].origin;
+        Grip g = {0, store->player_grips[i].local, 0, 0};
+        int64_t x = (int64_t)origin.x - w->origin.x + store->player_grips[i].x;
+        int64_t y = (int64_t)origin.y - w->origin.y + store->player_grips[i].y;
+        if (!w->players[grip_player(g)].spawned || x < 0 || x >= ROOM_W || y < 0 || y >= ROOM_H)
+            continue;
+        if (!w->rigid && !rigid_open(w))
+            return false;
+        g.x = x;
+        g.y = y;
+        w->rigid->state.grips[i] = g;
+        store->player_grips[i].local = 0;
     }
     if (w->rigid)
         stamp(w, RESTORE);

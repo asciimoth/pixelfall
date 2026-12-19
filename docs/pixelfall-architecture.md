@@ -449,6 +449,11 @@ Jump, flight, dig, cut and kick can interrupt a drag for one tick. If the anchor
 survives, the host resumes dragging toward the last drag target while it
 waits for the next sample. A cut elsewhere cannot redirect the grip.
 Retries update movement without reapplying the action.
+Players in the same solver use the same drag and toss controls. Each player can
+have one holder, and a player cannot grab their own holder. Slot order resolves
+simultaneous grabs. The drag impulse runs after motor forces are calculated so
+the held player's movement controls do not cancel it. A character grip ends on
+respawn or when the two players move into separate solvers.
 The digest and local solver save include active grips. [Prop tests](../tests/props.c)
 exercise the same commands through host, peer, restore and replay.
 

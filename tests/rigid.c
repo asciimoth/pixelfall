@@ -133,8 +133,7 @@ static void background_liquid(uint8_t material) {
     assert(sim_at(w, 80, 99) == material && sim_at(w, 180, 99) == material);
     // Only transparent water lets a player pick up the submerged beam.
     step(w, (Input){80, 96, GRAB, 1, 3, 0});
-    int x, y;
-    assert(rigid_grip(w, 0, &x, &y) == (material == WATER ? 1u : 0u));
+    assert(rigid_grip(w, 0).id == (material == WATER ? 1u : 0u));
     for (int i = 0; i < 24; ++i) {
         step(w, (Input){80, 40, DRAG, 1, 0, 0});
         assert(!w->transfers.ejected && !memcmp(*pool, w->cells, CELLS));

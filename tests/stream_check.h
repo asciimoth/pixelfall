@@ -50,10 +50,11 @@ static inline void check_view(const StreamView *client, const Snapshot *view, in
             assert((in.controls & MOVEMENT) == (s->frame.slots[i].controls & MOVEMENT));
         }
         GripPose g = view->grips[i];
-        if (g.id && stream_contains(s->live, g.x / TILE, g.y / TILE)) {
-            assert(s->grips[i].id && s->grips[i].x == g.x && s->grips[i].y == g.y);
+        if (rigid_holding(g) && stream_contains(s->live, g.x / TILE, g.y / TILE)) {
+            assert(s->grips[i].id == (g.id != 0) && s->grips[i].player == g.player);
+            assert(s->grips[i].x == g.x && s->grips[i].y == g.y);
         } else
-            assert(!s->grips[i].id);
+            assert(!rigid_holding(s->grips[i]));
         if (in.radius && !(in.controls & HIDE_CURSOR) &&
             stream_contains(s->live, in.x / TILE, in.y / TILE)) {
             Input got = s->frame.slots[i];

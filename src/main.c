@@ -472,7 +472,7 @@ static void usage(FILE *file) {
         "  Tab selects the next tool and Shift+Tab selects the previous tool.\n"
         "  Hold Shift with Beam selected for a box. Scroll over the room to resize.\n"
         "  Hold Ctrl while placing a prop to put it in the background.\n"
-        "  8 or middle mouse grabs a prop. Drag and release to throw.\n"
+        "  8 or middle mouse grabs a prop or another player. Drag and release to throw.\n"
         "  Press Q to kick players, props or loose material in front of you.\n",
         file);
 }

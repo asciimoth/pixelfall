@@ -274,6 +274,44 @@ static void independent_travel(Session *s) {
     session_close(s);
 }
 
+static void player_grip_travel(Session *s) {
+    session_init(s, ROOM_SEED);
+    assert(frontier_open(s));
+    World *w = &s->world;
+    int x = (VIEW_W / (2 * TILE) + GUARD + 2) * TILE + 8, y = SURFACE_Y - 128;
+    w->players[0] = hover(x, y);
+    w->players[1] = hover(x + 24, y);
+    Input idle = {.radius = 1};
+    for (int i = 0; i <= LOAD_TICKS; ++i) {
+        assert(session_input(s, 1, idle));
+        step(s, 0, idle);
+    }
+    assert(w->origin.x == 0);
+    Input grab = {x + 24 + PLAYER_W / 2, y + PLAYER_H / 2, GRAB, 1, 1, 0};
+    step(s, 0, grab);
+    assert(rigid_grip(w, 0).player == 2);
+
+    w->players[0].x -= (TILE / 2) * SUBCELL;
+    w->players[1].x -= (TILE / 2) * SUBCELL;
+    Input drag = grab;
+    drag.tool = DRAG;
+    drag.action = 0;
+    step(s, 0, drag);
+    assert(w->origin.x < 0 && rigid_grip(w, 0).player == 2);
+    Input resumed = idle;
+    assert(frontier_resume_drag(s, 0, &resumed) && resumed.x == drag.x && resumed.y == drag.y);
+
+    w->players[1].x += 40 * TILE * SUBCELL;
+    assert(session_input(s, 1, idle));
+    step(s, 0, drag);
+    World *other = frontier_world(s, 1);
+    assert(w != other && !rigid_holding(rigid_grip(w, 0)));
+    other->players[1].x = (x + 24 - other->origin.x) * SUBCELL;
+    step(s, 0, drag);
+    assert(frontier_world(s, 1) == w && !rigid_holding(rigid_grip(w, 0)));
+    session_close(s);
+}
+
 static void diagonal_split(Session *s) {
     session_init(s, ROOM_SEED);
     assert(frontier_open(s));
@@ -471,6 +509,7 @@ int main(void) {
     diagonal_split(s);
     memset(link, 0, sizeof *link);
     independent_travel(s);
+    player_grip_travel(s);
     travel(s, link);
     limits(s, link, false);
     limits(s, link, true);

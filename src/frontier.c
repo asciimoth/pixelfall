@@ -482,7 +482,7 @@ static void share_view(Snapshot *v, TileSet *pending, const World *w, const Snap
         return;
     for (int i = 0; i < PLAYERS; ++i) {
         GripPose grip = other->grips[i];
-        if (grip.id && !v->grips[i].id) {
+        if (rigid_holding(grip) && !rigid_holding(v->grips[i])) {
             grip.x += dx;
             grip.y += dy;
             if ((unsigned)grip.x < ROOM_W && (unsigned)grip.y < ROOM_H)

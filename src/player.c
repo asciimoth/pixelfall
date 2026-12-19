@@ -103,21 +103,26 @@ static int submerged(PlayerField w, const Player *p) {
     return depth;
 }
 
+static inline bool covers(const Player *p, int x, int y) {
+    if (!p->spawned)
+        return false;
+    // Measure separation between the cell and the box inside the rounded rim.
+    int dx = abs(x * SUBCELL + SUBCELL / 2 - p->x - PLAYER_W * SUBCELL / 2);
+    int dy = abs(y * SUBCELL + SUBCELL / 2 - p->y - PLAYER_H * SUBCELL / 2);
+    dx -= (PLAYER_W + 1) * SUBCELL / 2 - PLAYER_RADIUS;
+    dy -= (PLAYER_H + 1) * SUBCELL / 2 - PLAYER_RADIUS;
+    return dx < PLAYER_RADIUS && dy < PLAYER_RADIUS &&
+           (dx <= 0 || dy <= 0 || dx * dx + dy * dy < PLAYER_RADIUS * PLAYER_RADIUS);
+}
+
+bool player_covers(const Player *p, int x, int y) {
+    return covers(p, x, y);
+}
+
 const Player *player_at(const Player players[PLAYERS], int x, int y) {
-    for (int i = 0; i < PLAYERS; ++i) {
-        const Player *p = &players[i];
-        if (!p->spawned)
-            continue;
-        // Measure separation between the cell and the box inside the rounded rim.
-        int dx = abs(x * SUBCELL + SUBCELL / 2 - p->x - PLAYER_W * SUBCELL / 2);
-        int dy = abs(y * SUBCELL + SUBCELL / 2 - p->y - PLAYER_H * SUBCELL / 2);
-        dx -= (PLAYER_W + 1) * SUBCELL / 2 - PLAYER_RADIUS;
-        dy -= (PLAYER_H + 1) * SUBCELL / 2 - PLAYER_RADIUS;
-        if (dx >= PLAYER_RADIUS || dy >= PLAYER_RADIUS)
-            continue;
-        if (dx <= 0 || dy <= 0 || dx * dx + dy * dy < PLAYER_RADIUS * PLAYER_RADIUS)
-            return p;
-    }
+    for (int i = 0; i < PLAYERS; ++i)
+        if (covers(&players[i], x, y))
+            return &players[i];
     return NULL;
 }
 

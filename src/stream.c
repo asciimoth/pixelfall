@@ -42,9 +42,9 @@ static size_t actors(const Snapshot *v, int slot, TileRect live, uint8_t *data) 
                                     nearby(live, p->x / SUBCELL, p->y / SUBCELL));
         bool cursor = in.radius && !(in.controls & HIDE_CURSOR) && nearby(live, in.x, in.y);
         GripPose grip = v->grips[i];
-        if (!grip.id || !nearby(live, grip.x, grip.y))
+        if (!rigid_holding(grip) || !nearby(live, grip.x, grip.y))
             grip = (GripPose){0};
-        if (!avatar && !cursor && !grip.id)
+        if (!avatar && !cursor && !rigid_holding(grip))
             continue;
         if (!cursor)
             in = (Input){.radius = in.radius != 0,
@@ -63,7 +63,8 @@ static size_t actors(const Snapshot *v, int slot, TileRect live, uint8_t *data) 
         out += INPUT_BYTES;
         KickPose kick = avatar ? v->kicks[i] : (KickPose){0};
         out[0] = kick.ticks_left | (kick.facing_left << 7);
-        out[1] = grip.id != 0;
+        // Zero means empty, one means a prop, and higher values identify the held player.
+        out[1] = grip.player ? grip.player + 1 : grip.id != 0;
         frame_put(out + 2, grip.x, 2);
         frame_put(out + 4, grip.y, 2);
         used += ACTOR;
@@ -80,8 +81,12 @@ static bool read_actor(StreamState *s, int i, const uint8_t *data) {
         return false;
     data += INPUT_BYTES;
     s->kicks[i] = (KickPose){data[0] & 127, data[0] >> 7};
-    s->grips[i] = (GripPose){frame_get(data + 2, 2), frame_get(data + 4, 2), data[1]};
-    return s->kicks[i].ticks_left <= KICK_POSE_TICKS && data[1] <= 1 && s->grips[i].x < ROOM_W &&
+    s->grips[i] = (GripPose){.x = frame_get(data + 2, 2),
+                             .y = frame_get(data + 4, 2),
+                             .id = data[1] == 1,
+                             .player = data[1] > 1 ? data[1] - 1 : 0};
+    return s->kicks[i].ticks_left <= KICK_POSE_TICKS && data[1] <= PLAYERS + 1 &&
+           s->grips[i].player != (unsigned)i + 1 && s->grips[i].x < ROOM_W &&
            s->grips[i].y < ROOM_H;
 }
 

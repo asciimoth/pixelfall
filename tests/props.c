@@ -1,4 +1,5 @@
 #include "stream_check.h"
+#include "checkpoint.h"
 #include "rigid.h"
 #include "session.h"
 #include "texture.h"
@@ -137,6 +138,63 @@ static void retry_while_holding(Session *host, TestStream *peer) {
     }
     v = step(host, peer, file, (Input){320, 30, TOSS, 6, 8, 0});
     assert(!v->grips[0].id);
+    verify_replay(host, file);
+}
+
+static Input player_grab(const Snapshot *v, int target, unsigned action) {
+    const Player *p = &v->players[target];
+    return (Input){
+        p->x / SUBCELL + PLAYER_W / 2, p->y / SUBCELL + PLAYER_H / 2, GRAB, 1, action, 0};
+}
+
+static void grab_players(Session *host, TestStream *peer) {
+    FILE *file = tmpfile();
+    session_init(host, ROOM_SEED);
+    memset(peer, 0, sizeof *peer);
+    assert(file && session_header(host, file, true));
+    assert(session_input(host, 1, (Input){.tool = TOGGLE_FLIGHT, .radius = 1, .action = 1}));
+    assert(session_input(host, 2, (Input){.radius = 1}));
+    const Snapshot *v = step(host, peer, file, (Input){.radius = 1});
+    v = step(host, peer, file, player_grab(v, 0, 1));
+    assert(!rigid_holding(v->grips[0]));
+
+    // Simultaneous attempts resolve in slot order, even when slot one submits first.
+    Input at_a = player_grab(v, 0, 2), at_b = player_grab(v, 1, 2);
+    assert(session_input(host, 1, at_a));
+    assert(session_input(host, 2, player_grab(v, 1, 1)));
+    v = step(host, peer, file, at_b);
+    assert(v->grips[0].player == 2);
+    assert(!rigid_holding(v->grips[1]) && !rigid_holding(v->grips[2]));
+    assert(peer->client.state.grips[0].player == 2);
+
+    size_t size;
+    uint8_t *data = session_checkpoint(host, &size);
+    assert(data);
+    World *restored = checkpoint_decode(data, size, ROOM_SEED, v->frame.tick, true);
+    free(data);
+    assert(restored && rigid_grip(restored, 0).player == 2);
+
+    // A new grab still fails while held. Movement input cannot cancel the pull.
+    at_a = player_grab(v, 0, 3);
+    at_a.controls = WALK_LEFT;
+    assert(session_input(host, 1, at_a));
+    Player before = v->players[1];
+    Input drag = {at_b.x + 25, at_b.y - 20, DRAG, 1, 0, 0};
+    v = step(host, peer, file, drag);
+    assert(v->grips[0].player == 2 && !rigid_holding(v->grips[1]));
+    assert(v->players[1].x > before.x && v->players[1].y < before.y);
+    assert(sim_step(restored, &v->frame, false) && restored->digest == host->world.digest);
+    rigid_close(restored);
+    free(restored);
+
+    // Release before processing the reverse grab, and apply the final flick.
+    assert(session_input(host, 1, player_grab(v, 0, 4)));
+    int speed = v->players[1].vx;
+    v = step(host, peer, file, (Input){drag.x + 80, drag.y, TOSS, 1, 3, 0});
+    assert(!rigid_holding(v->grips[0]) && v->grips[1].player == 1);
+    assert(v->players[1].vx > speed);
+    v = step(host, peer, file, (Input){.tool = RETURN_TO_SPAWN, .radius = 1, .action = 4});
+    assert(!rigid_holding(v->grips[1]));
     verify_replay(host, file);
 }
 
@@ -468,6 +526,7 @@ int main(void) {
     spray(host, peer);
     paint_stroke(host, peer);
     retry_while_holding(host, peer);
+    grab_players(host, peer);
     kick_replay(host, peer);
     release(host);
     background(host, peer);

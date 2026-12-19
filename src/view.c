@@ -791,7 +791,8 @@ static void wand(SDL_Renderer *r, const Picture *s, int slot, int x, int y, bool
         SDL_RenderPoint(r, tip + side, top - 1);
 }
 
-static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Camera camera) {
+static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Camera camera,
+                   uint32_t outline) {
     const Player *p = &s->players[slot];
     int x = p->x / SUBCELL - camera.left, y = p->y / SUBCELL - camera.top + TOP;
     uint64_t tick = s->frame.tick;
@@ -828,7 +829,7 @@ static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Came
     uint32_t shade = ((suit >> 1) & 0x7f7f7f) + 0x100d28;
     static const char symbols[] = "#+dvgwh";
     const uint32_t inks[] = {
-        0x171128, suit, shade, 0x814598, 0xffbd52, 0xffffd9, blend(suit, 0xffffff, 1, 2)};
+        outline, suit, shade, 0x814598, 0xffbd52, 0xffffd9, blend(suit, 0xffffff, 1, 2)};
     // Boots tuck up during a stride. A kick keeps its original direction
     // even when the player turns before the animation finishes.
     for (int foot = 0; foot < 2; ++foot) {
@@ -839,7 +840,7 @@ static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Came
         if (walking && !stride)
             lift = foot == (int)((tick / 8) % 2);
         int bx = x + (left ? PLAYER_W - toe - 2 : toe);
-        color(r, 0x171128);
+        color(r, outline);
         SDL_RenderFillRect(r, &(SDL_FRect){bx - (left ? 0 : reach), y + 8 - lift, 2 + reach, 2});
         if (kicking) {
             color(r, 0xffbd52);
@@ -976,6 +977,25 @@ static bool grab_edge(const Picture *s, int x, int y) {
     return !sample(s, x, y).background &&
            (sample(s, x - 1, y).background || sample(s, x + 1, y).background ||
             sample(s, x, y - 1).background || sample(s, x, y + 1).background);
+}
+
+static unsigned unpickable_players(const Picture *s, int holder) {
+    unsigned blocked = 1u << holder;
+    for (int i = 0; i < PLAYERS; ++i) {
+        unsigned player = s->grips[i].player;
+        if (player)
+            blocked |= 1u << (player - 1);
+        if (player == (unsigned)holder + 1)
+            blocked |= 1u << i;
+    }
+    return blocked;
+}
+
+static bool grab_ready(const Picture *s, int holder, unsigned blocked, int x, int y) {
+    for (int i = 0; i < PLAYERS; ++i)
+        if (i != holder && player_covers(&s->players[i], x, y))
+            return !(blocked & (1u << i));
+    return sample(s, x, y).pickable;
 }
 
 // Scroll in whole chunks so the tile grid stays crisp and a simulation
@@ -1215,7 +1235,8 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     if (in.tool == IDLE)
         in.tool = selected(v);
     bool picking = stats->slot >= 0 && in.tool == GRAB;
-    bool ready = picking && in_room && sample(s, in.x, in.y).pickable;
+    unsigned blocked_players = picking ? unpickable_players(s, stats->slot) : 0;
+    bool ready = picking && in_room && grab_ready(s, stats->slot, blocked_players, in.x, in.y);
     for (int y = v->camera.top; y < v->camera.top + VIEW_H; ++y)
         for (int x = v->camera.left; x < v->camera.left + VIEW_W; ++x) {
             if (!in_world(x, y)) {
@@ -1245,13 +1266,15 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     SDL_SetRenderClipRect(r, &(SDL_Rect){0, TOP, VIEW_W, VIEW_H});
     // Draw the local character last where the cloaks overlap.
     for (int i = 0; i < PLAYERS; ++i)
-        if (i != stats->slot && s->players[i].spawned)
-            avatar(r, s, i, false, v->camera);
+        if (i != stats->slot && s->players[i].spawned) {
+            bool pickable = picking && !(blocked_players & (1u << i));
+            avatar(r, s, i, false, v->camera, pickable ? players[stats->slot] : 0x171128);
+        }
     if (stats->slot >= 0 && s->players[stats->slot].spawned)
-        avatar(r, s, stats->slot, true, v->camera);
+        avatar(r, s, stats->slot, true, v->camera, 0x171128);
     for (int i = 0; i < PLAYERS; ++i) {
         Input sample = s->frame.slots[i];
-        if (s->grips[i].id) {
+        if (rigid_holding(s->grips[i])) {
             Input target = i == stats->slot ? in : sample;
             int x = s->grips[i].x - v->camera.left, y = TOP + s->grips[i].y - v->camera.top;
             color(r, players[i]);
@@ -1304,9 +1327,9 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
             if (ready)
                 color(r, players[stats->slot]);
             SDL_RenderDebugText(r, TOOL_X, 6,
-                                s->grips[stats->slot].id ? "HOLDING"
-                                : ready                  ? "READY"
-                                                         : "GRAB");
+                                rigid_holding(s->grips[stats->slot]) ? "HOLDING"
+                                : ready                              ? "READY"
+                                                                     : "GRAB");
         } else
             SDL_RenderDebugTextFormat(r, TOOL_X, 6, "%.6s R%d", tool, in.radius);
         color(r, p->burning ? 0xff8264 : 0x99abc9);

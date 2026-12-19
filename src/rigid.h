@@ -63,8 +63,18 @@ static inline bool rigid_can_place(PropShape shape, uint8_t cell) {
 
 // Blocked placements are no-ops. False on solver setup or storage failure.
 bool rigid_spawn(World *w, Input input);
-// Return the held piece ID, or zero. Write the anchor in room cells when held.
-unsigned rigid_grip(const World *w, int slot, int *x, int *y);
+typedef struct {
+    int x, y;        // Anchor in room cells.
+    unsigned id;     // Stable prop ID, zero for a player or an empty grip.
+    unsigned player; // One-based target slot, zero for a prop or an empty grip.
+} GripPose;
+
+static inline bool rigid_holding(GripPose grip) {
+    return grip.id || grip.player;
+}
+
+// Return the displayed grip for a slot, or an empty grip.
+GripPose rigid_grip(const World *w, int slot);
 // If still held, resume dragging toward the last pointer target after a hotkey.
 bool rigid_resume_drag(const World *w, int slot, Input *input);
 
@@ -167,6 +177,11 @@ bool rigid_restore(World *w, const RigidSave *save);
 typedef struct {
     struct FrozenPiece *pieces;
     struct FrozenDrop *drops;
+    struct {
+        uint64_t tick;
+        Origin origin;
+        int local, x, y;
+    } player_grips[PLAYERS];
 } RigidStore;
 bool rigid_unload(World *world, RigidStore *store);
 bool rigid_reload(World *world, RigidStore *store);

@@ -191,10 +191,11 @@ fire can spread.
    walls and sand, and catches falling sand. You can see and grab it through
    water. Oil hides it. Combine **Ctrl** and **Shift** to place a background box
    with the beam tool.
-1. Select **8** to outline available props in your player color. When the status
-   bar reads **READY**, hold the **left button** to grab. You can also hold the
-   **middle mouse button** with any tool. Grab near the center to lift a prop or
-   near an end to swing it.
+1. Select **8** to outline available props and other players in your player
+   color. When the status bar reads **READY**, hold the **left button** to grab.
+   You can also hold the **middle mouse button** with any tool. Grab near the
+   center to lift a prop or near an end to swing it. A player can grab back once
+   their holder lets go.
 1. Drag and release while moving to throw. Hold still first for a gentle drop.
    Try cutting a beam with **Space** and throwing the pieces separately.
 

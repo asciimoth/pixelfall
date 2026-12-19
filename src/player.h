@@ -17,6 +17,8 @@ enum {
 
 // Add one point, saturating at the limit. sim_step emits blood for each increase.
 void player_damage(Player *player);
+// Does the spawned player's rounded body overlap this in-bounds cell?
+bool player_covers(const Player *player, int x, int y);
 // Borrow the first player overlapping this in-bounds cell, or NULL.
 // Touching an edge is allowed. The result points into players.
 const Player *player_at(const Player players[PLAYERS], int x, int y);

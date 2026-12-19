@@ -102,7 +102,7 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     // Changing a sleeping tile and a distant tile must have no effect on
     // the bytes sent to a stationary player.
     v->frame.tick = 1;
-    v->grips[0] = (GripPose){333, 550, 42};
+    v->grips[0] = (GripPose){.x = 333, .y = 550, .id = 42};
     StreamView *copy = malloc(sizeof *copy);
     uint8_t *other = malloc(STREAM_BYTES);
     assert(copy && other);

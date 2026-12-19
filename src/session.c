@@ -30,7 +30,7 @@ void session_capture(const World *w, Snapshot *v, const Snapshot *previous, Tile
     v->frame.tick = w->tick;
     memcpy(v->frame.slots, w->previous, sizeof w->previous);
     for (int i = 0; i < PLAYERS; ++i) {
-        v->grips[i].id = rigid_grip(w, i, &v->grips[i].x, &v->grips[i].y);
+        v->grips[i] = rigid_grip(w, i);
         KickPose pose = previous ? previous->kicks[i] : (KickPose){0};
         v->kicks[i] = session_kick(pose, v->frame.slots[i], w->players[i].facing_left);
     }
