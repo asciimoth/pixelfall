@@ -53,13 +53,14 @@ static bool pool(Session *s, uint8_t liquid, int width, int depth, int rows) {
     return true;
 }
 
-static size_t compressed(const uint8_t *cells, size_t size) {
-    uint8_t *out = malloc(ZSTD_compressBound(size)), *check = malloc(size);
+static size_t compressed(const uint8_t *cells) {
+    size_t capacity = ZSTD_compressBound(CELLS);
+    uint8_t *out = malloc(capacity), *check = malloc(CELLS);
     if (!out || !check)
         exit(EXIT_FAILURE);
-    size_t n = ZSTD_compress(out, ZSTD_compressBound(size), cells, size, 1);
-    if (ZSTD_isError(n) || ZSTD_decompress(check, size, out, n) != size ||
-        memcmp(cells, check, size))
+    size_t n = ZSTD_compress(out, capacity, cells, CELLS, 1);
+    if (ZSTD_isError(n) || ZSTD_decompress(check, CELLS, out, n) != CELLS ||
+        memcmp(cells, check, CELLS))
         exit(EXIT_FAILURE);
     free(out);
     free(check);
@@ -82,7 +83,7 @@ int main(void) {
             frame.slots[i] =
                 (Input){(t * 3 + i * 127) % ROOM_W,
                         SURFACE_Y + 40 + (i * 41 + t / 4) % 250,
-                        (uint8_t[]){POUR_SAND, POUR_WATER, ERASE, BUILD_WOOD, IGNITE, 0}[i],
+                        (uint8_t[]){POUR_SAND, POUR_WATER, ERASE, BUILD_WOOD, IGNITE}[i],
                         6,
                         0,
                         0};
@@ -106,7 +107,7 @@ int main(void) {
             const uint8_t *cells = (const uint8_t *)&worlds[0].cells;
             for (int i = 0; i < CELLS; ++i)
                 delta[i] = cells[i] ^ baseline[i];
-            size_t full = compressed(cells, CELLS), diff = compressed(delta, CELLS);
+            size_t full = compressed(cells), diff = compressed(delta);
             state += full < diff ? full : diff;
             memcpy(baseline, cells, CELLS);
         }

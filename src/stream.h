@@ -23,7 +23,8 @@ typedef struct {
     Player players[PLAYERS];
     KickPose kicks[PLAYERS];
     GripPose grips[PLAYERS];
-    TileRect live, cached;
+    TileRect live; // Refreshed area of the decoded view.
+    TileRect cached;
     uint32_t accepted, sample; // Cumulative action and movement acknowledgments for this slot.
 } StreamState;
 

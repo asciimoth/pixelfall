@@ -396,9 +396,8 @@ Add `--loss-test` to the host to skip individual views and bursts of views.
 Outside the shell, `nix build` produces `result/bin/pixelfall` and `nix run`
 launches it. For direnv, put `use flake` in a local `.envrc` and run
 `direnv allow`. The shell supplies GCC, SDL3, Vulkan headers, the loader and
-validation layers, glslang, SPIR-V tools, ENet, Zstandard and the pinned scalar
-Box2D 3.2.0 build. Entering it installs Git hooks. Use `make commit` for the
-Commitizen prompt.
+validation layers, ENet, Zstandard and the pinned scalar Box2D 3.2.0 build.
+Entering it installs Git hooks. Use `make commit` for the Commitizen prompt.
 
 Run `make fmt` to format sources and `make check` before committing. The full
 check builds the viewer, checks formatting and spelling, runs linters and Git

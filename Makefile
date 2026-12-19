@@ -13,8 +13,8 @@ CORE := src/frontier.c src/stream.c src/regions.c src/texture.c src/rigid.c src/
 APP := src/main.c src/view.c src/motion.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
-SOURCES := $(wildcard src/*.c tests/*.c tests/net/*.c tests/net/*.h experiments/*.c shaders/*.vert shaders/*.frag shaders/*.comp shaders/*.glsl) $(HEADERS)
-NIX_SOURCES := flake.nix $(wildcard nix/*.nix)
+SOURCES := $(wildcard src/*.c tests/*.c tests/net/*.c tests/net/*.h experiments/*.c) $(HEADERS)
+NIX_SOURCES := flake.nix
 
 .PHONY: bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures
 .PHONY: check fmt fmt-check lint typos hooks commit clean
@@ -97,7 +97,7 @@ test-probe: build/probe ## Compare all three replay digests with the documented 
 
 test: test-unit test-network test-regions test-window test-probe ## Run all tests
 
-fmt: ## Format C, shaders, Nix and the README
+fmt: ## Format C, Nix and the README
 	clang-format -i $(SOURCES)
 	nixfmt $(NIX_SOURCES)
 	mdformat --wrap 80 README.md

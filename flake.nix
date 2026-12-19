@@ -109,10 +109,10 @@
             trim-trailing-whitespace.enable = true;
             typos.enable = true;
             format-sources = {
-              name = "C and GLSL format";
+              name = "C format";
               entry = "${nixpkgs.legacyPackages.${system}.clang-tools}/bin/clang-format";
               enable = true;
-              files = "^(src|tests|shaders)/.*\\.(c|h|vert|frag|comp|glsl)$";
+              files = "^(src|tests)/.*\\.(c|h)$";
               args = [
                 "--dry-run"
                 "--Werror"
@@ -139,8 +139,6 @@
                 clang-tools
                 cppcheck
                 git
-                glslang
-                spirv-tools
                 vulkan-tools
                 (mdformat.withPlugins (plugins: [ plugins.mdformat-gfm ]))
               ]

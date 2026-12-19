@@ -182,7 +182,6 @@ size_t stream_write(StreamView *base, const Snapshot *view, int slot, uint32_t a
         }
     s->frame.tick = view->frame.tick;
     s->cached = cached;
-    s->live = live;
     s->accepted = accepted;
     s->sample = sample;
     return used;
