@@ -87,10 +87,11 @@ Water and moving props stop at the boundary until the grids reunite. A new prop
 must fit entirely on one side.
 
 The host keeps a pristine copy of the starting map and loads 64 × 64 chunks
-ahead of players. Look for a boat under the bridge, a fir on the bridge, barrels
-by the quarry and cistern, a box on the marsh walkway and another fir on the
-eastern island. They appear as their chunks load. Your changes persist when you
-leave and return.
+ahead of players. Look for a large wooden boat in the left catch basin below
+spawn, another boat under the bridge, a fir on the bridge, barrels by the quarry
+and cistern, a box on the marsh walkway and another fir on the eastern island.
+They appear as their chunks load. Your changes persist when you leave and
+return.
 
 Start with `make run ARGS="--slow-chunks"`, then run `make run` in another
 terminal to see late arrivals as the second player. The first window sets the

@@ -75,6 +75,21 @@ static void reactions(World *w) {
     }
 }
 
+static void catch_basin_boat(Session *s) {
+    session_init(s, ROOM_SEED);
+    assert(frontier_open(s));
+    World *w = &s->world;
+    w->players[0] = hover(264, SURFACE_Y + 260);
+    for (int i = 0; i < 2 * HZ; ++i)
+        step(s, 0, (Input){.radius = 1});
+    PieceInfo boat;
+    assert(rigid_piece(w, 0, &boat));
+    assert(boat.pixels == 8 * 128 + 2 * 8 * 8 && !boat.background && !boat.anchored);
+    assert(boat.x + w->origin.x >= 134 && boat.x + w->origin.x + 128 <= 279);
+    assert(boat.y + w->origin.y > SURFACE_Y + 331 && boat.y + w->origin.y < SURFACE_Y + 347);
+    session_close(s);
+}
+
 static void split_boat(Session *s) {
     session_init(s, ROOM_SEED);
     assert(frontier_open(s));
@@ -449,6 +464,7 @@ int main(void) {
     map_build(&s->world.source, false);
     terrain(&s->world.source);
     reactions(&s->world);
+    catch_basin_boat(s);
     split_boat(s);
     split_map(s, link);
     guarded_views(s, link);

@@ -271,7 +271,7 @@ static Origin tile_origin(const World *w, int t) {
 }
 
 // Prop positions use the same anchors and sizes as the placement tools.
-// The boat and the fir span tile seams. Try each placement when one grid
+// Several props span tile seams. Try each placement when one grid
 // first owns all the installed tiles under it, even if they are asleep.
 static const Input props[] = {
     {1040, SURFACE_Y + 300, SPAWN_BOAT, 8, 0, 0},
@@ -280,6 +280,7 @@ static const Input props[] = {
     {2190, 93, SPAWN_FIR, 10, 0, 0},
     {2240, SURFACE_Y + 301, SPAWN_BOX, 10, 0, BACKGROUND_PROP},
     {2716, SURFACE_Y + 227, SPAWN_BARREL, 8, 0, 0},
+    {206, SURFACE_Y + 339, SPAWN_BOAT, MAX_RADIUS, 0, 0},
 };
 _Static_assert(sizeof props / sizeof *props <= 32, "placement flags must fit in resolved_props");
 
