@@ -649,6 +649,30 @@ static void submerged_lift(uint8_t material, int thickness) {
     release(w);
 }
 
+static void passenger(void) {
+    World *w = empty();
+    fill_tank(w, 20, 220, 40, WATER);
+    step(w, (Input){120, 62, SPAWN_BOAT, 8, 1, 0});
+    for (int i = 0; i < 80; ++i)
+        step(w, (Input){0});
+    Player *p = &w->players[0];
+    *p = (Player){.spawned = true, .x = 117 * SUBCELL, .y = 55 * SUBCELL};
+    for (int i = 0; i < 50; ++i)
+        step(w, (Input){0});
+    PieceInfo boat = piece(w, 0);
+    int y = (int)boat.y + 6;
+    step(w, (Input){120, y, GRAB, 1, 2, 0});
+    assert(p->grounded && rigid_grip(w, 0).id == boat.id);
+    float start = (float)p->x / SUBCELL - boat.x;
+    for (int i = 1; i <= 44; ++i) {
+        step(w, (Input){120 - i, y, DRAG, 1, 0, 0});
+        boat = piece(w, 0);
+        assert(p->grounded && fabsf((float)p->x / SUBCELL - boat.x - start) < 0.5f);
+    }
+    assert(boat.x < 55);
+    release(w);
+}
+
 static void boats(void) {
     World *w = empty();
     // A cell inside the cavity allows placement. A cell in a side blocks it.
@@ -1162,6 +1186,7 @@ int main(void) {
     submerged_stain();
     swept();
     buoyancy();
+    passenger();
     boats();
     cargo(POUR_SAND, GRAIN, false);
     cargo(POUR_WATER, WATER, false);

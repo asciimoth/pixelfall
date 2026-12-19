@@ -145,7 +145,7 @@ static uint8_t terrain(const void *context, int x, int y) {
 // Bound the motor, including braking. A shove faster than walking speed
 // must have time to carry even an idle or hovering character away.
 static int steer(int speed, int target) {
-    int acceleration = speed < -WALK || speed > WALK ? 4 : 12;
+    int acceleration = speed < -WALK || speed > WALK ? 4 : PLAYER_ACCELERATION;
     if (target > speed + acceleration)
         return speed + acceleration;
     if (target < speed - acceleration)
@@ -153,17 +153,16 @@ static int steer(int speed, int target) {
     return target;
 }
 
-static PlayerMotion control(Player *p, PlayerField w, Input in) {
+static PlayerMotion control(Player *p, PlayerField w, Input in, int support_vx) {
     p->facing_left = player_faces_left(p, in.controls);
     if (in.tool == TOGGLE_FLIGHT)
         p->flying = !p->flying;
     int walk = in.controls & WALK_LEFT ? -WALK : in.controls & WALK_RIGHT ? WALK : 0;
-    PlayerMotion m = {.vx = steer(p->vx, walk)};
     if (p->flying) {
         int vertical = in.controls & MOVE_UP ? -WALK : in.controls & MOVE_DOWN ? WALK : 0;
-        m.vy = steer(p->vy, vertical);
-        return m;
+        return (PlayerMotion){.vx = steer(p->vx, walk), .vy = steer(p->vy, vertical)};
     }
+    PlayerMotion m = {.vx = support_vx + steer(p->vx - support_vx, walk)};
     int depth = submerged(w, p);
     bool surface = depth >= PLAYER_FLOAT - WALK && depth <= PLAYER_FLOAT + WALK;
     if (in.tool == JUMP && (p->grounded || obstacle(w, p, true, 1) || surface)) {
@@ -197,8 +196,8 @@ static PlayerMotion control(Player *p, PlayerField w, Input in) {
     return m;
 }
 
-PlayerMotion player_control(Player *p, const World *w, Input in) {
-    return control(p, (PlayerField){.context = w, .at = terrain}, in);
+PlayerMotion player_control(Player *p, const World *w, Input in, int support_vx) {
+    return control(p, (PlayerField){.context = w, .at = terrain}, in, support_vx);
 }
 
 bool player_finish(Player *p, const World *w, int incoming_vy) {
@@ -223,7 +222,7 @@ static int displacement(int speed, int target) {
 }
 
 void player_predict(Player *p, PlayerField w, Input in) {
-    PlayerMotion m = control(p, w, in);
+    PlayerMotion m = control(p, w, in, 0);
     int dx = displacement(p->vx, m.vx);
     int dy = m.jump ? m.vy : displacement(p->vy, m.vy);
     p->vx = m.vx;

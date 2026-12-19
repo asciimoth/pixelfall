@@ -1651,19 +1651,55 @@ static b2BodyId footing(Rigid *r, b2BodyId body, int vy) {
     return b2_nullBodyId;
 }
 
-static void drive(World *w, const Frame *frame, b2Vec2 forces[PLAYERS]) {
+// Match the speed underfoot through each substep, even as friction or water
+// slows the prop. A horizontal motor leaves walls and vertical motion free.
+static b2JointId ride(Rigid *r, int slot, b2BodyId support, float speed) {
+    // A kick or another player's grip must still be able to launch the rider.
+    if (r->kicks[slot].y)
+        return b2_nullJointId;
+    for (int i = 0; i < r->pull_count; ++i)
+        if (grip_player(r->pulls[i]) == slot)
+            return b2_nullJointId;
+
+    b2BodyId body = r->state.players[slot];
+    b2MoverJointDef def = b2DefaultMoverJointDef();
+    def.base.bodyIdA = support;
+    def.base.bodyIdB = body;
+    def.base.collideConnected = true;
+    // The joint uses center velocities. Add the contribution from rotation.
+    def.linearVelocity.x = speed - b2Body_GetLinearVelocity(support).x;
+    // Allow one tick of acceleration in the first substep after a drag impulse.
+    def.maxVelocityForce.x =
+        b2Body_GetMass(body) * HZ * SUBSTEPS * PLAYER_ACCELERATION * speed_unit;
+    return b2CreateMoverJoint(r->solver, &def);
+}
+
+static void drive(World *w, const Frame *frame, b2Vec2 forces[PLAYERS], b2JointId rides[PLAYERS]) {
     for (int i = 0; i < PLAYERS; ++i) {
         b2BodyId body = w->rigid->state.players[i];
         if (B2_IS_NULL(body))
             continue;
         Player *p = &w->players[i];
         // This tick's edits may have removed last tick's support.
-        if (frame->slots[i].tool == JUMP && p->grounded)
-            p->grounded = B2_IS_NON_NULL(footing(w->rigid, body, p->vy));
-        PlayerMotion m = player_control(p, w, frame->slots[i]);
+        b2BodyId support = p->grounded ? footing(w->rigid, body, p->vy) : b2_nullBodyId;
+        p->grounded = B2_IS_NON_NULL(support);
+        float speed = 0;
+        if (p->grounded && b2Body_GetType(support) == b2_dynamicBody) {
+            b2Pos feet = b2Body_GetPosition(body);
+            feet.y += 0.5f * PLAYER_H / SCALE;
+            speed = b2Body_GetWorldPointVelocity(support, feet).x;
+        }
+        Input in = frame->slots[i];
+        PlayerMotion m = player_control(p, w, in, (int)roundf(speed / speed_unit));
         float mass = b2Body_GetMass(body);
         b2Vec2 v = b2Body_GetLinearVelocity(body);
         b2Vec2 target = {m.vx * speed_unit, m.vy * speed_unit};
+        // Keep walking forces on the player so they can push against a ledge
+        // on the same prop. Leave stationary supports free to sleep.
+        if (speed && !p->flying && !m.jump && !(in.controls & (WALK_LEFT | WALK_RIGHT)))
+            rides[i] = ride(w->rigid, i, support, speed);
+        if (B2_IS_NON_NULL(rides[i]))
+            target.x = v.x;
         if (m.jump) {
             b2Body_ApplyLinearImpulseToCenter(body, (b2Vec2){0, mass * (target.y - v.y)}, true);
             v.y = target.y;
@@ -2452,7 +2488,8 @@ bool rigid_step(World *w, const Frame *frame) {
     terrain(w);
     r->stats.build_ms += b2GetMilliseconds(start);
     b2Vec2 forces[PLAYERS] = {0};
-    drive(w, frame, forces);
+    b2JointId rides[PLAYERS] = {0};
+    drive(w, frame, forces, rides);
     for (int i = 0; i < r->pull_count; ++i) {
         Grip g = r->pulls[i];
         b2BodyId body = s->players[grip_player(g)];
@@ -2491,6 +2528,9 @@ bool rigid_step(World *w, const Frame *frame) {
         if (step + 1 < steps && !contacts(w, true))
             return false;
     }
+    for (int i = 0; i < PLAYERS; ++i)
+        if (B2_IS_NON_NULL(rides[i]))
+            b2DestroyJoint(rides[i]);
     sim_clear_blocks(&r->paths, r->path, sizeof *r->path);
     for (int i = 0; i < r->used; ++i) {
         int pos = r->touched[i];

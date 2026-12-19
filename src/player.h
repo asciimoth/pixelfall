@@ -7,6 +7,7 @@ enum {
     PLAYER_BYTES = 11,
     PLAYER_RADIUS = 2 * SUBCELL + SUBCELL / 4, // Rounded box corner radius in subcells
     PLAYER_SPEED = 24,                         // Subcells per tick
+    PLAYER_ACCELERATION = 12,
     PLAYER_GRAVITY = 4,
     PLAYER_JUMP = 61,
     PLAYER_HARD_LANDING = 65,
@@ -37,7 +38,8 @@ typedef struct {
     int vx, vy;
     bool jump;
 } PlayerMotion;
-PlayerMotion player_control(Player *player, const World *world, Input input);
+// support_vx is the horizontal speed underfoot in subcells per tick.
+PlayerMotion player_control(Player *player, const World *world, Input input, int support_vx);
 // After the solve, sample water and heat. Return true for a damaging landing.
 bool player_finish(Player *player, const World *world, int incoming_vy);
 // Predict only the local pose. Treat confirmed terrain and foreground props as fixed.

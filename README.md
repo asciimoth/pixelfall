@@ -51,7 +51,8 @@ The arrow marks your player. You start on the wooden gate and float up to the
 surface. Use **A** and **D** to accelerate, **W** to jump from land or water,
 and **E** to dig under your feet. Hold **S** to dive back to the gate. Release
 it to float up again. Release the movement keys to brake. You can walk up sand
-slopes and tilted props.
+slopes and tilted props. A moving beam or boat carries you along while you stand
+on it. Use **A** and **D** to walk across it.
 
 Your character stays upright and can move through other players. Walk into a
 loose prop to push it. Moving props can push you back, even while you fly.

@@ -234,14 +234,20 @@ walking over a dune cannot dig into it. Liquids still pass through players
 for swimming.
 
 Apply a force through the center of mass to approach a walking speed of 24
-sixteenths of a cell per tick. Limit the change to 12 per tick, or 4 when
-already moving faster than walking speed so a shove carries the player.
+sixteenths of a cell per tick relative to the surface underfoot. Limit the
+change to 12 per tick, or 4 when already moving faster than walking speed
+so a shove carries the player. When standing still on a moving prop, use
+a horizontal Box2D mover joint for one tick. This lets the player follow
+the prop as water or friction slows it during the solve. Include the speed
+from rotation at the feet. Keep walking forces on the player alone so
+walking into a raised edge can still push the prop.
+
 Gravity adds 4 per tick up to 72. A jump applies an impulse for an upward
 speed of 61. A small upward force helps the leading foot climb sand.
 Skip this extra lift when sand covers the head so walking cannot push
 a buried player up through the pile.
-Read support from upward contact normals after the solve. Before jumping,
-recheck support after terrain and prop edits. A dry landing
+Read support from upward contact normals after the solve. Recheck support
+after terrain and prop edits before applying movement. A dry landing
 hurts at an incoming downward speed of 65 or more, keeping a level jump safe.
 Keep the solver's full precision between ticks. Publish position and both
 velocity components in sixteenths of a cell and sixteenths per tick.

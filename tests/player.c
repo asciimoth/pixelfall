@@ -4,6 +4,7 @@
 #include "session.h"
 
 #include <assert.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -210,6 +211,40 @@ static void dune(World *w) {
     assert(p->grounded && p->x >= 76 * SUBCELL && !p->damage);
     advance(w, (Input){.radius = 1, .controls = WALK_LEFT}, 36);
     assert(p->x < 50 * SUBCELL && !p->damage);
+    rigid_close(w);
+}
+
+static void moving_platform(World *w) {
+    memset(w, 0, sizeof *w);
+    for (int x = 0; x < 256; ++x)
+        CELL(w, x, 100) = ROCK;
+    assert(sim_restore(w, ROOM_SEED, 0) && rigid_open(w));
+    assert(rigid_add(w, 32, 94, 64, 6, 0, 0));
+    Player *p = &w->players[0];
+    *p = (Player){.spawned = true, .x = 61 * SUBCELL, .y = (94 - PLAYER_H) * SUBCELL};
+    advance(w, (Input){0}, 10);
+    assert(p->grounded);
+    advance(w, (Input){64, 97, GRAB, 1, 1, 0}, 1);
+    PieceInfo beam;
+    assert(rigid_piece(w, 0, &beam) && rigid_grip(w, 0).id == beam.id);
+    float start = (float)p->x / SUBCELL - beam.x;
+    for (int i = 1; i <= 60; ++i) {
+        advance(w, (Input){64 + i, 97, DRAG, 1, 0, 0}, 1);
+        assert(rigid_piece(w, 0, &beam));
+        assert(p->grounded && fabsf((float)p->x / SUBCELL - beam.x - start) < 0.5f);
+    }
+    assert(beam.x > 85);
+
+    // Walk against the moving beam, then jump clear of it.
+    for (int i = 1; i <= 8; ++i)
+        advance(w, (Input){124 + i, 97, DRAG, 1, 0, WALK_LEFT}, 1);
+    assert(rigid_piece(w, 0, &beam) && beam.x > 92);
+    float offset = (float)p->x / SUBCELL - beam.x;
+    assert(p->grounded && offset < start - 8 && offset > start - 13);
+    advance(w, (Input){.tool = JUMP, .radius = 1, .action = 2}, 1);
+    assert(!p->grounded && p->vy == -PLAYER_JUMP);
+    advance(w, (Input){145, 97, DRAG, 1, 0, 0}, 5);
+    assert(!p->grounded && !p->vx);
     rigid_close(w);
 }
 
@@ -545,6 +580,7 @@ int main(void) {
     placement(&s->world);
     push(&s->world);
     dune(&s->world);
+    moving_platform(&s->world);
     ramp(&s->world);
     uneven_prop(&s->world);
     water(&s->world);
