@@ -250,7 +250,7 @@ static void body_mapping(const World *source) {
 
     // The rigid header, grips and player body IDs precede the fixed-width tile records.
     enum {
-        FIRST_PLAYER = 44 + 10 * PLAYERS,
+        FIRST_PLAYER = 48 + 10 * PLAYERS,
         FIRST_TILE = FIRST_PLAYER + 8 * PLAYERS,
         TILE_BYTES = 17 + 8 * TILE
     };
@@ -279,7 +279,7 @@ static void body_mapping(const World *source) {
 
     // After fracture there are two body records and no airborne particles.
     // A duplicated reference must not give two pieces the same solver body.
-    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 45 };
+    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 49 };
     assert(size > FIRST_PIECE + 2 * HEADER);
     assert(frame_get(data, 4) == 2 && !frame_get(data + 8, 4));
     a = data + FIRST_PIECE;
@@ -302,7 +302,7 @@ static void body_mapping(const World *source) {
     assert(!rigid_decode(staged, data, size) && !staged->rigid);
     frame_put(b, second, 8);
     // Even valid local anchors can't give two players the same piece.
-    uint8_t *grip = data + 44;
+    uint8_t *grip = data + 48;
     int local = 0;
     while (local < area && !a[HEADER + local])
         ++local;

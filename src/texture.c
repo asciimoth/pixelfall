@@ -2,19 +2,21 @@
 #include <stdbool.h>
 
 static const uint32_t palette[256] = {
-    ['#'] = 0x211c33,          ['B'] = 0x46283c,         ['w'] = 0x824038,
-    ['b'] = 0xc36a40,          ['r'] = 0x7e293d,         ['R'] = 0xa4373e,
-    ['o'] = 0xde5140,          ['a'] = 0xff824a,         ['h'] = 0xffbd68,
-    ['Y'] = 0xfff6b0,          ['G'] = 0xffb338,         ['p'] = 0xf6cd96,
-    ['s'] = 0xc3866c,          ['t'] = 0xffe5ac,         ['l'] = 0xadb6cc,
-    ['m'] = 0x717697,          ['d'] = 0x444263,         ['v'] = 0x235454,
-    ['V'] = 0x428269,          ['g'] = 0x96c766,         ['S'] = 0xe1faff,
-    ['M'] = 0x85acc9,          ['D'] = 0x475775,         ['W'] = 0xe99542,
-    ['P'] = 0xff2685,          ['L'] = 0xff9aca,         ['X'] = 0xc90869,
-    [BRUSH_INK] = BRUSH_RGB,   ['N'] = 0x162f42,         ['f'] = 0x50b580,
-    ['J'] = 0x89df91,          [BLOOD_INK] = 0xb01031,   [BLOOD_EDGE] = 0x790e29,
-    [FLASH_DARK] = 0x48314c,   [FLASH_SMOKE] = 0x86516a, [FLASH_RED] = 0xe13436,
-    [FLASH_ORANGE] = 0xff7021, [FLASH_GOLD] = 0xffcf39,  [FLASH_WHITE] = 0xfffee1,
+    ['#'] = 0x211c33,           ['B'] = 0x46283c,         ['w'] = 0x824038,
+    ['b'] = 0xc36a40,           ['r'] = 0x7e293d,         ['R'] = 0xa4373e,
+    ['o'] = 0xde5140,           ['a'] = 0xff824a,         ['h'] = 0xffbd68,
+    ['Y'] = 0xfff6b0,           ['G'] = 0xffb338,         ['p'] = 0xf6cd96,
+    ['s'] = 0xc3866c,           ['t'] = 0xffe5ac,         ['l'] = 0xadb6cc,
+    ['m'] = 0x717697,           ['d'] = 0x444263,         ['v'] = 0x235454,
+    ['V'] = 0x428269,           ['g'] = 0x96c766,         ['S'] = 0xe1faff,
+    ['M'] = 0x85acc9,           ['D'] = 0x475775,         ['W'] = 0xe99542,
+    ['P'] = 0xff2685,           ['L'] = 0xff9aca,         ['X'] = 0xc90869,
+    [BRUSH_INK] = BRUSH_RGB,    ['N'] = 0x162f42,         ['f'] = 0x50b580,
+    ['J'] = 0x89df91,           [BLOOD_INK] = 0xb01031,   [BLOOD_EDGE] = 0x790e29,
+    [FLASH_DARK] = 0x48314c,    [FLASH_SMOKE] = 0x86516a, [FLASH_RED] = 0xe13436,
+    [FLASH_ORANGE] = 0xff7021,  [FLASH_GOLD] = 0xffcf39,  [FLASH_WHITE] = 0xfffee1,
+    [ARROW_FEATHER] = 0xffe5ac, [ARROW_SHAFT] = 0xc36a40, [ARROW_EDGE] = 0xadb6cc,
+    [ARROW_POINT] = 0xe1faff,   [ARROW_FLAME] = 0xff7823,
 };
 
 uint32_t texture_color(uint8_t texel) {
@@ -263,6 +265,10 @@ static const char fir[][26] = {
 // clang-format on
 
 uint8_t texture_prop(PropTexture texture, int x, int y, int width, int height) {
+    if (texture == TEXTURE_ARROW) {
+        static const char arrow[ARROW_H][ARROW_W + 1] = {"t.....l..", "tbbbbblSS", "t.....l.."};
+        return arrow[y][x] == '.' ? 0 : arrow[y][x];
+    }
     if (texture == TEXTURE_BOMB) {
         // clang-format off
         static const char bomb[BOMB_SIZE][BOMB_SIZE + 1] = {

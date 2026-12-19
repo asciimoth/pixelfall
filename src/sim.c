@@ -35,7 +35,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 62;
+    uint64_t hash = 65;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -247,7 +247,7 @@ void sim_write(World *w, int x, int y, uint8_t c) {
         work_add(row, x % TILE);
         ++w->work.changed;
     }
-    if (w->rigid && (*old == GRAIN || c == GRAIN || sim_is_solid(*old) != sim_is_solid(c)))
+    if (w->rigid && (*old == GRAIN || c == GRAIN || sim_is_solid(*old) || sim_is_solid(c)))
         rigid_update_cell(w, x, y, c);
     if (sim_is_solid(*old))
         w->wall[t][sim_index(x, y)] = 0;
@@ -279,6 +279,12 @@ static void change(World *w, int x, int y, uint8_t c) {
     else if (!(old >= FIRE && c >= FIRE))
         ++w->transfers.converted;
     sim_write(w, x, y, c);
+}
+
+void sim_ignite_fuel(World *w, int x, int y) {
+    uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
+    if (c == WOOD || c == OIL)
+        change(w, x, y, c == WOOD ? NEW_FIRE : FUSE);
 }
 
 static void init(World *w, uint64_t seed, LoadMode mode, bool station) {
@@ -1313,7 +1319,7 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     sweep(w, PRESSURE, full_scan);
     sweep(w, RISE, full_scan);
     sweep(w, HEAT, full_scan);
-    if (w->rigid && !rigid_step(w, frame))
+    if (w->rigid && !rigid_step(w, frame, external, station))
         return false;
     diffuse_liquids(w, full_scan);
     stain_contacts(w);
@@ -1335,7 +1341,7 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
         int x = ignitions[i] % ROOM_W, y = ignitions[i] / ROOM_W;
         uint8_t c = sim_at(w, x, y);
         if (c == WOOD || c == OIL)
-            change(w, x, y, c == WOOD ? NEW_FIRE : FUSE);
+            sim_ignite_fuel(w, x, y);
         else if (rigid_foreground_at(w, x, y) == WOOD)
             rigid_edit(w, x, y, IGNITE);
     }

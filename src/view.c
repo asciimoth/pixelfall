@@ -33,7 +33,9 @@ enum {
     MARKER_STEP = 4, // Three pixels of suit color and a one-pixel separator.
     MAP_LEGEND_H = 12,
     MAP_LEFT = VIEW_W - MAP_W - 2 * MAP_PAD - 6,
-    MAP_TOP = TOP + 6
+    MAP_TOP = TOP + 6,
+    ARROW_EMBERS = 4096,
+    ARROW_EMBER_MAX_MS = 220
 };
 static const uint32_t players[] = {0x72ffdf, 0xff83c5, 0xffed71, 0xa7a3ff, 0xff995b};
 static const struct {
@@ -57,6 +59,12 @@ typedef struct {
     size_t page;
 } ToolButton;
 
+typedef struct {
+    int64_t x, y;
+    uint64_t born;
+    uint32_t noise;
+} ArrowEmber;
+
 struct View {
     SDL_Window *window;
     SDL_Renderer *renderer;
@@ -69,6 +77,9 @@ struct View {
     Origin origin; // Signed world coordinates of local cell (0, 0).
     Camera camera; // Origin of the last presented frame.
     Motion motion;
+    ArrowEmber embers[ARROW_EMBERS];
+    size_t ember_count, ember_next;
+    uint64_t ember_tick;
     int sky_top;
     SDL_FPoint pointer;
     Tool held_tool;
@@ -398,6 +409,11 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             case SDL_SCANCODE_Q:
                 action.tool = KICK;
                 break;
+            case SDL_SCANCODE_G:
+                if (!v->in_room)
+                    continue;
+                action.tool = v->shift ? SHOOT_FIRE_ARROW : SHOOT_ARROW;
+                break;
             case SDL_SCANCODE_F:
                 action.tool = TOGGLE_FLIGHT;
                 break;
@@ -509,6 +525,63 @@ static uint8_t pixel(const Picture *s, int x, int y) {
     return sample(s, x, y).material;
 }
 
+// Use the displayed flame and nearby arrowhead to scatter sparks behind it.
+static void emit_arrow_ember(View *v, const Picture *s, int x, int y, uint64_t now) {
+    int dx = 0, dy = 0, nearest = 9;
+    for (int j = -2; j <= 2; ++j)
+        for (int i = -2; i <= 2; ++i) {
+            int distance = i * i + j * j;
+            if (distance < nearest && in_world(x + i, y + j) &&
+                sample(s, x + i, y + j).texel == ARROW_POINT) {
+                dx = i;
+                dy = j;
+                nearest = distance;
+            }
+        }
+    int64_t wx = (int64_t)v->origin.x + x, wy = (int64_t)v->origin.y + y;
+    uint32_t noise = texture_noise(wx, wy + s->frame.tick);
+    float setback = (2 + noise % 9) / SDL_sqrtf(nearest);
+    v->embers[v->ember_next] = (ArrowEmber){wx - (int)SDL_roundf(dx * setback),
+                                            wy - (int)SDL_roundf(dy * setback), now, noise};
+    v->ember_next = (v->ember_next + 1) % ARROW_EMBERS;
+    if (v->ember_count < ARROW_EMBERS)
+        ++v->ember_count;
+}
+
+static void draw_arrow_embers(View *v, const Picture *s, uint64_t now) {
+    // The ring is in birth order, so expired shots need no further rendering work.
+    while (v->ember_count) {
+        size_t first = (v->ember_next + ARROW_EMBERS - v->ember_count) % ARROW_EMBERS;
+        if (now - v->embers[first].born < ARROW_EMBER_MAX_MS)
+            break;
+        --v->ember_count;
+    }
+    for (size_t i = 0; i < v->ember_count; ++i) {
+        size_t index = (v->ember_next + ARROW_EMBERS - v->ember_count + i) % ARROW_EMBERS;
+        const ArrowEmber *e = &v->embers[index];
+        uint64_t age_ms = now - e->born;
+        int life = 125 + (e->noise >> 8) % (ARROW_EMBER_MAX_MS - 125);
+        if (age_ms >= (unsigned)life)
+            continue;
+        int age = (int)age_ms;
+        int drift = (int)((e->noise >> 16) % 11) - 5;
+        int lift = 3 + (e->noise >> 24) % 7;
+        int64_t x = e->x - v->origin.x + age * drift / life;
+        int64_t y = e->y - v->origin.y - age * lift / life;
+        if (x < 0 || x >= ROOM_W || y < 0 || y >= ROOM_H)
+            continue;
+        int u = (int)x - v->camera.left, j = (int)y - v->camera.top;
+        if ((unsigned)u >= VIEW_W || (unsigned)j >= VIEW_H)
+            continue;
+        Pixel cell = sample(s, (int)x, (int)y);
+        if (sim_is_solid(cell.material) ||
+            (cell.texel >= ARROW_FEATHER && cell.texel <= ARROW_LAST_INK))
+            continue;
+        uint32_t spark = blend(0xffea91, 0xff4921, age, life);
+        v->pixels[j][u] = blend(v->pixels[j][u], spark, life - age, life);
+    }
+}
+
 static int pattern_group(int x, int period) {
     return x / period - (x % period < 0);
 }
@@ -545,7 +618,7 @@ static uint32_t background_prop(const View *v, const Picture *s, int x, int y) {
 
 static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell) {
     uint8_t c = cell.material, ink = cell.texel;
-    if (ink >= FLASH_DARK && ink <= FLASH_WHITE)
+    if (ink >= FLASH_DARK && ink <= ARROW_LAST_INK)
         return texture_color(ink);
     if (!c)
         return cell.background ? background_prop(v, s, x, y) : sky(v, x, y);
@@ -1247,6 +1320,11 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     bool picking = stats->slot >= 0 && in.tool == GRAB;
     unsigned blocked_players = picking ? unpickable_players(s, stats->slot) : 0;
     bool ready = picking && in_room && grab_ready(s, stats->slot, blocked_players, in.x, in.y);
+    uint64_t now = SDL_GetTicks();
+    bool emit_embers = s->frame.tick != v->ember_tick;
+    if (s->frame.tick < v->ember_tick)
+        v->ember_count = v->ember_next = 0;
+    v->ember_tick = s->frame.tick;
     for (int y = v->camera.top; y < v->camera.top + VIEW_H; ++y)
         for (int x = v->camera.left; x < v->camera.left + VIEW_W; ++x) {
             if (!in_world(x, y)) {
@@ -1258,7 +1336,10 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
                 picking && grab_edge(s, x, y) ? players[stats->slot] : shade(v, s, x, y, cell);
             if (cell.material >= FIRE)
                 flames(v, s, x, y);
+            if (emit_embers && cell.texel == ARROW_FLAME)
+                emit_arrow_ember(v, s, x, y, now);
         }
+    draw_arrow_embers(v, s, now);
     if (s->local && stats->slot >= 0)
         pending_edits(v, s, stats->slot);
     if ((in.tool == SPRAY || in.tool == PAINT) && stats->slot >= 0 && in_room)

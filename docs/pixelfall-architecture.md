@@ -506,6 +506,29 @@ Sand with air only on the player's side launches straight up from that face.
 The viewer extends the player's boot for eight verified ticks after a kick,
 including when the kick hits air.
 
+**Arrows.** Launch shots in player-slot order from the player's center toward
+the pointer, at a speed of 12 cells per tick. Apply up to 1.5 degrees of spread
+from a sample keyed by the world seed, tick and player slot. A Box2D body without
+fixtures advances each tip under the same gravity as props. After movement, sweep the
+tip segments against the new player poses and masks in stored order. Check
+every entered cell, advancing diagonally at exact corners. Terrain and sand
+take priority, followed by foreground props and then players in slot order.
+Each shot stops on its first hit, at the edge of the active area, or at a closed
+solver edge. Only a hit creates a background prop.
+
+An arrow lodged in a grid pixel has a static body. A write that replaces that
+pixel releases the arrow, even when another grain fills the same cell in the
+same tick. Burning arrows ignite flammable cells and background props along
+their path. On a foreground prop they chip the struck pixel and light the wood
+at the break. Regular arrows deal a point of impact damage and draw blood.
+Burning arrows set the burning flag and use the heat pass for damage. Sample the
+sprite at the angle of the velocity and keep the angle at impact when creating
+the landed prop. The solver checkpoint carries flights and attachments. Views
+send flight art in the existing color plane and use the background mask for
+landed arrows. The viewer emits decorative embers from the displayed flame
+texels and fades them using its own clock. The simulation, checkpoints and view
+stream carry no trail particles.
+
 **Impact damage.** A hard Box2D hit requires a new contact point, a closing
 speed of at least 12 m/s along the normal and a positive normal impulse.
 Check closing speed again with this tick's grip impulses removed from

@@ -46,7 +46,8 @@ static inline int rigid_barrel_inset(PropShape shape, int y) {
 }
 
 static inline bool rigid_filled(PropShape shape, int x, int y) {
-    if (shape.texture == TEXTURE_FIR || shape.texture == TEXTURE_BOMB)
+    if (shape.texture == TEXTURE_FIR || shape.texture == TEXTURE_BOMB ||
+        shape.texture == TEXTURE_ARROW)
         return texture_prop(shape.texture, x, y, shape.bounds.width, shape.bounds.height) != 0;
     if (shape.texture == TEXTURE_BARREL) {
         int inset = rigid_barrel_inset(shape, y);
@@ -148,9 +149,9 @@ bool rigid_prepare(World *w, const Frame *frame);
 bool rigid_kick(World *w, int slot, bool facing_left);
 // Launch one drop from a damaged player. False on particle storage failure.
 bool rigid_bleed(World *w, int slot);
-// Apply movement forces, solve all contacts and publish the resulting player poses.
-// False on contact capacity or material transfer failure.
-bool rigid_step(World *w, const Frame *frame);
+// Solve movement and sweep arrows against the resulting grid and poses.
+// External slots belong to another grid. False on contact, storage or transfer failure.
+bool rigid_step(World *w, const Frame *frame, unsigned external, bool station);
 // After all players move, resolve strong contacts and hard landings.
 // False on contact capacity or fracture failure.
 bool rigid_impacts(World *w);
@@ -177,6 +178,7 @@ bool rigid_restore(World *w, const RigidSave *save);
 typedef struct {
     struct FrozenPiece *pieces;
     struct FrozenDrop *drops;
+    struct MovingArrow *arrows;
     struct {
         uint64_t tick;
         Origin origin;
@@ -185,6 +187,8 @@ typedef struct {
 } RigidStore;
 bool rigid_unload(World *world, RigidStore *store);
 bool rigid_reload(World *world, RigidStore *store);
+// End a window move. Flights left outside the installed grids expire.
+void rigid_discard_flights(RigidStore *store);
 void rigid_discard(RigidStore *store);
 
 #endif

@@ -390,6 +390,8 @@ static bool arrange(Session *s, const Frame *frame) {
         if (move[j] && !rigid_reload(w, &f->store))
             return false;
     }
+    if (changed)
+        rigid_discard_flights(&f->store);
     return true;
 }
 

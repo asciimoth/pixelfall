@@ -110,10 +110,19 @@ feet and sends the other player flying. Kicking a prop on either layer chips off
 one pixel and sends a default-size box flying with a small spin. You can also
 scatter a little sand from a nearby pile or splash the surface of water or oil.
 
+Aim with the pointer and press **G** to shoot an arrow or **Shift+G** to shoot a
+burning arrow. Arrows damage players and chip foreground props, then fall as
+background props. They stick to walls and sand until the pixel they hit moves or
+disappears. Shots have slight spread, curve downward with gravity and stick at
+their impact angle. Burning arrows trail sparks and ignite players and flammable
+targets, including background props they pass through. Players hit by a burning
+arrow take fire damage without bleeding. Arrows in flight disappear when they
+leave the active area.
+
 Press **F** to toggle free flight. Use **WASD** to fly and release the keys to
 hover, even underwater. Rock, wood and sand still block movement.
 
-**DMG** tracks damage up to 65,535. A kick from another player, a hard landing
+**DMG** tracks damage up to 65,535. A kick, a regular arrow hit, a hard landing
 or a hit from a fast foreground prop adds one point. You can fall from one and a
 half times your jump height without taking damage. Water cushions harder
 landings if you're at least three cells deep. Pressing a prop against a surface
@@ -124,11 +133,11 @@ Touch fire or embers and you'll keep burning until you touch water or blood.
 While burning, you take one point of damage per tick and have a 1-in-50 chance
 each tick to ignite one pixel of wood, a foreground prop or oil you're touching.
 
-Only kicks, hard landings and prop hits draw blood. Each point of impact damage
-sprays one drop. Blood flows and puts out fires like water. Red blood particles
-and blue water particles gradually mix by swapping places with their neighbors.
-Blood leaves red stains on rock, wood and foreground props. Stains move with
-props when you throw or cut them.
+Kicks, regular arrows, hard landings and prop hits draw blood. Each point of
+impact damage sprays one drop. Blood flows and puts out fires like water. Red
+blood particles and blue water particles gradually mix by swapping places with
+their neighbors. Blood leaves red stains on rock, wood and foreground props.
+Stains move with props when you throw or cut them.
 
 Click a tool on the toolbar. Use its **\<** and **>** arrows or scroll over it
 to browse more tools. Press **Tab** or **Shift+Tab** to select the next or
@@ -355,12 +364,12 @@ jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
 Use the same build for all players and for replay. The game uses rules revision
-**55**. Recordings from earlier revisions will not load. Playback automatically
-selects the recorded scene and chunk loading speed. Playback is read-only. The
-camera follows the first active player, including in games recorded by a
-headless host. **F3** toggles the metrics and **Esc** exits. Replay stops at the
-first mismatch. Add `--headless` to check a replay at full speed without a
-display.
+**65**. Recordings from earlier revisions require the matching build. Playback
+automatically selects the recorded scene and chunk loading speed. Playback is
+read-only. The camera follows the first active player, including in games
+recorded by a headless host. **F3** toggles the metrics and **Esc** exits.
+Replay stops at the first mismatch. Add `--headless` to check a replay at full
+speed without a display.
 
 ```sh
 build/pixelfall --replay build/game.pfr

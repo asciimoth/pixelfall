@@ -10,6 +10,17 @@ enum { LOADING_INK = 1 }; // Snapshot only. Never stored on a painted wall.
 // Reserved for the transient color plane. Sample offsets within FLASH_RADIUS
 // for ages 0..FLASH_TICKS-1. Zero leaves the underlying art visible.
 enum { FLASH_DARK = 2, FLASH_SMOKE, FLASH_RED, FLASH_ORANGE, FLASH_GOLD, FLASH_WHITE };
+enum {
+    ARROW_FEATHER = FLASH_WHITE + 1,
+    ARROW_SHAFT,
+    ARROW_EDGE,
+    ARROW_POINT,
+    ARROW_FLAME,
+    ARROW_LAST_INK = ARROW_FLAME,
+    ARROW_W = 9,
+    ARROW_H = 3,
+    ARROW_TIP = ARROW_W + ARROW_W - 1
+};
 enum { FLASH_RADIUS = 48, FLASH_TICKS = 30 };
 uint8_t texture_flash(int x, int y, int age);
 enum { BLOOD_INK = 'K', BLOOD_EDGE = 'k' };
@@ -22,7 +33,13 @@ typedef struct {
     int x, y;
 } StainPixel;
 enum { BRUSH_INK = 'C', BRUSH_RGB = 0x38f5eb };
-typedef enum { TEXTURE_GRAIN, TEXTURE_BARREL, TEXTURE_FIR, TEXTURE_BOMB } PropTexture;
+typedef enum {
+    TEXTURE_GRAIN,
+    TEXTURE_BARREL,
+    TEXTURE_FIR,
+    TEXTURE_BOMB,
+    TEXTURE_ARROW
+} PropTexture;
 
 static inline uint32_t texture_noise(uint32_t x, uint32_t y) {
     uint32_t v = x * 32531u + y * 9176u;

@@ -237,6 +237,8 @@ uint8_t sim_at(const World *w, int x, int y);
 // Sand also collides with background props and spawned players.
 uint8_t sim_at_for(const World *w, int x, int y, uint8_t material);
 void sim_write(World *w, int x, int y, uint8_t c);
+// Ignite grid wood or oil at an in-bounds cell.
+void sim_ignite_fuel(World *w, int x, int y);
 // Erase a bomb crater in both layers and light sampled fuel along its rim.
 // Call with an open solver before repairing the prop masks.
 void sim_crater(World *w, int x, int y);

@@ -44,6 +44,7 @@ typedef struct {
     b2BodyId body;
     unsigned id, revision, pixels;
     int width, height;
+    int anchor; // Terrain's row-major cell + 1. Negative when the pixel has been replaced.
     // Half-open bounds of surviving pixels in the original local frame.
     int left, top, right, bottom;
     bool dirty, background;
@@ -114,6 +115,16 @@ typedef struct {
     bool dirty;
 } Terrain;
 
+enum { ARROW_SPEED = 12 * HZ / SCALE, ARROW_LIMIT = PLAYERS * (ROOM_W / 6 + 2) };
+typedef struct {
+    b2BodyId body; // Its origin is the arrow tip.
+    b2Pos previous;
+    b2Vec2 velocity; // Before this tick's solve.
+    uint8_t flags;   // Owner slot and optional fire.
+} Arrow;
+
+enum { ARROW_BYTES = 9, ARROW_BURNING = 128 };
+
 typedef struct {
     Grip grips[PLAYERS];
     b2BodyId players[PLAYERS];
@@ -121,6 +132,8 @@ typedef struct {
     unsigned next;
     Terrain terrain[TILES];
     Particles drops;
+    int arrows;
+    Arrow flight[ARROW_LIMIT];
 } State;
 
 typedef struct {
@@ -156,6 +169,8 @@ struct Rigid {
     // Zero or 1 + piece index * PIXELS + local pixel. Only clear touched cells.
     int map[CELLS], touched[CELLS], used;
     int foreground; // Foreground samples precede all background samples in touched[].
+    TileSet anchor_tiles;
+    bool release_arrows, arrow_props_added;
     // Positive owner (index + 1) at the old pose, negative on the swept path.
     int path[CELLS];
     ScratchBlocks paths;
@@ -379,7 +394,7 @@ static void include_pixel(Piece *p, int local) {
 // Fragments keep their local coordinates, so the surviving bounds tell us
 // whether this connected component still contains any of those cells.
 static bool anchored(const Piece *p) {
-    return p->texture == TEXTURE_FIR && p->bottom == p->height;
+    return p->anchor || (p->texture == TEXTURE_FIR && p->bottom == p->height);
 }
 
 static b2BodyType body_type(const Piece *p) {
@@ -423,7 +438,17 @@ void rigid_load_tile(World *w, int t) {
 }
 
 void rigid_update_cell(World *w, int x, int y, uint8_t cell) {
-    Terrain *tile = &w->rigid->state.terrain[sim_tile(x, y)];
+    Rigid *r = w->rigid;
+    int t = sim_tile(x, y), anchor = y * ROOM_W + x + 1;
+    if (sim_marked(&r->anchor_tiles, t))
+        for (int i = 0; i < r->state.count; ++i) {
+            Piece *p = r->pieces[i];
+            if (p->anchor == anchor) {
+                p->anchor = -anchor;
+                r->release_arrows = true;
+            }
+        }
+    Terrain *tile = &r->state.terrain[t];
     bool fixed = (tile->fixed[y % TILE] >> (x % TILE)) & 1;
     terrain_cell(tile, x % TILE, y % TILE, cell);
     // Falling grains only invalidate geometry when they gain or lose support.
@@ -470,7 +495,7 @@ void rigid_activate(World *w, TileSet *active, const TileSet *cuts) {
     for (int i = 0; i < s->count; ++i) {
         Piece *p = r->pieces[i];
         p->sweep = p->reach = swept_tiles(p);
-        if (anchored(p)) {
+        if (p->texture == TEXTURE_FIR && anchored(p)) {
             // Reserve fall space only when the standing tree can lose a pixel.
             b2Pos origin = b2Body_GetPosition(p->body);
             int x = (int)floorf(origin.x * SCALE), y = (int)floorf(origin.y * SCALE);
@@ -689,6 +714,65 @@ static bool visible(const Piece *p, uint8_t cell) {
     return !p->background || cell == AIR || sim_is_water(cell);
 }
 
+// Sample both flying and landed art from local pixels at the world cell center.
+enum { PIXEL_Q = 256, ROT_Q = 16384 };
+typedef struct {
+    int ox, oy, c, s;
+} PixelTransform;
+
+static PixelTransform pixel_transform(b2WorldTransform pose) {
+    return (PixelTransform){roundf(pose.p.x * SCALE * PIXEL_Q), roundf(pose.p.y * SCALE * PIXEL_Q),
+                            roundf(pose.q.c * ROT_Q), roundf(pose.q.s * ROT_Q)};
+}
+
+static inline int local_pixel(PixelTransform t, int width, int height, int x, int y) {
+    int dx = x * PIXEL_Q + PIXEL_Q / 2 - t.ox, dy = y * PIXEL_Q + PIXEL_Q / 2 - t.oy;
+    int u = t.c * dx + t.s * dy, v = t.c * dy - t.s * dx;
+    int unit = ROT_Q * PIXEL_Q;
+    if ((unsigned)u >= (unsigned)(width * unit) || (unsigned)v >= (unsigned)(height * unit))
+        return -1;
+    return v / unit * width + u / unit;
+}
+
+static b2WorldTransform arrow_pose(b2Pos tip, b2Vec2 velocity) {
+    b2Vec2 direction = b2Normalize(velocity);
+    // A vertical shot can be exactly still at its apex.
+    b2Rot rotation =
+        b2LengthSquared(direction) > 0 ? (b2Rot){direction.x, direction.y} : (b2Rot){0, 1};
+    b2Vec2 local_tip = {(ARROW_W - .5f) / SCALE, 1.5f / SCALE};
+    return (b2WorldTransform){b2OffsetPos(tip, b2Neg(b2RotateVector(rotation, local_tip))),
+                              rotation};
+}
+
+static void draw_arrow(const World *w, RigidOverlay *overlay, TileSet *covered, Arrow a) {
+    b2Pos tip = b2Body_GetPosition(a.body);
+    int tip_x = (int)floorf(tip.x * SCALE), tip_y = (int)floorf(tip.y * SCALE);
+    PixelTransform pose = pixel_transform(arrow_pose(tip, b2Body_GetLinearVelocity(a.body)));
+    for (int dy = -ARROW_W; dy <= ARROW_W; ++dy)
+        for (int dx = -ARROW_W; dx <= ARROW_W; ++dx) {
+            int x = tip_x + dx, y = tip_y + dy;
+            if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H)
+                continue;
+            int local = local_pixel(pose, ARROW_W, ARROW_H, x, y);
+            if (local < 0)
+                continue;
+            uint8_t ink =
+                texture_prop(TEXTURE_ARROW, local % ARROW_W, local / ARROW_W, ARROW_W, ARROW_H);
+            if (!ink)
+                continue;
+            int t = sim_tile(x, y);
+            if (w->activity.wait[t] || sim_marked(&w->excluded, t))
+                continue;
+            uint8_t color = ink == 't'                ? ARROW_FEATHER
+                            : ink == 'b'              ? ARROW_SHAFT
+                            : ink == 'S'              ? ARROW_POINT
+                            : a.flags & ARROW_BURNING ? ARROW_FLAME
+                                                      : ARROW_EDGE;
+            overlay->texel[t][sim_index(x, y)] = color;
+            sim_mark(covered, t);
+        }
+}
+
 bool rigid_paint(World *w, int x, int y, uint8_t texel) {
     Rigid *r = w->rigid;
     int code = r->map[y * ROOM_W + x] - 1;
@@ -770,6 +854,8 @@ static TileSet composite(const World *w, Grid cells, RigidOverlay *overlay) {
         }
         overlay->texel[sim_tile(x, y)][sim_index(x, y)] = ink;
     }
+    for (int i = 0; i < r->state.arrows; ++i)
+        draw_arrow(w, overlay, &covered, r->state.flight[i]);
     // Only overwrite the view's color plane. Keep collision, placement,
     // picking and material ownership unchanged even at the flash peak.
     for (int i = 0; i < FLASHES; ++i) {
@@ -844,6 +930,21 @@ static bool damage_piece(World *w, Piece *p, int local) {
     if (p->texture == TEXTURE_BOMB || !p->mask[local])
         return false;
     carve_pixel(w, p, local);
+    return true;
+}
+
+static bool release_arrows(Rigid *r) {
+    if (!r->release_arrows)
+        return false;
+    r->release_arrows = false;
+    for (int i = 0; i < r->state.count; ++i) {
+        Piece *p = r->pieces[i];
+        if (p->anchor < 0) {
+            p->anchor = 0;
+            b2Body_SetType(p->body, b2_dynamicBody);
+            b2Body_UpdateMassFromShapes(p->body);
+        }
+    }
     return true;
 }
 
@@ -957,29 +1058,23 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
     Rigid *r = w->rigid;
     Piece *p = r->pieces[index];
     bool sweep = !p->background && (pass == SWEEP || pass == FINAL_POSE);
-    enum { Q = 256, ROT = 16384 };
-    int ox = (int)roundf(pose.p.x * SCALE * Q), oy = (int)roundf(pose.p.y * SCALE * Q);
-    int c = (int)roundf(pose.q.c * ROT), s = (int)roundf(pose.q.s * ROT);
+    PixelTransform t = pixel_transform(pose);
     // Rotate only the occupied rectangle. A chip can be far from its
     // original origin. Double the center and extents to keep half cells.
     int cx = p->left + p->right, cy = p->top + p->bottom;
     int width = p->right - p->left, height = p->bottom - p->top;
-    int center_x = ox * (2 * ROT / Q) + c * cx - s * cy;
-    int center_y = oy * (2 * ROT / Q) + s * cx + c * cy;
-    int extent_x = abs(c) * width + abs(s) * height;
-    int extent_y = abs(s) * width + abs(c) * height;
-    int left = (center_x - extent_x) / (2 * ROT) - 2;
-    int top = (center_y - extent_y) / (2 * ROT) - 2;
-    int right = (center_x + extent_x) / (2 * ROT) + 2;
-    int bottom = (center_y + extent_y) / (2 * ROT) + 2;
+    int center_x = t.ox * (2 * ROT_Q / PIXEL_Q) + t.c * cx - t.s * cy;
+    int center_y = t.oy * (2 * ROT_Q / PIXEL_Q) + t.s * cx + t.c * cy;
+    int extent_x = abs(t.c) * width + abs(t.s) * height;
+    int extent_y = abs(t.s) * width + abs(t.c) * height;
+    int left = (center_x - extent_x) / (2 * ROT_Q) - 2;
+    int top = (center_y - extent_y) / (2 * ROT_Q) - 2;
+    int right = (center_x + extent_x) / (2 * ROT_Q) + 2;
+    int bottom = (center_y + extent_y) / (2 * ROT_Q) + 2;
     for (int y = top < 0 ? 0 : top; y <= bottom && y < ROOM_H; ++y)
         for (int x = left < 0 ? 0 : left; x <= right && x < ROOM_W; ++x) {
-            int dx = x * Q + Q / 2 - ox, dy = y * Q + Q / 2 - oy;
-            int u = c * dx + s * dy, v = c * dy - s * dx;
-            if (u < 0 || u >= p->width * ROT * Q || v < 0 || v >= p->height * ROT * Q)
-                continue;
-            int local = v / (ROT * Q) * p->width + u / (ROT * Q);
-            if (!p->mask[local])
+            int local = local_pixel(t, p->width, p->height, x, y);
+            if (local < 0 || !p->mask[local])
                 continue;
             int pos = y * ROOM_W + x;
             uint8_t cell = w->cells[sim_tile(x, y)][sim_index(x, y)];
@@ -1054,12 +1149,17 @@ static void stamp(World *w, enum RasterPass pass) {
     Rigid *r = w->rigid;
     clear_map(r);
     w->prop_tiles = (TileSet){0};
+    r->anchor_tiles = (TileSet){0};
     // One map serves both layers. Foreground wins even when spawned later.
     for (int layer = 0; layer < 2; ++layer) {
         for (int i = 0; i < r->state.count; ++i) {
             Piece *p = r->pieces[i];
             if (p->background != layer)
                 continue;
+            if (p->anchor) {
+                int pos = abs(p->anchor) - 1;
+                sim_mark(&r->anchor_tiles, sim_tile(pos % ROOM_W, pos / ROOM_W));
+            }
             b2WorldTransform pose = b2Body_GetTransform(p->body);
             enum RasterPass mode = b2Body_IsEnabled(p->body) ? pass : RESTORE;
             if (mode == FINAL_POSE)
@@ -1155,7 +1255,7 @@ static bool reserve_pieces(Rigid *r, int extra) {
     return true;
 }
 
-static Piece *add(World *w, PropShape shape, float vy, float omega) {
+static Piece *new_piece(World *w, PropShape shape) {
     Rigid *r = w->rigid;
     if (!reserve_pieces(r, 1))
         return NULL;
@@ -1180,6 +1280,14 @@ static Piece *add(World *w, PropShape shape, float vy, float omega) {
                 p->mask[local] = shape.texture == TEXTURE_BOMB ? ROCK : WOOD;
                 include_pixel(p, local);
             }
+    return p;
+}
+
+static Piece *add(World *w, PropShape shape, float vy, float omega) {
+    Piece *p = new_piece(w, shape);
+    if (!p)
+        return NULL;
+    PropRect b = shape.bounds;
     if (shape.texture == TEXTURE_BARREL) {
         uint64_t sample = sim_random_word(sim_mix(w->seed, w->tick), p->id);
         p->liquid = WATER + sample % (OIL - WATER + 1);
@@ -1196,7 +1304,7 @@ static Piece *add(World *w, PropShape shape, float vy, float omega) {
         b2Vec2 center = {radius, radius};
         pose.p = b2OffsetPos(pose.p, b2Sub(center, b2RotateVector(pose.q, center)));
     }
-    create(r, p, pose, (b2Vec2){0, vy}, omega);
+    create(w->rigid, p, pose, (b2Vec2){0, vy}, omega);
     stamp(w, BEFORE_STEP);
     return p;
 }
@@ -1244,6 +1352,8 @@ static Piece *fragment(Rigid *r, const Piece *parent, const int *locals, int cou
                     .liquid = parent->liquid};
     for (int i = 0; i < count; ++i) {
         int local = locals[i];
+        if (parent->anchor && local == ARROW_TIP)
+            header.anchor = parent->anchor;
         include_pixel(&header, local);
         if (parent->painted && !header.painted &&
             sample(parent, local) != base_texel(parent, local))
@@ -2060,6 +2170,11 @@ static uint64_t body_key(b2BodyId body) {
     return b2StoreBodyId(body) & ~UINT64_C(0xffff0000);
 }
 
+static void write_arrow(uint8_t data[ARROW_BYTES], Arrow a) {
+    frame_put(data, body_key(a.body), 8);
+    data[8] = a.flags;
+}
+
 static uint64_t shape_key(b2ShapeId shape) {
     return b2StoreShapeId(shape) & ~UINT64_C(0xffff0000);
 }
@@ -2150,6 +2265,8 @@ static bool contacts(World *w, bool collect_hits) {
 
 bool rigid_impacts(World *w) {
     Rigid *r = w->rigid;
+    bool restamp = release_arrows(r) || r->arrow_props_added;
+    r->arrow_props_added = false;
     bool damaged = false;
     for (int i = 0; i < r->state.count; ++i) {
         Piece *p = r->pieces[i];
@@ -2157,12 +2274,18 @@ bool rigid_impacts(World *w) {
             continue;
         for (int slot = 0; slot <= PLAYERS; ++slot)
             if (p->strikes[slot].impulse > 0)
-                damaged |= damage_piece(w, p, p->strikes[slot].pixel);
+                damage_piece(w, p, p->strikes[slot].pixel);
+        damaged |= p->dirty;
     }
     // Fracture destroys old contacts. Hash only the contacts that a checkpoint
     // can reconstruct, without applying any damage again.
-    if (!damaged)
+    if (!damaged) {
+        if (restamp) {
+            stamp(w, RESTORE);
+            return contacts(w, false);
+        }
         return true;
+    }
     if (!repair(w, RESTORE, 0) || !contacts(w, false))
         return false;
     for (int slot = 0; slot < PLAYERS; ++slot)
@@ -2663,13 +2786,24 @@ static void release_cargo(World *w, int pos, int owner) {
     }
 }
 
-bool rigid_step(World *w, const Frame *frame) {
+static bool launch_arrows(World *w, const Frame *frame, unsigned external);
+static bool sweep_arrows(World *w, bool station);
+
+bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
     Rigid *r = w->rigid;
     State *s = &r->state;
     int existing = s->drops.count;
+    release_arrows(r);
     uint64_t start = b2GetTicks();
     terrain(w);
     r->stats.build_ms += b2GetMilliseconds(start);
+    if (!launch_arrows(w, frame, external))
+        return false;
+    for (int i = 0; i < s->arrows; ++i) {
+        Arrow *a = &s->flight[i];
+        a->previous = b2Body_GetPosition(a->body);
+        a->velocity = b2Body_GetLinearVelocity(a->body);
+    }
     b2Vec2 forces[PLAYERS] = {0};
     b2JointId rides[PLAYERS] = {0};
     drive(w, frame, forces, rides);
@@ -2758,6 +2892,184 @@ bool rigid_step(World *w, const Frame *frame) {
             if (p->strikes[slot].impulse > 0 && !B2_ID_EQUALS(p->body, r->landings[slot]))
                 player_damage(&w->players[slot]);
     }
+    return sweep_arrows(w, station);
+}
+
+static bool land_arrow(World *w, b2WorldTransform pose, int x, int y, bool fixed) {
+    Piece *p = new_piece(w, (PropShape){.bounds = {0, 0, ARROW_W, ARROW_H},
+                                        .background = true,
+                                        .texture = TEXTURE_ARROW});
+    if (!p)
+        return false;
+    if (fixed) {
+        p->anchor = y * ROOM_W + x + 1;
+        sim_mark(&w->rigid->anchor_tiles, sim_tile(x, y));
+    }
+    create(w->rigid, p, pose, b2Vec2_zero, 0);
+    w->rigid->arrow_props_added = true;
+    w->transfers.added += p->pixels;
+    return true;
+}
+
+static bool arrow_hits_prop(World *w, int pos, bool burning) {
+    Rigid *r = w->rigid;
+    int code = r->map[pos] - 1;
+    if (code < 0)
+        return false;
+    Piece *p = r->pieces[code / PIXELS];
+    int local = code % PIXELS;
+    if (!p->mask[local])
+        return false;
+    if (p->texture == TEXTURE_BOMB) {
+        if (burning || !p->background)
+            p->fuse = 1;
+    } else if (p->background) {
+        if (burning)
+            ignite(w, &p->mask[local]);
+    } else {
+        damage_piece(w, p, local);
+        // The impact removes this pixel. Light the remaining wood at the break.
+        if (burning) {
+            int near[4];
+            neighbors(local, p->width, near);
+            for (int d = 0; d < 4; ++d)
+                if ((unsigned)near[d] < (unsigned)(p->width * p->height))
+                    ignite(w, &p->mask[near[d]]);
+        }
+    }
+    return !p->background;
+}
+
+static int arrow_cell(int units) {
+    return units / PIXEL_Q - (units % PIXEL_Q < 0);
+}
+
+typedef enum { ARROW_FLYING, ARROW_SPENT, ARROW_FAILED } ArrowResult;
+
+// Visit every cell entered by the tip, in order. At a shared corner enter
+// the diagonal cell directly. A closed edge consumes the projectile.
+static ArrowResult sweep_arrow(World *w, Arrow a, int width, int height) {
+    b2Pos end = b2Body_GetPosition(a.body);
+    int unit_x = (int)floorf(a.previous.x * SCALE * PIXEL_Q);
+    int unit_y = (int)floorf(a.previous.y * SCALE * PIXEL_Q);
+    int end_x = (int)floorf(end.x * SCALE * PIXEL_Q);
+    int end_y = (int)floorf(end.y * SCALE * PIXEL_Q);
+    int x = arrow_cell(unit_x), y = arrow_cell(unit_y);
+    int last_x = arrow_cell(end_x), last_y = arrow_cell(end_y);
+    int sx = end_x < unit_x ? -1 : 1, sy = end_y < unit_y ? -1 : 1;
+    int dx = abs(end_x - unit_x), dy = abs(end_y - unit_y);
+    int to_x = sx < 0 ? unit_x % PIXEL_Q : PIXEL_Q - unit_x % PIXEL_Q;
+    int to_y = sy < 0 ? unit_y % PIXEL_Q : PIXEL_Q - unit_y % PIXEL_Q;
+    bool burning = a.flags & ARROW_BURNING;
+    int owner = a.flags & ~ARROW_BURNING;
+    float entry = 0;
+    for (;;) {
+        if ((unsigned)x >= (unsigned)width || (unsigned)y >= (unsigned)height ||
+            sim_blocked(w, x, y) || w->activity.wait[sim_tile(x, y)])
+            return ARROW_SPENT;
+        uint8_t cell = w->cells[sim_tile(x, y)][sim_index(x, y)];
+        bool fixed = sim_is_solid(cell) || cell == GRAIN;
+        if (burning && cell == OIL)
+            sim_ignite_fuel(w, x, y);
+        bool hit = fixed || arrow_hits_prop(w, y * ROOM_W + x, burning);
+        for (int i = 0; i < PLAYERS && !hit; ++i) {
+            Player *p = &w->players[i];
+            if (i != owner && player_covers(p, x, y)) {
+                if (burning)
+                    p->burning = true; // The heat pass applies damage after bleeding.
+                else
+                    player_damage(p);
+                hit = true;
+            }
+        }
+        if (hit) {
+            b2Pos tip = b2LerpPos(a.previous, end, entry);
+            // Keep the tip just inside the struck pixel, including on grid edges.
+            const float inset = 1.f / PIXEL_Q;
+            tip.x = b2ClampFloat(tip.x, (x + inset) / SCALE, (x + 1 - inset) / SCALE);
+            tip.y = b2ClampFloat(tip.y, (y + inset) / SCALE, (y + 1 - inset) / SCALE);
+            b2Vec2 v = b2Lerp(a.velocity, b2Body_GetLinearVelocity(a.body), entry);
+            if (!land_arrow(w, arrow_pose(tip, v), x, y, fixed))
+                return ARROW_FAILED;
+            if (fixed && burning)
+                sim_ignite_fuel(w, x, y);
+            return ARROW_SPENT;
+        }
+        if (x == last_x && y == last_y)
+            return ARROW_FLYING;
+        int next_x = x == last_x ? INT_MAX : to_x * dy;
+        int next_y = y == last_y ? INT_MAX : to_y * dx;
+        if (next_x <= next_y) {
+            entry = (float)to_x / dx;
+            x += sx;
+            to_x += PIXEL_Q;
+        }
+        if (next_y <= next_x) {
+            entry = (float)to_y / dy;
+            y += sy;
+            to_y += PIXEL_Q;
+        }
+    }
+}
+
+static bool sweep_arrows(World *w, bool station) {
+    State *state = &w->rigid->state;
+    int width = station ? STATION_W : ROOM_W, height = station ? STATION_H : ROOM_H;
+    int kept = 0;
+    for (int i = 0; i < state->arrows; ++i) {
+        Arrow a = state->flight[i];
+        ArrowResult result = sweep_arrow(w, a, width, height);
+        if (result == ARROW_FAILED)
+            return false;
+        if (result == ARROW_FLYING)
+            state->flight[kept++] = a;
+        else
+            b2DestroyBody(a.body);
+    }
+    state->arrows = kept;
+    return true;
+}
+
+static bool create_flight(Rigid *r, b2Pos tip, b2Vec2 velocity, uint8_t flags) {
+    // The solver supplies gravity and motion. The tip sweep resolves gameplay
+    // collisions, including loose sand and background props without contacts.
+    b2BodyDef def = b2DefaultBodyDef();
+    def.type = b2_dynamicBody;
+    def.position = tip;
+    def.linearVelocity = velocity;
+    def.enableSleep = false;
+    def.motionLocks.angularZ = true;
+    b2BodyId body = b2CreateBody(r->solver, &def);
+    if (B2_IS_NULL(body))
+        return false;
+    b2Body_SetMassData(body, (b2MassData){.mass = 1});
+    r->state.flight[r->state.arrows++] = (Arrow){.body = body, .flags = flags};
+    return true;
+}
+
+static bool launch_arrows(World *w, const Frame *frame, unsigned external) {
+    Rigid *r = w->rigid;
+    uint64_t seed = sim_mix(sim_mix(w->seed, w->tick), SHOOT_ARROW);
+    for (int i = 0; i < PLAYERS && r->state.arrows < ARROW_LIMIT; ++i) {
+        Input in = frame->slots[i];
+        const Player *p = &w->players[i];
+        if ((external & (1u << i)) || !p->spawned ||
+            (in.tool != SHOOT_ARROW && in.tool != SHOOT_FIRE_ARROW))
+            continue;
+        b2Pos tip = {(p->x / (float)SUBCELL + PLAYER_W / 2.f) / SCALE,
+                     (p->y / (float)SUBCELL + PLAYER_H / 2.f) / SCALE};
+        b2Pos target = {(in.x + .5f) / SCALE, (in.y + .5f) / SCALE};
+        b2Vec2 aim = b2SubPos(target, tip);
+        if (!b2LengthSquared(aim))
+            continue;
+        // Add a perpendicular component for up to 1.5 degrees of angular spread.
+        int sample = (int)(sim_random_word(seed, i) % 129) - 64;
+        b2Vec2 spread = b2MulSV(sample / 2450.f, b2LeftPerp(aim));
+        b2Vec2 velocity = b2MulSV(ARROW_SPEED, b2Normalize(b2Add(aim, spread)));
+        uint8_t flags = i | (in.tool == SHOOT_FIRE_ARROW ? ARROW_BURNING : 0);
+        if (!create_flight(r, tip, velocity, flags))
+            return false;
+    }
     return true;
 }
 
@@ -2824,6 +3136,8 @@ RigidStats rigid_stats(const World *w) {
             hash = sim_mix(hash, p->fuse);
         if (p->liquid)
             hash = sim_mix(hash, p->liquid | (p->volume << 8));
+        if (p->anchor)
+            hash = sim_mix(hash, p->anchor);
         for (int j = 0; j < p->width * p->height; ++j) {
             hash = sim_mix(hash, p->mask[j]);
             stats.burning += p->mask[j] >= FIRE;
@@ -2843,6 +3157,12 @@ uint64_t rigid_digest(const World *w) {
     h = sim_mix(h, s.impulses);
     h = sim_mix(h, s.particles);
     h = sim_mix(h, s.coverage);
+    const State *state = &w->rigid->state;
+    for (int i = 0; i < state->arrows; ++i) {
+        uint8_t data[ARROW_BYTES];
+        write_arrow(data, state->flight[i]);
+        h = sim_mix(sim_mix(h, frame_get(data, 8)), data[8]);
+    }
     for (int i = 0; i < PLAYERS; ++i) {
         h = sim_mix(h, body_key(w->rigid->state.players[i]));
         Grip g = w->rigid->state.grips[i];
@@ -2963,6 +3283,7 @@ bool rigid_restore(World *w, const RigidSave *save) {
         r->pieces[r->state.count++] = p;
     }
     r->stats = (RigidStats){0};
+    r->release_arrows = r->arrow_props_added = false;
     stamp(w, RESTORE);
     if (!contacts(w, false))
         return false;
@@ -2975,16 +3296,16 @@ bool rigid_restore(World *w, const RigidSave *save) {
 // Save the last solved collision rows and their group hashes. Fixed and sand
 // rows follow the grid, which may already have changed during displacement.
 enum {
-    STATE_HEADER = 44,
+    STATE_HEADER = 48,
     TILE_BYTES = 17 + TILE * 8,
     GRIP_BYTES = 10,
     DROP_BYTES = 16,
-    PIECE_HEADER = 45,
+    PIECE_HEADER = 49,
     STATE_BYTES = STATE_HEADER + PLAYERS * (GRIP_BYTES + 8) + TILES * TILE_BYTES
 };
 
 static size_t state_size(const Rigid *r) {
-    size_t size = STATE_BYTES + r->state.drops.count * DROP_BYTES;
+    size_t size = STATE_BYTES + r->state.drops.count * DROP_BYTES + r->state.arrows * ARROW_BYTES;
     for (int i = 0; i < r->state.count; ++i) {
         const Piece *p = r->pieces[i];
         size_t bytes = PIECE_HEADER + p->width * p->height + art_size(p);
@@ -3025,6 +3346,7 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
     frame_put(data + 32, a.ejected, 4);
     frame_put(data + 36, a.landed, 4);
     frame_put(data + 40, a.spills, 4);
+    frame_put(data + 44, s->arrows, 4);
     data += STATE_HEADER;
     for (int i = 0; i < PLAYERS; ++i, data += GRIP_BYTES) {
         Grip g = s->grips[i];
@@ -3053,6 +3375,8 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         data[14] = d.material;
         data[15] = d.retries;
     }
+    for (int i = 0; i < s->arrows; ++i, data += ARROW_BYTES)
+        write_arrow(data, s->flight[i]);
     for (int i = 0; i < s->count; ++i) {
         const Piece *p = w->rigid->pieces[i];
         frame_put(data, body_key(p->body), 8);
@@ -3072,6 +3396,7 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         frame_put(data + 33, paused ? bits(p->velocity.x) : 0, 4);
         frame_put(data + 37, paused ? bits(p->velocity.y) : 0, 4);
         frame_put(data + 41, paused ? bits(p->omega) : 0, 4);
+        frame_put(data + 45, p->anchor, 4);
         int bytes = p->width * p->height + art_size(p);
         memcpy(data + PIECE_HEADER, p->mask, bytes);
         data += PIECE_HEADER + bytes;
@@ -3107,6 +3432,15 @@ static bool valid_contents(const Piece *p) {
     }
     if (p->texture == TEXTURE_GRAIN)
         return true;
+    if (p->texture == TEXTURE_ARROW) {
+        if (!p->background || p->width != ARROW_W || p->height != ARROW_H ||
+            (p->anchor && !p->mask[ARROW_TIP]))
+            return false;
+        for (int i = 0; i < ARROW_W * ARROW_H; ++i)
+            if (p->mask[i] && !base_texel(p, i))
+                return false;
+        return true;
+    }
     if (barrel ? !sim_is_liquid(p->liquid) : !p->background)
         return false;
     // Barrel sizes grow one column or row at a time. Each fir adds three rows.
@@ -3145,8 +3479,11 @@ static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsign
                  .liquid = data[27] == TEXTURE_BOMB ? AIR : data[30],
                  .fuse = data[27] == TEXTURE_BOMB ? data[30] : 0,
                  .volume = frame_get(data + 31, 2)};
-    if (p->id <= previous || p->id > last || data[26] > 1 || data[27] > TEXTURE_BOMB)
+    uint64_t anchor = frame_get(data + 45, 4);
+    if (p->id <= previous || p->id > last || data[26] > 1 || data[27] > TEXTURE_ARROW ||
+        (anchor && (anchor > CELLS || p->texture != TEXTURE_ARROW)))
         return false;
+    p->anchor = anchor;
     int area = p->width * p->height;
     memcpy(p->mask, data + PIECE_HEADER, area);
     for (int j = 0; j < area; ++j) {
@@ -3184,7 +3521,7 @@ static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsign
     return true;
 }
 
-static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
+static bool decode_state(World *w, const uint8_t *data, int count, int drops, int arrows) {
     Rigid *r = w->rigid;
     State *s = &r->state;
     if (!reserve_pieces(r, count))
@@ -3192,11 +3529,12 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
     s->next = frame_get(data + 4, 4);
     s->drops.count = drops;
     s->drops.next = frame_get(data + 12, 8);
+    s->arrows = arrows;
     data += STATE_HEADER;
     for (int i = 0; i < PLAYERS; ++i, data += GRIP_BYTES)
         s->grips[i] = (Grip){frame_get(data, 4), frame_get(data + 4, 2), frame_get(data + 6, 2),
                              frame_get(data + 8, 2)};
-    int bodies = count + TILES + 1;
+    int bodies = count + TILES + 1 + arrows;
     for (int i = 0; i < PLAYERS; ++i, data += 8) {
         if (!frame_get(data, 8))
             continue;
@@ -3241,6 +3579,21 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
         previous = d.id;
         s->drops.items[i] = d;
     }
+    for (int i = 0; i < arrows; ++i, data += ARROW_BYTES) {
+        Arrow *a = &s->flight[i];
+        a->flags = data[8];
+        if ((a->flags & ~ARROW_BURNING) >= PLAYERS ||
+            !decode_body(&a->body, r->solver, data, b2_dynamicBody) ||
+            b2Body_GetUserData(a->body) || b2Body_GetShapeCount(a->body) ||
+            !b2Body_IsEnabled(a->body) || b2Body_GetMass(a->body) != 1)
+            return false;
+        b2Pos tip = b2Body_GetPosition(a->body);
+        if (!(tip.x >= 0 && tip.x < (float)ROOM_W / SCALE && tip.y >= 0 &&
+              tip.y < (float)ROOM_H / SCALE) ||
+            !b2IsValidVec2(b2Body_GetLinearVelocity(a->body)))
+            return false;
+        b2Body_SetUserData(a->body, a);
+    }
     unsigned previous_id = 0;
     for (int i = 0; i < count; ++i) {
         Piece *p = malloc(sizeof(Piece) + data[24] * data[25] + frame_get(data + 28, 2));
@@ -3249,6 +3602,12 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
         r->pieces[s->count++] = p;
         if (!decode_piece(p, data, r->solver, previous_id, s->next) || !share_art(r, p))
             return false;
+        if (p->anchor) {
+            int pos = p->anchor - 1, x = pos % ROOM_W, y = pos / ROOM_W;
+            uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
+            if (!sim_is_solid(c) && c != GRAIN)
+                return false;
+        }
         data += PIECE_HEADER + p->width * p->height + art_size(p);
         previous_id = p->id;
         // Box2D clears user data on load. Mark each body during this pass
@@ -3261,6 +3620,8 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
         b2Body_SetUserData(s->terrain[i].body, NULL);
     for (int i = 0; i < count; ++i)
         b2Body_SetUserData(r->pieces[i]->body, NULL);
+    for (int i = 0; i < arrows; ++i)
+        b2Body_SetUserData(s->flight[i].body, NULL);
     unsigned held_players = 0;
     for (int i = 0; i < PLAYERS; ++i) {
         if (B2_IS_NON_NULL(s->players[i]))
@@ -3297,10 +3658,11 @@ bool rigid_decode(World *w, const uint8_t *data, size_t size) {
     if (!w->tick || w->rigid || size <= STATE_BYTES || !compatible_solver())
         return false;
     uint64_t count = frame_get(data, 4), drops = frame_get(data + 8, 4);
-    if (drops > DROPS || count > INT_MAX / PIXELS)
+    uint64_t arrows = frame_get(data + 44, 4);
+    if (drops > DROPS || arrows > ARROW_LIMIT || count > INT_MAX / PIXELS)
         return false;
     // Locate the solver snapshot only after checking every variable-length record.
-    size_t base = STATE_BYTES + drops * DROP_BYTES;
+    size_t base = STATE_BYTES + drops * DROP_BYTES + arrows * ARROW_BYTES;
     if (base >= size)
         return false;
     for (uint64_t i = 0; i < count; ++i) {
@@ -3325,7 +3687,7 @@ bool rigid_decode(World *w, const uint8_t *data, size_t size) {
         return false;
     }
     w->rigid = r;
-    if (!decode_state(w, data, count, drops)) {
+    if (!decode_state(w, data, count, drops, arrows)) {
         rigid_close(w);
         return false;
     }
@@ -3350,6 +3712,14 @@ typedef struct FrozenDrop {
     struct FrozenDrop *next;
     Drop drop;
 } FrozenDrop;
+
+typedef struct MovingArrow {
+    struct MovingArrow *next;
+    Origin origin;
+    b2Pos tip;
+    b2Vec2 velocity;
+    uint8_t flags;
+} MovingArrow;
 
 bool rigid_unload(World *w, RigidStore *store) {
     Rigid *r = w->rigid;
@@ -3397,6 +3767,18 @@ bool rigid_unload(World *w, RigidStore *store) {
         item->next = store->drops;
         store->drops = item;
     }
+    for (int i = s->arrows - 1; i >= 0; --i) {
+        MovingArrow *item = malloc(sizeof *item);
+        if (!item)
+            return false;
+        Arrow a = s->flight[i];
+        *item = (MovingArrow){.next = store->arrows,
+                              .origin = w->origin,
+                              .tip = b2Body_GetPosition(a.body),
+                              .velocity = b2Body_GetLinearVelocity(a.body),
+                              .flags = a.flags};
+        store->arrows = item;
+    }
     rigid_close(w);
     return true;
 }
@@ -3417,7 +3799,9 @@ bool rigid_reload(World *w, RigidStore *store) {
         b2Vec2 center = {(p->left + p->right) / (2.f * SCALE),
                          (p->top + p->bottom) / (2.f * SCALE)};
         b2Pos point = b2TransformWorldPoint(pose, center);
-        if (!owns(w, dx + (int)floorf(point.x * SCALE), dy + (int)floorf(point.y * SCALE))) {
+        int64_t x = dx + (p->anchor ? (p->anchor - 1) % ROOM_W : (int)floorf(point.x * SCALE));
+        int64_t y = dy + (p->anchor ? (p->anchor - 1) / ROOM_W : (int)floorf(point.y * SCALE));
+        if (!owns(w, x, y)) {
             link = &item->next;
             continue;
         }
@@ -3427,6 +3811,8 @@ bool rigid_reload(World *w, RigidStore *store) {
         Rigid *r = w->rigid;
         pose.p.x += dx / SCALE;
         pose.p.y += dy / SCALE;
+        if (p->anchor)
+            p->anchor = y * ROOM_W + x + 1;
         create(r, p, pose, p->velocity, p->omega);
         p->id = ++r->state.next;
         r->pieces[r->state.count++] = p;
@@ -3439,6 +3825,26 @@ bool rigid_reload(World *w, RigidStore *store) {
                 r->state.grips[i] = (Grip){p->id, g.local, g.x + dx, g.y + dy};
         }
         *link = item->next;
+        free(item);
+    }
+    MovingArrow **flight = &store->arrows;
+    while (*flight) {
+        MovingArrow *item = *flight;
+        int64_t dx = (int64_t)item->origin.x - w->origin.x;
+        int64_t dy = (int64_t)item->origin.y - w->origin.y;
+        int64_t x = dx + (int)floorf(item->tip.x * SCALE);
+        int64_t y = dy + (int)floorf(item->tip.y * SCALE);
+        if (!owns(w, x, y) || w->activity.wait[sim_tile(x, y)]) {
+            flight = &item->next;
+            continue;
+        }
+        if (!w->rigid && !rigid_open(w))
+            return false;
+        b2Pos tip = b2OffsetPos(item->tip, (b2Vec2){dx / (float)SCALE, dy / (float)SCALE});
+        if (w->rigid->state.arrows < ARROW_LIMIT &&
+            !create_flight(w->rigid, tip, item->velocity, item->flags))
+            return false;
+        *flight = item->next;
         free(item);
     }
     FrozenDrop **next = &store->drops;
@@ -3484,7 +3890,16 @@ bool rigid_reload(World *w, RigidStore *store) {
     return true;
 }
 
+void rigid_discard_flights(RigidStore *store) {
+    while (store->arrows) {
+        MovingArrow *item = store->arrows;
+        store->arrows = item->next;
+        free(item);
+    }
+}
+
 void rigid_discard(RigidStore *store) {
+    rigid_discard_flights(store);
     while (store->pieces) {
         FrozenPiece *item = store->pieces;
         store->pieces = item->next;
