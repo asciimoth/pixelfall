@@ -104,8 +104,7 @@ static void placement(World *w) {
     rigid_close(w);
 }
 
-// Push a second player into a box and keep pushing until it reaches a wall.
-// The box and both players must remain separate, even under sustained force.
+// Walk through an idle player, then push a box until it reaches a wall.
 static void push(World *w) {
     memset(w, 0, sizeof *w);
     for (int x = 0; x < 128; ++x)
@@ -120,11 +119,13 @@ static void push(World *w) {
     assert(rigid_add(w, 62, 54, 10, 10, 0, 0));
     Input right = {.radius = 1, .controls = WALK_RIGHT};
     advance(w, right, 10);
-    assert(b->x > 50 * SUBCELL && b->vx > 0);
+    assert(a->x > b->x && a->x < b->x + PLAYER_W * SUBCELL && a->vx == PLAYER_SPEED);
+    assert(b->x == 50 * SUBCELL && !b->vx);
     advance(w, right, 80);
     PieceInfo box;
     assert(rigid_piece(w, 0, &box) && box.x > 72 && box.x < 75);
-    assert(a->x + (PLAYER_W - 1) * SUBCELL < b->x && b->x < 69 * SUBCELL);
+    assert(b->x == 50 * SUBCELL && !b->vx);
+    assert(a->x > 66 * SUBCELL && a->x < 69 * SUBCELL);
     assert(a->grounded && b->grounded && !a->damage && !b->damage);
     rigid_close(w);
 }
@@ -466,7 +467,7 @@ static void kick_sand_face(World *w) {
     for (int x = 0; x < 128; ++x)
         CELL(w, x, 100) = ROCK;
     // The exposed side is reachable, while the top of the pile is above the kick.
-    for (int y = 90; y < 100; ++y)
+    for (int y = 89; y < 100; ++y)
         CELL(w, 58, y) = GRAIN;
     w->players[0] = (Player){.spawned = true, .x = 50 * SUBCELL, .y = (100 - PLAYER_H) * SUBCELL};
     assert(sim_restore(w, ROOM_SEED, 0));

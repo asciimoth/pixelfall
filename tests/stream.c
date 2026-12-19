@@ -228,8 +228,7 @@ static void prediction(StreamView *client) {
     assert(preview.kick.facing_left && preview.kick.ticks_left == KICK_POSE_TICKS - 1);
     assert(!s->kicks[1].ticks_left);
 
-    // The client cannot predict a push. Keep the local preview on this
-    // side of a confirmed player, even at full lead with knockback.
+    // Knockback carries the preview through the confirmed player without moving them.
     *p = (Player){.x = 30 * SUBCELL, .y = 24 * SUBCELL, .spawned = true, .flying = true, .vx = 60};
     Player *other = &s->players[2];
     *other = *p;
@@ -239,11 +238,8 @@ static void prediction(StreamView *client) {
         inputs.inputs[(s->sample + i + 1) % STREAM_HISTORY] =
             (Input){.radius = 1, .controls = WALK_RIGHT};
     preview = stream_predict(client, 1, &inputs);
-    assert(preview.player.x + PLAYER_W * SUBCELL == other->x && !preview.player.vx);
+    assert(preview.player.x > other->x + PLAYER_W * SUBCELL && preview.player.vx > 0);
     assert(other->x == 39 * SUBCELL + 5 && other->vx == 60);
-    other->y += PLAYER_H * SUBCELL;
-    preview = stream_predict(client, 1, &inputs);
-    assert(preview.player.x > other->x + PLAYER_W * SUBCELL);
 }
 
 int main(void) {

@@ -14,20 +14,6 @@ static Obstacle obstacle(PlayerField w, const Player *p, bool vertical, int sign
     int limit = vertical ? ROOM_H : ROOM_W;
     int across = vertical ? p->x : p->y;
     int width = vertical ? PLAYER_W : PLAYER_H;
-    // A remote body can stop the preview between grid lines. If the solver
-    // left a small overlap, block only deeper motion along the contact normal.
-    if (w.players) {
-        for (int i = 0; i < PLAYERS; ++i) {
-            const Player *q = &w.players[i];
-            if (i == w.slot || !q->spawned)
-                continue;
-            int ahead = sign * ((vertical ? q->y : q->x) - along);
-            int depth = extent * SUBCELL - ahead;
-            int overlap = width * SUBCELL - abs((vertical ? q->x : q->y) - across);
-            if (ahead > 0 && depth >= 0 && depth < overlap)
-                return WALL;
-        }
-    }
     if (along % SUBCELL)
         return CLEAR;
     int edge = along / SUBCELL + (sign > 0 ? extent : -1);

@@ -1540,6 +1540,7 @@ static b2BodyId create_player(Rigid *r, const Player *p) {
     b2ShapeDef shape = b2DefaultShapeDef();
     shape.material.friction = 0;
     shape.filter.categoryBits = CHARACTER;
+    shape.filter.maskBits = TERRAIN | FOREGROUND;
     shape.enableHitEvents = true;
     b2CreatePolygonShape(body, &shape, &box);
     return body;
@@ -1650,15 +1651,12 @@ bool rigid_prepare(World *w, const Frame *frame) {
     return true;
 }
 
-static b2Vec2 kick_velocity(int side) {
-    return (b2Vec2){14 * side, -6};
-}
-
 static void kick_piece(const World *w, const Piece *p, int slot, int side) {
     // Reference the default box mass and cap the speed gain for small fragments.
     float area = DEFAULT_RADIUS * DEFAULT_RADIUS;
     float reference_mass = b2Body_GetMass(p->body) * area / fmaxf(p->pixels, area / 2);
-    b2Body_ApplyLinearImpulseToCenter(p->body, b2MulSV(reference_mass, kick_velocity(side)), true);
+    b2Vec2 velocity = {14 * side, -6};
+    b2Body_ApplyLinearImpulseToCenter(p->body, b2MulSV(reference_mass, velocity), true);
 
     uint64_t key = ((uint64_t)p->id << 32) | (unsigned)slot;
     uint64_t sample = sim_mix(sim_mix(w->seed, w->tick), key) * UINT64_C(11400714819323198485);
@@ -1669,11 +1667,30 @@ static void kick_piece(const World *w, const Piece *p, int slot, int side) {
     b2Body_SetAngularVelocity(p->body, b2Body_GetAngularVelocity(p->body) + spin);
 }
 
+static bool kick_player(World *w, int slot, int side, int x, int y) {
+    for (int i = 0; i < PLAYERS; ++i) {
+        Player *target = &w->players[i];
+        if (i == slot || B2_IS_NULL(w->rigid->state.players[i]))
+            continue;
+        if (side * (target->x - w->players[slot].x) < 0)
+            continue;
+        PropRect b = player_bounds(target);
+        if (x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height) {
+            // Launch well beyond a jump's range while keeping a level landing safe.
+            b2Vec2 velocity = {32 * side, -14};
+            w->rigid->kicks[i] = b2Add(w->rigid->kicks[i], velocity);
+            player_damage(target);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool rigid_kick(World *w, int slot, bool facing_left) {
     enum {
         REACH = 7,
-        ABOVE_FEET = 7,
-        BELOW_FEET = 2,
+        ABOVE_FEET = PLAYER_H - 1,
+        BELOW_FEET = 3,
         KICK_ROWS = ABOVE_FEET + BELOW_FEET + 1,
         KICK_SPRAY_LIMIT = 3
     };
@@ -1687,6 +1704,11 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
     int side = facing_left ? -1 : 1;
     int edge = facing_left ? p->x / SUBCELL - 1 : (p->x + SUBCELL - 1) / SUBCELL + PLAYER_W;
     int feet = (p->y + PLAYER_H * SUBCELL - 1) / SUBCELL;
+    // Players can share the kicker's leading column without extending past it.
+    for (int y = feet; y >= feet - ABOVE_FEET; --y)
+        if (kick_player(w, slot, side, edge - side, y))
+            return true;
+
     KickSpray loose[KICK_SPRAY_LIMIT];
     int count = 0;
     bool blocked[KICK_ROWS] = {0};
@@ -1722,17 +1744,8 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
                     kick_piece(w, target, slot, side);
                 return !damage_piece(w, target, code % PIXELS) || repair(w, BEFORE_STEP, 0);
             }
-            for (int i = 0; i < PLAYERS; ++i) {
-                Player *target = &w->players[i];
-                if (i == slot || B2_IS_NULL(w->rigid->state.players[i]))
-                    continue;
-                PropRect b = player_bounds(target);
-                if (x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height) {
-                    w->rigid->kicks[i] = b2Add(w->rigid->kicks[i], kick_velocity(side));
-                    player_damage(target);
-                    return true;
-                }
-            }
+            if (kick_player(w, slot, side, x, y))
+                return true;
             if (count == KICK_SPRAY_LIMIT || (cell != GRAIN && !sim_is_liquid(cell)))
                 continue;
             Drop launch = {.x = x, .y = y - 1, .vx = side, .vy = -1};
@@ -2323,7 +2336,7 @@ static int contact_steps(const Rigid *r, b2BodyId body, float spin) {
     int steps = 1;
     for (int i = 0; i < PLAYERS; ++i) {
         b2BodyId other = r->state.players[i];
-        if (B2_IS_NULL(other) || B2_ID_EQUALS(body, other))
+        if (B2_IS_NULL(other))
             continue;
         b2Vec2 v = b2Body_GetLinearVelocity(other);
         if (b2LengthSquared(v) < 1)
@@ -2374,11 +2387,6 @@ bool rigid_step(World *w, const Frame *frame) {
     b2Vec2 forces[PLAYERS] = {0};
     drive(w, frame, forces);
     int steps = 1;
-    for (int i = 0; i < PLAYERS; ++i) {
-        b2BodyId body = s->players[i];
-        if (B2_IS_NON_NULL(body) && b2Body_IsBullet(body))
-            steps = b2MaxInt(steps, contact_steps(r, body, 0));
-    }
     int leaking = 0;
     for (int i = 0; i < s->count; ++i) {
         Piece *p = r->pieces[i];

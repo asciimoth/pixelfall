@@ -283,7 +283,7 @@ StreamPreview stream_predict(const StreamView *view, int slot, const Prediction 
     preview.unconfirmed = pending->sent - s->sample;
     if (!preview.player.spawned || preview.unconfirmed > STREAM_HISTORY)
         return preview;
-    PlayerField field = {view, collision, s->players, slot};
+    PlayerField field = {view, collision};
     uint32_t action = s->accepted;
     while (preview.count < preview.unconfirmed && preview.count < STREAM_LEAD) {
         uint32_t seq = s->sample + preview.count + 1;

@@ -121,7 +121,7 @@ static void kicks(void) {
         .spawned = true, .x = 50 * SUBCELL, .y = 60 * SUBCELL, .flying = true, .damage = 1};
     *b = *a;
     b->x = 62 * SUBCELL;
-    sim_write(w, 67, 64, EMBER);
+    sim_write(w, 72, 64, EMBER);
     assert(sim_step(w, &(Frame){8, {kick}}, false));
     assert(a->damage == 1 && b->damage == 3 && w->transfers.ejected == 2);
     *b = *a;
@@ -132,28 +132,63 @@ static void kicks(void) {
     release(w);
 }
 
-// Only the middle player is within reach. The third moves by contact
-// alone, and nobody takes further damage from the short fall.
-static void kick_chain(int side) {
+// The target flies through a bystander and lands safely on level ground.
+static void kick_through(int side) {
     World *w = empty();
     Player *p = w->players;
     for (int i = 0; i < 3; ++i)
         p[i] = (Player){.spawned = true,
-                        .x = (90 + side * 9 * i) * SUBCELL,
+                        .x = (300 + side * 9 * i) * SUBCELL,
                         .y = (ROOM_H - PLAYER_H) * SUBCELL,
                         .facing_left = side < 0};
     step(w);
-    int start = p[2].x;
+    int start = p[1].x, bystander = p[2].x;
     Input kick = {.tool = KICK, .radius = 1, .action = 1};
     assert(sim_step(w, &(Frame){2, {kick}}, false));
-    assert(p[1].vy < 0 && side * p[1].vx > 0 && p[2].x == start);
-    for (int i = 0; i < 46; ++i) {
+    assert(p[1].vy < 0 && side * p[1].vx > 0);
+    for (int i = 0; i < 14; ++i)
         step(w);
-        assert(side * (p[2].x - p[1].x) > (PLAYER_W - 1) * SUBCELL);
-    }
-    assert(side * (p[2].x - start) > SUBCELL);
+    assert(p[1].y < p[0].y - 2 * PLAYER_H * SUBCELL);
+    for (int i = 0; i < 32; ++i)
+        step(w);
+    assert(side * (p[1].x - start) > 100 * SUBCELL);
+    assert(p[2].x == bystander && !p[2].vx);
     assert(!p[0].damage && p[1].damage == 1 && !p[2].damage);
     assert(p[0].grounded && p[1].grounded && p[2].grounded);
+    release(w);
+}
+
+static void kick_overlap(void) {
+    World *w = empty();
+    Player *a = &w->players[0], *b = &w->players[1];
+    *a = (Player){.spawned = true, .x = 50 * SUBCELL, .y = 60 * SUBCELL, .flying = true};
+    *b = *a;
+    b->x -= 1;
+    Input kick = {.tool = KICK, .radius = 1, .action = 1};
+    assert(sim_step(w, &(Frame){1, {kick}}, false));
+    assert(!b->damage && b->x == a->x - 1);
+    b->x = a->x;
+    ++kick.action;
+    assert(sim_step(w, &(Frame){2, {kick}}, false));
+    assert(!a->damage && !a->vx && b->damage == 1 && b->vx > 0);
+    release(w);
+}
+
+// Miss one row beyond the vertical limit, then hit at the limit while moving.
+static void kick_height(int offset) {
+    World *w = empty();
+    Player *a = &w->players[0], *b = &w->players[1];
+    *a = (Player){.spawned = true, .x = 50 * SUBCELL, .y = 60 * SUBCELL, .flying = true};
+    *b = *a;
+    b->x += 9 * SUBCELL;
+    b->y += (offset + (offset < 0 ? -1 : 1)) * SUBCELL;
+    Input kick = {.tool = KICK, .radius = 1, .action = 1, .controls = WALK_RIGHT};
+    assert(sim_step(w, &(Frame){1, {kick}}, false));
+    assert(!b->damage);
+    b->y = a->y + offset * SUBCELL;
+    ++kick.action;
+    assert(sim_step(w, &(Frame){2, {kick}}, false));
+    assert(b->damage == 1 && b->vx > 0 && b->vy < 0);
     release(w);
 }
 
@@ -313,8 +348,11 @@ int main(void) {
     splashdown();
     land_on_prop();
     kicks();
-    kick_chain(-1);
-    kick_chain(1);
+    kick_through(-1);
+    kick_through(1);
+    kick_overlap();
+    kick_height(1 - PLAYER_H);
+    kick_height(PLAYER_H + 2);
     kicked_box();
     falling_prop(8);
     falling_prop(12);

@@ -218,8 +218,9 @@ and contact damage. A returning player resumes that slot. Each active player
 has a dynamic Box2D body with rotation locked and a single frictionless
 6 × 10 rounded box. The hood, cloak, staff and extended boot are visual details.
 The rounded feet help the player ride over steps. The sides slide along walls
-without turning horizontal input into a brake on a fall. Foreground props,
-other players and terrain share the same contact solve. Check the rounded
+without turning horizontal input into a brake on a fall. The character
+collision mask accepts terrain and foreground props. Players pass through
+one another and can still target each other with kicks. Check the rounded
 box against each occupied cell of a proposed foreground prop. Reject the
 placement on overlap. Rock, wood and sand brushes skip just the occupied cells.
 
@@ -454,17 +455,19 @@ exercise the same commands through host, peer, restore and replay.
 After repairing prop masks, apply kicks in player-slot order from each
 player's position at the start of the tick. Players face right on spawn and
 keep their facing until the next horizontal input. A kick uses that tick's
-horizontal input if present, or the stored facing otherwise. Scan up to seven
-cells to that side from two rows below the feet to seven rows above, nearest
+horizontal input if present, or the stored facing otherwise. First check the
+kicker's leading column for overlapping players whose centers are level with
+or ahead of the kicker along the horizontal axis. Then scan up to seven cells
+to that side from three rows below the feet to nine rows above, nearest
 column first and bottom to top within each column. Rock and grid wood block
 their row, and reach below the feet requires a clear path down the column.
 The first prop or other player in the scan takes the hit. Props win ties
 within one cell, then players in slot order. A player takes one damage and
-receives a center impulse adding 14 m/s sideways and 6 m/s upward. Queue
+receives a center impulse adding 32 m/s sideways and 14 m/s upward. Queue
 these impulses until after movement forces so simultaneous kicks use the
-same starting poses. A prop on either layer receives
-an upward and sideways impulse at its center. Size the impulse for the
-default 6 × 6 box and cap the speed gain for small fragments. A sample derived
+same starting poses. Apply a center impulse to loose props on either layer.
+Size it to add 14 m/s sideways and 6 m/s upward to the default 6 × 6 box
+and cap the speed gain for small fragments. A sample derived
 from the seed, tick, piece ID and player slot adds a small spin in either
 direction, scaled down for larger props. Remove the struck pixel and rebuild
 the mask immediately so later kicks see the cut.
@@ -924,10 +927,10 @@ behind a lost fragment. The queue limit bounds outstanding views, not delay
 or bandwidth. Other peers have independent baselines and queues.
 
 **Feedback.** The client samples at 60 Hz and uses the shared player
-controller against confirmed cells, foreground masks and other players'
-last known positions. A preview stops at another player until the host
-confirms the push. Approximate the four free-motion substeps with the incoming velocity plus five eighths of
-the velocity change. Only the host resolves pushes and impacts. Rebuild the
+controller against confirmed cells and foreground masks. Players can cross
+freely in the preview and on the host. Approximate the four free-motion
+substeps with the incoming velocity plus five eighths of the velocity change.
+Only the host resolves pushes and impacts. Rebuild the
 displayed pose by replaying up to eight unacknowledged samples, applying
 each jump, kick or flight toggle once. Keep one second of input history
 so a brief stall holds the predicted pose at the eight-sample limit. Once
@@ -1232,7 +1235,7 @@ tick 85, occupy 700 distinct tiles at tick 169 and leave an ignited room
 after tick 420. It freezes at 541, wakes remotely at 651 and receives its
 player again at 701. At 785 the two guards meet at x = 0. A beam spans
 the boundary and water crosses a tile corner. Both groups walk onto the
-same platform, push against each other and end with a combined footprint of
+same platform, pass through each other and end with a combined footprint of
 150 tiles. The test checks the original edits, fire lifetimes,
 body masks, wall colors, spill conservation, player ownership and camera
 independence. At tick 1,092 of the headless travel trace, the eight frozen

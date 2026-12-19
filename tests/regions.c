@@ -176,19 +176,21 @@ int main(void) {
                 assert(home->players[slot].spawned != a->world.players[slot].spawned);
                 Position at = regions_position(a, slot);
                 // The two groups follow separate paths onto the same
-                // walkway, then push into one another near the center.
+                // walkway, then pass through each other near the center.
                 if (i == APPROACH)
                     assert(slot % 2 ? at.x >= 460 : at.x <= -440);
                 if (i == ROUTE_TICKS)
                     assert(!a->world.players[slot].spawned && abs(at.x) < 24);
             }
         }
-        if (i == ROUTE_TICKS)
+        if (i == ROUTE_TICKS) {
+            assert(regions_position(a, 0).x > regions_position(a, 1).x);
             assert(stats.tiles == 150 && rigid_stats(home).bodies == 3);
+        }
     }
     printf("travel %016" PRIx64 " ejected %" PRIu64 " landed %" PRIu64 " crossings %" PRIu64 "\n",
            a->world.digest, ejected, landed, crossings);
-    assert(crossed && ejected == 218 && landed == ejected && crossings == 8095);
+    assert(crossed && ejected == 60 && landed == ejected && crossings == 8095);
     free(crop);
     free(link);
     close_route(a);

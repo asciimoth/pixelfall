@@ -53,8 +53,8 @@ and **E** to dig under your feet. Hold **S** to dive back to the gate. Release
 it to float up again. Release the movement keys to brake. You can walk up sand
 slopes and tilted props.
 
-Your character stays upright. Walk into another player or a loose prop to push
-it. Moving props can push you back, even while you fly.
+Your character stays upright and can move through other players. Walk into a
+loose prop to push it. Moving props can push you back, even while you fly.
 
 Press **R** to return to your starting spot in the western tank.
 
@@ -102,11 +102,11 @@ starting area has already loaded when you join, press **F**, fly above the tanks
 with **W**, then hold **D** to see new chunks arrive toward the bridge.
 
 Use **A** or **D** to face left or right. Your player keeps facing that way when
-you stop. Press **Q** to kick from your feet in the direction you face. A close
-kick hurts another player and knocks them up and away, or chips one pixel off a
-prop on either layer. A kick sends a default-size box flying with a small spin.
-You can also scatter a little sand from a nearby pile or splash the surface of
-water or oil.
+you stop. Press **Q** to kick in the direction you face. You can hit a player as
+you pass through them. A kick reaches from head height to three cells below your
+feet and sends the other player flying. Kicking a prop on either layer chips off
+one pixel and sends a default-size box flying with a small spin. You can also
+scatter a little sand from a nearby pile or splash the surface of water or oil.
 
 Press **F** to toggle free flight. Use **WASD** to fly and release the keys to
 hover, even underwater. Rock, wood and sand still block movement.
@@ -333,7 +333,7 @@ jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
 Use the same build for all players and for replay. The game uses rules revision
-**53**. Recordings from earlier revisions will not load. Playback automatically
+**55**. Recordings from earlier revisions will not load. Playback automatically
 selects the recorded scene and chunk loading speed. Playback is read-only. The
 camera follows the first active player, including in games recorded by a
 headless host. **F3** toggles the metrics and **Esc** exits. Replay stops at the

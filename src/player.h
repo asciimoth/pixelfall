@@ -29,8 +29,6 @@ bool player_faces_left(const Player *player, uint8_t controls);
 typedef struct {
     const void *context;
     uint8_t (*at)(const void *context, int x, int y);
-    const Player *players; // Optional confirmed poses for all PLAYERS, only for prediction.
-    int slot;              // Skip the local pose when testing for obstructions.
 } PlayerField;
 // Target velocity for this tick's force and one-shot jump impulse. Updates facing and flight.
 typedef struct {
@@ -40,7 +38,7 @@ typedef struct {
 PlayerMotion player_control(Player *player, const World *world, Input input);
 // After the solve, sample water and heat. Return true for a damaging landing.
 bool player_finish(Player *player, const World *world, int incoming_vy);
-// Predict only the local pose. Treat confirmed pixels and remote bodies as fixed.
+// Predict only the local pose. Treat confirmed terrain and foreground props as fixed.
 void player_predict(Player *player, PlayerField field, Input input);
 // Canonical little-endian join and digest representation. Return false on
 // wrong length or if a decoded position, speed or flag is out of range.
