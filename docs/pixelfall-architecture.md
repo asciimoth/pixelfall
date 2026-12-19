@@ -661,8 +661,9 @@ neighbors within one cell, including corners. Replacing a support wakes its
 contacts. Rebuild all dirty tiles in tile order before stepping, so even a
 fast approach finds geometry.
 
-Sand bears weight wherever a continuous column reaches rock, grid wood or
-the room floor. After the cell passes, propagate support upward across
+Sand bears weight wherever a continuous column reaches rock, grid wood,
+the room floor or a resting prop on either layer. After the cell passes,
+propagate support from the fixed terrain upward across
 tile seams using 64 columns per word. Each row combines fixed cells with
 the intersection of sand and support below. Fit supported sand into the
 same rectangles as terrain within reach of a prop. Bound reach by the
@@ -671,6 +672,20 @@ travel, including a rounding margin. A fast tip and a broad impact obey
 the same collision rule. Digging out the base wakes the supported prop.
 Falling sheets and sand carried on moving masks stay mobile. Treating
 every grain as terrain suspended props midair and pinned loaded boats.
+
+Trace sand columns upward from the current prop masks. A terrain refit
+can wake a stationary body, so test its speed including rotation at the
+outer edge against the solver's sleep threshold. Give each supported
+column the same negative Box2D collision group as its carrier. Other
+props and players can stand on the sand while the carrier can lift it.
+Split rectangles at group boundaries. A different prop can take over
+the same column without changing the solid cells, so save and hash the
+per-tile group fingerprint alongside the last solved rows.
+
+If an impact starts a carrier moving during the solve, release its sand
+before stamping the final masks. A prop pushing a shelf from below can
+occupy cells the shelf just crossed. Count those cells when tracing a
+continuous path back to the sand on the shelf's previous mask.
 
 In five 240-tick trials on CPU 4 with GCC 16.2.0 and `-O2 -g`, median
 tick time in the starting room with a beam over the pile went from

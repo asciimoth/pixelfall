@@ -96,11 +96,11 @@ typedef struct {
     int local, x, y; // durable mask pixel and last pointer target
 } Grip;
 
-// One bit per column. A grain can bear weight only through a continuous
-// column down to the room floor, rock or grid wood.
+// One bit per column. Only supported grains become solver geometry.
 _Static_assert(TILE == 64, "terrain rows fit in one word");
 typedef struct {
     uint64_t fixed[TILE], sand[TILE], solid[TILE];
+    uint64_t cargo_hash; // Collision groups can change without changing the solid rows.
     b2BodyId body;
     bool dirty;
 } Terrain;
@@ -215,10 +215,17 @@ static bool detach_art(Rigid *r, Piece **slot) {
 
 enum { TERRAIN = 1, FOREGROUND = 2, BACKGROUND = 4, CHARACTER = 8 };
 
-static void rectangle(b2BodyId body, int x, int y, int width, int height, int category) {
+// Box2D 3.2 stores the positive body index in the high word. It is
+// unique within the solver and survives restoration into a new world.
+static int cargo_group(b2BodyId body) {
+    return -(int)(b2StoreBodyId(body) >> 32);
+}
+
+static void rectangle(b2BodyId body, int x, int y, int width, int height, int category, int group) {
     b2ShapeDef def = b2DefaultShapeDef();
     def.updateBodyMass = false;
     def.filter.categoryBits = category;
+    def.filter.groupIndex = group;
     def.enableHitEvents = category != TERRAIN; // Request pre-solve normal velocities.
     if (category == BACKGROUND)
         def.filter.maskBits = TERRAIN;
@@ -230,26 +237,29 @@ static void rectangle(b2BodyId body, int x, int y, int width, int height, int ca
 
 // Consume maximal horizontal runs, extending down through complete rows.
 // Both terrain and body masks use this exact fixture creation order.
-static void fit(b2BodyId body, bool *solid, int width, int height, int category) {
+// Zero is empty, one is ordinary terrain. A negative group prevents
+// contact between a prop and the sand it carries.
+static void fit(b2BodyId body, int *solid, int width, int height, int category) {
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x) {
-            if (!solid[y * width + x])
+            int group = solid[y * width + x];
+            if (!group)
                 continue;
             int end = x + 1;
-            while (end < width && solid[y * width + end])
+            while (end < width && solid[y * width + end] == group)
                 ++end;
             int bottom = y;
             while (bottom < height) {
                 int col = x;
-                while (col < end && solid[bottom * width + col])
+                while (col < end && solid[bottom * width + col] == group)
                     ++col;
                 if (col < end)
                     break;
                 for (col = x; col < end; ++col)
-                    solid[bottom * width + col] = false;
+                    solid[bottom * width + col] = 0;
                 ++bottom;
             }
-            rectangle(body, x, y, end - x, bottom - y, category);
+            rectangle(body, x, y, end - x, bottom - y, category, group < 0 ? group : 0);
         }
 }
 
@@ -296,10 +306,10 @@ bool rigid_open(World *w) {
     // The grid has implicit rock beyond all four room boundaries.
     b2BodyDef wall = b2DefaultBodyDef();
     b2BodyId bounds = b2CreateBody(r->solver, &wall);
-    rectangle(bounds, -1, 0, 1, ROOM_H, TERRAIN);
-    rectangle(bounds, ROOM_W, 0, 1, ROOM_H, TERRAIN);
-    rectangle(bounds, 0, -1, ROOM_W, 1, TERRAIN);
-    rectangle(bounds, 0, ROOM_H, ROOM_W, 1, TERRAIN);
+    rectangle(bounds, -1, 0, 1, ROOM_H, TERRAIN, 0);
+    rectangle(bounds, ROOM_W, 0, 1, ROOM_H, TERRAIN, 0);
+    rectangle(bounds, 0, -1, ROOM_W, 1, TERRAIN, 0);
+    rectangle(bounds, 0, ROOM_H, ROOM_W, 1, TERRAIN, 0);
     init_terrain(r, w);
     w->rigid = r;
     return true;
@@ -347,9 +357,9 @@ static void create(Rigid *r, Piece *p, b2WorldTransform pose, b2Vec2 v, float om
     def.rotation = pose.q;
     def.type = body_type(p);
     p->body = b2CreateBody(r->solver, &def);
-    bool solid[PIXELS];
+    int solid[PIXELS], group = cargo_group(p->body);
     for (int i = 0; i < p->width * p->height; ++i)
-        solid[i] = p->mask[i] != AIR;
+        solid[i] = p->mask[i] ? group : 0;
     fit(p->body, solid, p->width, p->height, p->background ? BACKGROUND : FOREGROUND);
     if (!anchored(p)) {
         b2Body_UpdateMassFromShapes(p->body);
@@ -454,6 +464,47 @@ void rigid_activate(World *w, TileSet *active, const TileSet *cuts) {
     }
 }
 
+// A terrain refit can wake a resting prop without moving it. Use the
+// solver's sleep speed, including the motion of the outermost tip.
+static bool supports_sand(b2BodyId body) {
+    if (!b2Body_IsEnabled(body))
+        return false;
+    if (!b2Body_IsAwake(body))
+        return true;
+    float speed = b2Length(b2Body_GetLinearVelocity(body));
+    speed += fabsf(b2Body_GetAngularVelocity(body)) * b2Body_GetMaxExtent(body);
+    return speed <= b2Body_GetSleepThreshold(body);
+}
+
+// The flood queue is idle between the cell passes and the sweep. Use it
+// in tile order to label columns of sand with their carrier's collision
+// group. The coverage map includes both layers, even across a tile seam.
+static void sand_cargo(World *w, const TileSet *near, uint64_t hashes[TILES]) {
+    const Rigid *r = w->rigid;
+    for (int i = 0; i < r->used; ++i) {
+        int pos = r->touched[i], x = pos % ROOM_W, y = pos / ROOM_W;
+        if (!y || w->cells[sim_tile(x, y - 1)][sim_index(x, y - 1)] != GRAIN)
+            continue;
+        b2BodyId body = r->pieces[(r->map[pos] - 1) / PIXELS]->body;
+        if (!supports_sand(body))
+            continue;
+        int group = cargo_group(body);
+        while (--y >= 0 && !sim_blocked(w, x, y)) {
+            int t = sim_tile(x, y), k = sim_index(x, y);
+            if (w->cells[t][k] != GRAIN)
+                break;
+            if (!sim_marked(near, t))
+                continue;
+            int *groups = w->component + t * TILE * TILE;
+            // A zero hash means this tile has no labels in the scratch array.
+            if (!hashes[t])
+                memset(groups, 0, TILE * TILE * sizeof *groups);
+            groups[k] = group;
+            hashes[t] = sim_mix(hashes[t], (uint64_t)-group << 32 | k) | 1;
+        }
+    }
+}
+
 static void sand_support(World *w) {
     Rigid *r = w->rigid;
     // Bound every possible rotation about the center of mass, plus a full
@@ -471,8 +522,10 @@ static void sand_support(World *w) {
             sim_include(&near, sim_rect(x - margin, y - margin, x + PLAYER_W + margin,
                                         y + PLAYER_H + margin));
         }
+    uint64_t cargo[TILES] = {0};
+    sand_cargo(w, &near, cargo);
     // Propagate support across vertical tile seams after the grid settles.
-    // A prop's own cargo and falling sheets must never become static walls.
+    // Falling sheets and the cargo of moving props stay mobile.
     uint64_t support[COLS];
     memset(support, 0xff, sizeof support);
     for (int t = TILES - 1; t >= 0; --t) {
@@ -482,10 +535,21 @@ static void sand_support(World *w) {
             continue;
         }
         Terrain *tile = &r->state.terrain[t];
+        tile->dirty |= tile->cargo_hash != cargo[t];
+        tile->cargo_hash = cargo[t];
+        const int *groups = w->component + t * TILE * TILE;
         uint64_t below = support[t % COLS];
         for (int y = TILE - 1; y >= 0; --y) {
             below = tile->fixed[y] | (tile->sand[y] & below);
             uint64_t solid = sim_marked(&near, t) ? below : tile->fixed[y];
+            if (cargo[t]) {
+                WorkSet loose = tile->sand[y] & ~below;
+                while (loose) {
+                    unsigned x = work_pop(&loose);
+                    if (groups[y * TILE + x])
+                        work_add(&solid, x);
+                }
+            }
             tile->dirty |= tile->solid[y] != solid;
             tile->solid[y] = solid;
         }
@@ -516,9 +580,12 @@ static void terrain(World *w) {
         b2BodyDef def = b2DefaultBodyDef();
         def.position = tile_origin(t);
         tile->body = b2CreateBody(r->solver, &def);
-        bool solid[TILE * TILE];
-        for (int i = 0; i < TILE * TILE; ++i)
-            solid[i] = (tile->solid[i / TILE] >> (i % TILE)) & 1;
+        int solid[TILE * TILE];
+        const int *groups = w->component + t * TILE * TILE;
+        for (int i = 0; i < TILE * TILE; ++i) {
+            int group = tile->cargo_hash ? groups[i] : 0;
+            solid[i] = group ? group : (int)((tile->solid[i / TILE] >> (i % TILE)) & 1);
+        }
         fit(tile->body, solid, TILE, TILE, TERRAIN);
         ++r->stats.builds;
     }
@@ -2048,11 +2115,19 @@ static void lift_stack(World *w, int pos) {
     Rigid *r = w->rigid;
     int owner = 1 + (r->map[pos] - 1) / PIXELS;
     int old = pos + ROOM_W;
-    if (old >= CELLS || r->path[old] != -owner)
+    if (old >= CELLS || r->path[old] > 0)
         return;
     const Piece *p = r->pieces[owner - 1];
-    while (old < CELLS && r->path[old] == -owner) {
-        if (p->background ? r->map[old] : foreground_code(r, old))
+    // A prop pushing up a shelf can fill its wake before the shelf's
+    // sweep is recorded. Still require a continuous path to the old mask.
+    bool pushed = false;
+    while (old < CELLS && r->path[old] <= 0) {
+        int code = p->background ? r->map[old] : foreground_code(r, old);
+        if (code) {
+            if (p->background || covers(r, owner - 1, old))
+                return;
+            pushed = true;
+        } else if (r->path[old] != -owner)
             return;
         old += ROOM_W;
     }
@@ -2061,6 +2136,9 @@ static void lift_stack(World *w, int pos) {
     while (pos >= ROOM_W && covers(r, owner - 1, pos - ROOM_W))
         pos -= ROOM_W;
     int x = pos % ROOM_W, floor = pos / ROOM_W, from = old / ROOM_W;
+    // Only sand resting directly on the shelf can bridge a second prop.
+    if (pushed && w->cells[sim_tile(x, from - 1)][sim_index(x, from - 1)] != GRAIN)
+        return;
     // Liquid surrounding a submerged body can circulate into its wake.
     // Lifting it as cargo would raise the entire column to the surface.
     int top = from;
@@ -2254,6 +2332,28 @@ static int contact_steps(const Rigid *r, b2BodyId body, float spin) {
     return steps;
 }
 
+// A push from below can start a resting shelf moving during the solve.
+// Let its grains move before stamping either piece. A restore before
+// the next refit must likewise give the swept mask priority here.
+static void release_cargo(World *w, int pos, int owner) {
+    int x = pos % ROOM_W, y = pos / ROOM_W - 1;
+    if (y < 0 || !w->rigid->state.terrain[sim_tile(x, y)].cargo_hash ||
+        w->cells[sim_tile(x, y)][sim_index(x, y)] != GRAIN)
+        return;
+    b2BodyId body = w->rigid->pieces[owner - 1]->body;
+    if (supports_sand(body))
+        return;
+    int group = cargo_group(body);
+    for (; y >= 0 && !sim_blocked(w, x, y); --y) {
+        int t = sim_tile(x, y);
+        Terrain *tile = &w->rigid->state.terrain[t];
+        if (!tile->cargo_hash || w->component[t * TILE * TILE + sim_index(x, y)] != group)
+            break;
+        tile->solid[y % TILE] &= ~(UINT64_C(1) << (x % TILE));
+        tile->dirty = true;
+    }
+}
+
 bool rigid_step(World *w, const Frame *frame) {
     Rigid *r = w->rigid;
     State *s = &r->state;
@@ -2305,6 +2405,7 @@ bool rigid_step(World *w, const Frame *frame) {
         int pos = r->touched[i];
         sim_touch(&r->paths, pos);
         r->path[pos] = 1 + (r->map[pos] - 1) / PIXELS;
+        release_cargo(w, pos, r->path[pos]);
     }
     stamp(w, FINAL_POSE);
     if (!displace(w)) {
@@ -2425,6 +2526,7 @@ uint64_t rigid_digest(const World *w) {
         const Terrain *tile = &w->rigid->state.terrain[i];
         h = sim_mix(h, body_key(tile->body));
         h = sim_mix(h, tile->dirty);
+        h = sim_mix(h, tile->cargo_hash);
         for (int y = 0; y < TILE; ++y)
             h = sim_mix(h, tile->solid[y]);
     }
@@ -2537,11 +2639,11 @@ bool rigid_restore(World *w, const RigidSave *save) {
 
 // The solver image has its own version and layout checks. Encode the Pixelfall
 // fields separately, excluding handles' process-local world slots and scratch.
-// Only the last solved collision rows must survive. Fixed and sand rows follow
-// the grid, which may already have changed during displacement.
+// Save the last solved collision rows and their group hashes. Fixed and sand
+// rows follow the grid, which may already have changed during displacement.
 enum {
     STATE_HEADER = 44,
-    TILE_BYTES = 9 + TILE * 8,
+    TILE_BYTES = 17 + TILE * 8,
     GRIP_BYTES = 10,
     DROP_BYTES = 16,
     PIECE_HEADER = 45,
@@ -2604,6 +2706,7 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         const Terrain *t = &s->terrain[i];
         frame_put(data, body_key(t->body), 8);
         data[8] = t->dirty;
+        frame_put(data + 9 + TILE * 8, t->cargo_hash, 8);
         for (int j = 0; j < TILE; ++j)
             frame_put(data + 9 + j * 8, t->solid[j], 8);
     }
@@ -2774,6 +2877,7 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops) {
         // Rooted props are static too. Reserve terrain handles before decoding pieces.
         b2Body_SetUserData(t->body, t);
         t->dirty = data[8];
+        t->cargo_hash = frame_get(data + 9 + TILE * 8, 8);
         for (int j = 0; j < TILE; ++j)
             t->solid[j] = frame_get(data + 9 + j * 8, 8);
     }

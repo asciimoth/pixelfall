@@ -177,6 +177,61 @@ static void sand_bed(void) {
     release(w);
 }
 
+static void sand_on_prop(bool background_beam, bool background_box) {
+    World *w = empty();
+    w->players[0] = (Player){.spawned = true, .flying = true};
+    for (int x = 80; x < 176; ++x)
+        sim_write(w, x, 76, ROCK);
+    step(w, (Input){128, 72, SPAWN_BEAM, 8, 1, background_beam ? BACKGROUND_PROP : 0});
+    step(w, (Input){128, 42, POUR_SAND, 8, 0, 0});
+    int grains = w->active;
+    for (int i = 0; i < 70; ++i)
+        step(w, (Input){0});
+
+    // The pile straddles both tile seams. Only the beam supports its base.
+    assert(rigid_at(w, 128, 68) && sim_at(w, 128, 57) == GRAIN);
+    step(w, (Input){128, 47, SPAWN_BOX, 9, 2, background_box ? BACKGROUND_PROP : 0});
+    for (int i = 0; i < 140; ++i) {
+        RigidStats stats = step(w, (Input){0});
+        assert(!stats.airborne && !w->transfers.ejected && w->active == grains);
+        for (int y = 57; y < 68; ++y)
+            assert(sim_at(w, 128, y) == GRAIN);
+    }
+    assert(!rigid_stats(w).awake && rigid_at(w, 128, 56));
+
+    // Removing the floor must free the whole stack.
+    for (int x = 80; x < 176; ++x)
+        sim_write(w, x, 76, AIR);
+    for (int i = 0; i < 20; ++i)
+        step(w, (Input){0});
+    assert(piece(w, 0).y > 80 && piece(w, 1).y > 57);
+    release(w);
+}
+
+// Two pieces share a footprint. Removing the foreground one changes
+// the group of the row above the seam without moving a single grain.
+static void change_carrier(void) {
+    World *w = empty();
+    for (int x = 72; x < 80; ++x) {
+        sim_write(w, x, 72, ROCK);
+        if (x > 72 && x < 79)
+            sim_write(w, x, 63, GRAIN);
+    }
+    assert(rigid_add(w, 72, 64, 8, 8, 0, 0));
+    assert(rigid_spawn(w, (Input){76, 68, SPAWN_BOX, 8, 1, BACKGROUND_PROP}));
+    for (int i = 0; i < 90; ++i)
+        step(w, (Input){0});
+    RigidStats stats = rigid_stats(w);
+    assert(!stats.awake && !stats.builds);
+    for (int x = 72; x < 80; ++x)
+        for (int y = 64; y < 72; ++y)
+            rigid_edit(w, x, y, ERASE);
+    assert(step(w, (Input){0}).bodies == 1 && piece(w, 0).background);
+    assert(sim_marked(&w->work.colliders, sim_tile(76, 63)));
+    assert(!step(w, (Input){0}).builds && w->active == 6);
+    release(w);
+}
+
 static void sand_slope(void) {
     World *w = empty();
     for (int x = 42; x <= 188; ++x) {
@@ -246,6 +301,64 @@ static void fill_tank(World *w, int left, int right, int rim, uint8_t liquid) {
                 sim_write(w, x, y, liquid);
         }
     }
+}
+
+static void sand_layer(void) {
+    World *w = empty();
+    fill_tank(w, 39, 120, 40, AIR);
+    assert(rigid_add(w, 64, 124, 32, 6, 0, 0));
+    for (int x = 76; x < 84; ++x)
+        sim_write(w, x, 123, GRAIN);
+    assert(rigid_add(w, 77, 110, 6, 6, 0, 0));
+    for (int i = 0; i < 90; ++i)
+        step(w, (Input){0});
+    // A single layer stops the box but must not pin its own carrier.
+    assert(!rigid_stats(w).awake && rigid_at(w, 80, 122));
+    for (int x = 76; x < 84; ++x)
+        assert(sim_at(w, x, 123) == GRAIN);
+    for (int x = 40; x < 120; ++x)
+        for (int y = 70; y < 130; ++y)
+            if (sim_at(w, x, y) == AIR)
+                sim_write(w, x, y, WATER);
+    for (int i = 0; i < 6; ++i)
+        step(w, (Input){0});
+    assert(piece(w, 0).y < 123.5f);
+    release(w);
+}
+
+// The shelf is stationary when the sand colliders are fitted. An impact
+// can lift it several rows before the next refit, in either creation order.
+static void struck_shelf(int speed, bool pusher_first) {
+    World *w = empty();
+    sim_write(w, 64, 66, ROCK);
+    sim_write(w, 95, 66, ROCK);
+    if (pusher_first)
+        assert(rigid_add(w, 72, 66, 16, 10, -speed, 0));
+    assert(rigid_add(w, 64, 65, 32, 1, 0, 0));
+    if (!pusher_first)
+        assert(rigid_add(w, 72, 66, 16, 10, -speed, 0));
+    for (int x = 75; x < 85; ++x)
+        sim_write(w, x, 64, GRAIN);
+
+    RigidSave *save = NULL;
+    for (int i = 0; i < 2; ++i) {
+        RigidStats stats = step(w, (Input){0});
+        assert(!stats.overlaps && !stats.airborne && w->active == 10);
+        int top = (int)roundf(piece(w, pusher_first ? 1 : 0).y);
+        assert(top < 65);
+        for (int x = 75; x < 85; ++x) {
+            assert(rigid_at(w, x, top) == WOOD);
+            assert(sim_at(w, x, top - 1) == GRAIN);
+        }
+        if (!i)
+            save = rigid_save(w);
+    }
+    uint64_t next = w->digest;
+    assert(save && rigid_restore(w, save));
+    free(save);
+    step(w, (Input){0});
+    assert(w->digest == next);
+    release(w);
 }
 
 static void submerged_sand(void) {
@@ -1035,8 +1148,17 @@ int main(void) {
     background_liquid(WATER);
     background_liquid(OIL);
     sand_bed();
+    sand_on_prop(false, false);
+    sand_on_prop(false, true);
+    sand_on_prop(true, false);
+    sand_on_prop(true, true);
+    change_carrier();
     sand_slope();
     falling_sand();
+    sand_layer();
+    struck_shelf(5, false);
+    struck_shelf(11, false);
+    struck_shelf(11, true);
     submerged_sand();
     submerged_stain();
     swept();

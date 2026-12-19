@@ -175,9 +175,10 @@ piece removes its contents too.
 
 These props share the physics of the starting beam in `--beam`. Wooden props
 float in water and sink through oil. Props rest on settled sand, even after a
-hard throw. Dig away their support and they fall with the pile. A burning prop
-can light oil or painted wood on contact. Water cools the touching part of the
-prop before the fire can spread.
+hard throw. You can pour sand onto a resting beam and stack a box on the pile.
+Remove the beam and the box falls with the sand. A burning prop can light oil or
+painted wood on contact. Water cools the touching part of the prop before the
+fire can spread.
 
 1. Select **BEAM**, **BOX**, **BOAT** or **BARREL**. You can also hold **Shift**
    with the beam selected to place a box. Scroll over the room to resize the
@@ -332,7 +333,7 @@ jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
 Use the same build for all players and for replay. The game uses rules revision
-**52**. Recordings from earlier revisions will not load. Playback automatically
+**53**. Recordings from earlier revisions will not load. Playback automatically
 selects the recorded scene and chunk loading speed. Playback is read-only. The
 camera follows the first active player, including in games recorded by a
 headless host. **F3** toggles the metrics and **Esc** exits. Replay stops at the

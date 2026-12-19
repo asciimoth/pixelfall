@@ -155,7 +155,7 @@ static void split(void) {
     assert(sim_restore(peer, w->seed, w->tick));
     // Corrupt just the hidden state in the first piece record.
     uint8_t *first =
-        data + 44 + 18 * PLAYERS + TILES * (9 + 8 * TILE) + 16 * frame_get(data + 8, 4);
+        data + 44 + 18 * PLAYERS + TILES * (17 + 8 * TILE) + 16 * frame_get(data + 8, 4);
     first[30] = GRAIN;
     assert(!rigid_decode(peer, data, size));
     first[30] = p.liquid;
