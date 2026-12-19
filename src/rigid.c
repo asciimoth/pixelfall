@@ -3395,7 +3395,8 @@ bool rigid_restore(World *w, const RigidSave *save) {
     stamp(w, RESTORE);
     if (!contacts(w, false))
         return false;
-    sim_commit(w, true);
+    // sim_resume already hashed the restored cells. Only solver state changed.
+    sim_commit(w, false);
     return w->digest == save->digest;
 }
 

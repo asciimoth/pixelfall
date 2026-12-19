@@ -47,7 +47,6 @@ bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool
             if (errno != EADDRINUSE)
                 goto fail;
             enet_host_destroy(net->host);
-            net->host = NULL;
             join = true;
         }
     } else if (!join) {

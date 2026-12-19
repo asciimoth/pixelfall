@@ -246,14 +246,15 @@ static void build(RoomMap *w, bool station) {
     island(w, 2190, 94, 68);
 }
 
-static void terrain(const RoomMap *map, Origin origin, uint8_t *cells, uint8_t *wall) {
+// New chunks start with air and no wall art.
+static void terrain(const RoomMap *map, MapChunk *chunk) {
+    Origin origin = chunk->origin;
     if ((unsigned)origin.x < ROOM_W && (unsigned)origin.y < ROOM_H) {
         int t = sim_tile(origin.x, origin.y);
-        memcpy(cells, map->cells[t], TILE * TILE);
-        memcpy(wall, map->wall[t], TILE * TILE);
+        memcpy(chunk->cells, map->cells[t], TILE * TILE);
+        memcpy(chunk->wall, map->wall[t], TILE * TILE);
         return;
     }
-    memset(wall, 0, TILE * TILE);
     for (int row = 0; row < TILE; ++row) {
         int y = origin.y + row;
         uint8_t material = AIR;
@@ -266,7 +267,9 @@ static void terrain(const RoomMap *map, Origin origin, uint8_t *cells, uint8_t *
                                                                 : ROCK;
         else if (y >= ROOM_H)
             material = ROCK;
-        uint8_t *line = cells + row * TILE;
+        if (material == AIR)
+            continue;
+        uint8_t *line = chunk->cells + row * TILE;
         memset(line, material, TILE);
         if (y >= ROOM_H && origin.x == SHAFT_LEFT / TILE * TILE)
             memset(line + SHAFT_LEFT % TILE, AIR, SHAFT_WIDTH);
@@ -578,7 +581,7 @@ static bool generate(MapWorker *worker, MapBatch *batch) {
         }
         MapChunk *chunk = batch->chunks[next++];
         chunk->origin = item.origin;
-        terrain(&source, item.origin, chunk->cells, chunk->wall);
+        terrain(&source, chunk);
         chunk->prop = fir(worker->seed, item.origin);
     }
     worker->count = kept;

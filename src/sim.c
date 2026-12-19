@@ -80,7 +80,7 @@ void sim_commit(World *w, bool full) {
                 uint64_t word;
                 memcpy(&word, &w->cells[i][j], 8);
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-                word = frame_get(&w->cells[i][j], 8);
+                word = __builtin_bswap64(word);
 #endif
                 h = sim_mix(h, word);
             }
@@ -102,6 +102,8 @@ void sim_commit(World *w, bool full) {
 }
 
 static void count(TileInfo *tile, int row, int col, uint8_t cell, int delta) {
+    if (cell == AIR)
+        return;
     if (sim_is_solid(cell))
         tile->solids[row] ^= UINT64_C(1) << col;
     if (cell == WOOD)
@@ -123,7 +125,6 @@ static void count(TileInfo *tile, int row, int col, uint8_t cell, int delta) {
         if (sim_is_water(cell))
             tile->water_count[row] += delta;
     }
-    tile->dirty = true;
 }
 
 bool sim_restore(World *w, uint64_t seed, uint64_t tick) {
@@ -190,8 +191,7 @@ void sim_rebuild(World *w) {
         if (w->activity.wait[t])
             continue;
         for (int k = 0; k < TILE * TILE; ++k)
-            if (w->cells[t][k])
-                count(&w->tiles[t], k / TILE, k % TILE, w->cells[t][k], 1);
+            count(&w->tiles[t], k / TILE, k % TILE, w->cells[t][k], 1);
     }
 }
 
@@ -247,6 +247,7 @@ void sim_write(World *w, int x, int y, uint8_t c) {
         w->wall[t][sim_index(x, y)] = 0;
     count(&w->tiles[t], y % TILE, x % TILE, *old, -1);
     count(&w->tiles[t], y % TILE, x % TILE, c, 1);
+    w->tiles[t].dirty = true;
     *old = c;
     if (c == BLOOD)
         work_add(&w->stain_rows[t], y % TILE);
@@ -882,8 +883,6 @@ static void scan_row(World *w, int y, enum Pass pass, bool full, const TileSet *
             continue;
         int begin = left > tx * TILE ? left - tx * TILE : 0;
         int end = right < (tx + 1) * TILE ? right - tx * TILE : TILE;
-        if (begin >= end)
-            continue;
         w->work.tested += end - begin;
         sim_mark(&w->work.scanned, t);
         bool wood_nearby = full || (wood_sources && sim_marked(wood_sources, t));
