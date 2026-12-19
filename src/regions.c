@@ -28,7 +28,8 @@ typedef struct Regions {
     bool resident;
     RegionObserver observe;
     void *context;
-    Snapshot scratch;
+    Grid scratch_cells;
+    RigidOverlay scratch_overlay;
     RegionStats stats;
     Frame frame;
     Page *pages, *home[PLAYERS];
@@ -540,22 +541,21 @@ void regions_draw(const Session *s, Snapshot *v, int slot) {
     }
     // Only rasterize visible pages. Picking is disabled in these read-only
     // traces, so only materials and texels need to survive in the view ring.
-    Snapshot *scratch = &r->scratch;
     TileSet visible = {0};
     sim_include(&visible, (TileRect){0, 0, PAGE_COLS, PAGE_ROWS});
     for (Page *p = r->pages; p; p = p->next) {
         int left = p->origin.x - camera.x, top = p->origin.y - camera.y;
         if (!p->world || abs(left) >= PAGE_COLS || abs(top) >= PAGE_ROWS)
             continue;
-        rigid_refresh(p->world, scratch->cells, &scratch->overlay, &visible);
+        rigid_refresh(p->world, r->scratch_cells, &r->scratch_overlay, &visible);
         for (int i = 0; i < PAGE_COLS * PAGE_ROWS; ++i) {
             int t = i / PAGE_COLS * COLS + i % PAGE_COLS;
             int x = left + i % PAGE_COLS, y = top + i / PAGE_COLS;
             if ((unsigned)x >= PAGE_COLS || (unsigned)y >= PAGE_ROWS)
                 continue;
             int dest = y * COLS + x;
-            memcpy(v->cells[dest], scratch->cells[t], TILE * TILE);
-            memcpy(v->overlay.texel[dest], scratch->overlay.texel[t], TILE * TILE);
+            memcpy(v->cells[dest], r->scratch_cells[t], TILE * TILE);
+            memcpy(v->overlay.texel[dest], r->scratch_overlay.texel[t], TILE * TILE);
         }
     }
     for (int i = 0; i < PLAYERS; ++i) {

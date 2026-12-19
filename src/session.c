@@ -268,7 +268,7 @@ bool session_input(Session *s, int slot, Input input) {
 static bool advance(Session *s, Record *record, const uint8_t hashes[TILES * 8]) {
     Frame f;
     uint8_t *data = record->bytes;
-    if (data[0] > FRAME_BYTES || !frame_decode(&f, data + 1, data[0]))
+    if (!frame_decode(&f, data + 1, data[0]))
         return false;
     bool ok;
     if (s->regions)
@@ -437,8 +437,8 @@ bool session_load(Session *s, FILE *file, bool *done) {
         *done = fgetc(file) == EOF && !ferror(file);
         return *done;
     }
-    size_t n = data[0] + 8;
-    if (n >= sizeof record.bytes || fread(data + 1, 1, n, file) != n)
+    size_t frame_size = data[0], n = frame_size + 8;
+    if (frame_size > FRAME_BYTES || fread(data + 1, 1, n, file) != n)
         return false;
     if (s->frontier) {
         uint8_t progress[8];

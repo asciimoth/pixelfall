@@ -34,8 +34,12 @@ bool frame_valid_slot(Input input) {
     return input.tool < CUT || input.tool == PAINT || input.tool == POUR_BLOOD || input.action;
 }
 
+static bool local_coordinates(Input input) {
+    return (unsigned)input.x < ROOM_W && (unsigned)input.y < ROOM_H;
+}
+
 bool frame_local_slot(Input input) {
-    return (unsigned)input.x < ROOM_W && (unsigned)input.y < ROOM_H && frame_valid_slot(input);
+    return local_coordinates(input) && frame_valid_slot(input);
 }
 
 bool frame_write_input(uint8_t *dst, size_t size, Input input) {
@@ -75,7 +79,7 @@ size_t frame_encode(uint8_t *dst, size_t capacity, const Frame *frame) {
     // Bit 7 selects wide coordinates for the entire frame.
     size_t stride = INPUT_BYTES;
     for (int i = 0; i < PLAYERS; ++i)
-        if (!frame_local_slot(frame->slots[i]))
+        if (!local_coordinates(frame->slots[i]))
             stride = WORLD_INPUT_BYTES;
     dst[8] = stride == WORLD_INPUT_BYTES ? WIDE : 0;
     size_t used = 9;
@@ -106,7 +110,8 @@ bool frame_decode(Frame *frame, const uint8_t *src, size_t size) {
             continue;
         if (size - used < stride || !frame_read_input(&result.slots[i], src + used, stride))
             return false;
-        needs_wide |= !frame_local_slot(result.slots[i]);
+        if (stride == WORLD_INPUT_BYTES && !local_coordinates(result.slots[i]))
+            needs_wide = true;
         used += stride;
     }
     if (used != size || !result.tick || (stride == WORLD_INPUT_BYTES && !needs_wide))

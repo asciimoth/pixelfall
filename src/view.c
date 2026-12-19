@@ -1344,11 +1344,11 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
         pending_edits(v, s, stats->slot);
     if ((in.tool == SPRAY || in.tool == PAINT) && stats->slot >= 0 && in_room)
         paint_preview(v, s, in);
-    bool placing = frame_places_prop(in.tool);
+    bool placing = stats->slot >= 0 && frame_places_prop(in.tool);
     if (placing && v->ctrl)
         in.controls |= BACKGROUND_PROP;
     PropShape shape = placing ? rigid_shape(in) : (PropShape){0};
-    bool blocked = placing && stats->slot >= 0 && in_room && placement_blocked(v, s, shape);
+    bool blocked = placing && in_room && placement_blocked(v, s, shape);
     color(r, 0x0e1425);
     SDL_FRect room = {0, TOP, VIEW_W, VIEW_H};
     if (!SDL_UpdateTexture(v->texture, NULL, v->pixels, sizeof v->pixels[0]) ||

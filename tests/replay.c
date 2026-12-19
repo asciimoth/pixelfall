@@ -159,6 +159,15 @@ int main(int argc, char **argv) {
     session_close(s);
     assert(session_init(s, 72));
     assert(!session_load(s, file, &done));
+    // Reject an oversized frame before reading its payload into the record.
+    rewind(file);
+    const uint8_t oversized[] = {FRAME_BYTES + 1, 0};
+    size_t written = fwrite(oversized, 1, sizeof oversized, file);
+    assert(written == sizeof oversized);
+    rewind(file);
+    bool loaded = session_load(s, file, &done);
+    long consumed = ftell(file);
+    assert(!loaded && consumed == 1);
     fclose(file);
     session_close(s);
     free(s);
