@@ -35,7 +35,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 65;
+    uint64_t hash = 67;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -48,7 +48,8 @@ uint64_t sim_fingerprint(void) {
                                MIX_TILES,      VIEW_W,
                                VIEW_H,         GUARD,
                                GRACE,          WOOD_IGNITION_ODDS,
-                               FIRE_RISE_ODDS, FIRE_LINGER_TICKS};
+                               FIRE_RISE_ODDS, FIRE_LINGER_TICKS,
+                               TMP_PROP_LIMIT, TMP_PROP_EVICTION_CHOICES};
     for (size_t i = 0; i < sizeof config / sizeof *config; ++i)
         hash = sim_mix(hash, config[i]);
     for (size_t i = 0; i < sizeof paint; ++i)
@@ -1162,7 +1163,7 @@ void sim_include_view(Footprint *area, const Player *p, uint8_t controls, int le
 
 // Use committed positions and sealed inputs. A queued stamp
 // can outlive its original view. Include its target before any interaction.
-static bool activate(World *w, const Frame *frame, const Footprint *neighbors) {
+static bool activate(World *w, const Frame *frame, const Footprint *neighbors, TileSet *prop_area) {
     // Capture the old open edges before installation so even an arrival
     // containing only air wakes the settled rows on its loaded side.
     TileSet previous = {0};
@@ -1215,6 +1216,11 @@ static bool activate(World *w, const Frame *frame, const Footprint *neighbors) {
         if (*remaining)
             sim_mark(&active, t);
     }
+    // Temporary props can reserve space to move, but their sweeps do not
+    // count toward the area that keeps them alive.
+    *prop_area = active;
+    if (!rigid_expire_tmp(w, prop_area))
+        return false;
     if (w->rigid)
         rigid_activate(w, &active, &cuts);
     if (w->activity.mode != RESIDENT)
@@ -1273,7 +1279,8 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
         for (int i = 0; i < PLAYERS; ++i)
             if (frame->slots[i].tool == RETURN_TO_SPAWN && !(external & (1u << i)))
                 sim_spawn(w, i, station);
-    if (w->activity.limited && !activate(w, frame, neighbors))
+    TileSet prop_area = {0};
+    if (w->activity.limited && !activate(w, frame, neighbors, &prop_area))
         return false;
     detonate(w, full_scan);
     for (int i = 0; i < PLAYERS; ++i) {
@@ -1347,6 +1354,8 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     }
     if (w->rigid && !rigid_impacts(w))
         return false;
+    if (w->activity.limited && !rigid_expire_tmp(w, &prop_area))
+        return false;
     w->blocked = (TileSet){0};
     memcpy(w->previous, frame->slots, sizeof w->previous);
     sim_commit(w, full_scan);
@@ -1354,7 +1363,8 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
 }
 
 bool sim_step(World *w, const Frame *frame, bool full_scan) {
-    return step(w, frame, full_scan, 0, false, NULL);
+    return step(w, frame, full_scan, 0, false, NULL) &&
+           rigid_limit_tmp(&w, 1, sim_mix(w->seed, w->tick));
 }
 
 bool sim_step_window(World *w, const Frame *frame, unsigned slots, const Footprint *neighbors) {

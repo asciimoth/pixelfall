@@ -327,7 +327,7 @@ static void fell_fir(Session *host, TestStream *peer) {
     const Snapshot *v =
         step(host, peer, file, (Input){430, SURFACE_Y + 210, SPAWN_FIR, MAX_RADIUS, 3, 0});
     PieceInfo fir;
-    assert(rigid_piece(w, 0, &fir) && fir.anchored && fir.background);
+    assert(rigid_piece(w, 0, &fir) && fir.anchored && fir.background && !fir.tmp);
     assert(rigid_marked(v->overlay.background, 430, SURFACE_Y + 210));
     assert(!rigid_marked(v->overlay.pickable, 430, SURFACE_Y + 150));
     uint8_t needles = session_texel(v, 430, SURFACE_Y + 150);
@@ -343,8 +343,8 @@ static void fell_fir(Session *host, TestStream *peer) {
     v = step(host, peer, file, (Input){430, SURFACE_Y + 200, ERASE, 3, 0, 0});
     PieceInfo crown;
     assert(rigid_stats(w).bodies == 2 && rigid_piece(w, 0, &trunk) && rigid_piece(w, 1, &crown));
-    assert(trunk.anchored && trunk.id == fir.id && trunk.y == fir.y && !trunk.vy);
-    assert(!crown.anchored && crown.background && crown.id != fir.id && crown.vy > 0);
+    assert(trunk.anchored && !trunk.tmp && trunk.id == fir.id && trunk.y == fir.y && !trunk.vy);
+    assert(crown.tmp && !crown.anchored && crown.background && crown.id != fir.id && crown.vy > 0);
     assert(trunk.pixels + crown.pixels + removed + w->transfers.removed == fir.pixels);
     assert(session_texel(v, 430, SURFACE_Y + 150) == needles);
     assert(rigid_marked(v->overlay.pickable, 430, SURFACE_Y + 150));

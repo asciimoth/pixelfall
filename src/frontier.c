@@ -391,7 +391,7 @@ static bool arrange(Session *s, const Frame *frame) {
             return false;
     }
     if (changed)
-        rigid_discard_flights(&f->store);
+        rigid_discard_transients(&f->store);
     return true;
 }
 
@@ -452,10 +452,11 @@ bool frontier_step(Session *s, const Frame *frame) {
             sim_include_view(&neighbors[j], p, in.controls, left, top);
         }
     }
-    uint64_t digest = f->history;
+    World *worlds[PLAYERS];
     for (int j = 0; j < f->count; ++j) {
         GridWindow *grid = &f->windows[j];
         World *w = grid->world;
+        worlds[j] = w;
         Frame local = {.tick = frame->tick};
         for (int i = 0; i < PLAYERS; ++i) {
             bool owner = grid->layout.slots & (1u << i);
@@ -467,6 +468,12 @@ bool frontier_step(Session *s, const Frame *frame) {
         }
         if (!sim_step_window(w, &local, grid->layout.slots, &neighbors[j]))
             return false;
+    }
+    if (!rigid_limit_tmp(worlds, f->count, sim_mix(s->world.seed, frame->tick)))
+        return false;
+    uint64_t digest = f->history;
+    for (int j = 0; j < f->count; ++j) {
+        const World *w = worlds[j];
         digest = sim_mix(sim_mix(digest, w->origin.x), w->origin.y);
         digest = sim_mix(digest, w->digest);
     }

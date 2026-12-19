@@ -19,10 +19,12 @@ typedef struct {
 typedef struct {
     unsigned id, pixels, revision;
     float x, y, sine, vx, vy, omega; // local origin in cells, velocity in m/s and rad/s
-    bool awake, background, anchored;
+    bool awake, background, anchored, tmp;
     uint8_t liquid;  // AIR for non-barrels.
     unsigned volume; // Liquid cells still inside this piece.
 } PieceInfo;
+
+enum { TMP_PROP_LIMIT = 64, TMP_PROP_EVICTION_CHOICES = 5 };
 
 typedef struct {
     int x, y, width, height;
@@ -140,6 +142,11 @@ void rigid_update_cell(World *w, int x, int y, uint8_t cell);
 // Include swept prop bounds and suspend bodies outside the resulting tiles.
 // cuts marks tiles where an edit can detach a rooted tree this tick.
 void rigid_activate(World *w, TileSet *active, const TileSet *cuts);
+// Delete temporary props whose occupied pixels no longer reach the base active tiles.
+bool rigid_expire_tmp(World *w, const TileSet *active);
+// At a completed tick, evict temporary props across the given grids using a seed
+// mixed with the session tick. Refresh changed digests. False on contact capacity failure.
+bool rigid_limit_tmp(World *const worlds[], int count, uint64_t seed);
 void rigid_begin(World *w);
 // Sync character bodies and repair cut masks before kicks and cell passes.
 // Failure stops the session before publication.
@@ -187,8 +194,8 @@ typedef struct {
 } RigidStore;
 bool rigid_unload(World *world, RigidStore *store);
 bool rigid_reload(World *world, RigidStore *store);
-// End a window move. Flights left outside the installed grids expire.
-void rigid_discard_flights(RigidStore *store);
+// End a window move. Temporary props and flights outside the installed grids expire.
+void rigid_discard_transients(RigidStore *store);
 void rigid_discard(RigidStore *store);
 
 #endif

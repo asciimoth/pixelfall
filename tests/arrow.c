@@ -90,7 +90,7 @@ static void player_hit(bool burning) {
     assert(!w->players[0].damage && w->players[1].damage == 1);
     assert(w->players[1].burning == burning && rigid_stats(w).airborne == (burning ? 0 : 1));
     PieceInfo arrow;
-    assert(rigid_piece(w, 0, &arrow) && arrow.background && !arrow.anchored);
+    assert(rigid_piece(w, 0, &arrow) && arrow.background && !arrow.anchored && arrow.tmp);
     session_capture(w, view, NULL, &pending);
     stream_update(link, view, 0, 1);
     assert(!flying_ink(session_texel(view, 44, 55)));
@@ -132,7 +132,7 @@ static void anchor(uint8_t cell, bool diagonal) {
     sim_write(w, x, y, cell);
     step(w, shot(79, diagonal ? 101 : 55, false));
     PieceInfo pinned, after;
-    assert(rigid_piece(w, 0, &pinned) && pinned.background && pinned.anchored);
+    assert(rigid_piece(w, 0, &pinned) && pinned.background && pinned.anchored && pinned.tmp);
     assert(!rigid_piece(w, 1, &after));
     World *peer = restore(w);
     for (int tick = 0; tick < 3; ++tick) {
@@ -188,6 +188,82 @@ static void active_edge(void) {
     assert(!ink_bounds(view, (PropRect){1095, 365, 130, 60}, 0).width);
     assert(!rigid_stats(w).bodies);
     free(view);
+    close_room(w);
+}
+
+static void landed_arrow_expires(void) {
+    World *w = room(30, 50, true);
+    sim_write(w, 41, 55, ROCK);
+    assert(rigid_spawn(w, (Input){100, 100, SPAWN_FIR, 1, 1, 0}));
+    step(w, shot(79, 55, false));
+    PieceInfo arrow, tree;
+    assert(rigid_piece(w, 1, &arrow) && arrow.anchored && arrow.tmp);
+
+    w->players[0].x = 2000 * SUBCELL;
+    Input idle = {.radius = 1};
+    for (int tick = 0; tick < GRACE; ++tick)
+        step(w, idle);
+    assert(rigid_stats(w).bodies == 2);
+    step(w, idle);
+    assert(w->transfers.removed == arrow.pixels);
+    assert(rigid_stats(w).bodies == 1 && rigid_piece(w, 0, &tree) && !tree.tmp);
+    assert(rigid_at(w, 38, 55) == AIR);
+    w->players[0].x = 30 * SUBCELL;
+    step(w, idle);
+    assert(rigid_stats(w).bodies == 1);
+    close_room(w);
+}
+
+static void temporary_limit(void) {
+    World *w = room(30, 50, true);
+    for (int y = 50; y <= 60; ++y)
+        sim_write(w, 41, y, ROCK);
+    assert(rigid_spawn(w, (Input){100, 100, SPAWN_FIR, 1, 1, 0}));
+    Input in = shot(79, 55, false);
+    for (int i = 0; i < TMP_PROP_LIMIT; ++i) {
+        step(w, in);
+        ++in.action;
+    }
+    PieceInfo first, last, tree;
+    assert(rigid_stats(w).bodies == TMP_PROP_LIMIT + 1);
+    assert(rigid_piece(w, 1, &first) && first.tmp && first.anchored);
+    assert(rigid_piece(w, TMP_PROP_LIMIT, &last) && last.id == first.id + TMP_PROP_LIMIT - 1);
+
+    World *peer = restore(w);
+    bool kept_oldest = false, evicted_oldest = false;
+    for (int i = 0; i < 8; ++i) {
+        PieceInfo oldest, outside;
+        assert(rigid_piece(w, 1, &oldest));
+        assert(rigid_piece(w, TMP_PROP_EVICTION_CHOICES + 1, &outside));
+        unsigned new_id = last.id + 1;
+        step(w, in);
+        step(peer, in);
+        ++in.action;
+        assert(peer->digest == w->digest && w->transfers.removed == first.pixels);
+        assert(rigid_stats(w).bodies == TMP_PROP_LIMIT + 1);
+        assert(rigid_piece(w, 0, &tree) && !tree.tmp);
+        assert(rigid_piece(w, TMP_PROP_LIMIT, &last) && last.id == new_id);
+        PieceInfo remaining;
+        assert(rigid_piece(w, TMP_PROP_EVICTION_CHOICES, &remaining) && remaining.id == outside.id);
+        assert(rigid_piece(w, 1, &remaining));
+        kept_oldest |= remaining.id == oldest.id;
+        evicted_oldest |= remaining.id != oldest.id;
+    }
+    assert(kept_oldest && evicted_oldest);
+    close_room(peer);
+
+    // A younger prop in another grid uses the same cap and eviction pool.
+    World *other = room(30, 50, false);
+    sim_write(other, 41, 55, ROCK);
+    step(other, shot(79, 55, false));
+    World *worlds[] = {w, other};
+    PieceInfo outside;
+    assert(rigid_piece(w, TMP_PROP_EVICTION_CHOICES + 1, &outside));
+    assert(rigid_limit_tmp(worlds, 2, sim_mix(w->seed, w->tick)));
+    assert(rigid_stats(w).bodies == TMP_PROP_LIMIT && rigid_stats(other).bodies == 1);
+    PieceInfo next;
+    assert(rigid_piece(w, TMP_PROP_EVICTION_CHOICES, &next) && next.id == outside.id);
+    close_room(other);
     close_room(w);
 }
 
@@ -254,7 +330,7 @@ static void move_window(void) {
     w->tick = 1;
     sim_write(w, 150 - TILE, 55, ROCK);
     assert(rigid_reload(w, &store));
-    rigid_discard_flights(&store);
+    rigid_discard_transients(&store);
     step(w, (Input){0});
     PieceInfo pinned;
     assert(rigid_piece(w, 0, &pinned) && pinned.anchored);
@@ -271,7 +347,10 @@ static void move_window(void) {
     assert(rigid_piece(w, 0, &after) && after.anchored && after.x == pinned.x - TILE);
     sim_write(w, 150 - 2 * TILE, 55, AIR);
     step(w, (Input){0});
-    assert(rigid_piece(w, 0, &after) && !after.anchored);
+    assert(rigid_piece(w, 0, &after) && !after.anchored && after.tmp);
+    assert(rigid_unload(w, &store));
+    rigid_discard_transients(&store);
+    assert(rigid_reload(w, &store) && !w->rigid);
     rigid_discard(&store);
     close_room(w);
 }
@@ -306,6 +385,8 @@ int main(void) {
     anchor(GRAIN, false);
     burn_wood();
     active_edge();
+    landed_arrow_expires();
+    temporary_limit();
     ballistics();
     move_window();
     shot_spread();

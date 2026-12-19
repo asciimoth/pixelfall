@@ -1,6 +1,7 @@
 #include "regions.h"
 #include "checkpoint.h"
 #include "player.h"
+#include "rigid.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -437,8 +438,17 @@ bool regions_step(Session *s, const Frame *frame, bool full_scan) {
     footprint(s, tick);
     if (!drains(s, tick))
         return false;
+    World *active_rooms[PLAYERS];
+    int rooms = 0;
     for (Page *p = r->pages; p; p = p->next) {
         if (tick > p->until) {
+            if (p->world) {
+                unsigned removed = p->world->transfers.removed;
+                if (!rigid_expire_tmp(p->world, &(TileSet){0}))
+                    return false;
+                if (p->world->transfers.removed != removed)
+                    sim_commit(p->world, false);
+            }
             if (!r->resident && p->world) {
                 if (!store(p))
                     return false;
@@ -465,6 +475,8 @@ bool regions_step(Session *s, const Frame *frame, bool full_scan) {
         }
         if (!sim_step_station(w, &local, full_scan, external))
             return false;
+        if (p->room)
+            active_rooms[rooms++] = w;
         if (!p->room) {
             for (int x = 0; x < STATION_W; ++x) {
                 if (!p->incoming[x])
@@ -498,7 +510,7 @@ bool regions_step(Session *s, const Frame *frame, bool full_scan) {
         r->stats.landed += w->transfers.landed;
         r->stats.spills += w->transfers.spills;
     }
-    if (!walk(s, frame))
+    if (!rigid_limit_tmp(active_rooms, rooms, sim_mix(s->world.seed, tick)) || !walk(s, frame))
         return false;
     r->frame = *frame;
     s->world.tick = tick;

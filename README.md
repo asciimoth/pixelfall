@@ -239,6 +239,11 @@ trunk. Any wood still connected to the original bottom row stays fixed, even if
 you dig away the ground. The severed top falls as a separate background prop.
 Grab it with the **middle mouse button** to swing or throw it.
 
+Severed fir pieces and arrows that have hit something are temporary props. They
+disappear when they leave the active area. The world keeps at most 64 temporary
+props. When a new one exceeds the limit, one of the five oldest is picked at
+random and removed.
+
 ## Share the room
 
 Build with `make build` on each machine using the same revision. The host runs
@@ -364,7 +369,7 @@ jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
 Use the same build for all players and for replay. The game uses rules revision
-**65**. Recordings from earlier revisions require the matching build. Playback
+**67**. Recordings from earlier revisions require the matching build. Playback
 automatically selects the recorded scene and chunk loading speed. Playback is
 read-only. The camera follows the first active player, including in games
 recorded by a headless host. **F3** toggles the metrics and **Esc** exits.

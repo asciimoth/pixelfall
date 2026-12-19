@@ -42,6 +42,7 @@ typedef struct SharedArt {
 
 typedef struct {
     b2BodyId body;
+    uint64_t tmp_since; // Nonzero birth tick for a temporary prop.
     unsigned id, revision, pixels;
     int width, height;
     int anchor; // Terrain's row-major cell + 1. Negative when the pixel has been replaced.
@@ -1430,6 +1431,8 @@ static bool fracture(World *w, int index) {
         child->volume = share / surviving;
         share %= surviving;
         child->id = k == keeper ? p->id : ++s->next;
+        if (p->tmp_since || (child->texture == TEXTURE_FIR && !anchored(child)))
+            child->tmp_since = k == keeper && p->tmp_since ? p->tmp_since : w->tick;
         child->revision = p->revision + 1;
         create(r, child, pose, b2Vec2_zero, omega);
         // Sample v + omega cross offset at the new center of mass.
@@ -1738,6 +1741,28 @@ void rigid_begin(World *w) {
     w->rigid->stats = (RigidStats){0};
 }
 
+static void discard_piece(World *w, int index) {
+    Rigid *r = w->rigid;
+    Piece *p = r->pieces[index];
+    for (int slot = 0; slot < PLAYERS; ++slot)
+        if (r->state.grips[slot].id == p->id)
+            r->state.grips[slot] = (Grip){0};
+    w->transfers.removed += p->pixels + p->volume;
+    b2DestroyBody(p->body);
+    free_piece(r, p);
+    r->pieces[index] = NULL;
+}
+
+static bool compact_pieces(Rigid *r) {
+    int kept = 0;
+    for (int i = 0; i < r->state.count; ++i)
+        if (r->pieces[i])
+            r->pieces[kept++] = r->pieces[i];
+    bool removed = kept < r->state.count;
+    r->state.count = kept;
+    return removed;
+}
+
 static bool repair(World *w, enum RasterPass pass, int cleanup_budget) {
     Rigid *r = w->rigid;
     State *s = &r->state;
@@ -1746,26 +1771,14 @@ static bool repair(World *w, enum RasterPass pass, int cleanup_budget) {
     for (int i = 0; i < original; ++i)
         if (r->pieces[i]->dirty && !fracture(w, i))
             return false;
-    int kept = 0;
-    for (int i = 0; i < s->count; ++i) {
+    for (int i = 0; cleanup_budget && i < s->count; ++i) {
         Piece *p = r->pieces[i];
-        if (!p)
-            continue;
-        if (cleanup_budget && p->pixels <= CLEANUP_MAX_PIXELS && b2Body_IsEnabled(p->body)) {
+        if (p && p->pixels <= CLEANUP_MAX_PIXELS && b2Body_IsEnabled(p->body)) {
             --cleanup_budget;
-            for (int slot = 0; slot < PLAYERS; ++slot)
-                if (s->grips[slot].id == p->id)
-                    s->grips[slot] = (Grip){0};
-            w->transfers.removed += p->pixels + p->volume;
-            b2DestroyBody(p->body);
-            free_piece(r, p);
-            continue;
+            discard_piece(w, i);
         }
-        if (i != kept)
-            r->pieces[kept] = p;
-        ++kept;
     }
-    s->count = kept;
+    compact_pieces(r);
     r->stats.build_ms += b2GetMilliseconds(start);
     stamp(w, pass);
     return true;
@@ -2258,6 +2271,96 @@ static bool contacts(World *w, bool collect_hits) {
                 p->strikes[slot].pixel = contact_pixel(p, anchor);
             }
             out->contacts = h;
+        }
+    }
+    return true;
+}
+
+static bool restamp_after_removal(World *w) {
+    for (int i = 0; i < TILE_WORDS; ++i)
+        w->last_props.words[i] |= w->prop_tiles.words[i];
+    stamp(w, RESTORE);
+    return contacts(w, false);
+}
+
+static bool tmp_in_area(const World *w, const Piece *p, const TileSet *active) {
+    b2WorldTransform pose = b2Body_GetTransform(p->body);
+    for (int local = 0; local < p->width * p->height; ++local) {
+        if (!p->mask[local])
+            continue;
+        b2Pos point = b2TransformWorldPoint(pose, local_center(p, local));
+        int x = (int)floorf(point.x * SCALE), y = (int)floorf(point.y * SCALE);
+        if ((unsigned)x < ROOM_W && (unsigned)y < ROOM_H) {
+            int tile = sim_tile(x, y);
+            if (sim_marked(active, tile) && !w->activity.wait[tile] &&
+                !sim_marked(&w->excluded, tile))
+                return true;
+        }
+    }
+    return false;
+}
+
+bool rigid_expire_tmp(World *w, const TileSet *active) {
+    Rigid *r = w->rigid;
+    if (!r)
+        return true;
+    for (int i = 0; i < r->state.count; ++i) {
+        Piece *p = r->pieces[i];
+        if (p->tmp_since && !tmp_in_area(w, p, active))
+            discard_piece(w, i);
+    }
+    return !compact_pieces(r) || restamp_after_removal(w);
+}
+
+bool rigid_limit_tmp(World *const worlds[], int count, uint64_t seed) {
+    int total = 0;
+    for (int j = 0; j < count; ++j) {
+        const Rigid *r = worlds[j]->rigid;
+        if (r)
+            for (int i = 0; i < r->state.count; ++i)
+                total += r->pieces[i]->tmp_since != 0;
+    }
+    if (total <= TMP_PROP_LIMIT)
+        return true;
+    _Static_assert(TMP_PROP_EVICTION_CHOICES <= TMP_PROP_LIMIT, "enough props to choose from");
+    typedef struct {
+        World *world;
+        int index;
+        uint64_t age;
+    } Candidate;
+    for (; total > TMP_PROP_LIMIT; --total) {
+        Candidate oldest[TMP_PROP_EVICTION_CHOICES] = {0};
+        // Equal ages are ordered by grid and then by ascending local ID.
+        for (int j = 0; j < count; ++j) {
+            World *w = worlds[j];
+            const Rigid *r = w->rigid;
+            if (!r)
+                continue;
+            for (int i = 0; i < r->state.count; ++i) {
+                const Piece *p = r->pieces[i];
+                if (!p || !p->tmp_since)
+                    continue;
+                uint64_t age = w->tick - p->tmp_since;
+                int slot = TMP_PROP_EVICTION_CHOICES - 1;
+                if (oldest[slot].world && age <= oldest[slot].age)
+                    continue;
+                while (slot > 0 && (!oldest[slot - 1].world || age > oldest[slot - 1].age)) {
+                    oldest[slot] = oldest[slot - 1];
+                    --slot;
+                }
+                oldest[slot] = (Candidate){w, i, age};
+            }
+        }
+        Candidate victim = oldest[sim_random_word(seed, total) % TMP_PROP_EVICTION_CHOICES];
+        assert(victim.world);
+        discard_piece(victim.world, victim.index);
+    }
+    for (int j = 0; j < count; ++j) {
+        World *w = worlds[j];
+        if (w->rigid && compact_pieces(w->rigid)) {
+            if (!restamp_after_removal(w))
+                return false;
+            sim_commit(w, false);
         }
     }
     return true;
@@ -2901,6 +3004,7 @@ static bool land_arrow(World *w, b2WorldTransform pose, int x, int y, bool fixed
                                         .texture = TEXTURE_ARROW});
     if (!p)
         return false;
+    p->tmp_since = w->tick;
     if (fixed) {
         p->anchor = y * ROOM_W + x + 1;
         sim_mark(&w->rigid->anchor_tiles, sim_tile(x, y));
@@ -3092,6 +3196,7 @@ bool rigid_piece(const World *w, int index, PieceInfo *info) {
                         b2Body_IsAwake(p->body),
                         p->background,
                         anchored(p),
+                        p->tmp_since != 0,
                         p->liquid,
                         p->volume};
     return true;
@@ -3138,6 +3243,8 @@ RigidStats rigid_stats(const World *w) {
             hash = sim_mix(hash, p->liquid | (p->volume << 8));
         if (p->anchor)
             hash = sim_mix(hash, p->anchor);
+        if (p->tmp_since)
+            hash = sim_mix(hash, p->tmp_since);
         for (int j = 0; j < p->width * p->height; ++j) {
             hash = sim_mix(hash, p->mask[j]);
             stats.burning += p->mask[j] >= FIRE;
@@ -3301,6 +3408,9 @@ enum {
     GRIP_BYTES = 10,
     DROP_BYTES = 16,
     PIECE_HEADER = 49,
+    PIECE_BACKGROUND = 1,
+    PIECE_TMP = 2,
+    TMP_TICK_BYTES = 8,
     STATE_BYTES = STATE_HEADER + PLAYERS * (GRIP_BYTES + 8) + TILES * TILE_BYTES
 };
 
@@ -3308,7 +3418,8 @@ static size_t state_size(const Rigid *r) {
     size_t size = STATE_BYTES + r->state.drops.count * DROP_BYTES + r->state.arrows * ARROW_BYTES;
     for (int i = 0; i < r->state.count; ++i) {
         const Piece *p = r->pieces[i];
-        size_t bytes = PIECE_HEADER + p->width * p->height + art_size(p);
+        size_t bytes =
+            PIECE_HEADER + p->width * p->height + art_size(p) + (p->tmp_since ? TMP_TICK_BYTES : 0);
         if (bytes > SIZE_MAX - size)
             return 0;
         size += bytes;
@@ -3386,7 +3497,7 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         frame_put(data + 20, (int64_t)p->torque - INT32_MIN, 4);
         data[24] = p->width;
         data[25] = p->height;
-        data[26] = p->background;
+        data[26] = (p->background ? PIECE_BACKGROUND : 0) | (p->tmp_since ? PIECE_TMP : 0);
         data[27] = p->texture;
         frame_put(data + 28, art_size(p), 2);
         // Type-specific byte. Bombs have a timer and barrels have a liquid.
@@ -3400,6 +3511,10 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         int bytes = p->width * p->height + art_size(p);
         memcpy(data + PIECE_HEADER, p->mask, bytes);
         data += PIECE_HEADER + bytes;
+        if (p->tmp_since) {
+            frame_put(data, p->tmp_since, TMP_TICK_BYTES);
+            data += TMP_TICK_BYTES;
+        }
     }
     return true;
 }
@@ -3473,15 +3588,15 @@ static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsign
                  .torque = (int64_t)frame_get(data + 20, 4) + INT32_MIN,
                  .width = data[24],
                  .height = data[25],
-                 .background = data[26],
+                 .background = (data[26] & PIECE_BACKGROUND) != 0,
                  .texture = data[27],
                  .painted = frame_get(data + 28, 2) != 0,
                  .liquid = data[27] == TEXTURE_BOMB ? AIR : data[30],
                  .fuse = data[27] == TEXTURE_BOMB ? data[30] : 0,
                  .volume = frame_get(data + 31, 2)};
     uint64_t anchor = frame_get(data + 45, 4);
-    if (p->id <= previous || p->id > last || data[26] > 1 || data[27] > TEXTURE_ARROW ||
-        (anchor && (anchor > CELLS || p->texture != TEXTURE_ARROW)))
+    if (p->id <= previous || p->id > last || data[26] & ~(PIECE_BACKGROUND | PIECE_TMP) ||
+        data[27] > TEXTURE_ARROW || (anchor && (anchor > CELLS || p->texture != TEXTURE_ARROW)))
         return false;
     p->anchor = anchor;
     int area = p->width * p->height;
@@ -3608,7 +3723,14 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops, in
             if (!sim_is_solid(c) && c != GRAIN)
                 return false;
         }
+        bool tmp = data[26] & PIECE_TMP;
         data += PIECE_HEADER + p->width * p->height + art_size(p);
+        if (tmp) {
+            p->tmp_since = frame_get(data, TMP_TICK_BYTES);
+            if (!p->tmp_since || p->tmp_since > w->tick)
+                return false;
+            data += TMP_TICK_BYTES;
+        }
         previous_id = p->id;
         // Box2D clears user data on load. Mark each body during this pass
         // so two pieces cannot claim it, even when their poses coincide.
@@ -3670,7 +3792,8 @@ bool rigid_decode(World *w, const uint8_t *data, size_t size) {
             return false;
         int width = data[base + 24], height = data[base + 25];
         size_t art = frame_get(data + base + 28, 2);
-        size_t bytes = PIECE_HEADER + width * height + art;
+        size_t bytes = PIECE_HEADER + width * height + art +
+                       (data[base + 26] & PIECE_TMP ? TMP_TICK_BYTES : 0);
         if (!valid_dimensions(width, height, data[base + 27]) || art > (size_t)(width * height) ||
             bytes >= size - base)
             return false;
@@ -3890,16 +4013,27 @@ bool rigid_reload(World *w, RigidStore *store) {
     return true;
 }
 
-void rigid_discard_flights(RigidStore *store) {
+void rigid_discard_transients(RigidStore *store) {
     while (store->arrows) {
         MovingArrow *item = store->arrows;
         store->arrows = item->next;
         free(item);
     }
+    FrozenPiece **link = &store->pieces;
+    while (*link) {
+        FrozenPiece *item = *link;
+        if (item->piece->tmp_since) {
+            *link = item->next;
+            free(item->piece);
+            free(item);
+        } else {
+            link = &item->next;
+        }
+    }
 }
 
 void rigid_discard(RigidStore *store) {
-    rigid_discard_flights(store);
+    rigid_discard_transients(store);
     while (store->pieces) {
         FrozenPiece *item = store->pieces;
         store->pieces = item->next;
