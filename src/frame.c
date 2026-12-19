@@ -79,8 +79,10 @@ size_t frame_encode(uint8_t *dst, size_t capacity, const Frame *frame) {
     // Bit 7 selects wide coordinates for the entire frame.
     size_t stride = INPUT_BYTES;
     for (int i = 0; i < PLAYERS; ++i)
-        if (!local_coordinates(frame->slots[i]))
+        if (!local_coordinates(frame->slots[i])) {
             stride = WORLD_INPUT_BYTES;
+            break;
+        }
     dst[8] = stride == WORLD_INPUT_BYTES ? WIDE : 0;
     size_t used = 9;
     for (int i = 0; i < PLAYERS; ++i) {

@@ -3,7 +3,6 @@
 #include "rigid.h"
 
 #include <stdlib.h>
-#include <string.h>
 
 static int local_tile(const World *w, int col, int row) {
     int x = col - w->origin.x / TILE, y = row - w->origin.y / TILE;

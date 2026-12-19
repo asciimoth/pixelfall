@@ -5,7 +5,6 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <stdlib.h>
-#include <string.h>
 #include <zstd.h>
 
 enum Channel { CONTROL, INPUT, CHANNELS };
@@ -131,7 +130,6 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     if (net->crop) {
         if (!s->regions)
             return false;
-        base->station = true;
         regions_draw(s, net->crop, slot);
         view = net->crop;
     } else {
@@ -243,8 +241,10 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
             return;
         }
         net->limits[slot] = stop;
-        net->streams[slot] = calloc(1, sizeof(StreamView));
-        if (!net->streams[slot] || !send_window(net, s, slot, false)) {
+        StreamView *base = net->streams[slot] = calloc(1, sizeof *base);
+        if (base)
+            base->station = net->crop != NULL;
+        if (!base || !send_window(net, s, slot, false)) {
             release_slot(net, s, slot);
             enet_peer_disconnect_now(peer, NO_VIEW);
             return;
