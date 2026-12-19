@@ -8,7 +8,8 @@
 bool frontier_open(Session *s);
 void frontier_close(Session *s);
 // Step one decoded frame. On allocation or simulation failure stop and close.
-bool frontier_step(Session *s, const Frame *frame);
+// Poll through the current tick in live play. Replay consumes exactly the recorded batches.
+bool frontier_step(Session *s, const Frame *frame, uint64_t through, bool poll);
 // Borrow the grid and latest published view for a slot until the next tick.
 World *frontier_world(const Session *s, int slot);
 const Snapshot *frontier_view(const Session *s, int slot);

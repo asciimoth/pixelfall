@@ -8,7 +8,7 @@
 // The caller retries a discrete action with fresh movement until it sees the
 // verified frame. Changing direction during that wait must not stall the peer.
 static void retry_movement(Session *host, TestStream *peer) {
-    session_init(host, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
     Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
     assert(session_input(host, 1, toggle));
     for (int t = 1; t <= 6; ++t) {
@@ -31,7 +31,7 @@ int main(void) {
     retry_movement(host, peer);
     session_close(host);
     memset(peer, 0, sizeof *peer);
-    session_init(host, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
     Input cut = {260, SURFACE_Y + 128, CUT, 1, 1, 0};
     assert(!session_input(host, -1, cut));
     assert(!session_input(host, PLAYERS, cut));

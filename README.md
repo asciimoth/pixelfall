@@ -88,12 +88,12 @@ still see and edit across the boundary, including painting and grabbing props.
 Water and moving props stop at the boundary until the grids reunite. A new prop
 must fit entirely on one side.
 
-The host keeps a pristine copy of the starting map and loads 64 × 64 chunks
-ahead of players. Look for a large wooden boat in the left catch basin below
-spawn, another boat under the bridge, a fir on the bridge, barrels by the quarry
-and cistern, a box on the marsh walkway and another fir on the eastern island.
-They appear as their chunks load. Your changes persist when you leave and
-return.
+A background map worker loads 64 × 64 chunks ahead of players. Play continues
+while it prepares terrain. A single request can bring in an entire structure.
+Look for a large wooden boat in the left catch basin below spawn, another boat
+under the bridge, a fir on the bridge, barrels by the quarry and cistern, a box
+on the marsh walkway and another fir on the eastern island. They appear as their
+chunks load. Your changes persist when you leave and return.
 
 Start with `make run ARGS="--slow-chunks"`, then run `make run` in another
 terminal to see late arrivals as the second player. The first window sets the
@@ -371,10 +371,10 @@ jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
 
 Use the same build for all players and for replay. The game uses rules revision
-**67**. Recordings from earlier revisions require the matching build. Playback
-automatically selects the recorded scene and chunk loading speed. Playback is
-read-only. The camera follows the first active player, including in games
-recorded by a headless host. **F3** toggles the metrics and **Esc** exits.
+**70**. Recordings from earlier revisions require the matching build. Playback
+automatically selects the recorded scene and reproduces chunk arrival times.
+Playback is read-only. The camera follows the first active player, including in
+games recorded by a headless host. **F3** toggles the metrics and **Esc** exits.
 Replay stops at the first mismatch. Add `--headless` to check a replay at full
 speed without a display.
 
@@ -408,16 +408,16 @@ hooks, and runs these tests without a physical display or GPU.
 
 - `make test-unit` covers frame bytes, material movement and reactions, tile
   seams, movement, digging, oil chains, input ordering, replay and the
-  hourglass. Map tests cover prefetching, slow arrivals, blocked seams, prop
-  spawning, collision recovery and restoring pending loads. Frontier tests cover
-  signed coordinates, edits across splits, returning to an evicted chunk and
-  replay through a split and reunion. Stream tests compare live materials,
-  textures, collision and picking masks, avatars, kicks and grips against the
-  host. They cover the five-player gate release, beam fracture, prop tools,
-  vertical flight, the cistern trip, eviction, prediction, skipped views and
-  malformed updates. Local checkpoint tests cover sleeping, held and burning
-  props. The solver tests compare 5,000 ticks after restoring a sleeping stack
-  and a breaking beam.
+  hourglass. Map tests cover queue overflow, large batches, prefetching, slow
+  arrivals, blocked seams, prop spawning, collision recovery and restoring
+  pending loads. Frontier tests cover signed coordinates, edits across splits,
+  returning to an evicted chunk and replay through a split and reunion. Stream
+  tests compare live materials, textures, collision and picking masks, avatars,
+  kicks and grips against the host. They cover the five-player gate release,
+  beam fracture, prop tools, vertical flight, the cistern trip, eviction,
+  prediction, skipped views and malformed updates. Local checkpoint tests cover
+  sleeping, held and burning props. The solver tests compare 5,000 ticks after
+  restoring a sleeping stack and a breaking beam.
 - `make test-network` checks spectators, reconnects, late joins during a burn, a
   stalled viewer, bounded queues and final view delivery. It runs four clients
   over [simulated Wi-Fi](#simulate-wi-fi) and checks each player's actions

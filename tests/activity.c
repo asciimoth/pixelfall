@@ -46,8 +46,8 @@ static void join(Session *s, Session *peer) {
 // A single activation even under overlapping players. Leave one at the gate,
 // move one away, and restore a peer partway through the grace period.
 static void split(Session *s, Session *peer) {
-    session_init(s, ROOM_SEED);
-    session_init(peer, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
+    assert(session_init(peer, ROOM_SEED));
     World *w = &s->world;
     sim_write(w, 160, 210, NEW_FIRE);
     advance(s, NULL, true);
@@ -84,15 +84,15 @@ static void split(Session *s, Session *peer) {
     advance(s, peer, true);
     assert(!active(w, 2800, 20));
     assert(active(w, 160, 210));
-    rigid_close(w);
-    rigid_close(&peer->world);
+    session_close(s);
+    session_close(peer);
 }
 
 // Freeze the entire far scene at tick zero, including a queued explosion,
 // a burning moving prop, a falling grain and a drop from a player hit.
 static void freeze(Session *s, Session *peer, bool vertical) {
-    session_init_room(s, ROOM_SEED, false, RESIDENT);
-    session_init(peer, ROOM_SEED);
+    assert(session_init_room(s, ROOM_SEED, false, RESIDENT));
+    assert(session_init(peer, ROOM_SEED));
     World *w = &s->world;
     hover(&w->players[1], 2800);
     if (vertical) {
@@ -127,8 +127,8 @@ static void freeze(Session *s, Session *peer, bool vertical) {
     assert(rigid_piece(w, 0, &paused) && paused.y > start.y && paused.sine != start.sine);
     for (int i = 0; i < 12; ++i)
         advance(s, peer, true);
-    rigid_close(w);
-    rigid_close(&peer->world);
+    session_close(s);
+    session_close(peer);
 }
 
 // A closed edge holds the last water unit. Reopening it wakes settled
@@ -211,8 +211,8 @@ static void paint_asleep(World *w, World *plain) {
 // Tall stationary trees must not form a chain of overlapping fall zones
 // that wakes every tile. Only the cut tree needs room for its crown to fall.
 static void forest(Session *s, Session *peer) {
-    session_init_room(s, ROOM_SEED, false, RESIDENT);
-    session_init(peer, ROOM_SEED);
+    assert(session_init_room(s, ROOM_SEED, false, RESIDENT));
+    assert(session_init(peer, ROOM_SEED));
     World *w = &s->world;
     hover(&w->players[0], 306);
     int edge = VIEW_W + GUARD * TILE;
@@ -238,15 +238,15 @@ static void forest(Session *s, Session *peer) {
     PieceInfo crown;
     assert(rigid_piece(w, trees, &crown) && !crown.anchored && crown.vy > 0);
     advance(s, peer, false);
-    rigid_close(w);
-    rigid_close(&peer->world);
+    session_close(s);
+    session_close(peer);
 }
 
 // Two players at the same x coordinate leave a sleeping band between them.
 // Restore halfway through the upper player's grace period, then return.
 static void vertical_split(Session *s, Session *peer) {
-    session_init_room(s, ROOM_SEED, false, RESIDENT);
-    session_init(peer, ROOM_SEED);
+    assert(session_init_room(s, ROOM_SEED, false, RESIDENT));
+    assert(session_init(peer, ROOM_SEED));
     World *w = &s->world;
     hover(&w->players[0], 3157);
     hover(&w->players[1], 3157);
@@ -273,8 +273,8 @@ static void vertical_split(Session *s, Session *peer) {
     w->players[0].y = peer->world.players[0].y = 550 * SUBCELL;
     advance(s, peer, true);
     assert(sim_at(w, 3160, 550) == NEW_FIRE - 1);
-    rigid_close(w);
-    rigid_close(&peer->world);
+    session_close(s);
+    session_close(peer);
 }
 
 // Gravity must stop on a closed horizontal seam. Reopening the row wakes a

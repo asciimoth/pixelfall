@@ -59,7 +59,7 @@ static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
 static void beam(StreamView *base, StreamView *client, uint8_t *data) {
     Session *host = calloc(1, sizeof *host);
     assert(host);
-    session_init(host, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
     assert(session_beam(host));
     for (int i = 0; i <= 180; ++i) {
         if (i)
@@ -73,7 +73,7 @@ static void beam(StreamView *base, StreamView *client, uint8_t *data) {
         assert(client->state.accepted == action && client->state.sample == (unsigned)i);
         check_tiles(client, v);
     }
-    rigid_close(&host->world);
+    session_close(host);
     free(host);
 }
 

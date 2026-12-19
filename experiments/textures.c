@@ -20,7 +20,7 @@ static Input barrel(int i, Tool tool) {
 
 // Shelves keep every barrel within reach of the same deterministic edits.
 static void setup(Session *s, Scene scene) {
-    session_init(s, ROOM_SEED);
+    session_init_room(s, ROOM_SEED, false, RESIDENT);
     World *w = &s->world;
     memset(w->cells, scene < BARRELS ? ROCK : AIR, CELLS);
     if (!sim_restore(w, ROOM_SEED, 0))
@@ -96,8 +96,7 @@ static void run(Session *s, Session *peer, Scene scene, const char *name) {
     clock_t start = clock();
     uint8_t *data = session_checkpoint(s, &size);
     double save_ms = (clock() - start) * 1000.0 / CLOCKS_PER_SEC;
-    session_init(peer, ROOM_SEED);
-    if (!data || !session_join(peer, data, size))
+    if (!data || !session_init(peer, ROOM_SEED) || !session_join(peer, data, size))
         exit(EXIT_FAILURE);
     const Snapshot *host_view = session_view(s, UINT64_MAX);
     const Snapshot *peer_view = session_view(peer, UINT64_MAX);

@@ -35,7 +35,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 68;
+    uint64_t hash = 70;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -133,22 +133,18 @@ bool sim_restore(World *w, uint64_t seed, uint64_t tick) {
 bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
     if (activity.mode > SLOW_CHUNKS || (!activity.limited && activity.mode != RESIDENT))
         return false;
-    for (int i = 0; i < TILES; ++i) {
-        unsigned wait = activity.wait[i];
+    for (int i = 0; i < TILES; ++i)
         if (activity.remaining[i] > (activity.limited ? GRACE + 1 : 0) ||
-            (wait &&
-             (activity.mode == RESIDENT ||
-              (wait != COLD && wait > (activity.mode == SLOW_CHUNKS ? SLOW_MAX : LOAD_TICKS)))))
+            (activity.wait[i] && activity.mode == RESIDENT))
             return false;
-    }
     w->endless = false;
-    w->shared_source = NULL;
+    w->map = NULL;
+    w->map_tick = 0;
+    memset(w->incoming, 0, sizeof w->incoming);
     w->resolved_props = 0;
     w->origin = (Origin){0};
     w->excluded = (TileSet){0};
     w->activity = activity;
-    if (activity.mode != RESIDENT)
-        map_build(&w->source, false);
     w->redraw = (TileSet){0};
     w->visits = (ScratchBlocks){0};
     memset(w->visited, 0, sizeof w->visited);
@@ -178,7 +174,7 @@ bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
                 work_add(&w->stain_rows[t], i / TILE);
         }
     sim_commit(w, true);
-    return true;
+    return map_resume(w);
 }
 
 void sim_rebuild(World *w) {
@@ -289,41 +285,36 @@ void sim_ignite_fuel(World *w, int x, int y) {
         change(w, x, y, c == WOOD ? NEW_FIRE : FUSE);
 }
 
-static void init(World *w, uint64_t seed, LoadMode mode, bool station) {
-    memset(w, 0, offsetof(World, source));
+void sim_close(World *w) {
+    map_close(w);
+    rigid_close(w);
+}
+
+static bool init(World *w, uint64_t seed, LoadMode mode, bool station) {
+    memset(w, 0, offsetof(World, component));
     w->seed = seed;
     w->activity.limited = !station;
     w->activity.mode = mode;
-    map_build(&w->source, station);
-    // Start with the western tanks and their approaches ready for play.
-    // The slow mode keeps only the tanks so misses are visible immediately.
-    TileSet start = {0};
-    if (mode == SLOW_CHUNKS)
-        sim_include(&start, sim_rect(192, SURFACE_Y, 639, SURFACE_Y + 191));
-    else
-        sim_include(&start, sim_rect(0, 0, VIEW_W + (GUARD + 1) * TILE - 1,
-                                     SURFACE_Y + VIEW_H + GUARD * TILE - 1));
+    if (!map_start(w, station))
+        return false;
     for (int t = 0; t < TILES; ++t) {
-        if (mode != RESIDENT && !sim_marked(&start, t)) {
-            w->activity.wait[t] = COLD;
+        if (w->activity.wait[t])
             continue;
-        }
-        memcpy(w->cells[t], w->source.cells[t], TILE * TILE);
-        memcpy(w->wall[t], w->source.wall[t], TILE * TILE);
         for (int i = 0; i < TILE * TILE; ++i)
             count(&w->tiles[t], i / TILE, i % TILE, w->cells[t][i], 1);
     }
     for (int y = 0; y < ROOM_H; ++y)
         w->dirty[y] = (DirtySpan){0, ROOM_W};
     sim_commit(w, true);
+    return true;
 }
 
 void sim_init_station(World *w, uint64_t seed) {
     init(w, seed, RESIDENT, true);
 }
 
-void sim_init_room(World *w, uint64_t seed, LoadMode mode) {
-    init(w, seed, mode, false);
+bool sim_init_room(World *w, uint64_t seed, LoadMode mode) {
+    return init(w, seed, mode, false);
 }
 
 void sim_init(World *w, uint64_t seed) {
@@ -1263,6 +1254,9 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
               sim_brush_reaches(in.tool, in.x, in.y)))
             return false;
     }
+    if (!w->endless && w->activity.mode != RESIDENT &&
+        (!map_submit(&w, 1) || !map_receive(&w, 1, frame->tick, false, NULL, NULL)))
+        return false;
     uint16_t damage[PLAYERS];
     for (int i = 0; i < PLAYERS; ++i)
         damage[i] = w->players[i].damage;

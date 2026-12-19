@@ -10,6 +10,7 @@ enum { DELAY = 2, RECORD_BYTES = 1 + FRAME_BYTES + 8, KICK_POSE_TICKS = 8 };
 // A length-prefixed frame followed by its expected post-step digest.
 typedef struct {
     uint64_t tick;
+    uint64_t map_tick; // Last accepted map completion for signed world replay.
     uint8_t bytes[RECORD_BYTES];
 } Record;
 
@@ -65,6 +66,7 @@ typedef struct {
     struct Frontier *frontier;
     struct Regions *regions;
     bool headless;
+    bool poll_map; // Live signed worlds keep stepping if the map worker falls behind.
     World world;
     Snapshot views[DELAY + 1];
     TileSet pending[DELAY + 1];
@@ -78,13 +80,13 @@ typedef struct {
 void session_capture(const World *world, Snapshot *view, const Snapshot *previous,
                      TileSet *pending);
 
-// Normal and headless sessions default to ON_DEMAND. Release any solvers,
-// extra grids and sleeping chunks with session_close before resetting or freeing s.
+// Release workers, solvers, grids and sleeping chunks before resetting or freeing s.
 void session_close(Session *s);
-void session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode);
-void session_init(Session *s, uint64_t seed);
+// Initialization defaults to ON_DEMAND. False on worker startup failure.
+bool session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode);
+bool session_init(Session *s, uint64_t seed);
 // Skip image publication for local simulation and replay. Only the frame is available.
-void session_init_headless(Session *s, uint64_t seed);
+bool session_init_headless(Session *s, uint64_t seed);
 // Publish a validated world and its completed frame. Reset capture and live controls.
 void session_start(Session *s);
 // Upgrade a fresh room to the solver scene. False if the solver could not start.

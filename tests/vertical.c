@@ -35,7 +35,7 @@ int main(void) {
     assert(s);
     sim_init(&s->world, ROOM_SEED);
     terrain(&s->world);
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     TestStream *links = calloc(3, sizeof *links);
     assert(links);
     assert(session_camera(session_view(s, 0), 0).top == SURFACE_Y);
@@ -70,7 +70,7 @@ int main(void) {
     assert(players[1].grounded && players[1].y == (ROOM_H - 16 - PLAYER_H) * SUBCELL);
     for (int i = 1; i < 3; ++i)
         assert(session_camera(v, i).top + VIEW_H > ROOM_H);
-    rigid_close(&s->world);
+    session_close(s);
     free(links);
     free(s);
     return 0;

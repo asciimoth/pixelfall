@@ -1,6 +1,6 @@
 #include "net_enet.h"
 #include "frontier.h"
-#include "map.h"
+#include "map_worker.h"
 #include "../stream_check.h"
 
 // Exercise the real compressed, ordered channel without client sessions.
@@ -15,7 +15,7 @@ static void follow(Net *host, Session *s, Net *peer) {
 
 static void stalled_viewer(Session *s) {
     Net host, observer, stalled;
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     assert(session_beam(s));
     assert(net_open(&host, NULL, 0, false, false, BEAM_SCRIPT));
     uint16_t port = host.host->address.port;
@@ -48,12 +48,12 @@ static void stalled_viewer(Session *s) {
     net_close(&stalled);
     net_close(&observer);
     net_close(&host);
-    rigid_close(&s->world);
+    session_close(s);
 }
 
 static void reconnect(Session *s) {
     Net host, peer;
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     assert(frontier_open(s));
     // Keep the host far enough east to give the client a separate solver.
     s->world.players[0] =

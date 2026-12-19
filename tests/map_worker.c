@@ -1,0 +1,104 @@
+#include "map_worker.h"
+
+#include <assert.h>
+#include <stdlib.h>
+
+// One slot can request more than a whole grid, including two corners of one
+// structure. The sender can reuse its input as soon as submission returns.
+static void large_batch(MapWorker *worker) {
+    enum { SINGLES = TILES + 17, COUNT = SINGLES + 2 };
+    MapRequest *requests = calloc(COUNT, sizeof *requests);
+    assert(requests);
+    for (int i = 0; i < SINGLES; ++i)
+        requests[i] = (MapRequest){.origin = {ROOM_W + i * TILE, 768}, .age = LOAD_TICKS};
+    requests[SINGLES] = (MapRequest){.origin = {-24 * TILE, 5 * TILE}, .age = LOAD_TICKS};
+    requests[SINGLES + 1] = (MapRequest){.origin = {-15 * TILE, 9 * TILE}, .age = LOAD_TICKS};
+    assert(map_worker_submit(worker, 1, requests, COUNT));
+    free(requests);
+    MapBatch batch;
+    assert(map_worker_receive(worker, true, &batch));
+    assert(batch.tick == 1 && batch.count == SINGLES + 50);
+    for (int i = 0; i < SINGLES; ++i) {
+        const MapChunk *chunk = batch.chunks[i];
+        assert(chunk->origin.x == ROOM_W + i * TILE && chunk->origin.y == 768);
+        assert(chunk->cells[0] == GRAIN && chunk->cells[16 * TILE] == ROCK);
+    }
+    assert(batch.chunks[SINGLES]->origin.x == -24 * TILE);
+    assert(batch.chunks[SINGLES + 49]->origin.x == -15 * TILE);
+    map_worker_dispose(&batch);
+}
+
+static void burst(MapWorker *worker, uint64_t first, int count) {
+    for (int i = 0; i < count; ++i) {
+        MapRequest request = {.origin = {i * TILE, -TILE}, .age = LOAD_TICKS};
+        assert(map_worker_submit(worker, first + i, &request, 1));
+    }
+}
+
+// Interleave local idle acknowledgments with queued replies, including an
+// empty reply already in flight at the start of the idle interval.
+static void idle_intervals(void) {
+    MapWorker *worker = map_worker_open(17, ON_DEMAND);
+    assert(worker);
+    MapRequest request = {.origin = {0, 0}, .age = LOAD_TICKS};
+    MapBatch batch;
+    assert(map_worker_receive(worker, true, &batch) && !batch.tick);
+    assert(map_worker_submit(worker, 40, NULL, 0));
+    assert(map_worker_submit(worker, 41, &request, 1));
+    assert(map_worker_submit(worker, 42, NULL, 0));
+    for (int tick = 40; tick <= 41; ++tick) {
+        assert(map_worker_receive(worker, true, &batch));
+        assert(batch.tick == (uint64_t)tick && batch.count == (size_t)(tick == 41));
+        map_worker_dispose(&batch);
+    }
+    for (int tick = 43; tick <= 300; ++tick)
+        assert(map_worker_submit(worker, tick, NULL, 0));
+    assert(map_worker_submit(worker, 301, &request, 1));
+    for (int tick = 42; tick <= 301; ++tick) {
+        assert(map_worker_receive(worker, true, &batch));
+        assert(batch.tick == (uint64_t)tick && batch.count == (size_t)(tick == 301));
+        map_worker_dispose(&batch);
+    }
+    assert(map_worker_submit(worker, 302, NULL, 0));
+    assert(map_worker_receive(worker, false, &batch) && batch.tick == 302 && !batch.count);
+    assert(map_worker_receive(worker, true, &batch) && !batch.tick);
+    map_worker_close(worker);
+}
+
+int main(void) {
+    idle_intervals();
+    MapWorker *worker = map_worker_open(17, ON_DEMAND);
+    assert(worker);
+    MapBatch batch;
+    assert(map_worker_receive(worker, false, &batch) && !batch.tick);
+    MapRequest invalid = {.origin = {-1, 0}};
+    assert(!map_worker_submit(worker, 1, &invalid, 1));
+    assert(!map_worker_submit(worker, 1, &invalid, SIZE_MAX));
+    assert(!map_worker_submit(worker, 1, NULL, 1));
+    large_batch(worker);
+
+    // Stop draining completions for several ring turns, then consume every
+    // result without another submission. Either producer can have a backlog.
+    enum { COUNT = 1025 };
+    burst(worker, 2, COUNT);
+    for (int i = 0; i < COUNT; ++i) {
+        assert(map_worker_receive(worker, true, &batch));
+        assert(batch.tick == (uint64_t)i + 2 && batch.count == 1);
+        assert(batch.chunks[0]->origin.x == i * TILE);
+        map_worker_dispose(&batch);
+    }
+    assert(map_worker_receive(worker, false, &batch) && !batch.tick);
+    burst(worker, COUNT + 2, COUNT);
+    map_worker_close(worker);
+
+    // Closing with work in flight must leave a fresh worker independent.
+    worker = map_worker_open(17, SLOW_CHUNKS);
+    assert(worker);
+    MapRequest request = {.origin = {-TILE, 640}, .age = LOAD_TICKS};
+    assert(map_worker_submit(worker, 1, &request, 1));
+    assert(map_worker_receive(worker, true, &batch));
+    assert(batch.tick == 1 && !batch.count);
+    map_worker_dispose(&batch);
+    map_worker_close(worker);
+    return 0;
+}

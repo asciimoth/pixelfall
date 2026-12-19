@@ -3,32 +3,28 @@
 
 #include "sim.h"
 
-enum { LOAD_TICKS = 2, SLOW_MIN = 3 * HZ, SLOW_MAX = 4 * HZ };
-_Static_assert(SLOW_MAX < (int)COLD, "load timers must fit below the sentinel");
+struct MapChunk {
+    Origin origin; // Signed tile-aligned cell coordinates.
+    uint8_t cells[TILE * TILE], wall[TILE * TILE];
+    Input prop; // Optional single-tile placement, in tile-local cells.
+};
 
-typedef struct {
-    TileRect bounds;        // Half-open signed tile coordinates.
-    const MapChunk *chunks; // Row-major, borrowed until the next generation call.
-} MapBatch;
-
-// Build the backing image and reset the cache. The station is the regions fixture.
-void map_build(RoomMap *map, bool station);
-// Request a signed, tile-aligned cell origin. The response always includes it.
-// Use map_batch_bounds to route the same response without generating pixels.
-MapBatch map_generate(RoomMap *map, Origin origin);
-TileRect map_batch_bounds(Origin origin);
-static inline bool map_spans_tiles(TileRect bounds) {
-    return bounds.right - bounds.left > 1 || bounds.bottom - bounds.top > 1;
-}
-
-// Select the pristine chunk at a tile-aligned cell origin inside the batch.
-const MapChunk *map_chunk(MapBatch batch, Origin origin);
-// Convert signed tile coordinates to a local tile ID, or -1 if the grid does not own it.
-int map_local_tile(const World *w, int col, int row);
-// Complete outstanding requests at the start of a tick, before activation.
-// False on solver or prop allocation failure. Stop the session.
-bool map_complete(World *w);
-// Queue cold tiles without resetting outstanding requests or activating the halo.
-void map_request(World *w, const TileSet *active, TileSet forecast);
+// Fill a zeroed world, or resume pending loads after restoring a checkpoint.
+// False on invalid load state or startup failure. One worker per nonresident room.
+bool map_start(World *world, bool station);
+bool map_resume(World *world);
+void map_close(World *world);
+// Queue cold tiles without repeating outstanding requests or activating the halo.
+void map_request(World *world, const TileSet *active, TileSet forecast);
+// Submit the preceding tick's requests before moving any grids. Never waits for space.
+bool map_submit(World *const grids[], int count);
+// Route by current ownership. A successful sink takes ownership of any outlying chunk.
+typedef bool (*MapSink)(void *context, MapChunk *chunk);
+// Live hosts poll. Fixed-step callers and replay wait through the specified delivery tick.
+bool map_receive(World *const grids[], int count, uint64_t through, bool poll, MapSink outside,
+                 void *context);
+// Install staged chunks at the start of the tick, before activation.
+// False on worker, solver or allocation failure. Stop the session and call sim_close.
+bool map_complete(World *world);
 
 #endif

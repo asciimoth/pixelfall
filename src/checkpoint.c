@@ -165,7 +165,7 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
     memcpy(staged->previous, frame.slots, sizeof staged->previous);
     return staged;
 fail:
-    rigid_close(staged);
+    sim_close(staged);
     free(staged);
     return NULL;
 }

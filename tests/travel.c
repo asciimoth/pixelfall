@@ -79,8 +79,8 @@ int main(void) {
     assert(link);
     FILE *file = tmpfile();
     assert(host && peer && file);
-    session_init(host, ROOM_SEED);
-    session_init(peer, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
+    assert(session_init(peer, ROOM_SEED));
     assert(session_header(host, file, true));
     unsigned action = cross_world(host, file);
 
@@ -115,8 +115,8 @@ int main(void) {
     assert(host->world.digest == peer->world.digest);
     assert(session_texel(session_view(peer, UINT64_MAX), 3060, SURFACE_Y + 350) == BRUSH_INK);
     fclose(file);
-    rigid_close(&peer->world);
-    rigid_close(&host->world);
+    session_close(peer);
+    session_close(host);
     free(link);
     free(peer);
     free(host);

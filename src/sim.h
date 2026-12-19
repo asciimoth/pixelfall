@@ -17,7 +17,7 @@ enum { GUARD = 2, GRACE = 2 * HZ };
 enum { BOMB_TICKS = 3 * HZ, BOMB_RADIUS = 28, BOMB_REACH = 80 };
 enum { DIG_DEPTH = 4, DIG_RADIUS = 6 };
 _Static_assert(ROOM_W % TILE == 0 && ROOM_H % TILE == 0, "world must contain whole tiles");
-// One countdown per tile. Zero is installed, COLD has never been requested.
+// Zero is installed, COLD is unrequested. Pending requests store age in ticks plus one.
 enum { COLD = UINT8_MAX };
 typedef enum { RESIDENT, ON_DEMAND, SLOW_CHUNKS } LoadMode;
 typedef struct {
@@ -95,17 +95,8 @@ static inline bool sim_is_liquid(uint8_t c) {
 
 typedef uint8_t Grid[TILES][TILE * TILE];
 
-typedef struct {
-    uint8_t cells[TILE * TILE], wall[TILE * TILE];
-} MapChunk;
-
-enum { MAP_BATCH_LIMIT = 64 };
-typedef struct {
-    Grid cells, wall; // Immutable central terrain and art.
-    // Keep the most recent structure across unrelated single-tile lookups.
-    TileRect cached;
-    MapChunk single, batch[MAP_BATCH_LIMIT];
-} RoomMap;
+typedef struct MapWorker MapWorker;
+typedef struct MapChunk MapChunk;
 
 static inline int sim_tile(int x, int y) {
     return (y / TILE) * COLS + x / TILE;
@@ -194,8 +185,9 @@ typedef struct {
     TileSet redraw; // Material or wall changes accumulated until the next view publication.
     ScratchBlocks visits;
     uint8_t visited[CELLS];
-    RoomMap *shared_source; // Extra frontier grids borrow the primary map until release.
-    RoomMap source;
+    MapWorker *map;            // Owned by the primary grid. Additional grids receive routed chunks.
+    uint64_t map_tick;         // Last completion consumed, including empty batches.
+    MapChunk *incoming[TILES]; // Owned until installation or shutdown.
     // Write before read. Initialization and checkpoint installation omit this trailing queue.
     int component[CELLS];
 } World;
@@ -271,17 +263,19 @@ Origin sim_spawn_center(int slot);
 void sim_spawn(World *world, int slot, bool station);
 // Load a guarded starting area from the separate room map, or the full terrain
 // without map props (RESIDENT) for isolated grid experiments.
-void sim_init_room(World *world, uint64_t seed, LoadMode mode);
+// False if the map worker cannot start. Release resources with sim_close before reuse.
+bool sim_init_room(World *world, uint64_t seed, LoadMode mode);
+void sim_close(World *world);
 void sim_init(World *world, uint64_t seed);
 // Bounded starting room for the independent region traces.
 void sim_init_station(World *world, uint64_t seed);
-// Grid-only world without an attached solver. Initialize cells and players first (zero for absent
+// Use fresh storage or call sim_close first. Initialize cells and players (zero for absent
 // slots). Clears wall textures and rebuilds caches. False for unknown material bytes.
 bool sim_restore(World *world, uint64_t seed, uint64_t tick);
-// Restore the same grid with the saved player activity timers.
+// Restore with saved player activity and load ages. False on invalid data or worker failure.
 bool sim_resume(World *world, uint64_t seed, uint64_t tick, Activity activity);
 // Reject invalid slots and out-of-sequence ticks without changing the world.
-// Spawning players or loading or placing props can attach a solver. Call rigid_close
+// Spawning players or loading or placing props can attach a solver. Call sim_close
 // before freeing or resetting.
 // An exhausted solver or particle pool also returns false. Stop that session.
 // full_scan disables tile skips and cached hashes for comparison with the reference.

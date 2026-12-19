@@ -45,8 +45,7 @@ int main(void) {
     int result = EXIT_FAILURE;
     if (!host || !links || !raw || !packet)
         goto done;
-    session_init(host, ROOM_SEED);
-    if (!session_beam(host))
+    if (!session_init(host, ROOM_SEED) || !session_beam(host))
         goto done;
 
     // Same simulation for every encoder. One peer cuts the burning beam,
@@ -77,7 +76,7 @@ int main(void) {
     result = EXIT_SUCCESS;
 done:
     if (host)
-        rigid_close(&host->world);
+        session_close(host);
     free(packet);
     free(raw);
     free(links);

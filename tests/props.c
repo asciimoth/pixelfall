@@ -19,7 +19,7 @@ static const Snapshot *step(Session *host, TestStream *peer, FILE *file, Input i
 static void verify_replay(Session *host, FILE *file) {
     Session *replay = malloc(sizeof *replay);
     assert(replay);
-    session_init(replay, ROOM_SEED);
+    assert(session_init(replay, ROOM_SEED));
     World *w = &host->world;
     assert(session_finish(file));
     rewind(file);
@@ -38,14 +38,14 @@ static void verify_replay(Session *host, FILE *file) {
     }
     assert(!memcmp(w->wall, replay->world.wall, CELLS));
     fclose(file);
-    rigid_close(w);
-    rigid_close(&replay->world);
+    session_close(host);
+    session_close(replay);
     free(replay);
 }
 
 static void play(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    session_init(host, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
@@ -115,7 +115,7 @@ static void play(Session *host, TestStream *peer) {
 // nor a retry should turn a held grab into a release or repeat the action.
 static void retry_while_holding(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    session_init(host, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     step(host, peer, file, (Input){320, 30, SPAWN_BEAM, 8, 1, 0});
@@ -149,7 +149,7 @@ static Input player_grab(const Snapshot *v, int target, unsigned action) {
 
 static void grab_players(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    session_init(host, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     assert(session_input(host, 1, (Input){.tool = TOGGLE_FLIGHT, .radius = 1, .action = 1}));
@@ -184,7 +184,7 @@ static void grab_players(Session *host, TestStream *peer) {
     assert(v->grips[0].player == 2 && !rigid_holding(v->grips[1]));
     assert(v->players[1].x > before.x && v->players[1].y < before.y);
     assert(sim_step(restored, &v->frame, false) && restored->digest == host->world.digest);
-    rigid_close(restored);
+    sim_close(restored);
     free(restored);
 
     // Release before processing the reverse grab, and apply the final flick.
@@ -200,7 +200,7 @@ static void grab_players(Session *host, TestStream *peer) {
 
 static void kick_replay(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    session_init(host, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     step(host, peer, file,
@@ -242,7 +242,7 @@ static void kick_replay(Session *host, TestStream *peer) {
 }
 
 static void release(Session *s) {
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     assert(session_beam(s));
     Input grab = {531, SURFACE_Y + 32, GRAB, 1, 1, 0};
     assert(session_input(s, 0, grab) && session_seal(s));
@@ -258,12 +258,12 @@ static void release(Session *s) {
     assert(session_view(s, UINT64_MAX)->grips[0].id);
     assert(session_input(s, 1, (Input){531, SURFACE_Y + 32, ERASE, 2, 1, 0}) && session_seal(s));
     assert(!session_view(s, UINT64_MAX)->grips[0].id);
-    rigid_close(&s->world);
+    session_close(s);
 }
 
 static void spray(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    session_init(host, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
@@ -287,7 +287,7 @@ static void spray(Session *host, TestStream *peer) {
 
 static void paint_stroke(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    session_init(host, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
@@ -317,7 +317,7 @@ static void paint_stroke(Session *host, TestStream *peer) {
 
 static void fell_fir(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    session_init(host, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
@@ -359,7 +359,7 @@ static void fell_fir(Session *host, TestStream *peer) {
 
 static void barrel(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    session_init(host, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
@@ -395,7 +395,7 @@ static void barrel(Session *host, TestStream *peer) {
 
 static void boat(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    session_init(host, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
@@ -425,7 +425,7 @@ static void boat(Session *host, TestStream *peer) {
 
 static void background(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    session_init(host, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
@@ -477,7 +477,7 @@ static void background(Session *host, TestStream *peer) {
 static void growth(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
     // Use the bare terrain so the world-wide brush cannot add map props to the ID test.
-    session_init_room(host, ROOM_SEED, false, RESIDENT);
+    assert(session_init_room(host, ROOM_SEED, false, RESIDENT));
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;

@@ -1,40 +1,53 @@
 #include "frontier.h"
 #include "checkpoint.h"
 #include "map.h"
+#include "map_worker.h"
 #include "stream_check.h"
 
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 
-static const MapChunk *single(RoomMap *source, Origin origin) {
-    MapBatch batch = map_generate(source, origin);
-    TileRect b = batch.bounds;
-    assert(b.left == origin.x / TILE && b.top == origin.y / TILE);
-    assert(b.right == b.left + 1 && b.bottom == b.top + 1);
-    return map_chunk(batch, origin);
+static MapBatch generate(MapWorker *worker, uint64_t tick, Origin origin) {
+    MapRequest request = {.origin = origin, .age = LOAD_TICKS};
+    assert(map_worker_submit(worker, tick, &request, 1));
+    MapBatch batch;
+    assert(map_worker_receive(worker, true, &batch) && batch.tick == tick);
+    return batch;
 }
 
-static void terrain(RoomMap *source) {
-    const MapChunk *chunk;
-    chunk = single(source, (Origin){INT32_MIN, -TILE});
+static void single(MapWorker *worker, MapBatch *batch, Origin origin) {
+    uint64_t tick = batch->tick + 1;
+    map_worker_dispose(batch);
+    *batch = generate(worker, tick, origin);
+    assert(batch->count == 1);
+    assert(batch->chunks[0]->origin.x == origin.x && batch->chunks[0]->origin.y == origin.y);
+}
+
+static void terrain(void) {
+    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND);
+    assert(worker);
+    MapBatch batch = {0};
+    single(worker, &batch, (Origin){INT32_MIN, -TILE});
     for (int i = 0; i < TILE * TILE; ++i)
-        assert(!chunk->cells[i] && !chunk->wall[i]);
-    chunk = single(source, (Origin){-TILE, 640});
+        assert(!batch.chunks[0]->cells[i] && !batch.chunks[0]->wall[i]);
+    single(worker, &batch, (Origin){-TILE, 640});
     for (int i = 0; i < TILE * TILE; ++i)
-        assert(chunk->cells[i] == ROCK);
-    chunk = single(source, (Origin){INT32_MAX - TILE + 1, 704});
+        assert(batch.chunks[0]->cells[i] == ROCK);
+    single(worker, &batch, (Origin){INT32_MAX - TILE + 1, 704});
     for (int i = 0; i < TILE * TILE; ++i)
-        assert(chunk->cells[i] == (i / TILE < 8 ? AIR : WATER));
-    chunk = single(source, (Origin){ROOM_W, 768});
+        assert(batch.chunks[0]->cells[i] == (i / TILE < 8 ? AIR : WATER));
+    single(worker, &batch, (Origin){ROOM_W, 768});
     for (int i = 0; i < TILE * TILE; ++i)
-        assert(chunk->cells[i] == (i / TILE < 16 ? GRAIN : ROCK));
+        assert(batch.chunks[0]->cells[i] == (i / TILE < 16 ? GRAIN : ROCK));
     for (int i = 0; i < 3; ++i) {
         int y = (int[]){ROOM_H - TILE, ROOM_H, INT32_MAX - TILE + 1}[i];
-        chunk = single(source, (Origin){3136, y});
+        single(worker, &batch, (Origin){3136, y});
         for (int k = 0; k < TILE * TILE; ++k)
-            assert(chunk->cells[k] == (k % TILE >= 12 && k % TILE < 36 ? AIR : ROCK));
+            assert(batch.chunks[0]->cells[k] == (k % TILE >= 12 && k % TILE < 36 ? AIR : ROCK));
     }
+    map_worker_dispose(&batch);
+    map_worker_close(worker);
 }
 
 static Player hover(int x, int y) {
@@ -84,7 +97,7 @@ static void reactions(World *w) {
 }
 
 static void catch_basin_boat(Session *s) {
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     assert(frontier_open(s));
     World *w = &s->world;
     w->players[0] = hover(264, SURFACE_Y + 260);
@@ -98,40 +111,45 @@ static void catch_basin_boat(Session *s) {
     session_close(s);
 }
 
-static void castle_batch(RoomMap *source) {
+static void castle_batch(void) {
     enum { LEFT = -24, TOP = 5, WIDTH = 10, HEIGHT = 5 };
-    // Start in an empty sky chunk. Even that returns the gate at the opposite end.
-    MapBatch batch = map_generate(source, (Origin){LEFT * TILE, TOP * TILE});
-    assert(batch.bounds.left == LEFT && batch.bounds.top == TOP);
-    assert(batch.bounds.right == LEFT + WIDTH && batch.bounds.bottom == TOP + HEIGHT);
-    const MapChunk *gate = map_chunk(batch, (Origin){(LEFT + 8) * TILE, 9 * TILE});
+    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND);
+    assert(worker);
+    // Start in empty sky. Even that returns the gate at the opposite end.
+    MapBatch expected = generate(worker, 1, (Origin){LEFT * TILE, TOP * TILE});
+    assert(expected.count == WIDTH * HEIGHT);
+    const MapChunk *gate = expected.chunks[4 * WIDTH + 8];
     assert(gate->cells[sim_index(554, 319)] == AIR);
     assert(gate->cells[sim_index(520, 319)] == ROCK && gate->wall[sim_index(520, 319)]);
-    size_t bytes = WIDTH * HEIGHT * sizeof(MapChunk);
-    MapChunk *expected = malloc(bytes);
-    assert(expected);
-    memcpy(expected, batch.chunks, bytes);
-    map_build(source, false);
+    uint64_t tick = 1;
     for (int row = TOP + HEIGHT - 1; row >= TOP; --row)
         for (int col = LEFT + WIDTH - 1; col >= LEFT; --col) {
-            Origin origin = {col * TILE, row * TILE};
-            batch = map_generate(source, origin);
-            assert(batch.bounds.left == LEFT && batch.bounds.top == TOP);
-            assert(batch.bounds.right == LEFT + WIDTH && batch.bounds.bottom == TOP + HEIGHT);
-            assert(map_chunk(batch, origin) == batch.chunks + (row - TOP) * WIDTH + (col - LEFT));
-            assert(!memcmp(expected, batch.chunks, bytes));
+            MapBatch batch = generate(worker, ++tick, (Origin){col * TILE, row * TILE});
+            assert(batch.count == expected.count);
+            for (int i = 0; i < WIDTH * HEIGHT; ++i) {
+                const MapChunk *chunk = batch.chunks[i];
+                assert(chunk->origin.x == (LEFT + i % WIDTH) * TILE);
+                assert(chunk->origin.y == (TOP + i / WIDTH) * TILE);
+                assert(!memcmp(chunk->cells, expected.chunks[i]->cells, TILE * TILE));
+                assert(!memcmp(chunk->wall, expected.chunks[i]->wall, TILE * TILE));
+                assert(!chunk->prop.radius);
+            }
+            map_worker_dispose(&batch);
         }
-    free(expected);
-    single(source, (Origin){(LEFT - 1) * TILE, TOP * TILE});
-    single(source, (Origin){(LEFT + WIDTH) * TILE, TOP * TILE});
-    single(source, (Origin){LEFT * TILE, (TOP - 1) * TILE});
-    single(source, (Origin){LEFT * TILE, (TOP + HEIGHT) * TILE});
+    map_worker_dispose(&expected);
+    MapBatch batch = {.tick = tick};
+    single(worker, &batch, (Origin){(LEFT - 1) * TILE, TOP * TILE});
+    single(worker, &batch, (Origin){(LEFT + WIDTH) * TILE, TOP * TILE});
+    single(worker, &batch, (Origin){LEFT * TILE, (TOP - 1) * TILE});
+    single(worker, &batch, (Origin){LEFT * TILE, (TOP + HEIGHT) * TILE});
+    map_worker_dispose(&batch);
+    map_worker_close(worker);
 }
 
 // The far end of a batch outside all grids must already be installed when
 // the player moves the grid over it, even before another request can finish.
 static void castle_edge(Session *s) {
-    session_init_headless(s, ROOM_SEED);
+    assert(session_init_headless(s, ROOM_SEED));
     assert(frontier_open(s));
     World *w = &s->world;
     w->players[0] = hover(300, 500);
@@ -155,7 +173,7 @@ static void castle_edge(Session *s) {
 // A single forecast on the east side loads both halves across a solver cut.
 // Neither player is close enough to trigger a second request or activate the ruins.
 static void split_castle(Session *s) {
-    session_init_headless(s, ROOM_SEED);
+    assert(session_init_headless(s, ROOM_SEED));
     assert(frontier_open(s));
     World *west = &s->world;
     west->origin.x = -40 * TILE;
@@ -174,16 +192,22 @@ static void split_castle(Session *s) {
     map_request(east, &(TileSet){0}, forecast);
     for (int i = 0; i < LOAD_TICKS; ++i)
         step(s, 0, idle);
+    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND);
+    assert(worker);
+    MapBatch reference = generate(worker, 1, (Origin){-15 * TILE, 9 * TILE});
+    assert(reference.count == 50);
     for (int row = 5; row < 10; ++row)
         for (int col = -24; col < -14; ++col) {
             World *owner = col < -19 ? west : east;
             int t = sim_tile(col * TILE - owner->origin.x, row * TILE - owner->origin.y);
             assert(!owner->activity.wait[t] && !owner->activity.remaining[t]);
-            Origin origin = {col * TILE, row * TILE};
-            const MapChunk *chunk = map_chunk(map_generate(&west->source, origin), origin);
+            const MapChunk *chunk = reference.chunks[(row - 5) * 10 + col + 24];
             assert(!memcmp(owner->cells[t], chunk->cells, TILE * TILE));
             assert(!memcmp(owner->wall[t], chunk->wall, TILE * TILE));
         }
+
+    map_worker_dispose(&reference);
+    map_worker_close(worker);
 
     // Reunite beyond the castle, then bring the edited tower back into the grid.
     int x = -24 * TILE + 48, y = 600;
@@ -210,7 +234,7 @@ static void split_castle(Session *s) {
 }
 
 static void split_boat(Session *s) {
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     assert(frontier_open(s));
     World *w = &s->world;
     w->players[0] = hover(32, 500);
@@ -227,7 +251,7 @@ static void split_boat(Session *s) {
         TileSet forecast = {0};
         sim_mark(&forecast, t);
         map_request(part, &(TileSet){0}, forecast);
-        assert(part->activity.wait[t] == LOAD_TICKS);
+        assert(part->activity.wait[t] == 1);
     }
     for (int tick = 0; tick < LOAD_TICKS; ++tick)
         step(s, 0, idle);
@@ -248,7 +272,7 @@ static void split_boat(Session *s) {
 }
 
 static void split_map(Session *s, TestStream *link) {
-    session_init_room(s, ROOM_SEED, false, SLOW_CHUNKS);
+    assert(session_init_room(s, ROOM_SEED, false, SLOW_CHUNKS));
     assert(frontier_open(s));
     World *host = &s->world;
     // Three players fit on the host's map but occupy two solver grids.
@@ -311,7 +335,7 @@ static void split_map(Session *s, TestStream *link) {
 }
 
 static void guarded_views(Session *s, TestStream *link) {
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     assert(frontier_open(s));
     World *host = &s->world;
     host->players[0] = hover(317, 4 * TILE + 8);
@@ -326,7 +350,7 @@ static void guarded_views(Session *s, TestStream *link) {
 
     // A view reaches past a horizontal cut. No player on the other side
     // is close enough to load these chunks on their own.
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     assert(frontier_open(s));
     host->players[0] = hover(317, 6 * TILE + 8);
     host->players[1] = hover(1250, 8);
@@ -371,7 +395,7 @@ static void guarded_views(Session *s, TestStream *link) {
 }
 
 static void independent_travel(Session *s) {
-    session_init_headless(s, ROOM_SEED);
+    assert(session_init_headless(s, ROOM_SEED));
     assert(frontier_open(s));
     World *host = &s->world;
     host->players[0] = hover(300, 500);
@@ -394,7 +418,7 @@ static void independent_travel(Session *s) {
 }
 
 static void player_grip_travel(Session *s) {
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     assert(frontier_open(s));
     World *w = &s->world;
     int x = (VIEW_W / (2 * TILE) + GUARD + 2) * TILE + 8, y = SURFACE_Y - 128;
@@ -432,7 +456,7 @@ static void player_grip_travel(Session *s) {
 }
 
 static void diagonal_split(Session *s) {
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     assert(frontier_open(s));
     World *host = &s->world;
     host->players[0] = hover(317, 6 * TILE + 8);
@@ -462,7 +486,7 @@ static void diagonal_split(Session *s) {
 
 static void limits(Session *s, TestStream *link, bool east) {
     memset(link, 0, sizeof *link);
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     assert(frontier_open(s));
     // Start cold in the far corner of the sky, a few steps from both limits.
     World *w = &s->world;
@@ -490,7 +514,7 @@ static void limits(Session *s, TestStream *link, bool east) {
 }
 
 static void travel(Session *s, TestStream *link) {
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     assert(frontier_open(s));
     World *w = &s->world;
     w->players[0] = hover(3, 500);
@@ -539,7 +563,7 @@ static void travel(Session *s, TestStream *link) {
 }
 
 static void sea(Session *s) {
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     assert(frontier_open(s));
     World *w = &s->world;
     w->players[0] = hover(ROOM_W - 20, 650);
@@ -562,8 +586,31 @@ static void sea(Session *s) {
     session_close(s);
 }
 
+// Hold the accepted completion tick fixed across multiple ring turns. Physics
+// keeps stepping and the pending bridge pier stays closed until catch-up.
+static void backlog(Session *s) {
+    assert(session_init_headless(s, ROOM_SEED));
+    assert(frontier_open(s));
+    World *w = &s->world;
+    int x = 840, y = SURFACE_Y + 211;
+    int t = sim_tile(x, y);
+    TileSet forecast = {0};
+    sim_mark(&forecast, t);
+    map_request(w, &(TileSet){0}, forecast);
+    for (int i = 1; i <= 300; ++i) {
+        Frame frame = {.tick = i};
+        assert(frontier_step(s, &frame, 1, true));
+        assert(w->tick == frame.tick && w->activity.wait[t] && w->activity.wait[t] != COLD);
+        assert(!w->cells[t][sim_index(x, y)] && sim_at(w, x, y) == ROCK);
+    }
+    assert(frontier_step(s, &(Frame){.tick = 301}, 301, false));
+    assert(!w->activity.wait[t] && w->cells[t][sim_index(x, y)] == ROCK);
+    session_close(s);
+}
+
 static void replay(Session *s) {
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
+    s->poll_map = true;
     assert(frontier_open(s));
     FILE *file = tmpfile();
     assert(file && session_header(s, file, true));
@@ -603,7 +650,7 @@ static void replay(Session *s) {
     assert(session_finish(file));
     uint64_t digest = w->digest;
     session_close(s);
-    session_init_headless(s, ROOM_SEED);
+    assert(session_init_headless(s, ROOM_SEED));
     rewind(file);
     assert(session_header(s, file, false));
     bool done = false;
@@ -618,9 +665,8 @@ int main(void) {
     Session *s = malloc(sizeof *s);
     TestStream *link = calloc(1, sizeof *link);
     assert(s && link);
-    map_build(&s->world.source, false);
-    terrain(&s->world.source);
-    castle_batch(&s->world.source);
+    terrain();
+    castle_batch();
     castle_edge(s);
     split_castle(s);
     reactions(&s->world);
@@ -636,6 +682,7 @@ int main(void) {
     limits(s, link, false);
     limits(s, link, true);
     sea(s);
+    backlog(s);
     replay(s);
     free(link);
     free(s);

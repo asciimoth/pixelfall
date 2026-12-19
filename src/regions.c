@@ -82,7 +82,7 @@ Position regions_position(const Session *s, int slot) {
 
 static void release(Page *p) {
     if (p->world) {
-        rigid_close(p->world);
+        sim_close(p->world);
         free(p->world);
         p->world = NULL;
     }
@@ -137,7 +137,7 @@ static bool load(Regions *r, Page *p) {
     if (!w)
         return false;
     if (w->digest != p->frozen_digest) {
-        rigid_close(w);
+        sim_close(w);
         free(w);
         return false;
     }
@@ -253,6 +253,7 @@ bool regions_open(Session *s, Route route) {
     for (Page *p = r->pages; p; p = p->next)
         sim_commit(p->world, false);
     uint64_t seed = s->world.seed;
+    sim_close(&s->world);
     memset(&s->world, 0, offsetof(World, component));
     s->world.seed = seed;
     for (int x = 0; x < -2 * BRIDGE_LEFT; ++x)

@@ -81,23 +81,26 @@ void session_start(Session *s) {
 void session_close(Session *s) {
     frontier_close(s);
     regions_close(s);
-    rigid_close(&s->world);
+    sim_close(&s->world);
 }
 
-void session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode) {
+bool session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode) {
     s->headless = headless;
+    s->poll_map = false;
     s->frontier = NULL;
     s->regions = NULL;
-    sim_init_room(&s->world, seed, mode);
+    if (!sim_init_room(&s->world, seed, mode))
+        return false;
     session_start(s);
+    return true;
 }
 
-void session_init(Session *s, uint64_t seed) {
-    session_init_room(s, seed, false, ON_DEMAND);
+bool session_init(Session *s, uint64_t seed) {
+    return session_init_room(s, seed, false, ON_DEMAND);
 }
 
-void session_init_headless(Session *s, uint64_t seed) {
-    session_init_room(s, seed, true, ON_DEMAND);
+bool session_init_headless(Session *s, uint64_t seed) {
+    return session_init_room(s, seed, true, ON_DEMAND);
 }
 
 bool session_beam(Session *s) {
@@ -264,14 +267,22 @@ bool session_input(Session *s, int slot, Input input) {
 static bool advance(Session *s, Record *record, bool host, const uint8_t hashes[TILES * 8]) {
     Frame f;
     uint8_t *data = record->bytes;
-    if (data[0] > FRAME_BYTES || !frame_decode(&f, data + 1, data[0]) ||
-        !(s->regions    ? regions_step(s, &f, false)
-          : s->frontier ? frontier_step(s, &f)
-                        : sim_step(&s->world, &f, false)))
+    if (data[0] > FRAME_BYTES || !frame_decode(&f, data + 1, data[0]))
+        return false;
+    bool ok;
+    if (s->regions)
+        ok = regions_step(s, &f, false);
+    else if (s->frontier)
+        ok = frontier_step(s, &f, host ? f.tick : record->map_tick, host && s->poll_map);
+    else
+        ok = sim_step(&s->world, &f, false);
+    if (!ok)
         return false;
     uint8_t *hash = data + 1 + data[0];
-    if (host)
+    if (host) {
+        record->map_tick = s->world.map_tick;
         frame_put(hash, s->world.digest, 8);
+    }
     // File replay has additional tile checks. Finish all verification before
     // publishing so a failed tick cannot replace the last good view.
     if (hashes) {
@@ -357,11 +368,11 @@ JoinResult session_join_until(Session *s, const uint8_t *data, size_t size, uint
         if (late)
             fprintf(stderr, "Room at tick %" PRIu64 ", past requested tick %" PRIu64 "\n",
                     staged->tick, limit);
-        rigid_close(staged);
+        sim_close(staged);
         free(staged);
         return late ? JOIN_TOO_LATE : JOIN_INVALID;
     }
-    rigid_close(&s->world);
+    sim_close(&s->world);
     memcpy(&s->world, staged, offsetof(World, component));
     free(staged);
     // Publish the completed frame without replaying its edits or inheriting held inputs.
@@ -385,7 +396,8 @@ bool session_header(Session *s, FILE *file, bool write) {
         (read[3] & 127) / 2 > SLOW_CHUNKS || memcmp(header + 4, read + 4, 8))
         return false;
     session_close(s);
-    session_init_room(s, frame_get(read + 12, 8), s->headless, (read[3] & 127) / 2);
+    if (!session_init_room(s, frame_get(read + 12, 8), s->headless, (read[3] & 127) / 2))
+        return false;
     if ((read[3] & 1) && !session_beam(s))
         return false;
     if ((read[3] & 128) && !frontier_open(s))
@@ -401,7 +413,10 @@ bool session_save(const Session *s, FILE *file) {
     uint8_t hashes[TILES * 8];
     for (int i = 0; i < TILES; ++i)
         frame_put(hashes + i * 8, s->world.tiles[i].hash, 8);
+    uint8_t progress[8];
+    frame_put(progress, r->map_tick, 8);
     return fwrite(r->bytes, 1, n, file) == n &&
+           (!s->frontier || fwrite(progress, 1, sizeof progress, file) == sizeof progress) &&
            fwrite(hashes, 1, sizeof hashes, file) == sizeof hashes;
 }
 
@@ -422,8 +437,17 @@ bool session_load(Session *s, FILE *file, bool *done) {
         return *done;
     }
     size_t n = data[0] + 8;
-    if (n >= sizeof record.bytes || fread(data + 1, 1, n, file) != n ||
-        fread(hashes, 1, sizeof hashes, file) != sizeof hashes ||
+    if (n >= sizeof record.bytes || fread(data + 1, 1, n, file) != n)
+        return false;
+    if (s->frontier) {
+        uint8_t progress[8];
+        if (fread(progress, 1, sizeof progress, file) != sizeof progress)
+            return false;
+        record.map_tick = frame_get(progress, 8);
+        if (record.map_tick < s->world.map_tick || record.map_tick > next)
+            return false;
+    }
+    if (fread(hashes, 1, sizeof hashes, file) != sizeof hashes ||
         !advance(s, &record, false, hashes))
         return false;
     s->record = record;

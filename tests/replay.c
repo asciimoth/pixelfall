@@ -1,4 +1,5 @@
 #include "session.h"
+#include "frontier.h"
 
 #include <assert.h>
 #include <inttypes.h>
@@ -15,12 +16,36 @@ static void flip_byte(FILE *file, long offset) {
     rewind(file);
 }
 
+// A delayed request produces empty replies before any tile changes. Moving
+// one of those replies to the next frame must still fail verification.
+static void completion_tick(Session *s) {
+    FILE *file = tmpfile();
+    assert(file && session_init_room(s, ROOM_SEED, true, SLOW_CHUNKS));
+    assert(frontier_open(s) && session_header(s, file, true));
+    for (int i = 0; i < 3; ++i) {
+        assert(session_input(s, 0, (Input){.radius = 1}));
+        assert(session_seal(s) && session_save(s, file));
+    }
+    assert(s->record.map_tick == 3);
+    long progress = ftell(file) - TILES * 8 - 8;
+    assert(session_finish(file));
+    flip_byte(file, progress); // 3 becomes 2, still in the valid range.
+    assert(session_header(s, file, false));
+    bool done;
+    assert(session_load(s, file, &done) && !done);
+    assert(session_load(s, file, &done) && !done);
+    assert(!session_load(s, file, &done) && !done);
+    assert(s->verified == 2);
+    session_close(s);
+    fclose(file);
+}
+
 // Client confirmations alone cannot detect a stamp applied twice by the host.
 // The four-peer Wi-Fi demo issues two numbered cuts per player.
 static bool check_demo(Session *s, FILE *file) {
     uint32_t actions[PLAYERS] = {0};
     // Inspect sealed world inputs, including actions outside the host's view.
-    session_init_headless(s, ROOM_SEED);
+    assert(session_init_headless(s, ROOM_SEED));
     if (!session_header(s, file, false))
         return false;
     for (;;) {
@@ -66,7 +91,8 @@ int main(int argc, char **argv) {
     }
     FILE *file = tmpfile();
     assert(file && s);
-    session_init(s, 72);
+    completion_tick(s);
+    assert(session_init(s, 72));
     assert(session_header(s, file, true));
     for (int i = 0; i < ticks; ++i) {
         // Include a pending oil reaction and flight in both playback schedules.
@@ -130,9 +156,11 @@ int main(int argc, char **argv) {
     int result = fputc(9, file);
     assert(result != EOF);
     rewind(file);
-    session_init(s, 72);
+    session_close(s);
+    assert(session_init(s, 72));
     assert(!session_load(s, file, &done));
     fclose(file);
+    session_close(s);
     free(s);
     return 0;
 }

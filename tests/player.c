@@ -351,7 +351,7 @@ static void water(World *w) {
 }
 
 static void flight(Session *s) {
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     FILE *file = tmpfile();
     TestStream *link = calloc(1, sizeof *link);
     assert(link && file && session_header(s, file, true));
@@ -394,7 +394,7 @@ static void flight(Session *s) {
 }
 
 static void interaction(Session *s) {
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     Input dig = {.tool = DIG, .radius = 1, .action = 1, .controls = HIDE_CURSOR | MOVE_DOWN};
     assert(session_input(s, 0, dig) && session_seal(s));
     Player *p = &s->world.players[0];

@@ -116,7 +116,8 @@ Install the Zstandard development headers and library for the build. With unchan
 
 ### Shared room experiment
 
-The playable prototype uses host-sealed commands and a single CPU worker.
+The host seals commands and runs the simulation on one CPU thread. A separate
+worker generates terrain for the playable world.
 Run `make bench-room` in the development shell to compare implementations on
 the actual room. Both worlds receive the same 600 decoded frames with five
 moving brushes. The harness alternates execution order, compares the material
@@ -910,9 +911,9 @@ sample lies outside the starting rectangle. Otherwise the frame uses the
 compact 16-bit representation. Each present slot carries x and y, a tool byte,
 a radius byte and a 32-bit action number followed by one byte for movement,
 cursor visibility and prop layer. A record adds a one-byte frame length and
-eight-byte post-step digest. Recordings add the primary grid's tile hashes
-for diagnostics and an explicit end marker. The host and replay consume the
-same decoded frame.
+eight-byte post-step digest. Signed world recordings also store the last
+accepted map completion tick. The primary grid's tile hashes follow for
+diagnostics. An explicit end marker closes the recording.
 
 The host takes the last received held sample at cutoff and retains it for
 two missed ticks. On the third it clears the slot, including the cursor.
@@ -1145,27 +1146,35 @@ applies the part of a brush stroke that falls on its own installed cells.
 A rigid prop must fit in one grid. A grab follows its prop across transfers
 at the tick boundary and expires if the prop goes into cold storage.
 
-**Loading the map.** The host builds a read-only image of the original
-3,200 × 1,152 terrain and wall art, with the floor opened under the shaft.
-Outside that rectangle the generator fills 64 × 64 chunks on demand.
-A request returns a row-major rectangle of pristine chunks, usually one.
-The western castle spans tile columns −24 through −15 and rows 5 through 9.
-Any request there returns the entire 10 × 5 rectangle. The generator draws
-the ruins once in local cells and caches the result across grid changes.
-Western firs use the seed and signed column and skip the castle footprint.
+**Loading the map.** One [map worker](../src/map_worker.c) per playable
+world builds the original 3,200 × 1,152 terrain and wall art before play.
+The simulation copies its starting area and all grids share the worker.
+Only the simulation thread mutates grids and solvers.
 
-The first timer to expire delivers the whole batch. Before stepping any
-solver, route arrivals to their owning grids and record outlying chunks as
-sleeping. Each grid installs only missing chunks, including ones still waiting
-on other timers. This preserves edits and leaves activation to the usual
-footprint and grace rules.
+Each direction uses a single-producer, single-consumer ring with 64 slots.
+A slot publishes a pointer to an owned batch with an explicit count. The
+request and result arrays can grow independently up to available memory.
+Each sender keeps a FIFO list of unpublished batches while its ring is full.
+Releasing a completion slot wakes the worker to retry. The simulation
+retries on both submission and collection. Shutdown signals the worker,
+joins it and frees all outstanding packets and staged images.
 
-The session keeps a sparse in-memory table for evicted chunks. It regenerates
-pristine bytes and stores modified materials and paint. Detached prop masks,
-poses, velocities, grip targets and drops travel between local solvers through
-the same session. The host rebuilds the collision geometry on transfer.
-Recordings select the signed world with scene bit 7. The local single-grid
-checkpoint format is reserved for bounded tests and region traces.
+Responses identify individual 64 × 64 chunks by signed cell origin. The
+worker combines due requests, including disjoint positions. A request in
+tile columns −24 through −15 and rows 5 through 9 returns the whole western
+castle, drawn once across all 50 chunks. The earliest due member satisfies
+all pending requests in that footprint. Western firs skip the ruins.
+
+Before moving any grids, submit the previous tick's new requests for delivery
+one tick ahead. Then poll for complete batches through the current tick.
+Route them by current ownership and install missing chunks in grid order.
+An edited chunk takes precedence over any duplicate. Off-grid arrivals wait
+in the sleeping table until their first installation. Evicted uniform,
+unpainted chunks need just their material byte alongside activity metadata.
+Other chunks retain both planes so restoring a grid requires no generation.
+Detached prop masks, poses, velocities, grip targets and drops travel between
+local solvers through the same session. The host rebuilds collision geometry
+on transfer.
 
 Project each participating player's guarded footprint one second ahead using
 the horizontal controls and vertical velocity or flight controls. Also request
@@ -1174,14 +1183,26 @@ targets, grace and swept props. That margin covers two ticks at the prop speed
 limit even after a turn. Prefetching alone does not advance a tile's simulation.
 
 One byte per tile tracks loading independently of activity. A value of 255
-means unrequested, zero means installed and all other values count down in
-ticks. Repeated requests share a timer. Normal requests take two ticks.
-`--slow-chunks` starts with just the tanks and samples 180 through 240 ticks
-from the seed and signed chunk position. Fire cycles and liquid mixing also
-use world positions so moving the grid preserves their samples. No clock or
-thread scheduling enters replay.
-The digest and checkpoints include these bytes and the mode. Checkpoint
-restore rebuilds the backing image. The recording header selects the mode.
+means unrequested, zero means installed and values 1 through 254 count the
+age of a pending request starting at one and saturating at 254. The worker
+schedules normal arrivals two ticks after request. With `--slow-chunks`
+only the tanks start loaded and the worker samples 180 through 240 ticks
+from the seed and stable chunk position. Each subsequent submission advances
+this schedule by one tick, including empty submissions. After the last
+request completes and the worker reports no pending loads, the sender
+tracks consecutive idle ticks as a single interval. It acknowledges them
+in order without allocating batches or waking the worker.
+
+The live host continues stepping with closed boundaries when the worker
+falls behind. Signed world recordings (scene bit 7) store the last accepted
+completion tick as an eight-byte little-endian field after each frame digest.
+The digest includes this tick even when the batch only updates sleeping
+chunks. Playback waits for the same sequence, including empty batches, so thread
+scheduling during replay cannot change an arrival. Bounded grid tests wait
+for each due batch. Their digests and checkpoints include load ages and mode.
+Restore starts a new worker and resubmits pending requests with elapsed ages.
+The [worker tests](../tests/map_worker.c) cover oversized batches and FIFO
+delivery after 1,025 submissions without draining the completion ring.
 
 Until installation, the host closes the tile to movement, transfers and
 editing. A temporary solid collider holds props. The streamed view uses rock

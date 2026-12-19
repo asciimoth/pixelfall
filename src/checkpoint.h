@@ -9,7 +9,7 @@ uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size);
 
 // Restore a trusted image from the same build at or after first_tick. Reject a
 // missing solver if require_solver is set. Return NULL on failure. The caller
-// owns the restored world and must call rigid_close before freeing it.
+// owns the restored world and must call sim_close before freeing it.
 World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64_t first_tick,
                          bool require_solver);
 

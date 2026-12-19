@@ -526,7 +526,11 @@ int main(int argc, char **argv) {
     }
     // Region streams rasterize each viewer's crop separately.
     bool headless = options.headless && (!options.port || options.route);
-    session_init_room(s, ROOM_SEED, headless, options.slow_chunks ? SLOW_CHUNKS : ON_DEMAND);
+    if (!session_init_room(s, ROOM_SEED, headless, options.slow_chunks ? SLOW_CHUNKS : ON_DEMAND)) {
+        fprintf(stderr, "Cannot start map worker\n");
+        goto done;
+    }
+    s->poll_map = true;
     if (options.route && (!regions_open(s, options.route) || !(costs = calloc(1, sizeof *costs))))
         goto done;
     if (costs) {

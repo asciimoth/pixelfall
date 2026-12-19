@@ -1,4 +1,5 @@
 #include "rigid.h"
+#include "map.h"
 #include "particle.h"
 #include "player.h"
 #include "texture.h"
@@ -3360,6 +3361,7 @@ bool rigid_restore(World *w, const RigidSave *save) {
         return false;
     memcpy(w->cells, save->cells, sizeof w->cells);
     memcpy(w->players, save->players, sizeof w->players);
+    map_close(w);
     bool ok = sim_resume(w, save->seed, save->tick, save->activity);
     w->rigid = r;
     if (!ok)

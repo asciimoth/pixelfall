@@ -9,7 +9,7 @@
 static Session *open_route(Route route) {
     Session *s = malloc(sizeof *s);
     assert(s);
-    session_init(s, ROOM_SEED);
+    assert(session_init(s, ROOM_SEED));
     assert(regions_open(s, route));
     return s;
 }

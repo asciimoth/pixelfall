@@ -5,14 +5,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-// The local grids are caches, never a modulus on world positions. A sleeping
-// chunk needs its own bytes only if it differs from the procedural source.
+// A sleeping uniform tile needs just one material byte. Retain other images
+// so moving a grid never needs a synchronous call to the generator.
 enum { BUCKETS = 4096, TILE_BYTES = TILE * TILE };
 typedef struct Chunk {
     struct Chunk *next;
     int col, row;
-    uint8_t wait, remaining;
-    MapChunk *image;
+    uint8_t wait, remaining, uniform;
+    MapChunk *image; // With a nonzero wait, an arrival awaiting its first installation.
 } Chunk;
 
 typedef struct {
@@ -45,59 +45,24 @@ static Chunk **lookup(Frontier *f, int col, int row) {
     return link;
 }
 
-// Route a spanning response before any solver steps. Each grid installs its
-// own cells through map_complete, sharing the primary grid's generation cache.
-// Outside every grid, record a pristine sleeping tile for the next restore.
-static bool route_batch(Frontier *f, TileRect bounds, TileSet routed[]) {
-    for (int row = bounds.top; row < bounds.bottom; ++row)
-        for (int col = bounds.left; col < bounds.right; ++col) {
-            bool resident = false;
-            for (int i = 0; i < f->count; ++i) {
-                World *w = f->windows[i].world;
-                int t = map_local_tile(w, col, row);
-                if (t < 0)
-                    continue;
-                if (w->activity.wait[t])
-                    w->activity.wait[t] = 1;
-                sim_mark(&routed[i], t);
-                resident = true;
-                break;
-            }
-            if (resident)
-                continue;
-            Chunk **link = lookup(f, col, row);
-            if (!*link) {
-                *link = calloc(1, sizeof **link);
-                if (!*link)
-                    return false;
-                (*link)->col = col;
-                (*link)->row = row;
-            }
-            (*link)->wait = 0;
-        }
-    return true;
-}
-
-static bool route_arrivals(Frontier *f) {
-    TileSet routed[PLAYERS] = {0};
-    for (int i = 0; i < f->count; ++i) {
-        const World *w = f->windows[i].world;
-        for (int t = 0; t < TILES; ++t) {
-            if (w->activity.wait[t] != 1 || sim_marked(&routed[i], t))
-                continue;
-            Origin origin = {w->origin.x + t % COLS * TILE, w->origin.y + t / COLS * TILE};
-            TileRect b = map_batch_bounds(origin);
-            if (map_spans_tiles(b) && !route_batch(f, b, routed))
-                return false;
-        }
+static bool sleep_arrival(void *context, MapChunk *chunk) {
+    Frontier *f = context;
+    int col = chunk->origin.x / TILE, row = chunk->origin.y / TILE;
+    Chunk **link = lookup(f, col, row);
+    if (!*link) {
+        *link = calloc(1, sizeof **link);
+        if (!*link)
+            return false;
+        (*link)->col = col;
+        (*link)->row = row;
+        (*link)->wait = COLD;
     }
+    Chunk *c = *link;
+    if (c->wait && !c->image)
+        c->image = chunk;
+    else
+        free(chunk);
     return true;
-}
-
-static const MapChunk *pristine(Frontier *f, int col, int row) {
-    Origin origin = {col * TILE, row * TILE};
-    MapBatch batch = map_generate(&f->windows[0].world->source, origin);
-    return map_chunk(batch, origin);
 }
 
 static bool freeze(Frontier *f, World *w) {
@@ -119,10 +84,12 @@ static bool freeze(Frontier *f, World *w) {
         *link = c;
         if (c->wait)
             continue;
-        const MapChunk *chunk = pristine(f, col, row);
-        if (!memcmp(chunk->cells, w->cells[t], TILE_BYTES) &&
-            !memcmp(chunk->wall, w->wall[t], TILE_BYTES))
+        static const uint8_t blank[TILE_BYTES] = {0};
+        if (!memcmp(w->cells[t], w->cells[t] + 1, TILE_BYTES - 1) &&
+            !memcmp(w->wall[t], blank, TILE_BYTES)) {
+            c->uniform = w->cells[t][0];
             continue;
+        }
         c->image = malloc(sizeof *c->image);
         if (!c->image)
             return false;
@@ -152,15 +119,15 @@ static void restore(Frontier *f, World *w, Origin origin, TileSet excluded) {
         *link = c->next;
         w->activity.wait[t] = c->wait;
         w->activity.remaining[t] = c->remaining;
-        if (c->image) {
+        if (c->wait) {
+            w->incoming[t] = c->image;
+        } else if (c->image) {
             memcpy(w->cells[t], c->image->cells, TILE_BYTES);
             memcpy(w->wall[t], c->image->wall, TILE_BYTES);
-        } else if (!c->wait) {
-            const MapChunk *chunk = pristine(f, col, row);
-            memcpy(w->cells[t], chunk->cells, TILE_BYTES);
-            memcpy(w->wall[t], chunk->wall, TILE_BYTES);
+            free(c->image);
+        } else {
+            memset(w->cells[t], c->uniform, TILE_BYTES);
         }
-        free(c->image);
         free(c);
     }
     sim_rebuild(w);
@@ -338,7 +305,7 @@ static Input local_input(Input in, Origin origin, bool external) {
 
 static void release(GridWindow *grid) {
     if (grid->world)
-        rigid_close(grid->world);
+        sim_close(grid->world);
     free(grid->world);
     free(grid->view);
     *grid = (GridWindow){0};
@@ -412,7 +379,6 @@ static bool arrange(Session *s, const Frame *frame) {
             grid->world->tick = s->world.tick;
             grid->world->activity.mode = s->world.activity.mode;
             grid->world->activity.limited = true;
-            grid->world->shared_source = &s->world.source;
         }
         f->count = count;
     }
@@ -484,10 +450,19 @@ void frontier_close(Session *s) {
     s->frontier = NULL;
 }
 
-bool frontier_step(Session *s, const Frame *frame) {
+bool frontier_step(Session *s, const Frame *frame, uint64_t through, bool poll) {
     Frontier *f = s->frontier;
-    if (!frame->tick || frame->tick != s->world.tick + 1 || !arrange(s, frame) ||
-        !route_arrivals(f))
+    if (!frame->tick || frame->tick != s->world.tick + 1)
+        return false;
+    // Capture requests using the old origins, then deliver to the new owners.
+    World *worlds[PLAYERS];
+    for (int i = 0; i < f->count; ++i)
+        worlds[i] = f->windows[i].world;
+    if (!map_submit(worlds, f->count) || !arrange(s, frame))
+        return false;
+    for (int i = 0; i < f->count; ++i)
+        worlds[i] = f->windows[i].world;
+    if (!map_receive(worlds, f->count, through, poll, sleep_arrival, f))
         return false;
     // Project the same pre-step poses into every overlapping grid. A player
     // can see across a cut even when the next player is many columns away.
@@ -511,11 +486,9 @@ bool frontier_step(Session *s, const Frame *frame) {
             sim_include_view(&neighbors[j], p, in.controls, left, top);
         }
     }
-    World *worlds[PLAYERS];
     for (int j = 0; j < f->count; ++j) {
         GridWindow *grid = &f->windows[j];
-        World *w = grid->world;
-        worlds[j] = w;
+        World *w = worlds[j];
         Frame local = {.tick = frame->tick};
         for (int i = 0; i < PLAYERS; ++i) {
             bool owner = grid->layout.slots & (1u << i);
@@ -530,7 +503,9 @@ bool frontier_step(Session *s, const Frame *frame) {
     }
     if (!rigid_limit_tmp(worlds, f->count, sim_mix(s->world.seed, frame->tick)))
         return false;
-    uint64_t digest = f->history;
+    // A completion can update only the sleeping table, or just advance a
+    // delayed load. Verify its timing even when every visible tile agrees.
+    uint64_t digest = sim_mix(f->history, s->world.map_tick);
     for (int j = 0; j < f->count; ++j) {
         const World *w = worlds[j];
         digest = sim_mix(sim_mix(digest, w->origin.x), w->origin.y);

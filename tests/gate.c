@@ -56,8 +56,8 @@ int main(void) {
     assert(link);
     FILE *file = tmpfile();
     assert(host && peer && file && trace);
-    session_init(host, ROOM_SEED);
-    session_init(peer, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
+    assert(session_init(peer, ROOM_SEED));
     assert(session_header(host, file, true));
     int release = 0, peak = 0;
     for (int t = 1; t <= TICKS; ++t) {
@@ -95,8 +95,8 @@ int main(void) {
     }
     assert(session_load(peer, file, &done) && done);
     fclose(file);
-    rigid_close(&peer->world);
-    rigid_close(&host->world);
+    session_close(peer);
+    session_close(host);
     free(trace);
     free(link);
     free(peer);

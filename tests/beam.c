@@ -45,8 +45,8 @@ int main(void) {
     assert(link);
     FILE *file = tmpfile();
     assert(host && peer && file);
-    session_init(host, ROOM_SEED);
-    session_init(peer, ROOM_SEED);
+    assert(session_init(host, ROOM_SEED));
+    assert(session_init(peer, ROOM_SEED));
     assert(session_beam(host));
     for (int y = SURFACE_Y + 71; y < SURFACE_Y + 112; ++y)
         for (int x = 465; x < 600; ++x)
@@ -56,7 +56,7 @@ int main(void) {
     uint64_t digests[TICKS + 1];
     Session *reference = malloc(sizeof *reference);
     assert(reference);
-    session_init(reference, ROOM_SEED);
+    assert(session_init(reference, ROOM_SEED));
     assert(session_beam(reference));
     int units = mass(w), first = 0, gate = 0;
     unsigned ejected = 0, landed = 0, builds = 0;
@@ -139,10 +139,10 @@ int main(void) {
            "%u builds %.3f ms, solver %.3f ms, tick %d %016" PRIx64 "\n",
            gate, first, landed, builds, build, step, TICKS, w->digest);
     fclose(file);
-    rigid_close(&reference->world);
+    session_close(reference);
     free(reference);
-    rigid_close(&peer->world);
-    rigid_close(w);
+    session_close(peer);
+    session_close(host);
     free(link);
     free(peer);
     free(host);
