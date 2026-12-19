@@ -3,7 +3,7 @@
 
 #include <stdlib.h>
 
-enum { WALK = PLAYER_SPEED };
+enum { WALK = PLAYER_SPEED, IGNITION_ODDS = 50 };
 typedef enum { CLEAR, STEP, WALL } Obstacle;
 
 // Check each newly entered row or column, even at terminal speed. Only the
@@ -71,16 +71,6 @@ static void travel(Player *p, PlayerField w, bool vertical, int distance) {
     }
 }
 
-static bool hot(const World *w, const Player *p) {
-    for (int y = p->y / SUBCELL; y < PLAYER_H + (p->y + SUBCELL - 1) / SUBCELL; ++y)
-        for (int x = p->x / SUBCELL; x < PLAYER_W + (p->x + SUBCELL - 1) / SUBCELL; ++x) {
-            uint8_t c = sim_at(w, x, y);
-            if (c == EMBER || c >= FIRE || (w->rigid && rigid_foreground_at(w, x, y) >= FIRE))
-                return true;
-        }
-    return false;
-}
-
 // Count the submerged height in subcells. Sample column centers, requiring
 // half a row of water so stray drops cannot lift the player. Clip the top
 // and bottom rows so a fractional approach settles exactly at the surface.
@@ -103,7 +93,7 @@ static int submerged(PlayerField w, const Player *p) {
     return depth;
 }
 
-static inline bool covers(const Player *p, int x, int y) {
+static inline bool covers(const Player *p, int x, int y, bool include_edge) {
     if (!p->spawned)
         return false;
     // Measure separation between the cell and the box inside the rounded rim.
@@ -111,17 +101,20 @@ static inline bool covers(const Player *p, int x, int y) {
     int dy = abs(y * SUBCELL + SUBCELL / 2 - p->y - PLAYER_H * SUBCELL / 2);
     dx -= (PLAYER_W + 1) * SUBCELL / 2 - PLAYER_RADIUS;
     dy -= (PLAYER_H + 1) * SUBCELL / 2 - PLAYER_RADIUS;
-    return dx < PLAYER_RADIUS && dy < PLAYER_RADIUS &&
-           (dx <= 0 || dy <= 0 || dx * dx + dy * dy < PLAYER_RADIUS * PLAYER_RADIUS);
+    if (dx > PLAYER_RADIUS || dy > PLAYER_RADIUS)
+        return false;
+    int distance = (dx > 0 ? dx * dx : 0) + (dy > 0 ? dy * dy : 0);
+    int radius = PLAYER_RADIUS * PLAYER_RADIUS;
+    return include_edge ? distance <= radius : distance < radius;
 }
 
 bool player_covers(const Player *p, int x, int y) {
-    return covers(p, x, y);
+    return covers(p, x, y, false);
 }
 
 const Player *player_at(const Player players[PLAYERS], int x, int y) {
     for (int i = 0; i < PLAYERS; ++i)
-        if (covers(&players[i], x, y))
+        if (covers(&players[i], x, y, false))
             return &players[i];
     return NULL;
 }
@@ -209,10 +202,37 @@ bool player_finish(Player *p, const World *w, int incoming_vy) {
     p->swimming = !p->flying && !p->grounded && depth >= PLAYER_FLOAT / 2;
     if (hard)
         player_damage(p);
-    p->burning = hot(w, p);
-    if (p->burning)
-        player_damage(p);
     return hard;
+}
+
+int player_heat(World *w, int slot) {
+    Player *p = &w->players[slot];
+    // One roll per player, even when surrounded by a whole pool of oil.
+    uint64_t roll = sim_random_word(sim_mix(w->seed, w->tick), slot);
+    int fuel[(PLAYER_W + 2) * (PLAYER_H + 2)], count = 0;
+    int right = p->x / SUBCELL + PLAYER_W, bottom = p->y / SUBCELL + PLAYER_H;
+    for (int y = p->y / SUBCELL - 1; y <= bottom; ++y)
+        for (int x = p->x / SUBCELL - 1; x <= right; ++x) {
+            if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H || sim_blocked(w, x, y) ||
+                !covers(p, x, y, true))
+                continue;
+            uint8_t c = sim_at(w, x, y);
+            if (c == ROCK && w->rigid)
+                c = rigid_foreground_at(w, x, y);
+            // A single wet contact wins over every heat source and fuel.
+            if (sim_is_water(c)) {
+                p->burning = false;
+                return -1;
+            }
+            if (c == EMBER || c >= FIRE)
+                p->burning = true;
+            if (c == WOOD || c == OIL)
+                fuel[count++] = y * ROOM_W + x;
+        }
+    if (!p->burning)
+        return -1;
+    player_damage(p);
+    return count && roll % IGNITION_ODDS == 0 ? fuel[(roll / IGNITION_ODDS) % count] : -1;
 }
 
 // Match the solver's four semi-implicit substeps in free space.

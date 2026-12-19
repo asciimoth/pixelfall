@@ -19,6 +19,70 @@ static void step(World *w) {
     assert(sim_step(w, &(Frame){.tick = w->tick + 1}, false));
 }
 
+static void burning(uint8_t liquid) {
+    World *w = empty();
+    Player *p = &w->players[0];
+    *p = (Player){.spawned = true, .x = 60 * SUBCELL, .y = 50 * SUBCELL, .flying = true};
+    // A flame across a gap misses. Touching a side starts a lasting burn.
+    sim_write(w, 58, 55, NEW_FIRE);
+    step(w);
+    assert(!p->burning && !p->damage);
+    sim_write(w, 58, 55, AIR);
+    sim_write(w, 59, 55, NEW_FIRE);
+    step(w);
+    assert(p->burning && p->damage == 1 && !w->transfers.ejected);
+    sim_write(w, 59, 55, AIR);
+    step(w);
+    assert(p->burning && p->damage == 2 && !rigid_stats(w).airborne && !w->active);
+
+    // Even one wet cell at the feet overrides an ember at the head.
+    sim_write(w, 62, 50, EMBER);
+    sim_write(w, 62, 59, liquid);
+    step(w);
+    assert(sim_at(w, 62, 60) == liquid && !p->burning && p->damage == 2);
+    sim_write(w, 62, 50, AIR);
+    step(w);
+    assert(!p->burning && p->damage == 2);
+    release(w);
+}
+
+static void spread(uint8_t fuel, bool prop) {
+    World *w = empty();
+    int y = ROOM_H - 1;
+    if (prop)
+        assert(rigid_open(w) && rigid_add(w, 60, y, PLAYER_W, 1, 0, 0));
+    else {
+        sim_write(w, 62, y, fuel);
+        sim_write(w, 61, y, ROCK);
+        sim_write(w, 63, y, ROCK);
+    }
+    Player *p = &w->players[0];
+    *p =
+        (Player){.spawned = true, .x = 60 * SUBCELL, .y = (y - PLAYER_H) * SUBCELL, .flying = true};
+    // A second player sharing the surface sees the ignition on the next tick.
+    Player *other = &w->players[1];
+    *other = *p;
+    p->burning = true;
+    sim_write(w, 58, y - 4, WOOD);
+    // With this seed the first successful roll is on tick 2.
+    const int ignition_tick = 2;
+    for (int t = 1; t <= ignition_tick; ++t) {
+        step(w);
+        assert(p->burning && p->damage == t && !w->transfers.ejected);
+        assert(!other->burning && !other->damage);
+        assert(sim_at(w, 58, y - 4) == WOOD && w->transfers.converted == (t == ignition_tick));
+        if (prop)
+            assert(rigid_stats(w).burning == (t == ignition_tick));
+        else
+            assert(sim_at(w, 62, y) == (t < ignition_tick ? fuel : fuel == OIL ? FUSE : NEW_FIRE));
+    }
+    if (fuel == WOOD) {
+        step(w);
+        assert(other->burning && other->damage == 1 && !w->transfers.ejected);
+    }
+    release(w);
+}
+
 static void landings(void) {
     World *w = empty();
     Player *p = &w->players[0];
@@ -138,14 +202,14 @@ static void kicks(void) {
         step(w);
     assert(w->digest == digest);
 
-    // Heat and a kick in the same tick each produce a drop, up to saturation.
+    // Heat and a kick in the same tick both hurt, but only the kick draws blood.
     *a = (Player){
         .spawned = true, .x = 50 * SUBCELL, .y = 60 * SUBCELL, .flying = true, .damage = 1};
     *b = *a;
     b->x = 62 * SUBCELL;
     sim_write(w, 72, 64, EMBER);
     assert(sim_step(w, &(Frame){8, {kick}}, false));
-    assert(a->damage == 1 && b->damage == 3 && w->transfers.ejected == 2);
+    assert(a->damage == 1 && b->burning && b->damage == 3 && w->transfers.ejected == 1);
     *b = *a;
     b->x = 62 * SUBCELL;
     b->damage = UINT16_MAX - 1;
@@ -402,6 +466,11 @@ static void collision(void) {
 }
 
 int main(void) {
+    burning(WATER);
+    burning(BLOOD);
+    spread(WOOD, false);
+    spread(OIL, false);
+    spread(WOOD, true);
     landings();
     splashdown();
     land_on_prop();

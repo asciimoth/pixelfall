@@ -55,7 +55,7 @@ static void motion(World *w) {
         advance(w, right, 1);
         assert(p->grounded && p->x == (ROOM_W - PLAYER_W) * SUBCELL);
         assert(p->burning && p->damage == UINT16_MAX);
-        assert(w->transfers.ejected == (i == 0));
+        assert(!w->transfers.ejected);
     }
     rigid_close(w);
 }

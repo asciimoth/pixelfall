@@ -1,5 +1,6 @@
 #include "stream_check.h"
 #include "checkpoint.h"
+#include "player.h"
 #include "rigid.h"
 #include "texture.h"
 
@@ -495,11 +496,14 @@ static void first_drop(Session *host, Session *peer) {
     for (int x = 140; x < 260; ++x)
         sim_write(w, x, 226, ROCK);
     w->players[0] =
-        (Player){.spawned = true, .x = 200 * SUBCELL, .y = 205 * SUBCELL, .flying = true};
-    sim_write(w, 202, 214, FIRE + 1);
+        (Player){.spawned = true, .x = 200 * SUBCELL, .y = 216 * SUBCELL, .vy = PLAYER_FALL_SPEED};
+    // Land in a dying flame. The landing supplies the only drop.
+    sim_write(w, 202, 220, FIRE + 1);
     assert(session_seal(host));
-    assert(w->players[0].damage == 1 && w->transfers.ejected == 1 && w->transfers.added == 1);
+    assert(w->players[0].burning && w->players[0].damage == 2);
+    assert(w->transfers.ejected == 1 && w->transfers.added == 1);
     join_room(host, peer);
+    assert(peer->world.players[0].burning);
     for (int i = 0; i < 24; ++i)
         advance(host, peer);
     assert(!rigid_stats(w).airborne);

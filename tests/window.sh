@@ -412,9 +412,18 @@ wait_for_frame "$pid" "$window" build/scroll-rock.png '
     p{400,408}.r > 0.52 && p{400,408}.b > 0.65 && p{400,420}.b > 0.25'
 xdotool mousemove --window "$window" 400 420 key space mousemove --window "$window" 780 330
 wait_for_frame "$pid" "$window" build/scroll-cut.png 'p{400,408}.r < 0.3'
+# Let the painted fire expire in open air. Sparks should still rise from the
+# hovering player until a water brush touches the suit.
+xdotool key 5 mousemove --window "$window" 640 420 click 1 mousemove --window "$window" 780 330
+sleep 1.2
+wait_for_frame "$pid" "$window" build/burning.png '
+    p{640,414}.r > 0.95 && p{640,414}.g < 0.6'
+magick build/burning.png -crop 40x40+620+396 -format %c histogram:info:- | grep '#FF4227'
+xdotool key 2 mousemove --window "$window" 640 420 click 1 mousemove --window "$window" 780 330
+wait_for_frame "$pid" "$window" build/quenched.png 'p{640,414}.g > 0.95'
 xdotool key Escape
 wait "$pid"
-grep -q 'actions=3$' "$log"
+grep -q 'actions=5$' "$log"
 if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
     exit 1
 fi

@@ -120,11 +120,15 @@ landings if you're at least three cells deep. Pressing a prop against a surface
 is safe. A fast throw or a kick can chip a prop where it hits and even split it
 apart.
 
-Fire and embers turn your player orange and add one point per tick in either
-movement mode. Each point of damage sprays a drop of blood. Blood flows and puts
-out fires like water. Red blood particles and blue water particles gradually mix
-by swapping places with their neighbors. Blood leaves red stains on rock, wood
-and foreground props. Stains move with props when you throw or cut them.
+Touch fire or embers and you'll keep burning until you touch water or blood.
+While burning, you take one point of damage per tick and have a 1-in-50 chance
+each tick to ignite one pixel of wood, a foreground prop or oil you're touching.
+
+Only kicks, hard landings and prop hits draw blood. Each point of impact damage
+sprays one drop. Blood flows and puts out fires like water. Red blood particles
+and blue water particles gradually mix by swapping places with their neighbors.
+Blood leaves red stains on rock, wood and foreground props. Stains move with
+props when you throw or cut them.
 
 Click a tool on the toolbar. Use its **\<** and **>** arrows or scroll over it
 to browse more tools. Press **Tab** or **Shift+Tab** to select the next or
@@ -401,7 +405,7 @@ hooks, and runs these tests without a physical display or GPU.
   `blocked.png`, `barrel.png`, `spray.png`, `paint.png`, `blood-brush.png`,
   `join-fir.png`, `join-box.png`, `background.png`, `background-water.png`,
   `background-grab.png`, `background-lift.png`, `grab-ready.png`, `grab.png`,
-  `boat-preview.png` and `replay-window.log`.
+  `boat-preview.png`, `burning.png`, `quenched.png` and `replay-window.log`.
 - `make test-probe` compares the standalone
   [replication probe](docs/pixelfall-probe.c) with its expected digests.
 

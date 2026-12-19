@@ -35,7 +35,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 57;
+    uint64_t hash = 59;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -1279,13 +1279,27 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
         return false;
     diffuse_liquids(w, full_scan);
     stain_contacts(w);
+    int ignitions[PLAYERS], count = 0;
     for (int i = 0; i < PLAYERS; ++i) {
         Player *player = &w->players[i];
         if (!player->spawned || sim_blocked(w, player->x / SUBCELL, player->y / SUBCELL))
             continue;
+        // Only physical hits draw blood, even if the player is also burning.
         for (int point = damage[i]; point < player->damage; ++point)
             if (!rigid_bleed(w, i))
                 return false;
+        int pos = player_heat(w, i);
+        if (pos >= 0)
+            ignitions[count++] = pos;
+    }
+    // A shared contact must not light another player earlier in slot order.
+    for (int i = 0; i < count; ++i) {
+        int x = ignitions[i] % ROOM_W, y = ignitions[i] / ROOM_W;
+        uint8_t c = sim_at(w, x, y);
+        if (c == WOOD || c == OIL)
+            change(w, x, y, c == WOOD ? NEW_FIRE : FUSE);
+        else if (rigid_foreground_at(w, x, y) == WOOD)
+            rigid_edit(w, x, y, IGNITE);
     }
     if (w->rigid && !rigid_impacts(w))
         return false;

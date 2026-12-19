@@ -255,11 +255,20 @@ per tick, leaving room for rounding and the timing of contact detection.
 Keep the solver's full precision between ticks. Publish position and both
 velocity components in sixteenths of a cell and sixteenths per tick.
 
-A hard landing, kick or prop strike adds one point each. Fire or embers add
-one per tick. Damage saturates at
-65,535. Each increase launches one blood drop from the player after the
-particle pass. Seed, tick and slot determine its trajectory. Count it as both
-added mass and an airborne unit.
+A hard landing, kick or prop strike adds one point each. Each increase launches
+one blood drop from the player after the particle pass. Seed, tick and slot
+determine its trajectory. Count it as both added mass and an airborne unit.
+Apply burn damage after launching these drops so only impacts draw blood.
+Total damage saturates at 65,535.
+
+At the final rounded pose, contact with a flame or ember sets the player's
+burning flag. Water or blood clears it even during simultaneous heat contact.
+While the flag stays set, add one damage point per tick. Give each burning
+player one 1-in-50 chance per tick to ignite a touching wood, foreground prop
+or oil pixel. Sample by seed, tick and slot so a large area of contact cannot
+increase the odds. Collect targets before applying ignitions so slot order
+cannot relay heat through a shared surface. The viewer draws sparks from the
+flag and displayed tick, with no particle storage or additional network data.
 
 Blood shares water's physical rules. Pressure, buoyancy and displacement
 treat both colors as one liquid. When a prop pushes oil through a mixed

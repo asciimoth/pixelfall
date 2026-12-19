@@ -16,7 +16,7 @@ enum {
     PLAYER_FLOAT = 6 * SUBCELL
 };
 
-// Add one point, saturating at the limit. sim_step emits blood for each increase.
+// Add one point, saturating at the limit.
 void player_damage(Player *player);
 // Does the spawned player's rounded body overlap this in-bounds cell?
 bool player_covers(const Player *player, int x, int y);
@@ -40,8 +40,11 @@ typedef struct {
 } PlayerMotion;
 // support_vx is the horizontal speed underfoot in subcells per tick.
 PlayerMotion player_control(Player *player, const World *world, Input input, int support_vx);
-// After the solve, sample water and heat. Return true for a damaging landing.
+// After the solve, sample immersion. Return true for a damaging landing.
 bool player_finish(Player *player, const World *world, int incoming_vy);
+// Resolve burning and heat damage for an active player. Return the row-major
+// cell to ignite after all players sample their contacts, or -1 for none.
+int player_heat(World *world, int slot);
 // Predict only the local pose. Treat confirmed terrain and foreground props as fixed.
 void player_predict(Player *player, PlayerField field, Input input);
 // Canonical little-endian join and digest representation. Return false on

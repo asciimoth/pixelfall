@@ -790,6 +790,29 @@ static void wand(SDL_Renderer *r, const Picture *s, int slot, int x, int y, bool
         SDL_RenderPoint(r, tip + side, top - 1);
 }
 
+// Stagger short flames along the cloak and hat. Reconstruct each spark from
+// the displayed tick so it follows the drawn pose even during prediction.
+static void burning_sparks(SDL_Renderer *r, uint64_t tick, int slot, int x, int y) {
+    enum { SPARKS = 20 };
+    for (int i = 0; i < SPARKS; ++i) {
+        int side = i % 2 ? 1 : -1;
+        uint64_t time = tick + 7 * i;
+        int age = time % 18 / 2;
+        unsigned noise = texture_noise(slot * SPARKS + i, time / 18);
+        int drift = noise % 3 + age / 4;
+        int u = x + (side > 0 ? PLAYER_W - 1 : 0) + side * drift;
+        int v = y + (i % 4 < 2 ? 8 : 2) - age - (int)((noise >> 8) % 4);
+        color(r, blend(0xffef77, 0xff4227, age, 8));
+        SDL_RenderPoint(r, u, v);
+        if (age < 5) {
+            color(r, 0xff8326);
+            SDL_RenderPoint(r, u, v - 1);
+            color(r, 0xff4227);
+            SDL_RenderPoint(r, u + side, v - 2);
+        }
+    }
+}
+
 static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, AvatarPose pose,
                    uint32_t outline) {
     const Player *p = &s->players[slot];
@@ -799,8 +822,9 @@ static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Avat
 
     // Keep the local marker on screen even when hovering at the ceiling.
     if (local) {
-        int side = y < TOP + 8 ? 1 : -1;
-        int tip = side > 0 ? y + PLAYER_H + 5 : y - 6;
+        int clearance = p->burning ? 12 : 6;
+        int side = y < TOP + clearance + 2 ? 1 : -1;
+        int tip = side > 0 ? y + PLAYER_H + 5 : y - clearance;
         color(r, 0x10162c);
         for (int i = 0; i < 3; ++i)
             SDL_RenderFillRect(r, &(SDL_FRect){x + 1 - i, tip + side * i - 1, 4 + i * 2, 3});
@@ -869,6 +893,8 @@ static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Avat
             color(r, inks[SDL_strchr(symbols, ink) - symbols]);
             SDL_RenderPoint(r, x + (left ? PLAYER_W - 1 - u : u), y + v);
         }
+    if (p->burning)
+        burning_sparks(r, tick, slot, x, y);
     wand(r, s, slot, x, y, left, kick.ticks_left || thrown || p->vy < -PLAYER_SPEED, suit);
     if (p->flying && !p->grounded) {
         // Short magic trails distinguish hovering players in a replay.
