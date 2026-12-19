@@ -96,7 +96,15 @@ static inline bool sim_is_liquid(uint8_t c) {
 typedef uint8_t Grid[TILES][TILE * TILE];
 
 typedef struct {
-    Grid cells, wall;
+    uint8_t cells[TILE * TILE], wall[TILE * TILE];
+} MapChunk;
+
+enum { MAP_BATCH_LIMIT = 64 };
+typedef struct {
+    Grid cells, wall; // Immutable central terrain and art.
+    // Keep the most recent structure across unrelated single-tile lookups.
+    TileRect cached;
+    MapChunk single, batch[MAP_BATCH_LIMIT];
 } RoomMap;
 
 static inline int sim_tile(int x, int y) {
@@ -186,7 +194,8 @@ typedef struct {
     TileSet redraw; // Material or wall changes accumulated until the next view publication.
     ScratchBlocks visits;
     uint8_t visited[CELLS];
-    RoomMap source; // Pristine terrain and art. Never mutated by simulation or sent to peers.
+    RoomMap *shared_source; // Extra frontier grids borrow the primary map until release.
+    RoomMap source;
     // Write before read. Initialization and checkpoint installation omit this trailing queue.
     int component[CELLS];
 } World;

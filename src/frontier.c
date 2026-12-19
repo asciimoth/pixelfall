@@ -12,7 +12,7 @@ typedef struct Chunk {
     struct Chunk *next;
     int col, row;
     uint8_t wait, remaining;
-    uint8_t *image;
+    MapChunk *image;
 } Chunk;
 
 typedef struct {
@@ -45,6 +45,61 @@ static Chunk **lookup(Frontier *f, int col, int row) {
     return link;
 }
 
+// Route a spanning response before any solver steps. Each grid installs its
+// own cells through map_complete, sharing the primary grid's generation cache.
+// Outside every grid, record a pristine sleeping tile for the next restore.
+static bool route_batch(Frontier *f, TileRect bounds, TileSet routed[]) {
+    for (int row = bounds.top; row < bounds.bottom; ++row)
+        for (int col = bounds.left; col < bounds.right; ++col) {
+            bool resident = false;
+            for (int i = 0; i < f->count; ++i) {
+                World *w = f->windows[i].world;
+                int t = map_local_tile(w, col, row);
+                if (t < 0)
+                    continue;
+                if (w->activity.wait[t])
+                    w->activity.wait[t] = 1;
+                sim_mark(&routed[i], t);
+                resident = true;
+                break;
+            }
+            if (resident)
+                continue;
+            Chunk **link = lookup(f, col, row);
+            if (!*link) {
+                *link = calloc(1, sizeof **link);
+                if (!*link)
+                    return false;
+                (*link)->col = col;
+                (*link)->row = row;
+            }
+            (*link)->wait = 0;
+        }
+    return true;
+}
+
+static bool route_arrivals(Frontier *f) {
+    TileSet routed[PLAYERS] = {0};
+    for (int i = 0; i < f->count; ++i) {
+        const World *w = f->windows[i].world;
+        for (int t = 0; t < TILES; ++t) {
+            if (w->activity.wait[t] != 1 || sim_marked(&routed[i], t))
+                continue;
+            Origin origin = {w->origin.x + t % COLS * TILE, w->origin.y + t / COLS * TILE};
+            TileRect b = map_batch_bounds(origin);
+            if (map_spans_tiles(b) && !route_batch(f, b, routed))
+                return false;
+        }
+    }
+    return true;
+}
+
+static const MapChunk *pristine(Frontier *f, int col, int row) {
+    Origin origin = {col * TILE, row * TILE};
+    MapBatch batch = map_generate(&f->windows[0].world->source, origin);
+    return map_chunk(batch, origin);
+}
+
 static bool freeze(Frontier *f, World *w) {
     f->resolved_props |= w->resolved_props;
     if (!rigid_unload(w, &f->store))
@@ -64,15 +119,15 @@ static bool freeze(Frontier *f, World *w) {
         *link = c;
         if (c->wait)
             continue;
-        uint8_t cells[TILE_BYTES], wall[TILE_BYTES];
-        map_generate(&w->source, (Origin){col * TILE, row * TILE}, cells, wall);
-        if (!memcmp(cells, w->cells[t], TILE_BYTES) && !memcmp(wall, w->wall[t], TILE_BYTES))
+        const MapChunk *chunk = pristine(f, col, row);
+        if (!memcmp(chunk->cells, w->cells[t], TILE_BYTES) &&
+            !memcmp(chunk->wall, w->wall[t], TILE_BYTES))
             continue;
-        c->image = malloc(2 * TILE_BYTES);
+        c->image = malloc(sizeof *c->image);
         if (!c->image)
             return false;
-        memcpy(c->image, w->cells[t], TILE_BYTES);
-        memcpy(c->image + TILE_BYTES, w->wall[t], TILE_BYTES);
+        memcpy(c->image->cells, w->cells[t], TILE_BYTES);
+        memcpy(c->image->wall, w->wall[t], TILE_BYTES);
     }
     return true;
 }
@@ -98,10 +153,13 @@ static void restore(Frontier *f, World *w, Origin origin, TileSet excluded) {
         w->activity.wait[t] = c->wait;
         w->activity.remaining[t] = c->remaining;
         if (c->image) {
-            memcpy(w->cells[t], c->image, TILE_BYTES);
-            memcpy(w->wall[t], c->image + TILE_BYTES, TILE_BYTES);
-        } else if (!c->wait)
-            map_generate(&w->source, (Origin){col * TILE, row * TILE}, w->cells[t], w->wall[t]);
+            memcpy(w->cells[t], c->image->cells, TILE_BYTES);
+            memcpy(w->wall[t], c->image->wall, TILE_BYTES);
+        } else if (!c->wait) {
+            const MapChunk *chunk = pristine(f, col, row);
+            memcpy(w->cells[t], chunk->cells, TILE_BYTES);
+            memcpy(w->wall[t], chunk->wall, TILE_BYTES);
+        }
         free(c->image);
         free(c);
     }
@@ -354,7 +412,7 @@ static bool arrange(Session *s, const Frame *frame) {
             grid->world->tick = s->world.tick;
             grid->world->activity.mode = s->world.activity.mode;
             grid->world->activity.limited = true;
-            memcpy(&grid->world->source, &s->world.source, sizeof s->world.source);
+            grid->world->shared_source = &s->world.source;
         }
         f->count = count;
     }
@@ -428,7 +486,8 @@ void frontier_close(Session *s) {
 
 bool frontier_step(Session *s, const Frame *frame) {
     Frontier *f = s->frontier;
-    if (!frame->tick || frame->tick != s->world.tick + 1 || !arrange(s, frame))
+    if (!frame->tick || frame->tick != s->world.tick + 1 || !arrange(s, frame) ||
+        !route_arrivals(f))
         return false;
     // Project the same pre-step poses into every overlapping grid. A player
     // can see across a cut even when the next player is many columns away.

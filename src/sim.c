@@ -35,7 +35,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 67;
+    uint64_t hash = 68;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -142,6 +142,7 @@ bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
             return false;
     }
     w->endless = false;
+    w->shared_source = NULL;
     w->resolved_props = 0;
     w->origin = (Origin){0};
     w->excluded = (TileSet){0};

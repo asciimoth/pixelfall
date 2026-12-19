@@ -1148,7 +1148,18 @@ at the tick boundary and expires if the prop goes into cold storage.
 **Loading the map.** The host builds a read-only image of the original
 3,200 × 1,152 terrain and wall art, with the floor opened under the shaft.
 Outside that rectangle the generator fills 64 × 64 chunks on demand.
-Each western fir belongs to one chunk and uses a seed and signed column.
+A request returns a row-major rectangle of pristine chunks, usually one.
+The western castle spans tile columns −24 through −15 and rows 5 through 9.
+Any request there returns the entire 10 × 5 rectangle. The generator draws
+the ruins once in local cells and caches the result across grid changes.
+Western firs use the seed and signed column and skip the castle footprint.
+
+The first timer to expire delivers the whole batch. Before stepping any
+solver, route arrivals to their owning grids and record outlying chunks as
+sleeping. Each grid installs only missing chunks, including ones still waiting
+on other timers. This preserves edits and leaves activation to the usual
+footprint and grace rules.
+
 The session keeps a sparse in-memory table for evicted chunks. It regenerates
 pristine bytes and stores modified materials and paint. Detached prop masks,
 poses, velocities, grip targets and drops travel between local solvers through

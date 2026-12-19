@@ -45,6 +45,32 @@ static void travel(World *w) {
     rigid_close(w);
 }
 
+// One due tile supersedes later timers, but a previously cut hole stays open.
+// Each missing tile arrives once, including empty tiles outside the forecast.
+static void batch(World *w) {
+    sim_init_room(w, ROOM_SEED, SLOW_CHUNKS);
+    w->origin = (Origin){-24 * TILE, 5 * TILE};
+    memset(w->cells, 0, sizeof w->cells);
+    memset(w->wall, 0, sizeof w->wall);
+    memset(w->activity.wait, COLD, TILES);
+    w->redraw = (TileSet){0};
+    sim_rebuild(w);
+    int cut = sim_tile(48, 280);
+    w->activity.wait[cut] = 0;
+    w->activity.wait[0] = SLOW_MIN;
+    w->activity.wait[9] = 1;
+    sim_mark(&w->excluded, 1);
+    assert(map_complete(w));
+    assert(!w->activity.wait[0] && w->activity.wait[1] == COLD);
+    assert(sim_at(w, 48, 280) == AIR && sim_at(w, 270, 280) == ROCK);
+    assert(sim_count(&w->redraw) == 48 && !sim_marked(&w->redraw, cut));
+    assert(w->activity.wait[10] == COLD && !w->rigid);
+    w->redraw = (TileSet){0};
+    unsigned added = w->transfers.added;
+    assert(map_complete(w));
+    assert(!sim_count(&w->redraw) && w->transfers.added == added);
+}
+
 // Isolate spanning props from activity. Half a boat must never appear.
 // Arrivals after a player leaves still complete, in stable order, once.
 static void props(World *w) {
@@ -215,6 +241,7 @@ int main(void) {
     Session *s = malloc(sizeof *s), *peer = malloc(sizeof *peer);
     assert(s && peer);
     travel(&s->world);
+    batch(&s->world);
     props(&s->world);
     occupied_boat(&s->world);
     teleport(&s->world);

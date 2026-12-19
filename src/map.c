@@ -239,7 +239,7 @@ void map_build(RoomMap *w, bool station) {
     island(w, 2190, 94, 68);
 }
 
-void map_generate(const RoomMap *map, Origin origin, uint8_t *cells, uint8_t *wall) {
+static void terrain(const RoomMap *map, Origin origin, uint8_t *cells, uint8_t *wall) {
     if ((unsigned)origin.x < ROOM_W && (unsigned)origin.y < ROOM_H) {
         int t = sim_tile(origin.x, origin.y);
         memcpy(cells, map->cells[t], TILE * TILE);
@@ -264,6 +264,158 @@ void map_generate(const RoomMap *map, Origin origin, uint8_t *cells, uint8_t *wa
         if (y >= ROOM_H && origin.x == SHAFT_LEFT / TILE * TILE)
             memset(line + SHAFT_LEFT % TILE, AIR, SHAFT_WIDTH);
     }
+}
+
+enum {
+    CASTLE_LEFT = -24,
+    CASTLE_COLS = 10,
+    CASTLE_ROWS = 5,
+    CASTLE_H = CASTLE_ROWS * TILE,
+    CASTLE_TOP = WEST_GROUND / TILE - CASTLE_ROWS,
+    CASTLE_TILES = CASTLE_COLS * CASTLE_ROWS
+};
+_Static_assert(CASTLE_TILES <= (int)MAP_BATCH_LIMIT, "castle must fit in one batch");
+
+TileRect map_batch_bounds(Origin origin) {
+    int x = origin.x / TILE, y = origin.y / TILE;
+    if (x >= CASTLE_LEFT && x < CASTLE_LEFT + CASTLE_COLS && y >= CASTLE_TOP &&
+        y < CASTLE_TOP + CASTLE_ROWS)
+        return (TileRect){CASTLE_LEFT, CASTLE_TOP, CASTLE_LEFT + CASTLE_COLS,
+                          CASTLE_TOP + CASTLE_ROWS};
+    return (TileRect){x, y, x + 1, y + 1};
+}
+
+const MapChunk *map_chunk(MapBatch batch, Origin origin) {
+    TileRect b = batch.bounds;
+    int x = origin.x / TILE - b.left, y = origin.y / TILE - b.top;
+    return &batch.chunks[y * (b.right - b.left) + x];
+}
+
+// Draw in castle-local cells so masonry courses and openings cross tile seams.
+static void masonry(MapChunk *chunks, int left, int top, int width, int height, uint8_t cell) {
+    for (int y = top; y < top + height; ++y)
+        for (int x = left; x < left + width; ++x) {
+            MapChunk *chunk = &chunks[y / TILE * CASTLE_COLS + x / TILE];
+            int k = sim_index(x, y);
+            chunk->cells[k] = cell;
+            uint8_t ink = 0;
+            if (cell == ROCK) {
+                int u = x + (y / 7 % 2) * 7;
+                unsigned shade = texture_noise(u / 14, y / 7) % 5;
+                ink = y % 7 == 6 || u % 14 == 13 ? 'd' : y % 7 == 0 ? 'l' : shade ? 'm' : 'D';
+                if (y - top < 2 && texture_noise(x / 6, top) % 3)
+                    ink = y == top ? 'g' : 'V';
+            }
+            chunk->wall[k] = ink;
+        }
+}
+
+// Cut a pointed arch, leaving a clear path through the gate at ground level.
+static void arch(MapChunk *chunks, int center, int top, int radius, int bottom) {
+    for (int dx = -radius; dx <= radius; ++dx) {
+        int y = top + abs(dx) / 2 + dx * dx / radius;
+        masonry(chunks, center + dx, y, 1, bottom - y, AIR);
+    }
+}
+
+static void battlements(MapChunk *chunks, int left, int top, int count) {
+    masonry(chunks, left, top, count * 18 - 6, 10, ROCK);
+    for (int i = 0; i < count; ++i) {
+        int height = texture_noise(left, i) % 5 ? 12 : 4;
+        masonry(chunks, left + i * 18, top - height, 12, height, ROCK);
+    }
+}
+
+static void tower(MapChunk *chunks, int center, int top) {
+    masonry(chunks, center - 42, top, 85, CASTLE_H - top, ROCK);
+    battlements(chunks, center - 51, top, 6);
+    for (int y = top + 18; y + 43 < CASTLE_H - 80; y += 56) {
+        for (int i = -1; i <= 1; ++i)
+            arch(chunks, center + i * 24, y, 7, y + 32);
+        masonry(chunks, center - 46, y + 35, 93, 6, ROCK);
+    }
+    masonry(chunks, center - 49, CASTLE_H - 22, 99, 22, ROCK);
+    arch(chunks, center, CASTLE_H - 82, 26, CASTLE_H);
+}
+
+// Clumps of ivy trail down the surviving stone faces.
+static void ivy(MapChunk *chunks, int left, int top, int width) {
+    for (int x = left; x < left + width; ++x) {
+        int length = 3 + texture_noise(x / 4, top) % 32;
+        for (int y = top; y < top + length; ++y) {
+            MapChunk *chunk = &chunks[y / TILE * CASTLE_COLS + x / TILE];
+            int k = sim_index(x, y);
+            if (chunk->cells[k] != ROCK)
+                break;
+            unsigned leaf = texture_noise(x / 2, y / 3) % 5;
+            chunk->wall[k] = !leaf ? 'g' : leaf < 3 ? 'V' : 'v';
+        }
+    }
+}
+
+static void castle(MapChunk *chunks) {
+    memset(chunks, 0, CASTLE_TILES * sizeof *chunks);
+
+    // A breached curtain wall. Only the stubs of the timber walk remain.
+    masonry(chunks, 94, 202, 108, 118, ROCK);
+    battlements(chunks, 94, 192, 6);
+    arch(chunks, 162, 224, 26, CASTLE_H);
+    masonry(chunks, 202, 202, 27, 6, WOOD);
+    masonry(chunks, 260, 202, 52, 6, WOOD);
+    for (int i = 0; i < 9; ++i) {
+        int h = 6 + texture_noise(i, 2) % 18;
+        masonry(chunks, 202 + i * 8, CASTLE_H - h, 8, h, ROCK);
+    }
+
+    // Two high spans lead into the keep. The eastern tower has lost its crown.
+    masonry(chunks, 308, 158, 226, 162, ROCK);
+    battlements(chunks, 308, 148, 13);
+    for (int i = 0; i < 2; ++i) {
+        int x = 393 + i * 84;
+        arch(chunks, x, 183, 34, CASTLE_H);
+        masonry(chunks, x - 18, 158, 36, 5, WOOD);
+    }
+    tower(chunks, 84, 76);
+    tower(chunks, 308, 30);
+    tower(chunks, 554, 98);
+    for (int i = 0; i < 10; ++i)
+        masonry(chunks, 526 + i * 8, 82, 8, 14 + i * 7 + texture_noise(i, 7) % 12, AIR);
+    // A broken parapet and a jagged breach down to the upper gallery.
+    for (int i = 0; i < 8; ++i)
+        masonry(chunks, 106 + i * 4, 60, 4, 25 + i * 6 + texture_noise(i, 12) % 10, AIR);
+    ivy(chunks, 42, 86, 20);
+    ivy(chunks, 266, 40, 13);
+    ivy(chunks, 324, 195, 24);
+    ivy(chunks, 429, 148, 26);
+    ivy(chunks, 516, 151, 14);
+
+    // Descending remnants of the outer stairs and a fallen gate lintel.
+    for (int i = 0; i < 4; ++i)
+        masonry(chunks, 597 + i * 10, 264 + i * 14, 10, 56 - i * 14, ROCK);
+    masonry(chunks, 12, 308, 31, 12, ROCK);
+    masonry(chunks, 22, 301, 18, 7, ROCK);
+}
+
+MapBatch map_generate(RoomMap *map, Origin origin) {
+    TileRect b = map_batch_bounds(origin);
+    if (map_spans_tiles(b)) {
+        if (map->cached.left != b.left || map->cached.top != b.top ||
+            map->cached.right != b.right || map->cached.bottom != b.bottom) {
+            castle(map->batch);
+            map->cached = b;
+        }
+        return (MapBatch){b, map->batch};
+    }
+    terrain(map, origin, map->single.cells, map->single.wall);
+    return (MapBatch){b, &map->single};
+}
+
+int map_local_tile(const World *w, int col, int row) {
+    int x = col - w->origin.x / TILE, y = row - w->origin.y / TILE;
+    if ((unsigned)x >= COLS || (unsigned)y >= ROWS)
+        return -1;
+    int t = y * COLS + x;
+    return sim_marked(&w->excluded, t) ? -1 : t;
 }
 
 static Origin tile_origin(const World *w, int t) {
@@ -320,21 +472,19 @@ static bool arrived(const World *w, const TileSet *ready, PropRect b) {
 // Import through the regular write path to update row counts, collider seams,
 // and material hashes. Live edits and both layers of a prop take precedence
 // over pristine terrain, including when a load finishes after a teleport.
-static void install(World *w, int t) {
+static void install(World *w, int t, const MapChunk *chunk) {
     if (w->rigid)
         rigid_load_tile(w, t);
     int left = t % COLS * TILE, top = t / COLS * TILE;
-    uint8_t cells[TILE * TILE], wall[TILE * TILE];
-    map_generate(&w->source, tile_origin(w, t), cells, wall);
     for (int k = 0; k < TILE * TILE; ++k) {
-        uint8_t cell = cells[k];
+        uint8_t cell = chunk->cells[k];
         if (!cell || w->cells[t][k])
             continue;
         int x = left + k % TILE, y = top + k / TILE;
         if (sim_marked(&w->prop_tiles, t) && rigid_at(w, x, y))
             continue;
         sim_write(w, x, y, cell);
-        w->wall[t][k] = wall[k];
+        w->wall[t][k] = chunk->wall[k];
         ++w->transfers.added;
     }
     // Even an empty tile replaces a visible, solid placeholder.
@@ -422,11 +572,22 @@ bool map_complete(World *w) {
         uint8_t *wait = &w->activity.wait[t];
         if (!*wait || *wait == COLD)
             continue;
-        --*wait;
-        if (!*wait) {
-            sim_mark(&ready, t);
-            install(w, t);
+        if (*wait > 1) {
+            --*wait;
+            continue;
         }
+        RoomMap *source = w->shared_source ? w->shared_source : &w->source;
+        MapBatch batch = map_generate(source, tile_origin(w, t));
+        TileRect b = batch.bounds;
+        for (int row = b.top; row < b.bottom; ++row)
+            for (int col = b.left; col < b.right; ++col) {
+                int tile = map_local_tile(w, col, row);
+                if (tile < 0 || !w->activity.wait[tile])
+                    continue;
+                w->activity.wait[tile] = 0;
+                sim_mark(&ready, tile);
+                install(w, tile, map_chunk(batch, (Origin){col * TILE, row * TILE}));
+            }
     }
     bool installed = sim_count(&ready) != 0;
     if (!installed && !w->endless)
@@ -460,7 +621,8 @@ bool map_complete(World *w) {
         if (!sim_marked(&ready, t))
             continue;
         Origin origin = tile_origin(w, t);
-        if (origin.x >= 0 || origin.y != WEST_GROUND - TILE)
+        if (origin.x >= 0 || origin.y != WEST_GROUND - TILE ||
+            (origin.x >= CASTLE_LEFT * TILE && origin.x < (CASTLE_LEFT + CASTLE_COLS) * TILE))
             continue;
         uint64_t roll = sim_random_word(w->seed, (uint32_t)(origin.x / TILE));
         if (roll % 4)

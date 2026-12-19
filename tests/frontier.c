@@ -7,25 +7,33 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void terrain(const RoomMap *source) {
-    uint8_t cells[TILE * TILE], wall[TILE * TILE];
-    map_generate(source, (Origin){INT32_MIN, -TILE}, cells, wall);
+static const MapChunk *single(RoomMap *source, Origin origin) {
+    MapBatch batch = map_generate(source, origin);
+    TileRect b = batch.bounds;
+    assert(b.left == origin.x / TILE && b.top == origin.y / TILE);
+    assert(b.right == b.left + 1 && b.bottom == b.top + 1);
+    return map_chunk(batch, origin);
+}
+
+static void terrain(RoomMap *source) {
+    const MapChunk *chunk;
+    chunk = single(source, (Origin){INT32_MIN, -TILE});
     for (int i = 0; i < TILE * TILE; ++i)
-        assert(!cells[i] && !wall[i]);
-    map_generate(source, (Origin){-TILE, 640}, cells, wall);
+        assert(!chunk->cells[i] && !chunk->wall[i]);
+    chunk = single(source, (Origin){-TILE, 640});
     for (int i = 0; i < TILE * TILE; ++i)
-        assert(cells[i] == ROCK);
-    map_generate(source, (Origin){INT32_MAX - TILE + 1, 704}, cells, wall);
+        assert(chunk->cells[i] == ROCK);
+    chunk = single(source, (Origin){INT32_MAX - TILE + 1, 704});
     for (int i = 0; i < TILE * TILE; ++i)
-        assert(cells[i] == (i / TILE < 8 ? AIR : WATER));
-    map_generate(source, (Origin){ROOM_W, 768}, cells, wall);
+        assert(chunk->cells[i] == (i / TILE < 8 ? AIR : WATER));
+    chunk = single(source, (Origin){ROOM_W, 768});
     for (int i = 0; i < TILE * TILE; ++i)
-        assert(cells[i] == (i / TILE < 16 ? GRAIN : ROCK));
+        assert(chunk->cells[i] == (i / TILE < 16 ? GRAIN : ROCK));
     for (int i = 0; i < 3; ++i) {
         int y = (int[]){ROOM_H - TILE, ROOM_H, INT32_MAX - TILE + 1}[i];
-        map_generate(source, (Origin){3136, y}, cells, wall);
+        chunk = single(source, (Origin){3136, y});
         for (int k = 0; k < TILE * TILE; ++k)
-            assert(cells[k] == (k % TILE >= 12 && k % TILE < 36 ? AIR : ROCK));
+            assert(chunk->cells[k] == (k % TILE >= 12 && k % TILE < 36 ? AIR : ROCK));
     }
 }
 
@@ -87,6 +95,117 @@ static void catch_basin_boat(Session *s) {
     assert(boat.pixels == 8 * 128 + 2 * 8 * 8 && !boat.background && !boat.anchored);
     assert(boat.x + w->origin.x >= 134 && boat.x + w->origin.x + 128 <= 279);
     assert(boat.y + w->origin.y > SURFACE_Y + 331 && boat.y + w->origin.y < SURFACE_Y + 347);
+    session_close(s);
+}
+
+static void castle_batch(RoomMap *source) {
+    enum { LEFT = -24, TOP = 5, WIDTH = 10, HEIGHT = 5 };
+    // Start in an empty sky chunk. Even that returns the gate at the opposite end.
+    MapBatch batch = map_generate(source, (Origin){LEFT * TILE, TOP * TILE});
+    assert(batch.bounds.left == LEFT && batch.bounds.top == TOP);
+    assert(batch.bounds.right == LEFT + WIDTH && batch.bounds.bottom == TOP + HEIGHT);
+    const MapChunk *gate = map_chunk(batch, (Origin){(LEFT + 8) * TILE, 9 * TILE});
+    assert(gate->cells[sim_index(554, 319)] == AIR);
+    assert(gate->cells[sim_index(520, 319)] == ROCK && gate->wall[sim_index(520, 319)]);
+    size_t bytes = WIDTH * HEIGHT * sizeof(MapChunk);
+    MapChunk *expected = malloc(bytes);
+    assert(expected);
+    memcpy(expected, batch.chunks, bytes);
+    map_build(source, false);
+    for (int row = TOP + HEIGHT - 1; row >= TOP; --row)
+        for (int col = LEFT + WIDTH - 1; col >= LEFT; --col) {
+            Origin origin = {col * TILE, row * TILE};
+            batch = map_generate(source, origin);
+            assert(batch.bounds.left == LEFT && batch.bounds.top == TOP);
+            assert(batch.bounds.right == LEFT + WIDTH && batch.bounds.bottom == TOP + HEIGHT);
+            assert(map_chunk(batch, origin) == batch.chunks + (row - TOP) * WIDTH + (col - LEFT));
+            assert(!memcmp(expected, batch.chunks, bytes));
+        }
+    free(expected);
+    single(source, (Origin){(LEFT - 1) * TILE, TOP * TILE});
+    single(source, (Origin){(LEFT + WIDTH) * TILE, TOP * TILE});
+    single(source, (Origin){LEFT * TILE, (TOP - 1) * TILE});
+    single(source, (Origin){LEFT * TILE, (TOP + HEIGHT) * TILE});
+}
+
+// The far end of a batch outside all grids must already be installed when
+// the player moves the grid over it, even before another request can finish.
+static void castle_edge(Session *s) {
+    session_init_headless(s, ROOM_SEED);
+    assert(frontier_open(s));
+    World *w = &s->world;
+    w->players[0] = hover(300, 500);
+    Input idle = {.radius = 1};
+    step(s, 0, idle);
+    assert(w->origin.x > -24 * TILE && w->origin.x <= -15 * TILE);
+    TileSet forecast = {0};
+    sim_mark(&forecast, sim_tile(-15 * TILE - w->origin.x, 5 * TILE - w->origin.y));
+    map_request(w, &(TileSet){0}, forecast);
+    for (int i = 0; i < LOAD_TICKS; ++i)
+        step(s, 0, idle);
+    w->players[0] = hover(-16 * TILE - w->origin.x, 370 - w->origin.y);
+    step(s, 0, idle);
+    assert(w->origin.x <= -24 * TILE);
+    int x = -24 * TILE - w->origin.x, y = 628 - w->origin.y;
+    assert(!w->activity.wait[sim_tile(x, y)]);
+    assert(sim_at(w, x + 15, y) == ROCK && sim_at(w, x, y) == AIR);
+    session_close(s);
+}
+
+// A single forecast on the east side loads both halves across a solver cut.
+// Neither player is close enough to trigger a second request or activate the ruins.
+static void split_castle(Session *s) {
+    session_init_headless(s, ROOM_SEED);
+    assert(frontier_open(s));
+    World *west = &s->world;
+    west->origin.x = -40 * TILE;
+    memset(west->activity.wait, COLD, TILES);
+    west->players[0] = hover(5 * TILE, 500);
+    west->players[1] = hover(37 * TILE, 500);
+    Input idle = {.radius = 1};
+    assert(session_input(s, 1, idle));
+    step(s, 0, idle);
+    World *east = frontier_world(s, 1);
+    assert(east != west);
+    int request = sim_tile(-15 * TILE - east->origin.x, 9 * TILE - east->origin.y);
+    TileSet forecast = {0};
+    sim_mark(&forecast, request);
+    assert(east->activity.wait[request] == COLD);
+    map_request(east, &(TileSet){0}, forecast);
+    for (int i = 0; i < LOAD_TICKS; ++i)
+        step(s, 0, idle);
+    for (int row = 5; row < 10; ++row)
+        for (int col = -24; col < -14; ++col) {
+            World *owner = col < -19 ? west : east;
+            int t = sim_tile(col * TILE - owner->origin.x, row * TILE - owner->origin.y);
+            assert(!owner->activity.wait[t] && !owner->activity.remaining[t]);
+            Origin origin = {col * TILE, row * TILE};
+            const MapChunk *chunk = map_chunk(map_generate(&west->source, origin), origin);
+            assert(!memcmp(owner->cells[t], chunk->cells, TILE * TILE));
+            assert(!memcmp(owner->wall[t], chunk->wall, TILE * TILE));
+        }
+
+    // Reunite beyond the castle, then bring the edited tower back into the grid.
+    int x = -24 * TILE + 48, y = 600;
+    assert(sim_at(west, x - west->origin.x, y - west->origin.y) == ROCK);
+    sim_write(west, x - west->origin.x, y - west->origin.y, AIR);
+    west->players[0].x = (-12 * TILE - west->origin.x) * SUBCELL;
+    step(s, 0, idle);
+    assert(frontier_world(s, 1) == west);
+    for (int i = 0; i < 2; ++i) {
+        west->players[0].x += 18 * TILE * SUBCELL;
+        west->players[1].x += 18 * TILE * SUBCELL;
+        step(s, 0, idle);
+    }
+    assert(west->origin.x > x);
+    for (int i = 0; i < 2; ++i) {
+        west->players[0].x -= 18 * TILE * SUBCELL;
+        west->players[1].x -= 18 * TILE * SUBCELL;
+        step(s, 0, idle);
+    }
+    assert(west->origin.x <= x);
+    assert(sim_at(west, x - west->origin.x, y - west->origin.y) == AIR);
+    assert(sim_at(west, x + 1 - west->origin.x, y - west->origin.y) == ROCK);
     session_close(s);
 }
 
@@ -501,6 +620,9 @@ int main(void) {
     assert(s && link);
     map_build(&s->world.source, false);
     terrain(&s->world.source);
+    castle_batch(&s->world.source);
+    castle_edge(s);
+    split_castle(s);
     reactions(&s->world);
     catch_basin_boat(s);
     split_boat(s);

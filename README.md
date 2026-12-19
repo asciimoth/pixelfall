@@ -9,12 +9,13 @@ right-hand starting tank and one above the marsh. The catch basins, lake and
 marsh extend deep underground. Hold **S** to dive, or descend the bottomless
 shaft between the last two dunes.
 
-The original 3,200 × 1,152 map starts at (0, 0). Head west for flat stone and
-scattered firs, or east past the dunes for a shallow sea over sand and stone.
-Above the islands the sky continues indefinitely. Below the map, the shaft cuts
-through solid stone. The host generates terrain as you explore, up to the limits
-of signed 32-bit cell coordinates on each axis. Edits persist in memory for the
-session.
+The original 3,200 × 1,152 map starts at (0, 0). Head west through the firs to
+find the castle ruins around x = −1,216. Fly above the battlements or descend
+through the breach beside the keep. Head east past the dunes for a shallow sea
+over sand and stone. Above the islands the sky continues indefinitely. Below the
+map, the shaft cuts through solid stone. The host generates terrain as you
+explore, up to the limits of signed 32-bit cell coordinates on each axis. Edits
+persist in memory for the session.
 
 Play alone or with up to four friends on a trusted LAN. The host runs the full
 simulation at 60 ticks per second. Each remote player receives a
@@ -97,8 +98,9 @@ return.
 Start with `make run ARGS="--slow-chunks"`, then run `make run` in another
 terminal to see late arrivals as the second player. The first window sets the
 loading speed. Add `--solo` for a private room. Only the starting tanks are
-ready immediately. Each requested chunk takes three to four simulated seconds to
-arrive. Blue diagonal stripes mark solid temporary boundaries. Tools skip the
+ready immediately. Requests take three to four simulated seconds to arrive. The
+first completed request anywhere in the castle loads all 50 of its chunks
+together. Blue diagonal stripes mark solid temporary boundaries. Tools skip the
 striped cells, so wait for the stripes to clear before editing there. If the
 starting area has already loaded when you join, press **F**, fly above the tanks
 with **W**, then hold **D** to see new chunks arrive toward the bridge.
