@@ -311,12 +311,57 @@ Sample noise at each target pixel in room coordinates for walls or original
 local coordinates for props. Overlapping hits keep the same irregular edge.
 Stains travel with wall and prop art in checkpoints and stay outside the digest.
 
-**Liquid scan costs.** Track mobile and water-density counts per tile row.
-Skip empty spans and full water rows whose possible destinations are blocked,
-including diagonal paths across tile seams. A pressure search can start under
-a solid ceiling, so check the row above and the tiles covered by the current
-prop map. Rebuild that bitset each time the solver stamps the map. The full
-scan checks the same schedule using raw material bytes.
+**Row masks and scan costs.** The material byte remains authoritative.
+Each world derives five separate arrays of 64-bit row masks for fixed solids,
+grains, water including blood, oil and timed cells. The solver shares the
+first two arrays and keeps its last solved collision rows separately. Grid
+edits update the masks immediately. Restore and window relocation rebuild
+them from the bytes. A reduction over each 64-byte row handles uniform air
+and rock without per-cell bookkeeping. GCC 16.2 vectorizes that loop at
+`-O2`.
+
+Collect eligible tile columns in sweep order once per 64-row band. A unit
+entering a previously empty tile is already marked for this pass. Within a
+row, check openings below grains, then exclude water for falling water and
+both liquids for falling oil. Shift the openings one column each way to
+include diagonals and check the two seams explicitly. Use the same masks
+on the current row for lateral flow. Keep the full connected supply search.
+Only a solid ceiling can start a pressure search, including a sleeping tile
+or a foreground prop. Visit candidates in order and check live material,
+coverage and reservations before acting. The full scan bypasses the filters.
+
+Separating row metadata from tile summaries alone barely changed the room
+timings. Using the masks to select individual candidates reduced cell visits
+in the split trace from 298.5 million to 28.5 million. A byte count per row
+for timed cells saved 403,200 bytes but cost more scanning in the brush
+trace. With all five masks, a world grows by 1,252,800 bytes and a solver
+shrinks by 921,600 bytes. The masks require no per-tick allocations and add
+no checkpoint or wire fields.
+
+Median p95 tick times over three alternating runs against `d87b5f3` on
+CPU 4 of an i7-12800H, GCC 16.2.0, `-O2 -g`. The first six rows use CPU
+time from `make bench-room`. The last two use elapsed time from
+`--regions shared` and `--regions split` with `--headless --ticks 840`.
+
+| Scene | Before (ms) | After (ms) |
+|---|---:|---:|
+| Five brushes, tile scan | 1.351 | 0.884 |
+| Five brushes, full reference scan | 9.503 | 9.726 |
+| 49 boxes in water | 4.065 | 3.156 |
+| 192 boxes in water | 11.543 | 8.757 |
+| 49 boxes in oil | 9.245 | 6.028 |
+| 192 boxes in oil | 33.918 | 23.045 |
+| Five players together | 0.848 | 0.609 |
+| Five players apart | 3.894 | 2.609 |
+
+The room matched the full scan each tick. All four pools and both region
+traces retained their final digests. The large oil burst still exceeded
+16.67 ms on 21–26 of 180 ticks. These local measurements include the
+displacement changes described below.
+
+**Earlier liquid scan experiment.** The first row counters skipped empty
+spans and blocked homogeneous water rows, including diagonal paths across
+tile seams.
 
 On CPU 3 of an i7-12800H with GCC 16.2.0 and `-O2 -g`, three alternating
 runs of `make bench-room` gave median p50/p95/p99 tick costs of
@@ -821,11 +866,13 @@ cavity holds displaced material in the queue at zero velocity for retry.
 Grid-to-grid transfers conserve mass without counting as ejections.
 
 When many props enter a pool together, successive searches revisit the
-same submerged cells. Keep the water or oil class of unobstructed liquid
-in the existing visit byte across searches with fixed masks. Layer exchanges
-update the class. Sand checks background coverage separately. Clear these
-bits between displacement and particle motion. This saves collision queries
-without changing queue order or the chosen outlets. During catch-up the
+same submerged cells. With fixed masks, the visit byte caches open liquid
+class, whether all four neighbors are in bounds and closed faces seen from
+the pool. Expand known neighbors in queue order until an unknown site or
+layer exchange requires the general search. Layer exchanges update the
+class. Inside a piece the cavity search can still cross its own closed
+pixels. Sand checks background coverage and players separately. Clear these
+bits between displacement and particle motion. During catch-up the
 viewer returns to drawing, input and network service after a tick takes the
 batch past one frame interval. Remaining ticks stay due.
 

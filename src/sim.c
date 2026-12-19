@@ -28,11 +28,6 @@ static const uint8_t paint[] = {
 };
 static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
-uint64_t sim_mix(uint64_t hash, uint64_t word) {
-    hash = (hash ^ word) * UINT64_C(1099511628211);
-    return hash ^ (hash >> 31);
-}
-
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
     uint64_t hash = 70;
@@ -101,30 +96,62 @@ void sim_commit(World *w, bool full) {
     w->digest = hash;
 }
 
-static void count(TileInfo *tile, int row, int col, uint8_t cell, int delta) {
+// Each material belongs to one plane. Toggle once on removal and once
+// on insertion, including replacements within the same physical class.
+static void count(World *w, int t, int row, int col, uint8_t cell, int delta) {
+    TileInfo *tile = &w->tiles[t];
+    WorkSet bit = UINT64_C(1) << col;
     if (cell == AIR)
         return;
-    if (sim_is_solid(cell))
-        tile->solids[row] ^= UINT64_C(1) << col;
-    if (cell == WOOD)
-        tile->wood += delta;
-    if (cell == FUSE)
-        tile->fuses += delta;
-    bool smoke = cell >= SMOKE && cell <= NEW_SMOKE;
-    if (smoke)
-        tile->smoke += delta;
-    if (cell == GRAIN || sim_is_liquid(cell) || smoke) {
+    if (sim_is_solid(cell)) {
+        w->rows.solid[t][row] ^= bit;
+        if (cell == WOOD)
+            tile->wood += delta;
+    } else if (cell == GRAIN) {
+        w->rows.grain[t][row] ^= bit;
         tile->mobile += delta;
-        tile->mobile_count[row] += delta;
-    }
-    if (cell == EMBER || cell >= FIRE)
-        tile->hot += delta;
-    if (sim_is_liquid(cell)) {
-        tile->fluid[row] ^= UINT64_C(1) << col;
-        tile->liquids[cell - WATER] += delta;
+    } else if (sim_is_liquid(cell)) {
         if (sim_is_water(cell))
-            tile->water_count[row] += delta;
+            w->rows.water[t][row] ^= bit;
+        else
+            w->rows.oil[t][row] ^= bit;
+        tile->liquids[cell - WATER] += delta;
+        tile->mobile += delta;
+    } else {
+        w->rows.timed[t][row] ^= bit;
+        if (cell == FUSE)
+            tile->fuses += delta;
+        else if (cell >= SMOKE && cell <= NEW_SMOKE) {
+            tile->smoke += delta;
+            tile->mobile += delta;
+        } else
+            tile->hot += delta;
     }
+}
+
+// Rebuild into cleared planes. Most rows in a generated or saved tile
+// contain only air or only rock. Reduce a contiguous row before handling
+// individual cells, including the validation required on checkpoint input.
+static bool index_tile(World *w, int t, bool stain_blood) {
+    for (int y = 0; y < TILE; ++y) {
+        const uint8_t *row = &w->cells[t][y * TILE];
+        uint8_t diff = 0;
+        for (int x = 0; x < TILE; ++x)
+            diff |= row[x] ^ row[0];
+        if (!diff && (row[0] == AIR || row[0] == ROCK)) {
+            if (row[0] == ROCK)
+                w->rows.solid[t][y] = UINT64_MAX;
+            continue;
+        }
+        for (int x = 0; x < TILE; ++x) {
+            if (row[x] > NEW_FIRE)
+                return false;
+            count(w, t, y, x, row[x], 1);
+            if (stain_blood && row[x] == BLOOD)
+                work_add(&w->stain_rows[t], y);
+        }
+    }
+    return true;
 }
 
 bool sim_restore(World *w, uint64_t seed, uint64_t tick) {
@@ -165,21 +192,17 @@ bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
     w->seed = seed;
     w->tick = tick;
     memset(w->tiles, 0, sizeof w->tiles);
+    memset(&w->rows, 0, sizeof w->rows);
     for (int t = 0; t < TILES; ++t)
-        for (int i = 0; i < TILE * TILE; ++i) {
-            uint8_t c = w->cells[t][i];
-            if (c > NEW_FIRE)
-                return false;
-            count(&w->tiles[t], i / TILE, i % TILE, c, 1);
-            if (!tick && c == BLOOD)
-                work_add(&w->stain_rows[t], i / TILE);
-        }
+        if (!index_tile(w, t, !tick))
+            return false;
     sim_commit(w, true);
     return map_resume(w);
 }
 
 void sim_rebuild(World *w) {
     memset(w->tiles, 0, sizeof w->tiles);
+    memset(&w->rows, 0, sizeof w->rows);
     memset(w->stain_rows, 0, sizeof w->stain_rows);
     w->last_props = w->prop_tiles = (TileSet){0};
     memset(w->last_players, 0, sizeof w->last_players);
@@ -188,10 +211,9 @@ void sim_rebuild(World *w) {
         w->dirty[y] = (DirtySpan){0, ROOM_W};
     for (int t = 0; t < TILES; ++t) {
         w->tiles[t].dirty = true;
-        if (w->activity.wait[t])
-            continue;
-        for (int k = 0; k < TILE * TILE; ++k)
-            count(&w->tiles[t], k / TILE, k % TILE, w->cells[t][k], 1);
+        // Relocation only copies previously validated cells.
+        if (!w->activity.wait[t])
+            index_tile(w, t, false);
     }
 }
 
@@ -245,8 +267,10 @@ void sim_write(World *w, int x, int y, uint8_t c) {
         rigid_update_cell(w, x, y, c);
     if (sim_is_solid(*old))
         w->wall[t][sim_index(x, y)] = 0;
-    count(&w->tiles[t], y % TILE, x % TILE, *old, -1);
-    count(&w->tiles[t], y % TILE, x % TILE, c, 1);
+    if (*old)
+        count(w, t, y % TILE, x % TILE, *old, -1);
+    if (c)
+        count(w, t, y % TILE, x % TILE, c, 1);
     w->tiles[t].dirty = true;
     *old = c;
     if (c == BLOOD)
@@ -295,10 +319,8 @@ static bool init(World *w, uint64_t seed, LoadMode mode, bool station) {
     if (!map_start(w, station))
         return false;
     for (int t = 0; t < TILES; ++t) {
-        if (w->activity.wait[t])
-            continue;
-        for (int i = 0; i < TILE * TILE; ++i)
-            count(&w->tiles[t], i / TILE, i % TILE, w->cells[t][i], 1);
+        if (!w->activity.wait[t] && !index_tile(w, t, false))
+            return false;
     }
     for (int y = 0; y < ROOM_H; ++y)
         w->dirty[y] = (DirtySpan){0, ROOM_W};
@@ -818,45 +840,93 @@ static void react(World *w, int x, int y, uint8_t c, bool wood_nearby) {
 
 enum Pass { FALL, SPREAD, PRESSURE, RISE, HEAT };
 
-static bool skip_row(const World *w, int t, int y, enum Pass pass) {
-    const TileInfo *tile = &w->tiles[t];
-    if (pass == HEAT)
-        return !tile->hot;
-    if (pass == RISE)
-        return !tile->smoke;
-    if (!tile->mobile_count[y % TILE])
-        return true;
-    // Only a solid ceiling can start a pressure search. A remote outlet
-    // can affect the whole connected pool, even outside the dirty span.
-    if (pass == PRESSURE) {
-        // A sleeping tile above the fluid acts as a sealed ceiling.
-        int above = sim_tile(t % COLS * TILE, y - 1);
-        return !sim_marked(&w->blocked, above) && !sim_marked(&w->prop_tiles, above) &&
-               !(w->tiles[above].solids[(y - 1) % TILE] & tile->fluid[y % TILE]);
-    }
-    // A homogeneous row has no interior horizontal outlet. Water and blood
-    // can displace oil, so mixed rows still need the ordinary traversal.
-    // Check the cells beyond the span too, including diagonal fall paths.
-    int water = tile->water_count[y % TILE];
-    if (water != TILE && (water || tile->fluid[y % TILE] != UINT64_MAX))
-        return false;
+// A neighboring opening can be a diagonal fall or a horizontal outlet.
+// Test seams against the actual adjacent tile, including closed world edges.
+static bool outlet(uint8_t material, uint8_t dest) {
+    return dest == AIR || displaces(material, dest) || (dest >= SMOKE && dest <= NEW_SMOKE);
+}
+
+static WorkSet near_opening(const World *w, int left, int y, WorkSet sources, WorkSet open,
+                            uint8_t material) {
+    WorkSet result = open | (open << 1) | (open >> 1);
+    if ((sources & 1) && outlet(material, sim_at(w, left - 1, y)))
+        result |= 1;
+    if ((sources >> (TILE - 1)) && outlet(material, sim_at(w, left + TILE, y)))
+        work_add(&result, TILE - 1);
+    return sources & result;
+}
+
+// Take a snapshot just before this span. A move may consume a candidate,
+// but both ends of a swap or lateral shift are reserved. No earlier source
+// can create a fresh, unvisited outlet in the same pass.
+static WorkSet candidates(const World *w, int t, int y, enum Pass pass) {
+    const CellRows *rows = &w->rows;
+    int row = y % TILE;
+    if (pass == HEAT || pass == RISE)
+        return rows->timed[t][row];
+    WorkSet water = rows->water[t][row], oil = rows->oil[t][row];
     int left = t % COLS * TILE;
+    if (pass == PRESSURE) {
+        int above = sim_tile(left, y - 1);
+        WorkSet ceiling = sim_marked(&w->blocked, above) || sim_marked(&w->prop_tiles, above)
+                              ? UINT64_MAX
+                              : rows->solid[above][(y - 1) % TILE];
+        return (water | oil) & ceiling;
+    }
+    WorkSet sand = pass == FALL ? rows->grain[t][row] : 0;
+    if (!(sand | water | oil))
+        return 0;
     if (pass == FALL) {
         ++y;
         if (y == ROOM_H)
-            return true;
-        const TileInfo *below = &w->tiles[sim_tile(left, y)];
-        if (water ? below->water_count[y % TILE] != TILE : below->fluid[y % TILE] != UINT64_MAX)
-            return false;
+            return 0;
     }
-    uint8_t a = sim_at(w, left - 1, y), b = sim_at(w, left + TILE, y);
-    return (sim_is_water(a) || sim_is_solid(a) || (!water && a == OIL)) &&
-           (sim_is_water(b) || sim_is_solid(b) || (!water && b == OIL));
+    int target = sim_tile(left, y);
+    row = y % TILE;
+    // Exclude denser destinations in stages. The scalar rule still checks
+    // coverage, corner seals, timers and reservations for each candidate.
+    WorkSet open = ~(rows->solid[target][row] | rows->grain[target][row]);
+    WorkSet result = 0;
+    if (sand)
+        result = near_opening(w, left, y, sand, open, GRAIN);
+    open &= ~rows->water[target][row];
+    if (water)
+        result |= near_opening(w, left, y, water, open, WATER);
+    open &= ~rows->oil[target][row];
+    if (oil)
+        result |= near_opening(w, left, y, oil, open, OIL);
+    return result;
+}
+
+static int pop_column(WorkSet *jobs, int direction) {
+    if (direction > 0)
+        return work_pop(jobs);
+    int col = TILE - 1 - __builtin_clzll(*jobs);
+    *jobs ^= UINT64_C(1) << col;
+    return col;
+}
+
+static inline void scan_cell(World *w, int x, int y, uint8_t c, enum Pass pass, int direction,
+                             int side, bool wood_nearby) {
+    int p = y * ROOM_W + x;
+    if (w->visited[p])
+        return;
+    if ((pass == FALL && (c == GRAIN || sim_is_liquid(c))) ||
+        (pass == RISE && c >= SMOKE && c <= NEW_SMOKE))
+        move(w, x, y, c, side, false);
+    else if (pass == SPREAD && sim_is_liquid(c)) {
+        flow(w, x, y, -direction, c);
+        flow(w, x, y, direction, c);
+    } else if (pass == PRESSURE && sim_is_liquid(c) && sim_is_solid(sim_at(w, x, y - 1)))
+        equalize(w, p, sim_physics(c));
+    else if (pass == HEAT && (c == EMBER || c >= FIRE))
+        react(w, x, y, c, wood_nearby);
 }
 
 // Traverse each world row continuously. Skipping empty tile spans must never
 // change which neighbor gets first claim on a newly vacated cell.
-static void scan_row(World *w, int y, enum Pass pass, bool full, const TileSet *wood_sources) {
+static void scan_row(World *w, int y, enum Pass pass, const int *columns, int count, bool full,
+                     const TileSet *wood_sources) {
     int direction = (w->tick & 1) ? 1 : -1;
     int side = ((sim_mix(w->seed, w->tick) ^ y) & 1) ? -1 : 1;
     int left = 0, right = ROOM_W;
@@ -877,34 +947,35 @@ static void scan_row(World *w, int y, enum Pass pass, bool full, const TileSet *
         }
     }
     int first = left / TILE, last = (right - 1) / TILE;
-    for (int tx = direction > 0 ? first : last; tx >= first && tx <= last; tx += direction) {
-        int t = y / TILE * COLS + tx;
-        if (sim_marked(&w->blocked, t) || (!full && skip_row(w, t, y, pass)))
+    for (int k = 0; k < count; ++k) {
+        int tx = columns[k];
+        if (tx < first || tx > last)
             continue;
+        int t = y / TILE * COLS + tx;
         int begin = left > tx * TILE ? left - tx * TILE : 0;
         int end = right < (tx + 1) * TILE ? right - tx * TILE : TILE;
-        w->work.tested += end - begin;
+        WorkSet jobs = full ? UINT64_MAX : candidates(w, t, y, pass);
+        jobs &= (UINT64_MAX << begin) & (UINT64_MAX >> (TILE - end));
+        if (!jobs)
+            continue;
         sim_mark(&w->work.scanned, t);
         bool wood_nearby = full || (wood_sources && sim_marked(wood_sources, t));
         const uint8_t *row = &w->cells[t][y % TILE * TILE];
-        for (int i = 0; i < end - begin; ++i) {
-            int col = direction > 0 ? begin + i : end - 1 - i;
-            uint8_t c = row[col];
-            if (c < GRAIN)
-                continue;
-            int x = tx * TILE + col, p = y * ROOM_W + x;
-            if (w->visited[p])
-                continue;
-            if ((pass == FALL && (c == GRAIN || sim_is_liquid(c))) ||
-                (pass == RISE && c >= SMOKE && c <= NEW_SMOKE))
-                move(w, x, y, c, side, false);
-            else if (pass == SPREAD && sim_is_liquid(c)) {
-                flow(w, x, y, -direction, c);
-                flow(w, x, y, direction, c);
-            } else if (pass == PRESSURE && sim_is_liquid(c) && sim_is_solid(sim_at(w, x, y - 1)))
-                equalize(w, p, sim_physics(c));
-            else if (pass == HEAT && (c == EMBER || c >= FIRE))
-                react(w, x, y, c, wood_nearby);
+        // Dense spans and the reference sweep can walk the bytes directly.
+        if (jobs == UINT64_MAX) {
+            w->work.tested += TILE;
+            for (int i = 0; i < TILE; ++i) {
+                int col = direction > 0 ? i : TILE - 1 - i;
+                if (row[col] >= GRAIN)
+                    scan_cell(w, tx * TILE + col, y, row[col], pass, direction, side, wood_nearby);
+            }
+            continue;
+        }
+        while (jobs) {
+            int col = pop_column(&jobs, direction);
+            ++w->work.tested;
+            if (row[col] >= GRAIN)
+                scan_cell(w, tx * TILE + col, y, row[col], pass, direction, side, wood_nearby);
         }
     }
 }
@@ -921,16 +992,21 @@ void sim_clear_blocks(ScratchBlocks *blocks, void *entries, size_t stride) {
     }
 }
 
-// Test each band on entry, after any writes from earlier rows. Without
-// a source anywhere in the band, no scan within it can produce one.
-static bool has_source(const World *w, int band, enum Pass pass) {
-    for (int i = band * COLS; i < (band + 1) * COLS; ++i) {
-        const TileInfo *tile = &w->tiles[i];
-        int count = pass == HEAT ? tile->hot : pass == RISE ? tile->smoke : tile->mobile;
-        if (count && !sim_marked(&w->blocked, i))
-            return true;
+// Capture eligible columns once per band. Transfers into an empty tile
+// mark the new units visited. A fresh flame also waits until the next tick.
+static int source_columns(const World *w, int band, enum Pass pass, bool full, int columns[COLS]) {
+    int n = 0;
+    for (int i = 0; i < COLS; ++i) {
+        int col = w->tick & 1 ? i : COLS - 1 - i;
+        int t = band * COLS + col;
+        const TileInfo *tile = &w->tiles[t];
+        int count = pass == HEAT   ? tile->hot
+                    : pass == RISE ? tile->smoke
+                                   : tile->mobile - tile->smoke;
+        if ((full || count) && !sim_marked(&w->blocked, t))
+            columns[n++] = col;
     }
-    return false;
+    return n;
 }
 
 static void sweep(World *w, enum Pass pass, bool full) {
@@ -940,15 +1016,17 @@ static void sweep(World *w, enum Pass pass, bool full) {
     TileSet sources = pass == HEAT && !full ? wood_spread_sources(w) : (TileSet){0};
     for (int band = 0; band < ROWS; ++band) {
         int row = pass == RISE ? band : ROWS - 1 - band;
-        if (!full && !has_source(w, row, pass))
+        int columns[COLS];
+        int count = source_columns(w, row, pass, full, columns);
+        if (!count)
             continue;
         for (int line = 0; line < TILE; ++line) {
             int y = row * TILE + (pass == RISE ? line : TILE - 1 - line);
             if (pass == PRESSURE && !y)
                 break;
-            scan_row(w, y, pass, full, pass == HEAT ? &sources : NULL);
+            scan_row(w, y, pass, columns, count, full, pass == HEAT ? &sources : NULL);
             if (pass == FALL)
-                scan_row(w, y, SPREAD, full, NULL);
+                scan_row(w, y, SPREAD, columns, count, full, NULL);
         }
     }
 }

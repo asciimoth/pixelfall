@@ -93,6 +93,22 @@ static void crowded_pool(World *w, Particles *p) {
     free(expected);
 }
 
+// The pool search sees another solid pixel to the right. The cavity search
+// can still pass through it to escape the same piece at the world edge.
+static void closed_face(World *w, Particles *p) {
+    memset(w->cells, ROCK, CELLS);
+    assert(sim_restore(w, 0, 0) && rigid_open(w));
+    for (int x = 0; x < 3; ++x)
+        sim_write(w, x, 0, AIR);
+    assert(rigid_add(w, 0, 0, 2, 1, 0, 0));
+    sim_write(w, 0, 0, BLOOD);
+    sim_clear_visits(w);
+    assert(particle_displace(w, p, 0, 0));
+    assert(!p->count && sim_at(w, 2, 0) == BLOOD);
+    rigid_close(w);
+    assert(sim_at(w, 0, 0) == AIR && sim_at(w, 1, 0) == AIR);
+}
+
 // An overtaking piece can carry a drop as far as its edge. The adjacent
 // piece is a separate wall, even if the two masks touch at a tile seam.
 static void adjacent_wall(World *w, Particles *p, bool stationary) {
@@ -250,6 +266,7 @@ int main(void) {
     layers(w, p, -1, true);
     layers(w, p, 1, true);
     crowded_pool(w, p);
+    closed_face(w, p);
     blood_impacts(w, p);
     adjacent_wall(w, p, false);
     adjacent_wall(w, p, true);

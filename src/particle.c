@@ -106,6 +106,8 @@ enum Mark {
     FILL_WATER = 4,
     OPEN_WATER = 8,
     OPEN_OIL = 16,
+    INTERIOR = 32, // Open liquid with four in-bounds neighbors.
+    CLOSED = 64,   // Fixed wall or foreground mask during this displacement pass.
     OPEN_LIQUID = OPEN_WATER | OPEN_OIL
 };
 
@@ -139,6 +141,10 @@ static int search_position(const World *w, int count, int i) {
     return i < count ? w->component[i] : w->component[CELLS - 1 - (i - count)];
 }
 
+static uint8_t interior(int x, int y) {
+    return x > 0 && x < ROOM_W - 1 && y > 0 && y < ROOM_H - 1 ? INTERIOR : 0;
+}
+
 // Pressure can reach air through the other liquid. Put displaced water
 // in the lowest available cells (oil in the highest), moving the other
 // liquid into the remaining openings. Only newly filled air and the other
@@ -167,9 +173,9 @@ static void settle_layers(World *w, int count, int surface, int rows[ROOM_H], ui
         if (sim_physics(old) == unit)
             continue;
         if (unit == WATER)
-            w->visited[pos] = VISITED | FILL_WATER | OPEN_WATER;
+            w->visited[pos] = VISITED | FILL_WATER | OPEN_WATER | interior(x, y);
         else {
-            w->visited[pos] = VISITED | OPEN_OIL;
+            w->visited[pos] = VISITED | OPEN_OIL | interior(x, y);
             blood += old == BLOOD;
         }
         sim_write(w, x, y, unit);
@@ -200,12 +206,35 @@ static inline void enqueue_open(World *w, int pos, int *count, int other, int ro
     w->component[(*count)++] = pos;
 }
 
-static inline void expand_open(World *w, int pos, int *count, int other, int rows[ROOM_H],
-                               bool *mixed) {
-    enqueue_open(w, pos - ROOM_W, count, other, rows, mixed);
-    enqueue_open(w, pos - 1, count, other, rows, mixed);
-    enqueue_open(w, pos + 1, count, other, rows, mixed);
-    enqueue_open(w, pos + ROOM_W, count, other, rows, mixed);
+// Once classified, an interior site needs no more grid or boundary
+// lookups. Preserve the order of the general search in the queue.
+static inline void expand_open(World *w, int pos, uint8_t mark, int *count) {
+    if (!(mark & (VISITED | CLOSED))) {
+        w->visited[pos] = mark | VISITED;
+        w->component[(*count)++] = pos;
+    }
+}
+
+// Drain runs of previously explored liquid without touching the grid or
+// the layer counters. Stop before the first unknown or exchange.
+static int expand_pool(World *w, int *head, int count, int other) {
+    int i = *head;
+    while (i < count) {
+        int pos = w->component[i];
+        if (!(w->visited[pos] & INTERIOR))
+            break;
+        uint8_t up = w->visited[pos - ROOM_W], left = w->visited[pos - 1];
+        uint8_t right = w->visited[pos + 1], down = w->visited[pos + ROOM_W];
+        if (!up || !left || !right || !down || ((up | left | right | down) & other))
+            break;
+        expand_open(w, pos - ROOM_W, up, &count);
+        expand_open(w, pos - 1, left, &count);
+        expand_open(w, pos + 1, right, &count);
+        expand_open(w, pos + ROOM_W, down, &count);
+        ++i;
+    }
+    *head = i;
+    return count;
 }
 
 // A fast player can overtake a grain by several cells. Let it escape through
@@ -232,23 +261,15 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
     int other = search == POOL ? (kind == WATER ? OPEN_OIL : OPEN_WATER) : 0;
     int rows[ROOM_H] = {0};
     bool mixed = false;
-    while (units && (head < count || layer < surface)) {
+    while (units) {
+        // Grains also collide with background props and players. Only liquid
+        // can reuse the cached neighbors of an unobstructed pool cell.
+        if (kind != GRAIN)
+            count = expand_pool(w, &head, count, other);
+        if (head == count && layer == surface)
+            break;
         int pos = head < count ? w->component[head++] : w->component[CELLS - 1 - layer++];
-        // Sand also collides with background props. Only liquid can reuse
-        // these classifications. A nonzero neighbor is open or already seen.
         bool outside = kind != GRAIN && (w->visited[pos] & OPEN_LIQUID);
-        if (outside && pos >= ROOM_W && pos < CELLS - ROOM_W && pos % ROOM_W &&
-            pos % ROOM_W != ROOM_W - 1) {
-            uint8_t up = w->visited[pos - ROOM_W], left = w->visited[pos - 1];
-            uint8_t right = w->visited[pos + 1], down = w->visited[pos + ROOM_W];
-            if (up && left && right && down) {
-                if ((up | left | right | down) & other)
-                    expand_open(w, pos, &count, other, rows, &mixed);
-                else
-                    expand_open(w, pos, &count, 0, rows, &mixed);
-                continue;
-            }
-        }
         bool covered_now =
             !outside && w->rigid && rigid_at_for(w, pos % ROOM_W, pos / ROOM_W, material);
         for (int k = 0; k < 4 && units; ++k) {
@@ -256,7 +277,9 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
             if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H || sim_blocked(w, x, y))
                 continue;
             int q = y * ROOM_W + x;
-            if (w->visited[q] & VISITED)
+            // From inside a piece a cavity search may cross that piece's
+            // own closed pixels. Only skip them when approaching from outside.
+            if ((w->visited[q] & VISITED) || (outside && (w->visited[q] & CLOSED)))
                 continue;
             // Initial displacement stays on the leading face. A queued
             // drop inside a piece can search through its interior, even
@@ -288,8 +311,11 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
             } else {
                 if (sim_is_solid(cell)) {
                     // Never cross a neighboring piece or a second player.
-                    if (search == POOL)
+                    if (search == POOL) {
+                        if (kind != GRAIN)
+                            sim_visit(w, q, CLOSED);
                         continue;
+                    }
                     bool same_piece = covered_now && rigid_same_piece(w, pos, q);
                     bool same_player = player && sand_blocker(w, x, y) == player;
                     if (!same_piece && !same_player)
@@ -302,7 +328,7 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
             }
             int mark = VISITED;
             if (sim_is_liquid(cell))
-                mark |= cell == OIL ? OPEN_OIL : OPEN_WATER;
+                mark |= (cell == OIL ? OPEN_OIL : OPEN_WATER) | interior(x, y);
             if (search == POOL && sim_physics(cell) != kind) {
                 mixed |= cell != AIR;
                 mark |= EXCHANGE;
@@ -317,7 +343,7 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
     if (search == POOL && mixed && n > units)
         settle_layers(w, count, surface, rows, kind, n - units);
     for (int i = 0; i < count; ++i)
-        w->visited[w->component[i]] &= OPEN_LIQUID;
+        w->visited[w->component[i]] &= OPEN_LIQUID | INTERIOR;
     for (int i = 0; i < surface; ++i)
         w->visited[w->component[CELLS - 1 - i]] = 0;
     return units;

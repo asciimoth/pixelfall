@@ -106,15 +106,21 @@ static inline int sim_index(int x, int y) {
     return (y % TILE) * TILE + x % TILE;
 }
 
+_Static_assert(TILE *TILE <= UINT16_MAX, "tile counters must hold a full tile");
 typedef struct {
     uint64_t hash;
-    int mobile, smoke, hot, wood, fuses;
-    int liquids[OIL - WATER + 1];
-    uint8_t mobile_count[TILE];
-    WorkSet solids[TILE], fluid[TILE];
-    uint8_t water_count[TILE]; // Water and blood per row, including cells at the tile edges.
+    uint16_t mobile, smoke, hot, wood, fuses;
+    uint16_t liquids[OIL - WATER + 1];
     bool dirty;
 } TileInfo;
+
+// Derived from cells, indexed by tile and local row. Bit zero is the left edge.
+// Water includes blood. The solver reads the same solid and grain masks.
+typedef struct {
+    WorkSet solid[TILES][TILE], grain[TILES][TILE];
+    WorkSet water[TILES][TILE], oil[TILES][TILE];
+    WorkSet timed[TILES][TILE]; // Fuses, smoke, embers and flames.
+} CellRows;
 
 enum { MIX_TILES = 6, STAIN_LIMIT = 32 };
 enum { SUBCELL = 16, PLAYER_W = 6, PLAYER_H = 10 };
@@ -169,6 +175,7 @@ typedef struct {
     Player players[PLAYERS];
     uint64_t seed, tick, digest;
     TileInfo tiles[TILES];
+    CellRows rows;
     int active;
     Activity activity;
     bool endless;
@@ -247,7 +254,12 @@ void sim_crater(World *w, int x, int y);
 void sim_stain(World *w, int x, int y);
 // Refresh the tick digest after scene setup or a restore. Full recomputes every tile.
 void sim_commit(World *w, bool full);
-uint64_t sim_mix(uint64_t hash, uint64_t word);
+
+static inline uint64_t sim_mix(uint64_t hash, uint64_t word) {
+    hash = (hash ^ word) * UINT64_C(1099511628211);
+    return hash ^ (hash >> 31);
+}
+
 // Independent deterministic sample for a stable simulation index.
 uint64_t sim_random_word(uint64_t seed, uint64_t index);
 // One ignition attempt per tick from a stable world or prop-local pixel key.

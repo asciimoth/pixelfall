@@ -111,7 +111,7 @@ static int grip_player(Grip g) {
 // One bit per column. Only supported grains become solver geometry.
 _Static_assert(TILE == 64, "terrain rows fit in one word");
 typedef struct {
-    uint64_t fixed[TILE], sand[TILE], solid[TILE];
+    uint64_t solid[TILE];
     uint64_t cargo_hash; // Collision groups can change without changing the solid rows.
     b2BodyId body;
     bool dirty;
@@ -315,12 +315,6 @@ static void fit(b2BodyId body, int *solid, int width, int height, int category) 
         }
 }
 
-static void terrain_cell(Terrain *tile, int x, int y, uint8_t cell) {
-    uint64_t bit = UINT64_C(1) << x;
-    tile->fixed[y] = (tile->fixed[y] & ~bit) | (cell == ROCK || cell == WOOD ? bit : 0);
-    tile->sand[y] = (tile->sand[y] & ~bit) | (cell == GRAIN ? bit : 0);
-}
-
 static void init_terrain(Rigid *r, const World *w) {
     for (int t = 0; t < TILES; ++t) {
         Terrain *tile = &r->state.terrain[t];
@@ -329,9 +323,6 @@ static void init_terrain(Rigid *r, const World *w) {
         // refit. This also stops a fast body crossing a late boundary.
         if (w->activity.wait[t])
             memset(tile->solid, 0xff, sizeof tile->solid);
-        for (int i = 0; i < TILE * TILE; ++i)
-            if (w->cells[t][i])
-                terrain_cell(tile, i % TILE, i / TILE, w->cells[t][i]);
     }
 }
 
@@ -450,11 +441,8 @@ void rigid_update_cell(World *w, int x, int y, uint8_t cell) {
                 r->release_arrows = true;
             }
         }
-    Terrain *tile = &r->state.terrain[t];
-    bool fixed = (tile->fixed[y % TILE] >> (x % TILE)) & 1;
-    terrain_cell(tile, x % TILE, y % TILE, cell);
     // Falling grains only invalidate geometry when they gain or lose support.
-    if (fixed == (cell == ROCK || cell == WOOD))
+    if (sim_is_solid(w->cells[t][sim_index(x, y)]) == sim_is_solid(cell))
         return;
     // Tiles own disjoint rectangles. Invalidate the seam on both sides,
     // including the diagonal neighbor at a four-tile corner.
@@ -616,10 +604,10 @@ static void sand_support(World *w) {
         const int *groups = w->component + t * TILE * TILE;
         uint64_t below = support[t % COLS];
         for (int y = TILE - 1; y >= 0; --y) {
-            below = tile->fixed[y] | (tile->sand[y] & below);
-            uint64_t solid = sim_marked(&near, t) ? below : tile->fixed[y];
+            below = w->rows.solid[t][y] | (w->rows.grain[t][y] & below);
+            uint64_t solid = sim_marked(&near, t) ? below : w->rows.solid[t][y];
             if (cargo[t]) {
-                WorkSet loose = tile->sand[y] & ~below;
+                WorkSet loose = w->rows.grain[t][y] & ~below;
                 while (loose) {
                     unsigned x = work_pop(&loose);
                     if (groups[y * TILE + x])

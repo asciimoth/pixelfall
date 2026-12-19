@@ -171,7 +171,7 @@ static bool arrived(const World *w, const TileSet *ready, PropRect b) {
     return changed;
 }
 
-// Import through the regular write path to update row counts, collider seams,
+// Import through the regular write path to update row masks, collider seams,
 // and material hashes. Live edits and both layers of a prop take precedence
 // over pristine terrain, including when a load finishes after a teleport.
 static void install(World *w, int t, const MapChunk *chunk) {

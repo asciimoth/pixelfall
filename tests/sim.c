@@ -16,6 +16,41 @@ static int total(const World *w, int material) {
     return n;
 }
 
+// A mixed row can be fully supported even though neither tile is uniform.
+// Open the floor at both ends of a tile, then compare both sweep directions.
+static void row_masks(World *w, World *full) {
+    memset(w->cells, AIR, CELLS);
+    for (int x = 0; x < 2 * TILE; ++x) {
+        CELL(w, x, TILE - 1) = (uint8_t[]){GRAIN, WATER, BLOOD}[x % 3];
+        CELL(w, x, TILE) = ROCK;
+    }
+    CELL(w, 2 * TILE, TILE - 1) = CELL(w, 2 * TILE, TILE) = ROCK;
+    assert(sim_restore(w, 7, 0));
+    assert(sim_step(w, &(Frame){.tick = 1}, false));
+    assert(!w->work.tested && !w->work.changed);
+
+    sim_write(w, TILE - 1, TILE, NEW_SMOKE);
+    sim_write(w, TILE, TILE, OIL);
+    sim_write(w, 2 * TILE - 1, TILE, AIR);
+    sim_write(w, TILE, TILE - 1, BLOOD);
+    sim_write(w, 0, TILE - 2, NEW_FIRE);
+    memcpy(full->cells, w->cells, CELLS);
+    memset(full->players, 0, sizeof full->players);
+    assert(sim_restore(full, w->seed, w->tick));
+    assert(!memcmp(&w->rows, &full->rows, sizeof w->rows));
+    for (int t = 2; t <= 5; ++t) {
+        Frame frame = {.tick = t};
+        assert(sim_step(w, &frame, false) && sim_step(full, &frame, true));
+        assert(w->digest == full->digest && !memcmp(w->cells, full->cells, CELLS));
+        assert(w->work.tested && w->work.tested < TILE);
+        sim_rebuild(full);
+        assert(!memcmp(&w->rows, &full->rows, sizeof w->rows));
+    }
+    // A uniform row still needs validation on restore.
+    memset(w->cells[TILES - 1] + TILE * (TILE - 1), UINT8_MAX, TILE);
+    assert(!sim_restore(w, 7, 0));
+}
+
 static void level_pool(World *w) {
     // Release a column across a tile corner. There is enough water for exactly
     // two layers between the walls, including the far ends of both tiles.
@@ -687,6 +722,7 @@ static void wood_spread_seams(World *w, World *full) {
 int main(void) {
     World *w = calloc(1, sizeof *w), *other = malloc(sizeof *other);
     assert(w && other);
+    row_masks(w, other);
     compare_seams(w, GRAIN);
     compare_seams(w, WATER);
     compare_seams(w, OIL);
