@@ -62,7 +62,7 @@ typedef struct {
     uint8_t surrounding; // A continuous bath can flow back into the wake.
     PropTexture texture;
     bool painted;
-    uint8_t liquid;
+    uint8_t liquid, fuse; // Active ticks left for a bomb, including the placement tick.
     uint16_t volume;
     SharedArt *shared; // Borrowed from this world's active templates until first paint.
     // Original material coordinates, followed only on first paint by a
@@ -129,14 +129,25 @@ typedef struct {
     float angular;
 } PullDelta;
 
+typedef struct {
+    int x, y;
+    uint64_t tick;
+} Flash;
+
+// At most one new bomb per player per tick in normal play. If paused bombs
+// expire together, replace the oldest artwork without limiting gameplay.
+enum { FLASHES = PLAYERS * FLASH_TICKS };
+
 struct Rigid {
+    Flash flashes[FLASHES];
+    unsigned next_flash;
     b2WorldId solver;
     State state;
     Piece **pieces;
     SharedArt *templates;
     int capacity;
     RigidStats stats;
-    b2Vec2 kicks[PLAYERS];
+    b2Vec2 launches[PLAYERS];
     Grip pulls[PLAYERS];
     int pull_count;
     PullDelta deltas[PLAYERS];
@@ -240,7 +251,7 @@ static int cargo_group(b2BodyId body) {
     return -(int)(b2StoreBodyId(body) >> 32);
 }
 
-static void rectangle(b2BodyId body, int x, int y, int width, int height, int category, int group) {
+static b2ShapeDef fixture(int category, int group) {
     b2ShapeDef def = b2DefaultShapeDef();
     def.updateBodyMass = false;
     def.filter.categoryBits = category;
@@ -248,6 +259,11 @@ static void rectangle(b2BodyId body, int x, int y, int width, int height, int ca
     def.enableHitEvents = category != TERRAIN; // Request pre-solve normal velocities.
     if (category == BACKGROUND)
         def.filter.maskBits = TERRAIN;
+    return def;
+}
+
+static void rectangle(b2BodyId body, int x, int y, int width, int height, int category, int group) {
+    b2ShapeDef def = fixture(category, group);
     b2Vec2 center = {(x + 0.5f * width) / SCALE, (y + 0.5f * height) / SCALE};
     b2Polygon box =
         b2MakeOffsetBox(0.5f * width / SCALE, 0.5f * height / SCALE, center, b2Rot_identity);
@@ -376,10 +392,20 @@ static void create(Rigid *r, Piece *p, b2WorldTransform pose, b2Vec2 v, float om
     def.rotation = pose.q;
     def.type = body_type(p);
     p->body = b2CreateBody(r->solver, &def);
-    int solid[PIXELS], group = cargo_group(p->body);
-    for (int i = 0; i < p->width * p->height; ++i)
-        solid[i] = p->mask[i] ? group : 0;
-    fit(p->body, solid, p->width, p->height, p->background ? BACKGROUND : FOREGROUND);
+    int group = cargo_group(p->body);
+    int category = p->background ? BACKGROUND : FOREGROUND;
+    if (p->texture == TEXTURE_BOMB) {
+        // A continuous rim rolls over flat terrain without catching on mask corners.
+        float radius = BOMB_SIZE / (2.f * SCALE);
+        b2Circle circle = {{radius, radius}, radius};
+        b2ShapeDef shape = fixture(category, group);
+        b2CreateCircleShape(p->body, &shape, &circle);
+    } else {
+        int solid[PIXELS];
+        for (int i = 0; i < p->width * p->height; ++i)
+            solid[i] = p->mask[i] ? group : 0;
+        fit(p->body, solid, p->width, p->height, category);
+    }
     if (!anchored(p)) {
         b2Body_UpdateMassFromShapes(p->body);
         b2Body_SetLinearVelocity(p->body, v);
@@ -427,7 +453,7 @@ static bool intersects(const TileSet *tiles, TileRect rect) {
 static TileRect swept_tiles(const Piece *p) {
     b2Pos center = b2Body_GetWorldCenter(p->body);
     int x = (int)floorf(center.x * SCALE), y = (int)floorf(center.y * SCALE);
-    int reach = sweep_radius(p);
+    int reach = p->fuse == 1 ? BOMB_REACH : sweep_radius(p);
     return sim_rect(x - reach, y - reach, x + reach, y + reach);
 }
 
@@ -437,6 +463,10 @@ static TileRect swept_tiles(const Piece *p) {
 void rigid_activate(World *w, TileSet *active, const TileSet *cuts) {
     Rigid *r = w->rigid;
     State *s = &r->state;
+    TileSet possible_cuts = *cuts;
+    for (int i = 0; i < s->count; ++i)
+        if (r->pieces[i]->fuse == 1)
+            sim_include(&possible_cuts, swept_tiles(r->pieces[i]));
     for (int i = 0; i < s->count; ++i) {
         Piece *p = r->pieces[i];
         p->sweep = p->reach = swept_tiles(p);
@@ -445,7 +475,7 @@ void rigid_activate(World *w, TileSet *active, const TileSet *cuts) {
             b2Pos origin = b2Body_GetPosition(p->body);
             int x = (int)floorf(origin.x * SCALE), y = (int)floorf(origin.y * SCALE);
             p->reach = sim_rect(x + p->left, y + p->top, x + p->right - 1, y + p->bottom - 1);
-            if (!intersects(cuts, p->reach) && !p->dirty &&
+            if (!intersects(&possible_cuts, p->reach) && !p->dirty &&
                 !memchr(p->mask, FIRE, p->width * p->height))
                 p->sweep = p->reach;
         }
@@ -732,7 +762,29 @@ static TileSet composite(const World *w, Grid cells, RigidOverlay *overlay) {
             *cell = p->mask[local];
         }
         // The original mask coordinates survive both rotation and fracture.
-        overlay->texel[sim_tile(x, y)][sim_index(x, y)] = art ? art[local] : sample(p, local);
+        uint8_t ink = art ? art[local] : sample(p, local);
+        if (p->fuse) {
+            int period = p->fuse > HZ ? 24 : p->fuse > HZ / 3 ? 12 : 6;
+            if (p->fuse % period < period / 3 && ink != '#')
+                ink = ink == 'B' || ink == 'd' ? 'o' : 'Y';
+        }
+        overlay->texel[sim_tile(x, y)][sim_index(x, y)] = ink;
+    }
+    // Only overwrite the view's color plane. Keep collision, placement,
+    // picking and material ownership unchanged even at the flash peak.
+    for (int i = 0; i < FLASHES; ++i) {
+        Flash f = r->flashes[i];
+        if (!f.tick || w->tick - f.tick >= FLASH_TICKS)
+            continue;
+        sim_include(&covered, sim_rect(f.x - FLASH_RADIUS, f.y - FLASH_RADIUS, f.x + FLASH_RADIUS,
+                                       f.y + FLASH_RADIUS));
+        for (int y = b2MaxInt(0, f.y - FLASH_RADIUS); y <= f.y + FLASH_RADIUS && y < ROOM_H; ++y)
+            for (int x = b2MaxInt(0, f.x - FLASH_RADIUS); x <= f.x + FLASH_RADIUS && x < ROOM_W;
+                 ++x) {
+                uint8_t ink = texture_flash(x - f.x, y - f.y, w->tick - f.tick);
+                if (ink)
+                    overlay->texel[sim_tile(x, y)][sim_index(x, y)] = ink;
+            }
     }
     return covered;
 }
@@ -787,10 +839,9 @@ static void carve_pixel(World *w, Piece *p, int local) {
     ++w->transfers.removed;
 }
 
-// All prop types currently respond to a hit by losing the struck pixel.
 // Return true if the mask changed. Several hits can share the same point.
 static bool damage_piece(World *w, Piece *p, int local) {
-    if (!p->mask[local])
+    if (p->texture == TEXTURE_BOMB || !p->mask[local])
         return false;
     carve_pixel(w, p, local);
     return true;
@@ -806,7 +857,7 @@ void rigid_edit(World *w, int x, int y, Tool tool) {
         ignite(w, c);
     else if (tool == CUT || tool == ERASE) {
         int code = r->map[pos] - 1;
-        carve_pixel(w, r->pieces[code / PIXELS], code % PIXELS);
+        damage_piece(w, r->pieces[code / PIXELS], code % PIXELS);
     }
 }
 
@@ -817,6 +868,8 @@ void rigid_cut(World *w, int x, int y, int radius) {
     Rigid *r = w->rigid;
     for (int i = 0; i < r->state.count; ++i) {
         Piece *p = r->pieces[i];
+        if (p->texture == TEXTURE_BOMB)
+            continue;
         for (int j = 0; j < p->width * p->height; ++j) {
             if (!p->mask[j])
                 continue;
@@ -1020,6 +1073,11 @@ static void stamp(World *w, enum RasterPass pass) {
 
 PropShape rigid_shape(Input input) {
     int radius = input.radius;
+    if (input.tool == SPAWN_BOMB)
+        return (PropShape){
+            .bounds = {input.x - BOMB_SIZE / 2, input.y - BOMB_SIZE / 2, BOMB_SIZE, BOMB_SIZE},
+            .background = (input.controls & BACKGROUND_PROP) != 0,
+            .texture = TEXTURE_BOMB};
     if (input.tool == SPAWN_FIR) {
         int width = 15 + 2 * (radius / 3), height = FIR_BASE_HEIGHT + FIR_GROWTH * radius;
         return (PropShape){.bounds = {input.x - width / 2, input.y - height + 1, width, height},
@@ -1119,7 +1177,7 @@ static Piece *add(World *w, PropShape shape, float vy, float omega) {
         for (int x = 0; x < b.width; ++x)
             if (rigid_filled(shape, x, y)) {
                 int local = y * b.width + x;
-                p->mask[local] = WOOD;
+                p->mask[local] = shape.texture == TEXTURE_BOMB ? ROCK : WOOD;
                 include_pixel(p, local);
             }
     if (shape.texture == TEXTURE_BARREL) {
@@ -1128,6 +1186,16 @@ static Piece *add(World *w, PropShape shape, float vy, float omega) {
         p->volume = BARREL_FILL * p->pixels;
     }
     b2WorldTransform pose = {{(float)b.x / SCALE, (float)b.y / SCALE}, b2Rot_identity};
+    if (shape.texture == TEXTURE_BOMB) {
+        p->fuse = BOMB_TICKS;
+        uint64_t sample = sim_random_word(sim_mix(w->seed, w->tick), p->id);
+        omega = (1.f + (sample % 16) / 10.f) * (sample >> 63 ? 1 : -1);
+        // Rotate about the center. Keep the initial tilt below half a pixel at the rim.
+        pose.q = b2MakeRot(omega / 32);
+        float radius = BOMB_SIZE / (2.f * SCALE);
+        b2Vec2 center = {radius, radius};
+        pose.p = b2OffsetPos(pose.p, b2Sub(center, b2RotateVector(pose.q, center)));
+    }
     create(r, p, pose, (b2Vec2){0, vy}, omega);
     stamp(w, BEFORE_STEP);
     return p;
@@ -1696,8 +1764,8 @@ static b2BodyId footing(Rigid *r, b2BodyId body, int vy, bool impact_only) {
 // Match the speed underfoot through each substep, even as friction or water
 // slows the prop. A horizontal motor leaves walls and vertical motion free.
 static b2JointId ride(Rigid *r, int slot, b2BodyId support, float speed) {
-    // A kick or another player's grip must still be able to launch the rider.
-    if (r->kicks[slot].y)
+    // Kicks, blasts and other players' grips can launch a rider.
+    if (b2LengthSquared(r->launches[slot]) > 0)
         return b2_nullJointId;
     for (int i = 0; i < r->pull_count; ++i)
         if (grip_player(r->pulls[i]) == slot)
@@ -1750,12 +1818,13 @@ static void drive(World *w, const Frame *frame, b2Vec2 forces[PLAYERS], b2JointI
         // before contacts, so the solve can impart arbitrary additional motion.
         target.y -= PLAYER_GRAVITY * speed_unit;
         forces[i] = b2MulSV(mass * HZ, b2Sub(target, v));
-        b2Vec2 kick = w->rigid->kicks[i];
-        if (kick.y)
-            b2Body_ApplyLinearImpulseToCenter(body, b2MulSV(mass, kick), true);
+        b2Vec2 launch = w->rigid->launches[i];
+        bool launched = b2LengthSquared(launch) > 0;
+        if (launched)
+            b2Body_ApplyLinearImpulseToCenter(body, b2MulSV(mass, launch), true);
         // Box2D sweeps bullets against ordinary dynamic bodies. Reserve
         // this for fast motion so a resting player can be hit by a fast prop.
-        b2Body_SetBullet(body, kick.y || abs(m.vy) > PLAYER_SPEED || abs(m.vx) > PLAYER_SPEED);
+        b2Body_SetBullet(body, launched || abs(m.vy) > PLAYER_SPEED || abs(m.vx) > PLAYER_SPEED);
     }
 }
 
@@ -1779,15 +1848,70 @@ static bool finish_players(World *w, const b2BodyId impacts[PLAYERS]) {
     return true;
 }
 
+// Shared velocity change in m/s. Bias the radial push upward so a blast
+// at ground level lifts its targets clear of the floor.
+static b2Vec2 blast_velocity(b2Pos center, b2BodyId body) {
+    b2Pos at = b2Body_GetWorldCenter(body);
+    b2Vec2 offset = {(at.x - center.x) * SCALE, (at.y - center.y) * SCALE};
+    float distance = b2Length(offset);
+    if (distance >= BOMB_REACH)
+        return b2Vec2_zero;
+    float speed = 52.f * (BOMB_REACH - distance) / BOMB_REACH;
+    b2Vec2 delta = b2MulSV(speed / fmaxf(1, distance), offset);
+    delta.y -= speed * 0.4f;
+    return delta;
+}
+
+static void explode(World *w, Piece *bomb) {
+    Rigid *r = w->rigid;
+    b2Pos center = b2Body_GetWorldCenter(bomb->body);
+    int cx = (int)floorf(center.x * SCALE), cy = (int)floorf(center.y * SCALE);
+    r->flashes[r->next_flash++ % FLASHES] = (Flash){cx, cy, w->tick};
+
+    // The regular repair pass retires the empty shell and releases any grip.
+    memset(bomb->mask, AIR, BOMB_SIZE * BOMB_SIZE);
+    w->transfers.removed += bomb->pixels;
+    bomb->dirty = true;
+    sim_crater(w, cx, cy);
+    uint64_t seed = sim_random_word(sim_mix(w->seed, w->tick), bomb->id);
+    particle_blast(w, &r->state.drops, cx, cy, seed);
+
+    // Fragments inherit this change in velocity when the crater is repaired.
+    for (int i = 0; i < r->state.count; ++i) {
+        Piece *p = r->pieces[i];
+        if (p == bomb || anchored(p) || !b2Body_IsEnabled(p->body))
+            continue;
+        b2Vec2 delta = blast_velocity(center, p->body);
+        if (b2LengthSquared(delta) == 0)
+            continue;
+        // Rotate up to 12 degrees either way while preserving impulse strength.
+        int degrees = (int)(sim_random_word(seed, p->id) % 25) - 12;
+        delta = b2RotateVector(b2MakeRot(degrees * 0.01745329252f), delta);
+        b2Body_ApplyLinearImpulseToCenter(p->body, b2MulSV(b2Body_GetMass(p->body), delta), true);
+    }
+    // Apply after computing motor forces so steering cannot cancel the blast.
+    for (int i = 0; i < PLAYERS; ++i) {
+        b2BodyId body = r->state.players[i];
+        if (B2_IS_NON_NULL(body))
+            r->launches[i] = b2Add(r->launches[i], blast_velocity(center, body));
+    }
+}
+
 bool rigid_prepare(World *w, const Frame *frame) {
     if (!sync_players(w))
         return false;
     if (!w->rigid)
         return true;
-    memset(w->rigid->kicks, 0, sizeof w->rigid->kicks);
+    memset(w->rigid->launches, 0, sizeof w->rigid->launches);
     memset(w->rigid->landings, 0, sizeof w->rigid->landings);
     w->rigid->pull_count = 0;
     w->rigid->delta_count = 0;
+    // Stable ID order. A resting bomb ticks even while its solver body sleeps.
+    for (int i = 0; i < w->rigid->state.count; ++i) {
+        Piece *p = w->rigid->pieces[i];
+        if (p->fuse && b2Body_IsEnabled(p->body) && --p->fuse == 0)
+            explode(w, p);
+    }
     burn(w);
     // Check repaired masks once per simulated second, before restamping coverage.
     int cleanup_budget = w->tick && w->tick % HZ == 0 ? CLEANUP_PIECES : 0;
@@ -1824,7 +1948,7 @@ static bool kick_player(World *w, int slot, int side, int x, int y) {
         if (x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height) {
             // Launch well beyond a jump's range while keeping a level landing safe.
             b2Vec2 velocity = {32 * side, -14};
-            w->rigid->kicks[i] = b2Add(w->rigid->kicks[i], velocity);
+            w->rigid->launches[i] = b2Add(w->rigid->launches[i], velocity);
             player_damage(target);
             return true;
         }
@@ -2167,6 +2291,28 @@ static void water_force(const World *w) {
         if (!b2Body_IsEnabled(r->pieces[i]->body))
             continue;
         Support s = measure_support(w, i, start, next);
+        Piece *p = r->pieces[i];
+        p->surrounding = AIR;
+        if (s.wet == 10 * s.volume && s.water_above == s.bottom)
+            p->surrounding = WATER;
+        else if (s.oil_sides == s.area && s.oil_above == s.bottom)
+            p->surrounding = OIL;
+        b2BodyId body = p->body;
+        if (p->texture == TEXTURE_BOMB) {
+            // A dense shell displaces liquid and experiences drag, but never
+            // balances on the surface or at an oil/water interface.
+            float fraction = fminf(1, (s.wet + 10 * s.oil_sides) / (10.f * s.area));
+            if (fraction && b2Body_IsAwake(body)) {
+                float drag = 4.f * fraction;
+                b2Vec2 v = b2Body_GetLinearVelocity(body);
+                b2Body_ApplyForceToCenter(body, b2MulSV(-drag * b2Body_GetMass(body), v), false);
+                b2Body_ApplyTorque(body,
+                                   -drag * b2Body_GetRotationalInertia(body) *
+                                       b2Body_GetAngularVelocity(body),
+                                   false);
+            }
+            continue;
+        }
         // A receding pool can still coat both ends of a rising piece.
         int limit = 10 * s.volume * s.supported / s.bottom;
         int wet = s.wet < limit ? s.wet : limit;
@@ -2187,13 +2333,6 @@ static void water_force(const World *w) {
             s.wet_moment - s.load_moment - (int)((int64_t)(s.wet - s.load) * s.moment / s.area);
         if (floating && abs(torque) <= 2 * s.bottom * s.bottom)
             torque = 0;
-        Piece *p = r->pieces[i];
-        p->surrounding = AIR;
-        if (s.wet == 10 * s.volume && s.water_above == s.bottom)
-            p->surrounding = WATER;
-        else if (s.oil_sides == s.area && s.oil_above == s.bottom)
-            p->surrounding = OIL;
-        b2BodyId body = p->body;
         if (draft != p->draft || torque != p->torque) {
             b2Body_SetAwake(body, true);
             p->draft = draft;
@@ -2681,6 +2820,8 @@ RigidStats rigid_stats(const World *w) {
         }
         hash = sim_mix(hash, p->draft);
         hash = sim_mix(hash, p->torque);
+        if (p->fuse)
+            hash = sim_mix(hash, p->fuse);
         if (p->liquid)
             hash = sim_mix(hash, p->liquid | (p->volume << 8));
         for (int j = 0; j < p->width * p->height; ++j) {
@@ -2801,6 +2942,8 @@ bool rigid_restore(World *w, const RigidSave *save) {
     w->transfers = save->transfers;
     for (int i = 0; i < r->state.count; ++i)
         free_piece(r, r->pieces[i]);
+    memset(r->flashes, 0, sizeof r->flashes);
+    r->next_flash = 0;
     r->state = save->state;
     r->state.count = 0;
     const uint8_t *in = save->image + save->bytes;
@@ -2922,7 +3065,8 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         data[26] = p->background;
         data[27] = p->texture;
         frame_put(data + 28, art_size(p), 2);
-        data[30] = p->liquid;
+        // Type-specific byte. Bombs have a timer and barrels have a liquid.
+        data[30] = p->texture == TEXTURE_BOMB ? p->fuse : p->liquid;
         frame_put(data + 31, p->volume, 2);
         bool paused = !b2Body_IsEnabled(p->body);
         frame_put(data + 33, paused ? bits(p->velocity.x) : 0, 4);
@@ -2952,6 +3096,15 @@ static bool valid_contents(const Piece *p) {
     bool barrel = p->texture == TEXTURE_BARREL;
     if (!barrel && (p->liquid || p->volume))
         return false;
+    if (p->texture == TEXTURE_BOMB) {
+        if (!p->fuse || p->fuse > BOMB_TICKS || p->revision || p->painted ||
+            p->width != BOMB_SIZE || p->height != BOMB_SIZE)
+            return false;
+        for (int i = 0; i < BOMB_SIZE * BOMB_SIZE; ++i)
+            if (p->mask[i] != (base_texel(p, i) ? ROCK : AIR))
+                return false;
+        return true;
+    }
     if (p->texture == TEXTURE_GRAIN)
         return true;
     if (barrel ? !sim_is_liquid(p->liquid) : !p->background)
@@ -2989,9 +3142,10 @@ static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsign
                  .background = data[26],
                  .texture = data[27],
                  .painted = frame_get(data + 28, 2) != 0,
-                 .liquid = data[30],
+                 .liquid = data[27] == TEXTURE_BOMB ? AIR : data[30],
+                 .fuse = data[27] == TEXTURE_BOMB ? data[30] : 0,
                  .volume = frame_get(data + 31, 2)};
-    if (p->id <= previous || p->id > last || data[26] > 1 || data[27] > TEXTURE_FIR)
+    if (p->id <= previous || p->id > last || data[26] > 1 || data[27] > TEXTURE_BOMB)
         return false;
     int area = p->width * p->height;
     memcpy(p->mask, data + PIECE_HEADER, area);
@@ -2999,7 +3153,7 @@ static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsign
         uint8_t c = p->mask[j];
         if (!c)
             continue;
-        if (c != WOOD && (c < FIRE || c > NEW_FIRE))
+        if (p->texture != TEXTURE_BOMB && c != WOOD && (c < FIRE || c > NEW_FIRE))
             return false;
         include_pixel(p, j);
     }

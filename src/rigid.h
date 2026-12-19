@@ -46,7 +46,7 @@ static inline int rigid_barrel_inset(PropShape shape, int y) {
 }
 
 static inline bool rigid_filled(PropShape shape, int x, int y) {
-    if (shape.texture == TEXTURE_FIR)
+    if (shape.texture == TEXTURE_FIR || shape.texture == TEXTURE_BOMB)
         return texture_prop(shape.texture, x, y, shape.bounds.width, shape.bounds.height) != 0;
     if (shape.texture == TEXTURE_BARREL) {
         int inset = rigid_barrel_inset(shape, y);
@@ -96,7 +96,7 @@ size_t rigid_texture_bytes(const World *w);
 
 // Grid integration requires an open solver. Cell coordinates are in bounds,
 // except a dig brush center may extend below the room. The brush radius is
-// at most MAX_RADIUS. Coverage is never grid mass. Draw into a view copy.
+// at most BOMB_RADIUS. Coverage is never grid mass. Draw into a view copy.
 // Players and liquids see foreground only. rigid_at includes both layers.
 uint8_t rigid_foreground_at(const World *w, int x, int y);
 uint8_t rigid_at(const World *w, int x, int y);

@@ -48,7 +48,7 @@ static const struct {
     {SPAWN_BOAT, "BOAT", 0xffbd76},     {SPAWN_BOX, "BOX", 0xffbd76},
     {SPAWN_BARREL, "BARREL", 0xffbd76}, {SPRAY, "SPRAY", 0xff83c5},
     {PAINT, "PAINT", BRUSH_RGB},        {POUR_BLOOD, "BLOOD", 0xf34a61},
-    {SPAWN_FIR, "FIR", 0x89df91},
+    {SPAWN_FIR, "FIR", 0x89df91},       {SPAWN_BOMB, "BOMB", 0xff9155},
 };
 enum { TOOL_COUNT = SDL_arraysize(tools) };
 
@@ -415,7 +415,8 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             if (v->pointer.x >= 0 && v->pointer.x < VIEW_W && v->pointer.y >= BAR_TOP &&
                 v->pointer.y < HEIGHT_PX)
                 turn_page(v, e.wheel.y < 0);
-            else if (selected(v) != SPRAY || v->button == SDL_BUTTON_RIGHT)
+            else if ((selected(v) != SPRAY && selected(v) != SPAWN_BOMB) ||
+                     v->button == SDL_BUTTON_RIGHT)
                 held->radius = SDL_clamp(held->radius + (e.wheel.y > 0 ? 1 : -1), 1, MAX_RADIUS);
         }
         if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == v->button) {
@@ -542,16 +543,19 @@ static uint32_t background_prop(const View *v, const Picture *s, int x, int y) {
     return blend(rgb, 0x10162c, 1, 3);
 }
 
-static uint32_t shade(const View *v, const Picture *s, int x, int y, uint8_t c) {
+static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell) {
+    uint8_t c = cell.material, ink = cell.texel;
+    if (ink >= FLASH_DARK && ink <= FLASH_WHITE)
+        return texture_color(ink);
     if (!c)
-        return sample(s, x, y).background ? background_prop(v, s, x, y) : sky(v, x, y);
+        return cell.background ? background_prop(v, s, x, y) : sky(v, x, y);
     int wx = v->origin.x + x, wy = v->origin.y + y;
     unsigned n = texture_noise(wx, wy);
     uint8_t above = y ? pixel(s, x, y - 1) : AIR;
     bool surface = above != c;
     switch (c) {
     case ROCK: {
-        uint8_t wall = sample(s, x, y).texel;
+        uint8_t wall = cell.texel;
         if (wall == LOADING_INK) {
             if (!(x % TILE) || !(y % TILE))
                 return 0x425475;
@@ -576,10 +580,10 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, uint8_t c) 
         return sand;
     }
     case BLOOD: {
-        if (sample(s, x, y).airborne)
+        if (cell.airborne)
             return 0xff3045;
         uint32_t blood = above == AIR ? 0xf32542 : n % 7 ? 0xab092c : 0xc10f34;
-        if (sample(s, x, y).background)
+        if (cell.background)
             return blend(background_prop(v, s, x, y), blood, 2, 3);
         return blood;
     }
@@ -589,7 +593,7 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, uint8_t c) 
         uint32_t water = (n + s->frame.tick / 4) % 99 == 0 ? 0x59d3ff : 0x118adc;
         if (wy > UNDERGROUND)
             water = blend(water, 0x073b8c, SDL_min(wy, ROOM_H) - UNDERGROUND, ROOM_H - UNDERGROUND);
-        if (sample(s, x, y).background) {
+        if (cell.background) {
             // Retain the wood grain through the blue tint and the bright surface.
             uint32_t prop = background_prop(v, s, x, y);
             return waterline ? blend(prop, 0x90faff, 2, 3) : blend(prop, water, 1, 2);
@@ -601,7 +605,7 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, uint8_t c) 
     case FUSE:
         return 0xfff4ae;
     case WOOD:
-        return wood_color(sample(s, x, y).texel, surface, wx, wy);
+        return wood_color(cell.texel, surface, wx, wy);
     case EMBER:
         return 0xff7530;
     default:
@@ -671,7 +675,7 @@ static void preview(SDL_Renderer *r, PropShape shape, uint32_t outline) {
     PropRect b = shape.bounds;
     for (int d = 1; d >= 0; --d) {
         color(r, d ? 0x111827 : outline);
-        if (shape.texture == TEXTURE_FIR) {
+        if (shape.texture == TEXTURE_FIR || shape.texture == TEXTURE_BOMB) {
             for (int y = 0; y < b.height; ++y)
                 for (int x = 0; x < b.width; ++x) {
                     if (!rigid_filled(shape, x, y))
@@ -946,7 +950,7 @@ static void draw_palette(const View *v, Tool tool, bool flying) {
         const SDL_FRect *last = &v->tool_buttons[end - 1].bounds;
         int left = (int)(last->x + last->w) + 12;
         const char *verb = tool == PAINT ? "DRAG" : "CLICK";
-        const char *message = tool == SPAWN_FIR ? "TO PIN BASE" : "ON ROCK, WOOD OR PROPS";
+        const char *message = tool == SPAWN_FIR ? "TO PIN BASE" : "ON ROCK/WOOD/PROPS";
         if (left + 4 + 8 * (SDL_strlen(verb) + SDL_strlen(message)) <= PALETTE_W)
             hint(r, left, BAR_TOP + 10, verb, message);
     }
@@ -966,6 +970,8 @@ static void draw_palette(const View *v, Tool tool, bool flying) {
         hint(r, PREV_X, BAR_TOP + 16, "LMB", "STAMP");
     else if (frame_places_prop(tool) && tool != SPAWN_FIR && v->ctrl)
         hint(r, PREV_X, BAR_TOP + 16, "CTRL", "BACK");
+    else if (tool == SPAWN_BOMB)
+        hint(r, PREV_X, BAR_TOP + 16, "LMB", "3S FUSE");
     else if (frame_places_prop(tool) || tool == PAINT)
         hint(r, PREV_X, BAR_TOP + 16, "WHEEL", "RESIZE");
     else {
@@ -1247,10 +1253,10 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
                 v->pixels[y - v->camera.top][x - v->camera.left] = sky(v, x, y);
                 continue;
             }
-            uint8_t c = pixel(s, x, y);
+            Pixel cell = sample(s, x, y);
             v->pixels[y - v->camera.top][x - v->camera.left] =
-                picking && grab_edge(s, x, y) ? players[stats->slot] : shade(v, s, x, y, c);
-            if (c >= FIRE)
+                picking && grab_edge(s, x, y) ? players[stats->slot] : shade(v, s, x, y, cell);
+            if (cell.material >= FIRE)
                 flames(v, s, x, y);
         }
     if (s->local && stats->slot >= 0)

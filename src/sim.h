@@ -14,6 +14,7 @@ enum {
 };
 
 enum { GUARD = 2, GRACE = 2 * HZ };
+enum { BOMB_TICKS = 3 * HZ, BOMB_RADIUS = 28, BOMB_REACH = 80 };
 enum { DIG_DEPTH = 4, DIG_RADIUS = 6 };
 _Static_assert(ROOM_W % TILE == 0 && ROOM_H % TILE == 0, "world must contain whole tiles");
 // One countdown per tile. Zero is installed, COLD has never been requested.
@@ -236,6 +237,9 @@ uint8_t sim_at(const World *w, int x, int y);
 // Sand also collides with background props and spawned players.
 uint8_t sim_at_for(const World *w, int x, int y, uint8_t material);
 void sim_write(World *w, int x, int y, uint8_t c);
+// Erase a bomb crater in both layers and light sampled fuel along its rim.
+// Call with an open solver before repairing the prop masks.
+void sim_crater(World *w, int x, int y);
 // Best-effort mark at a blood collision. Ignore out-of-room hits and excess contacts.
 void sim_stain(World *w, int x, int y);
 // Refresh the tick digest after scene setup or a restore. Full recomputes every tile.

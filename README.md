@@ -205,6 +205,20 @@ fire can spread.
 1. Drag and release while moving to throw. Hold still first for a gentle drop.
    Try cutting a beam with **Space** and throwing the pieces separately.
 
+## Drop a bomb
+
+Select **BOMB** on the second toolbar page and left-click in open space. The
+bomb starts rolling with a little random spin and sinks in water, blood and oil.
+Throw it with the middle mouse button or kick it with **Q**. It flashes faster
+as its three-second fuse runs down. Kicks, impacts, fire, cuts and other bombs
+leave the shell intact.
+
+The blast erases a circle 28 cells in radius, including wood and props on both
+layers. It can ignite wood and oil along the rim. The shock wave launches
+players, loose props, exposed sand and liquids within 80 cells. The closer you
+are, the harder it throws you. The flash and smoke are purely visual. Like other
+props, a bomb pauses when its area goes to sleep.
+
 ## Plant and cut firs
 
 Select **FIR** on the second toolbar page. Scroll to resize the tree, then

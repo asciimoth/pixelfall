@@ -195,7 +195,7 @@ room_frame "$peer" "$joined" build/barrel.png '
 room_input "$joined" key Tab room 1068 640 click 1
 room_input "$joined" room 1068 700 click 1 room 900 600
 room_frame "$peer" "$joined" build/spray.png '
-    p{190,820}.r > 0.95 && p{190,820}.b > 0.7 && p{578,830}.r > 0.9 &&
+    p{190,820}.r > 0.95 && p{190,820}.b > 0.7 && p{662,830}.r > 0.9 &&
     p{1068+dx,640+dy}.r > 0.95 && p{1068+dx,640+dy}.g < 0.2 && p{1068+dx,640+dy}.b > 0.45 &&
     p{1068+dx,700+dy}.r > 0.95 && p{1068+dx,700+dy}.g < 0.2 && p{1068+dx,700+dy}.b > 0.45'
 # Paint a quick stroke from the barrel down onto stone. Its release can
@@ -207,7 +207,7 @@ room_input "$joined" room 1080 724 mousedown 1 room 1160 724 \
     mousemove --window "$joined" 1160 830 room 1160 770 mouseup 1
 room_input "$joined" room 900 600
 room_frame "$peer" "$joined" build/paint.png '
-    p{292,820}.g > 0.9 && p{292,820}.b > 0.85 && p{574,828}.r > 0.9 &&
+    p{292,820}.g > 0.9 && p{292,820}.b > 0.85 && p{658,828}.r > 0.9 &&
     p{1068+dx,640+dy}.g > 0.9 && p{1068+dx,640+dy}.r < 0.3 && p{1068+dx,658+dy}.g > 0.9 &&
     p{1120+dx,724+dy}.g > 0.9 && p{1160+dx,724+dy}.g > 0.9 && p{1080+dx,724+dy}.g > 0.9 &&
     p{1160+dx,770+dy}.g < 0.5 && p{1068+dx,700+dy}.r > 0.95 && p{1068+dx,700+dy}.g < 0.2'
@@ -228,11 +228,14 @@ room_input "$joined" key Tab room 1100 650 click 1 room 900 600
 room_frame "$peer" "$joined" build/join-fir.png '
     p{490,820}.g > 0.8 && p{1100+dx,552+dy}.g > p{1100+dx,552+dy}.r &&
     p{1100+dx,640+dy}.r > 0.4 && p{1100+dx,640+dy}.g < 0.4 && p{1100+dx,640+dy}.b < 0.3'
-# Tab wraps to Sand, and six reverse steps select Box again.
+# Bomb is the last tool. One more Tab wraps to Sand.
+xdotool key Tab
+wait_for_frame "$peer" "$joined" build/bomb-tool.png '
+    p{560,820}.r > 0.95 && p{560,820}.g > 0.5 && p{560,820}.b < 0.4'
 xdotool key Tab
 wait_for_frame "$peer" "$joined" build/palette-keyboard.png "
     p{8,820}.r > 0.95 && p{290,820}.r > 0.09 && p{290,820}.r < 0.2"
-xdotool key shift+Tab shift+Tab shift+Tab shift+Tab shift+Tab shift+Tab
+xdotool key shift+Tab shift+Tab shift+Tab shift+Tab shift+Tab shift+Tab shift+Tab
 # Scroll back over the toolbar. The original page returns and Box stays active.
 xdotool mousemove --window "$joined" 600 830 click 4
 room_input "$joined" room 1120 646 click 1 room 1050 600
@@ -473,7 +476,7 @@ wait_for_frame "$pid" "$window" build/slow-map-loading.png '
 "$1" >"$peer_log" 2>&1 &
 peer=$!
 joined=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$peer" --name '^Pixelfall$')
-xdotool windowfocus "$joined" key 1 keydown Shift_L key Tab Tab Tab keyup Shift_L \
+xdotool windowfocus "$joined" key 1 keydown Shift_L key Tab Tab Tab Tab keyup Shift_L \
     mousemove --window "$joined" 254 554
 wait_for_frame "$peer" "$joined" build/slow-loading.png '
     p{308,818}.g > 0.9 && p{254,554}.g < 0.25 && p{254,554}.b > 0.24 &&

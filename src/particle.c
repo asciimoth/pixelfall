@@ -25,6 +25,57 @@ bool particle_eject(World *w, Particles *p, int x, int y, Drop launch) {
     return true;
 }
 
+// Round the tilted velocity to whole cells per tick and keep it encodable.
+static int blast_component(int scaled) {
+    int speed = (scaled + (scaled < 0 ? -8 : 8)) / 16;
+    return speed < -8 ? -8 : speed > 8 ? 8 : speed;
+}
+
+static void scatter(Drop *d, int dx, int dy, uint64_t sample) {
+    int extent = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
+    int speed = 5 + (BOMB_REACH - extent) / 24 + (int)(sample % 2);
+    if (speed > 8)
+        speed = 8;
+    if (!extent)
+        extent = 1;
+    int vx = dx * speed / extent;
+    // Give shallow angles enough lift to clear the surface.
+    int lift = dy > 0 && dy * 2 >= abs(dx) ? 0 : 5 + (int)((sample >> 8) % 4);
+    int vy = dy * speed / extent - lift;
+    if (vy < -8)
+        vy = -8;
+    // Add a small perpendicular component, tilting the launch by up to 11 degrees.
+    int tilt = (int)((sample >> 16) % 7) - 3;
+    d->vx = blast_component(16 * vx - tilt * vy);
+    d->vy = blast_component(16 * vy + tilt * vx);
+    d->retries = 0;
+}
+
+void particle_blast(World *w, Particles *p, int cx, int cy, uint64_t seed) {
+    for (int i = 0; i < p->count; ++i) {
+        Drop *d = &p->items[i];
+        int dx = d->x - cx, dy = d->y - cy;
+        if (dx * dx + dy * dy <= BOMB_REACH * BOMB_REACH && !sim_blocked(w, d->x, d->y))
+            scatter(d, dx, dy, sim_random_word(seed, d->id));
+    }
+    // Strip the exposed surface first. Scan bottom-up so vacating a cell
+    // cannot expose the next row of a deep pool in the same blast.
+    for (int dy = BOMB_REACH; dy >= -BOMB_REACH; --dy)
+        for (int dx = -BOMB_REACH; dx <= BOMB_REACH; ++dx) {
+            int x = cx + dx, y = cy + dy;
+            if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H || sim_blocked(w, x, y) ||
+                dx * dx + dy * dy > BOMB_REACH * BOMB_REACH)
+                continue;
+            uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
+            if ((c != GRAIN && !sim_is_liquid(c)) || sim_at_for(w, x, y - 1, c) != AIR)
+                continue;
+            Drop drop = {.x = x, .y = y - 1};
+            scatter(&drop, dx, dy, sim_random_word(seed, sim_cell_key(w, x, y)));
+            if (!particle_eject(w, p, x, y, drop))
+                return;
+        }
+}
+
 bool particle_bleed(World *w, Particles *p, int slot) {
     const Player *player = &w->players[slot];
     uint64_t sample = sim_mix(sim_mix(w->seed, w->tick), slot) * UINT64_C(11400714819323198485);

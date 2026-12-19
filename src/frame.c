@@ -26,7 +26,7 @@ bool frame_valid_slot(Input input) {
         return false;
     if ((input.controls & MOVE_UP) && (input.controls & MOVE_DOWN))
         return false;
-    if (input.radius > MAX_RADIUS || input.tool > RETURN_TO_SPAWN)
+    if (input.radius > MAX_RADIUS || input.tool > SPAWN_BOMB)
         return false;
     if (input.tool == DRAG || input.tool == IDLE)
         return !input.action;

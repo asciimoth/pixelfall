@@ -1,19 +1,68 @@
 #include "texture.h"
+#include <stdbool.h>
 
 static const uint32_t palette[256] = {
-    ['#'] = 0x211c33,        ['B'] = 0x46283c, ['w'] = 0x824038, ['b'] = 0xc36a40,
-    ['r'] = 0x7e293d,        ['R'] = 0xa4373e, ['o'] = 0xde5140, ['a'] = 0xff824a,
-    ['h'] = 0xffbd68,        ['Y'] = 0xfff6b0, ['G'] = 0xffb338, ['p'] = 0xf6cd96,
-    ['s'] = 0xc3866c,        ['t'] = 0xffe5ac, ['l'] = 0xadb6cc, ['m'] = 0x717697,
-    ['d'] = 0x444263,        ['v'] = 0x235454, ['V'] = 0x428269, ['g'] = 0x96c766,
-    ['S'] = 0xe1faff,        ['M'] = 0x85acc9, ['D'] = 0x475775, ['W'] = 0xe99542,
-    ['P'] = 0xff2685,        ['L'] = 0xff9aca, ['X'] = 0xc90869, [BRUSH_INK] = BRUSH_RGB,
-    ['N'] = 0x162f42,        ['f'] = 0x50b580, ['J'] = 0x89df91, [BLOOD_INK] = 0xb01031,
-    [BLOOD_EDGE] = 0x790e29,
+    ['#'] = 0x211c33,          ['B'] = 0x46283c,         ['w'] = 0x824038,
+    ['b'] = 0xc36a40,          ['r'] = 0x7e293d,         ['R'] = 0xa4373e,
+    ['o'] = 0xde5140,          ['a'] = 0xff824a,         ['h'] = 0xffbd68,
+    ['Y'] = 0xfff6b0,          ['G'] = 0xffb338,         ['p'] = 0xf6cd96,
+    ['s'] = 0xc3866c,          ['t'] = 0xffe5ac,         ['l'] = 0xadb6cc,
+    ['m'] = 0x717697,          ['d'] = 0x444263,         ['v'] = 0x235454,
+    ['V'] = 0x428269,          ['g'] = 0x96c766,         ['S'] = 0xe1faff,
+    ['M'] = 0x85acc9,          ['D'] = 0x475775,         ['W'] = 0xe99542,
+    ['P'] = 0xff2685,          ['L'] = 0xff9aca,         ['X'] = 0xc90869,
+    [BRUSH_INK] = BRUSH_RGB,   ['N'] = 0x162f42,         ['f'] = 0x50b580,
+    ['J'] = 0x89df91,          [BLOOD_INK] = 0xb01031,   [BLOOD_EDGE] = 0x790e29,
+    [FLASH_DARK] = 0x48314c,   [FLASH_SMOKE] = 0x86516a, [FLASH_RED] = 0xe13436,
+    [FLASH_ORANGE] = 0xff7021, [FLASH_GOLD] = 0xffcf39,  [FLASH_WHITE] = 0xfffee1,
 };
 
 uint32_t texture_color(uint8_t texel) {
     return palette[texel];
+}
+
+uint8_t texture_flash(int x, int y, int age) {
+    // Hold each cel for two ticks. A bright core breaks into a ring of
+    // individually cooling puffs, leaving the crater visible through the gaps.
+    int t = age / 2, d2 = x * x + y * y;
+    unsigned noise = texture_noise((x + FLASH_RADIUS) / 2, (y + FLASH_RADIUS) / 2);
+    int edge = d2 + (int)(noise % 85) - 42;
+    int radius = t < 3 ? 11 + 6 * t : 35 - 4 * t;
+    if (radius > 0 && edge < radius * radius)
+        return edge < radius * radius / 2 && t < 5 ? FLASH_WHITE
+               : t < 6                             ? FLASH_GOLD
+                                                   : FLASH_ORANGE;
+    int wave = 15 + t * 4;
+    if (t < 8 && d2 >= wave * wave && d2 < (wave + 2) * (wave + 2) && noise % 8 >= (unsigned)t)
+        return t < 4 ? FLASH_WHITE : FLASH_GOLD;
+
+    static const int rays[][2] = {{10, 0},  {9, 4},  {7, 7},   {4, 9},   {0, 10},  {-4, 9},
+                                  {-7, 7},  {-9, 4}, {-10, 0}, {-9, -4}, {-7, -7}, {-4, -9},
+                                  {0, -10}, {4, -9}, {7, -7},  {9, -4}};
+    uint8_t ink = 0;
+    for (int i = 0; i < 16; ++i) {
+        int a = rays[i][0], b = rays[i][1];
+        int along = (a * x + b * y) / 10, across = (a * y - b * x) / 10;
+        int reach = 10 + 5 * t + i * 7 % 11;
+        if (t < 8 && along > reach - 12 && along <= reach && across * across <= (reach - along) / 4)
+            return t < 3 ? FLASH_WHITE : FLASH_GOLD;
+        int phase = t + (i * 7 % 5);
+        int r = (t < 3 ? 4 + 3 * t : 15 - phase) + (i % 3);
+        if (r <= 0)
+            continue;
+        int distance = (t < 4 ? 7 + t * 4 : 21 + t / 2) + i * 3 % 7;
+        int u = x - a * distance / 10, v = y - b * distance / 10 + t * t / 16;
+        int q = u * u + v * v + (int)(noise % 13) - 6;
+        if (q >= r * r)
+            continue;
+        bool hot = q * 2 < r * r;
+        uint8_t color = phase < 7    ? (hot ? FLASH_GOLD : FLASH_ORANGE)
+                        : phase < 11 ? (hot ? FLASH_ORANGE : FLASH_RED)
+                                     : (hot ? FLASH_SMOKE : FLASH_DARK);
+        if (color > ink)
+            ink = color;
+    }
+    return ink;
 }
 
 int texture_ridge(int column, int layer) {
@@ -214,6 +263,24 @@ static const char fir[][26] = {
 // clang-format on
 
 uint8_t texture_prop(PropTexture texture, int x, int y, int width, int height) {
+    if (texture == TEXTURE_BOMB) {
+        // clang-format off
+        static const char bomb[BOMB_SIZE][BOMB_SIZE + 1] = {
+            "...#GYG#...",
+            "..#moRoB#..",
+            ".#lSmdddB#.",
+            "#lSmdddddB#",
+            "#mmddoRddB#",
+            "#dddGYGoBB#",
+            "#dddRoRBBB#",
+            "#ddBBBBBBd#",
+            ".#BBBBBBd#.",
+            "..#Bdddm#..",
+            "...#####...",
+        };
+        // clang-format on
+        return bomb[y][x] == '.' ? 0 : bomb[y][x];
+    }
     if (texture == TEXTURE_BARREL) {
         // Nearest neighbor at the local cell center.
         int u = (2 * x + 1) * BARREL_W / (2 * width);

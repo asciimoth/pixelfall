@@ -35,7 +35,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 59;
+    uint64_t hash = 62;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -436,26 +436,7 @@ void sim_spawn(World *w, int slot, bool station) {
     player->spawned = true;
 }
 
-static bool edit(World *w, Input in, int slot, bool external, bool station) {
-    Player *player = &w->players[slot];
-    if (!in.radius)
-        return true;
-    if (!player->spawned && !external)
-        sim_spawn(w, slot, station);
-    if (in.tool == PAINT || in.tool == PAINT_END)
-        return brush(w, w->previous[slot], in);
-    if (in.tool == SPRAY)
-        return spray(w, in.x, in.y);
-    if (in.tool == IDLE || (in.tool >= JUMP && in.tool != POUR_BLOOD))
-        return true;
-    if (in.tool == DIG) {
-        if (external)
-            return true;
-        in.x = player->x / SUBCELL + PLAYER_W / 2;
-        in.y = player->y / SUBCELL + PLAYER_H + DIG_DEPTH;
-        in.tool = ERASE;
-        in.radius = DIG_RADIUS;
-    }
+static void stamp(World *w, Input in, bool station) {
     int r = in.tool == CUT ? MAX_RADIUS : in.radius;
     bool erase = in.tool == CUT || in.tool == ERASE;
     uint8_t material = paint[in.tool];
@@ -488,6 +469,63 @@ static bool edit(World *w, Input in, int slot, bool external, bool station) {
         }
     if (w->rigid && erase)
         rigid_cut(w, in.x, in.y, r);
+}
+
+// Sample without replacement so even a small patch of fuel gets a spark.
+// Finish choosing targets before turning oil into next tick's fuses.
+void sim_crater(World *w, int cx, int cy) {
+    stamp(w, (Input){.tool = ERASE, .x = cx, .y = cy, .radius = BOMB_RADIUS}, false);
+    enum { RIM = BOMB_RADIUS + 4, SPARKS = 8 };
+    Origin targets[SPARKS];
+    int count = 0;
+    uint64_t seed = sim_mix(w->seed, w->tick);
+    for (int dy = -RIM; dy <= RIM; ++dy)
+        for (int dx = -RIM; dx <= RIM; ++dx) {
+            int x = cx + dx, y = cy + dy, d2 = dx * dx + dy * dy;
+            if (d2 <= BOMB_RADIUS * BOMB_RADIUS || d2 > RIM * RIM || !inside(x, y) ||
+                sim_blocked(w, x, y))
+                continue;
+            uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
+            if (c != WOOD && c != OIL && rigid_at(w, x, y) != WOOD)
+                continue;
+            ++count;
+            int slot = count <= SPARKS
+                           ? count - 1
+                           : (int)(sim_random_word(seed, sim_cell_key(w, x, y)) % count);
+            if (slot < SPARKS)
+                targets[slot] = (Origin){x, y};
+        }
+    for (int i = 0; i < count && i < SPARKS; ++i) {
+        int x = targets[i].x, y = targets[i].y;
+        uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
+        if (c == WOOD || c == OIL)
+            change(w, x, y, c == WOOD ? NEW_FIRE : FUSE);
+        else
+            rigid_edit(w, x, y, IGNITE);
+    }
+}
+
+static bool edit(World *w, Input in, int slot, bool external, bool station) {
+    Player *player = &w->players[slot];
+    if (!in.radius)
+        return true;
+    if (!player->spawned && !external)
+        sim_spawn(w, slot, station);
+    if (in.tool == PAINT || in.tool == PAINT_END)
+        return brush(w, w->previous[slot], in);
+    if (in.tool == SPRAY)
+        return spray(w, in.x, in.y);
+    if (in.tool == IDLE || (in.tool >= JUMP && in.tool != POUR_BLOOD))
+        return true;
+    if (in.tool == DIG) {
+        if (external)
+            return true;
+        in.x = player->x / SUBCELL + PLAYER_W / 2;
+        in.y = player->y / SUBCELL + PLAYER_H + DIG_DEPTH;
+        in.tool = ERASE;
+        in.radius = DIG_RADIUS;
+    }
+    stamp(w, in, station);
     return true;
 }
 
