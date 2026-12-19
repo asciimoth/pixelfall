@@ -181,6 +181,7 @@ typedef struct {
     SimWork work; // Per-tick diagnostics. Count distinct writes and scan visits separately.
     DirtySpan dirty[ROOM_H], next[ROOM_H];
     TileSet last_props;
+    Player last_players[PLAYERS]; // Poses at the last fall sweep, for waking unsupported grains.
     TileSet redraw; // Material or wall changes accumulated until the next view publication.
     ScratchBlocks visits;
     uint8_t visited[CELLS];
@@ -232,7 +233,7 @@ TileSet sim_active_tiles(const World *w);
 // Read grid and foreground masks, returning ROCK outside or in an unloaded tile.
 // Transfers use sim_write on in-bounds grid coordinates and account separately.
 uint8_t sim_at(const World *w, int x, int y);
-// Sand also collides with background props.
+// Sand also collides with background props and spawned players.
 uint8_t sim_at_for(const World *w, int x, int y, uint8_t material);
 void sim_write(World *w, int x, int y, uint8_t c);
 // Best-effort mark at a blood collision. Ignore out-of-room hits and excess contacts.

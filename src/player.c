@@ -117,7 +117,7 @@ static int submerged(PlayerField w, const Player *p) {
     return depth;
 }
 
-bool player_occupies(const Player players[PLAYERS], int x, int y) {
+const Player *player_at(const Player players[PLAYERS], int x, int y) {
     for (int i = 0; i < PLAYERS; ++i) {
         const Player *p = &players[i];
         if (!p->spawned)
@@ -130,9 +130,9 @@ bool player_occupies(const Player players[PLAYERS], int x, int y) {
         if (dx >= PLAYER_RADIUS || dy >= PLAYER_RADIUS)
             continue;
         if (dx <= 0 || dy <= 0 || dx * dx + dy * dy < PLAYER_RADIUS * PLAYER_RADIUS)
-            return true;
+            return p;
     }
-    return false;
+    return NULL;
 }
 
 bool player_faces_left(const Player *p, uint8_t controls) {
@@ -193,11 +193,14 @@ static PlayerMotion control(Player *p, PlayerField w, Input in) {
         }
     }
     // Help the rounded feet over stair-stepped sand, including wet slopes.
-    // The solver still decides whether the head and sides have clearance.
+    // Loose sand overhead has no solver contact. Suppress the extra lift
+    // there so walking cannot keep pushing a buried player up through it.
     if (walk && p->grounded && m.vy > -SUBCELL && p->vy <= SUBCELL) {
         int x = walk < 0 ? p->x / SUBCELL : (p->x + PLAYER_W * SUBCELL - 1) / SUBCELL;
         int y = (p->y + PLAYER_H * SUBCELL - 1) / SUBCELL;
-        if (w.at(w.context, x, y) == GRAIN && w.at(w.context, x, y - 2) != GRAIN)
+        int above = p->y / SUBCELL - 1;
+        if (above >= 0 && w.at(w.context, x, y) == GRAIN && w.at(w.context, x, y - 2) != GRAIN &&
+            w.at(w.context, p->x / SUBCELL + PLAYER_W / 2, above) != GRAIN)
             m.vy = -SUBCELL;
     }
     return m;

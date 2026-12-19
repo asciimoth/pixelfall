@@ -221,13 +221,24 @@ The rounded feet help the player ride over steps. The sides slide along walls
 without turning horizontal input into a brake on a fall. Foreground props,
 other players and terrain share the same contact solve. Check the rounded
 box against each occupied cell of a proposed foreground prop. Reject the
-placement on overlap. Rock and wood brushes skip just the occupied cells.
+placement on overlap. Rock, wood and sand brushes skip just the occupied cells.
+
+Falling grains and airborne sand collide with the same rounded box. When a
+player moves or leaves, recheck the previous footprint on the next grid
+sweep so unsupported grains fall. After the solve, displace loose grains
+covered by the new pose. A fast player can overtake a grain by several
+cells. Search through that player's interior for air, stopping at walls,
+other players and both prop layers. Leave supported sand in place so
+walking over a dune cannot dig into it. Liquids still pass through players
+for swimming.
 
 Apply a force through the center of mass to approach a walking speed of 24
 sixteenths of a cell per tick. Limit the change to 12 per tick, or 4 when
 already moving faster than walking speed so a shove carries the player.
 Gravity adds 4 per tick up to 72. A jump applies an impulse for an upward
 speed of 61. A small upward force helps the leading foot climb sand.
+Skip this extra lift when sand covers the head so walking cannot push
+a buried player up through the pile.
 Read support from upward contact normals after the solve. Before jumping,
 recheck support after terrain and prop edits. A dry landing
 hurts at an incoming downward speed of 65 or more, keeping a level jump safe.

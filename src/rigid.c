@@ -1614,17 +1614,14 @@ static void drive(World *w, const Frame *frame, b2Vec2 forces[PLAYERS]) {
     }
 }
 
-static bool read_players(World *w) {
+static bool finish_players(World *w) {
     Rigid *r = w->rigid;
     for (int i = 0; i < PLAYERS; ++i) {
         b2BodyId body = r->state.players[i];
         if (B2_IS_NULL(body))
             continue;
         Player *p = &w->players[i];
-        b2Pos at = b2Body_GetPosition(body);
         b2Vec2 v = b2Body_GetLinearVelocity(body);
-        p->x = position(at.x, PLAYER_W, ROOM_W);
-        p->y = position(at.y, PLAYER_H, ROOM_H);
         int incoming = p->vy;
         p->vx = (int)roundf(v.x / speed_unit);
         p->vy = (int)roundf(v.y / speed_unit);
@@ -2199,6 +2196,19 @@ static bool displace(World *w) {
             !particle_displace(w, drops, x, y))
             return false;
     }
+    // A player can move into falling grains between grid sweeps. Leave
+    // supported sand to the solver, including small overlaps at the feet.
+    for (int i = 0; i < PLAYERS; ++i) {
+        if (B2_IS_NULL(r->state.players[i]))
+            continue;
+        PropRect b = player_bounds(&w->players[i]);
+        for (int y = b.y; y < b.y + b.height; ++y)
+            for (int x = b.x; x < b.x + b.width; ++x)
+                if (w->cells[sim_tile(x, y)][sim_index(x, y)] == GRAIN && !sim_blocked(w, x, y) &&
+                    !terrain_at(r, x, y) && player_occupies(w->players, x, y) &&
+                    !particle_displace(w, drops, x, y))
+                    return false;
+    }
     // Displacement can raise the waterline around the impact. Follow only
     // that new rise, with lift bounded by the speed of this splash.
     for (int i = start; i < end; ++i) {
@@ -2407,6 +2417,15 @@ bool rigid_step(World *w, const Frame *frame) {
         r->path[pos] = 1 + (r->map[pos] - 1) / PIXELS;
         release_cargo(w, pos, r->path[pos]);
     }
+    // Use all final poses for displacement and particle landings. Sample
+    // immersion and damage only after the displaced liquid has settled.
+    for (int i = 0; i < PLAYERS; ++i) {
+        if (B2_IS_NULL(s->players[i]))
+            continue;
+        b2Pos at = b2Body_GetPosition(s->players[i]);
+        w->players[i].x = position(at.x, PLAYER_W, ROOM_W);
+        w->players[i].y = position(at.y, PLAYER_H, ROOM_H);
+    }
     stamp(w, FINAL_POSE);
     if (!displace(w)) {
         fprintf(stderr, "Cannot displace material with %d airborne particles\n", s->drops.count);
@@ -2419,7 +2438,7 @@ bool rigid_step(World *w, const Frame *frame) {
     // Use the final waterline after displacement for these contacts.
     quench(w);
     heat_grid(w);
-    if (!read_players(w) || !contacts(w, true))
+    if (!finish_players(w) || !contacts(w, true))
         return false;
     for (int i = 0; i < s->count; ++i) {
         Piece *p = r->pieces[i];

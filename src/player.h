@@ -17,8 +17,12 @@ enum {
 
 // Add one point, saturating at the limit. sim_step emits blood for each increase.
 void player_damage(Player *player);
-// Does an in-bounds cell overlap a character collider? Touching an edge is allowed.
-bool player_occupies(const Player players[PLAYERS], int x, int y);
+// Borrow the first player overlapping this in-bounds cell, or NULL.
+// Touching an edge is allowed. The result points into players.
+const Player *player_at(const Player players[PLAYERS], int x, int y);
+static inline bool player_occupies(const Player players[PLAYERS], int x, int y) {
+    return player_at(players, x, y) != NULL;
+}
 // Resolve this tick's horizontal input before movement or a kick.
 bool player_faces_left(const Player *player, uint8_t controls);
 // Read an in-bounds cell. Report foreground props as GRAIN for prediction.

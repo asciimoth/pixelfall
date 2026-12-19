@@ -1,4 +1,5 @@
 #include "particle.h"
+#include "player.h"
 #include "rigid.h"
 
 #include <stdlib.h>
@@ -156,6 +157,14 @@ static inline void expand_open(World *w, int pos, int *count, int other, int row
     enqueue_open(w, pos + ROOM_W, count, other, rows, mixed);
 }
 
+// A fast player can overtake a grain by several cells. Let it escape through
+// that player's interior, excluding walls and overlapping background props.
+static const Player *sand_blocker(const World *w, int x, int y) {
+    if (sim_is_solid(w->cells[sim_tile(x, y)][sim_index(x, y)]) || (w->rigid && rigid_at(w, x, y)))
+        return NULL;
+    return player_at(w->players, x, y);
+}
+
 // Search from the first n positions in up, left, right, down order.
 // Put newly filled sites at the opposite end of the scratch array so
 // pressure spreads along the surface before building a second layer.
@@ -164,6 +173,11 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
     int count = n, surface = 0;
     int head = 0, layer = 0;
     uint8_t kind = sim_physics(material);
+    const Player *player = NULL;
+    if (kind == GRAIN && search != POOL) {
+        int start = w->component[0];
+        player = sand_blocker(w, start % ROOM_W, start / ROOM_W);
+    }
     int other = search == POOL ? (kind == WATER ? OPEN_OIL : OPEN_WATER) : 0;
     int rows[ROOM_H] = {0};
     bool mixed = false;
@@ -221,10 +235,13 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
                 else
                     w->component[CELLS - 1 - surface++] = q;
             } else {
-                if (cell == ROCK || cell == WOOD) {
-                    // A moving wall can overtake a drop by several cells.
-                    // Escape through that piece only, never a neighboring wall.
-                    if (search == POOL || !covered_now || !rigid_same_piece(w, pos, q))
+                if (sim_is_solid(cell)) {
+                    // Never cross a neighboring piece or a second player.
+                    if (search == POOL)
+                        continue;
+                    bool same_piece = covered_now && rigid_same_piece(w, pos, q);
+                    bool same_player = player && sand_blocker(w, x, y) == player;
+                    if (!same_piece && !same_player)
                         continue;
                 }
                 if (search == POOL && sim_physics(cell) != kind &&
@@ -315,7 +332,8 @@ static bool blocked(World *w, const Drop *d, int x, int y) {
 // Cross grid boundaries in parametric order. At an exact corner either
 // occupied side blocks passage. A collision deposits at the last free cell.
 static bool advance(World *w, Drop *d) {
-    if (w->rigid && rigid_at_for(w, d->x, d->y, d->material)) {
+    if ((w->rigid && rigid_at_for(w, d->x, d->y, d->material)) ||
+        (d->material == GRAIN && player_occupies(w->players, d->x, d->y))) {
         if (d->material == BLOOD)
             sim_stain(w, d->x, d->y);
         return relocate(w, d);

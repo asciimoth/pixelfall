@@ -88,6 +88,8 @@ static void placement(World *w) {
     p->x -= SUBCELL / 2;
     p->y -= SUBCELL / 2;
     assert(!player_occupies(w->players, 59, 55));
+    advance(w, (Input){63, 55, POUR_SAND, 1, 0, 0}, 1);
+    assert(!w->transfers.added);
     Input box = {63, 55, SPAWN_BOX, 6, 1, 0};
     advance(w, box, 1);
     assert(!rigid_stats(w).bodies && !w->transfers.added);
@@ -124,6 +126,68 @@ static void push(World *w) {
     assert(rigid_piece(w, 0, &box) && box.x > 72 && box.x < 75);
     assert(a->x + (PLAYER_W - 1) * SUBCELL < b->x && b->x < 69 * SUBCELL);
     assert(a->grounded && b->grounded && !a->damage && !b->damage);
+    rigid_close(w);
+}
+
+static void buried(World *w, int offset) {
+    memset(w, 0, sizeof *w);
+    for (int x = 0; x < 128; ++x)
+        CELL(w, x, 74) = ROCK;
+    Player *p = &w->players[0];
+    int start = 61 * SUBCELL + offset;
+    *p = (Player){.spawned = true, .x = start, .y = 64 * SUBCELL};
+    assert(sim_restore(w, ROOM_SEED, 0));
+    Input pour = {64, 52, POUR_SAND, DEFAULT_RADIUS, 0, 0};
+    Input right = {.radius = 1, .controls = WALK_RIGHT};
+    unsigned grains = 0;
+    for (int tick = 0; tick < 72; ++tick) {
+        advance(w, tick < 36 ? pour : (Input){0}, 1);
+        grains += w->transfers.added;
+        assert(w->active == (int)grains);
+        for (int y = 64; y < 64 + PLAYER_H; ++y)
+            for (int x = 61; x <= 61 + PLAYER_W; ++x)
+                assert(CELL(w, x, y) != GRAIN || !player_occupies(w->players, x, y));
+    }
+    assert(CELL(w, 64, 63) == GRAIN && CELL(w, 68, 69) == GRAIN);
+    // With a fractional start, a grain under the toe can look like a step.
+    // The player should settle against the wall without climbing through it.
+    advance(w, right, 24);
+    assert(p->grounded && abs(p->x - start) < SUBCELL && abs(p->y - 64 * SUBCELL) < SUBCELL);
+    assert(w->active + rigid_stats(w).airborne == (int)grains);
+    rigid_close(w);
+}
+
+static void sand_on_head(World *w) {
+    memset(w, 0, sizeof *w);
+    Player *p = &w->players[1];
+    *p = (Player){.spawned = true, .flying = true, .x = 61 * SUBCELL, .y = 64 * SUBCELL};
+    for (int x = 60; x < 68; ++x)
+        CELL(w, x, 76) = ROCK;
+    CELL(w, 64, 62) = GRAIN;
+    assert(sim_restore(w, ROOM_SEED, 0));
+    advance(w, (Input){0}, 6);
+    assert(CELL(w, 64, 63) == GRAIN);
+    assert(!w->work.tested);
+
+    // At full speed the grain ends up more than a cell inside the new
+    // pose. It must reach open air above the hood, even after braking.
+    Frame rise = {0};
+    rise.slots[1] = (Input){.radius = 1, .controls = MOVE_UP};
+    for (int i = 0; i < 4; ++i) {
+        rise.tick = w->tick + 1;
+        assert(sim_step(w, &rise, false));
+        assert(CELL(w, 64, p->y / SUBCELL - 1) == GRAIN && w->active == 1);
+    }
+    assert(p->vy == -PLAYER_SPEED);
+    advance(w, (Input){0}, 6);
+    assert(!p->vy && CELL(w, 64, p->y / SUBCELL - 1) == GRAIN);
+    // Moving away must wake the grain without a grid edit.
+    for (int i = 0; i < 26; ++i) {
+        Frame leave = {.tick = w->tick + 1};
+        leave.slots[1] = (Input){.radius = 1, .controls = WALK_LEFT};
+        assert(sim_step(w, &leave, false));
+    }
+    assert(w->active == 1 && (CELL(w, 64, 75) == GRAIN || CELL(w, 65, 75) == GRAIN));
     rigid_close(w);
 }
 
@@ -474,6 +538,9 @@ int main(void) {
     assert(s);
     motion(&s->world);
     lost_support(&s->world);
+    buried(&s->world, 0);
+    buried(&s->world, SUBCELL / 4);
+    sand_on_head(&s->world);
     placement(&s->world);
     push(&s->world);
     dune(&s->world);

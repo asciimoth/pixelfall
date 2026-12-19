@@ -163,6 +163,40 @@ static void blood_impacts(World *w, Particles *p) {
     rigid_close(w);
 }
 
+static void sand_and_players(World *w, Particles *p) {
+    memset(w->cells, AIR, CELLS);
+    assert(sim_restore(w, 0, 0));
+    w->players[0] = (Player){.spawned = true, .x = 61 * SUBCELL, .y = 64 * SUBCELL};
+    // All four drops reach the hood in one tick. Only the grain lands.
+    for (int i = 0; i < 4; ++i)
+        p->items[i] = (Drop){i + 1, 63 + i, 60, 0, 8, GRAIN + i, 0};
+    p->count = 4;
+    particle_step(w, p, 4);
+    assert(p->count == 3 && sim_at(w, 63, 63) == GRAIN);
+    for (int i = 0; i < p->count; ++i)
+        assert(p->items[i].y == 68 && sim_is_liquid(p->items[i].material));
+
+    // A player overtakes a grain in a shaft. A background box overlaps the
+    // upper body and another player seals the bottom. Neither is an outlet.
+    sim_write(w, 63, 63, AIR);
+    for (int y = 64; y < 84; ++y) {
+        sim_write(w, 60, y, ROCK);
+        sim_write(w, 67, y, ROCK);
+    }
+    assert(rigid_spawn(w, (Input){64, 67, SPAWN_BOX, 6, 1, BACKGROUND_PROP}));
+    assert(rigid_at(w, 64, 69) == WOOD);
+    w->players[1] = (Player){.spawned = true, .x = 61 * SUBCELL, .y = 74 * SUBCELL};
+    p->items[0] = (Drop){5, 64, 71, 0, 8, GRAIN, 0};
+    p->count = 1;
+    particle_step(w, p, 1);
+    assert(p->count == 1 && p->items[0].y == 71);
+    w->players[1] = (Player){0};
+    particle_step(w, p, 1);
+    assert(!p->count && sim_at(w, 64, 74) == GRAIN);
+    w->players[0] = (Player){0};
+    rigid_close(w);
+}
+
 int main(void) {
     World *w = calloc(1, sizeof *w);
     Particles *p = calloc(1, sizeof *p);
@@ -210,6 +244,7 @@ int main(void) {
     p->count = 0;
     rigid_close(w);
 
+    sand_and_players(w, p);
     layers(w, p, -1, false);
     layers(w, p, 1, false);
     layers(w, p, -1, true);

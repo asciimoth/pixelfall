@@ -35,7 +35,7 @@ uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 53;
+    uint64_t hash = 54;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -153,6 +153,7 @@ bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
     w->blocked = (TileSet){0};
     w->rigid = NULL;
     w->prop_tiles = w->last_props = (TileSet){0};
+    memset(w->last_players, 0, sizeof w->last_players);
     memset(&w->work, 0, sizeof w->work);
     for (int y = 0; y < ROOM_H; ++y)
         w->dirty[y] = (DirtySpan){0, ROOM_W};
@@ -182,6 +183,7 @@ void sim_rebuild(World *w) {
     memset(w->tiles, 0, sizeof w->tiles);
     memset(w->stain_rows, 0, sizeof w->stain_rows);
     w->last_props = w->prop_tiles = (TileSet){0};
+    memset(w->last_players, 0, sizeof w->last_players);
     sim_clear_visits(w);
     for (int y = 0; y < ROOM_H; ++y)
         w->dirty[y] = (DirtySpan){0, ROOM_W};
@@ -206,6 +208,8 @@ static inline uint8_t collision_at(const World *w, int x, int y, uint8_t materia
     if (w->activity.wait[t])
         return ROCK;
     if (sim_marked(&w->prop_tiles, t) && rigid_at_for(w, x, y, material))
+        return ROCK;
+    if (material == GRAIN && player_occupies(w->players, x, y))
         return ROCK;
     return w->cells[t][sim_index(x, y)];
 }
@@ -475,7 +479,7 @@ static bool edit(World *w, Input in, int slot, bool external, bool station) {
                     continue;
                 }
             }
-            if (sim_is_solid(material) && player_occupies(w->players, x, y))
+            if ((sim_is_solid(material) || material == GRAIN) && player_occupies(w->players, x, y))
                 continue;
             if (old == OIL && in.tool == IGNITE)
                 change(w, x, y, FUSE);
@@ -1253,6 +1257,18 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
             include(&w->dirty[y], x, x + TILE);
     }
     w->last_props = w->prop_tiles;
+    // Wake grains only when their support moves or leaves this window.
+    // A subcell shift can uncover a cell at a rounded corner.
+    for (int i = 0; i < PLAYERS; ++i) {
+        const Player *p = &w->players[i], *old = &w->last_players[i];
+        if (!old->spawned || (p->spawned && p->x == old->x && p->y == old->y))
+            continue;
+        int right = (old->x + SUBCELL - 1) / SUBCELL + PLAYER_W;
+        int bottom = (old->y + SUBCELL - 1) / SUBCELL + PLAYER_H;
+        for (int y = old->y / SUBCELL; y < bottom; ++y)
+            include(&w->dirty[y], old->x / SUBCELL, right);
+    }
+    memcpy(w->last_players, w->players, sizeof w->last_players);
     memset(w->next, 0, sizeof w->next);
     sweep(w, FALL, full_scan);
     memcpy(w->dirty, w->next, sizeof w->dirty);
