@@ -242,13 +242,16 @@ the prop as water or friction slows it during the solve. Include the speed
 from rotation at the feet. Keep walking forces on the player alone so
 walking into a raised edge can still push the prop.
 
-Gravity adds 4 per tick up to 72. A jump applies an impulse for an upward
+Gravity adds 4 per tick up to 88. A jump applies an impulse for an upward
 speed of 61. A small upward force helps the leading foot climb sand.
 Skip this extra lift when sand covers the head so walking cannot push
 a buried player up through the pile.
 Read support from upward contact normals after the solve. Recheck support
 after terrain and prop edits before applying movement. A dry landing
-hurts at an incoming downward speed of 65 or more, keeping a level jump safe.
+requires a hard contact underfoot and an incoming downward speed of at
+least 84 sixteenths per tick to cause damage. A jump rises about 32 cells.
+A drop from rest at 1.5 times that height reaches about 79 sixteenths
+per tick, leaving room for rounding and the timing of contact detection.
 Keep the solver's full precision between ticks. Publish position and both
 velocity components in sixteenths of a cell and sixteenths per tick.
 
@@ -446,10 +449,14 @@ After repairing masks, resolve releases before new grabs in slot order.
 A piece has one holder. The grab stores its stable ID and a local pixel.
 Fracture transfers the grip to that pixel's component. Removing the pixel
 releases it. Each tick a damped impulse at the anchor drives it toward the
-cursor with a target speed capped at 32 m/s. Accounting for rotational
-inertia lets off-center pulls turn the piece. Release keeps the momentum
-and includes any final pointer motion. The grab and release are numbered
-actions so a quick flick survives even between two display frames. The
+cursor with a target speed capped at 32 m/s. While dragging a prop, limit
+the target to 16 m/s above the anchor's current speed. The half-strength
+impulse then adds at most 8 m/s from rest, keeping a short bump safe even
+when collision detection delays the contact until the next tick. Accounting
+for rotational inertia lets off-center pulls turn the piece. Release uses
+the full 32 m/s target limit, keeps the momentum and includes any final
+pointer motion. The grab and release are numbered actions so a quick
+flick survives even between two display frames. The
 intermediate drag target uses ordinary held samples and expires on silence.
 Jump, flight, dig, cut and kick can interrupt a drag for one tick. If the anchor
 survives, the host resumes dragging toward the last drag target while it
@@ -492,13 +499,16 @@ including when the kick hits air.
 
 **Impact damage.** A hard Box2D hit requires a new contact point, a closing
 speed of at least 12 m/s along the normal and a positive normal impulse.
-Ignoring persistent contacts prevents a held prop from wearing away under
-steady pressure. On each piece, keep the strongest qualifying impulse for
+Check closing speed again with this tick's grip impulses removed from
+both contact points, including their rotation. This prevents pressure
+from chipping a held prop even when rebuilding terrain creates a fresh
+contact. On each piece, keep the strongest qualifying impulse for
 each player and one for all other contacts. Break ties in solver order.
 Carve the nearest occupied local pixel, breaking distance ties in row-major
 order. For a prop to hurt a player, its striking point must itself be moving
-at least 12 m/s, including spin. This keeps a jump into a stationary beam
-safe. A hard landing also chips the supporting prop at the contact point.
+at least 12 m/s toward the player along the normal, including spin.
+This keeps a jump into a stationary or sideways-moving beam safe.
+A hard landing also chips the supporting prop at the contact point.
 Use continuous collision detection for fast players and fast or spinning
 foreground props near them. Two fast bodies can cross before a sweep
 against the other body's final position. If their bounds can meet, split

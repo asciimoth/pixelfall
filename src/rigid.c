@@ -123,6 +123,12 @@ typedef struct {
     Particles drops;
 } State;
 
+typedef struct {
+    b2BodyId body;
+    b2Vec2 linear;
+    float angular;
+} PullDelta;
+
 struct Rigid {
     b2WorldId solver;
     State state;
@@ -133,6 +139,8 @@ struct Rigid {
     b2Vec2 kicks[PLAYERS];
     Grip pulls[PLAYERS];
     int pull_count;
+    PullDelta deltas[PLAYERS];
+    int delta_count;
     b2BodyId landings[PLAYERS];
     // Zero or 1 + piece index * PIXELS + local pixel. Only clear touched cells.
     int map[CELLS], touched[CELLS], used;
@@ -1437,26 +1445,39 @@ bool rigid_resume_drag(const World *w, int slot, Input *input) {
 // Drive the picked point toward the cursor. Limit the target speed even
 // for a one-tick flick across the screen. Correct the tangential impulse
 // for rotation about the center so a long lever cannot amplify the pull.
-static void pull(b2BodyId body, b2Vec2 local, Grip g) {
+static void pull(Rigid *r, b2BodyId body, b2Vec2 local, Grip g, bool drag) {
     b2Pos point = b2Body_GetWorldPoint(body, local);
     b2Pos target = {(g.x + 0.5f) / SCALE, (g.y + 0.5f) / SCALE};
     b2Vec2 desired = b2MulSV(20, b2Sub(target, point));
     float speed = b2Length(desired);
-    if (speed > 32)
-        desired = b2MulSV(32 / speed, desired);
-    b2Vec2 delta = b2Sub(desired, b2Body_GetWorldPointVelocity(body, point));
+    b2Vec2 velocity = b2Body_GetWorldPointVelocity(body, point);
+    // CCD can carry the launch speed across a one-cell gap into the next tick.
+    // Ramp up a held prop from rest, but keep the full one-tick release flick.
+    float limit = drag ? fminf(32, b2Length(velocity) + 16) : 32;
+    if (speed > limit)
+        desired = b2MulSV(limit / speed, desired);
+    b2Vec2 delta = b2Sub(desired, velocity);
     b2Vec2 tangent = b2LeftPerp(b2Sub(point, b2Body_GetWorldCenter(body)));
     float mass = b2Body_GetMass(body);
     float denom = b2Body_GetRotationalInertia(body) / mass + b2LengthSquared(tangent);
     if (!b2Body_GetMotionLocks(body).angularZ && denom > 0)
         delta = b2MulSub(delta, b2Dot(delta, tangent) / denom, tangent);
+    // A grip can instantly add more than HIT_SPEED even against a wall.
+    // Keep its contribution separate from motion carried into this tick.
+    assert(r->delta_count < PLAYERS);
+    PullDelta *change = &r->deltas[r->delta_count++];
+    change->body = body;
+    b2Vec2 before = b2Body_GetLinearVelocity(body);
+    float spin = b2Body_GetAngularVelocity(body);
     b2Body_ApplyLinearImpulse(body, b2MulSV(0.5f * mass, delta), point, true);
+    change->linear = b2Sub(b2Body_GetLinearVelocity(body), before);
+    change->angular = b2Body_GetAngularVelocity(body) - spin;
 }
 
-static void pull_grip(Rigid *r, Grip g) {
+static void pull_grip(Rigid *r, Grip g, Tool tool) {
     if (g.id) {
         const Piece *p = held_piece(r, g);
-        pull(p->body, local_center(p, g.local), g);
+        pull(r, p->body, local_center(p, g.local), g, tool == DRAG);
     } else {
         // Apply after computing the player's motor forces so the motor
         // doesn't immediately cancel a drag or the final flick of a toss.
@@ -1502,7 +1523,7 @@ static void manipulate(World *w, const Frame *frame) {
         if (in.tool == DRAG || (in.tool == TOSS && (in.x != g->x || in.y != g->y))) {
             g->x = in.x;
             g->y = in.y;
-            pull_grip(r, *g);
+            pull_grip(r, *g, in.tool);
         }
         if (in.tool != DRAG)
             *g = (Grip){0};
@@ -1519,7 +1540,7 @@ static void manipulate(World *w, const Frame *frame) {
                 int y = b2MinInt(in.y - p->y / SUBCELL, PLAYER_H - 1);
                 int local = 1 + player * PLAYER_GRIP_PIXELS + y * PLAYER_W + x;
                 s->grips[i] = (Grip){0, local, in.x, in.y};
-                pull_grip(r, s->grips[i]);
+                pull_grip(r, s->grips[i], in.tool);
             }
             continue;
         }
@@ -1530,7 +1551,7 @@ static void manipulate(World *w, const Frame *frame) {
         uint8_t cell = w->cells[sim_tile(in.x, in.y)][sim_index(in.x, in.y)];
         if (visible(p, cell) && pickable(s, p)) {
             s->grips[i] = (Grip){p->id, code % PIXELS, in.x, in.y};
-            pull_grip(r, s->grips[i]);
+            pull_grip(r, s->grips[i], in.tool);
         }
     }
 }
@@ -1633,7 +1654,28 @@ static bool sync_players(World *w) {
     return true;
 }
 
-static b2BodyId footing(Rigid *r, b2BodyId body, int vy) {
+static b2Vec2 pull_velocity(const Rigid *r, b2BodyId body, b2Vec2 anchor) {
+    for (int i = 0; i < r->delta_count; ++i) {
+        const PullDelta *d = &r->deltas[i];
+        if (B2_ID_EQUALS(d->body, body))
+            return b2Add(d->linear, b2CrossSV(d->angular, anchor));
+    }
+    return b2Vec2_zero;
+}
+
+// Require closing speed both at the solve and before this tick's pulls.
+// Count rotation at each contact point, including on the other prop.
+static bool hard_contact(const Rigid *r, const b2ContactData *c, const b2ManifoldPoint *pt) {
+    if (pt->persisted || pt->totalNormalImpulse <= 0 || pt->normalVelocity > -HIT_SPEED)
+        return false;
+    if (!r->delta_count)
+        return true;
+    b2Vec2 a = pull_velocity(r, b2Shape_GetBody(c->shapeIdA), pt->anchorA);
+    b2Vec2 b = pull_velocity(r, b2Shape_GetBody(c->shapeIdB), pt->anchorB);
+    return pt->normalVelocity - b2Dot(b2Sub(b, a), c->manifold.normal) <= -HIT_SPEED;
+}
+
+static b2BodyId footing(Rigid *r, b2BodyId body, int vy, bool impact_only) {
     int n = b2Body_GetContactData(body, r->contacts, CONTACTS);
     for (int j = 0; j < n; ++j) {
         const b2ContactData *c = &r->contacts[j];
@@ -1643,9 +1685,9 @@ static b2BodyId footing(Rigid *r, b2BodyId body, int vy) {
             continue;
         for (int k = 0; k < c->manifold.pointCount; ++k) {
             const b2ManifoldPoint *pt = &c->manifold.points[k];
-            if (pt->totalNormalImpulse > 0 || (pt->separation < 0.01f && !vy)) {
+            bool support = pt->totalNormalImpulse > 0 || (pt->separation < 0.01f && !vy);
+            if (impact_only ? hard_contact(r, c, pt) : support)
                 return b2Shape_GetBody(first ? c->shapeIdB : c->shapeIdA);
-            }
         }
     }
     return b2_nullBodyId;
@@ -1681,7 +1723,7 @@ static void drive(World *w, const Frame *frame, b2Vec2 forces[PLAYERS], b2JointI
             continue;
         Player *p = &w->players[i];
         // This tick's edits may have removed last tick's support.
-        b2BodyId support = p->grounded ? footing(w->rigid, body, p->vy) : b2_nullBodyId;
+        b2BodyId support = p->grounded ? footing(w->rigid, body, p->vy, false) : b2_nullBodyId;
         p->grounded = B2_IS_NON_NULL(support);
         float speed = 0;
         if (p->grounded && b2Body_GetType(support) == b2_dynamicBody) {
@@ -1717,7 +1759,7 @@ static void drive(World *w, const Frame *frame, b2Vec2 forces[PLAYERS], b2JointI
     }
 }
 
-static bool finish_players(World *w) {
+static bool finish_players(World *w, const b2BodyId impacts[PLAYERS]) {
     Rigid *r = w->rigid;
     for (int i = 0; i < PLAYERS; ++i) {
         b2BodyId body = r->state.players[i];
@@ -1730,9 +1772,9 @@ static bool finish_players(World *w) {
         p->vy = (int)roundf(v.y / speed_unit);
         if (b2Body_GetContactCapacity(body) > CONTACTS)
             return false;
-        b2BodyId support = footing(r, body, p->vy);
-        p->grounded = B2_IS_NON_NULL(support);
-        r->landings[i] = player_finish(p, w, incoming) ? support : b2_nullBodyId;
+        p->grounded = B2_IS_NON_NULL(footing(r, body, p->vy, false));
+        if (player_finish(p, w, B2_IS_NON_NULL(impacts[i]) ? incoming : 0))
+            r->landings[i] = impacts[i];
     }
     return true;
 }
@@ -1745,6 +1787,7 @@ bool rigid_prepare(World *w, const Frame *frame) {
     memset(w->rigid->kicks, 0, sizeof w->rigid->kicks);
     memset(w->rigid->landings, 0, sizeof w->rigid->landings);
     w->rigid->pull_count = 0;
+    w->rigid->delta_count = 0;
     burn(w);
     // Check repaired masks once per simulated second, before restamping coverage.
     int cleanup_budget = w->tick && w->tick % HZ == 0 ? CLEANUP_PIECES : 0;
@@ -1963,12 +2006,13 @@ static bool contacts(World *w, bool collect_hits) {
                     continue;
                 b2Vec2 anchor = first ? pt->anchorA : pt->anchorB;
                 bool landing = slot < PLAYERS && B2_ID_EQUALS(p->body, r->landings[slot]);
-                if (!landing) {
-                    if (pt->persisted || pt->normalVelocity > -HIT_SPEED)
-                        continue;
-                    // A player jumping into a stationary prop isn't a prop strike.
+                if (!landing && !hard_contact(r, c, pt))
+                    continue;
+                if (slot < PLAYERS && !landing) {
+                    // A player jumping into a stationary or sliding prop isn't a prop strike.
                     b2Vec2 v = b2Add(p->velocity, b2CrossSV(p->omega, anchor));
-                    if (slot < PLAYERS && b2LengthSquared(v) < HIT_SPEED * HIT_SPEED)
+                    v = b2Sub(v, pull_velocity(r, p->body, anchor));
+                    if (b2Dot(v, m->normal) * (first ? 1 : -1) < HIT_SPEED)
                         continue;
                 }
                 p->strikes[slot].impulse = pt->totalNormalImpulse;
@@ -2000,7 +2044,7 @@ bool rigid_impacts(World *w) {
     for (int slot = 0; slot < PLAYERS; ++slot)
         if (w->players[slot].grounded && B2_IS_NON_NULL(r->state.players[slot]))
             w->players[slot].grounded =
-                B2_IS_NON_NULL(footing(r, r->state.players[slot], w->players[slot].vy));
+                B2_IS_NON_NULL(footing(r, r->state.players[slot], w->players[slot].vy, false));
     return true;
 }
 
@@ -2493,7 +2537,7 @@ bool rigid_step(World *w, const Frame *frame) {
     for (int i = 0; i < r->pull_count; ++i) {
         Grip g = r->pulls[i];
         b2BodyId body = s->players[grip_player(g)];
-        pull(body, player_anchor(g), g);
+        pull(r, body, player_anchor(g), g, false);
         b2Body_SetBullet(body, true);
     }
     int steps = 1;
@@ -2515,6 +2559,7 @@ bool rigid_step(World *w, const Frame *frame) {
         }
         memset(p->strikes, 0, sizeof p->strikes);
     }
+    b2BodyId impacts[PLAYERS] = {0};
     r->stats.step_ms = 0;
     for (int step = 0; step < steps; ++step) {
         // Each world step clears forces. Impulses and controls run only once.
@@ -2525,6 +2570,11 @@ bool rigid_step(World *w, const Frame *frame) {
         start = b2GetTicks();
         b2World_Step(r->solver, 1.0f / (steps * HZ), b2MaxInt(1, SUBSTEPS / steps));
         r->stats.step_ms += b2GetMilliseconds(start);
+        // A hard landing may already be a resting contact by the final solve.
+        for (int i = 0; i < PLAYERS; ++i)
+            if (B2_IS_NON_NULL(s->players[i]) && w->players[i].vy >= PLAYER_HARD_LANDING &&
+                B2_IS_NULL(impacts[i]))
+                impacts[i] = footing(r, s->players[i], w->players[i].vy, true);
         if (step + 1 < steps && !contacts(w, true))
             return false;
     }
@@ -2559,7 +2609,7 @@ bool rigid_step(World *w, const Frame *frame) {
     // Use the final waterline after displacement for these contacts.
     quench(w);
     heat_grid(w);
-    if (!finish_players(w) || !contacts(w, true))
+    if (!finish_players(w, impacts) || !contacts(w, true))
         return false;
     for (int i = 0; i < s->count; ++i) {
         Piece *p = r->pieces[i];

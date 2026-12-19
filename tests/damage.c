@@ -26,18 +26,22 @@ static void landings(void) {
     *p = (Player){.spawned = true, .y = floor * SUBCELL};
     assert(sim_step(w, &(Frame){1, {{.tool = JUMP, .radius = 1, .action = 1}}}, false));
     assert(!p->grounded);
-    for (int i = 0; i < 40; ++i)
+    int height = 0;
+    for (int i = 0; i < 40; ++i) {
+        if (floor * SUBCELL - p->y > height)
+            height = floor * SUBCELL - p->y;
         step(w);
+    }
     assert(p->grounded && !p->damage);
 
-    // A short drop is safe. CCD can stop at the floor one tick before
-    // the solver resolves the impact and reports its impulse.
-    p->y = (floor - 30) * SUBCELL;
-    for (int i = 0; i < 20; ++i)
+    // Drop from rest at one and a half measured jumps, then two jumps.
+    assert(height > 0);
+    p->y = floor * SUBCELL - (3 * height + 1) / 2;
+    for (int i = 0; i < 30; ++i)
         step(w);
     assert(p->grounded && !p->damage);
-    p->y = (floor - 40) * SUBCELL;
-    for (int i = 0; i < 24 && !p->damage; ++i)
+    p->y = floor * SUBCELL - 2 * height;
+    for (int i = 0; i < 30 && !p->damage; ++i)
         step(w);
     assert(p->grounded && p->damage == 1 && w->transfers.ejected == 1);
     step(w);
@@ -64,11 +68,18 @@ static void splashdown(void) {
 static void land_on_prop(void) {
     World *w = empty();
     assert(rigid_open(w) && rigid_add(w, 40, ROOM_H - 4, 12, 4, 0, 0));
-    w->players[0] = (Player){.spawned = true, .x = 43 * SUBCELL, .y = (ROOM_H - 60) * SUBCELL};
+    Player *p = &w->players[0];
+    int floor = ROOM_H - 4 - PLAYER_H;
+    *p = (Player){.spawned = true, .x = 43 * SUBCELL, .y = (floor - 49) * SUBCELL};
+    for (int i = 0; i < 30; ++i)
+        step(w);
+    PieceInfo piece;
+    assert(p->grounded && !p->damage);
+    assert(rigid_piece(w, 0, &piece) && piece.pixels == 48);
+    p->y = (floor - 65) * SUBCELL;
     for (int i = 0; i < 45; ++i)
         step(w);
-    assert(w->players[0].damage == 1 && w->players[0].grounded);
-    PieceInfo piece;
+    assert(p->damage == 1 && p->grounded);
     assert(rigid_piece(w, 0, &piece) && piece.pixels == 47);
     release(w);
 
@@ -80,6 +91,17 @@ static void land_on_prop(void) {
     step(w);
     assert(!rigid_stats(w).bodies && w->transfers.removed == 1);
     assert(!w->players[0].grounded && w->players[0].damage == 1);
+    release(w);
+}
+
+static void falling_together(void) {
+    World *w = empty();
+    // Both bodies are fast, but the player barely catches up with the box.
+    assert(rigid_open(w) && rigid_add(w, 40, 50, 12, 4, 20, 0));
+    Player *p = &w->players[0];
+    *p = (Player){.spawned = true, .x = 43 * SUBCELL, .y = 40 * SUBCELL, .vy = PLAYER_FALL_SPEED};
+    step(w);
+    assert(p->grounded && !p->damage && !w->transfers.removed);
     release(w);
 }
 
@@ -319,6 +341,42 @@ static void drop(bool background) {
     release(w);
 }
 
+static void press_or_throw(int gap, Tool tool, bool hit) {
+    World *w = empty();
+    assert(rigid_open(w) && rigid_add(w, 40, 41, 9, 9, 0, 0));
+    assert(sim_step(w, &(Frame){1, {{44, 45, GRAB, 1, 1, 0}}}, false));
+    assert(rigid_grip(w, 0).id);
+    // A new shelf creates fresh contacts even when the box has barely moved.
+    // Leave room for the same pull to accelerate the box on release.
+    for (int x = 30; x < 60; ++x)
+        sim_write(w, x, 50 + gap, ROCK);
+    Input pull = {44, 110, tool, 1, tool == TOSS ? 2 : 0, 0};
+    for (int i = 0; i < 12; ++i) {
+        assert(sim_step(w, &(Frame){w->tick + 1, {pull}}, false));
+        if (tool == TOSS)
+            pull = (Input){0};
+    }
+    PieceInfo box;
+    assert(rigid_piece(w, 0, &box) && box.pixels == (hit ? 80u : 81u));
+    assert(rigid_stats(w).points);
+    release(w);
+}
+
+static void throw_at_player(int gap, bool hit) {
+    World *w = empty();
+    assert(rigid_open(w) && rigid_add(w, 40, 41, 9, 9, 0, 0));
+    assert(sim_step(w, &(Frame){1, {{44, 45, GRAB, 1, 1, 0}}}, false));
+    Player *p = &w->players[1];
+    *p = (Player){.spawned = true, .x = 41 * SUBCELL, .y = (50 + gap) * SUBCELL, .flying = true};
+    // The same release pushes a touching player and strikes a distant one.
+    assert(sim_step(w, &(Frame){2, {{44, 110, TOSS, 1, 2, 0}}}, false));
+    for (int i = 0; i < 10 && !p->vy; ++i)
+        step(w);
+    assert(p->vy > 0 && p->damage == hit && w->transfers.removed == hit);
+    assert(w->transfers.ejected == hit);
+    release(w);
+}
+
 static void collision(void) {
     World *w = empty();
     assert(rigid_open(w));
@@ -347,6 +405,7 @@ int main(void) {
     landings();
     splashdown();
     land_on_prop();
+    falling_together();
     kicks();
     kick_through(-1);
     kick_through(1);
@@ -364,6 +423,12 @@ int main(void) {
     wide_beam();
     drop(false);
     drop(true);
+    press_or_throw(0, DRAG, false);
+    press_or_throw(1, DRAG, false);
+    press_or_throw(0, TOSS, false);
+    press_or_throw(20, TOSS, true);
+    throw_at_player(0, false);
+    throw_at_player(20, true);
     collision();
     return 0;
 }
