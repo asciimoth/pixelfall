@@ -205,7 +205,8 @@ static void paint_asleep(World *w, World *plain) {
         assert(sim_at(w, 2900, 20) == FUSE);
         assert(w->digest == plain->digest);
     }
-    assert(w->wall[sim_tile(2910, SURFACE_Y + 350)][sim_index(2910, SURFACE_Y + 350)] == BRUSH_INK);
+    assert(art_read(&w->wall, sim_tile(2910, SURFACE_Y + 350))[sim_index(2910, SURFACE_Y + 350)] ==
+           BRUSH_INK);
 }
 
 // Tall stationary trees must not form a chain of overlapping fall zones

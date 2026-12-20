@@ -245,14 +245,14 @@ static void flash(void) {
     memcpy(*cells, w->cells, sizeof *cells);
     rigid_draw(w, *cells, overlay);
     assert(!memcmp(*cells, w->cells, sizeof *cells));
-    assert(memcmp(overlay->texel, w->wall, sizeof w->wall));
+    assert(!art_equal(&overlay->texel, &w->wall));
     TileSet pending = rigid_refresh(w, *cells, overlay, &w->redraw);
     for (int i = 0; i < FLASH_TICKS; ++i) {
         step(w);
         pending = rigid_refresh(w, *cells, overlay, &pending);
         assert(!w->active && !rigid_stats(w).airborne);
     }
-    assert(!memcmp(overlay->texel, w->wall, sizeof w->wall));
+    assert(art_equal(&overlay->texel, &w->wall));
     free(overlay);
     free(cells);
     release(w);

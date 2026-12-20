@@ -29,9 +29,10 @@ static void painted_room(void) {
     session_start(host);
     assert(session_seal(host));
     const StreamView *initial = stream_check(peer, host, 0);
-    assert(initial->tiles[stream_index(0, FLOOR / TILE - 1)].texels[sim_index(16, FLOOR - 4)] ==
+    assert(stream_texel(&initial->tiles[stream_index(0, FLOOR / TILE - 1)],
+                        sim_index(16, FLOOR - 4)) == BLOOD_INK);
+    assert(stream_texel(&initial->tiles[stream_index(0, FLOOR / TILE)], sim_index(63, FLOOR)) ==
            BLOOD_INK);
-    assert(initial->tiles[stream_index(0, FLOOR / TILE)].texels[sim_index(63, FLOOR)] == BLOOD_INK);
 
     enum { TICKS = 210 };
     Link link = {.seed = 22};
@@ -61,7 +62,8 @@ static void painted_room(void) {
             memcpy(reference->cells, w->cells, CELLS);
             rigid_draw(w, reference->cells, &reference->overlay);
             assert(!memcmp(v->cells, reference->cells, CELLS));
-            assert(!memcmp(&v->overlay, &reference->overlay, sizeof v->overlay));
+            assert(rigid_overlay_equal(&v->overlay, &reference->overlay));
+            reference->origin = w->origin;
             reference->frame = v->frame;
             check_tiles(&peer->client, reference);
         }

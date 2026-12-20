@@ -52,7 +52,7 @@ static void batch(World *w) {
     assert(sim_init_room(w, ROOM_SEED, SLOW_CHUNKS, true));
     w->origin = (Origin){-24 * TILE, 5 * TILE};
     memset(w->cells, 0, sizeof w->cells);
-    memset(w->wall, 0, sizeof w->wall);
+    art_reset(&w->wall);
     memset(w->activity.wait, COLD, TILES);
     w->redraw = (TileSet){0};
     sim_rebuild(w);
@@ -98,7 +98,7 @@ static void props(World *w) {
     World *reference = malloc(sizeof *reference);
     assert(reference);
     sim_init(reference, ROOM_SEED);
-    assert(!memcmp(reference->cells, w->cells, CELLS) && !memcmp(reference->wall, w->wall, CELLS));
+    assert(!memcmp(reference->cells, w->cells, CELLS) && art_equal(&reference->wall, &w->wall));
     free(reference);
     assert(rigid_stats(w).bodies == 6);
     assert(rigid_at(w, 1008, y) == WOOD && rigid_at(w, 1040, y) == WOOD);
@@ -235,7 +235,7 @@ static void slow(Session *s, Session *peer) {
             const StreamView *v = stream_check(link, s, 0);
             const StreamTile *tile = &v->tiles[stream_index(x / TILE, y / TILE)];
             assert(tile->cells[k] == (i == 1 ? ROCK : GRAIN));
-            assert(tile->texels[k] == (i == 1 ? LOADING_INK : 0));
+            assert(stream_texel(tile, k) == (i == 1 ? LOADING_INK : 0));
         }
     }
     assert(!w->activity.wait[t] && w->cells[t][k] == GRAIN);

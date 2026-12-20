@@ -1,4 +1,5 @@
 #include "net_enet.h"
+#include "builtin.h"
 #include "view.h"
 #include "frontier.h"
 #include "regions.h"
@@ -221,11 +222,12 @@ static bool stream_client(const Options *o, Net *net, View *view) {
     uint64_t closing = 0, arrival = start;
     bool quit = false;
     while (!quit && !net->ending && (!o->ticks || state->frame.tick < o->ticks)) {
-        uint64_t received = net->received;
+        uint64_t previous_tick = state->frame.tick;
+        int previous_slot = net->slot;
         if (!net_pump(net, NULL))
             return false;
         uint64_t now = SDL_GetTicksNS();
-        if (received != net->received)
+        if (previous_tick != state->frame.tick || previous_slot != net->slot)
             arrival = now;
         if (!net->slot && now - start > 10 * SDL_NS_PER_SECOND) {
             fprintf(stderr, "Stream connection timed out on UDP %u.\n", o->port);
@@ -502,6 +504,7 @@ int main(int argc, char **argv) {
     Session *s = NULL;
     bool ok = false;
     Net net = {0};
+    TextureCatalog *offline = NULL;
     FILE *file = NULL;
     View *view = NULL;
     Costs *costs = NULL;
@@ -516,8 +519,13 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Cannot open ENet on port %u\n", options.port);
         goto done;
     }
-    if (!options.headless && !(view = view_open()))
-        goto done;
+    if (!options.headless) {
+        if (!net.host)
+            offline = builtin_catalog();
+        const TextureCatalog *textures = net.host ? net.textures : offline;
+        if (!textures || !(view = view_open(textures, net.server ? &net.wanted[0] : NULL)))
+            goto done;
+    }
     if (net.server) {
         net.join_limit = options.ticks;
         fprintf(stderr, "Joining %s on UDP %u\n", options.ip ? options.ip : "127.0.0.1",
@@ -587,6 +595,7 @@ done:
         view_close(view);
     if (net.host)
         net_close(&net);
+    texture_destroy(offline);
     free(costs);
     if (s) {
         session_close(s);

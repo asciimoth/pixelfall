@@ -1,11 +1,25 @@
 #ifndef PIXELFALL_TEXTURE_H
 #define PIXELFALL_TEXTURE_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // Indexed pixel art. Zero means use the material's normal color.
-// The upper half of the byte addresses the repeating 16 x 8 grain pattern.
-enum { HOUSE_W = 56, HOUSE_H = 48, SPRAY_W = 13, SPRAY_H = 11, GRAIN_BASE = 128 };
+enum { HOUSE_W = 56, HOUSE_H = 48, SPRAY_W = 13, SPRAY_H = 11, BOMB_SIZE = 11 };
+enum { GRAIN_EDGE = 128, GRAIN_LIGHT, GRAIN_DARK, GRAIN_GOLD };
+enum { SKY_STAR = GRAIN_GOLD + 1, SKY_SUN, SKY_HILL, SKY_LAYERS = 5 };
+// The parallax backdrop is tiled in row-major order. Zero shows the sky
+// gradient. The top tile row also repeats above the panorama.
+enum {
+    SKY_TILE = 240,
+    SKY_COLS = 6,
+    SKY_ROWS = 3,
+    SKY_TILES = SKY_COLS * SKY_ROWS,
+    SKY_W = SKY_TILE * SKY_COLS,
+    SKY_H = SKY_TILE * SKY_ROWS,
+    SKY_ORIGIN = 288
+};
 enum { LOADING_INK = 1 }; // Snapshot only. Never stored on a painted wall.
 // Reserved for the transient color plane. Sample offsets within FLASH_RADIUS
 // for ages 0..FLASH_TICKS-1. Zero leaves the underlying art visible.
@@ -33,13 +47,75 @@ typedef struct {
     int x, y;
 } StainPixel;
 enum { BRUSH_INK = 'C', BRUSH_RGB = 0x38f5eb };
-typedef enum {
-    TEXTURE_GRAIN,
+// Session-scoped immutable images. Zero is reserved for inline palette ink.
+// Keep names out of simulation, snapshot and drawing loops.
+typedef uint16_t TextureId;
+enum {
+    TEXTURE_GRAIN = 1,
     TEXTURE_BARREL,
     TEXTURE_FIR,
     TEXTURE_BOMB,
-    TEXTURE_ARROW
-} PropTexture;
+    TEXTURE_ARROW,
+    TEXTURE_HOUSE,
+    TEXTURE_SPRAY,
+    TEXTURE_SKY,
+    TEXTURE_BUILTINS = TEXTURE_SKY + SKY_TILES - 1
+};
+
+// A snapshot stores either inline ink (0..255) or an image ID and the
+// row-major source pixel. Neither depends on whether the image has arrived.
+typedef uint32_t Texel;
+static inline Texel texture_ref(TextureId id, uint16_t offset) {
+    return (Texel)id << 16 | offset;
+}
+
+static inline TextureId texture_id(Texel texel) {
+    return texel >> 16;
+}
+
+enum {
+    TEXTURE_LIMIT = 256, // Images per session, including built-ins.
+    TEXTURE_NAME = 63,   // Bytes excluding the terminator.
+    TEXTURE_PIXELS = 65536,
+    TEXTURE_BYTES = 7 + TEXTURE_NAME + TEXTURE_PIXELS
+};
+typedef struct {
+    TextureId id;
+    uint16_t width, height;
+    char name[TEXTURE_NAME + 1];
+    uint8_t pixels[];
+} Texture;
+typedef struct TextureCatalog TextureCatalog;
+
+// Create an empty catalog or return NULL on allocation failure.
+// Destroy releases all registered images.
+TextureCatalog *texture_create(void);
+void texture_destroy(TextureCatalog *catalog);
+// Copy a nonempty row-major image of ordinary palette entries. Zero leaves
+// the material visible. IDs and names must be unique. False leaves the
+// catalog unchanged.
+bool texture_register(TextureCatalog *catalog, TextureId id, const char *name, uint16_t width,
+                      uint16_t height, const uint8_t *pixels, size_t count);
+// Lookups return zero or NULL when absent. Borrowed images remain valid
+// until texture_destroy. Enumerate in registration order starting at zero.
+TextureId texture_find(const TextureCatalog *catalog, const char *name);
+const Texture *texture_get(const TextureCatalog *catalog, TextureId id);
+const Texture *texture_at(const TextureCatalog *catalog, size_t index);
+// Missing images and out-of-range pixels resolve to bare material (zero).
+uint8_t texture_resolve(const TextureCatalog *catalog, Texel texel);
+// Nearest source pixel at the center of a cell in a prop or stencil.
+// Coordinates must be inside the nonempty target bounds. The source
+// dimensions belong to a validated image of at most TEXTURE_PIXELS pixels.
+static inline uint16_t texture_offset(int src_w, int src_h, int x, int y, int width, int height) {
+    int u = (2LL * x + 1) * src_w / (2LL * width);
+    int v = (2LL * y + 1) * src_h / (2LL * height);
+    return v * src_w + u;
+}
+
+// Encode a catalog image or return zero on insufficient space. Decode validates
+// the entire packet and accepts identical retransmissions idempotently.
+size_t texture_encode(const Texture *image, uint8_t *out, size_t capacity);
+bool texture_decode(TextureCatalog *catalog, const uint8_t *data, size_t size);
 
 static inline uint32_t texture_noise(uint32_t x, uint32_t y) {
     uint32_t v = x * 32531u + y * 9176u;
@@ -47,22 +123,10 @@ static inline uint32_t texture_noise(uint32_t x, uint32_t y) {
     return v ^ (v >> 16);
 }
 
-// Height in cells of a repeating mountain silhouette. Column is in
-// [0, SKY_W) and layer zero is the most distant ridge.
-enum { SKY_W = 1440, SKY_LAYERS = 5 };
-int texture_ridge(int column, int layer);
-
 // Return the number of edge pixels around an in-bounds hit, clipped to the
 // room or the prop's original local bounds. The caller checks the material.
 int texture_splatter(int x, int y, int width, int height, StainPixel pixels[STAIN_PIXELS]);
 
-// Local pixel coordinates must be inside the original, uncut bounds.
-// The fixed spray stencil returns zero for transparent pixels.
-uint8_t texture_spray(int x, int y);
-uint8_t texture_house(int x, int y);
-// Firs and bombs use zero for transparent pixels.
-enum { BOMB_SIZE = 11 };
-uint8_t texture_prop(PropTexture texture, int x, int y, int width, int height);
 // Return 0xRRGGBB for an art palette entry, or zero for an unknown entry.
 uint32_t texture_color(uint8_t texel);
 

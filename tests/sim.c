@@ -1,4 +1,5 @@
 #include "sim.h"
+#include "builtin.h"
 #include "rigid.h"
 #include "texture.h"
 
@@ -412,12 +413,12 @@ static void stain_pattern(World *w, World *other) {
         sim_stain(w, x, 63);
         sim_stain(other, 128 - x, 63);
     }
-    assert(!memcmp(w->wall, other->wall, CELLS));
+    assert(art_equal(&w->wall, &other->wall));
     int speckles = 0;
     for (int x = 54; x <= 74; ++x) {
-        assert(w->wall[sim_tile(x, 63)][sim_index(x, 63)] == BLOOD_INK);
-        speckles += w->wall[sim_tile(x, 65)][sim_index(x, 65)] == BLOOD_EDGE;
-        assert(!w->wall[sim_tile(x, 67)][sim_index(x, 67)]);
+        assert(art_read(&w->wall, sim_tile(x, 63))[sim_index(x, 63)] == BLOOD_INK);
+        speckles += art_read(&w->wall, sim_tile(x, 65))[sim_index(x, 65)] == BLOOD_EDGE;
+        assert(!art_read(&w->wall, sim_tile(x, 67))[sim_index(x, 67)]);
     }
     assert(speckles > 0 && speckles < 21);
 }
@@ -432,7 +433,7 @@ static void stain_budget(World *w) {
     assert(sim_step(w, &(Frame){.tick = 1}, false));
     int centers = 0, first = ROOM_W, last = -1;
     for (int x = 0; x < ROOM_W; ++x) {
-        if (w->wall[sim_tile(x, 64)][sim_index(x, 64)] == BLOOD_INK) {
+        if (art_read(&w->wall, sim_tile(x, 64))[sim_index(x, 64)] == BLOOD_INK) {
             if (!centers)
                 first = x;
             last = x;
@@ -446,13 +447,13 @@ static void stain_budget(World *w) {
     assert(!w->stains);
     // A newly built wall wakes a contact across the tile boundary.
     sim_write(w, 0, 64, AIR);
-    assert(!w->wall[sim_tile(0, 64)][sim_index(0, 64)]);
+    assert(!art_read(&w->wall, sim_tile(0, 64))[sim_index(0, 64)]);
     sim_write(w, 0, 64, WOOD);
     assert(sim_step(w, &(Frame){.tick = 3}, false));
-    assert(w->wall[sim_tile(0, 64)][sim_index(0, 64)] == BLOOD_INK);
+    assert(art_read(&w->wall, sim_tile(0, 64))[sim_index(0, 64)] == BLOOD_INK);
     assert(sim_step(w, &(Frame){.tick = 4}, false) && !w->stains);
     sim_write(w, 0, 64, AIR);
-    assert(!w->wall[sim_tile(0, 64)][sim_index(0, 64)]);
+    assert(!art_read(&w->wall, sim_tile(0, 64))[sim_index(0, 64)]);
 
     // Moving blood wakes a previously dry wall and settles beside it.
     memset(w->cells, AIR, CELLS);
@@ -463,7 +464,7 @@ static void stain_budget(World *w) {
     assert(sim_restore(w, 1, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
     assert(CELL(w, 63, 63) == BLOOD && w->stains == 2);
-    assert(w->wall[sim_tile(64, 63)][sim_index(64, 63)] == BLOOD_INK);
+    assert(art_read(&w->wall, sim_tile(64, 63))[sim_index(64, 63)] == BLOOD_INK);
     assert(sim_step(w, &(Frame){.tick = 2}, false) && !w->stains);
 }
 
@@ -478,7 +479,7 @@ static void periodic_stains(World *w) {
         assert(sim_step(w, &(Frame){.tick = t}, false));
     }
     for (int y = 4; y < TILE; y += 8)
-        assert(w->wall[0][sim_index(24, y + 1)] == BLOOD_INK);
+        assert(art_read(&w->wall, 0)[sim_index(24, y + 1)] == BLOOD_INK);
 }
 
 static void fixed_wood(World *w, World *other) {
@@ -504,11 +505,11 @@ static void fixed_wood(World *w, World *other) {
         assert(CELL(w, 64, 67) == WOOD && CELL(w, 64, 62) == WOOD);
         assert(CELL(w, 63, 40) == WOOD && CELL(w, 64, 41) == WOOD);
         if (t >= 2)
-            assert(w->wall[sim_tile(63, 40)][sim_index(63, 40)] == BRUSH_INK);
+            assert(art_read(&w->wall, sim_tile(63, 40))[sim_index(63, 40)] == BRUSH_INK);
     }
     sim_write(w, 63, 40, AIR);
     sim_write(w, 63, 40, WOOD);
-    assert(!w->wall[sim_tile(63, 40)][sim_index(63, 40)]);
+    assert(!art_read(&w->wall, sim_tile(63, 40))[sim_index(63, 40)]);
 }
 
 static void sinking_sheet(World *w) {
@@ -562,12 +563,12 @@ static void spray_walls(World *w, World *plain) {
                 if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H)
                     continue;
                 int t = sim_tile(x, y), k = sim_index(x, y);
-                uint8_t ink = texture_spray(i, j);
+                uint8_t ink = builtin_spray(i, j);
                 assert(!ink || texture_color(ink));
-                uint8_t expected = ink && (CELL(w, x, y) == ROCK || CELL(w, x, y) == WOOD)
-                                       ? ink
-                                       : plain->wall[t][k];
-                assert(w->wall[t][k] == expected);
+                Texel expected = ink && (CELL(w, x, y) == ROCK || CELL(w, x, y) == WOOD)
+                                     ? ink
+                                     : art_read(&plain->wall, t)[k];
+                assert(art_read(&w->wall, t)[k] == expected);
             }
 }
 
@@ -585,12 +586,14 @@ static void paint_walls(World *w, World *plain) {
         assert(w->digest == plain->digest && !memcmp(w->cells, plain->cells, CELLS));
     }
     for (int x = 50; x <= 80; ++x) {
-        assert(w->wall[sim_tile(x, ROOM_H - 42)][sim_index(x, ROOM_H - 42)] == BRUSH_INK);
-        assert(!w->wall[sim_tile(x, ROOM_H - 41)][sim_index(x, ROOM_H - 41)]);
+        assert(art_read(&w->wall, sim_tile(x, ROOM_H - 42))[sim_index(x, ROOM_H - 42)] ==
+               BRUSH_INK);
+        assert(!art_read(&w->wall, sim_tile(x, ROOM_H - 41))[sim_index(x, ROOM_H - 41)]);
     }
-    assert(!w->wall[sim_tile(50, ROOM_H - 32)][sim_index(50, ROOM_H - 32)]);
+    assert(!art_read(&w->wall, sim_tile(50, ROOM_H - 32))[sim_index(50, ROOM_H - 32)]);
     for (int x = 0; x <= 20; ++x)
-        assert(w->wall[sim_tile(x, ROOM_H - 1 - x)][sim_index(x, ROOM_H - 1 - x)] == BRUSH_INK);
+        assert(art_read(&w->wall, sim_tile(x, ROOM_H - 1 - x))[sim_index(x, ROOM_H - 1 - x)] ==
+               BRUSH_INK);
     assert(!rigid_stats(w).bodies);
 }
 
@@ -617,7 +620,8 @@ static void stroke_edges(World *w) {
                 bool hit = a * a + b * b <= r * r || c * c + d * d <= r * r;
                 if (dot > 0 && dot < length2)
                     hit = (int64_t)(a * a + b * b - r * r) * length2 <= dot * dot;
-                assert(w->wall[sim_tile(x, y)][sim_index(x, y)] == (hit ? BRUSH_INK : 0));
+                assert(art_read(&w->wall, sim_tile(x, y))[sim_index(x, y)] ==
+                       (hit ? BRUSH_INK : 0));
             }
     }
 }
@@ -625,11 +629,14 @@ static void stroke_edges(World *w) {
 static void wooden_house(World *w, World *plain) {
     sim_init(w, 1);
     sim_init(plain, 1);
-    memset(plain->wall, 0, sizeof plain->wall);
+    art_reset(&plain->wall);
     for (int y = SURFACE_Y + 267; y < SURFACE_Y + 315; ++y)
         for (int x = 578; x < 578 + HOUSE_W; ++x) {
-            uint8_t texel = w->wall[sim_tile(x, y)][sim_index(x, y)];
-            assert(texel == texture_house(x - 578, y - SURFACE_Y - 267));
+            Texel ref = art_read(&w->wall, sim_tile(x, y))[sim_index(x, y)];
+            assert(!ref || texture_id(ref) == TEXTURE_HOUSE);
+            uint8_t texel = builtin_texel(ref);
+            assert(texel == builtin_texel(texture_ref(TEXTURE_HOUSE,
+                                                      (y - SURFACE_Y - 267) * HOUSE_W + x - 578)));
             assert(CELL(w, x, y) == (texel ? WOOD : AIR));
             assert(!texel || texture_color(texel));
         }
@@ -646,14 +653,14 @@ static void wooden_house(World *w, World *plain) {
         assert(sim_step(w, &f, false) && sim_step(plain, &f, false));
         assert(w->digest == plain->digest && !memcmp(w->cells, plain->cells, CELLS));
         if (tick == 1)
-            assert(w->wall[tile][index] == BRUSH_INK);
+            assert(art_read(&w->wall, tile)[index] == BRUSH_INK);
         if (tick == 2)
-            assert(CELL(w, 587, SURFACE_Y + 298) >= FIRE && !w->wall[tile][index]);
+            assert(CELL(w, 587, SURFACE_Y + 298) >= FIRE && !art_read(&w->wall, tile)[index]);
     }
     for (int y = SURFACE_Y + 267; y < SURFACE_Y + 315; ++y)
         for (int x = 578; x < 578 + HOUSE_W; ++x) {
             assert(CELL(w, x, y) != WOOD);
-            assert(!w->wall[sim_tile(x, y)][sim_index(x, y)]);
+            assert(!art_read(&w->wall, sim_tile(x, y))[sim_index(x, y)]);
         }
     assert(CELL(w, 587, SURFACE_Y + 315) == ROCK && CELL(w, 320, SURFACE_Y + 123) == WOOD);
 }

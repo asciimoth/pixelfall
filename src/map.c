@@ -186,7 +186,8 @@ static void install(World *w, int t, const MapChunk *chunk) {
         if (sim_marked(&w->prop_tiles, t) && rigid_at(w, x, y))
             continue;
         sim_write(w, x, y, cell);
-        w->wall[t][k] = chunk->wall[k];
+        if (chunk->wall[k])
+            art_edit(&w->wall, t)[k] = chunk->wall[k];
         ++w->transfers.added;
     }
     // Even an empty tile replaces a visible, solid placeholder.

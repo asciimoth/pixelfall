@@ -14,7 +14,9 @@ typedef struct {
 } Stats;
 
 // Owns SDL video, window and renderer until view_close. NULL means setup failed.
-View *view_open(void);
+// Borrow the catalog and optional demand set through view_close. Add missing
+// images to wanted for the next network pump. Hosts and solo viewers pass NULL.
+View *view_open(const TextureCatalog *textures, TextureSet *wanted);
 void view_close(View *view);
 
 // Update held input and enqueue single stamps. False on queue overflow or SDL failure.

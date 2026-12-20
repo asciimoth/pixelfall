@@ -1,4 +1,5 @@
 #include "rigid.h"
+#include "builtin.h"
 #include "texture.h"
 
 #include <assert.h>
@@ -29,6 +30,36 @@ static RigidStats step(World *w, Input in) {
     Frame f = {w->tick + 1, {in}};
     assert(sim_step(w, &f, false));
     return rigid_stats(w);
+}
+
+// Exercise both cached source offsets and the fallback after the table fills.
+static void prop_scales(void) {
+    World *w = empty();
+    Grid *cells = malloc(sizeof *cells);
+    RigidOverlay *overlay = malloc(sizeof *overlay);
+    assert(cells && overlay);
+    for (int width = 1; width <= 70; ++width) {
+        assert(rigid_add(w, 20, width * 4, width, 3, 0, 0));
+        assert(rigid_set_texture(w, piece(w, width - 1).id, TEXTURE_BARREL));
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass)
+            assert(rigid_set_texture(w, piece(w, 4).id, UINT16_MAX));
+        memcpy(*cells, w->cells, sizeof *cells);
+        rigid_draw(w, *cells, overlay);
+        for (int width = 1; width <= 70; ++width) {
+            TextureId id = pass && width == 5 ? UINT16_MAX : TEXTURE_BARREL;
+            for (int y = 0; y < 3; ++y)
+                for (int x = 0; x < width; ++x) {
+                    int tile = sim_tile(20 + x, width * 4 + y);
+                    int k = sim_index(20 + x, width * 4 + y);
+                    assert(art_read(&overlay->texel, tile)[k] == builtin_prop(id, x, y, width, 3));
+                }
+        }
+    }
+    free(overlay);
+    free(cells);
+    release(w);
 }
 
 static void seams(void) {
@@ -427,7 +458,7 @@ static void submerged_stain(void) {
     int bottom = 100;
     while (rigid_at(w, 80, bottom + 1))
         ++bottom;
-    assert(overlay->texel[sim_tile(80, bottom)][sim_index(80, bottom)] == BLOOD_INK);
+    assert(art_read(&overlay->texel, sim_tile(80, bottom))[sim_index(80, bottom)] == BLOOD_INK);
     free(overlay);
     free(view);
     release(w);
@@ -1164,6 +1195,7 @@ static void last_root(void) {
 }
 
 int main(void) {
+    prop_scales();
     firs();
     last_root();
     seams();

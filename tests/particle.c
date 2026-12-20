@@ -152,10 +152,10 @@ static void blood_impacts(World *w, Particles *p) {
     particle_step(w, p, 3);
     assert(!p->count && w->transfers.landed == 3);
     assert(sim_at(w, 59, 63) == BLOOD && sim_at(w, 67, 63) == BLOOD);
-    assert(w->wall[sim_tile(60, 63)][sim_index(60, 63)] == BLOOD_INK);
-    assert(w->wall[sim_tile(60, 64)][sim_index(60, 64)] == BLOOD_EDGE);
-    assert(w->wall[sim_tile(61, 64)][sim_index(61, 64)] == BLOOD_EDGE);
-    assert(!w->wall[sim_tile(61, 63)][sim_index(61, 63)]);
+    assert(art_read(&w->wall, sim_tile(60, 63))[sim_index(60, 63)] == BLOOD_INK);
+    assert(art_read(&w->wall, sim_tile(60, 64))[sim_index(60, 64)] == BLOOD_EDGE);
+    assert(art_read(&w->wall, sim_tile(61, 64))[sim_index(61, 64)] == BLOOD_EDGE);
+    assert(!art_read(&w->wall, sim_tile(61, 63))[sim_index(61, 63)]);
     // Removing the liquid leaves the stain on the falling piece alone.
     sim_write(w, 67, 63, AIR);
     sim_write(w, 83, 63, AIR);
@@ -170,10 +170,12 @@ static void blood_impacts(World *w, Particles *p) {
     while (y < ROOM_H && !rigid_at(w, 67, y))
         ++y;
     assert(y > 64 && y < ROOM_H);
-    assert(overlay->texel[sim_tile(67, y)][sim_index(67, y)] == BLOOD_INK);
-    assert(overlay->texel[sim_tile(67, y + 2)][sim_index(67, y + 2)] == BLOOD_EDGE);
-    assert(overlay->texel[sim_tile(66, y + 2)][sim_index(66, y + 2)] >= GRAIN_BASE);
-    assert(overlay->texel[sim_tile(83, y)][sim_index(83, y)] >= GRAIN_BASE);
+    assert(art_read(&overlay->texel, sim_tile(67, y))[sim_index(67, y)] == BLOOD_INK);
+    assert(art_read(&overlay->texel, sim_tile(67, y + 2))[sim_index(67, y + 2)] == BLOOD_EDGE);
+    assert(texture_id(art_read(&overlay->texel, sim_tile(66, y + 2))[sim_index(66, y + 2)]) ==
+           TEXTURE_GRAIN);
+    assert(texture_id(art_read(&overlay->texel, sim_tile(83, y))[sim_index(83, y)]) ==
+           TEXTURE_GRAIN);
     free(view);
     free(overlay);
     rigid_close(w);

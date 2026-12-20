@@ -83,7 +83,7 @@ static void run(Session *s, Session *peer, Scene scene, const char *name) {
             exit(EXIT_FAILURE);
         times[t] = (clock() - start) * 1000.0 / CLOCKS_PER_SEC;
         if (scene == CYCLES) {
-            const size_t images[] = {1, PLAYERS, 0};
+            const size_t images[] = {0, PLAYERS, 0};
             Input spawn = session_view(s, UINT64_MAX)->frame.slots[0];
             spawn.tool = SPAWN_BARREL;
             PropRect bounds = rigid_shape(spawn).bounds;
@@ -102,8 +102,8 @@ static void run(Session *s, Session *peer, Scene scene, const char *name) {
     const Snapshot *peer_view = session_view(peer, UINT64_MAX);
     if (rigid_texture_bytes(&peer->world) != rigid_texture_bytes(&s->world) ||
         memcmp(host_view->cells, peer_view->cells, CELLS) ||
-        memcmp(&host_view->overlay, &peer_view->overlay, sizeof(RigidOverlay)) ||
-        memcmp(s->world.wall, peer->world.wall, CELLS)) {
+        !rigid_overlay_equal(&host_view->overlay, &peer_view->overlay) ||
+        !art_equal(&s->world.wall, &peer->world.wall)) {
         fprintf(stderr, "Restored textures differ in %s at tick %" PRIu64 "\n", name,
                 s->world.tick);
         exit(EXIT_FAILURE);

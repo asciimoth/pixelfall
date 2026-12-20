@@ -1,17 +1,8 @@
 #ifndef PIXELFALL_SIM_H
 #define PIXELFALL_SIM_H
 
-#include "frame.h"
+#include "art.h"
 #include "work.h"
-
-enum {
-    TILE = 64,
-    COLS = ROOM_W / TILE,
-    ROWS = ROOM_H / TILE,
-    TILES = COLS * ROWS,
-    TILE_WORDS = (TILES + 63) / 64,
-    CELLS = ROOM_W * ROOM_H
-};
 
 enum { GUARD = 2, GRACE = 2 * HZ };
 enum { BOMB_TICKS = 3 * HZ, BOMB_RADIUS = 28, BOMB_REACH = 80 };
@@ -166,7 +157,6 @@ typedef struct {
 // Rebuild derived caches with sim_resume after loading into a staging world.
 typedef struct {
     Grid cells;
-    Grid wall; // Presentation-only palette indices for rock and grid wood, zero for plain cells.
     Input previous[PLAYERS]; // Completed frame for brush continuity and checkpoints.
     Rigid *rigid;            // optional, never shallow copy a world with a solver
     TileSet prop_tiles;      // Tiles covered by either layer of the current prop map.
@@ -196,12 +186,14 @@ typedef struct {
     MapWorker *map;            // Owned by the primary grid. Additional grids receive routed chunks.
     uint64_t map_tick;         // Last completion consumed, including empty batches.
     MapChunk *incoming[TILES]; // Owned until installation or shutdown.
+    ArtGrid wall; // Texture references or inline ink on solid terrain. Zero for plain cells.
     // Write before read. Initialization and checkpoint installation omit this trailing queue.
     int component[CELLS];
 } World;
 
-_Static_assert(offsetof(World, component) + CELLS * sizeof(int) == sizeof(World),
-               "initialization and restore skip only the trailing flood queue");
+_Static_assert(offsetof(World, wall) + sizeof(ArtGrid) == offsetof(World, component) &&
+                   offsetof(World, component) + CELLS * sizeof(int) == sizeof(World),
+               "the flood queue follows sparse wall storage");
 
 // Number stations from the original terrain so extending the map doesn't
 // change the random drag and splash samples there. Standalone stations

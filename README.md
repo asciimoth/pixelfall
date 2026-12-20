@@ -277,8 +277,15 @@ on the host to save a full replay and show the per-tick hash.
 Streaming is automatic. A client downloads the area around its player, including
 two live tiles beyond the view on each side. One more ring of tiles waits in the
 cache. Travel to load new terrain and evict distant tiles. The minimap shows
-live and cached tiles and nearby players. **F3** shows incoming view bytes per
-second and the number of unconfirmed input samples.
+live and cached tiles and nearby players. **F3** shows incoming view and texture
+bytes per second and the number of unconfirmed input samples.
+
+When you join, all textures come from the host. The client downloads images for
+the initial area and requests more as you explore or select tools. While an
+image is on the way, you see the underlying material or sky gradient. Fir and
+Bomb show a gray box until their outlines arrive. You can still place, grab, cut
+and paint props. The next draw uses the downloaded image, including on a paused
+view.
 
 Movement, jumps and kicks respond locally for up to eight samples. During a
 short stall the preview holds there. After a second it falls back to the last
@@ -420,9 +427,11 @@ hooks, and runs these tests without a physical display or GPU.
   props. The solver tests compare 5,000 ticks after restoring a sleeping stack
   and a breaking beam.
 - `make test-network` checks spectators, reconnects, late joins during a burn, a
-  stalled viewer, bounded queues and final view delivery. It runs four clients
-  over [simulated Wi-Fi](#simulate-wi-fi) and checks each player's actions
-  against a headless replay of the host recording.
+  stalled viewer, bounded queues and final view delivery. It also checks texture
+  push and pull priorities, limits on outstanding images and bytes, and a barrel
+  whose image arrives after placement. It runs four clients over
+  [simulated Wi-Fi](#simulate-wi-fi) and checks each player's actions against a
+  headless replay of the host recording.
 - `make test-regions` streams a five-player split and reunion with a delayed
   cold load on the host.
 - `make test-window` checks automatic local sharing, toolbar edits, floating,
@@ -431,12 +440,14 @@ hooks, and runs these tests without a physical display or GPU.
   validation. It also checks a peer using Paint and Spray on a barrel and rock,
   pouring blood, planting a fir, placing a box, blocked placements, a third
   player joining and editing after placement, lifting a beam and placing a boat.
-  It pauses a host to check the local rock preview before confirmation. Inspect
-  screenshots and logs in `build/`, including `room.png`, `join.png`,
-  `blocked.png`, `barrel.png`, `spray.png`, `paint.png`, `blood-brush.png`,
-  `join-fir.png`, `join-box.png`, `background.png`, `background-water.png`,
-  `background-grab.png`, `background-lift.png`, `grab-ready.png`, `grab.png`,
-  `boat-preview.png`, `burning.png`, `quenched.png` and `replay-window.log`.
+  It pauses a host to check the local rock preview and the Bomb outline before
+  and after image delivery. Inspect screenshots and logs in `build/`, including
+  `room.png`, `join.png`, `blocked.png`, `barrel.png`, `spray.png`, `paint.png`,
+  `blood-brush.png`, `join-fir.png`, `join-box.png`, `background.png`,
+  `background-water.png`, `background-grab.png`, `background-lift.png`,
+  `grab-ready.png`, `grab.png`, `boat-preview.png`, `preview-pending.png`,
+  `preview-delivered.png`, `burning.png`, `quenched.png` and
+  `replay-window.log`.
 - `make test-probe` compares the standalone
   [replication probe](docs/pixelfall-probe.c) with its expected digests.
 
@@ -457,9 +468,9 @@ The room benchmark also drops 49 and 192 wooden boxes into water and oil and
 reports how many ticks exceed the 60 Hz budget. `make bench-textures` measures
 five-player brush strokes and 320 barrels at rest, sprayed, leaking or removed.
 It also cycles through every barrel size, checking that each batch releases its
-texture memory after removal. It compares each restored view with the host and
-reports tick time, live prop texture bytes and checkpoint sizes. `make probe`
-and `make bench` run the separate synthetic experiments.
+paint storage after removal. It compares each restored view with the host and
+reports tick time, live prop paint bytes and checkpoint sizes. `make probe` and
+`make bench` run the separate synthetic experiments.
 
 See the [engineering practices](CONTRIBUTING.md), the
 [architecture and measurements](docs/pixelfall-architecture.md) and the

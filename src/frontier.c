@@ -12,7 +12,9 @@ typedef struct Chunk {
     struct Chunk *next;
     int col, row;
     uint8_t wait, remaining, uniform;
-    MapChunk *image; // With a nonzero wait, an arrival awaiting its first installation.
+    MapChunk *arrival; // Awaiting first installation.
+    bool has_cells, has_wall;
+    uint8_t data[]; // Optional material plane followed by optional wall texels.
 } Chunk;
 
 typedef struct {
@@ -58,8 +60,8 @@ static bool sleep_arrival(void *context, MapChunk *chunk) {
         (*link)->wait = COLD;
     }
     Chunk *c = *link;
-    if (c->wait && !c->image)
-        c->image = chunk;
+    if (c->wait && !c->arrival)
+        c->arrival = chunk;
     else
         free(chunk);
     return true;
@@ -74,27 +76,26 @@ static bool freeze(Frontier *f, World *w) {
             continue;
         int col = w->origin.x / TILE + t % COLS, row = w->origin.y / TILE + t / COLS;
         Chunk **link = lookup(f, col, row);
-        Chunk *c = malloc(sizeof *c);
+        uint8_t wait = w->activity.wait[t];
+        bool cells = !wait && memcmp(w->cells[t], w->cells[t] + 1, TILE_BYTES - 1);
+        const Texel *wall = art_read(&w->wall, t);
+        bool painted = !wait && w->wall.slot[t] && memcmp(wall, w->wall.pages[0], sizeof(ArtTile));
+        size_t bytes = cells ? TILE_BYTES : 0;
+        Chunk *c = malloc(sizeof *c + bytes + (painted ? sizeof(ArtTile) : 0));
         if (!c)
             return false;
         *c = (Chunk){.col = col,
                      .row = row,
-                     .wait = w->activity.wait[t],
+                     .wait = wait,
+                     .uniform = w->cells[t][0],
+                     .has_cells = cells,
+                     .has_wall = painted,
                      .remaining = w->activity.remaining[t]};
         *link = c;
-        if (c->wait)
-            continue;
-        static const uint8_t blank[TILE_BYTES] = {0};
-        if (!memcmp(w->cells[t], w->cells[t] + 1, TILE_BYTES - 1) &&
-            !memcmp(w->wall[t], blank, TILE_BYTES)) {
-            c->uniform = w->cells[t][0];
-            continue;
-        }
-        c->image = malloc(sizeof *c->image);
-        if (!c->image)
-            return false;
-        memcpy(c->image->cells, w->cells[t], TILE_BYTES);
-        memcpy(c->image->wall, w->wall[t], TILE_BYTES);
+        if (cells)
+            memcpy(c->data, w->cells[t], bytes);
+        if (painted)
+            memcpy(c->data + bytes, wall, sizeof(ArtTile));
     }
     return true;
 }
@@ -105,7 +106,7 @@ static void restore(Frontier *f, World *w, Origin origin, TileSet excluded) {
     w->origin = origin;
     w->excluded = excluded;
     memset(w->cells, 0, sizeof w->cells);
-    memset(w->wall, 0, sizeof w->wall);
+    art_reset(&w->wall);
     memset(w->activity.wait, COLD, TILES);
     memset(w->activity.remaining, 0, TILES);
     for (int t = 0; t < TILES; ++t) {
@@ -120,14 +121,15 @@ static void restore(Frontier *f, World *w, Origin origin, TileSet excluded) {
         w->activity.wait[t] = c->wait;
         w->activity.remaining[t] = c->remaining;
         if (c->wait) {
-            w->incoming[t] = c->image;
-        } else if (c->image) {
-            memcpy(w->cells[t], c->image->cells, TILE_BYTES);
-            memcpy(w->wall[t], c->image->wall, TILE_BYTES);
-            free(c->image);
+            w->incoming[t] = c->arrival;
+        } else if (c->has_cells) {
+            memcpy(w->cells[t], c->data, TILE_BYTES);
         } else {
             memset(w->cells[t], c->uniform, TILE_BYTES);
         }
+        if (c->has_wall)
+            memcpy(art_edit(&w->wall, t), c->data + (c->has_cells ? TILE_BYTES : 0),
+                   sizeof(ArtTile));
         free(c);
     }
     sim_rebuild(w);
@@ -376,6 +378,8 @@ static bool arrange(Session *s, const Frame *frame) {
                 grid->view = calloc(1, sizeof *grid->view);
             if (!grid->world || (!s->headless && !grid->view))
                 return false;
+            if (grid->view)
+                art_reset(&grid->view->overlay.texel);
             grid->world->seed = s->world.seed;
             grid->world->tick = s->world.tick;
             grid->world->hash_state = s->world.hash_state;
@@ -444,7 +448,7 @@ void frontier_close(Session *s) {
         while (f->chunks[i]) {
             Chunk *c = f->chunks[i];
             f->chunks[i] = c->next;
-            free(c->image);
+            free(c->arrival);
             free(c);
         }
     rigid_discard(&f->store);
@@ -561,7 +565,7 @@ static void share_view(Snapshot *v, TileSet *pending, const World *w, const Snap
             if (!sim_marked(&other->loaded_tiles, from))
                 continue;
             memcpy(v->cells[t], other->cells[from], TILE_BYTES);
-            memcpy(v->overlay.texel[t], other->overlay.texel[from], TILE_BYTES);
+            art_copy(&v->overlay.texel, t, &other->overlay.texel, from);
             uint64_t *to[] = {v->overlay.pickable, v->overlay.airborne, v->overlay.foreground,
                               v->overlay.background};
             const uint64_t *src[] = {other->overlay.pickable, other->overlay.airborne,

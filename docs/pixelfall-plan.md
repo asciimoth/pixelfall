@@ -83,6 +83,7 @@ Local checkpoint validation and replay remain part of `make test-unit`.
 - [x] Join during a burn. Validate complete views before publication and reject wrong baselines, truncated updates and invalid acknowledgments.
 - [x] Bound each viewer's backlog to three ordinary updates. Coalesce unsent changes and force the final view before shutdown.
 - [x] Stall a viewer for over ten seconds, then resume. Verify that another viewer receives the fracture and splash while the first is stalled.
+- [x] [Stream texture images](pixelfall-architecture.md#texture-delivery) independently of views. Check proactive pushes, pulls by numeric ID and late arrival while the client continues drawing and receiving edits.
 - [x] Reconnect with a fresh cache and action sequence. Reject incompatible scripts and joins past the requested stop tick.
 
 **Pass D** — A stalled viewer receives the correct final view. Other viewers keep advancing. Each numbered cut takes effect once. Measure the impact on other players during LAN qualification at E.

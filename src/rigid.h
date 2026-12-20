@@ -22,6 +22,7 @@ typedef struct {
     bool awake, background, anchored, tmp;
     uint8_t liquid;  // AIR for non-barrels.
     unsigned volume; // Liquid cells still inside this piece.
+    TextureId texture;
 } PieceInfo;
 
 enum { TMP_PROP_LIMIT = 64, TMP_PROP_EVICTION_CHOICES = 5 };
@@ -30,10 +31,19 @@ typedef struct {
     int x, y, width, height;
 } PropRect;
 
+// Shape and physics are authoritative even when a viewer has no image.
+typedef enum { PROP_GRAIN, PROP_BARREL, PROP_FIR, PROP_BOMB, PROP_ARROW } PropKind;
+
+static inline TextureId rigid_texture(PropKind kind) {
+    static const TextureId ids[] = {TEXTURE_GRAIN, TEXTURE_BARREL, TEXTURE_FIR, TEXTURE_BOMB,
+                                    TEXTURE_ARROW};
+    return ids[kind];
+}
+
 typedef struct {
     PropRect bounds;
     bool background;
-    PropTexture texture;
+    PropKind kind;
     int rim; // Boat floor thickness, side thickness and side height, or zero for solid props.
 } PropShape;
 
@@ -47,16 +57,29 @@ static inline int rigid_barrel_inset(PropShape shape, int y) {
     return end == 0 && h >= 11 ? 2 : end < h / 3 ? 1 : 0;
 }
 
-static inline bool rigid_filled(PropShape shape, int x, int y) {
-    if (shape.texture == TEXTURE_FIR || shape.texture == TEXTURE_BOMB ||
-        shape.texture == TEXTURE_ARROW)
-        return texture_prop(shape.texture, x, y, shape.bounds.width, shape.bounds.height) != 0;
-    if (shape.texture == TEXTURE_BARREL) {
+// Image-shaped props need an explicit mask for a placement preview.
+// Zero means the dimensions alone determine the footprint.
+static inline TextureId rigid_mask_id(PropShape shape) {
+    return shape.kind == PROP_FIR || shape.kind == PROP_BOMB || shape.kind == PROP_ARROW
+               ? rigid_texture(shape.kind)
+               : 0;
+}
+
+// Test a local cell using only the supplied image or geometric dimensions.
+// Missing image masks leave the preview empty until delivery.
+static inline bool rigid_footprint(PropShape shape, const Texture *mask, int x, int y) {
+    if (rigid_mask_id(shape))
+        return mask && mask->pixels[texture_offset(mask->width, mask->height, x, y,
+                                                   shape.bounds.width, shape.bounds.height)];
+    if (shape.kind == PROP_BARREL) {
         int inset = rigid_barrel_inset(shape, y);
         return x >= inset && x < shape.bounds.width - inset;
     }
     return y >= shape.rim || x < shape.rim || x >= shape.bounds.width - shape.rim;
 }
+
+// Authoritative host mask for simulation and map generation.
+bool rigid_filled(PropShape shape, int x, int y);
 
 // Placement checks use the same grid rules in the viewer and the solver.
 // The caller checks overlap with other props separately.
@@ -94,7 +117,11 @@ RigidStats rigid_stats(const World *w);
 void rigid_accumulate(const World *w, RigidProfile *profile);
 // Index in ascending stable ID order. Returns false for an absent piece.
 bool rigid_piece(const World *w, int index, PieceInfo *info);
-// Live palette bytes, counting each shared template once. Excludes metadata and views.
+// Change only the image of a live piece. Generated images have one pixel per
+// original mask cell. Fragments inherit the image and keep their local paint.
+// False for a missing piece or the reserved zero texture ID.
+bool rigid_set_texture(World *w, unsigned piece_id, TextureId texture);
+// Live paint override bytes. Excludes the image catalog, metadata and views.
 size_t rigid_texture_bytes(const World *w);
 
 // Grid integration requires an open solver. Cell coordinates are in bounds,
@@ -117,19 +144,21 @@ typedef struct {
     uint64_t pickable[CELLS / 64], airborne[CELLS / 64];
     uint64_t foreground[CELLS / 64], background[CELLS / 64];
     // Composite wall and visible prop art. Zero on plain cells and burning background pixels.
-    Grid texel;
+    ArtGrid texel;
 } RigidOverlay;
 static inline bool rigid_marked(const uint64_t bits[CELLS / 64], int x, int y) {
     int pos = sim_tile(x, y) * TILE * TILE + sim_index(x, y);
     return (bits[pos / 64] >> (pos % 64)) & 1;
 }
+bool rigid_overlay_equal(const RigidOverlay *a, const RigidOverlay *b);
 void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay);
-// Refresh a reused view. Pending contains all changed tiles since its last use
-// (all tiles initially). Return tiles with transient overlays to undo next time.
+// Refresh a reused view. Initialize the texel grid with art_reset or rigid_draw.
+// Pending contains all changed tiles since its last use (all tiles initially).
+// Return tiles with transient overlays to undo next time.
 TileSet rigid_refresh(const World *w, Grid cells, RigidOverlay *overlay, const TileSet *pending);
 // Paint a visible wooden pixel under an in-bounds room coordinate. Requires
 // an open solver and a nonzero palette index. Hidden or absent pixels are skipped.
-// False if allocating the first private copy fails. Stop the session.
+// False if allocating the first override plane fails. Stop the session.
 bool rigid_paint(World *w, int x, int y, uint8_t texel);
 // Mark a foreground contact on the current mask. Ignore cosmetic allocation failure.
 void rigid_stain(World *w, int x, int y);

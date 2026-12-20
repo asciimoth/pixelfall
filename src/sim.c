@@ -1,4 +1,5 @@
 #include "sim.h"
+#include "builtin.h"
 #include "map.h"
 #include "player.h"
 #include "rigid.h"
@@ -196,7 +197,7 @@ bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
     for (int y = 0; y < ROOM_H; ++y)
         w->dirty[y] = (DirtySpan){0, ROOM_W};
     memset(w->next, 0, sizeof w->next);
-    memset(w->wall, 0, sizeof w->wall);
+    art_reset(&w->wall);
     memset(w->previous, 0, sizeof w->previous);
     w->transfers = (Transfers){0};
     w->stains = 0;
@@ -277,8 +278,8 @@ void sim_write(World *w, int x, int y, uint8_t c) {
     }
     if (w->rigid && (*old == GRAIN || c == GRAIN || sim_is_solid(*old) || sim_is_solid(c)))
         rigid_update_cell(w, x, y, c);
-    if (sim_is_solid(*old))
-        w->wall[t][sim_index(x, y)] = 0;
+    if (sim_is_solid(*old) && w->wall.slot[t])
+        art_edit(&w->wall, t)[sim_index(x, y)] = 0;
     if (*old)
         count(w, t, y % TILE, x % TILE, *old, -1);
     if (c)
@@ -324,7 +325,8 @@ void sim_close(World *w) {
 }
 
 static bool init(World *w, uint64_t seed, LoadMode mode, bool station, bool hash_state) {
-    memset(w, 0, offsetof(World, component));
+    memset(w, 0, offsetof(World, wall));
+    art_reset(&w->wall);
     w->seed = seed;
     w->hash_state = hash_state;
     w->activity.limited = !station;
@@ -353,17 +355,32 @@ void sim_init(World *w, uint64_t seed) {
     sim_init_room(w, seed, RESIDENT, true);
 }
 
-static bool paint_surface(World *w, int x, int y, uint8_t texel) {
-    if (!texel || !inside(x, y) || w->activity.wait[sim_tile(x, y)])
-        return true;
-    int t = sim_tile(x, y), k = sim_index(x, y);
-    if (sim_is_solid(w->cells[t][k])) {
-        if (w->wall[t][k] != texel) {
-            w->wall[t][k] = texel;
-            sim_mark(&w->redraw, t);
+// A clipped brush span crosses one or more tiles. Resolve each wall page
+// once, allocating a private page only when the stroke actually changes it.
+static bool paint_span(World *w, int first, int last, int y, uint8_t ink) {
+    while (first <= last) {
+        int t = sim_tile(first, y);
+        int end = first + TILE - first % TILE;
+        if (end > last + 1)
+            end = last + 1;
+        if (!w->activity.wait[t]) {
+            const Texel *wall = art_read(&w->wall, t);
+            bool props = sim_marked(&w->prop_tiles, t);
+            int k = sim_index(first, y);
+            for (int x = first; x < end; ++x, ++k) {
+                if (sim_is_solid(w->cells[t][k])) {
+                    if (wall[k] != ink) {
+                        Texel *pixels = art_edit(&w->wall, t);
+                        pixels[k] = ink;
+                        wall = pixels;
+                        sim_mark(&w->redraw, t);
+                    }
+                } else if (props && !rigid_paint(w, x, y, ink))
+                    return false;
+            }
         }
-    } else if (sim_marked(&w->prop_tiles, t))
-        return rigid_paint(w, x, y, texel);
+        first = end;
+    }
     return true;
 }
 
@@ -377,10 +394,10 @@ void sim_stain(World *w, int x, int y) {
             rigid_stain(w, x, y);
         return;
     }
-    if (w->wall[t][k] == BLOOD_INK)
+    if (art_read(&w->wall, t)[k] == BLOOD_INK)
         return;
     ++w->stains;
-    w->wall[t][k] = BLOOD_INK;
+    art_edit(&w->wall, t)[k] = BLOOD_INK;
     sim_mark(&w->redraw, t);
     StainPixel pixels[STAIN_PIXELS];
     int count = texture_splatter(x, y, ROOM_W, ROOM_H, pixels);
@@ -388,8 +405,8 @@ void sim_stain(World *w, int x, int y) {
         int a = pixels[i].x, b = pixels[i].y;
         int tile = sim_tile(a, b), index = sim_index(a, b);
         if (!sim_blocked(w, a, b) && sim_is_solid(w->cells[tile][index]) &&
-            w->wall[tile][index] != BLOOD_INK) {
-            w->wall[tile][index] = BLOOD_EDGE;
+            art_read(&w->wall, tile)[index] != BLOOD_INK) {
+            art_edit(&w->wall, tile)[index] = BLOOD_EDGE;
             sim_mark(&w->redraw, tile);
         }
     }
@@ -397,9 +414,12 @@ void sim_stain(World *w, int x, int y) {
 
 static bool spray(World *w, int cx, int cy) {
     for (int j = 0; j < SPRAY_H; ++j)
-        for (int i = 0; i < SPRAY_W; ++i)
-            if (!paint_surface(w, cx + i - SPRAY_W / 2, cy + j - SPRAY_H / 2, texture_spray(i, j)))
+        for (int i = 0; i < SPRAY_W; ++i) {
+            uint8_t ink = builtin_spray(i, j);
+            int x = cx + i - SPRAY_W / 2, y = cy + j - SPRAY_H / 2;
+            if (ink && inside(x, y) && !paint_span(w, x, x, y, ink))
                 return false;
+        }
     return true;
 }
 
@@ -446,9 +466,8 @@ static bool brush(World *w, Input previous, Input in) {
             ++first;
         while (last > first && !in_stroke(last - previous.x, b, dx, dy, length2, r * r))
             --last;
-        for (int x = first; x <= last; ++x)
-            if (!paint_surface(w, x, y, BRUSH_INK))
-                return false;
+        if (!paint_span(w, first, last, y, BRUSH_INK))
+            return false;
     }
     return true;
 }

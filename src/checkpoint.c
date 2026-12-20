@@ -7,6 +7,7 @@
 #include <string.h>
 
 enum {
+    WALL_ROW = TILE * sizeof(Texel),
     ACTIVITY_OFFSET = 16 + PLAYERS * PLAYER_BYTES,
     LOAD_OFFSET = ACTIVITY_OFFSET + 1 + TILES,
     ROW_MASKS = LOAD_OFFSET + 1 + TILES,
@@ -31,34 +32,61 @@ static uint64_t checksum(const uint8_t *data, size_t size) {
     return size ? sim_mix(hash, frame_get(data, size)) : hash;
 }
 
+static const uint8_t *grid_tile(const void *grid, size_t stride, int t) {
+    if (stride == WALL_ROW) {
+        const ArtGrid *wall = grid;
+        return wall->slot[t] ? (const uint8_t *)art_read(wall, t) : NULL;
+    }
+    return (const uint8_t *)grid + t * TILE * stride;
+}
+
 // Each tile starts with an implicit blank row. Only store rows that
 // differ from their predecessor, including transitions back to blank.
-static size_t measure_grid(const Grid *grid, WorkSet rows[TILES]) {
-    static const uint8_t blank[TILE * TILE] = {0};
+static size_t measure_grid(const void *grid, size_t stride, WorkSet rows[TILES]) {
+    static const uint8_t blank[TILE * WALL_ROW] = {0};
     size_t size = 0;
     for (int t = 0; t < TILES; ++t) {
-        const uint8_t *tile = (*grid)[t];
+        const uint8_t *tile = grid_tile(grid, stride, t);
         rows[t] = 0;
-        if (!memcmp(tile, blank, sizeof blank))
+        if (!tile || !memcmp(tile, blank, TILE * stride))
             continue;
         for (int y = 0; y < TILE; ++y) {
-            const uint8_t *row = tile + y * TILE;
-            if (memcmp(row, y ? row - TILE : blank, TILE))
+            const uint8_t *row = tile + y * stride;
+            if (memcmp(row, y ? row - stride : blank, stride))
                 work_add(&rows[t], y);
         }
-        size += work_count(rows[t]) * TILE;
+        size += work_count(rows[t]) * stride;
     }
     return size;
 }
 
-static uint8_t *write_grid(const Grid *grid, const WorkSet rows[TILES], uint8_t *masks,
-                           uint8_t *out) {
+// The same conversion handles native -> little endian and the inverse.
+static void copy_row(uint8_t *dst, const uint8_t *src, size_t stride) {
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    if (stride == WALL_ROW) {
+        for (size_t i = 0; i < stride; i += sizeof(Texel)) {
+            Texel value;
+            memcpy(&value, src + i, sizeof value);
+            value = __builtin_bswap32(value);
+            memcpy(dst + i, &value, sizeof value);
+        }
+        return;
+    }
+#endif
+    memcpy(dst, src, stride);
+}
+
+static uint8_t *write_grid(const void *grid, size_t stride, const WorkSet rows[TILES],
+                           uint8_t *masks, uint8_t *out) {
     for (int t = 0; t < TILES; ++t) {
         WorkSet pending = rows[t];
         frame_put(masks + t * 8, pending, 8);
+        if (!pending)
+            continue;
+        const uint8_t *tile = grid_tile(grid, stride, t);
         while (pending) {
-            memcpy(out, (*grid)[t] + work_pop(&pending) * TILE, TILE);
-            out += TILE;
+            copy_row(out, tile + work_pop(&pending) * stride, stride);
+            out += stride;
         }
     }
     return out;
@@ -66,18 +94,21 @@ static uint8_t *write_grid(const Grid *grid, const WorkSet rows[TILES], uint8_t 
 
 // The caller checks the total payload against both masks before decoding.
 // The destination is zeroed, including the implicit leading rows.
-static const uint8_t *read_grid(Grid *grid, const uint8_t *masks, const uint8_t *in) {
+static const uint8_t *read_grid(void *grid, size_t stride, const uint8_t *masks,
+                                const uint8_t *in) {
     for (int t = 0; t < TILES; ++t) {
         WorkSet rows = frame_get(masks + t * 8, 8);
         if (!rows)
             continue;
+        uint8_t *tile =
+            stride == WALL_ROW ? (uint8_t *)art_edit(grid, t) : (uint8_t *)grid + t * TILE * stride;
         for (int y = 0; y < TILE; ++y) {
-            uint8_t *row = (*grid)[t] + y * TILE;
+            uint8_t *row = tile + y * stride;
             if ((rows >> y) & 1) {
-                memcpy(row, in, TILE);
-                in += TILE;
+                copy_row(row, in, stride);
+                in += stride;
             } else if (y)
-                memcpy(row, row - TILE, TILE);
+                memcpy(row, row - stride, stride);
         }
     }
     return in;
@@ -92,7 +123,8 @@ uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size) {
     uint8_t frame[FRAME_BYTES];
     size_t n = frame_encode(frame, sizeof frame, &completed);
     WorkSet cells[TILES], wall[TILES];
-    size_t base = ROW_DATA + 1 + n + measure_grid(&w->cells, cells) + measure_grid(&w->wall, wall);
+    size_t base = ROW_DATA + 1 + n + measure_grid(&w->cells, TILE, cells) +
+                  measure_grid(&w->wall, WALL_ROW, wall);
     size_t extra = rigid_checkpoint_size(w);
     if (!n || (w->rigid && !extra) || base > limit || extra > limit - base)
         return NULL;
@@ -106,8 +138,8 @@ uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size) {
     memcpy(data + ACTIVITY_OFFSET + 1, w->activity.remaining, TILES);
     data[LOAD_OFFSET] = w->activity.mode;
     memcpy(data + LOAD_OFFSET + 1, w->activity.wait, TILES);
-    uint8_t *out = write_grid(&w->cells, cells, data + ROW_MASKS, data + ROW_DATA);
-    out = write_grid(&w->wall, wall, data + ROW_MASKS + TILES * 8, out);
+    uint8_t *out = write_grid(&w->cells, TILE, cells, data + ROW_MASKS, data + ROW_DATA);
+    out = write_grid(&w->wall, WALL_ROW, wall, data + ROW_MASKS + TILES * 8, out);
     *out = n;
     memcpy(out + 1, frame, n);
     if (extra && !rigid_encode(w, data + base, extra)) {
@@ -125,7 +157,8 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
         return NULL;
     size_t offset = ROW_DATA;
     for (int i = 0; i < 2 * TILES; ++i)
-        offset += work_count(frame_get(data + ROW_MASKS + i * 8, 8)) * TILE;
+        offset +=
+            work_count(frame_get(data + ROW_MASKS + i * 8, 8)) * (i < TILES ? TILE : WALL_ROW);
     if (offset >= size)
         return NULL;
     Frame frame;
@@ -142,7 +175,7 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
     for (int i = 0; i < PLAYERS; ++i)
         if (!player_decode(&staged->players[i], data + 16 + i * PLAYER_BYTES, PLAYER_BYTES))
             goto fail;
-    const uint8_t *wall = read_grid(&staged->cells, data + ROW_MASKS, data + ROW_DATA);
+    const uint8_t *wall = read_grid(&staged->cells, TILE, data + ROW_MASKS, data + ROW_DATA);
     if (data[ACTIVITY_OFFSET] > 1)
         goto fail;
     Activity area = {.limited = data[ACTIVITY_OFFSET], .mode = data[LOAD_OFFSET]};
@@ -152,13 +185,18 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
         (size > base && !rigid_decode(staged, data + base, size - base)) ||
         staged->digest != frame_get(data + 8, 8))
         goto fail;
-    read_grid(&staged->wall, data + ROW_MASKS + TILES * 8, wall);
+    read_grid(&staged->wall, WALL_ROW, data + ROW_MASKS + TILES * 8, wall);
     for (int i = 0; i < TILES; ++i) {
         if (!frame_get(data + ROW_MASKS + (TILES + i) * 8, 8))
             continue;
         for (int j = 0; j < TILE * TILE; ++j) {
-            uint8_t texel = staged->wall[i][j];
-            if (texel && (!sim_is_solid(staged->cells[i][j]) || !texture_color(texel)))
+            Texel texel = art_read(&staged->wall, i)[j];
+            if (!texel)
+                continue;
+            // Generated image data may be unavailable when restoring a chunk.
+            if (!sim_is_solid(staged->cells[i][j]) ||
+                (!texture_id(texel) &&
+                 (texel <= ARROW_LAST_INK || texel > UINT8_MAX || !texture_color(texel))))
                 goto fail;
         }
     }

@@ -44,7 +44,7 @@ static void compare(const Snapshot *v, const World *w, Snapshot *scratch) {
     memcpy(scratch->cells, w->cells, CELLS);
     rigid_draw(w, scratch->cells, &scratch->overlay);
     assert(!memcmp(v->cells, scratch->cells, CELLS));
-    assert(!memcmp(&v->overlay, &scratch->overlay, sizeof v->overlay));
+    assert(rigid_overlay_equal(&v->overlay, &scratch->overlay));
     TileSet active = sim_active_tiles(w);
     for (int t = 0; t < TILES; ++t) {
         assert(sim_marked(&v->active_tiles, t) == sim_marked(&active, t));

@@ -32,7 +32,7 @@ static World *restore(const World *w) {
     return peer;
 }
 
-static bool flying_ink(uint8_t ink) {
+static bool flying_ink(Texel ink) {
     return ink >= ARROW_FEATHER && ink <= ARROW_LAST_INK;
 }
 
@@ -40,7 +40,7 @@ static PropRect ink_bounds(const Snapshot *view, PropRect area, uint8_t ink) {
     int left = area.x + area.width, top = area.y + area.height, right = area.x, bottom = area.y;
     for (int y = area.y; y < area.y + area.height; ++y)
         for (int x = area.x; x < area.x + area.width; ++x) {
-            uint8_t color = session_texel(view, x, y);
+            Texel color = session_texel(view, x, y);
             if (ink ? color != ink : !flying_ink(color))
                 continue;
             if (x < left)
@@ -70,6 +70,7 @@ static void player_hit(bool burning) {
     Snapshot *view = calloc(1, sizeof *view);
     TestStream *link = calloc(1, sizeof *link);
     assert(view && link);
+    art_reset(&view->overlay.texel);
     TileSet pending = {0};
     sim_include(&pending, (TileRect){0, 0, COLS, ROWS});
     session_capture(w, view, NULL, &pending);
@@ -173,6 +174,7 @@ static void active_edge(void) {
     step(w, shot(ROOM_W - 1, 305, false));
     Snapshot *view = calloc(1, sizeof *view);
     assert(view);
+    art_reset(&view->overlay.texel);
     TileSet pending = {0};
     sim_include(&pending, (TileRect){0, 0, COLS, ROWS});
     session_capture(w, view, NULL, &pending);
@@ -271,6 +273,7 @@ static void ballistics(void) {
     World *w = room(30, 50, false);
     Snapshot *view = calloc(1, sizeof *view);
     assert(view);
+    art_reset(&view->overlay.texel);
     TileSet pending = {0};
     sim_include(&pending, (TileRect){0, 0, COLS, ROWS});
 

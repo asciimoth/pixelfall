@@ -37,7 +37,10 @@ static void camera(Session *s) {
     regions_draw(s, other, 3);
     assert(other->players[3].spawned && !other->players[0].spawned);
     assert(local->players[0].spawned && !local->players[3].spawned);
-    assert(memcmp(local->cells, other->cells, CELLS));
+    bool different = false;
+    for (int y = 0; y < STATION_H / TILE; ++y)
+        different |= memcmp(local->cells[y * COLS], other->cells[y * COLS], STATION_W * TILE) != 0;
+    assert(different);
     assert(s->world.digest == digest);
     free(other);
 }
@@ -157,7 +160,7 @@ int main(void) {
                    sim_at(away, 400, 28) == ROCK);
             const World *resident = regions_page(b, -60 * TILE, -18 * TILE);
             assert(!memcmp(away->cells, resident->cells, CELLS));
-            assert(!memcmp(away->wall, resident->wall, CELLS));
+            assert(art_equal(&away->wall, &resident->wall));
             assert(rigid_stats(away).masks == rigid_stats(resident).masks);
         }
         if (i == 651)

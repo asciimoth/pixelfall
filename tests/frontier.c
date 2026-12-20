@@ -131,7 +131,7 @@ static void castle_batch(void) {
                 assert(chunk->origin.x == (LEFT + i % WIDTH) * TILE);
                 assert(chunk->origin.y == (TOP + i / WIDTH) * TILE);
                 assert(!memcmp(chunk->cells, expected.chunks[i]->cells, TILE * TILE));
-                assert(!memcmp(chunk->wall, expected.chunks[i]->wall, TILE * TILE));
+                assert(!memcmp(chunk->wall, expected.chunks[i]->wall, sizeof chunk->wall));
                 assert(!chunk->prop.radius);
             }
             map_worker_dispose(&batch);
@@ -203,7 +203,7 @@ static void split_castle(Session *s) {
             assert(!owner->activity.wait[t] && !owner->activity.remaining[t]);
             const MapChunk *chunk = reference.chunks[(row - 5) * 10 + col + 24];
             assert(!memcmp(owner->cells[t], chunk->cells, TILE * TILE));
-            assert(!memcmp(owner->wall[t], chunk->wall, TILE * TILE));
+            assert(!memcmp(art_read(&owner->wall, t), chunk->wall, sizeof chunk->wall));
         }
 
     map_worker_dispose(&reference);
@@ -330,7 +330,7 @@ static void split_map(Session *s, TestStream *link) {
     for (int j = -6; j <= 6; ++j) {
         World *owner = j < 0 ? frontier_world(s, 1) : host;
         int a = x - owner->origin.x, b = y + j - owner->origin.y;
-        assert(owner->wall[sim_tile(a, b)][sim_index(a, b)] == BRUSH_INK);
+        assert(art_read(&owner->wall, sim_tile(a, b))[sim_index(a, b)] == BRUSH_INK);
     }
     session_close(s);
 }
@@ -541,6 +541,20 @@ static void travel(Session *s, TestStream *link) {
     int x = x_at(w, 0);
     step(s, 0, (Input){x, 460, BUILD_ROCK, 4, 1, 0});
     assert(sim_at(w, x - w->origin.x, 460 - w->origin.y) == ROCK);
+    step(s, 0, (Input){x, 460, PAINT, 2, 2, 0});
+    assert(session_texel(frontier_view(s, 0), x - w->origin.x, 460 - w->origin.y) == BRUSH_INK);
+
+    // Also store an image reference on a uniform tile. Its sleeping record
+    // has a wall plane but no material plane.
+    enum { DEPTH = 640, IMAGE = 50001 };
+    int col = x - w->origin.x, row = DEPTH - w->origin.y;
+    int t = sim_tile(col, row);
+    assert(!w->activity.wait[t] && w->cells[t][0] == ROCK);
+    assert(!memcmp(w->cells[t], w->cells[t] + 1, TILE * TILE - 1));
+    Texel ref = texture_ref(IMAGE, UINT16_MAX);
+    art_edit(&w->wall, t)[sim_index(col, row)] = ref;
+    sim_mark(&w->redraw, t);
+
     // Force several grid shifts without a long real-time walk. Restore the
     // painted chunk after it leaves the entire local physics grid.
     for (int dir = -1; dir <= 1; dir += 2) {
@@ -559,7 +573,14 @@ static void travel(Session *s, TestStream *link) {
     memset(link, 0, sizeof *link);
     const StreamView *late = stream_check(link, s, 0);
     int u = x - late->state.origin.x, v = 460 - late->state.origin.y;
-    assert(late->tiles[stream_index(u / TILE, v / TILE)].cells[sim_index(u, v)] == ROCK);
+    const StreamTile *tile = &late->tiles[stream_index(u / TILE, v / TILE)];
+    assert(tile->cells[sim_index(u, v)] == ROCK &&
+           stream_texel(tile, sim_index(u, v)) == BRUSH_INK);
+    v = DEPTH - late->state.origin.y;
+    assert(stream_contains(late->state.live, u / TILE, v / TILE));
+    tile = &late->tiles[stream_index(u / TILE, v / TILE)];
+    assert(tile->cells[sim_index(u, v)] == ROCK && stream_texel(tile, sim_index(u, v)) == ref);
+    assert(stream_referenced(&late->textures, IMAGE));
     session_close(s);
 }
 

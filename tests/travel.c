@@ -89,7 +89,7 @@ int main(void) {
     assert(sim_marked(&host->world.prop_tiles, sim_tile(3140, SURFACE_Y + 262)));
     const StreamView *v = stream_check(link, host, 0);
     const StreamTile *paint = &v->tiles[stream_index(3060 / TILE, (SURFACE_Y + 350) / TILE)];
-    assert(paint->texels[sim_index(3060, SURFACE_Y + 350)] == BRUSH_INK);
+    assert(stream_texel(paint, sim_index(3060, SURFACE_Y + 350)) == BRUSH_INK);
     const StreamTile *box = &v->tiles[stream_index(3140 / TILE, (SURFACE_Y + 262) / TILE)];
     assert(box->pickable[(SURFACE_Y + 262) % TILE] & (UINT64_C(1) << (3140 % TILE)));
     assert(!v->state.players[1].spawned);

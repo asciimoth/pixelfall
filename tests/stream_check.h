@@ -2,11 +2,17 @@
 #define PIXELFALL_STREAM_CHECK_H
 
 #include "stream.h"
+#include "builtin.h"
 #include "player.h"
 
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
+
+// Inspect the host's original snapshot independently of a network client.
+static inline uint8_t snapshot_ink(const Snapshot *s, int x, int y) {
+    return builtin_texel(session_texel(s, x, y));
+}
 
 static inline void check_tiles(const StreamView *client, const Snapshot *view) {
     const StreamState *s = &client->state;
@@ -21,7 +27,11 @@ static inline void check_tiles(const StreamView *client, const Snapshot *view) {
             const StreamTile *tile = &client->tiles[stream_index(x, y)];
             const RigidOverlay *o = &view->overlay;
             assert(!memcmp(tile->cells, view->cells[t], sizeof tile->cells));
-            assert(!memcmp(tile->texels, o->texel[t], sizeof tile->texels));
+            const Texel *source = art_read(&o->texel, t);
+            const Texel *decoded =
+                tile->art <= LOADING_INK ? o->texel.pages[tile->art] : tile->texels;
+            assert(stream_texel(tile, 0) == source[0]);
+            assert(!memcmp(decoded, source, sizeof(ArtTile)));
             assert(!memcmp(tile->foreground, o->foreground + t * TILE, sizeof tile->foreground));
             assert(!memcmp(tile->background, o->background + t * TILE, sizeof tile->background));
             assert(!memcmp(tile->pickable, o->pickable + t * TILE, sizeof tile->pickable));

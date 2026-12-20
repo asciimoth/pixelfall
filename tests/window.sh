@@ -436,7 +436,15 @@ kill -STOP "$stream_host"
 xdotool click 1 mousemove --window "$window" 450 320
 wait_for_frame "$pid" "$window" build/stream-preview.png '
     p{870,178}.r > 0.35 && p{870,178}.r < 0.5 && p{870,178}.b > 0.5'
+# Select Bomb while the host cannot answer the first mask request. The
+# neutral bounds should become a rounded player-colored outline on delivery.
+xdotool mousemove --window "$window" 800 190 key 1 key shift+Tab
+wait_for_frame "$pid" "$window" build/preview-pending.png '
+    p{790,180}.r > 0.58 && p{790,180}.r < 0.62 && p{790,180}.b > 0.77 &&
+    p{800,180}.g > 0.65 && p{800,180}.g < 0.69'
 kill -CONT "$stream_host"
+wait_for_frame "$pid" "$window" build/preview-delivered.png '
+    p{790,180}.r < 0.9 && p{800,180}.r > 0.95 && p{800,180}.b > 0.7'
 wait_for_frame "$pid" "$window" build/stream.png '
     p{870,178}.r > 0.52 && p{870,178}.b > 0.65 &&
     p{636,414}.r > 0.95 && p{636,414}.g < 0.6 &&

@@ -83,6 +83,8 @@ void session_close(Session *s) {
 }
 
 bool session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode, bool hash_state) {
+    for (int i = 0; i <= DELAY; ++i)
+        art_reset(&s->views[i].overlay.texel);
     s->headless = headless;
     s->poll_map = false;
     s->frontier = NULL;
@@ -358,7 +360,8 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
         return false;
     }
     sim_close(&s->world);
-    memcpy(&s->world, staged, offsetof(World, component));
+    memcpy(&s->world, staged, offsetof(World, wall));
+    art_clone(&s->world.wall, &staged->wall);
     free(staged);
     // Publish the completed frame without replaying its edits or inheriting held inputs.
     session_start(s);

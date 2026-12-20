@@ -626,24 +626,43 @@ again when sealing the input.
 **Textures.** Noita's public [pixel scene guide](https://noita.wiki.gg/wiki/Modding%3A_Making_a_custom_environment)
 describes separate material and visual files. Its
 [physics image component](https://noita.wiki.gg/wiki/Documentation%3A_PhysicsImageShapeComponent)
-also exposes an image and a material. Pixelfall stores the art as indexed
-pixels in [texture.c](../src/texture.c). The house has a solid wood silhouette
-and a separate color index per wall cell. Erasing a cell or burning its wood
-clears the index, so rebuilding the wall cannot bring back a window.
+also exposes an image and a material. Pixelfall keeps a prop's physical
+kind and material mask separate from its numeric texture ID. The host
+determines the physical silhouette when it creates the prop. Changing a
+prop's image leaves its shape and solver state intact.
 
-Fresh props in one world share a pre-scaled image by texture, width and height.
-One byte per pixel holds either a palette entry or a position in the repeating
-16 × 8 wood grain. A background prop pixel with index zero in the view is
-burning. Each spray click sends a numbered action. Apply the fixed stencil
-in row order, skipping transparent pixels. Rock and wood take ink in the wall grid.
-On visible props, the existing coverage map identifies the local pixel to
-repaint. The first color change copies the image into the piece allocation.
-Spray and Paint overwrite that same copy. Release the shared image when its
-last user detaches or disappears. After fracture, each child with surviving
-edits keeps a copy cropped to its occupied bounds. Clean fragments return to
-the shared image. Use the flood fill's pixel list to size each child before
-allocation, then copy just those pixels, leaving holes zeroed. On props, burning pixels
-retain their color so quenching the flame reveals the original paint.
+The host keeps a catalog of immutable images for the session.
+[Built-in sources](../src/builtin.c) populate it at startup. A file loader or
+generator can call `texture_register` with a unique 16-bit ID above
+`TEXTURE_BUILTINS`, a case-sensitive name, dimensions and a row-major array
+of palette indices. Registration copies the pixels. Publish completed
+images on the application thread between network pumps. Use
+`texture_find(catalog, "fir")` for debug or script lookup and
+`texture_get(catalog, id)` for direct access. A client
+learns the name with the [image](#texture-delivery). Each catalog holds up
+to 256 images, each with up to 65,536 pixels and a name of 1–63 bytes.
+Assign a fresh ID and name for a different image.
+
+A 32-bit `Texel` holds the texture ID in the high half and a row-major source
+offset in the low half. ID zero carries inline palette ink, including paint,
+stains, flying arrows, flashes and loading stripes. Zero ink leaves a plain
+wall. The house uses a wood silhouette with a source reference per wall
+cell. Erasing a cell or burning its wood clears the reference, so rebuilding
+the wall cannot bring back a window.
+
+Use `rigid_set_texture` to assign an image by piece ID. Runtime prop images
+use the original mask dimensions. Built-ins use nearest-neighbor sampling
+at the local cell center, except for the repeating 16 × 8 wood grain. The
+original coordinates survive rotation and fracture. Each solver caches the
+source offsets for up to 64 combinations of built-in ID, width and height.
+Pieces and fragments with matching dimensions share the table. Further
+combinations compute offsets directly. The cache stays outside saves and
+simulation hashes. A clean prop allocates no private image.
+Spray and Paint write inline ink to walls. The first
+paint or stain on a prop allocates one byte per pixel of its occupied
+bounds. Zero inherits the base image. When a piece splits, copy only the
+surviving overrides into each child's cropped bounds. A child without edits
+needs no override plane. Quenching a flame reveals the original paint.
 
 The Paint brush uses the same surfaces. A numbered press starts a fresh stroke.
 Held samples and a numbered release after movement connect to the previous
@@ -652,11 +671,22 @@ in-room point. Testing the squared distance to that segment gives a continuous
 stroke with round ends, even for a quick flick. Bound each row
 using the Manhattan length as an upper bound on the segment length. Trim both
 ends with the exact squared distance test. Convexity guarantees that every
-pixel between them is covered. The host keeps the previous position in the completed frame. Local saves retain the same frame
-so a host can resume a stroke and immediately publish a checkpoint.
+pixel between them is covered. Split each span at tile boundaries to reuse
+the loading state and wall page across the span. The host keeps the previous
+position in the completed frame. Local saves retain the same frame so a host can resume a
+stroke and immediately publish a checkpoint.
 
-Each delayed view composites walls and props into one color grid. Each slot
-in the ring remembers which tiles need a fresh copy of the grid and wall art.
+Each delayed view composites walls and props into one grid of texture
+references and ink. The [art grid](../src/art.h) reserves a bounded pool of
+16 KiB pages. Plain and loading tiles share two read-only pages per grid.
+The first edit copies a shared page into a private slot. Replacing a tile
+with a shared page returns its slot to the pool. The grid can hold a fully
+painted room without heap allocation during a tick. Initialization touches
+only the slot map and shared pages. Copies of the whole grid stop at the
+highest allocated slot.
+
+Each slot in the ring remembers which tiles need a
+fresh copy of the grid and wall art.
 Accumulate material writes and cosmetic changes for all slots, even for
 paint on sleeping tiles. A slot also remembers the tiles where it last drew
 props or drops. Restore those tiles and clear their hit masks before drawing
@@ -664,11 +694,12 @@ the new overlay. This removes old silhouettes without touching earlier
 verified views. Headless sessions publish only the verified frame for input
 confirmation and checkpoints.
 
-The checkpoint includes the grid and wall colors, plus each prop's texture
-ID and any private pixels. Each process rebuilds shared images and reference counts
-locally. The existing slot order decides overlapping edits. Simulation hashes
-exclude the art, so replica tests also compare colors directly. Collision,
-heat and buoyancy use the material grid and surviving wood masks.
+The local checkpoint includes the material and wall rows, plus each prop's
+kind, texture ID and private paint. Image bytes stay in the catalog. A
+restored host needs the same image registrations to reproduce custom art.
+The existing slot order decides overlapping edits. Simulation hashes exclude
+art, so replica tests also compare references and paint directly. Collision,
+heat and buoyancy use the material grid and surviving masks.
 
 **Earlier texture measurements.** Run `make bench-textures` for the five-player
 headless workloads. On an i7-12800H with GCC `-O2 -g`, the median of three
@@ -684,10 +715,10 @@ fixed 2,048-byte prop images and rectangular brush scans.
 | 320 resting barrels | 1.031 | 1.023 |
 | Five stamps per tick over those barrels | 1.031 | 1.025 |
 
-The three delayed views save 720 KiB per session. The 320 live barrels used
-655,360 palette bytes before sharing, excluding unused capacity. They now
-share 120 bytes when fresh, own 38,400 after all receive ink, and retain zero
-after removal. These figures exclude masks, metadata and allocator overhead.
+In that experiment the three delayed views saved 720 KiB per session.
+The 320 live barrels used 655,360 palette bytes before sharing, excluding
+unused capacity. They shared 120 bytes when fresh, owned 38,400 after all
+received ink, and retained zero after removal. These figures exclude masks, metadata and allocator overhead.
 Sampling the original barrel sprite on every draw took about 1.14 ms/tick
 in a trial, which motivated sharing the pre-scaled image.
 
@@ -695,10 +726,10 @@ For the stamped barrels the raw checkpoint fell from 2,930,008 to 1,451,296
 bytes, including savings from sizing the material masks and omitting empty
 wall tiles. Zstandard already compressed most of the padding. Both transfers
 were about 131 kB. The benchmark restores each scene in a second session and
-compares cells, wall colors, overlay and live texture bytes. A separate
+compares cells, wall references, overlay and live paint bytes. A separate
 workload runs 80 cycles across all 16 sizes. Each cycle spawns five matching
-barrels, sprays them and cuts them away. It checks that their image count
-goes from one to five to zero.
+barrels, sprays them and cuts them away. It checks that the count of private
+paint planes goes from zero to five to zero.
 
 **Large room measurements.** The 3,200 × 1,152 world uses 256-cell blocks
 to track writes to the visited and swept path arrays. Clear touched blocks
@@ -929,7 +960,7 @@ leaves all scripted actions intact.
 **Local checkpoints.** Page storage and solver continuation tests use
 the checkpoint codec. It stores grid and wall rows, the completed frame,
 players, activity, transfer ledger, rigid masks, grip anchors, airborne
-particles, textures and the solver image. Check the checksum and digest,
+particles, texture references, paint and the solver image. Check the checksum and digest,
 rebuild caches and verify solver references in a separate world before
 publishing. Solver images require the same build.
 
@@ -998,9 +1029,17 @@ action and input sample acknowledgments, and nearby avatars, cursors and
 grips. A remote stroke can be visible while its owner is far away. Filter the
 two positions independently. For each live or newly cached tile in row order
 send a change mask, then XOR bytes for changed planes only. The planes are
-composited material, palette index, pickable, airborne, foreground and
-background. On changed material planes, first predict aging fire and rising
-smoke from the old tile and tick gap. Both endpoints use the same guess,
+composited material, texture reference or inline ink, pickable, airborne,
+foreground and background. Compare art separately against each viewer's
+queued baseline. For a changed art plane, bits 6 and 7 of the tile mask
+select plain and loading fills respectively. Either fill uses just the flag
+byte. With both bits clear, send a nonempty 64-bit row mask and the XOR
+differences for the selected rows in ascending order. Group all selected
+pixels by byte significance, low byte first. This lets Zstandard compress
+repeated IDs separately from adjacent source offsets. One changed row
+costs 264 bytes before compression, including the row mask.
+On changed material planes, first
+predict aging fire and rising smoke from the old tile and tick gap. Both endpoints use the same guess,
 even for a stale tile. The XOR difference corrects every miss. Unchanged
 tiles never advance on their own. Skip prediction for gaps longer than a
 smoke particle's lifetime. Compress with Zstandard level 8 and use ENet's
@@ -1028,29 +1067,149 @@ separately. Damage, terrain, fragments and the
 next collision field always come from the host. A skipped or delayed input
 can cause a visible correction.
 
-**Measured application downlink.** Run `make bench-stream`. One 360-tick
-simulation has two players breaking the beam and one hovering over the dunes.
+#### Texture delivery
+
+A joining client creates an empty [catalog](../src/texture.c). Only image
+packets from its current host populate it. Host, solo and replay modes
+initialize their local catalogs with `builtin_catalog`. The common renderer
+samples the supplied catalog in all modes. Palette colors, material shading
+and tool geometry are local drawing rules.
+
+The host queues the IDs used in a viewer's initial cache, plus the spray
+stencil for interactive play. For example, a spawn handler can call
+`net_push_texture(net, 0, TEXTURE_BARREL)` to preload the barrel for all
+connected viewers. A nonzero slot targets one viewer. The client collects
+IDs as it decodes changed art planes. It also accepts explicit requests
+through `net_request_texture`. Each pump pulls up to 16 unseen IDs.
+A reliable request stays pending on the host until the image is registered
+or the viewer leaves. Duplicate pushes and overlapping pulls coalesce per
+connection. Reconnecting starts with an empty catalog and fresh demand.
+
+Use a separate, reliable ordered ENet channel. Requests and acknowledgments
+carry a 16-bit ID after the message tag. Each data message contains one
+Zstandard frame after the tag. Its uncompressed fields are a 16-bit ID,
+16-bit width and height, a one-byte name length, name bytes and one palette
+byte per pixel. Bound decompression to `TEXTURE_BYTES` and check the entire
+image before publishing it. Accept identical duplicates and reject
+conflicting registrations. Prioritize pulls and queued view references over
+speculative pushes. Each viewer has a window of up to four unacknowledged
+images totaling at most 72 KiB of compressed data including tags. One
+maximum-size image always fits in an empty window. Remember the wire size
+of a deferred image and use the remaining space for smaller requests.
+Speculative pushes wait while a requested image is deferred. Limit each
+pump to four compression attempts per viewer, including images that turn
+out to exceed the remaining budget. Each acknowledgment retires the
+oldest outstanding ID. View updates and inputs progress independently.
+
+Draw through the viewer's catalog every frame. Missing images, transparent
+pixels and out-of-range offsets use the bare material. On a background
+prop, a zero reference means burning wood. A nonzero reference that
+resolves to zero still draws an unpainted surface under any liquid.
+A late image can therefore improve the same confirmed frame without
+changing the tile cache, its XOR baseline, hit masks or the simulation.
+
+Selecting Fir or Bomb requests the image for the placement mask. Show
+neutral bounds and skip collision hatching until the image arrives. Sample
+the downloaded dimensions for both the outline and the occupied cells.
+The spray preview also waits for the downloaded stencil. A player can
+still use each tool while its preview is pending.
+
+The host generates the wood grain and the stars, sun, ridges and trees
+of the parallax backdrop. The backdrop occupies 18 images of 240 × 240
+pixels each. The viewer requests only the tiles it samples. A sky gradient
+shows through missing and transparent pixels. The upper row of stars
+repeats during high flight. Each draw refreshes the tile pointers and
+wraps the camera's horizontal offset once. Headless clients skip backdrop
+requests.
+
+Encoding all 25 images individually with `texture_encode` and Zstandard
+1.5.7 at level 1 took 22,530 bytes, including 20,975 bytes for the
+backdrop. The uncompressed messages totaled 1,042,112 bytes. These
+counts include message tags and exclude ENet headers and acknowledgments.
+Each viewer pays only for the images delivered to it.
+
+The following times measure the interval from the first view to the last
+of 13 images in `--beam`. Each row shows two paired runs with a headless
+host and a Vulkan viewer under Xvfb and Lavapipe. Both configurations sent
+11,918 image bytes. Camera movement triggered the last sky tile requests
+about a third of a second into the run, so the window had little effect on
+loopback without added delay.
+
+| Added round-trip delay | One outstanding image | Four-image window |
+| --- | ---: | ---: |
+| None | 348, 346 ms | 349, 348 ms |
+| 20 ms | 415, 415 ms | 369, 368 ms |
+| 80 ms | 991, 1,007 ms | 427, 426 ms |
+
+#### Measured application downlink
+
+Run `make bench-stream`. One 360-tick simulation has two players breaking the beam and one hovering over the dunes.
 Measure compressed view messages per remote player. The interval sweep also
 sends early on a newly accepted action and forces the last tick. The table
-excludes initial views, ENet headers, acknowledgments, retransmissions and
-uplink. Measurements used GCC 16.2.0, `-O2 -g`, Zstandard 1.5.7 and an
+excludes initial views, texture transfers, ENet headers, acknowledgments,
+retransmissions and uplink. Measurements used GCC 16.2.0, `-O2 -g`, Zstandard 1.5.7 and an
 i7-12800H. Rates are decimal kbit/s.
 
 | View update rate | Beam peer | Dunes peer |
 |---|---:|---:|
-| 60 Hz | 362.6 | 20.8 |
-| 30 Hz (playable) | 208.5 | 10.4 |
-| 15 Hz | 134.3 | 5.2 |
+| 60 Hz | 472.5 | 27.6 |
+| 30 Hz (playable) | 292.1 | 16.7 |
+| 15 Hz | 190.8 | 11.2 |
 
-The initial views were 3,068 and 3,608 bytes. The largest live 30 Hz beam
-update was 2,361 bytes. On the same beam trace at 30 Hz, plain XOR with
-level 1 used 291.1 kbit/s. Predicting fire and smoke reduced it to 238.2
-kbit/s. Level 8 reduced it further to 208.5 kbit/s at the cost of extra
-encoding work. On this build the client cache and decode buffer
-each use about 2.16 MiB, excluding ENet, compression and rendering. The host
-also holds a cache per peer.
+The initial views were 3,385 and 109 bytes. The largest live 30 Hz beam
+update was 2,769 bytes. Grouping bytes within each row separately cost
+4,119 bytes for the initial beam view and 295.3 kbit/s live. Grouping
+across rows gave the rates in the table. The client tile cache and decode buffer
+each use about 4.75 MiB, excluding ENet, the catalog, compression and
+rendering. The host holds a cache per peer. The catalog's direct index
+uses 512 KiB on this 64-bit build, plus metadata and up to 16 MiB of
+indexed image data. The host `Session` reserves about 96 MiB of address
+space before separate allocations for solvers, workers and additional grids.
+Resident memory depends on the number of art pages touched. In 840-tick
+split runs with four remote viewers, the headless host peaked at 97 MiB
+with sparse art and cropped station views, down from 203 MiB with dense
+grids. Both builds ended with digest `5f321bf806166eb9`.
 
-**Local checks.** With a headless demo host and four streaming demo clients
+#### Texture CPU measurements
+
+The following times are medians of three alternating runs on CPU 6 of the
+same machine. The baseline used streamed images, dense art grids, full
+tile deltas and per-pixel prop scaling. Encoder trials wrote the same
+30 Hz view to four independent baselines with Zstandard level 8. The beam,
+plain and sparse trials took 180 samples each. Sparse edits changed one
+pixel in each of 60 tiles per sample. A separate 80-sample trial changed
+every pixel in those 60 tiles by shifting source offsets. The split trial
+drew four 10 × 6 tile station crops per tick. The prop and brush rows use
+`make bench-textures`.
+
+| Work per sample | Baseline p50, ms | Optimized p50, ms |
+| --- | ---: | ---: |
+| Encode four beam views | 1.822 | 1.112 |
+| Encode four unchanged plain views | 0.466 | 0.126 |
+| Encode four views with sparse edits | 4.317 | 0.779 |
+| Decode one view with sparse edits | 0.525 | 0.013 |
+| Encode four views with fully changed tiles | 5.330 | 4.197 |
+| Decode one view with fully changed tiles | 0.521 | 0.393 |
+| Draw four station crops | 2.134 | 0.111 |
+| Publish a tick with 320 barrels | 1.715 | 1.608 |
+| Publish a tick with five diagonal strokes | 0.278 | 0.210 |
+
+The row mask adds eight bytes when every row changes. Explicitly loading
+and storing the four byte planes kept that case faster than the baseline.
+Tracking the last modification tick of wall art changed four-view beam
+encoding by about 1% in a separate trial, within run-to-run variation.
+The encoder compares mixed pages directly.
+
+In a separate rendering trial, the viewer read just the material for
+neighbor shading, resolved each visible surface once and looked up sky
+tiles once per draw. Three alternating runs on CPU 6 sampled 75 frames
+each at 640 × 384 with the camera moving across the beam scene. Median
+CPU shading time fell from 4.02 to 3.64 ms for a decoded view, from 3.87
+to 3.58 ms with an empty catalog and from 4.56 to 3.36 ms for a local
+snapshot. These times exclude SDL upload and presentation. Pixel and
+requested-ID digests matched for each pair.
+
+**Earlier local checks.** With a headless demo host and four streaming demo clients
 on loopback, one client paused for two seconds. All four reached tick 450
 with three confirmed actions each. The full host recording replayed to the
 same digest. The host queued 1,901,755 application bytes over 7.5 seconds,
@@ -1200,9 +1359,10 @@ Before moving any grids, submit the previous tick's new requests for delivery
 one tick ahead. Then poll for complete batches through the current tick.
 Route them by current ownership and install missing chunks in grid order.
 An edited chunk takes precedence over any duplicate. Off-grid arrivals wait
-in the sleeping table until their first installation. Evicted uniform,
-unpainted chunks need just their material byte alongside activity metadata.
-Other chunks retain both planes so restoring a grid requires no generation.
+in the sleeping table until their first installation. Store evicted material
+as one byte for a uniform chunk or a full plane otherwise. Store a wall
+plane only if the chunk contains art. Both planes can be restored without
+generation.
 Detached prop masks, poses, velocities, grip targets and drops travel between
 local solvers through the same session. The host rebuilds collision geometry
 on transfer.
@@ -1398,6 +1558,7 @@ describe the messages. All integers use explicit little-endian encoding.
 |---|---|---|
 | Control | HELLO, WINDOW, WINDOW_ACK, END | Reliable and ordered. The host queues the final view before END. |
 | Input | SAMPLE with a monotonically increasing sequence and one player input | Unreliable and sequenced. Retry the oldest unconfirmed action with fresh movement. |
+| Assets | TEXTURE_REQUEST, TEXTURE_DATA, TEXTURE_ACK | Reliable and ordered independently of control. |
 
 The host rejects incompatible scripts before sending a baseline. It can skip
 unsent ticks independently per connection. Each receiver applies all queued

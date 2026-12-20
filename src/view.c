@@ -14,9 +14,6 @@ enum {
     PARALLAX = 4,
     UNDERGROUND = SURFACE_Y + STATION_H,
     SKY_TOP = SURFACE_Y / 2,
-    // Half-speed parallax needs a quarter view of sky above the map.
-    SKY_EXTRA = VIEW_H / 4,
-    SKY_H = SKY_EXTRA + VIEW_H + (UNDERGROUND - VIEW_H) / 2,
     BAR_TOP = TOP + VIEW_H,
     HEIGHT_PX = BAR_TOP + 28,
     PALETTE_W = 524,
@@ -69,7 +66,9 @@ struct View {
     SDL_Window *window;
     SDL_Renderer *renderer;
     SDL_Texture *texture;
-    uint32_t pixels[VIEW_H][VIEW_W], sky[SKY_H][SKY_W];
+    const TextureCatalog *textures;
+    TextureSet *wanted;
+    uint32_t pixels[VIEW_H][VIEW_W], sky_tint[SKY_H];
     ToolButton tool_buttons[TOOL_COUNT];
     size_t page_starts[TOOL_COUNT + 1]; // Includes the final exclusive end.
     size_t tool, page, page_count;
@@ -80,7 +79,8 @@ struct View {
     ArrowEmber embers[ARROW_EMBERS];
     size_t ember_count, ember_next;
     uint64_t ember_tick;
-    int sky_top;
+    int sky_left, sky_top;
+    const uint8_t *sky_tiles[SKY_TILES];
     SDL_FPoint pointer;
     Tool held_tool;
     bool paint_moved;
@@ -154,37 +154,12 @@ static int pattern_index(int x, int period) {
     return index < 0 ? index + period : index;
 }
 
-static void backdrop(View *v) {
-    const uint32_t hills[SKY_LAYERS] = {0x655479, 0x3e4266, 0x222e50, 0x18213b, 0x11192c};
-    for (int x = 0; x < SKY_W; ++x) {
-        int heights[SKY_LAYERS];
-        for (int i = 0; i < SKY_LAYERS; ++i)
-            heights[i] = texture_ridge(x, i);
-        for (int row = 0; row < SKY_H; ++row) {
-            int y = row - SKY_TOP - SKY_EXTRA;
-            uint32_t c = y < 0     ? blend(0x090d23, 0x111832, SDL_max(y + SKY_TOP, 0), SKY_TOP)
-                         : y < 135 ? blend(0x111832, 0x674f7a, y, 135)
-                         : y < 210 ? blend(0x674f7a, 0xffac81, y - 135, 75)
-                                   : 0xffac81;
-            if (y < 136 && texture_noise(x, y) % 367 == 0)
-                c = 0xd4c4db;
-            int a = x - 429, b = y - 160;
-            if (a * a + b * b <= 29 * 29 && !(b > 8 && y % 6 == 0))
-                c = 0xffdfa1;
-            for (int i = 0; i < SKY_LAYERS; ++i)
-                if (y >= heights[i])
-                    c = hills[i];
-            v->sky[row][x] = c;
-        }
-    }
-    for (int x = 8; x < SKY_W - 8; x += 5 + texture_noise(x, 0) % 10) {
-        int base = texture_ridge(x, 3) + 3, h = 15 + texture_noise(x, 1) % 43;
-        for (int i = 0; i < h; ++i) {
-            int r = (i % 10 + i / 3) / 4;
-            for (int a = -r; a <= r; ++a)
-                v->sky[SKY_TOP + SKY_EXTRA + base - h + i][x + a] = hills[3];
-        }
-    }
+// Base sky shading remains visible behind transparent or pending art.
+static uint32_t sky_color(int y) {
+    return y < 0     ? blend(0x090d23, 0x111832, SDL_max(y + SKY_TOP, 0), SKY_TOP)
+           : y < 135 ? blend(0x111832, 0x674f7a, y, 135)
+           : y < 210 ? blend(0x674f7a, 0xffac81, y - 135, 75)
+                     : 0xffac81;
 }
 
 // The backdrop scrolls at quarter speed horizontally and half speed vertically.
@@ -193,19 +168,33 @@ static uint32_t sky(const View *v, int x, int y) {
     int64_t world_y = (int64_t)v->origin.y + y;
     if (world_y >= UNDERGROUND)
         return 0x090d20;
-    int column = x - v->camera.left + ((int64_t)v->origin.x + v->camera.left) / PARALLAX;
-    int row = y - v->camera.top + v->sky_top;
+    _Static_assert((int)VIEW_W <= SKY_W, "the viewport crosses the panorama seam at most once");
+    int column = x - v->camera.left + v->sky_left;
+    if (column >= SKY_W)
+        column -= SKY_W;
+    int row = SDL_min(y - v->camera.top + v->sky_top, SKY_H - 1);
+    uint32_t c = v->sky_tint[SDL_max(row, 0)];
     if (row < 0)
-        return texture_noise(column, row) % 367 ? 0x090d23 : 0xd4c4db;
-    uint32_t c = v->sky[SDL_min(row, SKY_H - 1)][pattern_index(column, SKY_W)];
+        row = pattern_index(row, SKY_TILE);
+    int index = row / SKY_TILE * SKY_COLS + column / SKY_TILE;
+    const uint8_t *tile = v->sky_tiles[index];
+    if (tile) {
+        uint8_t ink = tile[row % SKY_TILE * SKY_TILE + column % SKY_TILE];
+        if (ink)
+            c = texture_color(ink);
+    } else if (v->wanted) {
+        stream_reference(v->wanted, TEXTURE_SKY + index);
+    }
     int64_t depth = world_y - (UNDERGROUND - TILE);
     return depth > 0 ? blend(c, 0x090d20, depth, TILE) : c;
 }
 
-View *view_open(void) {
+View *view_open(const TextureCatalog *textures, TextureSet *wanted) {
     View *v = calloc(1, sizeof *v);
     if (!v)
         return NULL;
+    v->textures = textures;
+    v->wanted = wanted;
     if (!SDL_Init(SDL_INIT_VIDEO))
         goto fail;
     v->window = SDL_CreateWindow("Pixelfall", VIEW_W * 2, HEIGHT_PX * 2,
@@ -234,7 +223,8 @@ View *view_open(void) {
     v->camera.top = SURFACE_Y;
     v->pointer = (SDL_FPoint){-1, -1};
     layout_palette(v);
-    backdrop(v);
+    for (int row = 0; row < SKY_H; ++row)
+        v->sky_tint[row] = sky_color(row - SKY_ORIGIN);
     return v;
 fail:
     SDL_Log("View: %s", SDL_GetError());
@@ -499,30 +489,42 @@ typedef struct {
 } Picture;
 
 typedef struct {
-    uint8_t material, texel;
+    uint8_t material;
+    Texel texel;
     bool pickable, airborne, foreground, background;
 } Pixel;
+
+static inline const StreamTile *live_tile(const StreamView *view, int x, int y) {
+    if (!stream_contains(view->state.live, x / TILE, y / TILE))
+        return NULL;
+    return &view->tiles[stream_index(x / TILE, y / TILE)];
+}
 
 static inline Pixel sample(const Picture *s, int x, int y) {
     int index = sim_index(x, y);
     if (s->local) {
-        if (!stream_contains(s->local->state.live, x / TILE, y / TILE))
+        const StreamTile *t = live_tile(s->local, x, y);
+        if (!t)
             return (Pixel){.material = ROCK};
-        const StreamTile *t = &s->local->tiles[stream_index(x / TILE, y / TILE)];
         uint64_t bit = UINT64_C(1) << (x % TILE);
         int row = y % TILE;
-        return (Pixel){t->cells[index],        t->texels[index],         t->pickable[row] & bit,
+        return (Pixel){t->cells[index],        stream_texel(t, index),   t->pickable[row] & bit,
                        t->airborne[row] & bit, t->foreground[row] & bit, t->background[row] & bit};
     }
     const RigidOverlay *o = &s->full->overlay;
     int t = sim_tile(x, y);
-    return (Pixel){s->full->cells[t][index],          o->texel[t][index],
+    return (Pixel){s->full->cells[t][index],          art_read(&o->texel, t)[index],
                    rigid_marked(o->pickable, x, y),   rigid_marked(o->airborne, x, y),
                    rigid_marked(o->foreground, x, y), rigid_marked(o->background, x, y)};
 }
 
+// Neighbor shading only needs the material. Skip the art and four hit masks.
 static uint8_t pixel(const Picture *s, int x, int y) {
-    return sample(s, x, y).material;
+    if (s->local) {
+        const StreamTile *t = live_tile(s->local, x, y);
+        return t ? t->cells[sim_index(x, y)] : ROCK;
+    }
+    return s->full->cells[sim_tile(x, y)][sim_index(x, y)];
 }
 
 // Use the displayed flame and nearby arrowhead to scatter sparks behind it.
@@ -587,48 +589,45 @@ static int pattern_group(int x, int period) {
 }
 
 static uint32_t wood_color(uint8_t texel, bool surface, int x, int y) {
-    if (texel && texel < GRAIN_BASE)
-        return texture_color(texel);
+    if (texel)
+        return texture_color(surface && texel >= GRAIN_EDGE && texel <= GRAIN_GOLD ? GRAIN_LIGHT
+                                                                                   : texel);
     if (surface)
-        return texel ? 0xffdf96 : 0xffca80;
-    if (!texel)
-        return pattern_index(x, 14) < 2                    ? 0x713640
-               : texture_noise(pattern_group(x, 6), y) % 3 ? 0xae5937
-                                                           : 0xdd8645;
-    int u = (texel - GRAIN_BASE) % 16, row = (texel - GRAIN_BASE) / 16;
-    if (!u || row == 7)
-        return 0x864134;
-    if (u == 2 && row == 2)
-        return 0xffdf96;
-    return texture_noise(u / 5, row) % 3 ? 0xc76a39 : 0xe68a48;
+        return 0xffca80;
+    return pattern_index(x, 14) < 2                    ? 0x713640
+           : texture_noise(pattern_group(x, 6), y) % 3 ? 0xae5937
+                                                       : 0xdd8645;
 }
 
 static uint32_t fire_color(const Picture *s, unsigned n) {
     return (uint32_t[]){0xff492e, 0xffce53, 0xff7823}[(n + s->frame.tick / 3) % 3];
 }
 
-static uint32_t background_prop(const View *v, const Picture *s, int x, int y) {
-    uint8_t texel = sample(s, x, y).texel;
-    bool surface = !y || !sample(s, x, y - 1).background || !sample(s, x, y - 1).texel;
+static uint32_t background_prop(const View *v, const Picture *s, int x, int y, Texel ref) {
+    // Only a zero *reference* denotes burning background wood. A cache
+    // miss still has its original surface, including under liquid.
+    uint8_t texel = texture_resolve(v->textures, ref);
+    Pixel above = y ? sample(s, x, y - 1) : (Pixel){0};
+    bool surface = !above.background || !above.texel;
     int wx = v->origin.x + x, wy = v->origin.y + y;
-    uint32_t rgb =
-        texel ? wood_color(texel, surface, wx, wy) : fire_color(s, texture_noise(wx, wy));
+    uint32_t rgb = ref ? wood_color(texel, surface, wx, wy) : fire_color(s, texture_noise(wx, wy));
     return blend(rgb, 0x10162c, 1, 3);
 }
 
 static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell) {
-    uint8_t c = cell.material, ink = cell.texel;
-    if (ink >= FLASH_DARK && ink <= ARROW_LAST_INK)
-        return texture_color(ink);
+    uint8_t c = cell.material;
+    // Transient inks are always inline. Resolve images only on visible surfaces.
+    if (cell.texel >= FLASH_DARK && cell.texel <= ARROW_LAST_INK)
+        return texture_color(cell.texel);
     if (!c)
-        return cell.background ? background_prop(v, s, x, y) : sky(v, x, y);
+        return cell.background ? background_prop(v, s, x, y, cell.texel) : sky(v, x, y);
     int wx = v->origin.x + x, wy = v->origin.y + y;
     unsigned n = texture_noise(wx, wy);
     uint8_t above = y ? pixel(s, x, y - 1) : AIR;
     bool surface = above != c;
     switch (c) {
     case ROCK: {
-        uint8_t wall = cell.texel;
+        uint8_t wall = texture_resolve(v->textures, cell.texel);
         if (wall == LOADING_INK) {
             if (!(x % TILE) || !(y % TILE))
                 return 0x425475;
@@ -657,7 +656,7 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell)
             return 0xff3045;
         uint32_t blood = above == AIR ? 0xf32542 : n % 7 ? 0xab092c : 0xc10f34;
         if (cell.background)
-            return blend(background_prop(v, s, x, y), blood, 2, 3);
+            return blend(background_prop(v, s, x, y, cell.texel), blood, 2, 3);
         return blood;
     }
     case WATER: {
@@ -668,7 +667,7 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell)
             water = blend(water, 0x073b8c, SDL_min(wy, ROOM_H) - UNDERGROUND, ROOM_H - UNDERGROUND);
         if (cell.background) {
             // Retain the wood grain through the blue tint and the bright surface.
-            uint32_t prop = background_prop(v, s, x, y);
+            uint32_t prop = background_prop(v, s, x, y, cell.texel);
             return waterline ? blend(prop, 0x90faff, 2, 3) : blend(prop, water, 1, 2);
         }
         return waterline ? 0x90faff : blend(sky(v, x, y), water, 2, 3);
@@ -678,7 +677,7 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell)
     case FUSE:
         return 0xfff4ae;
     case WOOD:
-        return wood_color(cell.texel, surface, wx, wy);
+        return wood_color(texture_resolve(v->textures, cell.texel), surface, wx, wy);
     case EMBER:
         return 0xff7530;
     default:
@@ -698,14 +697,14 @@ static void color(SDL_Renderer *r, uint32_t rgb) {
 
 // Mark the cells that prevent placement, leaving open space and the inside
 // of a hull visible. Airborne drops only decorate the displayed grid.
-static bool placement_blocked(View *v, const Picture *s, PropShape shape) {
+static bool placement_blocked(View *v, const Picture *s, PropShape shape, const Texture *mask) {
     PropRect b = shape.bounds;
     if (b.x < 0 || b.y < 0 || b.x + b.width > ROOM_W || b.y + b.height > ROOM_H)
         return true;
     bool blocked = false;
     for (int y = b.y; y < b.y + b.height; ++y)
         for (int x = b.x; x < b.x + b.width; ++x) {
-            if (!rigid_filled(shape, x - b.x, y - b.y))
+            if (!rigid_footprint(shape, mask, x - b.x, y - b.y))
                 continue;
             bool occupied = !shape.background && player_occupies(s->players, x, y);
             if (!occupied &&
@@ -725,13 +724,19 @@ static bool placement_blocked(View *v, const Picture *s, PropShape shape) {
 // Show only the ink that would land on the displayed surfaces.
 static void paint_preview(View *v, const Picture *s, Input in) {
     bool spray = in.tool == SPRAY;
+    const Texture *stencil = spray ? stream_texture(v->textures, v->wanted, TEXTURE_SPRAY) : NULL;
+    if (spray && !stencil)
+        return;
     int rx = spray ? SPRAY_W / 2 : in.radius, ry = spray ? SPRAY_H / 2 : in.radius;
     for (int j = -ry; j <= ry; ++j)
         for (int i = -rx; i <= rx; ++i) {
             int x = in.x + i, y = in.y + j;
             if (!spray && i * i + j * j > rx * rx)
                 continue;
-            uint8_t ink = spray ? texture_spray(i + rx, j + ry) : BRUSH_INK;
+            uint8_t ink = stencil
+                              ? stencil->pixels[texture_offset(stencil->width, stencil->height,
+                                                               i + rx, j + ry, SPRAY_W, SPRAY_H)]
+                              : BRUSH_INK;
             if (!ink || !in_world(x, y) || (unsigned)(x - v->camera.left) >= VIEW_W ||
                 (unsigned)(y - v->camera.top) >= VIEW_H)
                 continue;
@@ -744,25 +749,27 @@ static void paint_preview(View *v, const Picture *s, Input in) {
         }
 }
 
-static void preview(SDL_Renderer *r, PropShape shape, uint32_t outline) {
+static void preview(SDL_Renderer *r, PropShape shape, const Texture *mask, uint32_t outline) {
     PropRect b = shape.bounds;
     for (int d = 1; d >= 0; --d) {
         color(r, d ? 0x111827 : outline);
-        if (shape.texture == TEXTURE_FIR || shape.texture == TEXTURE_BOMB) {
+        if (mask) {
             for (int y = 0; y < b.height; ++y)
                 for (int x = 0; x < b.width; ++x) {
-                    if (!rigid_filled(shape, x, y))
+                    if (!rigid_footprint(shape, mask, x, y))
                         continue;
                     if (x && y && x + 1 < b.width && y + 1 < b.height &&
-                        rigid_filled(shape, x - 1, y) && rigid_filled(shape, x + 1, y) &&
-                        rigid_filled(shape, x, y - 1) && rigid_filled(shape, x, y + 1))
+                        rigid_footprint(shape, mask, x - 1, y) &&
+                        rigid_footprint(shape, mask, x + 1, y) &&
+                        rigid_footprint(shape, mask, x, y - 1) &&
+                        rigid_footprint(shape, mask, x, y + 1))
                         continue;
                     SDL_RenderFillRect(
                         r, &(SDL_FRect){b.x + x - d, TOP + b.y + y - d, 1 + 2 * d, 1 + 2 * d});
                 }
             continue;
         }
-        if (shape.texture == TEXTURE_BARREL) {
+        if (shape.kind == PROP_BARREL) {
             for (int y = 0; y < b.height; ++y) {
                 int inset = rigid_barrel_inset(shape, y);
                 int left = b.x + inset - d, right = b.x + b.width - inset - 1 + d;
@@ -1264,7 +1271,16 @@ static void follow(View *v, const Stats *stats, const Picture *s) {
     v->camera =
         motion_update(&v->motion, origin, stats->focus, tick, &s->frame, s->players, confirmed);
     bool station = stats->footprint || (local && local->station);
-    v->sky_top = SKY_EXTRA + (station ? SKY_TOP : ((int64_t)origin.y + v->camera.top) / 2);
+    // Refresh borrowed pixels once per draw, even on a stalled tick. Only
+    // sky samples that actually reach a missing tile request its image.
+    for (int i = 0; i < SKY_TILES; ++i) {
+        const Texture *tile = texture_get(v->textures, TEXTURE_SKY + i);
+        v->sky_tiles[i] =
+            tile && tile->width == SKY_TILE && tile->height == SKY_TILE ? tile->pixels : NULL;
+    }
+    v->sky_left = pattern_index(((int64_t)origin.x + v->camera.left) / PARALLAX, SKY_W);
+    v->sky_top =
+        SKY_ORIGIN - SKY_TOP + (station ? SKY_TOP : ((int64_t)origin.y + v->camera.top) / 2);
 }
 
 // A translucent stamp gives feedback before a round trip. Do not change
@@ -1348,7 +1364,11 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     if (placing && v->ctrl)
         in.controls |= BACKGROUND_PROP;
     PropShape shape = placing ? rigid_shape(in) : (PropShape){0};
-    bool blocked = placing && in_room && placement_blocked(v, s, shape);
+    TextureId id = placing ? rigid_mask_id(shape) : 0;
+    const Texture *mask = id ? stream_texture(v->textures, v->wanted, id) : NULL;
+    // Keep just the bounding box while the exact footprint is unknown.
+    bool pending = id && !mask;
+    bool blocked = placing && in_room && !pending && placement_blocked(v, s, shape, mask);
     color(r, 0x0e1425);
     SDL_FRect room = {0, TOP, VIEW_W, VIEW_H};
     if (!SDL_UpdateTexture(v->texture, NULL, v->pixels, sizeof v->pixels[0]) ||
@@ -1384,7 +1404,7 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
         if (placing) {
             shape.bounds.x -= v->camera.left;
             shape.bounds.y -= v->camera.top;
-            preview(r, shape, blocked ? 0xff6356 : players[stats->slot]);
+            preview(r, shape, mask, pending ? 0x99abc9 : blocked ? 0xff6356 : players[stats->slot]);
         } else
             cursor(r, in, stats->slot, false, v->camera);
     }

@@ -9,7 +9,8 @@
 #include <string.h>
 
 typedef struct {
-    uint8_t (*cells)[TILE * TILE], (*wall)[TILE * TILE];
+    uint8_t (*cells)[TILE * TILE];
+    ArtGrid *wall;
 } RoomMap;
 
 enum {
@@ -41,7 +42,8 @@ static void house(RoomMap *w, int x, int y) {
     for (int j = 0; j < HOUSE_H; ++j)
         for (int i = 0; i < HOUSE_W; ++i)
             if (at(w, x + i, y + j) == WOOD)
-                w->wall[sim_tile(x + i, y + j)][sim_index(x + i, y + j)] = texture_house(i, j);
+                art_edit(w->wall, sim_tile(x + i, y + j))[sim_index(x + i, y + j)] =
+                    texture_ref(TEXTURE_HOUSE, j * HOUSE_W + i);
 }
 
 static void start_room(RoomMap *w, int top) {
@@ -224,7 +226,7 @@ static void island(RoomMap *w, int center, int top, int radius) {
         box(w, x, top, 1, depth, ROCK);
         int turf = 2 + (int)(texture_noise(x, center) % 4);
         for (int y = top; y < top + turf; ++y)
-            w->wall[sim_tile(x, y)][sim_index(x, y)] = y == top ? 'g' : 'V';
+            art_edit(w->wall, sim_tile(x, y))[sim_index(x, y)] = y == top ? 'g' : 'V';
     }
 }
 
@@ -252,7 +254,8 @@ static void terrain(const RoomMap *map, MapChunk *chunk) {
     if ((unsigned)origin.x < ROOM_W && (unsigned)origin.y < ROOM_H) {
         int t = sim_tile(origin.x, origin.y);
         memcpy(chunk->cells, map->cells[t], TILE * TILE);
-        memcpy(chunk->wall, map->wall[t], TILE * TILE);
+        if (map->wall->slot[t])
+            memcpy(chunk->wall, art_read(map->wall, t), sizeof chunk->wall);
         return;
     }
     for (int row = 0; row < TILE; ++row) {
@@ -455,7 +458,8 @@ struct MapWorker {
     bool delayed;
     uint64_t seed;
     LoadMode mode;
-    Grid cells, wall;
+    Grid cells;
+    ArtGrid wall;
     Pending *pending;
     size_t count, capacity;
 };
@@ -568,7 +572,7 @@ static bool generate(MapWorker *worker, MapBatch *batch) {
         }
     }
     size_t kept = 0, next = 0;
-    RoomMap source = {worker->cells, worker->wall};
+    RoomMap source = {worker->cells, &worker->wall};
     for (size_t i = 0; i < worker->count; ++i) {
         Pending item = worker->pending[i];
         // The earliest member supersedes every overlapping request.
@@ -604,7 +608,8 @@ static bool wait_for(sem_t *signal) {
 
 static void *run(void *context) {
     MapWorker *worker = context;
-    RoomMap source = {worker->cells, worker->wall};
+    RoomMap source = {worker->cells, &worker->wall};
+    art_reset(source.wall);
     build(&source, false);
     sem_post(&worker->ready);
     // A wake means either a submission or newly available completion space.
@@ -741,7 +746,7 @@ bool map_worker_receive(MapWorker *worker, bool wait, MapBatch *batch) {
 
 void map_worker_fill(World *w, bool station) {
     if (w->activity.mode == RESIDENT) {
-        RoomMap room = {w->cells, w->wall};
+        RoomMap room = {w->cells, &w->wall};
         build(&room, station);
         return;
     }
@@ -757,6 +762,6 @@ void map_worker_fill(World *w, bool station) {
             continue;
         }
         memcpy(w->cells[t], w->map->cells[t], TILE * TILE);
-        memcpy(w->wall[t], w->map->wall[t], TILE * TILE);
+        art_copy(&w->wall, t, &w->map->wall, t);
     }
 }

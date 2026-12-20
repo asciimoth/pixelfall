@@ -5,7 +5,8 @@
 
 struct MapChunk {
     Origin origin; // Signed tile-aligned cell coordinates.
-    uint8_t cells[TILE * TILE], wall[TILE * TILE];
+    uint8_t cells[TILE * TILE];
+    Texel wall[TILE * TILE];
     Input prop; // Optional single-tile placement, in tile-local cells.
 };
 

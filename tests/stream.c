@@ -15,14 +15,18 @@ static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
         v->frame.slots[i] = (Input){.radius = 1, .controls = HIDE_CURSOR};
     }
     memset(v->cells, NEW_SMOKE, sizeof v->cells);
-    memset(&v->overlay, 1, sizeof v->overlay);
+    memset(&v->overlay, 1, offsetof(RigidOverlay, texel));
+    art_reset(&v->overlay.texel);
+    for (int t = 0; t < TILES; ++t)
+        memset(art_edit(&v->overlay.texel, t), 1, sizeof(ArtTile));
     int slot = PLAYERS - 1;
     assert(!stream_write(base, v, slot, 0, 0, data, STREAM_BYTES - 1));
     size_t n = stream_write(base, v, slot, 0, 0, data, STREAM_BYTES);
-    assert(n > STREAM_TILES * sizeof(StreamTile) && n <= STREAM_BYTES);
+    assert(n > STREAM_BYTES - 256 && n <= STREAM_BYTES);
     assert(!stream_read(client, slot, (StreamLimits){0}, data, n - 1));
-    assert(!client->state.cached.right);
+    assert(!client->state.cached.right && !stream_referenced(&client->textures, 257));
     assert(stream_read(client, slot, (StreamLimits){0}, data, n));
+    assert(stream_referenced(&client->textures, 257));
     TileRect r = client->state.cached;
     assert(r.right - r.left == STREAM_COLS && r.bottom - r.top == STREAM_ROWS);
     check_tiles(client, v);
@@ -35,7 +39,8 @@ static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
     v->frame.slots[0] = (Input){0}; // No cursor, but the body is still solid.
     v->origin = (Origin){INT32_MIN, INT32_MAX - ROOM_H + 1};
     memset(v->cells, 0, sizeof v->cells);
-    memset(&v->overlay, 0, sizeof v->overlay);
+    memset(&v->overlay, 0, offsetof(RigidOverlay, texel));
+    art_reset(&v->overlay.texel);
     n = stream_write(base, v, slot, 0, 0, data, STREAM_BYTES);
     assert(n);
     data[24] |= 1;
@@ -47,12 +52,64 @@ static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
     assert(!stream_read(client, slot, (StreamLimits){0}, data, n - 1));
     assert(client->state.frame.tick == 4000 && !client->state.origin.x && !client->state.origin.y);
     for (int i = 0; i < STREAM_TILES; ++i)
-        assert(client->tiles[i].cells[0] == NEW_SMOKE && client->tiles[i].texels[0] == 1);
+        assert(client->tiles[i].cells[0] == NEW_SMOKE &&
+               stream_texel(&client->tiles[i], 0) == 0x01010101);
     assert(stream_read(client, slot, (StreamLimits){0}, data, n));
     assert(client->state.players[0].spawned && !client->state.frame.slots[0].radius);
     check_tiles(client, v);
     for (int i = 0; i < STREAM_TILES; ++i)
         assert(!memcmp(&client->tiles[i], &base->tiles[i], sizeof(StreamTile)));
+    free(v);
+}
+
+static void art_rows(StreamView *base, StreamView *client, uint8_t *data) {
+    Snapshot *v = calloc(1, sizeof *v);
+    assert(v);
+    ArtGrid *grid = &v->overlay.texel;
+    art_reset(grid);
+    base->station = client->station = true;
+    StreamLimits limits = {0};
+    size_t empty = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
+    assert(empty && stream_read(client, 0, limits, data, empty));
+
+    // Changing the final pixel alone needs one row, even with all ID and offset bits set.
+    enum { FLAGS = 33 + PLAYER_BYTES + INPUT_BYTES + 6, LAST = TILE * TILE - 1 };
+    ++v->frame.tick;
+    art_edit(grid, 0)[LAST] = texture_ref(UINT16_MAX, UINT16_MAX);
+    size_t n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
+    assert(n == empty + 8 + TILE * sizeof(Texel));
+    assert(data[FLAGS] == 2 && frame_get(data + FLAGS + 1, 8) == (UINT64_C(1) << 63));
+    assert(!stream_read(client, 0, limits, data, n - 1));
+    data[FLAGS + 8] = 0;
+    assert(!stream_read(client, 0, limits, data, n));
+    assert(!stream_referenced(&client->textures, UINT16_MAX));
+    data[FLAGS + 8] = 128;
+    assert(stream_read(client, 0, limits, data, n));
+    assert(stream_referenced(&client->textures, UINT16_MAX));
+    check_tiles(client, v);
+
+    ++v->frame.tick;
+    art_fill(grid, 0, LOADING_INK);
+    n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
+    assert(n == empty && data[FLAGS] == (2 | 128));
+    data[FLAGS] |= 64;
+    assert(!stream_read(client, 0, limits, data, n));
+    assert(stream_texel(&client->tiles[0], LAST) == UINT32_MAX);
+    data[FLAGS] &= ~64u;
+    assert(stream_read(client, 0, limits, data, n));
+    check_tiles(client, v);
+
+    ++v->frame.tick;
+    art_edit(grid, 0)[0] = BRUSH_INK;
+    n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
+    assert(n == empty + 8 + TILE * sizeof(Texel) && stream_read(client, 0, limits, data, n));
+    assert(stream_texel(&client->tiles[0], LAST) == LOADING_INK);
+    check_tiles(client, v);
+    ++v->frame.tick;
+    art_fill(grid, 0, 0);
+    n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
+    assert(n == empty && stream_read(client, 0, limits, data, n));
+    check_tiles(client, v);
     free(v);
 }
 
@@ -81,6 +138,7 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     StreamLimits limits = {0};
     Snapshot *v = calloc(1, sizeof *v);
     assert(v);
+    art_reset(&v->overlay.texel);
     v->players[0] = (Player){.x = 3180 * SUBCELL, .y = 1120 * SUBCELL, .spawned = true};
     v->frame.slots[0] = (Input){3100, 1100, BUILD_ROCK, 5, 0, 0};
     v->players[1] = (Player){.x = 317 * SUBCELL, .y = 571 * SUBCELL, .spawned = true};
@@ -111,7 +169,7 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     v->cells[t][0] = WOOD;
     v->cells[t][TILE * 7] = WATER;
     v->cells[t][TILE * TILE - 1] = NEW_SMOKE;
-    v->overlay.texel[t][0] = BRUSH_INK;
+    art_edit(&v->overlay.texel, t)[0] = BRUSH_INK;
     v->cells[TILES - 1][0] = NEW_FIRE;
     v->frame.slots[0].tool = ERASE;
     assert(n == stream_write(base, v, 1, 0, 0, data, STREAM_BYTES));
@@ -144,7 +202,7 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     assert(stream_read(client, 1, limits, data, n));
     assert(!stream_read(client, 1, limits, data, n));
     assert(client->state.frame.slots[0].x == 305 && !client->state.players[0].spawned);
-    assert(sleeping->cells[0] == WOOD && sleeping->texels[0] == BRUSH_INK);
+    assert(sleeping->cells[0] == WOOD && stream_texel(sleeping, 0) == BRUSH_INK);
     check_tiles(client, v);
 
     // Visit both clipped extremes and force reuse of the same ring slots.
@@ -175,6 +233,7 @@ static void reject_delta(StreamView *base, StreamView *client, uint8_t *data) {
     Snapshot *v = calloc(1, sizeof *v);
     StreamView *saved = malloc(sizeof *saved);
     assert(v && saved);
+    art_reset(&v->overlay.texel);
     v->frame.tick = 10;
     v->players[0] = (Player){.spawned = true, .x = 100 * SUBCELL, .y = 100 * SUBCELL};
     v->frame.slots[0] = (Input){100, 100, CUT, 3, 1, 0};
@@ -346,6 +405,9 @@ int main(void) {
     prediction(client);
     memset(client, 0, sizeof *client);
     predict_return(client);
+    memset(client, 0, sizeof *client);
+    art_rows(base, client, data);
+    memset(base, 0, sizeof *base);
     memset(client, 0, sizeof *client);
     reject_delta(base, client, data);
     memset(base, 0, sizeof *base);

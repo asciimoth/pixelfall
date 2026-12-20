@@ -7,9 +7,15 @@ enum {
     HEADER = 8 + 8 + 4 + 4 + 8 + 1,
     ACTOR = PLAYER_BYTES + INPUT_BYTES + 1 + 1 + 2 + 2,
     PIXELS = TILE * TILE,
+    ART_ROW = TILE * sizeof(Texel),
+    ART_CHANGED = 2,
+    ART_PLAIN = 64,
+    ART_LOADING = 128,
+    ART_UNIFORM = ART_PLAIN | ART_LOADING,
+    ART_MIXED = 2,
     MASK = TILE * 8
 };
-_Static_assert(sizeof(StreamTile) == 2 * PIXELS + 4 * MASK, "packed tile planes");
+_Static_assert(TILE == 64 && sizeof(Texel) == 4, "one mask bit per row and four byte planes");
 _Static_assert(HEADER + PLAYERS * ACTOR <= 256, "stream header allowance");
 
 static TileRect area(const StreamView *base, const Player *player, int tiles) {
@@ -113,26 +119,65 @@ static void predict_cells(uint8_t *cells, uint64_t ticks) {
     }
 }
 
-// Only changed planes occupy space before compression. XOR keeps unchanged
-// pixels zero even when the underlying texture or terrain is noisy.
-static size_t delta(uint8_t *out, uint8_t *base, const uint8_t *now, uint8_t *flags, int bit,
-                    uint64_t ticks) {
-    if (!memcmp(now, base, PIXELS))
+// Send a constant tile in the flag byte alone. Mixed tiles carry a row mask
+// and four byte planes across the selected rows, low byte first. Compare against this
+// peer's actual baseline, including when a sleeping tile becomes live again.
+static size_t write_art(StreamTile *old, const ArtGrid *grid, int t, uint8_t *flags, uint8_t *out,
+                        TextureSet *textures) {
+    unsigned slot = grid->slot[t];
+    if (slot <= LOADING_INK) {
+        if (old->art != slot) {
+            *flags |= ART_CHANGED | (slot ? ART_LOADING : ART_PLAIN);
+            old->art = slot;
+        }
         return 0;
-    *flags |= 1u << bit;
-    if (bit == 0)
-        predict_cells(base, ticks);
-    for (int j = 0; j < PIXELS; ++j)
-        out[j] = now[j] ^ base[j];
-    memcpy(base, now, PIXELS);
-    return PIXELS;
+    }
+    const Texel *art = art_read(grid, t);
+    const Texel *base = old->art == ART_MIXED ? old->texels : grid->pages[old->art];
+    if (!memcmp(base, art, sizeof(ArtTile)))
+        return 0;
+    *flags |= ART_CHANGED;
+    WorkSet rows = 0;
+    for (int y = 0; y < TILE; ++y)
+        if (memcmp(base + y * TILE, art + y * TILE, ART_ROW))
+            work_add(&rows, y);
+    frame_put(out, rows, 8);
+    unsigned plane = work_count(rows) * TILE;
+    size_t n = 8;
+    while (rows) {
+        int start = work_pop(&rows) * TILE;
+        for (int x = 0; x < TILE; ++x) {
+            Texel diff = base[start + x] ^ art[start + x];
+            out[n + x] = diff;
+            out[n + plane + x] = diff >> 8;
+            out[n + 2 * plane + x] = diff >> 16;
+            out[n + 3 * plane + x] = diff >> 24;
+            stream_reference(textures, texture_id(art[start + x]));
+        }
+        if (old->art == ART_MIXED)
+            memcpy(old->texels + start, art + start, ART_ROW);
+        n += TILE;
+    }
+    if (old->art != ART_MIXED)
+        memcpy(old->texels, art, sizeof(ArtTile));
+    old->art = ART_MIXED;
+    return 8 + sizeof(Texel) * plane;
 }
 
-static size_t write_tile(StreamTile *old, const Snapshot *v, int t, uint8_t *out, uint64_t ticks) {
+// Only changed planes occupy space before compression. XOR keeps unchanged
+// pixels zero even when the underlying texture or terrain is noisy.
+static size_t write_tile(StreamTile *old, const Snapshot *v, int t, uint8_t *out, uint64_t ticks,
+                         TextureSet *textures) {
     *out = 0;
     size_t n = 1;
-    n += delta(out + n, old->cells, v->cells[t], out, 0, ticks);
-    n += delta(out + n, old->texels, v->overlay.texel[t], out, 1, 0);
+    if (memcmp(old->cells, v->cells[t], PIXELS)) {
+        *out |= 1;
+        predict_cells(old->cells, ticks);
+        for (int j = 0; j < PIXELS; ++j)
+            out[n++] = old->cells[j] ^ v->cells[t][j];
+        memcpy(old->cells, v->cells[t], PIXELS);
+    }
+    n += write_art(old, &v->overlay.texel, t, out, out + n, textures);
     const uint64_t *masks[] = {v->overlay.pickable, v->overlay.airborne, v->overlay.foreground,
                                v->overlay.background};
     uint64_t *prior[] = {old->pickable, old->airborne, old->foreground, old->background};
@@ -174,11 +219,11 @@ size_t stream_write(StreamView *base, const Snapshot *view, int slot, uint32_t a
         for (int x = cached.left; x < cached.right; ++x) {
             StreamTile *old = &base->tiles[stream_index(x, y)];
             if (!stream_contains(s->cached, x, y))
-                memset(old, 0, sizeof *old);
+                memset(old, 0, offsetof(StreamTile, texels));
             else if (!stream_contains(live, x, y))
                 continue; // Sleeping cache entries retain their exact old baseline.
-            used +=
-                write_tile(old, view, y * COLS + x, data + used, view->frame.tick - s->frame.tick);
+            used += write_tile(old, view, y * COLS + x, data + used,
+                               view->frame.tick - s->frame.tick, &base->textures);
         }
     s->frame.tick = view->frame.tick;
     s->cached = cached;
@@ -187,15 +232,36 @@ size_t stream_write(StreamView *base, const Snapshot *view, int slot, uint32_t a
     return used;
 }
 
-static void apply_tile(StreamTile *tile, const uint8_t *data, uint64_t ticks) {
+static void apply_tile(StreamTile *tile, const uint8_t *data, uint64_t ticks,
+                       TextureSet *textures) {
     uint8_t flags = *data++;
-    if (flags & 1)
+    if (flags & 1) {
         predict_cells(tile->cells, ticks);
-    uint8_t *planes[] = {tile->cells, tile->texels};
-    for (int i = 0; i < 2; ++i)
-        if (flags & (1u << i))
-            for (int j = 0; j < PIXELS; ++j)
-                planes[i][j] ^= *data++;
+        for (int j = 0; j < PIXELS; ++j)
+            tile->cells[j] ^= *data++;
+    }
+    if (flags & ART_UNIFORM) {
+        tile->art = (flags & ART_LOADING) ? LOADING_INK : 0;
+    } else if (flags & ART_CHANGED) {
+        WorkSet rows = frame_get(data, 8);
+        data += 8;
+        unsigned plane = work_count(rows) * TILE;
+        if (tile->art != ART_MIXED) {
+            for (int i = 0; i < PIXELS; ++i)
+                tile->texels[i] = tile->art;
+            tile->art = ART_MIXED;
+        }
+        while (rows) {
+            Texel *row = tile->texels + work_pop(&rows) * TILE;
+            for (int x = 0; x < TILE; ++x) {
+                row[x] ^= data[x] | (Texel)data[plane + x] << 8 | (Texel)data[2 * plane + x] << 16 |
+                          (Texel)data[3 * plane + x] << 24;
+                stream_reference(textures, texture_id(row[x]));
+            }
+            data += TILE;
+        }
+        data += (sizeof(Texel) - 1) * plane;
+    }
     uint64_t *masks[] = {tile->pickable, tile->airborne, tile->foreground, tile->background};
     for (int i = 0; i < 4; ++i)
         if (flags & (4u << i))
@@ -242,11 +308,24 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
         for (int x = next.cached.left; x < next.cached.right; ++x) {
             if (stream_contains(prior, x, y) && !stream_contains(next.live, x, y))
                 continue;
-            if (used == size || data[used] >= 64)
+            if (used == size)
                 return false;
             updates[stream_index(x, y)] = data + used;
             unsigned flags = data[used++];
-            used += work_count(flags & 3) * PIXELS + work_count(flags >> 2) * MASK;
+            if (flags & 1)
+                used += PIXELS;
+            if (flags & ART_UNIFORM) {
+                if (!(flags & ART_CHANGED) || (flags & ART_UNIFORM) == ART_UNIFORM)
+                    return false;
+            } else if (flags & ART_CHANGED) {
+                if (used + 8 > size)
+                    return false;
+                WorkSet rows = frame_get(data + used, 8);
+                if (!rows)
+                    return false;
+                used += 8 + work_count(rows) * ART_ROW;
+            }
+            used += work_count((flags & 63) >> 2) * MASK;
             if (used > size)
                 return false;
         }
@@ -259,8 +338,8 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
                 continue;
             StreamTile *tile = &base->tiles[index];
             if (!stream_contains(prior, x, y))
-                memset(tile, 0, sizeof *tile);
-            apply_tile(tile, updates[index], next.frame.tick - s->frame.tick);
+                memset(tile, 0, offsetof(StreamTile, texels));
+            apply_tile(tile, updates[index], next.frame.tick - s->frame.tick, &base->textures);
         }
     *s = next;
     return true;

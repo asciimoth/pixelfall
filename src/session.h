@@ -43,8 +43,9 @@ typedef struct {
     GripPose grips[PLAYERS];
 } Snapshot;
 
-static inline uint8_t session_texel(const Snapshot *s, int x, int y) {
-    return s->overlay.texel[sim_tile(x, y)][sim_index(x, y)];
+// Preserve the source reference independently of the viewer's catalog.
+static inline Texel session_texel(const Snapshot *s, int x, int y) {
+    return art_read(&s->overlay.texel, sim_tile(x, y))[sim_index(x, y)];
 }
 
 typedef struct {
@@ -67,8 +68,9 @@ typedef struct {
     uint64_t verified, start;
 } Session;
 
-// Refresh one local image from a completed tick. Previous may alias the
-// destination. Pending holds both changed and transient overlay tiles.
+// Refresh one local image from a completed tick. Call art_reset on the
+// overlay's texel grid before first use. Previous may alias the destination.
+// Pending holds both changed and transient overlay tiles.
 void session_capture(const World *world, Snapshot *view, const Snapshot *previous,
                      TileSet *pending);
 
@@ -87,7 +89,7 @@ bool session_beam(Session *s);
 // Submit both players' scripted controls for the next frame at the host.
 bool session_beam_demo(Session *s);
 
-enum { CHECKPOINT_LIMIT = 16 * 1024 * 1024 };
+enum { CHECKPOINT_LIMIT = 24 * 1024 * 1024 };
 // Capture a verified tick after tick zero. Requires state hashing. Caller frees the uncompressed
 // bytes. Returns NULL and sets *size to zero on failure or size limit.
 uint8_t *session_checkpoint(const Session *s, size_t *size);
