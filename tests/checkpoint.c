@@ -62,6 +62,51 @@ static void advance(Session *host, Session *peer) {
     assert(!memcmp(a->overlay.texel, b->overlay.texel, CELLS));
 }
 
+// A valid checksum alone cannot make an image playable. Keep a pending
+// action through failed joins and clear it on a successful replacement.
+static void join_boundaries(Session *host, Session *peer) {
+    assert(session_init_room(host, ROOM_SEED, true, RESIDENT, true));
+    assert(session_init(peer, ROOM_SEED));
+    assert(session_seal(peer));
+    Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
+    assert(session_input(peer, 0, toggle));
+    uint64_t prior = peer->world.digest;
+    World *w = &host->world;
+    w->tick = UINT64_MAX;
+    sim_commit(w, true);
+    size_t size;
+    uint8_t *data = checkpoint_encode(w, CHECKPOINT_LIMIT, &size);
+    assert(data && !session_join(peer, data, size));
+    free(data);
+
+    w->tick = 7;
+    w->players[0] = (Player){.spawned = true, .x = ROOM_W * SUBCELL};
+    sim_commit(w, true);
+    data = checkpoint_encode(w, CHECKPOINT_LIMIT, &size);
+    assert(data && !session_join(peer, data, size));
+    free(data);
+    assert(peer->verified == 1 && peer->world.digest == prior);
+    assert(session_seal(peer) && peer->world.players[0].flying);
+    assert(session_input(peer, 0, (Input){.radius = 1, .tool = KICK, .action = 2}));
+
+    // The peer now has a solver. Restore a later image with a solver too.
+    session_close(host);
+    assert(session_init(host, ROOM_SEED) && session_beam(host));
+    for (int i = 0; i < 7; ++i)
+        assert(session_seal(host));
+    data = session_checkpoint(host, &size);
+    assert(data && session_join(peer, data, size));
+    free(data);
+    assert(session_view(peer, 0)->frame.tick == 7);
+    assert(session_seal(peer) && session_seal(host));
+    assert(!session_view(peer, UINT64_MAX)->frame.slots[0].radius);
+    assert(peer->world.digest == host->world.digest);
+    assert(session_input(peer, 0, toggle) && session_seal(peer));
+    assert(peer->world.players[0].flying);
+    session_close(peer);
+    session_close(host);
+}
+
 static void solver_requirement(Session *host, Session *peer) {
     assert(session_init_headless(host, ROOM_SEED));
     assert(session_init_headless(peer, ROOM_SEED) && session_beam(peer));
@@ -619,6 +664,7 @@ static void breaking_beam(Session *host, Session *peer) {
 int main(void) {
     Session *host = malloc(sizeof *host), *peer = malloc(sizeof *peer);
     assert(host && peer);
+    join_boundaries(host, peer);
     solver_requirement(host, peer);
     dense_paint(host, peer);
     rooted_fir(host, peer);

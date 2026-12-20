@@ -439,6 +439,17 @@ hooks, and runs these tests without a physical display or GPU.
 - `make test-probe` compares the standalone
   [replication probe](docs/pixelfall-probe.c) with its expected digests.
 
+For a quick refactoring check, run `make build/test-regression` and
+`./build/test-regression`. The five-player trace compares each delayed view with
+a fresh draw from a full simulation scan. It checks all 32 ticks against fixed
+world digests in `tests/regression.c`. Investigate the first differing tick and
+field before updating those values for an intentional rules change.
+
+Run `make coverage` for GCC line and branch coverage of the CPU modules and
+camera motion. It runs the unit suite with separate binaries, resets counters on
+each run and writes annotated sources to `build/coverage/*.gcov`. The report
+excludes the viewer, network transport and standalone probe.
+
 For longer checks run `make test-replay` (10,000 ticks replayed twice) and
 `make bench-room` (tile skipping versus full scans and full-map compression).
 The room benchmark also drops 49 and 192 wooden boxes into water and oil and

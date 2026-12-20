@@ -24,6 +24,36 @@ static void retry_movement(Session *host, TestStream *peer) {
     }
 }
 
+// Several packets may arrive before the next tick. Keep the first tap's
+// tool, layer and target but use movement from the newest valid sample.
+static void pending_action(Session *s) {
+    assert(session_init(s, ROOM_SEED));
+    Input tap = {320, 30, SPAWN_BOX, 4, 1, BACKGROUND_PROP | WALK_LEFT};
+    assert(session_input(s, 0, tap));
+    assert(session_input(s, 0, (Input){400, 90, SPAWN_BOX, 8, 1, MOVE_DOWN}));
+    assert(session_input(s, 0, (Input){.radius = 1, .controls = WALK_RIGHT}));
+    assert(!session_input(s, 0, (Input){400, 90, CUT, 4, 2, MOVE_UP}));
+    assert(session_seal(s));
+    const Snapshot *v = session_view(s, UINT64_MAX);
+    Input sealed = v->frame.slots[0];
+    assert(sealed.x == tap.x && sealed.y == tap.y && sealed.radius == tap.radius);
+    assert(sealed.tool == SPAWN_BOX && sealed.action == 1);
+    assert(sealed.controls == (BACKGROUND_PROP | WALK_RIGHT));
+    assert(rigid_marked(v->overlay.background, tap.x, tap.y));
+
+    // A delayed copy of action 1 cannot steer action 2 or refresh its timeout.
+    assert(session_input(s, 0, (Input){450, 20, BUILD_WOOD, 2, 2, MOVE_UP}));
+    for (int i = 0; i < 4; ++i) {
+        assert(session_input(s, 0, tap) && session_seal(s));
+        sealed = session_view(s, UINT64_MAX)->frame.slots[0];
+        assert(sealed.action == (i ? 0u : 2u));
+        assert(sealed.tool == (i ? IDLE : BUILD_WOOD));
+        assert(sealed.controls == (i < 3 ? MOVE_UP : 0));
+        assert(sealed.radius == (i < 3 ? 2 : 0));
+    }
+    session_close(s);
+}
+
 static void recording_write_failure(Session *s) {
     assert(session_init(s, ROOM_SEED));
     FILE *file = fopen("/dev/null", "rb");
@@ -45,6 +75,7 @@ int main(void) {
     Session *host = malloc(sizeof *host);
     TestStream *peer = calloc(1, sizeof *peer);
     assert(host && peer);
+    pending_action(host);
     recording_write_failure(host);
     retry_movement(host, peer);
     session_close(host);

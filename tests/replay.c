@@ -72,9 +72,32 @@ static void completion_tick(Session *s) {
     assert(s->world.map_tick == 3);
     long progress = ftell(file) - TILES * 8 - 8;
     assert(session_finish(file));
-    flip_byte(file, progress); // 3 becomes 2, still in the valid range.
+    // Progress outside [last completion, next tick] must fail before stepping.
+    // Retry the same record after each failure, without rebuilding the world.
+    rewind(file);
     assert(session_header(s, file, false));
     bool done;
+    for (int i = 0; i < 2; ++i)
+        assert(session_load(s, file, &done) && !done);
+    long third = ftell(file);
+    uint64_t digest = s->world.digest;
+    const int completions[] = {1, 4, 3};
+    for (size_t i = 0; i < sizeof completions / sizeof *completions; ++i) {
+        int result = fseek(file, progress, SEEK_SET);
+        assert(!result);
+        result = fputc(completions[i], file);
+        assert(result == completions[i]);
+        result = fseek(file, third, SEEK_SET);
+        assert(!result);
+        bool valid = completions[i] == 3;
+        assert(session_load(s, file, &done) == valid && !done);
+        if (!valid)
+            assert(s->verified == 2 && s->world.tick == 2 && s->world.digest == digest);
+    }
+    assert(s->verified == 3);
+
+    flip_byte(file, progress); // 3 becomes 2, still in the valid range.
+    assert(session_header(s, file, false));
     assert(session_load(s, file, &done) && !done);
     assert(session_load(s, file, &done) && !done);
     assert(!session_load(s, file, &done) && !done);

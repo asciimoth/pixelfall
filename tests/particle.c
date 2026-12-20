@@ -213,10 +213,47 @@ static void sand_and_players(World *w, Particles *p) {
     rigid_close(w);
 }
 
+// A window move can leave particles from two players in different grids.
+// Reload one tile at a time and check positions, velocities and ownership.
+static void moving_grid(World *w, Particles *expected) {
+    RigidStore store = {0};
+    w->origin = (Origin){-3 * TILE, -2 * TILE};
+    assert(rigid_open(w));
+    for (int i = 0; i < 2; ++i) {
+        w->players[i] =
+            (Player){.spawned = true, .x = (80 + i * TILE) * SUBCELL, .y = 90 * SUBCELL};
+        assert(rigid_bleed(w, i));
+    }
+    assert(rigid_stats(w).airborne == 2 && rigid_unload(w, &store));
+    assert(!w->rigid && store.drops);
+    rigid_discard_transients(&store);
+
+    w->origin = (Origin){-4 * TILE, -TILE};
+    sim_mark(&w->excluded, sim_tile(3 * TILE, 0));
+    for (int i = 0; i < 2; ++i) {
+        w->players[i].x += TILE * SUBCELL;
+        w->players[i].y -= TILE * SUBCELL;
+        assert(particle_bleed(w, expected, i));
+        assert(rigid_reload(w, &store) && w->rigid);
+        assert(rigid_stats(w).airborne == i + 1);
+        assert(rigid_stats(w).particles == particle_digest(expected));
+        w->excluded = (TileSet){0};
+    }
+    assert(!store.drops && rigid_reload(w, &store));
+    assert(rigid_stats(w).airborne == 2);
+    assert(rigid_unload(w, &store));
+    rigid_discard(&store);
+    assert(!store.drops);
+}
+
 int main(void) {
     World *w = calloc(1, sizeof *w);
     Particles *p = calloc(1, sizeof *p);
     assert(w && p && sim_restore(w, 0, 0));
+    moving_grid(w, p);
+    memset(p, 0, sizeof *p);
+    memset(w->players, 0, sizeof w->players);
+    assert(sim_restore(w, 0, 0));
     sim_write(w, 63, 60, WATER);
     Drop launch = {.x = 63, .y = 60, .vy = 8};
     assert(particle_eject(w, p, 63, 60, launch));

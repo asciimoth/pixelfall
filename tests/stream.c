@@ -169,6 +169,73 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     free(v);
 }
 
+// Corrupt one field of a delta with a valid baseline. A rejected update
+// must leave the complete cache usable for the next reliable delivery.
+static void reject_delta(StreamView *base, StreamView *client, uint8_t *data) {
+    Snapshot *v = calloc(1, sizeof *v);
+    StreamView *saved = malloc(sizeof *saved);
+    assert(v && saved);
+    v->frame.tick = 10;
+    v->players[0] = (Player){.spawned = true, .x = 100 * SUBCELL, .y = 100 * SUBCELL};
+    v->frame.slots[0] = (Input){100, 100, CUT, 3, 1, 0};
+    v->cells[0][0] = WOOD;
+    StreamLimits limits = {.stop = 11, .sample = 5, .action = 3};
+    size_t n = stream_write(base, v, 0, 1, 4, data, STREAM_BYTES);
+    assert(n && stream_read(client, 0, limits, data, n));
+    memcpy(saved, client, sizeof *saved);
+
+    ++v->frame.tick;
+    v->frame.slots[0].action = 2;
+    v->cells[0][0] = AIR;
+    assert(!stream_write(base, v, 0, 0, 5, data, STREAM_BYTES));
+    assert(!stream_write(base, v, 0, 2, 3, data, STREAM_BYTES));
+    assert(!stream_write(base, v, 0, 6, 5, data, STREAM_BYTES));
+    n = stream_write(base, v, 0, 2, 5, data, STREAM_BYTES);
+    assert(n && !stream_write(base, v, 0, 2, 5, data, STREAM_BYTES));
+    enum {
+        PLAYER = 33,
+        INPUT = PLAYER + PLAYER_BYTES,
+        KICK_POSE = INPUT + INPUT_BYTES,
+        GRIP = KICK_POSE + 1,
+        TILE_FLAGS = GRIP + 5
+    };
+    const struct {
+        size_t offset;
+        uint8_t value;
+    } invalid[] = {
+        {8, 10},
+        {16, 0},
+        {20, 3}, // Repeated tick or regressing acknowledgments.
+        {32, 0},
+        {32, 0x81}, // Missing local actor or unknown slot.
+        {PLAYER + 10, 0x80},
+        {INPUT + 5, 0},
+        {KICK_POSE, KICK_POSE_TICKS + 1},
+        {GRIP, 2},
+        {GRIP, PLAYERS + 2}, // Holding yourself or an unknown player.
+        {GRIP + 2, 255},
+        {GRIP + 4, 255},
+        {TILE_FLAGS, 64},
+        {n - 1, 1},
+    };
+    for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+        size_t offset = invalid[i].offset;
+        uint8_t original = data[offset];
+        data[offset] = invalid[i].value;
+        assert(!stream_read(client, 0, limits, data, n));
+        assert(!memcmp(saved, client, sizeof *saved));
+        data[offset] = original;
+    }
+    for (size_t len = 0; len < n; ++len)
+        assert(!stream_read(client, 0, limits, data, len));
+    assert(!memcmp(saved, client, sizeof *saved));
+    assert(stream_read(client, 0, limits, data, n));
+    assert(client->state.accepted == 2 && client->state.sample == 5);
+    check_view(client, v, 0);
+    free(saved);
+    free(v);
+}
+
 static void prediction(StreamView *client) {
     StreamState *s = &client->state;
     s->live = (TileRect){.right = 2, .bottom = 2};
@@ -279,6 +346,9 @@ int main(void) {
     prediction(client);
     memset(client, 0, sizeof *client);
     predict_return(client);
+    memset(client, 0, sizeof *client);
+    reject_delta(base, client, data);
+    memset(base, 0, sizeof *base);
     memset(client, 0, sizeof *client);
     full_cache(base, client, data);
     memset(base, 0, sizeof *base);

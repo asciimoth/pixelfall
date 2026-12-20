@@ -16,7 +16,46 @@ static void fixture(Frame frame, const uint8_t *bytes, size_t n) {
     assert(!frame_decode(&decoded, out, n + 1));
 }
 
+// A single distant cursor changes the stride of every earlier slot, including
+// when all five players fill the packet. Exercise every sparse layout too.
+static void layouts(void) {
+    for (unsigned mask = 0; mask < (1u << PLAYERS); ++mask) {
+        Frame frame = {.tick = UINT64_MAX};
+        int count = 0, last = -1;
+        for (int i = 0; i < PLAYERS; ++i) {
+            if (!(mask & (1u << i)))
+                continue;
+            frame.slots[i] =
+                (Input){i, ROOM_H - i - 1, SHOOT_ARROW, i + 1, UINT32_MAX - i, MOVE_UP};
+            ++count;
+            last = i;
+        }
+        for (int wide = 0; wide < (count ? 2 : 1); ++wide) {
+            if (wide)
+                frame.slots[last].x = -1;
+            size_t n = 9 + count * (wide ? WORLD_INPUT_BYTES : INPUT_BYTES);
+            uint8_t bytes[FRAME_BYTES + 1] = {0}, short_buffer[FRAME_BYTES];
+            assert(frame_encode(bytes, n, &frame) == n);
+            assert(bytes[8] == (mask | (wide ? 128u : 0u)));
+            Frame decoded = {.tick = 123};
+            for (size_t len = 0; len < n; ++len) {
+                assert(!frame_decode(&decoded, bytes, len));
+                assert(decoded.tick == 123);
+                assert(!frame_encode(short_buffer, len, &frame));
+            }
+            assert(!frame_decode(&decoded, bytes, n + 1));
+            assert(frame_decode(&decoded, bytes, n) && decoded.tick == frame.tick);
+            for (int i = 0; i < PLAYERS; ++i) {
+                Input a = frame.slots[i], b = decoded.slots[i];
+                assert(a.x == b.x && a.y == b.y && a.tool == b.tool && a.radius == b.radius);
+                assert(a.action == b.action && a.controls == b.controls);
+            }
+        }
+    }
+}
+
 int main(void) {
+    layouts();
     uint8_t empty[] = {1, 0, 0, 0, 0, 0, 0, 0, 0};
     fixture((Frame){.tick = 1}, empty, sizeof empty);
     uint8_t world[] = {1,   0,   0,   0,   0,   0, 0, 0, 129, 0, 0, 0,
@@ -89,6 +128,13 @@ int main(void) {
     assert(frame_valid_slot((Input){0}));
     assert(!frame_read_input(&f.slots[0], bytes, sizeof bytes));
     assert(!frame_write_input(bytes, sizeof bytes, (Input){0}));
+    Input distant = {ROOM_W, -1, CUT, 1, 1, 0};
+    uint8_t signed_bytes[WORLD_INPUT_BYTES];
+    assert(!frame_write_input(signed_bytes, INPUT_BYTES, distant));
+    assert(!frame_write_input(signed_bytes, WORLD_INPUT_BYTES - 1, distant));
+    assert(frame_write_input(signed_bytes, WORLD_INPUT_BYTES, distant));
+    assert(!frame_read_input(&distant, signed_bytes, WORLD_INPUT_BYTES - 1));
+    assert(!frame_encode(corner, sizeof corner, &(Frame){.tick = 1, .slots = {{.x = 1}}}));
     assert(!frame_valid_slot((Input){.tool = ERASE}));
     assert(!frame_valid_slot((Input){.controls = WALK_RIGHT}));
     assert(!frame_valid_slot((Input){.radius = 1, .controls = WALK_LEFT | WALK_RIGHT}));

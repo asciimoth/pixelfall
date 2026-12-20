@@ -17,7 +17,7 @@ SOURCES := $(wildcard src/*.c tests/*.c tests/net/*.c tests/net/*.h experiments/
 NIX_SOURCES := flake.nix
 
 .PHONY: bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures
-.PHONY: check fmt fmt-check lint typos hooks commit clean
+.PHONY: check fmt fmt-check lint typos hooks commit clean coverage
 
 help: ## List available commands
 	@grep -hE '^[[:alnum:]_-]+:[^#]*## ' $(MAKEFILE_LIST) | \
@@ -37,7 +37,7 @@ build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
 
 build/test-motion: src/motion.c
 
-build/test-link: tests/net/link.c tests/net/link.h
+build/test-link build/coverage/test-link: tests/net/link.c tests/net/link.h
 
 build/relay: tests/net/relay.c tests/net/link.c tests/net/link.h Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $@
@@ -72,6 +72,24 @@ bench: build/probe ## Measure one and five rooms in the CPU probe
 
 test-unit: $(TESTS) ## Run C unit tests without a display
 	@set -e; for test in $(TESTS); do ./$$test; done
+
+# Share instrumented objects so gcov combines counts from all test programs.
+COVER_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(CORE) src/motion.c)
+COVER_TESTS := $(patsubst build/%,build/coverage/%,$(TESTS))
+
+build/coverage/:
+	mkdir -p $@
+
+$(COVER_OBJECTS): build/coverage/%.o: src/%.c $(HEADERS) Makefile | build/coverage/
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) -O1 --coverage -fprofile-abs-path -c $< -o $@
+
+$(COVER_TESTS): build/coverage/test-%: tests/%.c $(COVER_OBJECTS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c %.o,$^) $(LDFLAGS) -lgcov $(RIGID_LIBS) $(LDLIBS) -o $@
+
+coverage: $(COVER_TESTS) ## Run CPU tests with GCC and report line and branch coverage
+	rm -f build/coverage/*.gcda build/coverage/*.gcov
+	@set -e; for test in $^; do ./$$test; done
+	cd build/coverage && gcov -b -r -s "$(CURDIR)" $(notdir $(COVER_OBJECTS))
 
 test-replay: build/test-replay ## Verify 10,000 ticks twice at different draw rates
 	PIXELFALL_LONG_TEST=1 ./$<
