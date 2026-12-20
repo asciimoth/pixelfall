@@ -54,6 +54,16 @@ Lua error at the assignment. A missing `init.lua`, an uncaught Lua error, an
 invalid setting value or a non-`nil` return from `init.lua` stops startup.
 Pixelfall logs the error.
 
+## Callback execution
+
+| Callback                               | Runs on                            |
+| -------------------------------------- | ---------------------------------- |
+| [`game.on_role(role)`](#role-callback) | Both, including headless processes |
+| [`game.on_window()`](#window-callback) | Both, when a local window opens    |
+
+The callbacks run independently on the host and each joining client. Solo games
+and replays use the host role because they run the simulation locally.
+
 ## Role callback
 
 Assign a function to `game.on_role` to finish local setup once Pixelfall knows
@@ -69,22 +79,19 @@ end
 
 Pixelfall calls the function once after `init.lua` returns, before it reads the
 final settings. The argument is `"client"` for a joining process and `"host"`
-for a network host, solo game or replay. Solo games and replays run the
-simulation locally. In automatic mode the process that binds the local port
-hosts. A client receives its role before the host accepts the join.
+for a process in the host role. In automatic mode the process that binds the
+local port hosts. A client receives its role before the host accepts the join.
 
-The callback runs in the same Lua state and game directory, including in
-headless mode. It can change any startup setting. Pixelfall ignores return
-values. Omit the callback or assign `nil` to skip it. Assigning a non-function
-value other than `nil` raises a Lua error. An uncaught callback error stops
-startup and logs the error.
+The callback runs in the same Lua state and game directory as `init.lua`. It can
+change any startup setting. Pixelfall ignores return values. Omit the callback
+or assign `nil` to skip it. Assigning a non-function value other than `nil`
+raises a Lua error. An uncaught callback error stops startup and logs the error.
 
 ## Window callback
 
 Pixelfall calls the optional `game.on_window()` once after opening the local
-window, before entering the main loop. Hosts, solo games, replays and joining
-clients run it to configure their own window. A client can still be waiting for
-the host to accept the join. Headless processes skip it.
+window, before entering the main loop. Use it to configure that process's
+window. A client can still be waiting for the host to accept the join.
 
 For example, capture the role during startup and use it when the window opens.
 
