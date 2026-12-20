@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "net_enet.h"
+#include "log.h"
 #include "builtin.h"
 #include "view.h"
 #include "frontier.h"
@@ -8,13 +9,14 @@
 #include "rigid.h"
 
 #include <SDL3/SDL.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct {
-    const char *ip, *replay, *record;
+    const char *ip, *replay, *record, *log_level;
     uint16_t port;
     uint64_t ticks;
     Route route;
@@ -28,18 +30,22 @@ static unsigned number(const char *s, unsigned max) {
     return value > max ? 0 : (unsigned)value;
 }
 
-static bool parse(Options *o, int argc, char **argv) {
+// Return an option diagnostic, or NULL on success.
+static const char *parse(Options *o, int argc, char **argv) {
     bool solo = false;
+    const char *invalid = "Invalid options. Run pixelfall --help for usage.";
     for (int i = 1; i < argc; ++i) {
         const char *arg = argv[i];
         if (!strcmp(arg, "--host") || !strcmp(arg, "--join")) {
             if (o->port)
-                return false;
+                return invalid;
             if (!strcmp(arg, "--join") && ++i < argc)
                 o->ip = argv[i];
             if (++i >= argc || !(o->port = number(argv[i], 65535)))
-                return false;
-        } else if (!strcmp(arg, "--solo"))
+                return invalid;
+        } else if (!strcmp(arg, "--log-level") && !o->log_level && ++i < argc)
+            o->log_level = argv[i];
+        else if (!strcmp(arg, "--solo"))
             solo = true;
         else if (!strcmp(arg, "--regions") && !o->route && ++i < argc) {
             if (!strcmp(argv[i], "shared"))
@@ -49,7 +55,7 @@ static bool parse(Options *o, int argc, char **argv) {
             else if (!strcmp(argv[i], "travel"))
                 o->route = TRAVEL;
             else
-                return false;
+                return invalid;
         } else if (!strcmp(arg, "--beam"))
             o->beam = true;
         else if (!strcmp(arg, "--beam-test"))
@@ -57,11 +63,11 @@ static bool parse(Options *o, int argc, char **argv) {
         else if (!strcmp(arg, "--record") || !strcmp(arg, "--replay")) {
             const char **path = !strcmp(arg, "--record") ? &o->record : &o->replay;
             if (*path || ++i >= argc || !*argv[i] || !strncmp(argv[i], "--", 2))
-                return false;
+                return invalid;
             *path = argv[i];
         } else if (!strcmp(arg, "--ticks") && !o->ticks && ++i < argc) {
             if (!(o->ticks = number(argv[i], 1000000000)))
-                return false;
+                return invalid;
         } else if (!strcmp(arg, "--demo"))
             o->demo = true;
         else if (!strcmp(arg, "--headless"))
@@ -73,30 +79,29 @@ static bool parse(Options *o, int argc, char **argv) {
         else if (!strcmp(arg, "--loss-test"))
             o->loss = true;
         else
-            return false;
+            return invalid;
     }
-    // A load-speed override alone keeps the default local sharing behavior.
-    if (argc == 1 || (argc == 2 && o->slow_chunks)) {
+    // Logging and load speed do not select a game mode.
+    int game_args = argc - 1 - (o->log_level ? 2 : 0);
+    if (!game_args || (game_args == 1 && o->slow_chunks)) {
         o->automatic = true;
         const char *port = getenv("PIXELFALL_PORT");
         o->port = port ? number(port, 65535) : 24680;
-        if (!o->port)
-            fprintf(stderr, "PIXELFALL_PORT must be between 1 and 65535\n");
-        return o->port != 0;
+        return o->port ? NULL : "PIXELFALL_PORT must be between 1 and 65535";
     }
     if (o->slow_chunks && (o->ip || o->route || o->replay))
-        return false;
+        return invalid;
     if (o->delay_load && (o->route != TRAVEL || o->ip))
-        return false;
+        return invalid;
     if (o->route && (o->beam || o->demo || o->record || o->replay))
-        return false;
-    if (o->beam_test && o->demo) {
-        fprintf(stderr, "--beam-test runs a read-only script and cannot use --demo.\n");
-        return false;
-    }
-    return !(solo && (o->port || o->replay)) && !(o->record && o->ip) &&
-           !(o->replay && (o->record || o->port || o->demo || o->beam)) &&
-           !(o->loss && (!o->port || o->ip)) && (!o->headless || o->ticks || o->port || o->replay);
+        return invalid;
+    if (o->beam_test && o->demo)
+        return "--beam-test runs a read-only script and cannot use --demo.";
+    if ((solo && (o->port || o->replay)) || (o->record && o->ip) ||
+        (o->replay && (o->record || o->port || o->demo || o->beam)) ||
+        (o->loss && (!o->port || o->ip)) || (o->headless && !o->ticks && !o->port && !o->replay))
+        return invalid;
+    return NULL;
 }
 
 enum { QUEUE = 32, CLOSE_TIMEOUT_MS = 2500 };
@@ -121,7 +126,7 @@ static bool stamp(void *context, Input in) {
     if (in.tool == JUMP && player->flight_selected)
         return true;
     if (player->sent == UINT32_MAX || player->sent - player->accepted >= QUEUE) {
-        fprintf(stderr, "Action queue full. Stopping before losing an edit.\n");
+        log_write(LOG_ERROR, "Action queue full. Stopping before losing an edit.");
         return false;
     }
     if (in.tool == TOGGLE_FLIGHT)
@@ -183,7 +188,7 @@ static void observe(void *context, RegionEvent event) {
     else if (event == PAGE_LOAD && c->delay_load) {
         SDL_Delay(100);
         c->delay_load = false;
-        fprintf(stderr, "Delayed first cold load by 100 ms\n");
+        log_write(LOG_INFO, "Delayed first cold load by 100 ms");
     }
 }
 
@@ -243,7 +248,7 @@ static bool stream_client(const Options *o, Net *net, View *view) {
             arrival = now;
         quit = interrupted && !closing;
         if (!quit && !net->slot && now - start > 10 * SDL_NS_PER_SECOND) {
-            fprintf(stderr, "Stream connection timed out on UDP %u.\n", o->port);
+            log_write(LOG_ERROR, "Stream connection timed out on UDP %u.", o->port);
             return false;
         }
         player.accepted = state->accepted;
@@ -281,7 +286,7 @@ static bool stream_client(const Options *o, Net *net, View *view) {
             if (finished)
                 pending.sent = state->sample;
             if (!view_stream(view, cache, &pending, player.cursor, &stats)) {
-                SDL_Log("Stream draw failed: %s", SDL_GetError());
+                log_write(LOG_ERROR, "Stream draw failed: %s", SDL_GetError());
                 return false;
             }
             draw = target + 1;
@@ -289,10 +294,10 @@ static bool stream_client(const Options *o, Net *net, View *view) {
         SDL_Delay(1);
     }
     if (player.accepted < player.sent)
-        fprintf(stderr, "Session ended with %u unconfirmed edits.\n",
-                player.sent - player.accepted);
-    printf("tick=%" PRIu64 " stream rx=%" PRIu64 " tx=%" PRIu64 " actions=%u\n", state->frame.tick,
-           net->received, net->bytes, player.accepted);
+        log_write(LOG_WARN, "Session ended with %u unconfirmed edits.",
+                  player.sent - player.accepted);
+    log_write(LOG_INFO, "tick=%" PRIu64 " stream rx=%" PRIu64 " tx=%" PRIu64 " actions=%u",
+              state->frame.tick, net->received, net->bytes, player.accepted);
     return true;
 }
 
@@ -361,8 +366,8 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             ++steps;
             if (o->replay) {
                 if (!session_load(s, file, &quit)) {
-                    fprintf(stderr, "%s: invalid or incomplete replay after tick %" PRIu64 "\n",
-                            o->replay, s->verified);
+                    log_write(LOG_ERROR, "%s: invalid or incomplete replay after tick %" PRIu64,
+                              o->replay, s->verified);
                     return false;
                 }
             } else {
@@ -372,7 +377,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
                     return false;
                 if (!(o->record ? session_record(s, file) : session_seal(s))) {
                     if (o->record && ferror(file))
-                        perror(o->record);
+                        log_write(LOG_ERROR, "%s: %s", o->record, strerror(errno));
                     return false;
                 }
                 if (!script)
@@ -423,7 +428,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             const Snapshot *displayed = session_view(s, finished ? UINT64_MAX : s->verified);
             stats.focus = s->regions ? -1 : session_focus(displayed, stats.slot);
             if (!view_draw(view, displayed, player.cursor, &stats)) {
-                SDL_Log("Draw failed: %s", SDL_GetError());
+                log_write(LOG_ERROR, "Draw failed: %s", SDL_GetError());
                 return false;
             }
             draw = target + 1;
@@ -432,10 +437,10 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             SDL_Delay(1);
     }
     if (player.accepted < player.sent)
-        fprintf(stderr, "Session ended with %u unconfirmed edits.\n",
-                player.sent - player.accepted);
+        log_write(LOG_WARN, "Session ended with %u unconfirmed edits.",
+                  player.sent - player.accepted);
     if (o->record && !session_finish(file)) {
-        perror(o->record);
+        log_write(LOG_ERROR, "%s: %s", o->record, strerror(errno));
         return false;
     }
     if (net->host) {
@@ -449,40 +454,47 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
         }
     }
     if (s->world.rigid) {
-        printf("%s", scene);
+        char trace_field[sizeof " trace=" + 16] = "";
         if (stats.hash_state)
-            printf(" trace=%016" PRIx64, trace);
-        printf(" ejected=%" PRIu64 " landed=%" PRIu64 " spills=%" PRIu64 " builds=%" PRIu64
-               " collider_ms=%.3f solver_ms=%.3f\n",
-               ejected, landed, spills, profile.builds, profile.build_ms, profile.step_ms);
+            snprintf(trace_field, sizeof trace_field, " trace=%016" PRIx64, trace);
+        log_write(LOG_INFO,
+                  "%s%s ejected=%" PRIu64 " landed=%" PRIu64 " spills=%" PRIu64 " builds=%" PRIu64
+                  " collider_ms=%.3f solver_ms=%.3f",
+                  scene, trace_field, ejected, landed, spills, profile.builds, profile.build_ms,
+                  profile.step_ms);
     }
     if (costs && costs->count) {
-        printf("grace_room_ticks=%" PRIu64 " grace_us=%" PRIu64 " crossings=%" PRIu64
-               " loaded=%" PRIu64 " stored=%" PRIu64 " sleeping_tiles=%" PRIu64 "\n",
-               costs->abandoned, costs->grace_ns / 1000, costs->crossings, costs->loaded,
-               costs->stored, costs->sleeping);
-        printf("regions ticks=%" PRIu64 " mean_us=%" PRIu64
-               " p50_us=%u p95_us=%u p99_us=%u max_us=%" PRIu64 " changed=%" PRIu64
-               " tested=%" PRIu64 " colliders=%" PRIu64 " ejected=%" PRIu64 " landed=%" PRIu64
-               " spills=%" PRIu64 "\n",
-               costs->count, costs->total / costs->count, percentile(costs, 50),
-               percentile(costs, 95), percentile(costs, 99), costs->max, costs->changed,
-               costs->tested, costs->colliders, costs->ejected, costs->landed, costs->spills);
+        log_write(LOG_INFO,
+                  "grace_room_ticks=%" PRIu64 " grace_us=%" PRIu64 " crossings=%" PRIu64
+                  " loaded=%" PRIu64 " stored=%" PRIu64 " sleeping_tiles=%" PRIu64,
+                  costs->abandoned, costs->grace_ns / 1000, costs->crossings, costs->loaded,
+                  costs->stored, costs->sleeping);
+        log_write(LOG_INFO,
+                  "regions ticks=%" PRIu64 " mean_us=%" PRIu64
+                  " p50_us=%u p95_us=%u p99_us=%u max_us=%" PRIu64 " changed=%" PRIu64
+                  " tested=%" PRIu64 " colliders=%" PRIu64 " ejected=%" PRIu64 " landed=%" PRIu64
+                  " spills=%" PRIu64,
+                  costs->count, costs->total / costs->count, percentile(costs, 50),
+                  percentile(costs, 95), percentile(costs, 99), costs->max, costs->changed,
+                  costs->tested, costs->colliders, costs->ejected, costs->landed, costs->spills);
     }
-    printf("tick=%" PRIu64, s->verified);
+    char digest_field[sizeof " digest=" + 16] = "";
     if (stats.hash_state)
-        printf(" digest=%016" PRIx64, s->world.digest);
-    printf(" dropped=%" PRIu64 " tx=%" PRIu64 " actions=%u\n", net->dropped, net->bytes,
-           player.accepted);
+        snprintf(digest_field, sizeof digest_field, " digest=%016" PRIx64, s->world.digest);
+    log_write(LOG_INFO, "tick=%" PRIu64 "%s dropped=%" PRIu64 " tx=%" PRIu64 " actions=%u",
+              s->verified, digest_field, net->dropped, net->bytes, player.accepted);
     return true;
 }
 
-static void usage(FILE *file) {
+static void usage(void) {
     fputs(
         "Usage: pixelfall [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
         "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
-        "\nWith no arguments or just --slow-chunks, host or join the local world on\n"
+        "  [--log-level LEVEL]\n"
+        "\nBy default, host or join the local world on\n"
         "UDP 24680 (PIXELFALL_PORT). All network games stream local views.\n\n"
+        "  --log-level  Set minimum severity (debug, info, warn, error, off).\n"
+        "               Overrides PIXELFALL_LOG_LEVEL (default info).\n"
         "  --slow-chunks  Simulate 3-4 second tile loads when hosting or playing solo.\n"
         "  --solo       Play an independent room.\n"
         "  --beam       Start with a beam over the tank. Network hosts wait for a peer.\n"
@@ -506,23 +518,31 @@ static void usage(FILE *file) {
         "  Hold Shift with Beam for a box. Hold Ctrl to place props in the background.\n"
         "  Use Grab or hold middle mouse to drag a prop or player. Release to throw.\n"
         "  M toggles the minimap, F3 toggles metrics, Esc quits.\n",
-        file);
+        stdout);
 }
 
 int main(int argc, char **argv) {
     if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-        usage(stdout);
+        usage();
         return EXIT_SUCCESS;
     }
     Options options = {0};
-    if (!parse(&options, argc, argv)) {
-        usage(stderr);
+    const char *error = parse(&options, argc, argv);
+    if (!log_set_level(options.log_level ? options.log_level : getenv("PIXELFALL_LOG_LEVEL"))) {
+        log_write(LOG_ERROR, "Log level must be debug, info, warn, error or off.");
         return EXIT_FAILURE;
     }
+    if (error) {
+        log_write(LOG_ERROR, "%s", error);
+        return EXIT_FAILURE;
+    }
+    log_write(LOG_DEBUG,
+              "Session settings: headless=%d tick_limit=%" PRIu64 " port=%u automatic=%d",
+              options.headless, options.ticks, options.port, options.automatic);
     struct sigaction action = {.sa_handler = interrupt, .sa_flags = SA_RESTART};
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGINT, &action, NULL) < 0) {
-        perror("Cannot handle Ctrl+C");
+        log_write(LOG_ERROR, "Cannot handle Ctrl+C: %s", strerror(errno));
         return EXIT_FAILURE;
     }
     Session *s = NULL;
@@ -540,7 +560,7 @@ int main(int argc, char **argv) {
     // Bind first. Automatic loopback sharing discovers its role here.
     if (options.port &&
         !net_open(&net, options.ip, options.port, options.loss, options.automatic, script)) {
-        fprintf(stderr, "Cannot open ENet on port %u\n", options.port);
+        log_write(LOG_ERROR, "Cannot open ENet on port %u", options.port);
         goto done;
     }
     if (!options.headless) {
@@ -552,8 +572,8 @@ int main(int argc, char **argv) {
     }
     if (net.server) {
         net.join_limit = options.ticks;
-        fprintf(stderr, "Joining %s on UDP %u\n", options.ip ? options.ip : "127.0.0.1",
-                options.port);
+        log_write(LOG_INFO, "Joining %s on UDP %u", options.ip ? options.ip : "127.0.0.1",
+                  options.port);
         ok = stream_client(&options, &net, view);
         if (ok)
             net_leave(&net, CLOSE_TIMEOUT_MS);
@@ -561,7 +581,7 @@ int main(int argc, char **argv) {
     }
     s = malloc(sizeof *s);
     if (!s) {
-        perror("Cannot allocate session");
+        log_write(LOG_ERROR, "Cannot allocate session: %s", strerror(errno));
         goto done;
     }
     // Region streams rasterize each viewer's crop separately.
@@ -569,7 +589,7 @@ int main(int argc, char **argv) {
     LoadMode mode = options.slow_chunks ? SLOW_CHUNKS : ON_DEMAND;
     bool hash_state = options.record || options.beam_test;
     if (!session_init_room(s, ROOM_SEED, headless, mode, hash_state)) {
-        fprintf(stderr, "Cannot start map worker\n");
+        log_write(LOG_ERROR, "Cannot start map worker");
         goto done;
     }
     s->poll_map = true;
@@ -580,7 +600,7 @@ int main(int argc, char **argv) {
         regions_configure(s, false, observe, costs);
     }
     if (options.beam && !session_beam(s)) {
-        fprintf(stderr, "Cannot initialize beam scene\n");
+        log_write(LOG_ERROR, "Cannot initialize beam scene");
         goto done;
     }
     if (!options.route && !options.replay && !options.beam_test && !frontier_open(s))
@@ -589,34 +609,35 @@ int main(int argc, char **argv) {
         const char *path = options.record ? options.record : options.replay;
         file = fopen(path, options.record ? "wb" : "rb");
         if (!file) {
-            perror(path);
+            log_write(LOG_ERROR, "%s: %s", path, strerror(errno));
             goto done;
         }
         if (!session_header(s, file, options.record != NULL)) {
             if (ferror(file))
-                perror(path);
+                log_write(LOG_ERROR, "%s: %s", path, strerror(errno));
             else
-                fprintf(stderr, "%s: invalid or incompatible recording header\n", path);
+                log_write(LOG_ERROR, "%s: invalid or incompatible recording header", path);
             goto done;
         }
     }
     if (options.port) {
-        fprintf(stderr, "Listening on UDP %u\n", options.port);
+        log_write(LOG_INFO, "Listening on UDP %u", options.port);
         if (options.beam)
-            fprintf(stderr, "Waiting for a peer%s\n",
-                    options.beam_test ? " using --beam-test" : "");
+            log_write(LOG_INFO, "Waiting for a peer%s",
+                      options.beam_test ? " using --beam-test" : "");
     }
     ok = loop(&options, s, &net, view, file, costs);
 done:
     if (file && fclose(file)) {
-        perror(options.record ? options.record : options.replay);
+        log_write(LOG_ERROR, "%s: %s", options.record ? options.record : options.replay,
+                  strerror(errno));
         ok = false;
     }
     if (!ok)
-        fprintf(stderr, "Session failed at tick %" PRIu64 "\n",
-                s          ? s->world.tick
-                : net.view ? net.view->state.frame.tick
-                           : 0);
+        log_write(LOG_ERROR, "Session failed at tick %" PRIu64,
+                  s          ? s->world.tick
+                  : net.view ? net.view->state.frame.tick
+                             : 0);
     if (view)
         view_close(view);
     if (net.host)

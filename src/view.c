@@ -1,4 +1,5 @@
 #include "view.h"
+#include "log.h"
 #include "minimap.h"
 #include "motion.h"
 #include "player.h"
@@ -265,7 +266,7 @@ View *view_open(const TextureCatalog *textures, TextureSet *wanted) {
     }
     VkPhysicalDeviceProperties properties;
     vkGetPhysicalDeviceProperties(device, &properties);
-    SDL_Log("Vulkan device: %s", properties.deviceName);
+    log_write(LOG_INFO, "Vulkan device: %s", properties.deviceName);
     // Allocate once and stream only the active subrectangle on each draw.
     v->texture = SDL_CreateTexture(v->renderer, SDL_PIXELFORMAT_XRGB8888,
                                    SDL_TEXTUREACCESS_STREAMING, VIEW_MAX_W, VIEW_MAX_H);
@@ -286,7 +287,7 @@ View *view_open(const TextureCatalog *textures, TextureSet *wanted) {
         v->sky_tint[row] = sky_color(row - SKY_ORIGIN);
     return v;
 fail:
-    SDL_Log("View: %s", SDL_GetError());
+    log_write(LOG_ERROR, "View: %s", SDL_GetError());
     view_close(v);
     return NULL;
 }
@@ -542,7 +543,7 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
         goto fail;
     return true;
 fail:
-    SDL_Log("Pointer update failed: %s", SDL_GetError());
+    log_write(LOG_ERROR, "Pointer update failed: %s", SDL_GetError());
     return false;
 }
 

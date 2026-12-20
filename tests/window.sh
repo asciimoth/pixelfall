@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export PIXELFALL_LOG_LEVEL=info
+
 export SDL_VIDEO_DRIVER=x11
 export VK_DRIVER_FILES="${LAVAPIPE_ICD:?Enter nix develop first}"
 export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
@@ -311,12 +313,12 @@ grep -Eq 'actions=[1-9][0-9]*$' build/late-prop.log
 late=
 grep -q 'actions=4$' "$log"
 grep -q 'actions=19$' build/join.log
-grep -q '^room ejected=' "$log"
-grep -Eq '^Joined as player 3 at tick [1-9]' build/late-prop.log
-result=$(awk '/^tick=[0-9]+ dropped=/ { print $1 }' "$log")
+grep -q ' INFO room ejected=' "$log"
+grep -Eq ' INFO Joined as player 3 at tick [1-9]' build/late-prop.log
+result=$(awk '/ INFO tick=[0-9]+ dropped=/ { print $3 }' "$log")
 test -n "$result"
 for client in build/join.log build/late-prop.log; do
-    grep -Eq "^$result stream rx=[1-9]" "$client"
+    grep -Eq " INFO $result stream rx=[1-9]" "$client"
 done
 if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log" build/join.log; then
     exit 1
@@ -383,7 +385,7 @@ room_frame "$pid" "$window" build/boat.png '
     p{1022+dx,178+dy}.r > 0.6 && p{1022+dx,178+dy}.g < 0.55 &&
     p{1068+dx,178+dy}.r < 0.55'
 wait "$pid"
-result=$(awk -v end="tick=$demo_ticks" '$1 == end {print $1, $2}' "$log")
+result=$(awk -v end="tick=$demo_ticks" '$3 == end {print $3, $4}' "$log")
 test -n "$result"
 # Six manual actions must leave both scheduled demo cuts intact.
 grep -q 'actions=8$' "$log"
@@ -502,8 +504,8 @@ wait_for_frame "$peer" "$joined" build/slow-loaded.png '
 xdotool windowraise "$window"
 wait_for_frame "$pid" "$window" build/slow-map-loaded.png '
     p{1046,166}.r > 0.95 && p{1046,166}.b < 0.45 && p{1210,156}.g < 0.15'
-grep -q "^Listening on UDP $PIXELFALL_PORT" "$log"
-grep -q '^Joined as player 2 .* (stream)' "$peer_log"
+grep -q " INFO Listening on UDP $PIXELFALL_PORT" "$log"
+grep -q ' INFO Joined as player 2 .* (stream)' "$peer_log"
 # Interrupt a held paint stroke. Its final stamp must reach the host before leaving.
 xdotool windowraise "$joined" windowfocus "$joined"
 xdotool mousemove --window "$joined" 254 554 mousedown 1 mousemove --window "$joined" 280 554
@@ -513,24 +515,25 @@ wait "$peer"
 xdotool mouseup 1
 grep -q 'actions=2$' "$peer_log"
 for _ in {1..50}; do
-    if grep -q '^Player 2 disconnected' "$log"; then break; fi
+    if grep -q ' INFO Player 2 disconnected' "$log"; then break; fi
     sleep 0.02
 done
-grep -q '^Player 2 disconnected' "$log"
+grep -q ' INFO Player 2 disconnected' "$log"
 
 peer_log=build/slow-rejoin.log
-"$1" >"$peer_log" 2>&1 &
+# Changing the log level alone still joins the local room.
+"$1" --log-level debug >"$peer_log" 2>&1 &
 peer=$!
 for _ in {1..50}; do
-    if grep -q '^Joined as player 2 ' "$peer_log"; then break; fi
+    if grep -q ' INFO Joined as player 2 ' "$peer_log"; then break; fi
     sleep 0.1
 done
-grep -q '^Joined as player 2 ' "$peer_log"
+grep -q ' INFO Joined as player 2 ' "$peer_log"
 xdotool windowfocus "$window" key Escape
 wait "$pid"
 wait "$peer"
-result=$(awk '/^tick=/ { print $1 }' "$log")
-grep -Eq "^$result stream rx=[1-9]" "$peer_log"
+result=$(awk '/ INFO tick=/ { print $3 }' "$log")
+grep -Eq " INFO $result stream rx=[1-9]" "$peer_log"
 if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log" build/slow-join.log "$peer_log"; then
     exit 1
 fi

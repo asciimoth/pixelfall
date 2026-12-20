@@ -1,4 +1,5 @@
 #include "session.h"
+#include "log.h"
 #include "checkpoint.h"
 #include "frontier.h"
 #include "regions.h"
@@ -419,20 +420,20 @@ bool session_load(Session *s, FILE *file, bool *done) {
         return false;
     for (int i = 0; i < TILES; ++i) {
         if (s->world.tile_hashes[i] != frame_get(hashes + i * 8, 8)) {
-            fprintf(stderr, "First differing tile (%d,%d), material/lifetime at tick %" PRIu64 "\n",
-                    i % COLS, i / COLS, frame.tick);
+            log_write(LOG_ERROR, "First differing tile (%d,%d), material/lifetime at tick %" PRIu64,
+                      i % COLS, i / COLS, frame.tick);
             return false;
         }
     }
     uint64_t expected = frame_get(data + 1 + frame_size, 8);
     if (expected != s->world.digest) {
-        fprintf(stderr,
-                "Digest mismatch at tick %" PRIu64 " expected %016" PRIx64 " got %016" PRIx64 "\n",
-                frame.tick, expected, s->world.digest);
-        fprintf(stderr, "Sealed frame ");
-        for (size_t i = 1; i <= frame_size; ++i)
-            fprintf(stderr, "%02x", data[i]);
-        fputc('\n', stderr);
+        log_write(LOG_ERROR,
+                  "Digest mismatch at tick %" PRIu64 " expected %016" PRIx64 " got %016" PRIx64,
+                  frame.tick, expected, s->world.digest);
+        char hex[2 * FRAME_BYTES + 1];
+        for (size_t i = 0; i < frame_size; ++i)
+            snprintf(hex + 2 * i, 3, "%02x", data[1 + i]);
+        log_write(LOG_ERROR, "Sealed frame %s", hex);
         return false;
     }
     publish(s, frame.slots);

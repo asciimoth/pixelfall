@@ -41,15 +41,23 @@ window hosts on `127.0.0.1:24680`. Up to four more windows can join. Closing the
 host ends the session for everyone. Set `PIXELFALL_PORT` in each terminal to use
 a different local port.
 
-Automatic sharing applies when you pass no arguments or just `--slow-chunks`.
-Use `make run ARGS="--solo"` for an independent room. You can combine `--solo`
-with options such as `--record` and `--demo`. Run `build/pixelfall --help` for
-all options.
+Automatic sharing applies when you pass no arguments or only logging and
+`--slow-chunks` options. Use `make run ARGS="--solo"` for an independent room.
+You can combine `--solo` with options such as `--record` and `--demo`. Run
+`build/pixelfall --help` for all options.
 
 Pass Pixelfall options through `ARGS`. For example,
 `make run ARGS="--host 24680"` starts a host and
 `make run ARGS="--headless --demo --ticks 120"` runs a short simulation without
 a window.
+
+Pixelfall writes logs to stdout. Each line starts with a UTC timestamp and a
+severity, for example `2026-12-20T10:30:00.123Z INFO Listening on UDP 24680`.
+Use `make run ARGS="--log-level warn"` to show only warnings and errors. The
+levels in increasing severity are `debug`, `info` (default), `warn` and `error`.
+Use `off` to silence logs. Set `PIXELFALL_LOG_LEVEL` for a default across runs.
+`--log-level` takes precedence. Session totals and replay digests appear at
+`info`.
 
 The arrow marks your player. You start on the wooden gate and float up to the
 surface. Use **A** and **D** to accelerate, **W** to jump from land or water,

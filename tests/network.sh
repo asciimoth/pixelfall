@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export PIXELFALL_LOG_LEVEL=info
+
 port=$((20000 + RANDOM))
 dir=build/network
 mkdir -p "$dir"
@@ -24,10 +26,19 @@ game=$1
 relay=$2
 check_replay=$3
 "$game" --help | grep -q -- '--beam-test'
-if "$game" --beam-test --demo --headless --ticks 1 >"$dir/conflict.log" 2>&1; then
+PIXELFALL_LOG_LEVEL=warn "$game" --headless --ticks 1 >"$dir/quiet.log"
+test ! -s "$dir/quiet.log"
+PIXELFALL_LOG_LEVEL=off "$game" --log-level debug --headless --ticks 1 >"$dir/debug.log"
+grep -q ' DEBUG Session settings' "$dir/debug.log"
+grep -q ' INFO tick=1 ' "$dir/debug.log"
+if "$game" --log-level invalid --headless --ticks 1 >"$dir/invalid.log"; then
     exit 1
 fi
-grep -q 'cannot use --demo' "$dir/conflict.log"
+grep -q ' ERROR Log level' "$dir/invalid.log"
+if "$game" --beam-test --demo --headless --ticks 1 >"$dir/conflict.log"; then
+    exit 1
+fi
+grep -q ' ERROR .*cannot use --demo' "$dir/conflict.log"
 
 wait_log() {
     for _ in {1..100}; do
@@ -38,7 +49,7 @@ wait_log() {
 }
 
 wait_listening() {
-    wait_log '^Listening on UDP ' "$1"
+    wait_log 'Listening on UDP ' "$1"
 }
 
 start_host() {
@@ -60,12 +71,12 @@ wait_players() {
 
 check_past_tick() {
     grep -q 'past requested tick 1' "$1"
-    grep -q '^Session failed at tick 0$' "$1"
-    if grep -q '^Joined as player ' "$1"; then exit 1; fi
+    grep -q ' ERROR Session failed at tick 0$' "$1"
+    if grep -q ' INFO Joined as player ' "$1"; then exit 1; fi
 }
 
 check_stream() {
-    grep -Eq "^tick=$2 stream rx=[1-9][0-9]* tx=[1-9][0-9]* actions=$3$" "$1"
+    grep -Eq " INFO tick=$2 stream rx=[1-9][0-9]* tx=[1-9][0-9]* actions=$3$" "$1"
     if grep -q 'unconfirmed edits' "$1"; then exit 1; fi
 }
 
@@ -89,19 +100,19 @@ host_pid=${pids[0]}
 "$game" --headless --join 127.0.0.1 "$port" >"$dir/interrupt-peer.log" 2>&1 &
 peer_pid=$!
 pids+=("$peer_pid")
-wait_log '^Joined as player 2 ' "$dir/interrupt-peer.log"
+wait_log ' INFO Joined as player 2 ' "$dir/interrupt-peer.log"
 kill -INT "$peer_pid"
 wait "$peer_pid"
 pids=("$host_pid")
-grep -Eq '^tick=[0-9]+ stream ' "$dir/interrupt-peer.log"
-wait_log '^Player 2 disconnected ' "$dir/interrupt.log"
+grep -Eq ' INFO tick=[0-9]+ stream ' "$dir/interrupt-peer.log"
+wait_log ' INFO Player 2 disconnected ' "$dir/interrupt.log"
 "$game" --headless --join 127.0.0.1 "$port" >"$dir/interrupt-rejoin.log" 2>&1 &
 pids+=("$!")
-wait_log '^Joined as player 2 ' "$dir/interrupt-rejoin.log"
+wait_log ' INFO Joined as player 2 ' "$dir/interrupt-rejoin.log"
 kill -INT "$host_pid"
 wait_players
 "$game" --headless --replay "$dir/interrupt.pfr" >"$dir/interrupt-replay.log"
-result=$(awk '/^tick=/ {print $1, $2}' "$dir/interrupt.log")
+result=$(awk '/ INFO tick=/ {print $3, $4}' "$dir/interrupt.log")
 test -n "$result"
 grep -Fq "$result " "$dir/interrupt-replay.log"
 tick=${result%% *}
@@ -116,7 +127,7 @@ for i in {1..4}; do
 done
 wait_players
 "$game" --headless --replay "$dir/game.pfr" >"$dir/replay.log"
-result=$(awk '/^tick=149 / {print $1, $2}' "$dir/host.log")
+result=$(awk '/ INFO tick=149 / {print $3, $4}' "$dir/host.log")
 test -n "$result"
 grep -Eq 'dropped=[1-9]' "$dir/host.log"
 for i in {1..4}; do
@@ -156,9 +167,9 @@ stop_relays
 "$game" --headless --replay "$dir/wifi.pfr" >"$dir/wifi-replay.log"
 "$check_replay" "$dir/wifi.pfr"
 for name in wifi wifi-replay; do
-    grep -q '^room trace=' "$dir/$name.log"
+    grep -q ' INFO room trace=' "$dir/$name.log"
 done
-result=$(awk '/^tick=240 / {print $1, $2}' "$dir/wifi.log")
+result=$(awk '/ INFO tick=240 / {print $3, $4}' "$dir/wifi.log")
 test -n "$result"
 grep -Fq "$result " "$dir/wifi-replay.log"
 # The second demo stamp at 3 s falls inside the 250 ms blackout.
@@ -214,12 +225,12 @@ wait_players
 stop_relays
 "$game" --headless --replay "$dir/beam.pfr" >"$dir/beam-replay.log" 2>&1
 for name in beam beam-replay; do
-    grep -Eq '^beam trace=[0-9a-f]+ ejected=[1-9][0-9]* landed=[1-9]' "$dir/$name.log"
-    grep -q '^tick=810 ' "$dir/$name.log"
-    awk '/^beam / {print $2,$3,$4,$5,$6} /^tick=/ {print $1,$2}' "$dir/$name.log" >"$dir/$name.trace"
+    grep -Eq ' INFO beam trace=[0-9a-f]+ ejected=[1-9][0-9]* landed=[1-9]' "$dir/$name.log"
+    grep -q ' INFO tick=810 ' "$dir/$name.log"
+    awk '/ INFO beam / {print $4,$5,$6,$7,$8} / INFO tick=/ {print $3,$4}' "$dir/$name.log" >"$dir/$name.trace"
 done
-grep -q '^Joined as player 2 at tick 0 ' "$dir/beam-peer.log"
-awk '/^Joined as player / && $7 >= 700 {ok = 1} END {exit !ok}' "$dir/beam-late.log"
+grep -q ' INFO Joined as player 2 at tick 0 ' "$dir/beam-peer.log"
+awk '/ INFO Joined as player / && $9 >= 700 {ok = 1} END {exit !ok}' "$dir/beam-late.log"
 for name in beam-peer stalled beam-late; do
     check_stream "$dir/$name.log" 810 0
 done
@@ -239,16 +250,16 @@ start_host stream 245 --loss-test --demo --record "$dir/stream.pfr"
 start_peer stream-wifi --demo 20 5 10 --disrupt
 sleep 0.3
 "$game" --headless --join 127.0.0.1 "$port" --ticks 89 >"$dir/stream-stop.log" 2>&1
-grep -q '^tick=89 stream ' "$dir/stream-stop.log"
+grep -q ' INFO tick=89 stream ' "$dir/stream-stop.log"
 if "$game" --headless --join 127.0.0.1 "$port" --ticks 1 >"$dir/stream-past.log" 2>&1; then
     exit 1
 fi
 check_past_tick "$dir/stream-past.log"
 wait_players
 stop_relays
-grep -Eq '^tick=245 stream rx=[1-9][0-9]* .* actions=2$' "$dir/stream-wifi.log"
+grep -Eq ' INFO tick=245 stream rx=[1-9][0-9]* .* actions=2$' "$dir/stream-wifi.log"
 grep -Eq '^down .* burst=6 outage=[1-9]' "$dir/stream-wifi-link.log"
 "$game" --headless --replay "$dir/stream.pfr" >"$dir/stream-replay.log"
-result=$(awk '/^tick=245 / {print $1, $2}' "$dir/stream.log")
+result=$(awk '/ INFO tick=245 / {print $3, $4}' "$dir/stream.log")
 test -n "$result"
 grep -Fq "$result " "$dir/stream-replay.log"

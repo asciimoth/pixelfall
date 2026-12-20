@@ -1,4 +1,5 @@
 #include "rigid.h"
+#include "log.h"
 #include "builtin.h"
 #include "map.h"
 #include "particle.h"
@@ -9,7 +10,6 @@
 #include <box2d/box2d.h>
 #include <limits.h>
 #include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1226,7 +1226,7 @@ static bool fits(const World *w, PropShape shape) {
 // The coverage map stores 1 + index * PIXELS + local in a signed int.
 static bool reserve_pieces(Rigid *r, int extra) {
     if (extra > INT_MAX / PIXELS - r->state.count || (unsigned)extra > UINT_MAX - r->state.next) {
-        fprintf(stderr, "Rigid piece index or ID range exhausted\n");
+        log_write(LOG_ERROR, "Rigid piece index or ID range exhausted");
         return false;
     }
     int needed = r->state.count + extra;
@@ -1238,12 +1238,12 @@ static bool reserve_pieces(Rigid *r, int extra) {
     if (capacity > INT_MAX / PIXELS)
         capacity = INT_MAX / PIXELS;
     if ((size_t)capacity > SIZE_MAX / sizeof *r->pieces) {
-        fprintf(stderr, "Rigid piece allocation exceeds address space\n");
+        log_write(LOG_ERROR, "Rigid piece allocation exceeds address space");
         return false;
     }
     Piece **pieces = realloc(r->pieces, (size_t)capacity * sizeof *pieces);
     if (!pieces) {
-        fprintf(stderr, "Cannot allocate storage for %d rigid pieces\n", capacity);
+        log_write(LOG_ERROR, "Cannot allocate storage for %d rigid pieces", capacity);
         return false;
     }
     r->pieces = pieces;
@@ -2222,7 +2222,7 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
     for (int i = 0; i < count; ++i) {
         KickSpray spray = loose[i];
         if (!particle_eject(w, &w->rigid->state.drops, spray.x, spray.y, spray.launch)) {
-            fprintf(stderr, "Cannot kick loose material into the particle queue\n");
+            log_write(LOG_ERROR, "Cannot kick loose material into the particle queue");
             return false;
         }
     }
@@ -2310,7 +2310,7 @@ static bool contacts(World *w, bool collect_hits) {
         if (!b2Body_IsEnabled(p->body))
             continue;
         if (b2Body_GetContactCapacity(p->body) > CONTACTS) {
-            fprintf(stderr, "Rigid piece %u exceeded %d contact candidates\n", p->id, CONTACTS);
+            log_write(LOG_ERROR, "Rigid piece %u exceeded %d contact candidates", p->id, CONTACTS);
             return false;
         }
         if (!collect_hits && !hash_state)
@@ -3051,7 +3051,7 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
     }
     stamp(w, FINAL_POSE);
     if (!displace(w)) {
-        fprintf(stderr, "Cannot displace material with %d airborne particles\n", s->drops.count);
+        log_write(LOG_ERROR, "Cannot displace material with %d airborne particles", s->drops.count);
         return false;
     }
     particle_step(w, &s->drops, existing);

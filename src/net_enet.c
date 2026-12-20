@@ -1,4 +1,5 @@
 #include "net_enet.h"
+#include "log.h"
 #include "builtin.h"
 #include "frontier.h"
 #include "regions.h"
@@ -492,7 +493,7 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
         net->delivery[slot].idle = false;
     ++net->outstanding[slot];
     if (initial)
-        fprintf(stderr, "Player %d joined (stream)\n", slot + 1);
+        log_write(LOG_INFO, "Player %d joined (stream)", slot + 1);
     return true;
 }
 
@@ -513,15 +514,15 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
     size_t size = ZSTD_decompress(net->raw, STREAM_BYTES, data + 1, n - 1);
     StreamLimits limits = {net->join_limit, net->samples[slot], net->sent_action};
     if (ZSTD_isError(size) || !stream_read(view, slot, limits, net->raw, size)) {
-        fprintf(stderr, "Invalid streamed view after tick %" PRIu64 "\n", view->state.frame.tick);
+        log_write(LOG_ERROR, "Invalid streamed view after tick %" PRIu64, view->state.frame.tick);
         return false;
     }
     if (!net->slot) {
         // The interactive stencil is the only guaranteed off-map preload.
         if (!net->script)
             texture_mark(&net->sent[0], TEXTURE_SPRAY);
-        fprintf(stderr, "Joined as player %d at tick %" PRIu64 " (stream)\n", slot + 1,
-                view->state.frame.tick);
+        log_write(LOG_INFO, "Joined as player %d at tick %" PRIu64 " (stream)", slot + 1,
+                  view->state.frame.tick);
     }
     net->slot = slot;
     net->received += n;
@@ -553,7 +554,7 @@ void net_broadcast(Net *net, Session *s) {
             continue;
         }
         if (!send_window(net, s, i, false)) {
-            fprintf(stderr, "Cannot send view to player %d\n", i + 1);
+            log_write(LOG_WARN, "Cannot send view to player %d", i + 1);
             release_slot(net, s, i);
             enet_peer_disconnect_now(&net->host->peers[i - 1], NO_VIEW);
         }
@@ -680,18 +681,18 @@ bool net_pump(Net *net, Session *s) {
         } else if (ev.type == ENET_EVENT_TYPE_DISCONNECT) {
             if (net->server) {
                 if (ev.data == PAST_TICK) {
-                    fprintf(stderr, "Host is past requested tick %" PRIu64 "\n", net->join_limit);
+                    log_write(LOG_ERROR, "Host is past requested tick %" PRIu64, net->join_limit);
                     return false;
                 }
                 const char *reason = ev.data == BAD_VERSION  ? "Incompatible protocol or room"
                                      : ev.data == NO_VIEW    ? "Host could not send a view"
                                      : ev.data == BAD_PACKET ? "Invalid input"
                                                              : "Host disconnected";
-                fprintf(stderr, "%s.\n", reason);
+                log_write(LOG_ERROR, "%s.", reason);
                 return false;
             }
             if (net->streams[slot] && net->streams[slot]->view.state.cached.right)
-                fprintf(stderr, "Player %d disconnected (stream)\n", slot + 1);
+                log_write(LOG_INFO, "Player %d disconnected (stream)", slot + 1);
             release_slot(net, s, slot);
         } else if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
             ENetPacket *p = ev.packet;
@@ -714,7 +715,7 @@ bool net_pump(Net *net, Session *s) {
         for (int slot = 1; slot < PLAYERS; ++slot)
             if (net->streams[slot] && net->streams[slot]->view.state.cached.right &&
                 !deliver_textures(net, slot, &cache)) {
-                fprintf(stderr, "Cannot send texture to player %d\n", slot + 1);
+                log_write(LOG_WARN, "Cannot send texture to player %d", slot + 1);
                 release_slot(net, s, slot);
                 enet_peer_disconnect_now(&net->host->peers[slot - 1], NO_VIEW);
             }
