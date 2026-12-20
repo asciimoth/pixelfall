@@ -16,42 +16,47 @@ directory.
 
 ## Settings
 
-Return a table from `main.lua` as in the [demo](demo/main.lua).
+The global `game` table provides settings and engine functions during startup.
+It is available in `main.lua` and the modules it loads. Assign settings as in
+the [demo](demo/main.lua).
 
 ```lua
-return {
-    title = "Pixelfall",
-    seed = 57017,
-}
+game.title = "Pixelfall"
+game.seed = 57017
 ```
 
-Both fields are optional. Returning `nil` or omitting the return uses the
-defaults.
+Both settings are optional. Pixelfall uses the final value of each setting. Omit
+a setting or assign `nil` to use its default.
 
-- `title` sets the local window title. Supply a string of 1 to 255 bytes without
-  a zero byte. The default is `"Pixelfall"`.
-- `seed` sets the default seed for a new world. Supply a nonnegative integer
-  below 2^53 or a decimal string from `"0"` through `"18446744073709551615"` for
-  the full unsigned 64-bit range. The `--seed` option takes precedence. If both
-  are absent, Pixelfall picks a random seed. Joining clients use the host's
-  world and replays use the recorded seed.
+- `game.title` sets the local window title. Supply a string of 1 to 255 bytes
+  without a zero byte. The default is `"Pixelfall"`.
+- `game.seed` sets the default seed for a new world. Supply a nonnegative
+  integer below 2^53 or a decimal string from `"0"` through
+  `"18446744073709551615"` for the full unsigned 64-bit range. The `--seed`
+  option takes precedence. If both are absent, Pixelfall picks a random seed.
+  Joining clients use the host's world and replays use the recorded seed.
 
-A missing `main.lua`, an uncaught Lua error, an invalid return value or an
-unknown setting stops startup. Pixelfall logs the error.
+To use a value returned by a module, assign it on `game`, for example
+`game.seed = require("settings").seed`.
+
+Assigning an unknown field on `game` or assigning to `game.log` raises a Lua
+error at the assignment. A missing `main.lua`, an uncaught Lua error, an invalid
+setting value or a non-`nil` return from `main.lua` stops startup. Pixelfall
+logs the error.
 
 ## Logging
 
-`pixelfall.log(level, value, ...)`
+`game.log(level, value, ...)`
 
 Write one line to the local engine log during startup. Pass a case-insensitive
 level (`debug`, `info`, `warn` or `error`) and one or more Lua values. The
 engine applies the same log threshold as for C messages. The function returns no
 values. An invalid level or a missing value raises a Lua error.
 
-For example, place this call before the return in `main.lua`.
+For example, place this call in `main.lua`.
 
 ```lua
-pixelfall.log("info", "Starting", { spawn = { x = 12, y = 30 }, ready = true })
+game.log("info", "Starting", { spawn = { x = 12, y = 30 }, ready = true })
 ```
 
 The logger separates values with spaces, escapes control characters and quotes

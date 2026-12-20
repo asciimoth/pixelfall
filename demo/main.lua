@@ -1,6 +1,4 @@
-pixelfall.log("info", "Loaded")
+game.title = "Pixelfall"
+game.seed = 57017
 
-return {
-    title = "Pixelfall",
-    seed = 57017,
-}
+game.log("info", "Loaded")

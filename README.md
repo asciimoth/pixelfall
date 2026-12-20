@@ -79,18 +79,15 @@ Use `off` to silence logs. Set `PIXELFALL_LOG_LEVEL` for a default across runs.
 ## Configure a game
 
 Each launch runs the game's `main.lua` once with LuaJIT. Only run games you
-trust. Scripts have access to the LuaJIT standard libraries. Return a table to
-set the window title and default world seed.
+trust. Scripts have access to the LuaJIT standard libraries. Assign the window
+title and default world seed on `game` in `main.lua`.
 
 ```lua
-return {
-    title = "My world",
-    seed = 42,
-}
+game.title = "My world"
+game.seed = 42
 ```
 
-See the [Lua API reference](LUA.md) for settings, resource paths and
-`pixelfall.log`.
+See the [Lua API reference](LUA.md) for settings, resource paths and `game.log`.
 
 ## Controls
 

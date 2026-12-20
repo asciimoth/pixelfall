@@ -164,6 +164,18 @@ static bool read_seed(lua_State *L, uint64_t *seed) {
     return text && seed_parse(text, seed);
 }
 
+static int set_setting(lua_State *L) {
+    const char *key = string_at(L, 2);
+    if (!key)
+        return luaL_error(L, "expected a string key in game");
+    if (!strcmp(key, "log"))
+        return luaL_error(L, "game.log is read-only");
+    if (strcmp(key, "title") && strcmp(key, "seed"))
+        return luaL_error(L, "unknown game setting '%s'", key);
+    lua_rawset(L, 1);
+    return 0;
+}
+
 static int run_main(lua_State *L) {
     GameConfig *game = lua_touserdata(L, 1);
     luaL_openlibs(L);
@@ -175,35 +187,43 @@ static int run_main(lua_State *L) {
     lua_pop(L, 1);
 
     lua_newtable(L);
+    int settings = lua_gettop(L);
+    lua_newtable(L);
+    // Keep host functions behind __index so writes to them go through __newindex.
+    lua_newtable(L);
     lua_pushcfunction(L, game_log);
     lua_setfield(L, -2, "log");
-    lua_setglobal(L, "pixelfall");
+    lua_setfield(L, -2, "__index");
+    lua_pushcfunction(L, set_setting);
+    lua_setfield(L, -2, "__newindex");
+    lua_setmetatable(L, settings);
+    lua_pushvalue(L, settings);
+    lua_setglobal(L, "game");
 
     if (luaL_loadfile(L, "main.lua"))
         return lua_error(L);
     lua_call(L, 0, 1);
-    if (lua_isnil(L, -1))
-        return 0;
-    if (!lua_istable(L, -1))
-        return luaL_error(L, "expected a settings table");
-    lua_pushnil(L);
-    while (lua_next(L, -2)) {
-        const char *key = string_at(L, -2);
-        if (!key)
-            return luaL_error(L, "expected a string setting name");
-        if (!strcmp(key, "title")) {
-            const char *title = string_at(L, -1);
-            if (!title || !*title || strlen(title) >= sizeof game->title)
-                return luaL_error(L, "title must be a string of 1 to 255 bytes without NUL");
-            strcpy(game->title, title);
-        } else if (!strcmp(key, "seed")) {
-            if (!read_seed(L, &game->seed))
-                return luaL_error(L, "seed must be a nonnegative exact integer below 2^53 or an "
-                                     "unsigned 64-bit decimal string");
-            game->seeded = true;
-        } else
-            return luaL_error(L, "unknown setting '%s'", key);
-        lua_pop(L, 1);
+    if (!lua_isnil(L, -1))
+        return luaL_error(L, "assign settings on game without returning a value from main.lua");
+    lua_pop(L, 1);
+
+    // Read the final settings directly from the game table.
+    lua_pushliteral(L, "title");
+    lua_rawget(L, settings);
+    if (!lua_isnil(L, -1)) {
+        const char *title = string_at(L, -1);
+        if (!title || !*title || strlen(title) >= sizeof game->title)
+            return luaL_error(L, "game.title must be a string of 1 to 255 bytes without NUL");
+        strcpy(game->title, title);
+    }
+    lua_pop(L, 1);
+    lua_pushliteral(L, "seed");
+    lua_rawget(L, settings);
+    if (!lua_isnil(L, -1)) {
+        if (!read_seed(L, &game->seed))
+            return luaL_error(L, "game.seed must be a nonnegative exact integer below 2^53 or an "
+                                 "unsigned 64-bit decimal string");
+        game->seeded = true;
     }
     return 0;
 }

@@ -23,7 +23,7 @@ static void check_logs(const char *directory, const char *path) {
     assert(logs);
     int fd = dup2(fileno(logs), STDOUT_FILENO);
     assert(fd == STDOUT_FILENO);
-    write_file(path, "local log = pixelfall.log\n"
+    write_file(path, "local log = game.log\n"
                      "log('debug', 'hidden')\n"
                      "log('Info', '100% %s', true, 1.25, nil, false)\n"
                      "local child = {key = 'a\\n\"b\\0c'}\n"
@@ -45,6 +45,9 @@ static void check_logs(const char *directory, const char *path) {
     write_file(path, "error({code = 42})");
     ok = game_load(directory, &game);
     assert(!ok);
+    write_file(path, "game.title = 'Custom'\ngame.seeds = 42");
+    ok = game_load(directory, &game);
+    assert(!ok);
     rewind(logs);
     char line[4200];
     const char *expected[] = {
@@ -58,6 +61,7 @@ static void check_logs(const char *directory, const char *path) {
         " INFO after\\nlong line\n",
         "/main.lua:1: bad setting\n",
         "/main.lua: {[\"code\"] = 42}\n",
+        "/main.lua:2: unknown game setting 'seeds'\n",
     };
     for (size_t i = 0; i < sizeof expected / sizeof *expected; ++i) {
         char *result = fgets(line, sizeof line, logs);
@@ -84,24 +88,27 @@ int main(void) {
     ok = game_load(dir, &game);
     assert(!ok);
     const char *invalid[] = {
-        "return {",
+        "game.title =",
         "error('failure')",
         "error({})",
         "return false",
-        "return { typo = 1 }",
-        "return { 123 }",
-        "return { title = 5 }",
-        "return { title = '' }",
-        "return { title = 'test\\0' }",
-        "return { title = string.rep('x', 256) }",
-        "return { seed = -1 }",
-        "return { seed = 1.5 }",
-        "return { seed = 0/0 }",
-        "return { seed = 2^53 }",
-        "return { seed = '18446744073709551616' }",
-        "return { seed = '1\\0' }",
-        "pixelfall.log('invalid', 'test')",
-        "pixelfall.log('info')",
+        "return { seed = 42 }",
+        "game.typo = nil",
+        "game[1] = 1",
+        "game.title = 5",
+        "game.title = ''",
+        "game.title = 'test\\0'",
+        "game.title = string.rep('x', 256)",
+        "game.title = 'Custom'; game.seed = -1",
+        "game.seed = 1.5",
+        "game.seed = 0/0",
+        "game.seed = 2^53",
+        "game.seed = '18446744073709551616'",
+        "game.seed = '1\\0'",
+        "game.seed = 42; game.seed = -1",
+        "game.log = nil",
+        "game.log('invalid', 'test')",
+        "game.log('info')",
     };
     for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
         write_file(path, invalid[i]);
@@ -112,14 +119,21 @@ int main(void) {
     write_file(module, "local file = assert(io.open('title.txt'))\n"
                        "local title = file:read('*a')\n"
                        "file:close()\n"
-                       "return { title = title, seed = '18446744073709551615' }");
-    write_file(path, "assert(jit.version); return require('settings')");
+                       "game.log('info', 'Loading settings')\n"
+                       "game.title = title\n"
+                       "return { seed = '18446744073709551615' }");
+    write_file(path, "game.seed = require('settings').seed\n"
+                     "assert(jit.version and _G.title == nil and _G.seed == nil)");
     ok = game_load(dir, &game);
     assert(ok && !strcmp(game.title, "Local game") && game.seeded && game.seed == UINT64_MAX);
     write_file(module, "return { seed = 0 }");
     ok = game_load(dir, &game);
     assert(ok && game.seeded && game.seed == 0 && !strcmp(game.title, "Pixelfall"));
-    write_file(path, "return { seed = 2^53-1, title = string.rep('x', 255) }");
+    write_file(path, "title = 'Global'; seed = 42; game.seed = 42; game.seed = nil");
+    ok = game_load(dir, &game);
+    assert(ok && !game.seeded && !strcmp(game.title, "Pixelfall"));
+    write_file(path, "game.seed = 2^53-2; game.seed = game.seed + 1; "
+                     "game.title = string.rep('x', 255)");
     ok = game_load(dir, &game);
     assert(ok && game.seeded && game.seed == UINT64_C(9007199254740991) &&
            strlen(game.title) == 255);

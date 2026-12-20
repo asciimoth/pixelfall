@@ -56,7 +56,7 @@ if "$game" "$dir/custom" --headless --ticks 2 --record "$dir/random.pfr" >"$dir/
 fi
 grep -q ' ERROR .*main.lua.*startup failed' "$dir/startup.log"
 grep -qx untouched "$dir/random.pfr"
-echo 'return {}' >"$dir/custom/main.lua"
+: >"$dir/custom/main.lua"
 "$game" "$dir/custom" --headless --ticks 2 --record "$dir/random.pfr" >"$dir/random.log"
 seed=$(sed -n 's/.* INFO Game seed=\([0-9]*\)$/\1/p' "$dir/random.log")
 "$game" demo --headless --seed "$seed" --ticks 2 --record "$dir/repeated.pfr" >"$dir/repeated.log"

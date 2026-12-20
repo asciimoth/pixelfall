@@ -413,7 +413,7 @@ fi
 # then cut it while hovering. The map should still follow the player.
 log=build/scroll.log
 mkdir -p build/scroll
-echo 'return { title = "Westward", seed = 57017 }' >build/scroll/main.lua
+echo 'game.title = "Westward"; game.seed = 57017' >build/scroll/main.lua
 "$1" build/scroll --solo >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Westward$')
