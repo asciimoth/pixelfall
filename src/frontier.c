@@ -319,8 +319,14 @@ static bool arrange(Session *s, const Frame *frame) {
     Player players[PLAYERS];
     Origin origins[PLAYERS];
     Input previous[PLAYERS];
-    unsigned slots = 0, spawned = 0;
+    unsigned slots = 0, spawned = 0, departed = 0;
     for (int i = 0; i < PLAYERS; ++i) {
+        if (frame->slots[i].tool == DESPAWN) {
+            if (!frame_valid_slot(frame->slots[i]))
+                return false;
+            departed |= 1u << i;
+            continue;
+        }
         World *w = frontier_world(s, i);
         Player p = w->players[i];
         if (!p.spawned && !frame->slots[i].radius)
@@ -341,12 +347,21 @@ static bool arrange(Session *s, const Frame *frame) {
                               w->origin.y + p.y / SUBCELL + PLAYER_H / 2};
         positions[i] = regions_tile(center.x, center.y);
     }
-    if (!slots)
-        return true;
+    // Clear grips throughout the frontier before freezing any grids.
+    for (WorkSet leaving = departed; leaving;) {
+        int slot = work_pop(&leaving);
+        for (int j = 0; j < f->count; ++j)
+            sim_despawn(f->windows[j].world, slot);
+    }
     Layout layout[PLAYERS];
     int count = 0;
     TileRect all = {INT32_MIN / TILE, INT32_MIN / TILE, INT32_MAX / TILE + 1, INT32_MAX / TILE + 1};
-    partition(f, positions, slots, all, layout, &count);
+    if (slots) {
+        partition(f, positions, slots, all, layout, &count);
+    } else {
+        // Keep the primary grid even when the last avatar leaves.
+        layout[count++] = (Layout){.origin = s->world.origin, .bounds = all};
+    }
     bool move[PLAYERS] = {0}, changed = false;
     TileSet excluded[PLAYERS];
     for (int i = 0; i < count || i < f->count; ++i) {
@@ -356,9 +371,9 @@ static bool arrange(Session *s, const Frame *frame) {
             move[i] = true;
         } else {
             Layout old = f->windows[i].layout, next = layout[i];
-            // A new avatar can join an unchanged grid without resetting its solver.
+            // Joining or leaving can keep the solver when grid ownership stays put.
             move[i] = old.origin.x != next.origin.x || old.origin.y != next.origin.y ||
-                      old.slots != (next.slots & spawned) ||
+                      (old.slots & ~departed) != (next.slots & spawned) ||
                       memcmp(&f->windows[i].world->excluded, &excluded[i], sizeof excluded[i]);
         }
         changed |= move[i];
@@ -501,7 +516,7 @@ bool frontier_step(Session *s, const Frame *frame, uint64_t through, bool poll) 
             Input in = local_input(frame->slots[i], w->origin, !owner);
             // A prop under the pointer can belong to a neighboring grid.
             // Its solver also needs hotkeys that interrupt a drag for one tick.
-            if (owner || in.tool != IDLE)
+            if (in.tool != DESPAWN && (owner || in.tool != IDLE))
                 local.slots[i] = in;
         }
         if (!sim_step_window(w, &local, grid->layout.slots, &neighbors[j]))

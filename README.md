@@ -268,6 +268,11 @@ You can join or reconnect mid-game, including after a prop breaks. The host
 sends a compressed view of the current area and then updates it. Restart the
 client after a disconnect to get a fresh view.
 
+Press **Ctrl+C** in the terminal to quit cleanly. A client asks the host to
+release its slot before exiting. The host uses ENet to ping idle connections
+about once a second. When a player disconnects or times out, their character
+leaves the world and their slot becomes available.
+
 **F3** on the host shows the simulation tick, displayed tick, active cells, step
 time, round trip time and outgoing application bytes per second. Use `--record`
 on the host to save a full replay and show the per-tick hash.

@@ -266,6 +266,8 @@ void sim_rebuild(World *world);
 Origin sim_spawn_center(int slot);
 // Spawn a participating slot at its original world position.
 void sim_spawn(World *world, int slot, bool station);
+// Remove an avatar and its grips before processing this tick's inputs.
+void sim_despawn(World *w, int slot);
 // Load a guarded starting area from the separate room map, or the full terrain
 // without map props (RESIDENT) for isolated grid experiments.
 // Enable state hashing for recordings, checkpoints and verification.

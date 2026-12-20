@@ -71,12 +71,50 @@ static void recording_write_failure(Session *s) {
     session_close(s);
 }
 
+static void departure(Session *s, TestStream *observer) {
+    assert(session_init(s, ROOM_SEED));
+    FILE *file = tmpfile();
+    assert(file && session_header(s, file, true));
+    Input fly = {.tool = TOGGLE_FLIGHT, .radius = 1, .action = 1};
+    assert(session_input(s, 0, fly) && session_input(s, 1, fly) && session_record(s, file));
+    Player p = s->world.players[1];
+    Input grab = {p.x / SUBCELL + PLAYER_W / 2, p.y / SUBCELL + PLAYER_H / 2, GRAB, 1, 2, 0};
+    assert(session_input(s, 0, grab) && session_record(s, file));
+    const StreamState *view = &stream_check(observer, s, 0)->state;
+    assert(view->players[1].spawned && view->grips[0].player == 2);
+
+    session_depart(s, 1);
+    // A new connection can submit input before the departure is sealed.
+    Input jump = {.tool = JUMP, .radius = 1, .action = 1};
+    assert(session_input(s, 1, jump) && session_record(s, file));
+    stream_check(observer, s, 0);
+    assert(!view->players[1].spawned && !rigid_holding(view->grips[0]));
+    assert(!s->world.players[1].spawned && !s->controls[1].accepted);
+    assert(session_record(s, file));
+    assert(s->world.players[1].spawned && !s->world.players[1].flying &&
+           s->controls[1].accepted == 1);
+    assert(session_finish(file));
+    uint64_t digest = s->world.digest;
+    rewind(file);
+    assert(session_header(s, file, false));
+    bool done;
+    for (int tick = 1; tick <= 4; ++tick) {
+        assert(session_load(s, file, &done) && !done);
+        assert(s->world.players[1].spawned == (tick != 3));
+    }
+    assert(s->world.digest == digest && session_load(s, file, &done) && done);
+    fclose(file);
+    session_close(s);
+}
+
 int main(void) {
     Session *host = malloc(sizeof *host);
     TestStream *peer = calloc(1, sizeof *peer);
     assert(host && peer);
     pending_action(host);
     recording_write_failure(host);
+    departure(host, peer);
+    memset(peer, 0, sizeof *peer);
     retry_movement(host, peer);
     session_close(host);
     memset(peer, 0, sizeof *peer);

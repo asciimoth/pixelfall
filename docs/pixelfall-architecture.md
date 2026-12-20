@@ -217,7 +217,8 @@ budget slowed the same run to about 1.13 ms per tick and kept wood active
 for longer.
 
 Each slot spawns on its first input. Neutral slots still simulate movement
-and contact damage. A returning player resumes that slot. Each active player
+and contact damage. A disconnected avatar leaves on the next sealed tick,
+and the next connection starts at spawn. Each active player
 has a dynamic Box2D body with rotation locked and a single frictionless
 6 × 10 rounded box. The hood, cloak, staff and extended boot are visual details.
 The rounded feet help the player ride over steps. The sides slide along walls
@@ -1000,20 +1001,31 @@ Bit 7 selects signed 32-bit world coordinates for the entire frame if any
 sample lies outside the starting rectangle. Otherwise the frame uses the
 compact 16-bit representation. Each present slot carries x and y, a tool byte,
 a radius byte and a 32-bit action number followed by one byte for movement,
-cursor visibility and prop layer. A record adds a one-byte frame length and
+cursor visibility and prop layer. A host departure uses the same slot layout
+with the departure tag in the tool byte and zero in all other fields. The
+simulation removes the avatar, its body, and its grips before applying that
+tick's inputs. A record adds a one-byte frame length and
 eight-byte post-step digest. Signed world recordings also store the last
 accepted map completion tick. The primary grid's tile hashes follow for
 diagnostics. An explicit end marker closes the recording.
 
 The host takes the last received held sample at cutoff and retains it for
-two missed ticks. On the third it clears the slot, including the cursor.
+two missed ticks. On the third it clears the sample and cursor.
 Moving the pointer outside the room hides the cursor and releases the brush
 while keeping keyboard input live.
 A player repeats the oldest queued stamp until the host acknowledges it in a view.
 The host accepts its number once per connection. Retries carry the latest
 movement keys so steering continues during confirmation. Queue overflow stops the
-session with a diagnostic. On normal exit the player waits up to 2.5 seconds
-for outstanding stamps before reporting any unconfirmed edits.
+session with a diagnostic. Escape and terminal Ctrl+C finish an active paint
+stroke. On normal exit the player waits up to 2.5 seconds for outstanding
+stamps before reporting any unconfirmed edits.
+The client then waits up to 2.5 seconds for the host to acknowledge its
+disconnect. ENet pings idle peers every second and also tracks acknowledgments
+for reliable traffic. Its timeout allows at least 20 seconds for a stalled
+viewer to recover. A disconnect event releases the stream, clears the
+slot's interactive controls, and queues the avatar's departure. If the slot
+is reused before that tick, the replacement client receives its first view
+after the departure is sealed.
 
 The [simulated Wi-Fi test](../README.md#simulate-wi-fi) routes each client's
 UDP traffic through a separate loopback socket. Faults below ENet exercise

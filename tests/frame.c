@@ -58,6 +58,13 @@ int main(void) {
     layouts();
     uint8_t empty[] = {1, 0, 0, 0, 0, 0, 0, 0, 0};
     fixture((Frame){.tick = 1}, empty, sizeof empty);
+    uint8_t departure[] = {1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, DESPAWN, 0, 0, 0, 0, 0, 0};
+    Input event = {.tool = DESPAWN};
+    fixture((Frame){.tick = 1, .slots = {[1] = event}}, departure, sizeof departure);
+    assert(!frame_read_input(&event, departure + 9, INPUT_BYTES));
+    assert(!frame_write_input(departure + 9, INPUT_BYTES, event));
+    departure[14] = 1;
+    assert(!frame_decode(&(Frame){0}, departure, sizeof departure));
     uint8_t world[] = {1,   0,   0,   0,   0,   0, 0, 0, 129, 0, 0, 0,
                        128, 255, 255, 255, 127, 3, 2, 1, 0,   0, 0, 0};
     fixture((Frame){1, {{INT32_MIN, INT32_MAX, BUILD_ROCK, 2, 1, 0}}}, world, sizeof world);

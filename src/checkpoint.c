@@ -167,7 +167,7 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
         (require_solver && size == base))
         return NULL;
     for (int i = 0; i < PLAYERS; ++i)
-        if (!frame_local_slot(frame.slots[i]))
+        if (!frame_local_slot(frame.slots[i]) || frame.slots[i].tool == DESPAWN)
             return NULL;
     World *staged = calloc(1, sizeof *staged);
     if (!staged)

@@ -21,6 +21,7 @@ void view_close(View *view);
 
 // Update held input and enqueue single stamps. False on queue overflow or SDL failure.
 // A NULL callback suspends edits and cancels held gestures until a fresh press.
+// A quit request on entry finishes the active paint stroke without polling new events.
 typedef bool (*Stamp)(void *context, Input input);
 bool view_poll(View *view, Input *held, Stamp stamp, void *context, bool *quit);
 // True while a room button is down, including after a single prop placement.

@@ -51,7 +51,8 @@ typedef enum {
     RETURN_TO_SPAWN,
     SPAWN_BOMB,
     SHOOT_ARROW,
-    SHOOT_FIRE_ARROW
+    SHOOT_FIRE_ARROW,
+    DESPAWN // Host-only frame event. All other input fields must be zero.
 } Tool;
 
 static inline bool frame_places_prop(Tool tool) {
@@ -77,7 +78,7 @@ typedef struct {
 // a tile-aligned origin so even very distant bodies keep subcell precision.
 typedef struct {
     int32_t x, y;
-    uint8_t tool, radius; // radius zero means absent
+    uint8_t tool, radius; // radius zero means absent unless tool is DESPAWN
     uint32_t action;      // nonzero for a single stamp, zero for held input
     uint8_t controls;     // movement, cursor visibility and placement layer
 } Input;
@@ -97,7 +98,7 @@ static inline int32_t frame_coord(const uint8_t *src) {
     return word <= INT32_MAX ? word : word - INT64_C(4294967296);
 }
 
-// A frame slot is either entirely zero (absent) or a valid player sample.
+// A frame slot is absent, a player sample, or a host departure.
 bool frame_valid_slot(Input input);
 // True for slots that can be passed directly to a local simulation grid.
 bool frame_local_slot(Input input);
@@ -106,7 +107,7 @@ bool frame_local_slot(Input input);
 size_t frame_encode(uint8_t *dst, size_t capacity, const Frame *frame);
 bool frame_decode(Frame *frame, const uint8_t *src, size_t size);
 // Exactly INPUT_BYTES for compact local coordinates or WORLD_INPUT_BYTES
-// for signed world coordinates. Absent slots have no standalone encoding.
+// for signed world coordinates. Only player samples have standalone encodings.
 bool frame_write_input(uint8_t *dst, size_t size, Input input);
 bool frame_read_input(Input *input, const uint8_t *src, size_t size);
 

@@ -65,6 +65,9 @@ typedef struct {
 bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool local,
               NetScript script);
 void net_close(Net *net);
+// Client only. Request a reliable disconnect and service ENet for up to
+// timeout_ms to receive its acknowledgment. Call net_close to release transport.
+void net_leave(Net *net, unsigned timeout_ms);
 // Pass NULL for s on clients. Service bounded work without waiting.
 // False indicates a fatal transport or protocol error.
 bool net_pump(Net *net, Session *s);

@@ -336,12 +336,9 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
     if (!stop_outside(v, *held, stamp, context))
         return false;
     SDL_Event e;
-    while (SDL_PollEvent(&e)) {
+    while (!*quit && SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_QUIT ||
             (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE)) {
-            if (!finish_paint(v, *held, stamp, context))
-                return false;
-            v->button = 0;
             *quit = true;
             break;
         }
@@ -485,6 +482,11 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             if (!stamp(context, tap))
                 return false;
         }
+    }
+    if (*quit) {
+        if (!finish_paint(v, *held, stamp, context))
+            return false;
+        v->button = 0;
     }
     const bool *keys = SDL_GetKeyboardState(NULL);
     held->controls = v->in_room ? 0 : HIDE_CURSOR;

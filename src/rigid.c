@@ -1599,6 +1599,19 @@ GripPose rigid_grip(const World *w, int slot) {
     return (GripPose){(int)floorf(point.x * SCALE), (int)floorf(point.y * SCALE), g.id, player + 1};
 }
 
+void rigid_remove_player(World *w, int slot) {
+    if (!w->rigid)
+        return;
+    State *s = &w->rigid->state;
+    for (int i = 0; i < PLAYERS; ++i)
+        if (i == slot || grip_player(s->grips[i]) == slot)
+            s->grips[i] = (Grip){0};
+    if (B2_IS_NON_NULL(s->players[slot])) {
+        b2DestroyBody(s->players[slot]);
+        s->players[slot] = b2_nullBodyId;
+    }
+}
+
 bool rigid_resume_drag(const World *w, int slot, Input *input) {
     if (!w->rigid || (unsigned)slot >= PLAYERS)
         return false;

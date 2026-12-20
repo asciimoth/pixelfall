@@ -486,6 +486,12 @@ void sim_spawn(World *w, int slot, bool station) {
     player->spawned = true;
 }
 
+void sim_despawn(World *w, int slot) {
+    rigid_remove_player(w, slot);
+    w->players[slot] = (Player){0};
+    w->previous[slot] = (Input){0};
+}
+
 static void stamp(World *w, Input in, bool station) {
     int r = in.tool == CUT ? MAX_RADIUS : in.radius;
     bool erase = in.tool == CUT || in.tool == ERASE;
@@ -1363,8 +1369,11 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
         (!map_submit(&w, 1) || !map_receive(&w, 1, frame->tick, false, NULL, NULL)))
         return false;
     uint16_t damage[PLAYERS];
-    for (int i = 0; i < PLAYERS; ++i)
+    for (int i = 0; i < PLAYERS; ++i) {
+        if (frame->slots[i].tool == DESPAWN)
+            sim_despawn(w, i);
         damage[i] = w->players[i].damage;
+    }
     ++w->tick;
     memset(&w->work, 0, sizeof w->work);
     w->transfers = (Transfers){0};
@@ -1457,7 +1466,8 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     if (w->activity.limited && !rigid_expire_tmp(w, &prop_area))
         return false;
     w->blocked = (TileSet){0};
-    memcpy(w->previous, frame->slots, sizeof w->previous);
+    for (int i = 0; i < PLAYERS; ++i)
+        w->previous[i] = frame->slots[i].tool == DESPAWN ? (Input){0} : frame->slots[i];
     sim_commit(w, full_scan);
     return true;
 }

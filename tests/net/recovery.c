@@ -706,8 +706,19 @@ static void reconnect(Session *s) {
     assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
     for (int i = 0; i < 2; ++i) {
         assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+        if (i) {
+            // Complete the handshake while the old avatar is still in the last view.
+            while (!host.streams[1])
+                assert(net_pump(&host, s) && net_pump(&peer, NULL));
+            assert(!host.outstanding[1]);
+            assert(session_seal(s));
+            assert(frontier_world(s, 1) == &s->world);
+            assert(!frontier_view(s, 0)->players[1].spawned);
+            net_broadcast(&host, s);
+        }
         follow(&host, s, &peer);
         assert(peer.slot == 1 && !peer.view->state.accepted);
+        assert(!peer.view->state.players[1].spawned);
         await_image(&host, s, &peer, TEXTURE_SPRAY);
         Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
         assert(net_input(&peer, toggle));
@@ -717,7 +728,7 @@ static void reconnect(Session *s) {
         net_broadcast(&host, s);
         follow(&host, s, &peer);
         assert(peer.view->state.accepted == 1);
-        assert(peer.view->state.players[1].flying == (i == 0));
+        assert(peer.view->state.players[1].flying);
         World *remote = frontier_world(s, 1);
         assert(remote != &s->world);
         if (!i) {
@@ -738,10 +749,45 @@ static void reconnect(Session *s) {
         const StreamView *view = peer.view;
         assert(stream_contains(view->state.live, x / TILE, y / TILE));
         assert(view->tiles[stream_index(x / TILE, y / TILE)].cells[sim_index(x, y)] == ROCK);
-        net_close(&peer);
-        while (host.streams[1])
-            assert(net_pump(&host, s));
+        if (!i) {
+            ENetPeer *remote_peer = &host.host->peers[0];
+            while (enet_peer_has_outgoing_commands(remote_peer) ||
+                   enet_peer_has_outgoing_commands(peer.server))
+                assert(net_pump(&host, s) && net_pump(&peer, NULL));
+            // Drop the socket without sending a disconnect, then let ENet
+            // advance through its ping and retry schedule on an idle host.
+            enet_host_destroy(peer.host);
+            peer.host = NULL;
+            net_close(&peer);
+            assert(remote_peer->pingInterval == 1000);
+            enet_uint32 now = enet_time_get();
+            for (unsigned ms = 100; ms <= 40000 && host.streams[1]; ms += 100) {
+                enet_time_set(now + ms);
+                assert(net_pump(&host, s));
+                if (ms <= 10000)
+                    assert(host.streams[1]);
+            }
+            assert(!host.streams[1] && !host.host->connectedPeers);
+
+            // A replacement cannot start on the old avatar's final tick.
+            assert(
+                net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+            peer.join_limit = s->verified;
+            while (net_pump(&peer, NULL))
+                assert(net_pump(&host, s));
+            assert(!peer.slot && !host.streams[1]);
+            net_close(&peer);
+        } else {
+            net_close(&peer);
+            while (host.streams[1])
+                assert(net_pump(&host, s));
+        }
         assert(!host.samples[1] && !s->controls[1].accepted && !s->controls[1].latest.radius);
+        if (i) {
+            assert(session_seal(s));
+            assert(frontier_world(s, 1) == &s->world);
+            assert(!frontier_view(s, 0)->players[1].spawned);
+        }
     }
     net_close(&host);
     session_close(s);

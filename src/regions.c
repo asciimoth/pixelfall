@@ -432,7 +432,8 @@ bool regions_step(Session *s, const Frame *frame, bool full_scan) {
     if (!tick || tick != s->world.tick + 1 || tick > UINT64_MAX - GRACE)
         return false;
     for (int i = 0; i < PLAYERS; ++i)
-        if (frame->slots[i].x >= STATION_W || frame->slots[i].y >= STATION_H)
+        if (frame->slots[i].x >= STATION_W || frame->slots[i].y >= STATION_H ||
+            frame->slots[i].tool == DESPAWN)
             return false;
     r->stats = (RegionStats){0};
     int phase = (tick - 1) % ROUTE_TICKS + 1;

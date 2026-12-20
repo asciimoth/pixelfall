@@ -52,6 +52,7 @@ typedef struct {
     Input latest;
     uint64_t sampled;
     uint32_t accepted;
+    bool departing;
 } Control;
 
 // Heap allocate.
@@ -99,6 +100,8 @@ bool session_join(Session *s, const uint8_t *data, size_t size);
 // Supply a valid sample at the host, with sequential action IDs per connection.
 // False for an invalid sample or out-of-order action. Retries update movement only.
 bool session_input(Session *s, int slot, Input input);
+// Reset a connection's controls and remove its avatar on the next sealed tick.
+void session_depart(Session *s, int slot);
 // Seal and apply one tick locally from the host's accepted inputs. False on failure.
 bool session_seal(Session *s);
 // Borrow until the next step. UINT64_MAX selects the latest verified view.

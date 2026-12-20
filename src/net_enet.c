@@ -24,6 +24,7 @@ enum Message {
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK };
 enum { PROTOCOL = 31, HELLO_BYTES = 18 };
+enum { PING_INTERVAL_MS = 1000, PEER_TIMEOUT_MIN_MS = 20000 };
 _Static_assert(STREAM_BYTES >= (size_t)TEXTURE_BYTES, "reuse the stream scratch buffers");
 _Static_assert(TEXTURE_BATCH_BYTES <= (size_t)TEXTURE_BYTES, "batch fits the image decoder");
 _Static_assert(1 + 2 * TEXTURE_LIMIT <= TEXTURE_WINDOW_BYTES, "one retirement batch must fit");
@@ -135,6 +136,24 @@ void net_close(Net *net) {
     }
     enet_deinitialize();
     *net = (Net){0};
+}
+
+void net_leave(Net *net, unsigned timeout_ms) {
+    enet_peer_disconnect(net->server, 0);
+    enet_host_flush(net->host);
+    enet_uint32 start = enet_time_get();
+    while (net->server->state == ENET_PEER_STATE_DISCONNECTING) {
+        enet_uint32 elapsed = enet_time_get() - start;
+        if (elapsed >= timeout_ms)
+            break;
+        // Service in short intervals so retransmissions run even on an idle socket.
+        unsigned remaining = timeout_ms - elapsed;
+        ENetEvent event;
+        if (enet_host_service(net->host, &event, remaining < 10 ? remaining : 10) < 0)
+            break;
+        if (event.type == ENET_EVENT_TYPE_RECEIVE)
+            enet_packet_destroy(event.packet);
+    }
 }
 
 unsigned net_rtt(const Net *net) {
@@ -431,10 +450,14 @@ static bool deliver_textures(Net *net, int slot, BatchCache *cache) {
 // view is therefore the exact decoder baseline. Bound application backlog
 // independently per peer, coalescing unsent ticks into the next delta.
 static bool send_window(Net *net, const Session *s, int slot, bool final) {
+    // A replacement connection must start from a view after the old avatar left.
+    if (s->controls[slot].departing)
+        return true;
     StreamSender *base = net->streams[slot];
     uint64_t tick = s->verified;
     uint32_t accepted = net->script ? 0 : s->controls[slot].accepted;
-    if (base->view.state.cached.right) {
+    bool initial = !base->view.state.cached.right;
+    if (!initial) {
         uint64_t last = base->view.state.frame.tick;
         if (tick == last || (net->limits[slot] && last >= net->limits[slot]))
             return true;
@@ -467,6 +490,8 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     if (base->live.changed || base->prefetch.changed)
         net->delivery[slot].idle = false;
     ++net->outstanding[slot];
+    if (initial)
+        fprintf(stderr, "Player %d joined (stream)\n", slot + 1);
     return true;
 }
 
@@ -509,7 +534,7 @@ static void release_slot(Net *net, Session *s, int slot) {
     free(net->streams[slot]);
     net->streams[slot] = NULL;
     if (!net->script)
-        s->controls[slot] = (Control){0};
+        session_depart(s, slot);
 }
 
 void net_broadcast(Net *net, Session *s) {
@@ -561,7 +586,7 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
             return;
         }
         uint64_t stop = frame_get(data + 9, 8);
-        if (stop && s->verified > stop) {
+        if (stop && (s->verified > stop || (s->verified == stop && s->controls[slot].departing))) {
             enet_peer_disconnect_now(peer, PAST_TICK);
             return;
         }
@@ -578,7 +603,6 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
         // Give it the same priority as a tool pull even on a crowded join.
         if (!net->script)
             texture_mark(&net->delivery[slot].requested, TEXTURE_SPRAY);
-        fprintf(stderr, "Player %d joined (stream)\n", slot + 1);
         return;
     }
     if (net->streams[slot] && channel == ASSETS && n && data[0] == TEXTURE_REQUEST &&
@@ -624,8 +648,11 @@ bool net_pump(Net *net, Session *s) {
             break;
         int slot = ev.peer->incomingPeerID + 1;
         if (ev.type == ENET_EVENT_TYPE_CONNECT) {
+            // Reliable traffic detects a vanished peer. ENet pings idle peers
+            // so the same timeout applies even while the simulation is waiting.
+            enet_peer_ping_interval(ev.peer, PING_INTERVAL_MS);
             // Allow a temporarily stalled viewer to drain its ordered backlog.
-            enet_peer_timeout(ev.peer, 0, 20000, 0);
+            enet_peer_timeout(ev.peer, 0, PEER_TIMEOUT_MIN_MS, 0);
             if (net->server) {
                 uint8_t data[HELLO_BYTES] = {HELLO};
                 frame_put(data + 1, sim_fingerprint(), 8);
@@ -649,6 +676,8 @@ bool net_pump(Net *net, Session *s) {
                 fprintf(stderr, "%s.\n", reason);
                 return false;
             }
+            if (net->streams[slot] && net->streams[slot]->view.state.cached.right)
+                fprintf(stderr, "Player %d disconnected (stream)\n", slot + 1);
             release_slot(net, s, slot);
         } else if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
             ENetPacket *p = ev.packet;
@@ -669,7 +698,8 @@ bool net_pump(Net *net, Session *s) {
     if (!net->ending && !net->server) {
         BatchCache cache = {0};
         for (int slot = 1; slot < PLAYERS; ++slot)
-            if (net->streams[slot] && !deliver_textures(net, slot, &cache)) {
+            if (net->streams[slot] && net->streams[slot]->view.state.cached.right &&
+                !deliver_textures(net, slot, &cache)) {
                 fprintf(stderr, "Cannot send texture to player %d\n", slot + 1);
                 release_slot(net, s, slot);
                 enet_peer_disconnect_now(&net->host->peers[slot - 1], NO_VIEW);
@@ -684,11 +714,17 @@ bool net_finish(Net *net, const Session *s) {
     net->ending = true;
     uint8_t end[9] = {END};
     frame_put(end + 1, tick, 8);
-    for (int i = 1; i < PLAYERS; ++i)
-        if (net->streams[i] &&
-            (!send_window(net, s, i, true) ||
-             !send_packet(net, &net->host->peers[i - 1], CONTROL, end, sizeof end)))
+    for (int i = 1; i < PLAYERS; ++i) {
+        if (!net->streams[i])
+            continue;
+        ENetPeer *peer = &net->host->peers[i - 1];
+        if (s->controls[i].departing) {
+            enet_peer_disconnect_now(peer, STOPPING);
+            continue;
+        }
+        if (!send_window(net, s, i, true) || !send_packet(net, peer, CONTROL, end, sizeof end))
             return false;
+    }
     enet_host_flush(net->host);
     return true;
 }

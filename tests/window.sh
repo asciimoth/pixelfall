@@ -491,11 +491,33 @@ wait_for_frame "$pid" "$window" build/slow-map-loaded.png '
     p{1201,122}.g < 0.1'
 grep -q "^Listening on UDP $PIXELFALL_PORT" "$log"
 grep -q '^Joined as player 2 .* (stream)' "$peer_log"
+# Interrupt a held paint stroke. Its final stamp must reach the host before leaving.
+xdotool windowraise "$joined" windowfocus "$joined"
+xdotool mousemove --window "$joined" 254 554 mousedown 1 mousemove --window "$joined" 280 554
+sleep 0.15
+kill -INT "$peer"
+wait "$peer"
+xdotool mouseup 1
+grep -q 'actions=2$' "$peer_log"
+for _ in {1..50}; do
+    if grep -q '^Player 2 disconnected' "$log"; then break; fi
+    sleep 0.02
+done
+grep -q '^Player 2 disconnected' "$log"
+
+peer_log=build/slow-rejoin.log
+"$1" >"$peer_log" 2>&1 &
+peer=$!
+for _ in {1..50}; do
+    if grep -q '^Joined as player 2 ' "$peer_log"; then break; fi
+    sleep 0.1
+done
+grep -q '^Joined as player 2 ' "$peer_log"
 xdotool windowfocus "$window" key Escape
 wait "$pid"
 wait "$peer"
 result=$(awk '/^tick=/ { print $1 }' "$log")
 grep -Eq "^$result stream rx=[1-9]" "$peer_log"
-if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log" "$peer_log"; then
+if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log" build/slow-join.log "$peer_log"; then
     exit 1
 fi

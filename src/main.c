@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "net_enet.h"
 #include "builtin.h"
 #include "view.h"
@@ -7,6 +9,7 @@
 
 #include <SDL3/SDL.h>
 #include <inttypes.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -97,6 +100,13 @@ static bool parse(Options *o, int argc, char **argv) {
 }
 
 enum { QUEUE = 32, CLOSE_TIMEOUT_MS = 2500 };
+static volatile sig_atomic_t interrupted;
+
+static void interrupt(int signal_number) {
+    (void)signal_number;
+    interrupted = 1;
+}
+
 typedef struct {
     Input cursor, items[QUEUE];
     uint32_t sent, accepted;
@@ -229,7 +239,8 @@ static bool stream_client(const Options *o, Net *net, View *view) {
         uint64_t now = SDL_GetTicksNS();
         if (previous_tick != state->frame.tick || previous_slot != net->slot)
             arrival = now;
-        if (!net->slot && now - start > 10 * SDL_NS_PER_SECOND) {
+        quit = interrupted && !closing;
+        if (!quit && !net->slot && now - start > 10 * SDL_NS_PER_SECOND) {
             fprintf(stderr, "Stream connection timed out on UDP %u.\n", o->port);
             return false;
         }
@@ -302,6 +313,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
     bool quit = false, fast = o->headless && !o->port;
     bool waiting = (o->beam || s->regions) && o->port;
     while (!quit && (!o->ticks || s->verified < o->ticks)) {
+        quit = interrupted && !closing;
         bool can_edit = !waiting && !script && !closing && !o->replay;
         if (can_edit && player.sent == player.accepted)
             player.flight_selected = s->world.players[0].flying;
@@ -501,6 +513,12 @@ int main(int argc, char **argv) {
         usage(stderr);
         return EXIT_FAILURE;
     }
+    struct sigaction action = {.sa_handler = interrupt, .sa_flags = SA_RESTART};
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGINT, &action, NULL) < 0) {
+        perror("Cannot handle Ctrl+C");
+        return EXIT_FAILURE;
+    }
     Session *s = NULL;
     bool ok = false;
     Net net = {0};
@@ -531,6 +549,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Joining %s on UDP %u\n", options.ip ? options.ip : "127.0.0.1",
                 options.port);
         ok = stream_client(&options, &net, view);
+        if (ok)
+            net_leave(&net, CLOSE_TIMEOUT_MS);
         goto done;
     }
     s = malloc(sizeof *s);

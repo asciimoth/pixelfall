@@ -101,6 +101,8 @@ static inline bool rigid_holding(GripPose grip) {
 
 // Return the displayed grip for a slot, or an empty grip.
 GripPose rigid_grip(const World *w, int slot);
+// Destroy the slot's body and release grips held by or targeting it.
+void rigid_remove_player(World *w, int slot);
 // If still held, resume dragging toward the last pointer target after a hotkey.
 bool rigid_resume_drag(const World *w, int slot, Input *input);
 

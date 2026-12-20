@@ -29,12 +29,16 @@ if "$game" --beam-test --demo --headless --ticks 1 >"$dir/conflict.log" 2>&1; th
 fi
 grep -q 'cannot use --demo' "$dir/conflict.log"
 
-wait_listening() {
+wait_log() {
     for _ in {1..100}; do
-        if grep -q '^Listening on UDP ' "$1"; then return; fi
+        if grep -q "$1" "$2"; then return; fi
         sleep 0.02
     done
     return 1
+}
+
+wait_listening() {
+    wait_log '^Listening on UDP ' "$1"
 }
 
 start_host() {
@@ -77,6 +81,31 @@ check_past_tick "$dir/late.log"
 wait_players
 "$game" --headless --ticks 48 --record "$dir/solo.pfr" >"$dir/solo.log"
 cmp "$dir/watch.pfr" "$dir/solo.pfr"
+
+# Ctrl+C leaves a joined client on the normal shutdown path, releases its
+# slot, and finishes the host's recording when the host is interrupted.
+start_host interrupt 3600 --record "$dir/interrupt.pfr"
+host_pid=${pids[0]}
+"$game" --headless --join 127.0.0.1 "$port" >"$dir/interrupt-peer.log" 2>&1 &
+peer_pid=$!
+pids+=("$peer_pid")
+wait_log '^Joined as player 2 ' "$dir/interrupt-peer.log"
+kill -INT "$peer_pid"
+wait "$peer_pid"
+pids=("$host_pid")
+grep -Eq '^tick=[0-9]+ stream ' "$dir/interrupt-peer.log"
+wait_log '^Player 2 disconnected ' "$dir/interrupt.log"
+"$game" --headless --join 127.0.0.1 "$port" >"$dir/interrupt-rejoin.log" 2>&1 &
+pids+=("$!")
+wait_log '^Joined as player 2 ' "$dir/interrupt-rejoin.log"
+kill -INT "$host_pid"
+wait_players
+"$game" --headless --replay "$dir/interrupt.pfr" >"$dir/interrupt-replay.log"
+result=$(awk '/^tick=/ {print $1, $2}' "$dir/interrupt.log")
+test -n "$result"
+grep -Fq "$result " "$dir/interrupt-replay.log"
+tick=${result%% *}
+check_stream "$dir/interrupt-rejoin.log" "${tick#tick=}" 0
 
 # Stop during a burst. The final reliable view must precede END.
 start_host host 149 --demo --loss-test --record "$dir/game.pfr"

@@ -32,7 +32,9 @@ void session_capture(const World *w, Snapshot *v, const Snapshot *previous, Tile
     for (int i = 0; i < PLAYERS; ++i) {
         v->grips[i] = rigid_grip(w, i);
         KickPose pose = previous ? previous->kicks[i] : (KickPose){0};
-        v->kicks[i] = session_kick(pose, v->frame.slots[i], w->players[i].facing_left);
+        v->kicks[i] = w->players[i].spawned
+                          ? session_kick(pose, v->frame.slots[i], w->players[i].facing_left)
+                          : (KickPose){0};
     }
     memcpy(v->players, w->players, sizeof v->players);
 }
@@ -43,7 +45,8 @@ static void publish(Session *s, const Input slots[PLAYERS]) {
     Snapshot *v = &s->views[slot];
     if (s->headless) {
         v->frame.tick = tick;
-        memcpy(v->frame.slots, slots, sizeof v->frame.slots);
+        for (int i = 0; i < PLAYERS; ++i)
+            v->frame.slots[i] = slots[i].tool == DESPAWN ? (Input){0} : slots[i];
     } else if (s->regions) {
         regions_draw(s, v, 0);
     } else {
@@ -264,6 +267,11 @@ bool session_input(Session *s, int slot, Input input) {
     return true;
 }
 
+void session_depart(Session *s, int slot) {
+    const World *w = s->frontier ? frontier_world(s, slot) : &s->world;
+    s->controls[slot] = (Control){.departing = w->players[slot].spawned};
+}
+
 static bool advance(Session *s, const Frame *frame, uint64_t map_tick, bool poll) {
     if (s->regions)
         return regions_step(s, frame, false);
@@ -299,7 +307,7 @@ static bool seal(Session *s, uint8_t data[RECORD_BYTES]) {
         Control *c = &s->controls[i];
         if (s->world.tick - c->sampled > 2)
             c->latest = (Input){0};
-        frame.slots[i] = c->latest;
+        frame.slots[i] = c->departing ? (Input){.tool = DESPAWN} : c->latest;
     }
     if (data) {
         data[0] = frame_encode(data + 1, FRAME_BYTES, &frame);
@@ -313,6 +321,12 @@ static bool seal(Session *s, uint8_t data[RECORD_BYTES]) {
     // if the anchor survived all players' edits and the ensuing fracture.
     for (int i = 0; i < PLAYERS; ++i) {
         Control *c = &s->controls[i];
+        // A replacement connection can already have queued its first input.
+        // Apply it on the tick after removing the old avatar.
+        if (c->departing) {
+            c->departing = false;
+            continue;
+        }
         if (c->latest.action) {
             c->accepted = c->latest.action;
             c->latest.action = 0;

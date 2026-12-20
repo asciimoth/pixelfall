@@ -17,7 +17,8 @@ uint64_t frame_get(const uint8_t *src, size_t n) {
 
 bool frame_valid_slot(Input input) {
     if (!input.radius)
-        return !input.x && !input.y && !input.tool && !input.action && !input.controls;
+        return !input.x && !input.y && (input.tool == IDLE || input.tool == DESPAWN) &&
+               !input.action && !input.controls;
     if (input.controls & ~(MOVEMENT | HIDE_CURSOR | BACKGROUND_PROP))
         return false;
     if ((input.controls & BACKGROUND_PROP) && !frame_places_prop(input.tool))
@@ -42,11 +43,7 @@ bool frame_local_slot(Input input) {
     return local_coordinates(input) && frame_valid_slot(input);
 }
 
-bool frame_write_input(uint8_t *dst, size_t size, Input input) {
-    bool wide = size == WORLD_INPUT_BYTES;
-    if ((!wide && size != INPUT_BYTES) || !input.radius ||
-        !(wide ? frame_valid_slot(input) : frame_local_slot(input)))
-        return false;
+static void write_slot(uint8_t *dst, bool wide, Input input) {
     size_t width = wide ? 4 : 2;
     frame_put(dst, input.x, width);
     frame_put(dst + width, input.y, width);
@@ -55,6 +52,21 @@ bool frame_write_input(uint8_t *dst, size_t size, Input input) {
     dst[1] = input.radius;
     frame_put(dst + 2, input.action, 4);
     dst[6] = input.controls;
+}
+
+static Input read_slot(const uint8_t *src, bool wide) {
+    int32_t x = wide ? frame_coord(src) : (int32_t)frame_get(src, 2);
+    int32_t y = wide ? frame_coord(src + 4) : (int32_t)frame_get(src + 2, 2);
+    src += wide ? 8 : 4;
+    return (Input){x, y, src[0], src[1], frame_get(src + 2, 4), src[6]};
+}
+
+bool frame_write_input(uint8_t *dst, size_t size, Input input) {
+    bool wide = size == WORLD_INPUT_BYTES;
+    if ((!wide && size != INPUT_BYTES) || !input.radius ||
+        !(wide ? frame_valid_slot(input) : frame_local_slot(input)))
+        return false;
+    write_slot(dst, wide, input);
     return true;
 }
 
@@ -62,10 +74,7 @@ bool frame_read_input(Input *input, const uint8_t *src, size_t size) {
     bool wide = size == WORLD_INPUT_BYTES;
     if (!wide && size != INPUT_BYTES)
         return false;
-    int32_t x = wide ? frame_coord(src) : (int32_t)frame_get(src, 2);
-    int32_t y = wide ? frame_coord(src + 4) : (int32_t)frame_get(src + 2, 2);
-    src += wide ? 8 : 4;
-    Input result = {x, y, src[0], src[1], frame_get(src + 2, 4), src[6]};
+    Input result = read_slot(src, wide);
     if (!result.radius || !(wide ? frame_valid_slot(result) : frame_local_slot(result)))
         return false;
     *input = result;
@@ -87,13 +96,13 @@ size_t frame_encode(uint8_t *dst, size_t capacity, const Frame *frame) {
     size_t used = 9;
     for (int i = 0; i < PLAYERS; ++i) {
         Input input = frame->slots[i];
-        if (!input.radius) {
-            if (!frame_valid_slot(input))
-                return 0;
-            continue;
-        }
-        if (capacity - used < stride || !frame_write_input(dst + used, stride, input))
+        if (!frame_valid_slot(input))
             return 0;
+        if (!input.radius && input.tool != DESPAWN)
+            continue;
+        if (capacity - used < stride)
+            return 0;
+        write_slot(dst + used, stride == WORLD_INPUT_BYTES, input);
         dst[8] |= 1u << i;
         used += stride;
     }
@@ -103,16 +112,22 @@ size_t frame_encode(uint8_t *dst, size_t capacity, const Frame *frame) {
 bool frame_decode(Frame *frame, const uint8_t *src, size_t size) {
     if (size < 9 || (src[8] & ~(WIDE | SLOT_MASK)))
         return false;
-    size_t stride = src[8] & WIDE ? WORLD_INPUT_BYTES : INPUT_BYTES;
+    bool wide = src[8] & WIDE;
+    size_t stride = wide ? WORLD_INPUT_BYTES : INPUT_BYTES;
     bool needs_wide = false;
     Frame result = {.tick = frame_get(src, 8)};
     size_t used = 9;
     for (int i = 0; i < PLAYERS; ++i) {
         if (!(src[8] & (1u << i)))
             continue;
-        if (size - used < stride || !frame_read_input(&result.slots[i], src + used, stride))
+        if (size - used < stride)
             return false;
-        if (stride == WORLD_INPUT_BYTES && !local_coordinates(result.slots[i]))
+        Input input = read_slot(src + used, wide);
+        if ((!input.radius && input.tool != DESPAWN) ||
+            !(wide ? frame_valid_slot(input) : frame_local_slot(input)))
+            return false;
+        result.slots[i] = input;
+        if (wide && !local_coordinates(input))
             needs_wide = true;
         used += stride;
     }
