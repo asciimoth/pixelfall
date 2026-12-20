@@ -12,7 +12,8 @@ typedef struct Chunk {
     struct Chunk *next;
     int col, row;
     uint8_t wait, remaining, uniform;
-    MapChunk *arrival; // Awaiting first installation.
+    MapProps *pending_props; // Waiting for the rest of a spanning mask.
+    MapChunk *arrival;       // Awaiting first installation.
     bool has_cells, has_wall;
     uint8_t data[]; // Optional material plane followed by optional wall texels.
 } Chunk;
@@ -35,7 +36,6 @@ typedef struct Frontier {
     int count;
     Chunk *chunks[BUCKETS];
     RigidStore store;
-    unsigned resolved_props;
     uint64_t history;
 } Frontier;
 
@@ -63,12 +63,11 @@ static bool sleep_arrival(void *context, MapChunk *chunk) {
     if (c->wait && !c->arrival)
         c->arrival = chunk;
     else
-        free(chunk);
+        map_free_chunk(chunk);
     return true;
 }
 
 static bool freeze(Frontier *f, World *w) {
-    f->resolved_props |= w->resolved_props;
     if (!rigid_unload(w, &f->store))
         return false;
     for (int t = 0; t < TILES; ++t) {
@@ -87,10 +86,12 @@ static bool freeze(Frontier *f, World *w) {
         *c = (Chunk){.col = col,
                      .row = row,
                      .wait = wait,
+                     .pending_props = w->pending_props[t],
                      .uniform = w->cells[t][0],
                      .has_cells = cells,
                      .has_wall = painted,
                      .remaining = w->activity.remaining[t]};
+        w->pending_props[t] = NULL;
         *link = c;
         if (cells)
             memcpy(c->data, w->cells[t], bytes);
@@ -102,7 +103,6 @@ static bool freeze(Frontier *f, World *w) {
 
 static void restore(Frontier *f, World *w, Origin origin, TileSet excluded) {
     w->endless = true;
-    w->resolved_props = f->resolved_props;
     w->origin = origin;
     w->excluded = excluded;
     memset(w->cells, 0, sizeof w->cells);
@@ -118,6 +118,7 @@ static void restore(Frontier *f, World *w, Origin origin, TileSet excluded) {
         if (!c)
             continue;
         *link = c->next;
+        w->pending_props[t] = c->pending_props;
         w->activity.wait[t] = c->wait;
         w->activity.remaining[t] = c->remaining;
         if (c->wait) {
@@ -463,7 +464,8 @@ void frontier_close(Session *s) {
         while (f->chunks[i]) {
             Chunk *c = f->chunks[i];
             f->chunks[i] = c->next;
-            free(c->arrival);
+            map_free_props(c->pending_props);
+            map_free_chunk(c->arrival);
             free(c);
         }
     rigid_discard(&f->store);

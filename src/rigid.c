@@ -35,7 +35,7 @@ enum {
 _Static_assert(sizeof(b2Pos) == 2 * sizeof(float), "Box2D single precision required");
 _Static_assert(BARREL_FILL *PIXELS <= UINT16_MAX, "barrel volume must fit the checkpoint field");
 
-typedef struct {
+typedef struct Piece {
     b2BodyId body;
     uint64_t tmp_since; // Nonzero birth tick for a temporary prop.
     unsigned id, revision, pixels;
@@ -1251,11 +1251,10 @@ static bool reserve_pieces(Rigid *r, int extra) {
     return true;
 }
 
-static Piece *new_piece(World *w, PropShape shape) {
-    Rigid *r = w->rigid;
-    if (!reserve_pieces(r, 1))
-        return NULL;
+Piece *rigid_make_piece(PropShape shape, uint64_t sample) {
     PropRect b = shape.bounds;
+    if (!valid_dimensions(b.width, b.height, shape.kind))
+        return NULL;
     Piece *p = calloc(1, sizeof(Piece) + b.width * b.height);
     if (!p)
         return NULL;
@@ -1264,8 +1263,6 @@ static Piece *new_piece(World *w, PropShape shape) {
                  .background = shape.background,
                  .kind = shape.kind,
                  .texture = rigid_texture(shape.kind)};
-    p->id = ++r->state.next;
-    r->pieces[r->state.count++] = p;
     for (int y = 0; y < b.height; ++y)
         for (int x = 0; x < b.width; ++x)
             if (rigid_filled(shape, x, y)) {
@@ -1273,7 +1270,78 @@ static Piece *new_piece(World *w, PropShape shape) {
                 p->mask[local] = shape.kind == PROP_BOMB ? ROCK : WOOD;
                 include_pixel(p, local);
             }
+    if (p->kind == PROP_BARREL) {
+        p->liquid = WATER + sample % (OIL - WATER + 1);
+        p->volume = BARREL_FILL * p->pixels;
+    }
     return p;
+}
+
+static void register_piece(Rigid *r, Piece *p) {
+    p->id = ++r->state.next;
+    r->pieces[r->state.count++] = p;
+}
+
+static Piece *new_piece(World *w, PropShape shape) {
+    Rigid *r = w->rigid;
+    if (!reserve_pieces(r, 1))
+        return NULL;
+    uint64_t sample = shape.kind == PROP_BARREL
+                          ? sim_random_word(sim_mix(w->seed, w->tick), r->state.next + 1)
+                          : 0;
+    Piece *p = rigid_make_piece(shape, sample);
+    if (p)
+        register_piece(r, p);
+    return p;
+}
+
+// Map objects must clear both layers, including any edits made during loading.
+static bool available(const World *w, const Piece *piece, PropRect b) {
+    for (int i = 0; i < PLAYERS; ++i) {
+        const Player *p = &w->players[i];
+        if (p->spawned && p->x < (b.x + b.width) * SUBCELL && p->y < (b.y + b.height) * SUBCELL &&
+            p->x + PLAYER_W * SUBCELL > b.x * SUBCELL && p->y + PLAYER_H * SUBCELL > b.y * SUBCELL)
+            return false;
+    }
+    PropShape shape = {.background = piece->background};
+    for (int y = 0; y < b.height; ++y)
+        for (int x = 0; x < b.width; ++x) {
+            if (!piece->mask[y * b.width + x])
+                continue;
+            int col = b.x + x, row = b.y + y;
+            uint8_t cell = w->cells[sim_tile(col, row)][sim_index(col, row)];
+            if (!rigid_can_place(shape, cell) || (w->rigid && rigid_at(w, col, row)))
+                return false;
+        }
+    return true;
+}
+
+bool rigid_install(World *w, Piece *p, PropRect b) {
+    assert(b.width == p->width && b.height == p->height);
+    assert(b.x >= 0 && b.y >= 0 && b.x <= ROOM_W - b.width && b.y <= ROOM_H - b.height);
+    if (!available(w, p, b)) {
+        free(p);
+        return true;
+    }
+    if ((!w->rigid && !rigid_open(w)) || !reserve_pieces(w->rigid, 1)) {
+        free(p);
+        return false;
+    }
+    uint64_t start = b2GetTicks();
+    Rigid *r = w->rigid;
+    register_piece(r, p);
+    b2WorldTransform pose = {{(float)b.x / SCALE, (float)b.y / SCALE}, b2Rot_identity};
+    create(r, p, pose, b2Vec2_zero, 0);
+    // Expose this mask to the next conflict check without restamping every body.
+    raster(w, r->state.count - 1, pose, BEFORE_STEP);
+    r->stats.build_ms += b2GetMilliseconds(start);
+    w->transfers.added += p->pixels + p->volume;
+    return true;
+}
+
+void rigid_finish_install(World *w) {
+    if (w->rigid)
+        stamp(w, BEFORE_STEP);
 }
 
 static Piece *add(World *w, PropShape shape, float vy, float omega) {
@@ -1281,11 +1349,6 @@ static Piece *add(World *w, PropShape shape, float vy, float omega) {
     if (!p)
         return NULL;
     PropRect b = shape.bounds;
-    if (shape.kind == PROP_BARREL) {
-        uint64_t sample = sim_random_word(sim_mix(w->seed, w->tick), p->id);
-        p->liquid = WATER + sample % (OIL - WATER + 1);
-        p->volume = BARREL_FILL * p->pixels;
-    }
     b2WorldTransform pose = {{(float)b.x / SCALE, (float)b.y / SCALE}, b2Rot_identity};
     if (shape.kind == PROP_BOMB) {
         p->fuse = BOMB_TICKS;

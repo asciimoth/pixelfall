@@ -1539,7 +1539,17 @@ at the tick boundary and expires if the prop goes into cold storage.
 **Loading the map.** One [map worker](../src/map_worker.c) per playable
 world builds the original 3,200 × 1,152 terrain and wall art before play.
 The simulation copies its starting area and all grids share the worker.
-Only the simulation thread mutates grids and solvers.
+The worker also builds detached pieces for the starting area and each
+requested chunk. A chunk owns a growable array of props anchored in that
+tile. Empty chunks allocate no prop storage. Masks, dimensions and barrel
+contents are ready before delivery. The world seed and anchor coordinates
+determine each barrel's contents. The pyramid east of the quarry house
+puts 15 barrels in one chunk, ordered from the bottom row up.
+
+Only the simulation thread mutates grids and solvers. It checks live
+occupancy, assigns IDs and attaches accepted pieces to Box2D. Each new
+mask participates in the next overlap check. Rebuild foreground-first
+coverage once after the batch.
 
 Each direction uses a single-producer, single-consumer ring with 64 slots.
 A slot publishes a pointer to an owned batch with an explicit count. The
@@ -1604,11 +1614,15 @@ Live material and prop pixels take priority. Move a buried avatar to the
 nearest clear pose within 64 cells by Manhattan distance, breaking ties by
 row then column. If no pose fits, carve an opening through newly imported
 terrain. Move the opening if necessary to preserve live edits. Try each
-map prop once, in map order, when its whole footprint is available in a single
-grid. Track completed placement attempts across splits, including occupied
-placements. This lets a boat spanning two grids appear on reunion without
-replacing a boat a player removed. The [map tests](../tests/map.c) exercise
-these cases, including a stopped body resuming after the boundary opens.
+map prop once, in row-major anchor tile order and then generation order,
+when its whole footprint is available in a single grid. Unresolved pieces
+travel with the anchor tile through sleep and grid splits. Consume the
+piece on the first attempt, including occupied placements. This lets a
+boat spanning two grids appear on reunion and keeps a removed boat from
+reappearing. On bounded checkpoint restore, the worker rebuilds the loaded
+anchors and the simulation discards pieces whose entire footprint was
+already loaded. The [map tests](../tests/map.c) exercise these cases,
+including a stopped body resuming after the boundary opens.
 
 Before each tick, build a 640 × 384 simulation area from each participating
 player's committed position. Add 128 cells on all four sides, round outward

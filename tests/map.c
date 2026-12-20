@@ -1,3 +1,4 @@
+#include "checkpoint.h"
 #include "map.h"
 #include "map_worker.h"
 #include "stream_check.h"
@@ -100,7 +101,7 @@ static void props(World *w) {
     sim_init(reference, ROOM_SEED);
     assert(!memcmp(reference->cells, w->cells, CELLS) && art_equal(&reference->wall, &w->wall));
     free(reference);
-    assert(rigid_stats(w).bodies == 6);
+    assert(rigid_stats(w).bodies == 6 + 15);
     assert(rigid_at(w, 1008, y) == WOOD && rigid_at(w, 1040, y) == WOOD);
     assert(rigid_at(w, 1190, SURFACE_Y + 210) == WOOD && rigid_at(w, 2190, 93) == WOOD);
     assert(rigid_at(w, 1828, SURFACE_Y + 275) == WOOD &&
@@ -111,7 +112,52 @@ static void props(World *w) {
     map_request(w, &forecast, (TileSet){0});
     for (int i = 0; i <= LOAD_TICKS; ++i)
         step(w, (Input){0});
-    assert(!rigid_at(w, 2240, SURFACE_Y + 301) && rigid_stats(w).bodies == 5);
+    assert(!rigid_at(w, 2240, SURFACE_Y + 301) && rigid_stats(w).bodies == 5 + 15);
+    sim_close(w);
+}
+
+// The anchor arrives before the bow. Recover the pending mask on restore,
+// then keep the missing boat missing after a successful placement and cut.
+static void restore_boat(World *w) {
+    assert(sim_init_room(w, ROOM_SEED, ON_DEMAND, true));
+    int y = SURFACE_Y + 300;
+    TileSet forecast = {0};
+    sim_mark(&forecast, sim_tile(1040, y));
+    map_request(w, &(TileSet){0}, forecast);
+    for (int i = 0; i < LOAD_TICKS; ++i)
+        step(w, (Input){0});
+    for (int pass = 0; pass < 2; ++pass) {
+        size_t size;
+        uint8_t *data = checkpoint_encode(w, SIZE_MAX, &size);
+        assert(data);
+        World *restored = checkpoint_decode(data, size, w->seed, w->tick, false);
+        free(data);
+        assert(restored);
+        sim_mark(&forecast, sim_tile(1008, y));
+        map_request(w, &(TileSet){0}, forecast);
+        map_request(restored, &(TileSet){0}, forecast);
+        for (int i = 0; i < LOAD_TICKS; ++i) {
+            step(w, (Input){0});
+            step(restored, (Input){0});
+            assert(w->digest == restored->digest);
+        }
+        assert(rigid_at(restored, 1040, y) == (pass ? AIR : WOOD));
+        sim_close(restored);
+        free(restored);
+        if (!pass)
+            step(w, (Input){1040, y, CUT, 6, 1, 0});
+    }
+    sim_close(w);
+}
+
+static void pyramid(World *w) {
+    assert(sim_init_room(w, ROOM_SEED, ON_DEMAND, true));
+    w->players[0] = hover(1880, 530);
+    for (int i = 0; i < 3 * HZ; ++i)
+        step(w, (Input){.radius = 1});
+    for (int row = 0; row < 5; ++row)
+        for (int i = 0; i < 5 - row; ++i)
+            assert(rigid_foreground_at(w, 1932 + row * 5 + 10 * i, 561 - row * 10) == WOOD);
     sim_close(w);
 }
 
@@ -258,6 +304,8 @@ int main(void) {
     travel(&s->world);
     batch(&s->world);
     props(&s->world);
+    restore_boat(&s->world);
+    pyramid(&s->world);
     occupied_boat(&s->world);
     teleport(&s->world);
     seam(&s->world);

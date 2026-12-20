@@ -87,6 +87,14 @@ static inline bool rigid_can_place(PropShape shape, uint8_t cell) {
     return cell == AIR || (shape.background && sim_is_liquid(cell));
 }
 
+// Build a detached map piece, including mask and contents, without a solver.
+// The caller owns it until installation and may discard it with free().
+struct Piece *rigid_make_piece(PropShape shape, uint64_t sample);
+// Consume a prepared piece, including on conflict or failure. Finish the
+// batch once after all installs to restore foreground-first raster order.
+bool rigid_install(World *world, struct Piece *piece, PropRect bounds);
+void rigid_finish_install(World *world);
+
 // Blocked placements are no-ops. False on solver setup or storage failure.
 bool rigid_spawn(World *w, Input input);
 typedef struct {

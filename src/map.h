@@ -1,13 +1,28 @@
 #ifndef PIXELFALL_MAP_H
 #define PIXELFALL_MAP_H
 
-#include "sim.h"
+#include "rigid.h"
+
+typedef struct {
+    PropRect bounds; // Relative to the anchor tile. Can extend across seams.
+    struct Piece *piece;
+} MapProp;
+
+struct MapProps {
+    size_t count;
+    MapProp items[];
+};
+
+// Free any unclaimed pieces along with their owner. NULL is allowed.
+void map_free_props(MapProps *props);
+void map_free_chunk(MapChunk *chunk);
+uint64_t map_hash_pending(const World *world, uint64_t hash);
 
 struct MapChunk {
     Origin origin; // Signed tile-aligned cell coordinates.
     uint8_t cells[TILE * TILE];
     Texel wall[TILE * TILE];
-    Input prop; // Optional single-tile placement, in tile-local cells.
+    MapProps *props; // Optional owned array in generation order.
 };
 
 // Fill a zeroed world, or resume pending loads after restoring a checkpoint.

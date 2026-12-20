@@ -1,8 +1,8 @@
 #include "map.h"
 #include "map_worker.h"
-#include "rigid.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 static int local_tile(const World *w, int col, int row) {
     int x = col - w->origin.x / TILE, y = row - w->origin.y / TILE;
@@ -16,16 +16,57 @@ static Origin tile_origin(const World *w, int t) {
     return (Origin){w->origin.x + t % COLS * TILE, w->origin.y + t / COLS * TILE};
 }
 
+void map_free_props(MapProps *props) {
+    if (props)
+        for (size_t i = 0; i < props->count; ++i)
+            free(props->items[i].piece);
+    free(props);
+}
+
+void map_free_chunk(MapChunk *chunk) {
+    if (chunk)
+        map_free_props(chunk->props);
+    free(chunk);
+}
+
+uint64_t map_hash_pending(const World *w, uint64_t hash) {
+    for (int t = 0; t < TILES; ++t) {
+        const MapProps *props = w->pending_props[t];
+        if (!props)
+            continue;
+        hash = sim_mix(sim_mix(hash, t), props->count);
+        for (size_t i = 0; i < props->count; ++i) {
+            PropRect b = props->items[i].bounds;
+            hash = sim_mix(sim_mix(hash, (uint32_t)b.x), (uint32_t)b.y);
+            hash = sim_mix(sim_mix(hash, b.width), b.height);
+        }
+    }
+    return hash;
+}
+
 void map_close(World *w) {
     map_worker_close(w->map);
     w->map = NULL;
     for (int t = 0; t < TILES; ++t) {
-        free(w->incoming[t]);
+        map_free_props(w->pending_props[t]);
+        w->pending_props[t] = NULL;
+        map_free_chunk(w->incoming[t]);
         w->incoming[t] = NULL;
     }
 }
 
 bool map_start(World *w, bool station) {
+    if (w->activity.mode != RESIDENT) {
+        TileSet start = {0};
+        if (w->activity.mode == SLOW_CHUNKS)
+            sim_include(&start, sim_rect(192, SURFACE_Y, 639, SURFACE_Y + 191));
+        else
+            sim_include(&start, sim_rect(0, 0, VIEW_W + (GUARD + 1) * TILE - 1,
+                                         SURFACE_Y + VIEW_H + GUARD * TILE - 1));
+        for (int t = 0; t < TILES; ++t)
+            if (!sim_marked(&start, t))
+                w->activity.wait[t] = COLD;
+    }
     if (!map_resume(w))
         return false;
     map_worker_fill(w, station);
@@ -41,19 +82,23 @@ bool map_resume(World *w) {
     unsigned max_age = w->activity.mode == SLOW_CHUNKS ? SLOW_MAX : LOAD_TICKS;
     if (!w->tick)
         max_age = 1;
+    MapStart start = {0};
     MapRequest requests[TILES];
     size_t count = 0;
     for (int t = 0; t < TILES; ++t) {
         unsigned age = w->activity.wait[t];
+        if (!age)
+            sim_mark(&start.loaded, t);
         if (age <= 1 || age == COLD)
             continue;
         if (age > max_age)
             return false;
         requests[count++] = (MapRequest){tile_origin(w, t), sim_tile_key(w, t), age};
     }
-    w->map = map_worker_open(w->seed, w->activity.mode);
+    w->map = map_worker_open(w->seed, w->activity.mode, &start);
     if (!w->map)
         return false;
+    memcpy(w->pending_props, start.props, sizeof start.props);
     w->map_tick = w->tick;
     if (w->tick == UINT64_MAX || map_worker_submit(w->map, w->tick + 1, requests, count))
         return true;
@@ -102,12 +147,12 @@ static bool route(World *const grids[], int count, MapChunk *chunk, MapSink outs
         if (w->activity.wait[t] && !w->incoming[t])
             w->incoming[t] = chunk;
         else
-            free(chunk);
+            map_free_chunk(chunk);
         return true;
     }
     if (outside)
         return outside(context, chunk);
-    free(chunk);
+    map_free_chunk(chunk);
     return true;
 }
 
@@ -138,37 +183,23 @@ bool map_receive(World *const grids[], int count, uint64_t through, bool poll, M
     return true;
 }
 
-static bool occupied(const World *w, PropShape shape) {
-    PropRect b = shape.bounds;
-    for (int i = 0; i < PLAYERS; ++i) {
-        const Player *p = &w->players[i];
-        if (p->spawned && p->x < (b.x + b.width) * SUBCELL && p->y < (b.y + b.height) * SUBCELL &&
-            p->x + PLAYER_W * SUBCELL > b.x * SUBCELL && p->y + PLAYER_H * SUBCELL > b.y * SUBCELL)
-            return true;
-    }
-    if (w->rigid)
-        for (int y = 0; y < b.height; ++y)
-            for (int x = 0; x < b.width; ++x)
-                if (rigid_filled(shape, x, y) && rigid_at(w, b.x + x, b.y + y))
-                    return true;
-    return false;
-}
+// A loaded footprint in a bounded checkpoint has already been resolved.
+// A split world may reunite two installed halves without any new arrivals.
+enum Placement { WAITING, RESOLVED, READY };
 
-static bool arrived(const World *w, const TileSet *ready, PropRect b) {
+static enum Placement placement(const World *w, const TileSet *ready, PropRect b) {
     if (b.x < 0 || b.y < 0 || b.x > ROOM_W - b.width || b.y > ROOM_H - b.height)
-        return false;
-    // Separate grids can load both halves of a prop before a reunion.
-    // Bounded checkpoints instead infer placement from the last tile arrival.
+        return WAITING;
     bool changed = w->endless;
     TileRect r = sim_rect(b.x, b.y, b.x + b.width - 1, b.y + b.height - 1);
     for (int y = r.top; y < r.bottom; ++y)
         for (int x = r.left; x < r.right; ++x) {
             int t = y * COLS + x;
             if (w->activity.wait[t])
-                return false;
+                return WAITING;
             changed |= sim_marked(ready, t);
         }
-    return changed;
+    return changed ? READY : RESOLVED;
 }
 
 // Import through the regular write path to update row masks, collider seams,
@@ -271,56 +302,61 @@ static void rescue(World *w, Player *p) {
 
 bool map_complete(World *w) {
     TileSet ready = {0};
+    bool pending = false;
     for (int t = 0; t < TILES; ++t) {
-        if (!w->incoming[t])
-            continue;
-        w->activity.wait[t] = 0;
-        sim_mark(&ready, t);
-        install(w, t, w->incoming[t]);
+        MapChunk *chunk = w->incoming[t];
+        if (chunk) {
+            w->activity.wait[t] = 0;
+            sim_mark(&ready, t);
+            install(w, t, chunk);
+            w->pending_props[t] = chunk->props;
+            free(chunk);
+            w->incoming[t] = NULL;
+        }
+        pending |= w->pending_props[t] != NULL;
     }
-    bool installed = sim_count(&ready) != 0;
-    if (!installed && !w->endless)
-        return true;
-    if (installed)
+    if (sim_count(&ready))
         for (int i = 0; i < PLAYERS; ++i)
             if (w->players[i].spawned)
                 rescue(w, &w->players[i]);
-    // A spanning prop is attempted when one grid owns its whole footprint.
-    size_t count;
-    const Input *props = map_worker_placements(&count);
-    for (size_t i = 0; i < count; ++i) {
-        if (w->resolved_props & (1u << i))
-            continue;
-        Input in = props[i];
-        int64_t x = (int64_t)in.x - w->origin.x, y = (int64_t)in.y - w->origin.y;
-        if (x < 0 || x >= ROOM_W || y < 0 || y >= ROOM_H)
-            continue;
-        in.x = x;
-        in.y = y;
-        PropShape shape = rigid_shape(in);
-        if (!arrived(w, &ready, shape.bounds))
-            continue;
-        if (w->endless)
-            w->resolved_props |= 1u << i;
-        if (!occupied(w, shape) && !rigid_spawn(w, in))
-            return false;
-    }
-    if (!installed)
+
+    if (!pending)
         return true;
+    bool attempted = false;
     for (int t = 0; t < TILES; ++t) {
-        MapChunk *chunk = w->incoming[t];
-        if (!chunk)
+        MapProps *props = w->pending_props[t];
+        if (!props)
             continue;
-        Input prop = chunk->prop;
-        free(chunk);
-        w->incoming[t] = NULL;
-        if (!prop.radius)
-            continue;
-        prop.x += t % COLS * TILE;
-        prop.y += t / COLS * TILE;
-        if (!occupied(w, rigid_shape(prop)) && !rigid_spawn(w, prop))
-            return false;
+        size_t kept = 0;
+        for (size_t i = 0; i < props->count; ++i) {
+            MapProp prop = props->items[i];
+            PropRect b = prop.bounds;
+            b.x += t % COLS * TILE;
+            b.y += t / COLS * TILE;
+            // Clear the source before transferring ownership, including on failure.
+            props->items[i].piece = NULL;
+            switch (placement(w, &ready, b)) {
+            case WAITING:
+                props->items[kept++] = prop;
+                break;
+            case RESOLVED:
+                free(prop.piece);
+                break;
+            case READY:
+                if (!rigid_install(w, prop.piece, b))
+                    return false;
+                attempted = true;
+                break;
+            }
+        }
+        props->count = kept;
+        if (!kept) {
+            free(props);
+            w->pending_props[t] = NULL;
+        }
     }
+    if (attempted)
+        rigid_finish_install(w);
     return true;
 }
 

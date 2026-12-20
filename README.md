@@ -100,9 +100,11 @@ must fit entirely on one side.
 A background map worker loads 64 × 64 chunks ahead of players. Play continues
 while it prepares terrain. A single request can bring in an entire structure.
 Look for a large wooden boat in the left catch basin below spawn, another boat
-under the bridge, a fir on the bridge, barrels by the quarry and cistern, a box
-on the marsh walkway and another fir on the eastern island. They appear as their
-chunks load. Your changes persist when you leave and return.
+under the bridge and a fir on the bridge. A pyramid of 15 barrels sits on a
+wooden shelf just east of the quarry house. Cut through the shelf to drop them
+onto the path. There's also a barrel by the cistern, a box on the marsh walkway
+and a fir on the eastern island. Props appear as their chunks load. Your changes
+persist when you leave and return.
 
 Start with `make run ARGS="--slow-chunks"`, then run `make run` in another
 terminal to see late arrivals as the second player. The first window sets the

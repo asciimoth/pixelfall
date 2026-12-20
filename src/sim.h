@@ -95,6 +95,7 @@ typedef uint8_t Grid[TILES][TILE * TILE];
 
 typedef struct MapWorker MapWorker;
 typedef struct MapChunk MapChunk;
+typedef struct MapProps MapProps;
 
 static inline int sim_tile(int x, int y) {
     return (y / TILE) * COLS + x / TILE;
@@ -178,7 +179,6 @@ typedef struct {
     bool hash_state;
     bool endless;
     Origin origin;             // Signed cell at the top left of this local simulation grid.
-    unsigned resolved_props;   // Built-in placements already tried in this endless world.
     TileSet excluded;          // Owned by another simulation grid during split play.
     TileSet blocked;           // Temporary closed edges during a simulation step only.
     int stains;                // Cosmetic contacts handled this tick. Excluded from the digest.
@@ -190,9 +190,10 @@ typedef struct {
     TileSet redraw; // Material or wall changes accumulated until the next view publication.
     ScratchBlocks visits;
     uint8_t visited[CELLS];
-    MapWorker *map;            // Owned by the primary grid. Additional grids receive routed chunks.
-    uint64_t map_tick;         // Last completion consumed, including empty batches.
-    MapChunk *incoming[TILES]; // Owned until installation or shutdown.
+    MapWorker *map;    // Owned by the primary grid. Additional grids receive routed chunks.
+    uint64_t map_tick; // Last completion consumed, including empty batches.
+    MapProps *pending_props[TILES]; // Owned by the anchor tile until the footprint arrives.
+    MapChunk *incoming[TILES];      // Owned until installation or shutdown.
     ArtGrid wall; // Texture references or inline ink on solid terrain. Zero for plain cells.
     // Write before read. Initialization and checkpoint installation omit this trailing queue.
     int component[CELLS];

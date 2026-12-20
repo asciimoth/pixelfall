@@ -14,6 +14,8 @@ typedef struct {
 } RoomMap;
 
 enum {
+    BARREL_CENTER = 1952,
+    BARREL_SHELF = SURFACE_Y + 182,
     SHAFT_LEFT = 3148,
     SHAFT_WIDTH = 24,
     WEST_GROUND = SURFACE_Y + 256,
@@ -152,6 +154,7 @@ static void quarry(RoomMap *w) {
     box(w, 1816, SURFACE_Y + 281, 24, 5, WOOD);
     box(w, 1896, SURFACE_Y + 281, 24, 5, WOOD);
     house(w, 1840, SURFACE_Y + 306 - HOUSE_H);
+    box(w, BARREL_CENTER - 28, BARREL_SHELF, 56, 6, WOOD);
 }
 
 // A timber causeway across the marsh. The two sluices above it hold
@@ -396,9 +399,7 @@ static bool in_castle(Origin o) {
            y < CASTLE_TOP + CASTLE_ROWS;
 }
 
-// Prop positions use the same anchors and sizes as the placement tools.
-// Several props span tile seams. Try each placement when one grid
-// first owns all the installed tiles under it, even if they are asleep.
+// Each anchor belongs to exactly one tile, even when its mask crosses seams.
 static const Input props[] = {
     {1040, SURFACE_Y + 300, SPAWN_BOAT, 8, 0, 0},
     {1190, SURFACE_Y + 210, SPAWN_FIR, 7, 0, 0},
@@ -408,20 +409,68 @@ static const Input props[] = {
     {2716, SURFACE_Y + 227, SPAWN_BARREL, 8, 0, 0},
     {206, SURFACE_Y + 339, SPAWN_BOAT, MAX_RADIUS, 0, 0},
 };
-_Static_assert(sizeof props / sizeof *props <= 32, "placement flags must fit in resolved_props");
 
-const Input *map_worker_placements(size_t *count) {
-    *count = sizeof props / sizeof *props;
-    return props;
+static bool append_prop(MapProps **list, size_t *capacity, Origin o, Input in, uint64_t seed) {
+    size_t count = *list ? (*list)->count : 0;
+    if (count == *capacity) {
+        size_t limit = (SIZE_MAX - sizeof(MapProps)) / sizeof(MapProp);
+        if (count == limit)
+            return false;
+        size_t next = count ? (count > limit / 2 ? limit : count * 2) : 1;
+        MapProps *grown = realloc(*list, sizeof(MapProps) + next * sizeof(MapProp));
+        if (!grown)
+            return false;
+        grown->count = count;
+        *list = grown;
+        *capacity = next;
+    }
+    // Sample contents by world position so arrival order and solver IDs don't matter.
+    uint64_t key = (uint64_t)(uint32_t)in.x << 32 | (uint32_t)in.y;
+    in.x -= o.x;
+    in.y -= o.y;
+    PropShape shape = rigid_shape(in);
+    struct Piece *piece = rigid_make_piece(shape, sim_random_word(seed, key));
+    if (!piece)
+        return false;
+    (*list)->items[count] = (MapProp){shape.bounds, piece};
+    ++(*list)->count;
+    return true;
 }
 
-static Input fir(uint64_t seed, Origin o) {
-    if (o.x >= 0 || o.y != WEST_GROUND - TILE)
-        return (Input){0};
-    uint64_t roll = sim_random_word(seed, (uint32_t)(o.x / TILE));
-    if (roll % 4)
-        return (Input){0};
-    return (Input){14 + (roll >> 8) % 36, TILE - 1, SPAWN_FIR, 4 + (roll >> 16) % 7, 0, 0};
+static bool generate_props(MapProps **list, uint64_t seed, Origin o) {
+    size_t capacity = 0;
+    if (o.x < 0) {
+        if (o.y != WEST_GROUND - TILE)
+            return true;
+        uint64_t roll = sim_random_word(seed, (uint32_t)(o.x / TILE));
+        if (roll % 4)
+            return true;
+        int x = o.x + 14 + (int)((roll >> 8) % 36);
+        Input fir = {x, WEST_GROUND - 1, SPAWN_FIR, 4 + (roll >> 16) % 7, 0, 0};
+        return append_prop(list, &capacity, o, fir, seed);
+    }
+    if (o.x >= ROOM_W || (unsigned)o.y >= ROOM_H)
+        return true;
+    for (size_t i = 0; i < sizeof props / sizeof *props; ++i) {
+        Input in = props[i];
+        if (in.x / TILE == o.x / TILE && in.y / TILE == o.y / TILE &&
+            !append_prop(list, &capacity, o, in, seed))
+            return false;
+    }
+
+    // Five rows on the shelf between the quarry house and the marsh.
+    enum { PITCH = 10, ROWS_HIGH = 5 };
+    if (o.x / TILE == BARREL_CENTER / TILE && o.y / TILE == (BARREL_SHELF - 1) / TILE)
+        for (int width = ROWS_HIGH; width > 0; --width) {
+            int y = BARREL_SHELF - PITCH / 2 - (ROWS_HIGH - width) * PITCH;
+            for (int i = 0; i < width; ++i) {
+                int x = BARREL_CENTER - (width - 1) * PITCH / 2 + i * PITCH;
+                Input barrel = {x, y, SPAWN_BARREL, 4, 0, 0};
+                if (!append_prop(list, &capacity, o, barrel, seed))
+                    return false;
+            }
+        }
+    return true;
 }
 
 // Only the number of published pointers is bounded. A packet changes hands
@@ -448,6 +497,7 @@ typedef struct {
 
 struct MapWorker {
     pthread_t thread;
+    MapStart *start; // Borrowed only until the startup semaphore is posted.
     sem_t wake, ready;
     atomic_bool stop, failed;
     Queue submissions, completions;
@@ -500,7 +550,7 @@ static Packet *take(Queue *queue) {
 
 void map_worker_dispose(MapBatch *batch) {
     for (size_t i = 0; i < batch->count; ++i)
-        free(batch->chunks[i]);
+        map_free_chunk(batch->chunks[i]);
     free(batch->chunks);
     *batch = (MapBatch){0};
 }
@@ -586,7 +636,8 @@ static bool generate(MapWorker *worker, MapBatch *batch) {
         MapChunk *chunk = batch->chunks[next++];
         chunk->origin = item.origin;
         terrain(&source, chunk);
-        chunk->prop = fir(worker->seed, item.origin);
+        if (!generate_props(&chunk->props, worker->seed, item.origin))
+            return false;
     }
     worker->count = kept;
     if (ruins) {
@@ -611,6 +662,18 @@ static void *run(void *context) {
     RoomMap source = {worker->cells, &worker->wall};
     art_reset(source.wall);
     build(&source, false);
+    MapStart *start = worker->start;
+    if (start) {
+        for (int t = 0; t < TILES; ++t) {
+            Origin o = {t % COLS * TILE, t / COLS * TILE};
+            if (sim_marked(&start->loaded, t) &&
+                !generate_props(&start->props[t], worker->seed, o)) {
+                atomic_store(&worker->failed, true);
+                break;
+            }
+        }
+        worker->start = NULL;
+    }
     sem_post(&worker->ready);
     // A wake means either a submission or newly available completion space.
     while (wait_for(&worker->wake)) {
@@ -634,13 +697,16 @@ static void *run(void *context) {
     return NULL;
 }
 
-MapWorker *map_worker_open(uint64_t seed, LoadMode mode) {
+MapWorker *map_worker_open(uint64_t seed, LoadMode mode, MapStart *start) {
     if (mode != ON_DEMAND && mode != SLOW_CHUNKS)
         return NULL;
     MapWorker *worker = calloc(1, sizeof *worker);
     if (!worker)
         return NULL;
     worker->seed = seed;
+    worker->start = start;
+    if (start)
+        memset(start->props, 0, sizeof start->props);
     worker->mode = mode;
     atomic_init(&worker->stop, false);
     atomic_init(&worker->failed, false);
@@ -654,8 +720,11 @@ MapWorker *map_worker_open(uint64_t seed, LoadMode mode) {
         goto destroy_wake;
     if (pthread_create(&worker->thread, NULL, run, worker))
         goto destroy_ready;
-    if (!wait_for(&worker->ready)) {
+    if (!wait_for(&worker->ready) || atomic_load(&worker->failed)) {
         map_worker_close(worker);
+        if (start)
+            for (int t = 0; t < TILES; ++t)
+                map_free_props(start->props[t]);
         return NULL;
     }
     return worker;
@@ -750,17 +819,9 @@ void map_worker_fill(World *w, bool station) {
         build(&room, station);
         return;
     }
-    TileSet start = {0};
-    if (w->activity.mode == SLOW_CHUNKS)
-        sim_include(&start, sim_rect(192, SURFACE_Y, 639, SURFACE_Y + 191));
-    else
-        sim_include(&start, sim_rect(0, 0, VIEW_W + (GUARD + 1) * TILE - 1,
-                                     SURFACE_Y + VIEW_H + GUARD * TILE - 1));
     for (int t = 0; t < TILES; ++t) {
-        if (!sim_marked(&start, t)) {
-            w->activity.wait[t] = COLD;
+        if (w->activity.wait[t])
             continue;
-        }
         memcpy(w->cells[t], w->map->cells[t], TILE * TILE);
         art_copy(&w->wall, t, &w->map->wall, t);
     }

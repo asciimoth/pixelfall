@@ -18,14 +18,19 @@ typedef struct {
     MapChunk **chunks;
 } MapBatch;
 
+// Optional startup exchange. The worker generates props for already loaded
+// tiles before returning. On success the caller owns each output list.
+typedef struct {
+    TileSet loaded;
+    MapProps *props[TILES];
+} MapStart;
+
 // One simulation producer per worker. Startup waits for the initial room only.
 // NULL on failure. Close joins the thread and discards all unclaimed batches.
-MapWorker *map_worker_open(uint64_t seed, LoadMode mode);
+MapWorker *map_worker_open(uint64_t seed, LoadMode mode, MapStart *start);
 void map_worker_close(MapWorker *worker);
 // Copy the initial terrain before play. Resident fixtures use no worker.
 void map_worker_fill(World *world, bool station);
-// Immutable, process-lifetime placement descriptors for props that can span tiles.
-const Input *map_worker_placements(size_t *count);
 
 // Send one batch per successive delivery tick, including empty ticks for delayed loads.
 // Copies requests. Both senders retain overflow locally and retry in FIFO order.

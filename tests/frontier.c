@@ -25,7 +25,7 @@ static void single(MapWorker *worker, MapBatch *batch, Origin origin) {
 }
 
 static void terrain(void) {
-    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND);
+    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND, NULL);
     assert(worker);
     MapBatch batch = {0};
     single(worker, &batch, (Origin){INT32_MIN, -TILE});
@@ -113,7 +113,7 @@ static void catch_basin_boat(Session *s) {
 
 static void castle_batch(void) {
     enum { LEFT = -24, TOP = 5, WIDTH = 10, HEIGHT = 5 };
-    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND);
+    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND, NULL);
     assert(worker);
     // Start in empty sky. Even that returns the gate at the opposite end.
     MapBatch expected = generate(worker, 1, (Origin){LEFT * TILE, TOP * TILE});
@@ -132,7 +132,7 @@ static void castle_batch(void) {
                 assert(chunk->origin.y == (TOP + i / WIDTH) * TILE);
                 assert(!memcmp(chunk->cells, expected.chunks[i]->cells, TILE * TILE));
                 assert(!memcmp(chunk->wall, expected.chunks[i]->wall, sizeof chunk->wall));
-                assert(!chunk->prop.radius);
+                assert(!chunk->props);
             }
             map_worker_dispose(&batch);
         }
@@ -170,6 +170,15 @@ static void castle_edge(Session *s) {
     session_close(s);
 }
 
+// Discard the preloaded starting area before moving the test grid by hand.
+static void start_cold(World *w) {
+    memset(w->activity.wait, COLD, TILES);
+    for (int t = 0; t < TILES; ++t) {
+        map_free_props(w->pending_props[t]);
+        w->pending_props[t] = NULL;
+    }
+}
+
 // A single forecast on the east side loads both halves across a solver cut.
 // Neither player is close enough to trigger a second request or activate the ruins.
 static void split_castle(Session *s) {
@@ -177,7 +186,7 @@ static void split_castle(Session *s) {
     assert(frontier_open(s));
     World *west = &s->world;
     west->origin.x = -40 * TILE;
-    memset(west->activity.wait, COLD, TILES);
+    start_cold(west);
     west->players[0] = hover(5 * TILE, 500);
     west->players[1] = hover(37 * TILE, 500);
     Input idle = {.radius = 1};
@@ -192,7 +201,7 @@ static void split_castle(Session *s) {
     map_request(east, &(TileSet){0}, forecast);
     for (int i = 0; i < LOAD_TICKS; ++i)
         step(s, 0, idle);
-    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND);
+    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND, NULL);
     assert(worker);
     MapBatch reference = generate(worker, 1, (Origin){-15 * TILE, 9 * TILE});
     assert(reference.count == 50);
@@ -515,7 +524,7 @@ static void limits(Session *s, TestStream *link, bool east) {
     assert(frontier_open(s));
     // Start cold in the far corner of the sky, a few steps from both limits.
     World *w = &s->world;
-    memset(w->activity.wait, COLD, TILES);
+    start_cold(w);
     w->origin = (Origin){east ? INT32_MAX - (ROOM_W - 1) : INT32_MIN, INT32_MIN};
     w->players[0] = hover(east ? ROOM_W - 10 : 3, 5);
     Input in = {east ? INT32_MAX : INT32_MIN,

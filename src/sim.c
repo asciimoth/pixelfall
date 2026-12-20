@@ -31,7 +31,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 71;
+    uint64_t hash = 72;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -61,7 +61,7 @@ static uint64_t hash_transfers(uint64_t hash, Transfers a) {
 static uint64_t hash_activity(const World *w) {
     uint64_t hash = sim_mix(sim_mix(sim_fingerprint(), w->seed), w->tick);
     if (w->endless)
-        hash = sim_mix(hash, w->resolved_props);
+        hash = map_hash_pending(w, hash);
     if (w->activity.limited) {
         hash = sim_mix(hash, w->activity.mode);
         for (int i = 0; i < TILES; ++i)
@@ -182,7 +182,7 @@ bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
     w->map = NULL;
     w->map_tick = 0;
     memset(w->incoming, 0, sizeof w->incoming);
-    w->resolved_props = 0;
+    memset(w->pending_props, 0, sizeof w->pending_props);
     w->origin = (Origin){0};
     w->excluded = (TileSet){0};
     w->activity = activity;

@@ -38,7 +38,7 @@ static void burst(MapWorker *worker, uint64_t first, int count) {
 // Interleave local idle acknowledgments with queued replies, including an
 // empty reply already in flight at the start of the idle interval.
 static void idle_intervals(void) {
-    MapWorker *worker = map_worker_open(17, ON_DEMAND);
+    MapWorker *worker = map_worker_open(17, ON_DEMAND, NULL);
     assert(worker);
     MapRequest request = {.origin = {0, 0}, .age = LOAD_TICKS};
     MapBatch batch;
@@ -65,8 +65,48 @@ static void idle_intervals(void) {
     map_worker_close(worker);
 }
 
+// The response owns independent masks even for repeated requests. Exercise
+// more than 32 generated props, empty neighbors, and disposal with work queued.
+static void prop_batches(void) {
+    MapStart start = {0};
+    sim_mark(&start.loaded, sim_tile(206, SURFACE_Y + 339));
+    MapWorker *worker = map_worker_open(17, ON_DEMAND, &start);
+    assert(worker);
+    MapProps *boat = start.props[sim_tile(206, SURFACE_Y + 339)];
+    assert(boat && boat->count == 1 && boat->items[0].bounds.x < 0);
+    map_free_props(boat);
+    MapRequest requests[4] = {
+        {.origin = {1920, 512}, .age = LOAD_TICKS},
+        {.origin = {1920, 448}, .age = LOAD_TICKS},
+        {.origin = {1920, 512}, .age = LOAD_TICKS},
+        {.origin = {1920, 512}, .age = LOAD_TICKS},
+    };
+    for (int i = 1; i <= 3; ++i)
+        assert(map_worker_submit(worker, i, requests, 4));
+    MapBatch batch;
+    assert(map_worker_receive(worker, true, &batch) && batch.count == 4);
+    assert(!batch.chunks[1]->props);
+    for (int i = 0; i < 4; ++i) {
+        if (i == 1)
+            continue;
+        const MapProps *props = batch.chunks[i]->props;
+        assert(props && props->count == 15);
+        size_t next = 0;
+        for (int row = 0; row < 5; ++row)
+            for (int col = 0; col < 5 - row; ++col) {
+                const MapProp *prop = &props->items[next++];
+                PropRect b = prop->bounds;
+                assert(prop->piece && b.width == 8 && b.height == 10);
+                assert(b.x == 8 + row * 5 + col * 10 && b.y == 44 - row * 10);
+            }
+    }
+    assert(batch.chunks[0]->props->items[0].piece != batch.chunks[2]->props->items[0].piece);
+    map_worker_close(worker);
+    map_worker_dispose(&batch);
+}
+
 static void aged_requests(void) {
-    MapWorker *worker = map_worker_open(17, SLOW_CHUNKS);
+    MapWorker *worker = map_worker_open(17, SLOW_CHUNKS, NULL);
     assert(worker);
     enum { FIRST = 40 };
     // Requests with the same key have the same delay even at different origins.
@@ -108,9 +148,10 @@ static void aged_requests(void) {
 }
 
 int main(void) {
+    prop_batches();
     idle_intervals();
     aged_requests();
-    MapWorker *worker = map_worker_open(17, ON_DEMAND);
+    MapWorker *worker = map_worker_open(17, ON_DEMAND, NULL);
     assert(worker);
     MapBatch batch;
     assert(map_worker_receive(worker, false, &batch) && !batch.tick);
@@ -135,7 +176,7 @@ int main(void) {
     map_worker_close(worker);
 
     // Closing with work in flight must leave a fresh worker independent.
-    worker = map_worker_open(17, SLOW_CHUNKS);
+    worker = map_worker_open(17, SLOW_CHUNKS, NULL);
     assert(worker);
     MapRequest request = {.origin = {-TILE, 640}, .age = LOAD_TICKS};
     assert(map_worker_submit(worker, 1, &request, 1));
