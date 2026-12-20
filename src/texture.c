@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const uint32_t palette[256] = {
+const uint32_t texture_palette[256] = {
     ['#'] = 0x211c33,           ['B'] = 0x46283c,          ['w'] = 0x824038,
     ['b'] = 0xc36a40,           ['r'] = 0x7e293d,          ['R'] = 0xa4373e,
     ['o'] = 0xde5140,           ['a'] = 0xff824a,          ['h'] = 0xffbd68,
@@ -25,10 +25,6 @@ static const uint32_t palette[256] = {
     [SKY_HILL + 1] = 0x3e4266,  [SKY_HILL + 2] = 0x222e50, [SKY_HILL + 3] = 0x18213b,
     [SKY_HILL + 4] = 0x11192c,
 };
-
-uint32_t texture_color(uint8_t texel) {
-    return palette[texel];
-}
 
 uint8_t texture_flash(int x, int y, int age) {
     // Hold each cel for two ticks. A bright core breaks into a ring of

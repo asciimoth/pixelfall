@@ -51,22 +51,46 @@ enum { BRUSH_INK = 'C', BRUSH_RGB = 0x38f5eb };
 // Session-scoped immutable images. Zero is reserved for inline palette ink.
 // Keep names out of simulation, snapshot and drawing loops.
 typedef uint16_t TextureId;
-enum { TEXTURE_WORDS = (UINT16_MAX + 1) / 64 };
+enum { TEXTURE_WORDS = (UINT16_MAX + 1) / 64, TEXTURE_GROUPS = TEXTURE_WORDS / 64 };
 typedef struct {
     WorkSet words[TEXTURE_WORDS];
+    WorkSet occupied[TEXTURE_GROUPS]; // One bit per nonempty word.
 } TextureSet;
 
 static inline void texture_mark(TextureSet *set, TextureId id) {
-    if (id)
-        work_add(&set->words[id / 64], id % 64);
+    if (!id)
+        return;
+    unsigned i = id / 64;
+    if (!set->words[i])
+        work_add(&set->occupied[i / 64], i % 64);
+    work_add(&set->words[i], id % 64);
+}
+
+// Remove a mask of IDs in word i. Keep the index valid for bulk retirement.
+static inline void texture_remove_bits(TextureSet *set, unsigned i, WorkSet mask) {
+    set->words[i] &= ~mask;
+    if (!set->words[i])
+        set->occupied[i / 64] &= ~(UINT64_C(1) << (i % 64));
 }
 
 static inline void texture_unmark(TextureSet *set, TextureId id) {
-    set->words[id / 64] &= ~(UINT64_C(1) << (id % 64));
+    texture_remove_bits(set, id / 64, UINT64_C(1) << (id % 64));
 }
 
 static inline bool texture_marked(const TextureSet *set, TextureId id) {
     return (set->words[id / 64] >> (id % 64)) & 1;
+}
+
+// First nonempty word at or after start, or TEXTURE_WORDS if none.
+static inline unsigned texture_next_word(const TextureSet *set, unsigned start) {
+    WorkSet mask = UINT64_MAX << (start % 64);
+    for (unsigned i = start / 64; i < TEXTURE_GROUPS; ++i) {
+        WorkSet words = set->occupied[i] & mask;
+        if (words)
+            return i * 64 + work_pop(&words);
+        mask = UINT64_MAX;
+    }
+    return TEXTURE_WORDS;
 }
 
 enum {
@@ -162,8 +186,12 @@ static inline uint32_t texture_noise(uint32_t x, uint32_t y) {
 // room or the prop's original local bounds. The caller checks the material.
 int texture_splatter(int x, int y, int width, int height, StainPixel pixels[STAIN_PIXELS]);
 
+// Share the same indexed lookup between image validation and shading.
 // Return 0xRRGGBB for an art palette entry, or zero for an unknown entry.
-uint32_t texture_color(uint8_t texel);
+extern const uint32_t texture_palette[256];
+static inline uint32_t texture_color(uint8_t texel) {
+    return texture_palette[texel];
+}
 
 // Nonzero ink allowed in images, on walls and in private prop overrides.
 // Check the whole value before narrowing a decoded inline texel.

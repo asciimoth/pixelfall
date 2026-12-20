@@ -90,7 +90,12 @@ room_offset "$window" build/room-ready.png
 xdotool mousemove --window "$window" 290 830 click 1 key space
 xdotool mousemove --window "$window" 828 "$((180 + room_dy))" click 1
 xdotool mousemove --window "$window" 680 580
+# Both cameras frame the sun and a ridge in different sky tiles. These
+# colors distinguish delivered art from the fallback gradient.
+backdrop='p{854,480}.r > 0.95 && p{854,480}.g > 0.82 && p{854,480}.b < 0.7 &&
+    p{574,640}.r < 0.45 && p{574,640}.b > 0.3'
 wait_for_frame "$pid" "$window" build/room.png "
+    $backdrop &&
     p{228,260+$room_dy}.r > 0.8 && p{588,220+$room_dy}.b > 0.65 &&
     p{636,414}.g > 0.95 && p{642,418}.r > 0.95 &&
     p{828,168+$room_dy}.b > 0.65 && p{828,168+$room_dy}.r > 0.52"
@@ -114,6 +119,7 @@ for _ in {1..50}; do
 done
 grep -q 'Joined as player 2' build/join.log
 wait_for_frame "$peer" "$joined" build/join.png "
+    $backdrop &&
     p{772,168+$host_dy}.b > 0.65 && p{772,168+$host_dy}.r > 0.52 &&
     p{580,414}.g > 0.95 && p{636,414}.r > 0.9 && p{642,418}.g > 0.95"
 

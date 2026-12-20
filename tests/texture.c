@@ -7,6 +7,29 @@
 #include <string.h>
 #include <stdio.h>
 
+static void sparse_ids(void) {
+    TextureSet set = {0};
+    texture_mark(&set, 0);
+    assert(texture_next_word(&set, 0) == TEXTURE_WORDS);
+    // Exercise both ends of a word, a group boundary and the last ID.
+    const TextureId ids[] = {UINT16_MAX, 4096, 4095, 64, 63, 1, 64};
+    for (size_t i = 0; i < sizeof ids / sizeof *ids; ++i)
+        texture_mark(&set, ids[i]);
+    assert(texture_next_word(&set, 0) == 0);
+    texture_unmark(&set, 1);
+    assert(texture_next_word(&set, 0) == 0 && texture_marked(&set, 63));
+    texture_unmark(&set, 63);
+    assert(texture_next_word(&set, 0) == 1);
+    texture_remove_bits(&set, 1, UINT64_MAX);
+    assert(texture_next_word(&set, 0) == 63 && texture_next_word(&set, 64) == 64);
+    texture_unmark(&set, 4095);
+    texture_unmark(&set, 4096);
+    assert(texture_next_word(&set, 0) == TEXTURE_WORDS - 1);
+    assert(texture_next_word(&set, TEXTURE_WORDS) == TEXTURE_WORDS);
+    texture_unmark(&set, UINT16_MAX);
+    assert(texture_next_word(&set, 0) == TEXTURE_WORDS);
+}
+
 static void ridge(void) {
     // A ridge slopes at most two cells per column, plus up to three cells
     // of surface noise. The last and first columns are neighbors too.
@@ -196,6 +219,8 @@ static void batches(void) {
     assert(texture_at(catalog, 0) == prior && !texture_at(catalog, 1));
     assert(texture_find(catalog, "scene-24") == 101 && !texture_find(catalog, "scene-222"));
     assert(!texture_marked(texture_live(catalog), TEXTURE_FIR));
+    assert(texture_next_word(texture_live(catalog), 0) == 101 / 64);
+    assert(texture_next_word(texture_live(catalog), 2) == TEXTURE_WORDS);
     assert(!texture_marked(texture_retired(catalog), 102));
     memcpy(data + LAST + 7, "end", 3);
     for (int i = 0; i < 2; ++i) {
@@ -335,6 +360,7 @@ static void scenes(void) {
 }
 
 int main(void) {
+    sparse_ids();
     catalog();
     batches();
     retirements();

@@ -32,8 +32,8 @@ build/:
 	mkdir -p $@
 
 build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags sdl3 vulkan libenet libzstd) \
-		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 vulkan libenet libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags sdl3 vulkan libenet zlib libzstd) \
+		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 vulkan libenet zlib libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
 
 build/test-motion: src/motion.c
 
@@ -46,8 +46,8 @@ build/assets: experiments/assets.c
 build/recovery: tests/net/recovery.c
 
 build/assets build/recovery: src/net_enet.c $(CORE) $(HEADERS) Makefile | build/
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags libenet libzstd) \
-		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs libenet libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags libenet zlib libzstd) \
+		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs libenet zlib libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
 
 build/test-%: tests/%.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(RIGID_LIBS) $(LDLIBS) -o $@

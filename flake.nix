@@ -63,6 +63,7 @@
               enet
               vulkan-headers
               vulkan-loader
+              zlib
               zstd
             ];
 

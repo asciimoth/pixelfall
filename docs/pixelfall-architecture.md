@@ -654,9 +654,10 @@ image pointers stay valid. Built-ins stay resident.
 Use a fresh ID even when reusing a name. The 16-bit ID space allows 65,510
 runtime images over a session. One bit per ID records retirements so delayed
 views, old tile references and late asset packets cannot bind to new pixels.
-The catalog uses direct ID lookup for drawing, a hash table of live names
-for registration, lookup and removal, and an 8 KiB live ID bit set for
-network scheduling.
+The catalog uses direct ID lookup for drawing and a hash table of live names
+for registration, lookup and removal. Each ID set has an 8 KiB bitmap and
+a 128-byte index of nonempty words. This lets the network pump skip empty
+ranges even when the only pending ID is 65,535.
 
 A 32-bit `Texel` holds the texture ID in the high half and a row-major source
 offset in the low half. ID zero carries inline palette ink, including paint,
@@ -1063,8 +1064,9 @@ On changed material planes, first
 predict aging fire and rising smoke from the old tile and tick gap. Both endpoints use the same guess,
 even for a stale tile. The XOR difference corrects every miss. Unchanged
 tiles never advance on their own. Skip prediction for gaps longer than a
-smoke particle's lifetime. Compress with Zstandard level 8 and use ENet's
-packet checksum. Publish all layers together after checking the base, tick
+smoke particle's lifetime. Compress with Zstandard level 8. Compute ENet's
+network-order CRC32 with zlib across the header and payload buffers.
+Publish all layers together after checking the base, tick
 range, lengths, inline ink and acknowledgments against the samples and actions sent.
 Check ink after reconstructing each changed pixel against its old value.
 An image ID and offset remain valid even if the catalog has no such pixel.
@@ -1098,29 +1100,30 @@ initialize their local catalogs with `builtin_catalog`. The common renderer
 samples the supplied catalog in all modes. Palette colors, material shading
 and tool geometry are local drawing rules.
 
-The host queues the IDs used in a viewer's initial cache, plus the spray
-stencil for interactive play. The client counts those initial references
-as already requested even when the view arrives before the images.
-A spawn handler can call
-`net_push_texture(net, 0, TEXTURE_BARREL)` to preload the barrel for all
-connected viewers. A nonzero slot targets one viewer.
+The host schedules images directly from each viewer's most recently
+queued tile cache. This covers both joining and subsequent views. The
+host can send a newly referenced image before the viewer acknowledges
+the view. Interactive sessions also preload the spray stencil. A viewer
+that selects Spray before the stencil arrives waits for the preload.
 
-Both endpoints count cached pixels per image ID. Update counts as art rows
-change, including transitions to uniform tiles. A sleeping tile keeps its
-references until refreshed or evicted. Clear counts when the grid origin
-changes. This keeps demand tied to the current cache without rescanning
-unchanged pixels or altering the XOR baseline on image arrival.
-Each client pump pulls up to 16 unseen IDs from this cache and explicit
-requests through `net_request_texture`.
-A reliable request stays pending on the host until the image is registered
-or the viewer leaves. Duplicate pushes and overlapping pulls coalesce per
-connection. The host selects from a bit set of unsent IDs per viewer.
-Idle queues wake on new demand, acknowledgments or catalog changes, including
-late registrations. While images are in flight, queuing a view also lets
-the host give a newly visible preload priority. Reconnecting starts with
-an empty catalog and fresh demand.
+Only the sender counts cached pixels per image ID. Update counts as art
+rows change, including transitions to uniform tiles. A sleeping tile keeps
+its references until refreshed or evicted. Clear counts when the grid
+origin changes. Removing the last reference cancels unsent automatic
+delivery. A queued image stays in flight. Image arrival leaves the view
+and its XOR baseline intact.
 
-Assets have their own reliable ordered ENet channel. A request lists 1–16
+A spawn handler can call `net_push_texture(net, 0, TEXTURE_BARREL)` to
+preload the barrel for all connected viewers. A nonzero slot targets one
+viewer. Clients can pull images outside the cache through
+`net_request_texture` or by sampling missing backdrop and preview images.
+Explicit pushes and pulls persist across view changes, even before
+registration. Overlapping demand coalesces per connection. Idle queues
+wake on demand changes, acknowledgments and catalog changes. Reconnecting
+starts with an empty catalog and fresh demand.
+
+Assets have their own reliable ordered ENet channel. Each client pump
+sends at most one request. A request lists 1–64
 strictly increasing nonzero 16-bit IDs after its tag. The host intersects
 the viewer's demand with the catalog's live IDs, skipping requests that
 await registration. Among images that fit, serve built-in pulls first so
@@ -1178,9 +1181,10 @@ The host generates the wood grain and the stars, sun, ridges and trees
 of the parallax backdrop. The backdrop occupies 18 images of 240 × 240
 pixels each. The viewer requests only the tiles it samples. A sky gradient
 shows through missing and transparent pixels. The upper row of stars
-repeats during high flight. Each draw refreshes the tile pointers and
-wraps the camera's horizontal offset once. Headless clients skip backdrop
-requests.
+repeats during high flight. Each draw refreshes the tile pointers, maps
+screen columns to the wrapped panorama and calculates the gradient and
+underground fade once per screen row. Only samples that need a missing
+tile request it. Headless clients skip backdrop requests.
 
 Encoding all 25 images individually with `texture_encode` and Zstandard
 1.5.7 at level 1 took 22,530 bytes, including 20,975 bytes for the
@@ -1222,6 +1226,28 @@ the final acknowledgment. The individual messages took 10,160 and 10,176
 ms respectively. These are median elapsed times from three alternating
 runs. The endpoints pumped continuously on loopback.
 
+**Current measurements.** The following medians compare five alternating
+runs of `make bench-assets` on the same CPU and build flags against
+`0ed9d2d`. The workloads include one host and four viewers. Profiling
+identified ENet's byte-at-a-time checksum and per-pixel palette validation
+as major costs. The current build uses zlib 1.3.2 for the same CRC32, an
+inline palette lookup, indexed bit sets and up to 64 IDs per pull.
+
+| Workload | Baseline CPU ms | Current CPU ms | Host bytes | Viewer bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Push 1 × 1 | 1.475 | 1.181 | 40,208 | 384 |
+| Push 32 × 32 | 44.022 | 23.426 | 5,319,068 | 1,608 |
+| Pull 32 × 32 | 47.249 | 22.175 | 5,318,852 | 17,736 |
+
+In a separate trial a host changed a barrel's 10 × 12 image eleven times.
+Each image used a fresh ID. One viewer connected via the UDP relay with
+no jitter or loss, and both endpoints pumped continuously. At 20 ms
+round-trip delay, median time from broadcast to receiving both view and
+image was 10 ms. At 80 ms it was 40 ms. Waiting for a pull after each
+view took 30 and 120 ms respectively. The viewer sent four application
+bytes per change for the two acknowledgments. The measurements exclude
+presentation and assume space in the asset window.
+
 #### Measured application downlink
 
 Run `make bench-stream`. One 360-tick simulation has two players breaking the beam and one hovering over the dunes.
@@ -1240,13 +1266,13 @@ i7-12800H. Rates are decimal kbit/s.
 The initial views were 3,385 and 109 bytes. The largest live 30 Hz beam
 update was 2,769 bytes. Grouping bytes within each row separately cost
 4,119 bytes for the initial beam view and 295.3 kbit/s live. Grouping
-across rows gave the rates in the table. The client cache uses about 5 MiB,
-including 256 KiB for image reference counts. The decode buffer uses about
-4.75 MiB. These figures exclude ENet, the catalog, compression and rendering.
-The host holds a cache per peer. The catalog's direct index
+across rows gave the rates in the table. The client cache and decode
+buffer each use about 4.75 MiB. These figures exclude ENet, the catalog,
+compression and rendering. The host holds a cache per peer plus 256 KiB
+of reference counts and an indexed set of image IDs. The catalog's direct index
 uses 512 KiB on this 64-bit build. Pixels cost one byte each for live images
-only, up to 256 MiB if all 4,096 images have 65,536 pixels. The retirement
-set costs 8 KiB. The host caches wire sizes by ID in 256 KiB shared across
+only, up to 256 MiB if all 4,096 images have 65,536 pixels. The host
+caches wire sizes by ID in 256 KiB shared across
 viewers. The host `Session` reserves about 96 MiB of address
 space before separate allocations for solvers, workers and additional grids.
 Resident memory depends on the number of art pages touched. In 840-tick
@@ -1300,7 +1326,7 @@ Tracking the last modification tick of wall art changed four-view beam
 encoding by about 1% in a separate trial, within run-to-run variation.
 The encoder compares mixed pages directly.
 
-In a separate rendering trial, the viewer read just the material for
+In an earlier rendering trial, the viewer read just the material for
 neighbor shading, resolved each visible surface once and looked up sky
 tiles once per draw. Three alternating runs on CPU 6 sampled 75 frames
 each at 640 × 384 with the camera moving across the beam scene. Median
@@ -1308,6 +1334,16 @@ CPU shading time fell from 4.02 to 3.64 ms for a decoded view, from 3.87
 to 3.58 ms with an empty catalog and from 4.56 to 3.36 ms for a local
 snapshot. These times exclude SDL upload and presentation. Pixel and
 requested-ID digests matched for each pair.
+
+The current renderer packs the four mask flags into each sampled pixel
+and prepares the sky coordinates once per draw. On CPU 6 with the same
+flags as the scene transfers, a 640 × 384 shading trial used the beam
+snapshot at tick 35 for 70 frames per run. Across five alternating runs
+against `0ed9d2d`, median CPU time per frame fell from 3.356 to 2.279 ms
+for the decoded view, from 3.309 to 2.345 ms with an empty catalog and
+from 3.164 to 1.904 ms for the local snapshot. This includes camera and
+sky preparation and excludes SDL upload and presentation. All pixel and
+requested-ID digests matched.
 
 **Earlier local checks.** With a headless demo host and four streaming demo clients
 on loopback, one client paused for two seconds. All four reached tick 450

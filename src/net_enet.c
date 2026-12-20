@@ -7,6 +7,7 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zlib.h>
 #include <zstd.h>
 
 enum Channel { CONTROL, INPUT, ASSETS, CHANNELS };
@@ -22,11 +23,21 @@ enum Message {
     TEXTURE_RETIRE
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK };
-enum { PROTOCOL = 30, HELLO_BYTES = 18 };
+enum { PROTOCOL = 31, HELLO_BYTES = 18 };
 _Static_assert(STREAM_BYTES >= (size_t)TEXTURE_BYTES, "reuse the stream scratch buffers");
 _Static_assert(1 + 2 * TEXTURE_LIMIT <= TEXTURE_WINDOW_BYTES, "one retirement batch must fit");
 _Static_assert(1 + ZSTD_COMPRESSBOUND(TEXTURE_BYTES) <= TEXTURE_WINDOW_BYTES,
                "one maximum-size image must always fit");
+
+// Match ENet's network-order CRC across the header and all payload fragments.
+// Skip empty buffers because zlib treats a NULL buffer as a fresh checksum.
+static enet_uint32 ENET_CALLBACK packet_crc(const ENetBuffer *buffers, size_t count) {
+    uLong crc = 0;
+    for (size_t i = 0; i < count; ++i)
+        if (buffers[i].dataLength)
+            crc = crc32_z(crc, buffers[i].data, buffers[i].dataLength);
+    return ENET_HOST_TO_NET_32((enet_uint32)crc);
+}
 
 static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *data, size_t size) {
     bool reliable = channel != INPUT;
@@ -77,7 +88,7 @@ bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool
         goto fail;
     net->raw = malloc(STREAM_BYTES);
     if (join)
-        net->streams[0] = calloc(1, sizeof(StreamView));
+        net->view = calloc(1, sizeof(StreamView));
     else {
         net->wire_bytes = calloc(UINT16_MAX + 1, sizeof *net->wire_bytes);
         if (!net->wire_bytes)
@@ -89,11 +100,11 @@ bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool
                 goto fail;
         }
     }
-    if (!net->raw || (join ? !net->streams[0] : !net->compressed))
+    if (!net->raw || (join ? !net->view : !net->compressed))
         goto fail;
     if (join)
-        net->streams[0]->station = script >= SHARED_SCRIPT;
-    net->host->checksum = enet_crc32;
+        net->view->station = script >= SHARED_SCRIPT;
+    net->host->checksum = packet_crc;
     net->host->maximumPacketSize = 1 + ZSTD_compressBound(STREAM_BYTES);
     net->host->maximumWaitingData = 4 * net->host->maximumPacketSize + TEXTURE_WINDOW_BYTES;
     if (join) {
@@ -110,6 +121,7 @@ fail:
 void net_close(Net *net) {
     for (int i = 0; i < PLAYERS; ++i)
         free(net->streams[i]);
+    free(net->view);
     free(net->compressed);
     free(net->wire_bytes);
     free(net->raw);
@@ -187,18 +199,20 @@ static bool receive_texture(Net *net, const uint8_t *data, size_t n) {
 }
 
 static bool request_missing(Net *net) {
-    const TextureSet *needed = &net->streams[0]->textures;
+    TextureSet *wanted = &net->wanted[0];
     TextureSet *sent = &net->sent[0];
     uint8_t data[1 + 2 * TEXTURE_PULL] = {TEXTURE_REQUEST};
     size_t n = 1;
-    for (int i = 0; i < TEXTURE_WORDS && n < sizeof data; ++i) {
-        WorkSet todo = (needed->words[i] | net->wanted[0].words[i]) & ~sent->words[i];
+    for (unsigned i = texture_next_word(wanted, 0); i < TEXTURE_WORDS && n < sizeof data;
+         i = texture_next_word(wanted, i + 1)) {
+        WorkSet todo = wanted->words[i] & ~sent->words[i];
         while (todo && n < sizeof data) {
             TextureId id = i * 64 + work_pop(&todo);
             frame_put(data + n, id, 2);
             n += 2;
             texture_mark(sent, id);
         }
+        texture_remove_bits(wanted, i, sent->words[i]);
     }
     return n == 1 || send_packet(net, net->server, ASSETS, data, n);
 }
@@ -215,8 +229,11 @@ static bool receive_requests(Net *net, int slot, const uint8_t *data, size_t siz
     }
     for (size_t i = 0; i < size; i += 2) {
         TextureId id = frame_get(data + i, 2);
-        if (net_push_texture(net, slot, id))
-            texture_mark(&net->delivery[slot].requested, id);
+        if (texture_marked(&net->sent[slot], id) ||
+            texture_marked(texture_retired(net->textures), id))
+            continue;
+        texture_mark(&net->delivery[slot].requested, id);
+        net->delivery[slot].idle = false;
     }
     return true;
 }
@@ -234,8 +251,9 @@ static bool gather(const Net *net, int slot, size_t available, const TextureSet 
                    TextureId last, Batch *batch, bool *waiting) {
     enum { BATCH_BYTES = 16 * 1024 };
     const TextureSet *live = texture_live(net->textures);
-    for (int i = 0; i <= last / 64; ++i) {
-        WorkSet todo = net->wanted[slot].words[i] & priority->words[i] & live->words[i];
+    for (unsigned i = texture_next_word(priority, 0); i <= last / 64;
+         i = texture_next_word(priority, i + 1)) {
+        WorkSet todo = priority->words[i] & live->words[i] & ~net->sent[slot].words[i];
         while (todo) {
             TextureId id = i * 64 + work_pop(&todo);
             if (id > last)
@@ -261,6 +279,8 @@ static bool gather(const Net *net, int slot, size_t available, const TextureSet 
 static bool next_batch(const Net *net, int slot, size_t available, Batch *batch) {
     bool waiting = false;
     const TextureSet *pulls = &net->delivery[slot].requested;
+    // Read the queued baseline directly. A new image can leave with the
+    // view that needs it. Eviction drops only implicit, unsent demand.
     const TextureSet *current = &net->streams[slot]->textures;
     // Tool previews and sky tiles are visible outside the tile cache.
     if (gather(net, slot, available, pulls, TEXTURE_BUILTINS, batch, &waiting) ||
@@ -291,12 +311,11 @@ static bool sync_catalog(Net *net, int slot) {
     TextureSet *sent = &net->sent[slot];
     net->raw[0] = TEXTURE_RETIRE;
     size_t n = 1;
-    for (int i = 0; i < TEXTURE_WORDS; ++i) {
+    for (unsigned i = texture_next_word(retired, 0); i < TEXTURE_WORDS;
+         i = texture_next_word(retired, i + 1)) {
         WorkSet removed = retired->words[i];
-        if (!removed)
-            continue;
-        net->wanted[slot].words[i] &= ~removed;
-        window->requested.words[i] &= ~removed;
+        texture_remove_bits(&net->wanted[slot], i, removed);
+        texture_remove_bits(&window->requested, i, removed);
         WorkSet known = sent->words[i] & removed;
         while (known) {
             frame_put(net->raw + n, i * 64 + work_pop(&known), 2);
@@ -308,8 +327,9 @@ static bool sync_catalog(Net *net, int slot) {
             return true; // Retry this revision after the next ACK.
         if (!send_asset(net, slot, 0, net->raw, n))
             return false;
-        for (int i = 0; i < TEXTURE_WORDS; ++i)
-            sent->words[i] &= ~retired->words[i];
+        for (unsigned i = texture_next_word(sent, 0); i < TEXTURE_WORDS;
+             i = texture_next_word(sent, i + 1))
+            texture_remove_bits(sent, i, retired->words[i]);
     }
     window->revision = texture_revision(net->textures);
     window->idle = false;
@@ -384,6 +404,7 @@ static bool deliver_textures(Net *net, int slot, BatchCache *cache) {
             return false;
         for (unsigned i = 0; i < batch.count; ++i) {
             texture_unmark(&net->wanted[slot], batch.ids[i]);
+            texture_unmark(&window->requested, batch.ids[i]);
             texture_mark(&net->sent[slot], batch.ids[i]);
         }
     }
@@ -394,15 +415,16 @@ static bool deliver_textures(Net *net, int slot, BatchCache *cache) {
 // view is therefore the exact decoder baseline. Bound application backlog
 // independently per peer, coalescing unsent ticks into the next delta.
 static bool send_window(Net *net, const Session *s, int slot, bool final) {
-    StreamView *base = net->streams[slot];
+    StreamSender *base = net->streams[slot];
     uint64_t tick = s->verified;
     uint32_t accepted = net->script ? 0 : s->controls[slot].accepted;
-    if (base->state.cached.right) {
-        uint64_t last = base->state.frame.tick;
+    if (base->view.state.cached.right) {
+        uint64_t last = base->view.state.frame.tick;
         if (tick == last || (net->limits[slot] && last >= net->limits[slot]))
             return true;
         if (!final && tick != net->limits[slot] &&
-            (net->outstanding[slot] >= 3 || (tick - last < 2 && accepted == base->state.accepted)))
+            (net->outstanding[slot] >= 3 ||
+             (tick - last < 2 && accepted == base->view.state.accepted)))
             return true;
     }
     const Snapshot *view;
@@ -426,9 +448,7 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     if (ZSTD_isError(n) ||
         !send_packet(net, &net->host->peers[slot - 1], CONTROL, net->compressed, n + 1))
         return false;
-    // A new reference can promote a preload that fits beside an in-flight
-    // image, even while a larger request is waiting for its ACK.
-    if (net->delivery[slot].count)
+    if (base->demand_changed)
         net->delivery[slot].idle = false;
     ++net->outstanding[slot];
     return true;
@@ -438,7 +458,7 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
     int slot = net->server->outgoingPeerID + 1;
     if (slot >= PLAYERS || net->ending || !n)
         return false;
-    StreamView *view = net->streams[0];
+    StreamView *view = net->view;
     if (data[0] == END && n == 9 && net->slot) {
         net->ending = true;
         uint64_t end_tick = frame_get(data + 1, 8);
@@ -455,10 +475,9 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
         return false;
     }
     if (!net->slot) {
-        // The host queues every initial reference at HELLO, even if the
-        // image is registered later. Preserve pushes that beat this view.
-        for (int i = 0; i < TEXTURE_WORDS; ++i)
-            net->sent[0].words[i] |= view->textures.words[i];
+        // The interactive stencil is the only guaranteed off-map preload.
+        if (!net->script)
+            texture_mark(&net->sent[0], TEXTURE_SPRAY);
         fprintf(stderr, "Joined as player %d at tick %" PRIu64 " (stream)\n", slot + 1,
                 view->state.frame.tick);
     }
@@ -531,16 +550,14 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
             return;
         }
         net->limits[slot] = stop;
-        StreamView *base = net->streams[slot] = calloc(1, sizeof *base);
+        StreamSender *base = net->streams[slot] = calloc(1, sizeof *base);
         if (base)
-            base->station = net->crop != NULL;
+            base->view.station = net->crop != NULL;
         if (!base || !send_window(net, s, slot, false)) {
             release_slot(net, s, slot);
             enet_peer_disconnect_now(peer, NO_VIEW);
             return;
         }
-        // Preload just the initial map and the interactive stencil.
-        net->wanted[slot] = base->textures;
         if (!net->script)
             net_push_texture(net, slot, TEXTURE_SPRAY);
         fprintf(stderr, "Player %d joined (stream)\n", slot + 1);

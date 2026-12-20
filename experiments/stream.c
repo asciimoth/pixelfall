@@ -7,7 +7,7 @@
 enum { TICKS = 360, RATES = 3, CLIENTS = 2 };
 
 typedef struct {
-    StreamView base;
+    StreamSender base;
     size_t join, live, peak;
 } Link;
 
@@ -15,7 +15,7 @@ static bool update(Link *link, const Session *host, int slot, int interval, uint
                    uint8_t *packet, size_t capacity) {
     uint64_t tick = host->verified;
     uint32_t accepted = host->controls[slot].accepted;
-    const StreamState *prior = &link->base.state;
+    const StreamState *prior = &link->base.view.state;
     if (tick && tick < TICKS && tick - prior->frame.tick < (unsigned)interval &&
         prior->accepted == accepted)
         return true;

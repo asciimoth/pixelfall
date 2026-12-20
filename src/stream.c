@@ -122,30 +122,35 @@ static void predict_cells(uint8_t *cells, uint64_t ticks) {
 
 // Track demand alongside the XOR baseline. Moving within an image or
 // changing inline ink leaves the reference counts alone.
-static void change_image(StreamView *view, TextureId before, TextureId after) {
+static void change_image(StreamSender *sender, TextureId before, TextureId after) {
     if (before == after)
         return;
     if (before) {
-        assert(view->references[before]);
-        if (--view->references[before] == 0)
-            texture_unmark(&view->textures, before);
+        assert(sender->references[before]);
+        if (--sender->references[before] == 0) {
+            texture_unmark(&sender->textures, before);
+            sender->demand_changed = true;
+        }
     }
-    if (after && ++view->references[after] == 1)
-        texture_mark(&view->textures, after);
+    if (after && ++sender->references[after] == 1) {
+        texture_mark(&sender->textures, after);
+        sender->demand_changed = true;
+    }
 }
 
-static void discard_art(StreamView *view, const StreamTile *tile) {
+static void discard_art(StreamSender *sender, const StreamTile *tile) {
     if (tile->art == ART_MIXED)
         for (int i = 0; i < PIXELS; ++i)
-            change_image(view, texture_id(tile->texels[i]), 0);
+            change_image(sender, texture_id(tile->texels[i]), 0);
 }
 
 // Release departing tiles before their ring slots can be overwritten.
-static void evict(StreamView *view, TileRect cached, bool moved_origin) {
-    TileRect old = view->state.cached;
+static void evict(StreamSender *sender, TileRect cached, bool moved_origin) {
+    TileRect old = sender->view.state.cached;
+    sender->demand_changed = moved_origin;
     if (moved_origin) {
-        memset(view->references, 0, sizeof view->references);
-        view->textures = (TextureSet){0};
+        memset(sender->references, 0, sizeof sender->references);
+        sender->textures = (TextureSet){0};
         return;
     }
     if (cached.left == old.left && cached.top == old.top && cached.right == old.right &&
@@ -154,19 +159,19 @@ static void evict(StreamView *view, TileRect cached, bool moved_origin) {
     for (int y = old.top; y < old.bottom; ++y)
         for (int x = old.left; x < old.right; ++x)
             if (!stream_contains(cached, x, y))
-                discard_art(view, &view->tiles[stream_index(x, y)]);
+                discard_art(sender, &sender->view.tiles[stream_index(x, y)]);
 }
 
 // Send a constant tile in the flag byte alone. Mixed tiles carry a row mask
 // and four byte planes across the selected rows, low byte first. Compare against this
 // peer's actual baseline, including when a sleeping tile becomes live again.
 static size_t write_art(StreamTile *old, const ArtGrid *grid, int t, uint8_t *flags, uint8_t *out,
-                        StreamView *view) {
+                        StreamSender *sender) {
     unsigned slot = grid->slot[t];
     if (slot <= LOADING_INK) {
         if (old->art != slot) {
             *flags |= ART_CHANGED | (slot ? ART_LOADING : ART_PLAIN);
-            discard_art(view, old);
+            discard_art(sender, old);
             old->art = slot;
         }
         return 0;
@@ -191,7 +196,7 @@ static size_t write_art(StreamTile *old, const ArtGrid *grid, int t, uint8_t *fl
             out[n + plane + x] = diff >> 8;
             out[n + 2 * plane + x] = diff >> 16;
             out[n + 3 * plane + x] = diff >> 24;
-            change_image(view, texture_id(base[start + x]), texture_id(art[start + x]));
+            change_image(sender, texture_id(base[start + x]), texture_id(art[start + x]));
         }
         if (old->art == ART_MIXED)
             memcpy(old->texels + start, art + start, ART_ROW);
@@ -206,7 +211,7 @@ static size_t write_art(StreamTile *old, const ArtGrid *grid, int t, uint8_t *fl
 // Only changed planes occupy space before compression. XOR keeps unchanged
 // pixels zero even when the underlying texture or terrain is noisy.
 static size_t write_tile(StreamTile *old, const Snapshot *v, int t, uint8_t *out, uint64_t ticks,
-                         StreamView *view) {
+                         StreamSender *sender) {
     *out = 0;
     size_t n = 1;
     if (memcmp(old->cells, v->cells[t], PIXELS)) {
@@ -216,7 +221,7 @@ static size_t write_tile(StreamTile *old, const Snapshot *v, int t, uint8_t *out
             out[n++] = old->cells[j] ^ v->cells[t][j];
         memcpy(old->cells, v->cells[t], PIXELS);
     }
-    n += write_art(old, &v->overlay.texel, t, out, out + n, view);
+    n += write_art(old, &v->overlay.texel, t, out, out + n, sender);
     const uint64_t *masks[] = {v->overlay.pickable, v->overlay.airborne, v->overlay.foreground,
                                v->overlay.background};
     uint64_t *prior[] = {old->pickable, old->airborne, old->foreground, old->background};
@@ -233,15 +238,15 @@ static size_t write_tile(StreamTile *old, const Snapshot *v, int t, uint8_t *out
     return n;
 }
 
-size_t stream_write(StreamView *base, const Snapshot *view, int slot, uint32_t accepted,
+size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t accepted,
                     uint32_t sample, uint8_t *data, size_t capacity) {
-    StreamState *s = &base->state;
+    StreamState *s = &base->view.state;
     if ((unsigned)slot >= PLAYERS || capacity < STREAM_BYTES ||
         (s->cached.right && view->frame.tick <= s->frame.tick) || sample < s->sample ||
         accepted < s->accepted || accepted > sample)
         return 0;
-    TileRect live = area(base, &view->players[slot], STREAM_MARGIN);
-    TileRect cached = area(base, &view->players[slot], STREAM_MARGIN + 1);
+    TileRect live = area(&base->view, &view->players[slot], STREAM_MARGIN);
+    TileRect cached = area(&base->view, &view->players[slot], STREAM_MARGIN + 1);
     frame_put(data, baseline(s), 8);
     frame_put(data + 8, view->frame.tick, 8);
     frame_put(data + 16, accepted, 4);
@@ -258,7 +263,7 @@ size_t stream_write(StreamView *base, const Snapshot *view, int slot, uint32_t a
     s->origin = view->origin;
     for (int y = cached.top; y < cached.bottom; ++y)
         for (int x = cached.left; x < cached.right; ++x) {
-            StreamTile *old = &base->tiles[stream_index(x, y)];
+            StreamTile *old = &base->view.tiles[stream_index(x, y)];
             if (!stream_contains(s->cached, x, y))
                 memset(old, 0, offsetof(StreamTile, texels));
             else if (!stream_contains(live, x, y))
@@ -267,6 +272,7 @@ size_t stream_write(StreamView *base, const Snapshot *view, int slot, uint32_t a
                                view->frame.tick - s->frame.tick, base);
         }
     s->frame.tick = view->frame.tick;
+    s->live = live;
     s->cached = cached;
     s->accepted = accepted;
     s->sample = sample;
@@ -301,7 +307,7 @@ static bool valid_art(const StreamTile *prior, const uint8_t *data, WorkSet rows
     return true;
 }
 
-static void apply_tile(StreamTile *tile, const uint8_t *data, uint64_t ticks, StreamView *view) {
+static void apply_tile(StreamTile *tile, const uint8_t *data, uint64_t ticks) {
     uint8_t flags = *data++;
     if (flags & 1) {
         predict_cells(tile->cells, ticks);
@@ -309,7 +315,6 @@ static void apply_tile(StreamTile *tile, const uint8_t *data, uint64_t ticks, St
             tile->cells[j] ^= *data++;
     }
     if (flags & ART_UNIFORM) {
-        discard_art(view, tile);
         tile->art = (flags & ART_LOADING) ? LOADING_INK : 0;
     } else if (flags & ART_CHANGED) {
         WorkSet rows = frame_get(data, 8);
@@ -322,18 +327,9 @@ static void apply_tile(StreamTile *tile, const uint8_t *data, uint64_t ticks, St
         }
         while (rows) {
             Texel *row = tile->texels + work_pop(&rows) * TILE;
-            for (int x = 0; x < TILE; ++x)
-                row[x] ^= art_half(data + x, plane);
-            // Offset changes and inline edits leave both ID planes zero.
-            static const uint8_t zero[TILE] = {0};
             const uint8_t *ids = data + 2 * plane;
-            if (memcmp(ids, zero, TILE) || memcmp(ids + plane, zero, TILE)) {
-                for (int x = 0; x < TILE; ++x) {
-                    TextureId before = texture_id(row[x]);
-                    row[x] ^= (Texel)art_half(ids + x, plane) << 16;
-                    change_image(view, before, texture_id(row[x]));
-                }
-            }
+            for (int x = 0; x < TILE; ++x)
+                row[x] ^= texture_ref(art_half(ids + x, plane), art_half(data + x, plane));
             data += TILE;
         }
         data += (sizeof(Texel) - 1) * plane;
@@ -412,7 +408,6 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
         }
     if (used != size)
         return false;
-    evict(base, next.cached, moved);
     for (int y = next.cached.top; y < next.cached.bottom; ++y)
         for (int x = next.cached.left; x < next.cached.right; ++x) {
             int index = stream_index(x, y);
@@ -421,7 +416,7 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
             StreamTile *tile = &base->tiles[index];
             if (!stream_contains(prior, x, y))
                 memset(tile, 0, offsetof(StreamTile, texels));
-            apply_tile(tile, updates[index], next.frame.tick - s->frame.tick, base);
+            apply_tile(tile, updates[index], next.frame.tick - s->frame.tick);
         }
     *s = next;
     return true;

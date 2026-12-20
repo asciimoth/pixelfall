@@ -6,7 +6,7 @@
 
 // Unaligned camera, all actors present and every plane nonempty, including
 // the outer ring. Exercise the maximum packet and the final byte check.
-static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
+static void full_cache(StreamSender *base, StreamView *client, uint8_t *data) {
     Snapshot *v = calloc(1, sizeof *v);
     assert(v);
     v->frame.tick = 4000;
@@ -24,16 +24,15 @@ static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
     size_t n = stream_write(base, v, slot, 0, 0, data, STREAM_BYTES);
     assert(n > STREAM_BYTES - 256 && n <= STREAM_BYTES);
     assert(!stream_read(client, slot, (StreamLimits){0}, data, n - 1));
-    assert(!client->state.cached.right && !texture_marked(&client->textures, 257));
+    assert(!client->state.cached.right);
     assert(stream_read(client, slot, (StreamLimits){0}, data, n));
-    assert(texture_marked(&client->textures, 257));
-    assert(client->references[257] == STREAM_TILES * TILE * TILE);
-    assert(base->references[257] == client->references[257]);
+    assert(base->demand_changed && texture_marked(&base->textures, 257));
+    assert(base->references[257] == STREAM_TILES * TILE * TILE);
     TileRect r = client->state.cached;
     assert(r.right - r.left == STREAM_COLS && r.bottom - r.top == STREAM_ROWS);
     check_tiles(client, v);
     for (int i = 0; i < STREAM_TILES; ++i)
-        assert(!memcmp(&client->tiles[i], &base->tiles[i], sizeof(StreamTile)));
+        assert(!memcmp(&client->tiles[i], &base->view.tiles[i], sizeof(StreamTile)));
 
     // Identical cache indices now refer to a completely different area.
     // Reject a misaligned or overflowing origin before retiring any old tile.
@@ -58,19 +57,19 @@ static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
                stream_texel(&client->tiles[i], 0) == 0x01010101);
     assert(stream_read(client, slot, (StreamLimits){0}, data, n));
     assert(client->state.players[0].spawned && !client->state.frame.slots[0].radius);
-    assert(!texture_marked(&base->textures, 257) && !texture_marked(&client->textures, 257));
+    assert(base->demand_changed && !texture_marked(&base->textures, 257));
     check_tiles(client, v);
     for (int i = 0; i < STREAM_TILES; ++i)
-        assert(!memcmp(&client->tiles[i], &base->tiles[i], sizeof(StreamTile)));
+        assert(!memcmp(&client->tiles[i], &base->view.tiles[i], sizeof(StreamTile)));
     free(v);
 }
 
-static void art_rows(StreamView *base, StreamView *client, uint8_t *data) {
+static void art_rows(StreamSender *base, StreamView *client, uint8_t *data) {
     Snapshot *v = calloc(1, sizeof *v);
     assert(v);
     ArtGrid *grid = &v->overlay.texel;
     art_reset(grid);
-    base->station = client->station = true;
+    base->view.station = client->station = true;
     StreamLimits limits = {0};
     size_t empty = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
     assert(empty && stream_read(client, 0, limits, data, empty));
@@ -85,10 +84,10 @@ static void art_rows(StreamView *base, StreamView *client, uint8_t *data) {
     assert(!stream_read(client, 0, limits, data, n - 1));
     data[FLAGS + 8] = 0;
     assert(!stream_read(client, 0, limits, data, n));
-    assert(!texture_marked(&client->textures, UINT16_MAX));
+    assert(!stream_texel(&client->tiles[0], LAST));
     data[FLAGS + 8] = 128;
     assert(stream_read(client, 0, limits, data, n));
-    assert(texture_marked(&client->textures, UINT16_MAX));
+    assert(base->demand_changed && texture_marked(&base->textures, UINT16_MAX));
     check_tiles(client, v);
 
     // With only offset changes, the same image still has one cached pixel.
@@ -96,7 +95,7 @@ static void art_rows(StreamView *base, StreamView *client, uint8_t *data) {
     art_edit(grid, 0)[LAST] = texture_ref(UINT16_MAX, 42);
     n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
     assert(n && stream_read(client, 0, limits, data, n));
-    assert(base->references[UINT16_MAX] == 1 && client->references[UINT16_MAX] == 1);
+    assert(!base->demand_changed && base->references[UINT16_MAX] == 1);
     check_tiles(client, v);
 
     // Validate reconstructed ink, including the high byte of an inline
@@ -112,7 +111,6 @@ static void art_rows(StreamView *base, StreamView *client, uint8_t *data) {
     ink[TILE] ^= 1;
     assert(!stream_read(client, 0, limits, data, n));
     ink[TILE] ^= 1;
-    assert(texture_marked(&client->textures, UINT16_MAX));
     assert(stream_texel(&client->tiles[0], LAST) == texture_ref(UINT16_MAX, 42));
     assert(stream_read(client, 0, limits, data, n));
     check_tiles(client, v);
@@ -131,7 +129,7 @@ static void art_rows(StreamView *base, StreamView *client, uint8_t *data) {
     data[FLAGS] &= ~64u;
     assert(stream_read(client, 0, limits, data, n));
     assert(!texture_marked(&base->textures, UINT16_MAX));
-    assert(!texture_marked(&client->textures, UINT16_MAX));
+    assert(base->demand_changed && !base->references[UINT16_MAX]);
     check_tiles(client, v);
 
     ++v->frame.tick;
@@ -148,7 +146,7 @@ static void art_rows(StreamView *base, StreamView *client, uint8_t *data) {
     free(v);
 }
 
-static void beam(StreamView *base, StreamView *client, uint8_t *data) {
+static void beam(StreamSender *base, StreamView *client, uint8_t *data) {
     Session *host = calloc(1, sizeof *host);
     assert(host);
     assert(session_init(host, ROOM_SEED));
@@ -169,7 +167,7 @@ static void beam(StreamView *base, StreamView *client, uint8_t *data) {
     free(host);
 }
 
-static void travel(StreamView *base, StreamView *client, uint8_t *data) {
+static void travel(StreamSender *base, StreamView *client, uint8_t *data) {
     StreamLimits limits = {0};
     Snapshot *v = calloc(1, sizeof *v);
     assert(v);
@@ -202,7 +200,7 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     v->frame.tick = 1;
     art_edit(&v->overlay.texel, t - 1)[2] = texture_ref(REPLACEMENT, 3);
     v->grips[0] = (GripPose){.x = 333, .y = 550, .id = 42};
-    StreamView *copy = malloc(sizeof *copy);
+    StreamSender *copy = malloc(sizeof *copy);
     uint8_t *other = malloc(STREAM_BYTES);
     assert(copy && other);
     memcpy(copy, base, sizeof *copy);
@@ -217,9 +215,8 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     assert(!memcmp(data, other, n));
     assert(stream_read(client, 1, limits, data, n));
     assert(sleeping->cells[0] == ROCK && sleeping->cells[TILE * 7] == NEW_SMOKE);
-    assert(texture_marked(&base->textures, SHARED) && texture_marked(&client->textures, SHARED));
+    assert(texture_marked(&base->textures, SHARED) && base->references[SHARED] == 1);
     assert(texture_marked(&base->textures, REPLACEMENT));
-    assert(texture_marked(&client->textures, REPLACEMENT));
     assert(client->state.grips[0].id && client->state.grips[0].x == 333);
     assert(!client->state.players[0].spawned && !client->state.frame.slots[0].x);
     free(other);
@@ -232,7 +229,7 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     v->frame.slots[0].y = 560;
     n = stream_write(base, v, 1, 2, 3, data, STREAM_BYTES);
     assert(n);
-    memcpy(copy, client, sizeof *copy);
+    memcpy(&copy->view, client, sizeof *client);
     assert(!stream_read(client, 1, (StreamLimits){6, 3, 2}, data, n));
     assert(!stream_read(client, 1, (StreamLimits){7, 2, 2}, data, n));
     assert(!stream_read(client, 1, (StreamLimits){7, 3, 1}, data, n));
@@ -242,12 +239,12 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     data[0] ^= 1;
     assert(!stream_read(client, 1, limits, data, n));
     data[0] ^= 1;
-    assert(!memcmp(copy, client, sizeof *copy));
+    assert(!memcmp(&copy->view, client, sizeof *client));
     assert(stream_read(client, 1, limits, data, n));
     assert(!stream_read(client, 1, limits, data, n));
     assert(client->state.frame.slots[0].x == 305 && !client->state.players[0].spawned);
     assert(sleeping->cells[0] == WOOD && stream_texel(sleeping, 0) == BRUSH_INK);
-    assert(!texture_marked(&base->textures, SHARED) && !texture_marked(&client->textures, SHARED));
+    assert(!texture_marked(&base->textures, SHARED) && !base->references[SHARED]);
     check_tiles(client, v);
 
     // Visit both clipped extremes and force reuse of the same ring slots.
@@ -259,7 +256,6 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
         assert(n && stream_read(client, 1, limits, data, n));
         check_tiles(client, v);
         bool cached = stream_contains(client->state.cached, edge - 1, row);
-        assert(texture_marked(&client->textures, REPLACEMENT) == cached);
         assert(texture_marked(&base->textures, REPLACEMENT) == cached);
         if (!i) {
             assert(client->state.players[0].spawned);
@@ -277,7 +273,7 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
 
 // Corrupt one field of a delta with a valid baseline. A rejected update
 // must leave the complete cache usable for the next reliable delivery.
-static void reject_delta(StreamView *base, StreamView *client, uint8_t *data) {
+static void reject_delta(StreamSender *base, StreamView *client, uint8_t *data) {
     Snapshot *v = calloc(1, sizeof *v);
     StreamView *saved = malloc(sizeof *saved);
     assert(v && saved);
@@ -447,7 +443,8 @@ static void predict_return(StreamView *client) {
 
 int main(void) {
     assert(STREAM_TILES < (int)TILES && sizeof(StreamView) < sizeof(Snapshot));
-    StreamView *base = calloc(1, sizeof *base), *client = calloc(1, sizeof *client);
+    StreamSender *base = calloc(1, sizeof *base);
+    StreamView *client = calloc(1, sizeof *client);
     uint8_t *data = malloc(STREAM_BYTES);
     assert(base && client && data);
     prediction(client);

@@ -13,8 +13,8 @@ typedef enum { INTERACTIVE, BEAM_SCRIPT, SHARED_SCRIPT, SPLIT_SCRIPT, TRAVEL_SCR
 enum {
     TEXTURE_WINDOW = 4,
     TEXTURE_WINDOW_BYTES = 72 * 1024,
-    TEXTURE_BATCH = 64, // Maximum images in a single data message.
-    TEXTURE_PULL = 16   // Maximum IDs requested in one client pump.
+    TEXTURE_BATCH = 64,          // Maximum images in a single data message.
+    TEXTURE_PULL = TEXTURE_BATCH // Maximum IDs requested in one client pump.
 };
 typedef struct {
     TextureSet requested;
@@ -40,17 +40,17 @@ typedef struct {
     int slot;
     uint64_t join_limit; // Latest acceptable starting tick. Zero allows any tick.
     uint64_t bytes, dropped, received;
-    // Slot zero holds the client's cache. A host keeps one independent
-    // baseline per connected slot and reuses one scratch view for region crops.
-    StreamView *streams[PLAYERS];
+    StreamView *view;               // Client only, last confirmed view.
+    StreamSender *streams[PLAYERS]; // Host only, one baseline per connected slot.
     // Host catalog or empty-on-join client cache. Reliable asset traffic
     // has independent per-peer demand and a bounded window per viewer.
     // Call texture_retire on the host between pumps to evict a runtime
     // image locally and queue its removal from viewers that received it.
     TextureCatalog *textures;
-    // Host slots track outstanding demand and images queued for delivery.
+    // Host slots track speculative pushes and images queued for delivery.
+    // The current tile cache and reliable pulls supply the other demand.
     // Client slot zero tracks explicit demand and IDs already covered by
-    // an initial preload, received push or reliable request.
+    // the stencil preload, received images or a reliable request.
     TextureSet wanted[PLAYERS], sent[PLAYERS];
     TextureWindow delivery[PLAYERS];
     uint32_t *wire_bytes; // Host only, keyed by stable ID.
@@ -68,7 +68,8 @@ void net_close(Net *net);
 // False indicates a fatal transport or protocol error.
 bool net_pump(Net *net, Session *s);
 bool net_input(Net *net, Input input);
-// Schedule reliable delivery by ID. Requests and pushes coalesce, including
+// Cached images are sent automatically while referenced. Explicit requests
+// and pushes persist across view changes and coalesce by ID, including
 // before registration. The host can target a connected slot or all current
 // viewers (slot 0). False for an invalid role, slot, zero or known retired ID.
 bool net_request_texture(Net *net, TextureId id);

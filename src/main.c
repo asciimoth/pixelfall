@@ -128,8 +128,8 @@ static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t, Predic
     if (player->demo) {
         in.controls &= ~HIDE_CURSOR;
         int slot = net->slot;
-        const Player *p = pending ? &net->streams[0]->state.players[slot] : &s->world.players[slot];
-        Origin origin = pending ? net->streams[0]->state.origin : s->world.origin;
+        const Player *p = pending ? &net->view->state.players[slot] : &s->world.players[slot];
+        Origin origin = pending ? net->view->state.origin : s->world.origin;
         int left = p->spawned ? origin.x + sim_view_left(p) : 0;
         in.x = left + (int)((t * 2 + slot * 107) % VIEW_W);
         in.y = SURFACE_Y + 50 + slot * 48;
@@ -212,7 +212,7 @@ static void measure(Costs *c, uint64_t ns, RegionStats stats) {
 static bool stream_client(const Options *o, Net *net, View *view) {
     LocalPlayer player = {.cursor.radius = view || o->demo ? DEFAULT_RADIUS : 0};
     Prediction pending = {0};
-    const StreamView *cache = net->streams[0];
+    const StreamView *cache = net->view;
     const StreamState *state = &cache->state;
     Stats stats = {.mode = o->route       ? "REGIONS"
                            : o->beam_test ? "BEAM TEST"
@@ -588,9 +588,9 @@ done:
     }
     if (!ok)
         fprintf(stderr, "Session failed at tick %" PRIu64 "\n",
-                s                ? s->world.tick
-                : net.streams[0] ? net.streams[0]->state.frame.tick
-                                 : 0);
+                s          ? s->world.tick
+                : net.view ? net.view->state.frame.tick
+                           : 0);
     if (view)
         view_close(view);
     if (net.host)

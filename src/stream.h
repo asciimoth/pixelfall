@@ -49,10 +49,16 @@ static inline const Texture *stream_texture(const TextureCatalog *catalog, Textu
 typedef struct {
     bool station; // Set on both endpoints for pre-cropped region views.
     StreamState state;
-    TextureSet textures;                 // IDs in the current cache, including sleeping tiles.
-    uint32_t references[UINT16_MAX + 1]; // Cached pixel count per image.
     StreamTile tiles[STREAM_TILES];
 } StreamView;
+
+// Only the host schedules images for cached tiles. Zero-initialize per peer.
+typedef struct {
+    StreamView view;
+    TextureSet textures;                 // IDs in the queued view, including sleeping tiles.
+    uint32_t references[UINT16_MAX + 1]; // Cached pixel count per image.
+    bool demand_changed;                 // An ID entered or left during the last write.
+} StreamSender;
 
 static inline bool stream_contains(TileRect rect, int col, int row) {
     return col >= rect.left && col < rect.right && row >= rect.top && row < rect.bottom;
@@ -72,7 +78,7 @@ enum {
 // Encode the first view or the difference from the preceding reliable update.
 // On success advance the sender's baseline and return the byte count. A send
 // failure after encoding requires dropping this connection. Zero on error.
-size_t stream_write(StreamView *base, const Snapshot *view, int slot, uint32_t accepted,
+size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t accepted,
                     uint32_t sample, uint8_t *data, size_t capacity);
 // The client can confirm only samples and actions it sent. A zero stop
 // tick allows any tick, including a late join.

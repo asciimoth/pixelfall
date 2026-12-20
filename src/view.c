@@ -62,6 +62,15 @@ typedef struct {
     uint32_t noise;
 } ArrowEmber;
 
+typedef struct {
+    int tile, offset;
+} SkyColumn;
+
+typedef struct {
+    int tile, offset, fade;
+    uint32_t tint;
+} SkyRow;
+
 struct View {
     SDL_Window *window;
     SDL_Renderer *renderer;
@@ -79,7 +88,8 @@ struct View {
     ArrowEmber embers[ARROW_EMBERS];
     size_t ember_count, ember_next;
     uint64_t ember_tick;
-    int sky_left, sky_top;
+    SkyColumn sky_columns[VIEW_W];
+    SkyRow sky_rows[VIEW_H];
     const uint8_t *sky_tiles[SKY_TILES];
     SDL_FPoint pointer;
     Tool held_tool;
@@ -162,31 +172,47 @@ static uint32_t sky_color(int y) {
                      : 0xffac81;
 }
 
-// The backdrop scrolls at quarter speed horizontally and half speed vertically.
+// Resolve wrapping and the underground fade once per screen column or row.
+// Refresh borrowed pixels even when the confirmed tick hasn't changed.
+static void prepare_sky(View *v, bool station) {
+    for (int i = 0; i < SKY_TILES; ++i) {
+        const Texture *tile = texture_get(v->textures, TEXTURE_SKY + i);
+        v->sky_tiles[i] =
+            tile && tile->width == SKY_TILE && tile->height == SKY_TILE ? tile->pixels : NULL;
+    }
+    int64_t top = (int64_t)v->origin.y + v->camera.top;
+    int sky_top = SKY_ORIGIN - SKY_TOP + (station ? SKY_TOP : top / 2);
+    int left = pattern_index(((int64_t)v->origin.x + v->camera.left) / PARALLAX, SKY_W);
+    for (int x = 0; x < VIEW_W; ++x) {
+        int col = (left + x) % SKY_W;
+        v->sky_columns[x] = (SkyColumn){col / SKY_TILE, col % SKY_TILE};
+    }
+    for (int y = 0; y < VIEW_H; ++y) {
+        int row = SDL_min(sky_top + y, SKY_H - 1);
+        uint32_t tint = v->sky_tint[SDL_max(row, 0)];
+        if (row < 0)
+            row = pattern_index(row, SKY_TILE);
+        int fade = SDL_clamp(top + y - (UNDERGROUND - TILE), 0, TILE);
+        v->sky_rows[y] = (SkyRow){row / SKY_TILE * SKY_COLS, row % SKY_TILE * SKY_TILE, fade, tint};
+    }
+}
+
 static uint32_t sky(const View *v, int x, int y) {
-    // Fade out the distant hills as the shaft and pools pass below ground.
-    int64_t world_y = (int64_t)v->origin.y + y;
-    if (world_y >= UNDERGROUND)
+    const SkyRow *row = &v->sky_rows[y - v->camera.top];
+    if (row->fade == TILE)
         return 0x090d20;
-    _Static_assert((int)VIEW_W <= SKY_W, "the viewport crosses the panorama seam at most once");
-    int column = x - v->camera.left + v->sky_left;
-    if (column >= SKY_W)
-        column -= SKY_W;
-    int row = SDL_min(y - v->camera.top + v->sky_top, SKY_H - 1);
-    uint32_t c = v->sky_tint[SDL_max(row, 0)];
-    if (row < 0)
-        row = pattern_index(row, SKY_TILE);
-    int index = row / SKY_TILE * SKY_COLS + column / SKY_TILE;
+    SkyColumn col = v->sky_columns[x - v->camera.left];
+    uint32_t c = row->tint;
+    int index = row->tile + col.tile;
     const uint8_t *tile = v->sky_tiles[index];
     if (tile) {
-        uint8_t ink = tile[row % SKY_TILE * SKY_TILE + column % SKY_TILE];
+        uint8_t ink = tile[row->offset + col.offset];
         if (ink)
             c = texture_color(ink);
     } else if (v->wanted) {
         texture_mark(v->wanted, TEXTURE_SKY + index);
     }
-    int64_t depth = world_y - (UNDERGROUND - TILE);
-    return depth > 0 ? blend(c, 0x090d20, depth, TILE) : c;
+    return row->fade ? blend(c, 0x090d20, row->fade, TILE) : c;
 }
 
 View *view_open(const TextureCatalog *textures, TextureSet *wanted) {
@@ -489,9 +515,9 @@ typedef struct {
 } Picture;
 
 typedef struct {
-    uint8_t material;
     Texel texel;
-    bool pickable, airborne, foreground, background;
+    uint8_t material;
+    bool pickable : 1, airborne : 1, foreground : 1, background : 1;
 } Pixel;
 
 static inline const StreamTile *live_tile(const StreamView *view, int x, int y) {
@@ -508,12 +534,12 @@ static inline Pixel sample(const Picture *s, int x, int y) {
             return (Pixel){.material = ROCK};
         uint64_t bit = UINT64_C(1) << (x % TILE);
         int row = y % TILE;
-        return (Pixel){t->cells[index],        stream_texel(t, index),   t->pickable[row] & bit,
+        return (Pixel){stream_texel(t, index), t->cells[index],          t->pickable[row] & bit,
                        t->airborne[row] & bit, t->foreground[row] & bit, t->background[row] & bit};
     }
     const RigidOverlay *o = &s->full->overlay;
     int t = sim_tile(x, y);
-    return (Pixel){s->full->cells[t][index],          art_read(&o->texel, t)[index],
+    return (Pixel){art_read(&o->texel, t)[index],     s->full->cells[t][index],
                    rigid_marked(o->pickable, x, y),   rigid_marked(o->airborne, x, y),
                    rigid_marked(o->foreground, x, y), rigid_marked(o->background, x, y)};
 }
@@ -707,9 +733,9 @@ static bool placement_blocked(View *v, const Picture *s, PropShape shape, const 
             if (!rigid_footprint(shape, mask, x - b.x, y - b.y))
                 continue;
             bool occupied = !shape.background && player_occupies(s->players, x, y);
-            if (!occupied &&
-                (sample(s, x, y).airborne || (shape.background && sample(s, x, y).foreground) ||
-                 rigid_can_place(shape, pixel(s, x, y))))
+            Pixel target = sample(s, x, y);
+            if (!occupied && (target.airborne || (shape.background && target.foreground) ||
+                              rigid_can_place(shape, target.material)))
                 continue;
             blocked = true;
             if ((unsigned)(x - v->camera.left) >= VIEW_W || (unsigned)(y - v->camera.top) >= VIEW_H)
@@ -1077,17 +1103,16 @@ static void flames(View *v, const Picture *s, int x, int y) {
     }
 }
 
-static bool grab_edge(const Picture *s, int x, int y) {
-    if (!sample(s, x, y).pickable)
+static bool grab_edge(const Picture *s, int x, int y, Pixel cell) {
+    if (!cell.pickable)
         return false;
     if (!x || x == ROOM_W - 1 || !y || y == ROOM_H - 1 || !sample(s, x - 1, y).pickable ||
         !sample(s, x + 1, y).pickable || !sample(s, x, y - 1).pickable ||
         !sample(s, x, y + 1).pickable)
         return true;
     // At a shared edge outline the foreground side, which wins the grab.
-    return !sample(s, x, y).background &&
-           (sample(s, x - 1, y).background || sample(s, x + 1, y).background ||
-            sample(s, x, y - 1).background || sample(s, x, y + 1).background);
+    return !cell.background && (sample(s, x - 1, y).background || sample(s, x + 1, y).background ||
+                                sample(s, x, y - 1).background || sample(s, x, y + 1).background);
 }
 
 static unsigned unpickable_players(const Picture *s, int holder) {
@@ -1270,17 +1295,7 @@ static void follow(View *v, const Stats *stats, const Picture *s) {
     uint64_t tick = s->frame.tick + (s->preview ? s->preview->count : 0);
     v->camera =
         motion_update(&v->motion, origin, stats->focus, tick, &s->frame, s->players, confirmed);
-    bool station = stats->footprint || (local && local->station);
-    // Refresh borrowed pixels once per draw, even on a stalled tick. Only
-    // sky samples that actually reach a missing tile request its image.
-    for (int i = 0; i < SKY_TILES; ++i) {
-        const Texture *tile = texture_get(v->textures, TEXTURE_SKY + i);
-        v->sky_tiles[i] =
-            tile && tile->width == SKY_TILE && tile->height == SKY_TILE ? tile->pixels : NULL;
-    }
-    v->sky_left = pattern_index(((int64_t)origin.x + v->camera.left) / PARALLAX, SKY_W);
-    v->sky_top =
-        SKY_ORIGIN - SKY_TOP + (station ? SKY_TOP : ((int64_t)origin.y + v->camera.top) / 2);
+    prepare_sky(v, stats->footprint || (local && local->station));
 }
 
 // A translucent stamp gives feedback before a round trip. Do not change
@@ -1348,8 +1363,9 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
                 continue;
             }
             Pixel cell = sample(s, x, y);
-            v->pixels[y - v->camera.top][x - v->camera.left] =
-                picking && grab_edge(s, x, y) ? players[stats->slot] : shade(v, s, x, y, cell);
+            v->pixels[y - v->camera.top][x - v->camera.left] = picking && grab_edge(s, x, y, cell)
+                                                                   ? players[stats->slot]
+                                                                   : shade(v, s, x, y, cell);
             if (cell.material >= FIRE)
                 flames(v, s, x, y);
             if (emit_embers && cell.texel == ARROW_FLAME)

@@ -280,12 +280,11 @@ cache. Travel to load new terrain and evict distant tiles. The minimap shows
 live and cached tiles and nearby players. **F3** shows incoming view and texture
 bytes per second and the number of unconfirmed input samples.
 
-When you join, all textures come from the host. The client downloads images for
-the initial area and requests more as you explore or select tools. While an
-image is on the way, you see the underlying material or sky gradient. Fir and
-Bomb show a gray box until their outlines arrive. You can still place, grab, cut
-and paint props. The next draw uses the downloaded image, including on a paused
-view.
+The host sends textures as walls and props enter your tile cache. The client
+requests backdrop tiles and tool previews as needed. While an image is on the
+way, you see the underlying material or sky gradient. Fir and Bomb show a gray
+box until their outlines arrive. You can still place, grab, cut and paint props.
+The next draw uses the downloaded image, including on a paused view.
 
 Movement, jumps and kicks respond locally for up to eight samples. During a
 short stall the preview holds there. After a second it falls back to the last
@@ -407,8 +406,9 @@ Add `--loss-test` to the host to skip individual views and bursts of views.
 Outside the shell, `nix build` produces `result/bin/pixelfall` and `nix run`
 launches it. For direnv, put `use flake` in a local `.envrc` and run
 `direnv allow`. The shell supplies GCC, SDL3, Vulkan headers, the loader and
-validation layers, ENet, Zstandard and the pinned scalar Box2D 3.2.0 build.
-Entering it installs Git hooks. Use `make commit` for the Commitizen prompt.
+validation layers, ENet, zlib, Zstandard and the pinned scalar Box2D 3.2.0
+build. Entering it installs Git hooks. Use `make commit` for the Commitizen
+prompt.
 
 Run `make fmt` to format sources and `make check` before committing. The full
 check builds the viewer, checks formatting and spelling, runs linters and Git
@@ -428,10 +428,12 @@ hooks, and runs these tests without a physical display or GPU.
   and a breaking beam.
 - `make test-network` checks spectators, reconnects, late joins during a burn, a
   stalled viewer, bounded queues and final view delivery. It also checks texture
-  push and pull priorities, limits on outstanding batches and bytes, malformed
-  requests, and a barrel whose image arrives after placement. One viewer stalls
-  while another cycles through 30 scenes of 2,000 textures each. Both end with
-  the last scene's images. It runs four clients over
+  delivery by area, push and pull priorities, limits on outstanding batches and
+  bytes, malformed requests, and a barrel whose image arrives after placement.
+  It replaces a wall image while the transfer window is full and checks that a
+  distant player receives none of that wall's images. One viewer stalls while
+  another cycles through 30 scenes of 2,000 textures each. Both end with the
+  last scene's images. It runs four clients over
   [simulated Wi-Fi](#simulate-wi-fi) and checks each player's actions against a
   headless replay of the host recording.
 - `make test-regions` streams a five-player split and reunion with a delayed

@@ -75,7 +75,8 @@ static inline void check_view(const StreamView *client, const Snapshot *view, in
 }
 
 typedef struct {
-    StreamView base, client;
+    StreamSender base;
+    StreamView client;
     uint8_t data[STREAM_BYTES];
 } TestStream;
 

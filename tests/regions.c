@@ -94,7 +94,7 @@ int main(void) {
     TestStream *link = calloc(1, sizeof *link);
     Snapshot *crop = malloc(sizeof *crop);
     assert(link && crop);
-    link->client.station = link->base.station = true;
+    link->client.station = link->base.view.station = true;
     uint64_t frozen = 0, ejected = 0, landed = 0, crossings = 0;
     bool negative = false, crossed = false;
     for (int i = 1; i <= ROUTE_TICKS; ++i) {
