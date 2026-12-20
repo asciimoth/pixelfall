@@ -16,6 +16,49 @@ static void flip_byte(FILE *file, long offset) {
     rewind(file);
 }
 
+static void record_boundaries(Session *s) {
+    FILE *file = tmpfile();
+    assert(file && session_init_headless(s, ROOM_SEED));
+    assert(session_header(s, file, true));
+    long first = ftell(file);
+    assert(first > 0 && session_record(s, file));
+    long end = ftell(file);
+    assert(end > first && !session_header(s, file, true));
+    long position = ftell(file);
+    assert(position == end);
+
+    rewind(file);
+    assert(session_header(s, file, false));
+    bool done;
+    assert(session_load(s, file, &done) && !done);
+    uint64_t digest = s->world.digest;
+
+    // A complete frame cannot be replayed at the wrong tick, and physical EOF
+    // is only a clean end after the explicit terminator.
+    int result = fseek(file, first, SEEK_SET);
+    assert(!result);
+    assert(!session_load(s, file, &done) && !done);
+    result = fseek(file, end, SEEK_SET);
+    assert(!result);
+    assert(!session_load(s, file, &done) && !done);
+    result = fseek(file, end, SEEK_SET);
+    assert(!result && session_finish(file));
+    result = fseek(file, end, SEEK_SET);
+    assert(!result);
+    assert(session_load(s, file, &done) && done);
+
+    // A terminator followed by data is invalid even after a verified frame.
+    result = fputc(1, file); // The preceding read reached EOF.
+    assert(result == 1);
+    result = fseek(file, end, SEEK_SET);
+    assert(!result);
+    assert(!session_load(s, file, &done) && !done);
+    assert(s->world.tick == 1 && s->world.digest == digest);
+    assert(s->verified == 1 && session_view(s, UINT64_MAX)->frame.tick == 1);
+    session_close(s);
+    fclose(file);
+}
+
 // A delayed request produces empty replies before any tile changes. Moving
 // one of those replies to the next frame must still fail verification.
 static void completion_tick(Session *s) {
@@ -91,6 +134,7 @@ int main(int argc, char **argv) {
     }
     FILE *file = tmpfile();
     assert(file && s);
+    record_boundaries(s);
     completion_tick(s);
     assert(session_init(s, 72));
     assert(session_header(s, file, true));

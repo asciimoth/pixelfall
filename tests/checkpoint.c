@@ -62,6 +62,33 @@ static void advance(Session *host, Session *peer) {
     assert(!memcmp(a->overlay.texel, b->overlay.texel, CELLS));
 }
 
+static void solver_requirement(Session *host, Session *peer) {
+    assert(session_init_headless(host, ROOM_SEED));
+    assert(session_init_headless(peer, ROOM_SEED) && session_beam(peer));
+    assert(session_seal(host) && !host->world.rigid);
+    assert(session_seal(peer));
+    uint64_t digest = peer->world.digest;
+    size_t size;
+    uint8_t *data = session_checkpoint(host, &size);
+    assert(data && !session_join(peer, data, size));
+    assert(peer->world.rigid && peer->world.digest == digest && peer->verified == 1);
+    free(data);
+
+    // The complete solver blob must fit after the room data.
+    data = session_checkpoint(peer, &size);
+    assert(data && size > 1);
+    size_t limit = size, encoded;
+    assert(!checkpoint_encode(&peer->world, limit - 1, &encoded) && !encoded);
+    uint8_t *exact = checkpoint_encode(&peer->world, limit, &encoded);
+    assert(exact && encoded == limit && !memcmp(data, exact, limit));
+    assert(session_join(host, exact, encoded));
+    assert(host->world.rigid && host->world.digest == digest && host->verified == 1);
+    free(exact);
+    free(data);
+    session_close(peer);
+    session_close(host);
+}
+
 // Alternating rows force both planes to use every bit of every tile mask.
 static void dense_paint(Session *host, Session *peer) {
     assert(session_init_headless(host, ROOM_SEED));
@@ -592,6 +619,7 @@ static void breaking_beam(Session *host, Session *peer) {
 int main(void) {
     Session *host = malloc(sizeof *host), *peer = malloc(sizeof *peer);
     assert(host && peer);
+    solver_requirement(host, peer);
     dense_paint(host, peer);
     rooted_fir(host, peer);
     shared_barrels(host, peer);

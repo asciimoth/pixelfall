@@ -58,6 +58,12 @@ int main(void) {
     assert(session_input(host, 0, cut));
     assert(session_input(host, 1, (Input){64, 10, POUR_WATER, 1, 0, 0}));
     assert(!session_input(host, 2, (Input){64, 10, CUT, 1, 4, 0}));
+    // An unhashed session must refuse recording without writing or consuming input.
+    FILE *file = tmpfile();
+    assert(file && !session_header(host, file, true) && !session_record(host, file));
+    long written = ftell(file);
+    assert(!written && !host->verified && !host->controls[0].accepted);
+    fclose(file);
     for (int i = 1; i <= 6; ++i) {
         assert(session_seal(host) && session_input(host, 0, cut));
         const Frame *f = &session_view(host, UINT64_MAX)->frame;

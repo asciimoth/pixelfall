@@ -65,8 +65,51 @@ static void idle_intervals(void) {
     map_worker_close(worker);
 }
 
+static void aged_requests(void) {
+    MapWorker *worker = map_worker_open(17, SLOW_CHUNKS);
+    assert(worker);
+    enum { FIRST = 40 };
+    // Requests with the same key have the same delay even at different origins.
+    // The older request is due one tick earlier, and the overdue one is ready now.
+    const MapRequest requests[] = {
+        {.origin = {0, -TILE}, .key = 9, .age = 0},
+        {.origin = {TILE, -TILE}, .key = 9, .age = 1},
+        {.origin = {2 * TILE, -TILE}, .key = 9, .age = SLOW_MAX + 1},
+    };
+    assert(!map_worker_submit(worker, 0, NULL, 0));
+    assert(map_worker_submit(worker, FIRST, requests, sizeof requests / sizeof requests[0]));
+    assert(!map_worker_submit(worker, FIRST, NULL, 0));
+    assert(!map_worker_submit(worker, FIRST + 2, NULL, 0));
+
+    MapBatch batch;
+    assert(map_worker_receive(worker, true, &batch) && batch.tick == FIRST && batch.count == 1);
+    assert(batch.chunks[0]->origin.x == 2 * TILE && batch.chunks[0]->origin.y == -TILE);
+    map_worker_dispose(&batch);
+
+    unsigned older = 0, younger = 0;
+    for (unsigned age = 1; age <= SLOW_MAX; ++age) {
+        assert(map_worker_submit(worker, FIRST + age, NULL, 0));
+        assert(map_worker_receive(worker, true, &batch) && batch.tick == FIRST + age);
+        if (batch.count) {
+            assert(batch.count == 1 && batch.chunks[0]->origin.y == -TILE);
+            if (!older) {
+                assert(batch.chunks[0]->origin.x == TILE);
+                older = age;
+            } else {
+                assert(!younger && batch.chunks[0]->origin.x == 0);
+                younger = age;
+            }
+        }
+        map_worker_dispose(&batch);
+    }
+    assert(older >= SLOW_MIN - 1 && younger == older + 1);
+    assert(map_worker_receive(worker, false, &batch) && !batch.tick && !batch.count);
+    map_worker_close(worker);
+}
+
 int main(void) {
     idle_intervals();
+    aged_requests();
     MapWorker *worker = map_worker_open(17, ON_DEMAND);
     assert(worker);
     MapBatch batch;

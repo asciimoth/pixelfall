@@ -242,12 +242,43 @@ static void prediction(StreamView *client) {
     assert(other->x == 39 * SUBCELL + 5 && other->vx == 60);
 }
 
+static void predict_return(StreamView *client) {
+    StreamState *s = &client->state;
+    s->live = (TileRect){.right = 2, .bottom = 2};
+    Prediction pending = {
+        .sent = 3,
+        .inputs =
+            {[1] = {.radius = 1, .controls = WALK_RIGHT},
+             [2] = {.radius = 1, .tool = RETURN_TO_SPAWN, .action = 1, .controls = WALK_RIGHT},
+             [3] = {.radius = 1, .controls = WALK_RIGHT}},
+    };
+    StreamPreview preview = stream_predict(client, 0, &pending);
+    assert(!preview.player.spawned && preview.unconfirmed == 3 && !preview.count);
+
+    Player *p = &s->players[0];
+    *p = (Player){
+        .x = 30 * SUBCELL, .y = 24 * SUBCELL, .vx = PLAYER_SPEED, .spawned = true, .flying = true};
+    preview = stream_predict(client, 0, &pending);
+    assert(preview.unconfirmed == 3 && preview.count == 1);
+    assert(preview.player.x == p->x + PLAYER_SPEED);
+
+    // The return arrived in the confirmed pose, but its retry still carries movement.
+    s->accepted = 1;
+    s->sample = 1;
+    p->x = 50 * SUBCELL;
+    preview = stream_predict(client, 0, &pending);
+    assert(preview.unconfirmed == 2 && preview.count == 2 && preview.inputs[0].tool == IDLE);
+    assert(preview.player.x == p->x + 2 * PLAYER_SPEED);
+}
+
 int main(void) {
     assert(STREAM_TILES < (int)TILES && sizeof(StreamView) < sizeof(Snapshot));
     StreamView *base = calloc(1, sizeof *base), *client = calloc(1, sizeof *client);
     uint8_t *data = malloc(STREAM_BYTES);
     assert(base && client && data);
     prediction(client);
+    memset(client, 0, sizeof *client);
+    predict_return(client);
     memset(client, 0, sizeof *client);
     full_cache(base, client, data);
     memset(base, 0, sizeof *base);
