@@ -1,5 +1,20 @@
 #include "seed.h"
 
+#include <errno.h>
+#include <inttypes.h>
+#include <string.h>
+
+bool seed_parse(const char *text, uint64_t *value) {
+    if (!*text || strspn(text, "0123456789") != strlen(text))
+        return false;
+    errno = 0;
+    uintmax_t number = strtoumax(text, NULL, 10);
+    if (errno || number > UINT64_MAX)
+        return false;
+    *value = number;
+    return true;
+}
+
 // IDs are permanent within a parent. Adding a sibling never shifts a stream.
 GameSeeds seed_systems(uint64_t game) {
     uint64_t cells = seed_word(game, 1);

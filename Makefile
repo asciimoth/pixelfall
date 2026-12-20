@@ -10,11 +10,12 @@ CPPFLAGS += -Isrc
 RIGID_FLAGS = -pthread -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
 CORE := src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/builtin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_worker.c src/sim.c src/player.c src/session.c src/checkpoint.c
-APP := src/minimap.c src/main.c src/view.c src/motion.c src/net_enet.c
+APP := src/game.c src/minimap.c src/main.c src/view.c src/motion.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
 SOURCES := $(wildcard src/*.c tests/*.c tests/net/*.c tests/net/*.h experiments/*.c) $(HEADERS)
 NIX_SOURCES := flake.nix
+MARKDOWN := README.md LUA.md
 
 .PHONY: bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures
 .PHONY: check fmt fmt-check lint typos hooks commit clean coverage
@@ -25,11 +26,14 @@ help: ## List available commands
 
 build: build/pixelfall ## Build the C17 viewer
 
-run: build/pixelfall ## Host or join the local world, or pass ARGS="--solo" to play independently
-	./$< --seed 57017 $(ARGS)
+run: build/pixelfall ## Host or join the demo world, or pass ARGS="--solo" to play independently
+	./$< demo $(ARGS)
 
 build/:
 	mkdir -p $@
+
+build/pixelfall build/test-game build/coverage/game.o: CPPFLAGS += $(shell pkg-config --cflags luajit)
+build/pixelfall build/test-game build/coverage/test-game: LDLIBS += $(shell pkg-config --libs luajit)
 
 build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags sdl3 vulkan libenet zlib libzstd) \
@@ -37,6 +41,8 @@ build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
 
 build/test-motion: src/motion.c
 build/test-minimap: src/minimap.c
+build/test-game: src/game.c
+build/coverage/test-game: build/coverage/game.o
 
 build/test-link build/coverage/test-link: tests/net/link.c tests/net/link.h
 
@@ -87,7 +93,7 @@ COVER_TESTS := $(patsubst build/%,build/coverage/%,$(TESTS))
 build/coverage/:
 	mkdir -p $@
 
-$(COVER_OBJECTS): build/coverage/%.o: src/%.c $(HEADERS) Makefile | build/coverage/
+$(COVER_OBJECTS) build/coverage/game.o: build/coverage/%.o: src/%.c $(HEADERS) Makefile | build/coverage/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) -O1 --coverage -fprofile-abs-path -c $< -o $@
 
 $(COVER_TESTS): build/coverage/test-%: tests/%.c $(COVER_OBJECTS)
@@ -96,7 +102,7 @@ $(COVER_TESTS): build/coverage/test-%: tests/%.c $(COVER_OBJECTS)
 coverage: $(COVER_TESTS) ## Run CPU tests with GCC and report line and branch coverage
 	rm -f build/coverage/*.gcda build/coverage/*.gcov
 	@set -e; for test in $^; do ./$$test; done
-	cd build/coverage && gcov -b -r -s "$(CURDIR)" $(notdir $(COVER_OBJECTS))
+	cd build/coverage && gcov -b -r -s "$(CURDIR)" $(notdir $(COVER_OBJECTS)) game.o
 
 test-replay: build/test-replay ## Verify 10,000 ticks twice at different draw rates
 	PIXELFALL_LONG_TEST=1 ./$<
@@ -106,8 +112,8 @@ test-network: build/pixelfall build/relay build/test-replay build/recovery ## Te
 	timeout 40s bash tests/network.sh ./$< ./build/relay ./build/test-replay
 
 bench-regions: build/pixelfall ## Compare five players together and apart, then run five ENet processes
-	./$< --seed 57017 --regions shared --headless --ticks 840
-	./$< --seed 57017 --regions split --headless --ticks 840
+	./$< demo --seed 57017 --regions shared --headless --ticks 840
+	./$< demo --seed 57017 --regions split --headless --ticks 840
 	timeout 45s bash tests/regions.sh ./$< split 840
 
 test-regions: build/pixelfall ## Split and reunite five players over streaming ENet with a delayed cold load
@@ -122,22 +128,22 @@ test-probe: build/probe ## Compare all three replay digests with the documented 
 
 test: test-unit test-network test-regions test-window test-probe ## Run all tests
 
-fmt: ## Format C, Nix and the README
+fmt: ## Format C, Nix, the README and the Lua API reference
 	clang-format -i $(SOURCES)
 	nixfmt $(NIX_SOURCES)
-	mdformat --wrap 80 README.md
+	mdformat --wrap 80 $(MARKDOWN)
 
 fmt-check: ## Verify formatting without rewriting files
 	clang-format --dry-run --Werror $(SOURCES)
 	nixfmt --check $(NIX_SOURCES)
-	mdformat --check --wrap 80 README.md
+	mdformat --check --wrap 80 $(MARKDOWN)
 
-lint: ## Analyze C, shell, Nix and the README
+lint: ## Analyze C, shell, Nix, the README and the Lua API reference
 	cppcheck --std=c17 --enable=warning,performance,portability --error-exitcode=1 -Isrc src tests experiments
 	shellcheck tests/*.sh
 	deadnix --fail $(NIX_SOURCES)
 	statix check .
-	markdownlint README.md
+	markdownlint $(MARKDOWN)
 
 typos: ## Check spelling across the repository
 	typos

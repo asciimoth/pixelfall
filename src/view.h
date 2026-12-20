@@ -18,7 +18,8 @@ typedef struct {
 // Owns SDL video, window and renderer until view_close. NULL means setup failed.
 // Borrow the catalog and optional demand set through view_close. Add missing
 // images to wanted for the next network pump. Hosts and solo viewers pass NULL.
-View *view_open(const TextureCatalog *textures, TextureSet *wanted);
+// The window title is borrowed only during setup.
+View *view_open(const char *title, const TextureCatalog *textures, TextureSet *wanted);
 void view_close(View *view);
 // Requested world width in cells, before network confirmation.
 int view_width(const View *view);

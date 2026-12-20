@@ -1,7 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "net_enet.h"
+#include "game.h"
 #include "log.h"
+#include "seed.h"
 #include "builtin.h"
 #include "view.h"
 #include "frontier.h"
@@ -17,7 +19,7 @@
 #include <sys/random.h>
 
 typedef struct {
-    const char *ip, *replay, *record, *log_level;
+    const char *game_dir, *ip, *replay, *record, *log_level;
     uint16_t port;
     uint64_t ticks, seed;
     Route route;
@@ -25,21 +27,9 @@ typedef struct {
     bool headless, demo, loss, beam, beam_test, delay_load, slow_chunks, automatic;
 } Options;
 
-// Seeds accept zero and the full unsigned range. Reject signs and whitespace.
-static bool decimal(const char *s, uint64_t *result) {
-    if (!*s || strspn(s, "0123456789") != strlen(s))
-        return false;
-    errno = 0;
-    uintmax_t value = strtoumax(s, NULL, 10);
-    if (errno || value > UINT64_MAX)
-        return false;
-    *result = value;
-    return true;
-}
-
 static unsigned number(const char *s, unsigned max) {
     uint64_t value;
-    return decimal(s, &value) && value <= max ? (unsigned)value : 0;
+    return seed_parse(s, &value) && value <= max ? (unsigned)value : 0;
 }
 
 // Return an option diagnostic, or NULL on success.
@@ -59,7 +49,7 @@ static const char *parse(Options *o, int argc, char **argv) {
             if (++i >= argc || !(o->port = number(argv[i], 65535)))
                 return invalid;
         } else if (!strcmp(arg, "--seed")) {
-            if (o->seeded || ++i >= argc || !decimal(argv[i], &o->seed))
+            if (o->seeded || ++i >= argc || !seed_parse(argv[i], &o->seed))
                 return invalid;
             o->seeded = true;
         } else if (!strcmp(arg, "--log-level") && !o->log_level && ++i < argc)
@@ -97,11 +87,15 @@ static const char *parse(Options *o, int argc, char **argv) {
             o->delay_load = true;
         else if (!strcmp(arg, "--loss-test"))
             o->loss = true;
+        else if (*arg && *arg != '-' && !o->game_dir)
+            o->game_dir = arg;
         else
             return invalid;
     }
+    if (!o->game_dir)
+        return "Missing game directory. Run pixelfall --help for usage.";
     // Seed, logging and load speed do not select a game mode.
-    int game_args = argc - 1 - (o->log_level ? 2 : 0) - (o->seeded ? 2 : 0);
+    int game_args = argc - 2 - (o->log_level ? 2 : 0) - (o->seeded ? 2 : 0);
     if (!game_args || (game_args == 1 && o->slow_chunks)) {
         o->automatic = true;
         const char *port = getenv("PIXELFALL_PORT");
@@ -522,12 +516,14 @@ static bool open_recording(Session *s, FILE **file, const char *path, bool write
 
 static void usage(void) {
     fputs(
-        "Usage: pixelfall [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
+        "Usage: pixelfall GAME_DIR [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
         "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
         "  [--seed N] [--log-level LEVEL]\n"
+        "\nGAME_DIR contains the game's main.lua startup script.\n"
         "\nBy default, host or join the local world on\n"
         "UDP 24680 (PIXELFALL_PORT). All network games stream local views.\n\n"
-        "  --seed N     Start a new game with an unsigned 64-bit decimal seed (default random).\n"
+        "  --seed N     Start a new game with an unsigned 64-bit decimal seed (overrides "
+        "main.lua).\n"
         "               Joins and replays use the host or recording seed.\n"
         "  --log-level  Set minimum severity (debug, info, warn, error, off).\n"
         "               Overrides PIXELFALL_LOG_LEVEL (default info).\n"
@@ -572,6 +568,13 @@ int main(int argc, char **argv) {
         log_write(LOG_ERROR, "%s", error);
         return EXIT_FAILURE;
     }
+    GameConfig game;
+    if (!game_load(options.game_dir, &game))
+        return EXIT_FAILURE;
+    if (!options.seeded && game.seeded) {
+        options.seed = game.seed;
+        options.seeded = true;
+    }
     log_write(LOG_DEBUG,
               "Session settings: headless=%d tick_limit=%" PRIu64 " port=%u automatic=%d",
               options.headless, options.ticks, options.port, options.automatic);
@@ -611,7 +614,7 @@ int main(int argc, char **argv) {
         goto done;
     }
     if (net.server) {
-        if (!options.headless && !(view = view_open(net.textures, &net.wanted[0])))
+        if (!options.headless && !(view = view_open(game.title, net.textures, &net.wanted[0])))
             goto done;
         net.join_limit = options.ticks;
         log_write(LOG_INFO, "Joining %s on UDP %u", options.ip ? options.ip : "127.0.0.1",
@@ -658,7 +661,7 @@ int main(int argc, char **argv) {
         if (!net.host)
             offline = builtin_catalog(s->world.seeds.art);
         const TextureCatalog *textures = net.host ? net.textures : offline;
-        if (!textures || !(view = view_open(textures, NULL)))
+        if (!textures || !(view = view_open(game.title, textures, NULL)))
             goto done;
     }
     if (options.record && !open_recording(s, &file, options.record, true))

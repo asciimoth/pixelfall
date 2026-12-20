@@ -76,7 +76,7 @@ room_input() {
 log=build/room.log
 # Keep the test independent of a running local game.
 export PIXELFALL_PORT=$((20000 + RANDOM))
-"$1" --seed 57017 >"$log" 2>&1 &
+"$1" demo --seed 57017 >"$log" 2>&1 &
 pid=$!
 trap cleanup EXIT
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
@@ -110,7 +110,7 @@ host_dy=$room_dy
 
 # Start another flagless viewer after the host edit. Check the snapshot, then
 # send an edit back and check the final view tick after the host ends the session.
-"$1" >build/join.log 2>&1 &
+"$1" demo >build/join.log 2>&1 &
 peer=$!
 joined=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$peer" --name '^Pixelfall$')
 xdotool windowfocus "$joined"
@@ -266,7 +266,7 @@ xdotool mousemove --window "$joined" 1240 820 click 1 key 1
 
 # A third player joins after the box exists, makes a cut and stays through
 # the final edits. Its first confirmed action must come from live play.
-"$1" --headless --demo --join 127.0.0.1 "$PIXELFALL_PORT" >build/late-prop.log 2>&1 &
+"$1" demo --headless --demo --join 127.0.0.1 "$PIXELFALL_PORT" >build/late-prop.log 2>&1 &
 late=$!
 for _ in {1..50}; do
     kill -0 "$late"
@@ -334,7 +334,7 @@ log=build/demo.log
 # Allow the boat to settle after the software renderer has captured the
 # intermediate frames. Five seconds still includes exactly two demo cuts.
 demo_ticks=300
-"$1" --seed 57017 --solo --beam --demo --ticks "$demo_ticks" --record build/window.pfr >"$log" 2>&1 &
+"$1" demo --seed 57017 --solo --beam --demo --ticks "$demo_ticks" --record build/window.pfr >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
 room_dx=28
@@ -398,7 +398,7 @@ fi
 
 # Replay must ignore edits, even more than the live action queue can hold.
 log=build/replay-window.log
-"$1" --replay build/window.pfr >"$log" 2>&1 &
+"$1" demo --replay build/window.pfr >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
 xdotool windowfocus "$window" mousemove --window "$window" 640 420
@@ -412,9 +412,11 @@ fi
 # Fly diagonally into the western sky. Stamp rock at negative world X,
 # then cut it while hovering. The map should still follow the player.
 log=build/scroll.log
-"$1" --seed 57017 --solo >"$log" 2>&1 &
+mkdir -p build/scroll
+echo 'return { title = "Westward", seed = 57017 }' >build/scroll/main.lua
+"$1" build/scroll --solo >"$log" 2>&1 &
 pid=$!
-window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
+window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Westward$')
 xdotool windowfocus "$window" mousemove --window "$window" 400 420
 wait_for_frame "$pid" "$window" build/scroll-start.png 'p{636,414}.g > 0.95'
 xdotool key f key 3 keydown w keydown a sleep 4.2 keyup w keyup a
@@ -446,9 +448,9 @@ fi
 # A remote player sees a local preview while the stream host is paused.
 # Once the host resumes, the same rock has its confirmed, shaded top edge.
 log=build/stream-client.log
-"$1" --seed 57017 --headless --host "$PIXELFALL_PORT" --beam --ticks 180 >build/stream-host.log 2>&1 &
+"$1" demo --seed 57017 --headless --host "$PIXELFALL_PORT" --beam --ticks 180 >build/stream-host.log 2>&1 &
 stream_host=$!
-"$1" --join 127.0.0.1 "$PIXELFALL_PORT" >"$log" 2>&1 &
+"$1" demo --join 127.0.0.1 "$PIXELFALL_PORT" >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --pid "$pid" --name '^Pixelfall$')
 xdotool windowfocus "$window"
@@ -487,13 +489,13 @@ fi
 # over the hopper floor should appear only after the real rock arrives.
 log=build/slow-room.log
 peer_log=build/slow-join.log
-"$1" --seed 57017 --slow-chunks >"$log" 2>&1 &
+"$1" demo --seed 57017 --slow-chunks >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$pid" --name '^Pixelfall$')
 # Pending chunks and the distant world both stay unexplored.
 wait_for_frame "$pid" "$window" build/slow-map-loading.png '
     p{1046,166}.g < 0.15 && p{1090,162}.b > 0.9 && p{1210,156}.g < 0.15'
-"$1" >"$peer_log" 2>&1 &
+"$1" demo >"$peer_log" 2>&1 &
 peer=$!
 joined=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$peer" --name '^Pixelfall$')
 xdotool windowfocus "$joined" key 1 keydown Shift_L key Tab Tab Tab Tab keyup Shift_L \
@@ -525,7 +527,7 @@ grep -q ' INFO Player 2 disconnected' "$log"
 
 peer_log=build/slow-rejoin.log
 # Changing the log level alone still joins the local room.
-"$1" --log-level debug >"$peer_log" 2>&1 &
+"$1" demo --log-level debug >"$peer_log" 2>&1 &
 peer=$!
 for _ in {1..50}; do
     if grep -q ' INFO Joined as player 2 ' "$peer_log"; then break; fi

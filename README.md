@@ -36,16 +36,20 @@ make help
 make run
 ```
 
+`make run` launches `build/pixelfall demo`. The required argument is a game
+directory containing [main.lua](demo/main.lua). To start another game, run
+`build/pixelfall path/to/game`.
+
 Run `make run` again in another terminal to join the same world. The first
 window hosts on `127.0.0.1:24680`. Up to four more windows can join. Closing the
 host ends the session for everyone. Set `PIXELFALL_PORT` in each terminal to use
 a different local port.
 
-The executable picks a random 64-bit game seed for each new world and logs
-`Game seed=N` at startup. To play the same starting world again, run
-`build/pixelfall --solo --seed 42` with the logged number in place of 42. The
-`--seed` option accepts decimal integers from 0 through 18446744073709551615.
-`make run` always passes `--seed 57017` for reproducible development runs.
+The demo uses seed 57017 for reproducible development runs. To override the
+game's seed, run `make run ARGS="--solo --seed 42"`. The `--seed` option accepts
+decimal integers from 0 through 18446744073709551615. If neither the game nor
+the command line supplies a seed, Pixelfall picks a random one. Look for
+`Game seed=N` in the startup log to reproduce the starting world.
 
 A joining viewer uses the host's world, and a replay uses the seed stored in the
 recording. To reproduce player actions and map delivery timing too,
@@ -53,10 +57,11 @@ recording. To reproduce player actions and map delivery timing too,
 [seed hierarchy](docs/pixelfall-architecture.md#seed-hierarchy) explains how to
 reproduce a single feature in a different world.
 
-Automatic sharing applies when you pass no arguments or only logging, `--seed`
-and `--slow-chunks` options. Use `make run ARGS="--solo"` for an independent
-room. You can combine `--solo` with options such as `--record` and `--demo`. Run
-`build/pixelfall --help` for all options.
+Automatic sharing applies when the game directory is the only argument or you
+also pass just `--log-level`, `--seed` or `--slow-chunks`. Use
+`make run ARGS="--solo"` for an independent room. You can combine `--solo` with
+options such as `--record` and `--demo`. Run `build/pixelfall --help` for all
+options.
 
 Pass Pixelfall options through `ARGS`. For example,
 `make run ARGS="--host 24680"` starts a host and
@@ -70,6 +75,24 @@ levels in increasing severity are `debug`, `info` (default), `warn` and `error`.
 Use `off` to silence logs. Set `PIXELFALL_LOG_LEVEL` for a default across runs.
 `--log-level` takes precedence. Session totals and replay digests appear at
 `info`.
+
+## Configure a game
+
+Each launch runs the game's `main.lua` once with LuaJIT. Only run games you
+trust. Scripts have access to the LuaJIT standard libraries. Return a table to
+set the window title and default world seed.
+
+```lua
+return {
+    title = "My world",
+    seed = 42,
+}
+```
+
+See the [Lua API reference](LUA.md) for settings, resource paths and
+`pixelfall.log`.
+
+## Controls
 
 The arrow marks your player. You start on the wooden gate and float up to the
 surface. Use **A** and **D** to accelerate, **W** to jump from land or water,
@@ -281,7 +304,7 @@ random and removed.
 Run `make build` on each machine from the same checkout revision. The host runs
 
 ```sh
-build/pixelfall --host 24680 --record build/game.pfr
+build/pixelfall demo --host 24680 --record build/game.pfr
 ```
 
 Each friend runs the following with the host's IPv4 address. Use 127.0.0.1 for a
@@ -289,7 +312,7 @@ second window on the same computer. The chosen UDP port must be reachable. The
 protocol has no authentication or encryption.
 
 ```sh
-build/pixelfall --join 192.168.1.20 24680
+build/pixelfall demo --join 192.168.1.20 24680
 ```
 
 You can join or reconnect mid-game, including after a prop breaks. The host
@@ -350,14 +373,14 @@ host first. It waits for the first peer at tick zero. Later peers load a local
 view at the current tick.
 
 ```sh
-build/pixelfall --host 24680 --beam-test --ticks 108000 --record build/beam.pfr
+build/pixelfall demo --host 24680 --beam-test --ticks 108000 --record build/beam.pfr
 ```
 
 On the peer, substitute the host's IPv4 address. Use `127.0.0.1` on one
 computer.
 
 ```sh
-build/pixelfall --join 192.168.1.20 24680 --beam-test
+build/pixelfall demo --join 192.168.1.20 24680 --beam-test
 ```
 
 The host runs both scripted players even if a viewer leaves. For interactive
@@ -369,10 +392,10 @@ confirmed actions. Only the host and replay compute a full-world digest, rolling
 `beam trace` and transfer counts. Compare those values to verify the recording.
 Collider and solver times will vary by machine.
 
-Replay the capture with `build/pixelfall --headless --replay build/beam.pfr`.
-The recording selects the scene. See the
-[beam trace](docs/pixelfall-architecture.md#beam-trace) for expected events and
-the local restore test.
+Replay the capture with
+`build/pixelfall demo --headless --replay build/beam.pfr`. The recording selects
+the scene. See the [beam trace](docs/pixelfall-architecture.md#beam-trace) for
+expected events and the local restore test.
 
 ## Split and reunite five players
 
@@ -397,8 +420,8 @@ four peers with the host's address. Use the same build and route on all five.
 Omit `--headless` to watch each local view.
 
 ```sh
-build/pixelfall --host 24680 --headless --regions split --ticks 840
-build/pixelfall --join 192.168.1.20 24680 --headless --regions split
+build/pixelfall demo --host 24680 --headless --regions split --ticks 840
+build/pixelfall demo --join 192.168.1.20 24680 --headless --regions split
 ```
 
 The host waits for all four peers. Check the final tick on each client and
@@ -425,8 +448,8 @@ first mismatch. Add `--headless` to check a replay at full speed without a
 display.
 
 ```sh
-build/pixelfall --replay build/game.pfr
-build/pixelfall --headless --replay build/game.pfr
+build/pixelfall demo --replay build/game.pfr
+build/pixelfall demo --headless --replay build/game.pfr
 ```
 
 For automatic painting, add `--demo` to any player. The **AUTO** cursor shows
@@ -441,29 +464,29 @@ Add `--loss-test` to the host to skip individual views and bursts of views.
 
 ## Development
 
-Outside the shell, `nix build` produces `result/bin/pixelfall` and `nix run`
-launches it. For direnv, put `use flake` in a local `.envrc` and run
-`direnv allow`. The shell supplies GCC, SDL3, Vulkan headers, the loader and
-validation layers, ENet, zlib, Zstandard and the pinned scalar Box2D 3.2.0
-build. Entering it installs Git hooks. Use `make commit` for the Commitizen
-prompt.
+Outside the shell, `nix build` produces `result/bin/pixelfall` and
+`nix run . -- demo` launches the demo. For direnv, put `use flake` in a local
+`.envrc` and run `direnv allow`. The shell supplies GCC, LuaJIT, SDL3, Vulkan
+headers, the loader and validation layers, ENet, zlib, Zstandard and the pinned
+scalar Box2D 3.2.0 build. Entering it installs Git hooks. Use `make commit` for
+the Commitizen prompt.
 
 Run `make fmt` to format sources and `make check` before committing. The full
 check builds the viewer, checks formatting and spelling, runs linters and Git
 hooks, and runs these tests without a physical display or GPU.
 
-- `make test-unit` covers frame bytes, material movement and reactions, tile
-  seams, movement, digging, oil chains, input ordering and replay. Map tests
-  cover queue overflow, large batches, prefetching, slow arrivals, blocked
-  seams, prop spawning, collision recovery and restoring pending loads. Frontier
-  tests cover signed coordinates, edits across splits, returning to an evicted
-  chunk and replay through a split and reunion. Stream tests compare live
-  materials, textures, collision and picking masks, avatars, kicks and grips
-  against the host. They cover the five-player gate release, beam fracture, prop
-  tools, vertical flight, the cistern trip, eviction, prediction, skipped views
-  and malformed updates. Local checkpoint tests cover sleeping, held and burning
-  props. The solver tests compare 5,000 ticks after restoring a sleeping stack
-  and a breaking beam.
+- `make test-unit` covers Lua startup settings and logging, frame bytes,
+  material movement and reactions, tile seams, movement, digging, oil chains,
+  input ordering and replay. Map tests cover queue overflow, large batches,
+  prefetching, slow arrivals, blocked seams, prop spawning, collision recovery
+  and restoring pending loads. Frontier tests cover signed coordinates, edits
+  across splits, returning to an evicted chunk and replay through a split and
+  reunion. Stream tests compare live materials, textures, collision and picking
+  masks, avatars, kicks and grips against the host. They cover the five-player
+  gate release, beam fracture, prop tools, vertical flight, the cistern trip,
+  eviction, prediction, skipped views and malformed updates. Local checkpoint
+  tests cover sleeping, held and burning props. The solver tests compare 5,000
+  ticks after restoring a sleeping stack and a breaking beam.
 - `make test-network` checks spectators, reconnects, late joins during a burn, a
   stalled viewer, bounded queues and final view delivery. It also checks texture
   delivery by area, push and pull priorities, limits on outstanding batches and
@@ -548,7 +571,7 @@ build/relay 24680 20 5 10
 The arguments are the host port, base round trip in milliseconds, maximum added
 one-way jitter in milliseconds and loss per thousand packets. Append `--disrupt`
 for the fourth link's scripted faults. Join with
-`build/pixelfall --join 127.0.0.1 PORT`, replacing `PORT` with the port printed
-by the relay. Use one relay per client and press Ctrl+C to stop it. Fixed seeds
-repeat the impairment choices by packet number. Timing and packet counts can
-vary between runs.
+`build/pixelfall demo --join 127.0.0.1 PORT`, replacing `PORT` with the port
+printed by the relay. Use one relay per client and press Ctrl+C to stop it.
+Fixed seeds repeat the impairment choices by packet number. Timing and packet
+counts can vary between runs.

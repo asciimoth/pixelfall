@@ -1,7 +1,11 @@
 #ifndef PIXELFALL_SEED_H
 #define PIXELFALL_SEED_H
 
+#include <stdbool.h>
 #include <stdint.h>
+
+// Parse unsigned decimal digits only. False on invalid input or overflow.
+bool seed_parse(const char *text, uint64_t *value);
 
 // SplitMix64 with random access. The zero-based draw index can also be a
 // stable child ID. All arithmetic wraps modulo 2^64. Zero is a valid seed.

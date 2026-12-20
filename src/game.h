@@ -1,0 +1,18 @@
+#ifndef PIXELFALL_GAME_H
+#define PIXELFALL_GAME_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct {
+    char title[256];
+    bool seeded;
+    uint64_t seed;
+} GameConfig;
+
+// Run a trusted directory's main.lua once, before starting any threads.
+// Relative Lua paths use that directory until the VM closes. On success,
+// config owns all settings. On failure, log the error and leave config alone.
+bool game_load(const char *directory, GameConfig *config);
+
+#endif

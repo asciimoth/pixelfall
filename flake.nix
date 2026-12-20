@@ -51,6 +51,7 @@
               root = ./.;
               fileset = pkgs.lib.fileset.unions [
                 ./Makefile
+                ./demo
                 ./src
                 ./tests
                 ./docs/pixelfall-probe.c
@@ -61,6 +62,7 @@
               self.packages.${system}.box2d
               sdl3
               enet
+              luajit
               vulkan-headers
               vulkan-loader
               zlib
@@ -102,7 +104,7 @@
             end-of-file-fixer.enable = true;
             markdownlint = {
               enable = true;
-              files = "^README\\.md$";
+              files = "^(README|LUA)\\.md$";
             };
             nixfmt.enable = true;
             shellcheck.enable = true;

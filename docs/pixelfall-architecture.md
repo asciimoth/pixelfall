@@ -1459,7 +1459,7 @@ flowchart TD
 | `pf_session` | Authority, tick clock, input policy, checksums and capture | The same frame bytes feed simulation and replay. |
 | `pf_net` | Datagram transport, pacing, view baselines and acknowledgments | Explicit byte encoding and bounded queues. The network thread never mutates a tile. |
 | `pf_view` | Local camera, textures, sound, cursor, optional presentation prediction | Reads immutable snapshots. Cosmetic randomness never affects simulation. |
-| Later, `pf_game` | Gameplay objects in [Flecs](https://github.com/SanderMertens/flecs), scripted decisions in [Lua](https://www.lua.org/manual/5.4/) | Give actors stable game IDs. Collect and sort system outputs. Only the host runs state-changing scripts. |
+| Later, `pf_game` | Gameplay objects in [Flecs](https://github.com/SanderMertens/flecs), scripted decisions in LuaJIT | Give actors stable game IDs. Collect and sort system outputs. Only the host runs state-changing scripts. |
 
 A small interface is enough to get two processes going. An implementation may use arenas internally.
 
@@ -1477,14 +1477,23 @@ void pf_extract_view(const PfWorld *, PfRect view, PfView *out);
 
 **Compute.** Start on the CPU to keep collision data, command execution, hashing and debugging in one place. A GPU [block cellular automaton](https://github.com/GelamiSalami/GPU-Falling-Sand-CA) can be an interesting later experiment. A different update order changes results. Compare identical rules or explicitly version the new rules, and include transfers, body interaction, checkpointing and verification in any speed comparison. Lighting and purely visual embers are lower-risk compute work.
 
-**Scripting.** After the networked prototype, let host Lua read a snapshot of tick t and emit bounded, typed commands for t+1 or later. Every simulation, including the host, consumes those commands exactly once. Restrict direct world writes. A script choosing to ignite oil emits one command. The C rules determine which adjacent cells catch fire. Store future scheduled simulation commands in shared state. Private script state belongs in a host save, outside the replica digest. UI scripts may run locally.
+**Game startup.** [game_load](../src/game.c) runs the local game's
+[main.lua](../demo/main.lua) in a fresh LuaJIT state. It temporarily enters the
+game directory so Lua modules and ordinary file reads share one resource root.
+It copies the returned settings, closes LuaJIT and restores the launch directory
+before starting workers, networking or playback. This keeps the startup script
+out of simulation ticks and replay state. The only engine binding is
+[`pixelfall.log`](../LUA.md#logging).
+
+**Future gameplay scripting.** After the networked prototype, let host Lua read a snapshot of tick t and emit bounded, typed commands for t+1 or later. Every simulation, including the host, consumes those commands exactly once. Restrict direct world writes. A script choosing to ignite oil emits one command. The C rules determine which adjacent cells catch fire. Store future scheduled simulation commands in shared state. Private script state belongs in a host save, outside the replica digest. UI scripts may run locally.
 
 ## 5. Pixels, rigid bodies and tick order
 
 ### Seed hierarchy
 
-A new host or solo game takes one unsigned 64-bit game seed from Linux
-`getrandom` or [the command line](../README.md#run). The recording header
+A new host or solo game uses the unsigned 64-bit seed from
+[the command line](../README.md#run), then the game's default if no option was
+given, and finally Linux `getrandom` if both are absent. The recording header
 stores it in little-endian order. The checkpoint owner keeps it alongside
 the checkpoint. Initialization and restore call [seed_systems](../src/seed.c)
 to derive the same immutable system and rule seeds. Split simulation grids

@@ -11,20 +11,26 @@
 static const char *const names[] = {"DEBUG", "INFO", "WARN", "ERROR", "OFF"};
 static LogLevel minimum = LOG_INFO;
 
-bool log_set_level(const char *name) {
-    if (!name)
-        name = names[LOG_INFO];
+bool log_parse_level(const char *name, LogLevel *result) {
     for (LogLevel level = LOG_DEBUG; level <= LOG_OFF; ++level) {
         if (!strcasecmp(name, names[level])) {
-            minimum = level;
+            *result = level;
             return true;
         }
     }
     return false;
 }
 
+bool log_set_level(const char *name) {
+    return log_parse_level(name ? name : names[LOG_INFO], &minimum);
+}
+
+bool log_enabled(LogLevel level) {
+    return level >= minimum && level < LOG_OFF;
+}
+
 void log_write(LogLevel level, const char *format, ...) {
-    if (level < minimum || level >= LOG_OFF)
+    if (!log_enabled(level))
         return;
 
     int saved_errno = errno;

@@ -242,7 +242,7 @@ static bool resize(View *v, Viewport size) {
     return true;
 }
 
-View *view_open(const TextureCatalog *textures, TextureSet *wanted) {
+View *view_open(const char *title, const TextureCatalog *textures, TextureSet *wanted) {
     View *v = calloc(1, sizeof *v);
     if (!v)
         return NULL;
@@ -250,7 +250,7 @@ View *view_open(const TextureCatalog *textures, TextureSet *wanted) {
     v->wanted = wanted;
     if (!SDL_Init(SDL_INIT_VIDEO))
         goto fail;
-    v->window = SDL_CreateWindow("Pixelfall", VIEW_W * 2, (TOP + VIEW_H + HUD_BOTTOM) * 2,
+    v->window = SDL_CreateWindow(title, VIEW_W * 2, (TOP + VIEW_H + HUD_BOTTOM) * 2,
                                  SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
     if (!v->window)
         goto fail;

@@ -20,6 +20,24 @@ subsystem when its first caller and test need it.
   identify the completion signal that makes each buffer safe to reuse.
   [Presentation has separate synchronization requirements][vulkan].
 
+## Choose between C and Lua
+
+Use C for performance-critical work. Use Lua for customizable game behavior
+outside hot paths.
+
+- Keep physics simulation, world rendering, and network replication entirely
+  in C. Lua can configure their parameters and options before they run.
+- Use Lua for event handlers such as a character's response to damage. Lua can
+  also process user input and create and manage game UI elements.
+- For intensive math or operations on byte slices, prefer C helpers that
+  Lua can call with a batch of data.
+- Run Lua callbacks and event handlers on the server by default. Run them on
+  the client only when the feature explicitly requires it, as with local game
+  UI. Document each exception and why it needs to run there.
+- Document every API exposed to Lua in [LUA.md](LUA.md) at the repository
+  root. Update it alongside changes to settings, functions, and callbacks.
+  Specify where each runs, its inputs, return values, and failure behavior.
+
 ## Write small C17 interfaces
 
 - Pair each public module with a self-contained header. Include it first in
