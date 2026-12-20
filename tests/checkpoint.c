@@ -27,10 +27,10 @@ static void join_room(const Session *host, Session *peer) {
     data[size - 1] ^= 1;
     // A valid byte stream with the wrong world digest must discard even a
     // fully constructed solver without replacing the previous verified view.
-    uint64_t seed = peer->world.seed;
-    peer->world.seed ^= 1;
+    GameSeeds seeds = peer->world.seeds;
+    peer->world.seeds = seed_systems(seeds.game ^ 1);
     assert(!session_join(peer, data, size));
-    peer->world.seed = seed;
+    peer->world.seeds = seeds;
     assert(peer->world.digest == prior &&
            session_view(peer, UINT64_MAX)->frame.tick == peer->verified);
     assert(session_join(peer, data, size));
@@ -332,7 +332,7 @@ static void body_mapping(const World *source) {
     assert(data && staged && rigid_encode(source, data, size));
     memcpy(staged->cells, source->cells, CELLS);
     memcpy(staged->players, source->players, sizeof staged->players);
-    assert(sim_resume(staged, source->seed, source->tick, source->activity));
+    assert(sim_resume(staged, source->seeds.game, source->tick, source->activity));
 
     // The rigid header, grips and player body IDs precede the fixed-width tile records.
     enum {
@@ -485,8 +485,8 @@ static void sleeping_box(Session *host, Session *peer) {
 // Restore both the old collider and its pending refit, plus the queued blast.
 static void burning_box(Session *host, Session *peer) {
     // Choose a seed where the wood catches on the same tick as the oil.
-    assert(session_init(host, 48));
-    assert(session_init(peer, 48));
+    assert(session_init(host, 41));
+    assert(session_init(peer, 41));
     World *w = &host->world;
     for (int x = 310; x < 330; ++x)
         sim_write(w, x, 40, ROCK);
@@ -511,12 +511,12 @@ static void burning_box(Session *host, Session *peer) {
 // solved terrain still owns that cell until the next collider rebuild.
 static void burning_overlap(Session *host, Session *peer) {
     // Choose a seed where the tip lights the wood at tick 12.
-    assert(session_init(host, 268));
-    assert(session_init(peer, 268));
+    assert(session_init(host, 68));
+    assert(session_init(peer, 68));
     World *w = &host->world;
     memset(w->cells, AIR, CELLS);
     sim_close(w);
-    assert(sim_restore(w, 268, 0) && rigid_open(w));
+    assert(sim_restore(w, 68, 0) && rigid_open(w));
     for (int x = 30; x < 120; ++x) {
         sim_write(w, x, 80, ROCK);
         sim_write(w, x, 79, WOOD);

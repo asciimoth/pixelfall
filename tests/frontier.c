@@ -25,7 +25,7 @@ static void single(MapWorker *worker, MapBatch *batch, Origin origin) {
 }
 
 static void terrain(void) {
-    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND, NULL);
+    MapWorker *worker = map_worker_open(seed_systems(ROOM_SEED).map, ON_DEMAND, NULL);
     assert(worker);
     MapBatch batch = {0};
     single(worker, &batch, (Origin){INT32_MIN, -TILE});
@@ -113,7 +113,7 @@ static void catch_basin_boat(Session *s) {
 
 static void castle_batch(void) {
     enum { LEFT = -24, TOP = 5, WIDTH = 10, HEIGHT = 5 };
-    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND, NULL);
+    MapWorker *worker = map_worker_open(seed_systems(ROOM_SEED).map, ON_DEMAND, NULL);
     assert(worker);
     // Start in empty sky. Even that returns the gate at the opposite end.
     MapBatch expected = generate(worker, 1, (Origin){LEFT * TILE, TOP * TILE});
@@ -201,7 +201,7 @@ static void split_castle(Session *s) {
     map_request(east, &(TileSet){0}, forecast);
     for (int i = 0; i < LOAD_TICKS; ++i)
         step(s, 0, idle);
-    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND, NULL);
+    MapWorker *worker = map_worker_open(seed_systems(ROOM_SEED).map, ON_DEMAND, NULL);
     assert(worker);
     MapBatch reference = generate(worker, 1, (Origin){-15 * TILE, 9 * TILE});
     assert(reference.count == 50);

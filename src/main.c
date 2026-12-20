@@ -14,20 +14,32 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 
 typedef struct {
     const char *ip, *replay, *record, *log_level;
     uint16_t port;
-    uint64_t ticks;
+    uint64_t ticks, seed;
     Route route;
+    bool seeded, help;
     bool headless, demo, loss, beam, beam_test, delay_load, slow_chunks, automatic;
 } Options;
 
-static unsigned number(const char *s, unsigned max) {
+// Seeds accept zero and the full unsigned range. Reject signs and whitespace.
+static bool decimal(const char *s, uint64_t *result) {
     if (!*s || strspn(s, "0123456789") != strlen(s))
-        return 0;
-    unsigned long value = strtoul(s, NULL, 10);
-    return value > max ? 0 : (unsigned)value;
+        return false;
+    errno = 0;
+    uintmax_t value = strtoumax(s, NULL, 10);
+    if (errno || value > UINT64_MAX)
+        return false;
+    *result = value;
+    return true;
+}
+
+static unsigned number(const char *s, unsigned max) {
+    uint64_t value;
+    return decimal(s, &value) && value <= max ? (unsigned)value : 0;
 }
 
 // Return an option diagnostic, or NULL on success.
@@ -36,13 +48,20 @@ static const char *parse(Options *o, int argc, char **argv) {
     const char *invalid = "Invalid options. Run pixelfall --help for usage.";
     for (int i = 1; i < argc; ++i) {
         const char *arg = argv[i];
-        if (!strcmp(arg, "--host") || !strcmp(arg, "--join")) {
+        if (!strcmp(arg, "--help") || !strcmp(arg, "-h")) {
+            o->help = true;
+            return NULL;
+        } else if (!strcmp(arg, "--host") || !strcmp(arg, "--join")) {
             if (o->port)
                 return invalid;
             if (!strcmp(arg, "--join") && ++i < argc)
                 o->ip = argv[i];
             if (++i >= argc || !(o->port = number(argv[i], 65535)))
                 return invalid;
+        } else if (!strcmp(arg, "--seed")) {
+            if (o->seeded || ++i >= argc || !decimal(argv[i], &o->seed))
+                return invalid;
+            o->seeded = true;
         } else if (!strcmp(arg, "--log-level") && !o->log_level && ++i < argc)
             o->log_level = argv[i];
         else if (!strcmp(arg, "--solo"))
@@ -81,8 +100,8 @@ static const char *parse(Options *o, int argc, char **argv) {
         else
             return invalid;
     }
-    // Logging and load speed do not select a game mode.
-    int game_args = argc - 1 - (o->log_level ? 2 : 0);
+    // Seed, logging and load speed do not select a game mode.
+    int game_args = argc - 1 - (o->log_level ? 2 : 0) - (o->seeded ? 2 : 0);
     if (!game_args || (game_args == 1 && o->slow_chunks)) {
         o->automatic = true;
         const char *port = getenv("PIXELFALL_PORT");
@@ -277,6 +296,7 @@ static bool stream_client(const Options *o, Net *net, View *view) {
                 traffic = now;
                 previous = net->received;
             }
+            stats.view_seed = net->view_seed;
             stats.widths = state->widths;
             stats.slot = net->slot && net->script ? -1 : net->slot;
             stats.focus = net->script && !o->beam_test ? -1 : net->slot;
@@ -306,7 +326,8 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
     uint64_t start = SDL_GetTicksNS(), draw = 0, steps = 0, traffic = start, previous = 0;
     uint64_t closing = 0;
     bool script = o->beam_test || s->regions;
-    Stats stats = {.demo = o->demo,
+    Stats stats = {.view_seed = s->world.seeds.view,
+                   .demo = o->demo,
                    .hash_state = s->world.hash_state,
                    .mode = s->regions  ? "REGIONS"
                            : script    ? "BEAM TEST"
@@ -486,13 +507,28 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
     return true;
 }
 
+// A replay initializes the session from its header before generating any art.
+// For a new game, wait until the viewer is ready before creating the recording.
+static bool open_recording(Session *s, FILE **file, const char *path, bool write) {
+    *file = fopen(path, write ? "wb" : "rb");
+    if (*file && session_header(s, *file, write))
+        return true;
+    if (!*file || ferror(*file))
+        log_write(LOG_ERROR, "%s: %s", path, strerror(errno));
+    else
+        log_write(LOG_ERROR, "%s: invalid or incompatible recording header", path);
+    return false;
+}
+
 static void usage(void) {
     fputs(
         "Usage: pixelfall [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
         "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
-        "  [--log-level LEVEL]\n"
+        "  [--seed N] [--log-level LEVEL]\n"
         "\nBy default, host or join the local world on\n"
         "UDP 24680 (PIXELFALL_PORT). All network games stream local views.\n\n"
+        "  --seed N     Start a new game with an unsigned 64-bit decimal seed (default random).\n"
+        "               Joins and replays use the host or recording seed.\n"
         "  --log-level  Set minimum severity (debug, info, warn, error, off).\n"
         "               Overrides PIXELFALL_LOG_LEVEL (default info).\n"
         "  --slow-chunks  Simulate 3-4 second tile loads when hosting or playing solo.\n"
@@ -522,12 +558,12 @@ static void usage(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+    Options options = {0};
+    const char *error = parse(&options, argc, argv);
+    if (options.help) {
         usage();
         return EXIT_SUCCESS;
     }
-    Options options = {0};
-    const char *error = parse(&options, argc, argv);
     if (!log_set_level(options.log_level ? options.log_level : getenv("PIXELFALL_LOG_LEVEL"))) {
         log_write(LOG_ERROR, "Log level must be debug, info, warn, error or off.");
         return EXIT_FAILURE;
@@ -557,20 +593,26 @@ int main(int argc, char **argv) {
                        : options.route == SPLIT  ? SPLIT_SCRIPT
                        : options.route == TRAVEL ? TRAVEL_SCRIPT
                                                  : INTERACTIVE;
+    if (!options.seeded && !options.ip && !options.replay) {
+        ssize_t n;
+        do {
+            n = getrandom(&options.seed, sizeof options.seed, 0);
+        } while (n < 0 && errno == EINTR);
+        if (n != sizeof options.seed) {
+            log_write(LOG_ERROR, "Cannot choose a game seed: %s",
+                      n < 0 ? strerror(errno) : "short read");
+            goto done;
+        }
+    }
     // Bind first. Automatic loopback sharing discovers its role here.
-    if (options.port &&
-        !net_open(&net, options.ip, options.port, options.loss, options.automatic, script)) {
+    if (options.port && !net_open(&net, options.ip, options.port, options.loss, options.automatic,
+                                  script, seed_systems(options.seed).art)) {
         log_write(LOG_ERROR, "Cannot open ENet on port %u", options.port);
         goto done;
     }
-    if (!options.headless) {
-        if (!net.host)
-            offline = builtin_catalog();
-        const TextureCatalog *textures = net.host ? net.textures : offline;
-        if (!textures || !(view = view_open(textures, net.server ? &net.wanted[0] : NULL)))
-            goto done;
-    }
     if (net.server) {
+        if (!options.headless && !(view = view_open(net.textures, &net.wanted[0])))
+            goto done;
         net.join_limit = options.ticks;
         log_write(LOG_INFO, "Joining %s on UDP %u", options.ip ? options.ip : "127.0.0.1",
                   options.port);
@@ -579,7 +621,7 @@ int main(int argc, char **argv) {
             net_leave(&net, CLOSE_TIMEOUT_MS);
         goto done;
     }
-    s = malloc(sizeof *s);
+    s = calloc(1, sizeof *s);
     if (!s) {
         log_write(LOG_ERROR, "Cannot allocate session: %s", strerror(errno));
         goto done;
@@ -588,11 +630,17 @@ int main(int argc, char **argv) {
     bool headless = options.headless && (!options.port || options.route);
     LoadMode mode = options.slow_chunks ? SLOW_CHUNKS : ON_DEMAND;
     bool hash_state = options.record || options.beam_test;
-    if (!session_init_room(s, ROOM_SEED, headless, mode, hash_state)) {
-        log_write(LOG_ERROR, "Cannot start map worker");
-        goto done;
+    if (options.replay) {
+        s->headless = headless;
+        if (!open_recording(s, &file, options.replay, false))
+            goto done;
+    } else {
+        if (!session_init_room(s, options.seed, headless, mode, hash_state)) {
+            log_write(LOG_ERROR, "Cannot start map worker");
+            goto done;
+        }
+        s->poll_map = true;
     }
-    s->poll_map = true;
     if (options.route && (!regions_open(s, options.route) || !(costs = calloc(1, sizeof *costs))))
         goto done;
     if (costs) {
@@ -605,21 +653,16 @@ int main(int argc, char **argv) {
     }
     if (!options.route && !options.replay && !options.beam_test && !frontier_open(s))
         goto done;
-    if (options.record || options.replay) {
-        const char *path = options.record ? options.record : options.replay;
-        file = fopen(path, options.record ? "wb" : "rb");
-        if (!file) {
-            log_write(LOG_ERROR, "%s: %s", path, strerror(errno));
+    log_write(LOG_INFO, "Game seed=%" PRIu64, s->world.seeds.game);
+    if (!options.headless) {
+        if (!net.host)
+            offline = builtin_catalog(s->world.seeds.art);
+        const TextureCatalog *textures = net.host ? net.textures : offline;
+        if (!textures || !(view = view_open(textures, NULL)))
             goto done;
-        }
-        if (!session_header(s, file, options.record != NULL)) {
-            if (ferror(file))
-                log_write(LOG_ERROR, "%s: %s", path, strerror(errno));
-            else
-                log_write(LOG_ERROR, "%s: invalid or incompatible recording header", path);
-            goto done;
-        }
     }
+    if (options.record && !open_recording(s, &file, options.record, true))
+        goto done;
     if (options.port) {
         log_write(LOG_INFO, "Listening on UDP %u", options.port);
         if (options.beam)

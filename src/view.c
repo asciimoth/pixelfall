@@ -547,9 +547,26 @@ fail:
     return false;
 }
 
+// Derive each effect once per picture, outside the pixel loops.
+typedef struct {
+    uint64_t embers, wood, material, sparks, flicker, tips;
+} ViewSeeds;
+
+static ViewSeeds view_seeds(uint64_t view, uint64_t tick) {
+    return (ViewSeeds){
+        .embers = seed_word(seed_word(view, 1), tick),
+        .wood = seed_word(view, 2),
+        .material = seed_word(view, 3),
+        .sparks = seed_word(view, 4),
+        .flicker = seed_word(view, 5),
+        .tips = seed_word(view, 6),
+    };
+}
+
 // The renderer borrows either a full delayed snapshot or a bounded tile
 // cache. Keep all shading, picking and brush tests on the same source.
 typedef struct {
+    ViewSeeds seeds;
     const Snapshot *full;
     const StreamView *local;
     const StreamPreview *preview;
@@ -612,7 +629,7 @@ static void emit_arrow_ember(View *v, const Picture *s, int x, int y, uint64_t n
             }
         }
     int64_t wx = (int64_t)v->origin.x + x, wy = (int64_t)v->origin.y + y;
-    uint32_t noise = texture_noise(wx, wy + s->frame.tick);
+    uint32_t noise = seed_xy(s->seeds.embers, wx, wy);
     float setback = (2 + noise % 9) / SDL_sqrtf(nearest);
     v->embers[v->ember_next] = (ArrowEmber){wx - (int)SDL_roundf(dx * setback),
                                             wy - (int)SDL_roundf(dy * setback), now, noise};
@@ -659,14 +676,14 @@ static int pattern_group(int x, int period) {
     return x / period - (x % period < 0);
 }
 
-static uint32_t wood_color(uint8_t texel, bool surface, int x, int y) {
+static uint32_t wood_color(uint64_t seed, uint8_t texel, bool surface, int x, int y) {
     if (texel)
         return texture_color(surface && texel >= GRAIN_EDGE && texel <= GRAIN_GOLD ? GRAIN_LIGHT
                                                                                    : texel);
     if (surface)
         return 0xffca80;
     return pattern_index(x, 14) < 2                    ? 0x713640
-           : texture_noise(pattern_group(x, 6), y) % 3 ? 0xae5937
+           : seed_xy(seed, pattern_group(x, 6), y) % 3 ? 0xae5937
                                                        : 0xdd8645;
 }
 
@@ -681,7 +698,8 @@ static uint32_t background_prop(const View *v, const Picture *s, int x, int y, T
     Pixel above = y ? sample(s, x, y - 1) : (Pixel){0};
     bool surface = !above.background || !above.texel;
     int wx = v->origin.x + x, wy = v->origin.y + y;
-    uint32_t rgb = ref ? wood_color(texel, surface, wx, wy) : fire_color(s, texture_noise(wx, wy));
+    uint32_t rgb = ref ? wood_color(s->seeds.wood, texel, surface, wx, wy)
+                       : fire_color(s, seed_xy(s->seeds.material, wx, wy));
     return blend(rgb, 0x10162c, 1, 3);
 }
 
@@ -693,7 +711,7 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell)
     if (!c)
         return cell.background ? background_prop(v, s, x, y, cell.texel) : sky(v, x, y);
     int wx = v->origin.x + x, wy = v->origin.y + y;
-    unsigned n = texture_noise(wx, wy);
+    unsigned n = seed_xy(s->seeds.material, wx, wy);
     uint8_t above = y ? pixel(s, x, y - 1) : AIR;
     bool surface = above != c;
     switch (c) {
@@ -748,7 +766,7 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell)
     case FUSE:
         return 0xfff4ae;
     case WOOD:
-        return wood_color(texture_resolve(v->textures, cell.texel), surface, wx, wy);
+        return wood_color(s->seeds.wood, texture_resolve(v->textures, cell.texel), surface, wx, wy);
     case EMBER:
         return 0xff7530;
     default:
@@ -948,13 +966,13 @@ static void wand(SDL_Renderer *r, const Picture *s, int slot, int x, int y, bool
 
 // Stagger short flames along the cloak and hat. Reconstruct each spark from
 // the displayed tick so it follows the drawn pose even during prediction.
-static void burning_sparks(SDL_Renderer *r, uint64_t tick, int slot, int x, int y) {
+static void burning_sparks(SDL_Renderer *r, uint64_t seed, uint64_t tick, int slot, int x, int y) {
     enum { SPARKS = 20 };
     for (int i = 0; i < SPARKS; ++i) {
         int side = i % 2 ? 1 : -1;
         uint64_t time = tick + 7 * i;
         int age = time % 18 / 2;
-        unsigned noise = texture_noise(slot * SPARKS + i, time / 18);
+        unsigned noise = seed_event(seed, time / 18, slot * SPARKS + i);
         int drift = noise % 3 + age / 4;
         int u = x + (side > 0 ? PLAYER_W - 1 : 0) + side * drift;
         int v = y + (i % 4 < 2 ? 8 : 2) - age - (int)((noise >> 8) % 4);
@@ -1050,7 +1068,7 @@ static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Avat
             SDL_RenderPoint(r, x + (left ? PLAYER_W - 1 - u : u), y + v);
         }
     if (p->burning)
-        burning_sparks(r, tick, slot, x, y);
+        burning_sparks(r, s->seeds.sparks, tick, slot, x, y);
     wand(r, s, slot, x, y, left, kick.ticks_left || thrown || p->vy < -PLAYER_SPEED, suit);
     if (p->flying && !p->grounded) {
         // Short magic trails distinguish hovering players in a replay.
@@ -1137,10 +1155,11 @@ static void draw_palette(const View *v, Tool tool, bool flying) {
 static void flames(View *v, const Picture *s, int x, int y) {
     unsigned t = s->frame.tick / 5;
     int wx = v->origin.x + x;
-    unsigned flicker = texture_noise(pattern_group(wx, 9), t);
+    unsigned flicker = seed_xy(s->seeds.flicker, pattern_group(wx, 9), t);
     int center = 3 + flicker % 3;
     int peak = 7 + (flicker >> 8) % 10;
-    int h = 3 + peak * (5 - abs(pattern_index(wx, 9) - center)) / 5 + texture_noise(wx, t) % 3;
+    int h =
+        3 + peak * (5 - abs(pattern_index(wx, 9) - center)) / 5 + seed_xy(s->seeds.tips, wx, t) % 3;
     for (int i = 1; i <= h && i <= y && i <= y - v->camera.top; ++i) {
         if (pixel(s, x, y - i) != AIR)
             break;
@@ -1618,8 +1637,12 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
 }
 
 bool view_draw(View *v, const Snapshot *s, Input held, const Stats *stats) {
-    Picture picture = {
-        .full = s, .frame = s->frame, .players = s->players, .kicks = s->kicks, .grips = s->grips};
+    Picture picture = {.seeds = view_seeds(stats->view_seed, s->frame.tick),
+                       .full = s,
+                       .frame = s->frame,
+                       .players = s->players,
+                       .kicks = s->kicks,
+                       .grips = s->grips};
     return draw(v, &picture, held, stats);
 }
 
@@ -1645,7 +1668,8 @@ bool view_stream(View *v, const StreamView *stream, const Prediction *pending, I
     const StreamState *s = &stream->state;
     StreamPreview preview = {0};
 
-    Picture picture = {.local = stream,
+    Picture picture = {.seeds = view_seeds(stats->view_seed, s->frame.tick),
+                       .local = stream,
                        .preview = &preview,
                        .frame = s->frame,
                        .players = s->players,

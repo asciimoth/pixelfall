@@ -706,7 +706,7 @@ static void draw_arrow(const World *w, RigidOverlay *overlay, TileSet *covered, 
             int local = local_pixel(pose, ARROW_W, ARROW_H, x, y);
             if (local < 0)
                 continue;
-            uint8_t ink = builtin_texel(texture_ref(TEXTURE_ARROW, local));
+            uint8_t ink = builtin_texel(0, texture_ref(TEXTURE_ARROW, local));
             if (!ink)
                 continue;
             int t = sim_tile(x, y);
@@ -735,7 +735,7 @@ bool rigid_paint(World *w, int x, int y, uint8_t texel) {
     if (p->mask[local] != WOOD || !visible(p, w->cells[sim_tile(x, y)][sim_index(x, y)]))
         return true;
     if (!p->painted) {
-        if (builtin_texel(base_texel(p, local)) == texel)
+        if (builtin_texel(w->seeds.art, base_texel(p, local)) == texel)
             return true;
         if (!allocate_paint(slot))
             return false;
@@ -766,12 +766,12 @@ static const uint16_t *source_offsets(Rigid *r, const Piece *p) {
 
 // Overlapping flashes and successive draws share the same local artwork.
 // Build the entire cel on first use, even when this blast is clipped.
-static const FlashCel *flash_cel(Rigid *r, int age) {
+static const FlashCel *flash_cel(Rigid *r, uint64_t seed, int age) {
     FlashCel *cel = &r->cels[age / FLASH_HOLD];
     if (!cel->ready) {
         for (int y = 0; y < FLASH_SIDE; ++y)
             for (int x = 0; x < FLASH_SIDE; ++x)
-                cel->ink[y][x] = texture_flash(x - FLASH_RADIUS, y - FLASH_RADIUS, age);
+                cel->ink[y][x] = texture_flash(seed, x - FLASH_RADIUS, y - FLASH_RADIUS, age);
         cel->ready = true;
     }
     return cel;
@@ -833,7 +833,7 @@ static TileSet composite(const World *w, Grid cells, RigidOverlay *overlay) {
         if (p->fuse) {
             int period = p->fuse > HZ ? 24 : p->fuse > HZ / 3 ? 12 : 6;
             if (p->fuse % period < period / 3) {
-                uint8_t color = builtin_texel(texture_ref(TEXTURE_BOMB, local));
+                uint8_t color = builtin_texel(0, texture_ref(TEXTURE_BOMB, local));
                 if (color != '#')
                     ink = color == 'B' || color == 'd' ? 'o' : 'Y';
             }
@@ -848,7 +848,7 @@ static TileSet composite(const World *w, Grid cells, RigidOverlay *overlay) {
         Flash f = r->flashes[i];
         if (!f.tick || w->tick - f.tick >= FLASH_TICKS)
             continue;
-        const FlashCel *cel = flash_cel(w->rigid, w->tick - f.tick);
+        const FlashCel *cel = flash_cel(w->rigid, w->seeds.flash, w->tick - f.tick);
         sim_include(&covered, sim_rect(f.x - FLASH_RADIUS, f.y - FLASH_RADIUS, f.x + FLASH_RADIUS,
                                        f.y + FLASH_RADIUS));
         for (int y = b2MaxInt(0, f.y - FLASH_RADIUS); y <= f.y + FLASH_RADIUS && y < ROOM_H; ++y)
@@ -1015,7 +1015,8 @@ static void stain_piece(World *w, int code) {
     p = *slot;
     p->mask[art_index(p, local)] = BLOOD_INK;
     StainPixel pixels[STAIN_PIXELS];
-    int count = texture_splatter(local % p->width, local / p->width, p->width, p->height, pixels);
+    int count = texture_splatter(w->seeds.splatter, (Origin){0}, local % p->width, local / p->width,
+                                 p->width, p->height, pixels);
     for (int i = 0; i < count; ++i) {
         int q = pixels[i].y * p->width + pixels[i].x;
         if (p->mask[q] == WOOD && paint(p, q) != BLOOD_INK)
@@ -1191,7 +1192,8 @@ PropShape rigid_shape(Input input) {
 bool rigid_filled(PropShape shape, int x, int y) {
     TextureId id = rigid_mask_id(shape);
     if (id)
-        return builtin_texel(builtin_prop(id, x, y, shape.bounds.width, shape.bounds.height)) != 0;
+        return builtin_texel(0, builtin_prop(id, x, y, shape.bounds.width, shape.bounds.height)) !=
+               0;
     return rigid_footprint(shape, NULL, x, y);
 }
 
@@ -1286,9 +1288,8 @@ static Piece *new_piece(World *w, PropShape shape) {
     Rigid *r = w->rigid;
     if (!reserve_pieces(r, 1))
         return NULL;
-    uint64_t sample = shape.kind == PROP_BARREL
-                          ? sim_random_word(sim_mix(w->seed, w->tick), r->state.next + 1)
-                          : 0;
+    uint64_t sample =
+        shape.kind == PROP_BARREL ? seed_event(w->seeds.barrel, w->tick, r->state.next + 1) : 0;
     Piece *p = rigid_make_piece(shape, sample);
     if (p)
         register_piece(r, p);
@@ -1352,7 +1353,7 @@ static Piece *add(World *w, PropShape shape, float vy, float omega) {
     b2WorldTransform pose = {{(float)b.x / SCALE, (float)b.y / SCALE}, b2Rot_identity};
     if (shape.kind == PROP_BOMB) {
         p->fuse = BOMB_TICKS;
-        uint64_t sample = sim_random_word(sim_mix(w->seed, w->tick), p->id);
+        uint64_t sample = seed_event(w->seeds.spin, w->tick, p->id);
         omega = (1.f + (sample % 16) / 10.f) * (sample >> 63 ? 1 : -1);
         // Rotate about the center. Keep the initial tilt below half a pixel at the rim.
         pose.q = b2MakeRot(omega / 32);
@@ -2060,8 +2061,8 @@ static void explode(World *w, Piece *bomb) {
     w->transfers.removed += bomb->pixels;
     bomb->dirty = true;
     sim_crater(w, cx, cy);
-    uint64_t seed = sim_random_word(sim_mix(w->seed, w->tick), bomb->id);
-    particle_blast(w, &r->state.drops, cx, cy, seed);
+    uint64_t seed = seed_event(w->seeds.blast, w->tick, bomb->id);
+    particle_blast(w, &r->state.drops, cx, cy, seed_event(w->seeds.scatter, w->tick, bomb->id));
 
     // Fragments inherit this change in velocity when the crater is repaired.
     for (int i = 0; i < r->state.count; ++i) {
@@ -2072,7 +2073,7 @@ static void explode(World *w, Piece *bomb) {
         if (b2LengthSquared(delta) == 0)
             continue;
         // Rotate up to 12 degrees either way while preserving impulse strength.
-        int degrees = (int)(sim_random_word(seed, p->id) % 25) - 12;
+        int degrees = (int)(seed_word(seed, p->id) % 25) - 12;
         delta = b2RotateVector(b2MakeRot(degrees * 0.01745329252f), delta);
         b2Body_ApplyLinearImpulseToCenter(p->body, b2MulSV(b2Body_GetMass(p->body), delta), true);
     }
@@ -2116,7 +2117,7 @@ static void kick_piece(const World *w, const Piece *p, int slot, int side) {
     b2Body_ApplyLinearImpulseToCenter(p->body, b2MulSV(reference_mass, velocity), true);
 
     uint64_t key = ((uint64_t)p->id << 32) | (unsigned)slot;
-    uint64_t sample = sim_mix(sim_mix(w->seed, w->tick), key) * UINT64_C(11400714819323198485);
+    uint64_t sample = seed_event(w->seeds.kick, w->tick, key);
     unsigned choice = sample >> 60;
     float spin = (0.75f + (choice & 7) * 0.125f) * fminf(1, DEFAULT_RADIUS / sqrtf(p->pixels));
     if (choice & 8)
@@ -2429,7 +2430,7 @@ bool rigid_limit_tmp(World *const worlds[], int count, uint64_t seed) {
                 oldest[slot] = (Candidate){w, i, age};
             }
         }
-        Candidate victim = oldest[sim_random_word(seed, total) % TMP_PROP_EVICTION_CHOICES];
+        Candidate victim = oldest[seed_word(seed, total) % TMP_PROP_EVICTION_CHOICES];
         assert(victim.world);
         discard_piece(victim.world, victim.index);
     }
@@ -2680,8 +2681,7 @@ static bool splash(World *w, int pos, int code) {
         side = v.x < 0 ? -1 : 1;
     // Vary the fraction of motion transferred across a flat face so a fast
     // plank doesn't throw two straight lines of identical droplets.
-    uint64_t sample =
-        sim_mix(sim_mix(w->seed, w->tick), sim_cell_key(w, x, y)) * UINT64_C(11400714819323198485);
+    uint64_t sample = seed_event(w->seeds.splash, w->tick, sim_cell_key(w, x, y));
     float transfer = 0.7f + 0.1f * (float)(sample >> 62);
     float push = transfer * (0.7f * v.x + side * 0.5f * fabsf(v.y));
     float lift = transfer * (fabsf(v.y) + 0.5f * fabsf(v.x));
@@ -2858,10 +2858,10 @@ static bool drip(World *w, int x, int y, uint8_t liquid) {
 // corners were never wood, and the far side of a split moves independently.
 static void leak(World *w, Piece *p) {
     PropShape shape = {.bounds = {.width = p->width, .height = p->height}, .kind = PROP_BARREL};
-    uint64_t sample = sim_random_word(sim_mix(w->seed, w->tick), p->id);
+    uint64_t sample = seed_event(w->seeds.leak, w->tick, p->id);
     int released = 0, area = p->width * p->height;
     for (int local = 0; local < area; ++local) {
-        if (p->mask[local] || sim_random_word(sample, local) % LEAK_INTERVAL ||
+        if (p->mask[local] || seed_word(sample, local) % LEAK_INTERVAL ||
             !rigid_filled(shape, local % p->width, local / p->width))
             continue;
         int near[4];
@@ -3228,7 +3228,7 @@ static bool create_flight(Rigid *r, b2Pos tip, b2Vec2 velocity, uint8_t flags) {
 
 static bool launch_arrows(World *w, const Frame *frame, unsigned external) {
     Rigid *r = w->rigid;
-    uint64_t seed = sim_mix(sim_mix(w->seed, w->tick), SHOOT_ARROW);
+    uint64_t seed = seed_word(w->seeds.arrow, w->tick);
     for (int i = 0; i < PLAYERS && r->state.arrows < ARROW_LIMIT; ++i) {
         Input in = frame->slots[i];
         const Player *p = &w->players[i];
@@ -3242,7 +3242,7 @@ static bool launch_arrows(World *w, const Frame *frame, unsigned external) {
         if (!b2LengthSquared(aim))
             continue;
         // Add a perpendicular component for up to 1.5 degrees of angular spread.
-        int sample = (int)(sim_random_word(seed, i) % 129) - 64;
+        int sample = (int)(seed_word(seed, i) % 129) - 64;
         b2Vec2 spread = b2MulSV(sample / 2450.f, b2LeftPerp(aim));
         b2Vec2 velocity = b2MulSV(ARROW_SPEED, b2Normalize(b2Add(aim, spread)));
         uint8_t flags = i | (in.tool == SHOOT_FIRE_ARROW ? ARROW_BURNING : 0);
@@ -3419,7 +3419,7 @@ RigidSave *rigid_save(const World *w) {
     }
     save->solver = r->solver;
     save->bytes = bytes;
-    save->seed = w->seed;
+    save->seed = w->seeds.game;
     save->tick = w->tick;
     save->digest = w->digest;
     memcpy(save->cells, w->cells, sizeof w->cells);
@@ -3628,7 +3628,7 @@ static bool valid_contents(const Piece *p) {
             p->width != BOMB_SIZE || p->height != BOMB_SIZE)
             return false;
         for (int i = 0; i < BOMB_SIZE * BOMB_SIZE; ++i)
-            if (p->mask[i] != (builtin_texel(texture_ref(TEXTURE_BOMB, i)) ? ROCK : AIR))
+            if (p->mask[i] != (builtin_texel(0, texture_ref(TEXTURE_BOMB, i)) ? ROCK : AIR))
                 return false;
         return true;
     }
@@ -3639,7 +3639,7 @@ static bool valid_contents(const Piece *p) {
             (p->anchor && !p->mask[ARROW_TIP]))
             return false;
         for (int i = 0; i < ARROW_W * ARROW_H; ++i)
-            if (p->mask[i] && !builtin_texel(texture_ref(TEXTURE_ARROW, i)))
+            if (p->mask[i] && !builtin_texel(0, texture_ref(TEXTURE_ARROW, i)))
                 return false;
         return true;
     }

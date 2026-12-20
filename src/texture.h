@@ -1,6 +1,7 @@
 #ifndef PIXELFALL_TEXTURE_H
 #define PIXELFALL_TEXTURE_H
 
+#include "frame.h"
 #include "work.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -37,7 +38,7 @@ enum {
     ARROW_TIP = ARROW_W + ARROW_W - 1
 };
 enum { FLASH_RADIUS = 48, FLASH_TICKS = 30, FLASH_HOLD = 2 };
-uint8_t texture_flash(int x, int y, int age);
+uint8_t texture_flash(uint64_t seed, int x, int y, int age);
 enum { BLOOD_INK = 'K', BLOOD_EDGE = 'k' };
 enum {
     STAIN_RADIUS = 3,
@@ -182,15 +183,11 @@ size_t texture_decode(TextureCatalog *catalog, const uint8_t *data, size_t size,
 // runtime IDs. A malformed list or missing image leaves the catalog intact.
 bool texture_decode_retirements(TextureCatalog *catalog, const uint8_t *data, size_t size);
 
-static inline uint32_t texture_noise(uint32_t x, uint32_t y) {
-    uint32_t v = x * 32531u + y * 9176u;
-    v = (v ^ (v >> 13)) * 2654435761u;
-    return v ^ (v >> 16);
-}
-
 // Return the number of edge pixels around an in-bounds hit, clipped to the
-// room or the prop's original local bounds. The caller checks the material.
-int texture_splatter(int x, int y, int width, int height, StainPixel pixels[STAIN_PIXELS]);
+// room or the prop's original local bounds. Use the grid origin for walls and
+// (0, 0) for props. The caller checks the material.
+int texture_splatter(uint64_t seed, Origin origin, int x, int y, int width, int height,
+                     StainPixel pixels[STAIN_PIXELS]);
 
 // Share the same indexed lookup between image validation and shading.
 // Return 0xRRGGBB for an art palette entry, or zero for an unknown entry.

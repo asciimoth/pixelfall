@@ -41,9 +41,21 @@ window hosts on `127.0.0.1:24680`. Up to four more windows can join. Closing the
 host ends the session for everyone. Set `PIXELFALL_PORT` in each terminal to use
 a different local port.
 
-Automatic sharing applies when you pass no arguments or only logging and
-`--slow-chunks` options. Use `make run ARGS="--solo"` for an independent room.
-You can combine `--solo` with options such as `--record` and `--demo`. Run
+The executable picks a random 64-bit game seed for each new world and logs
+`Game seed=N` at startup. To play the same starting world again, run
+`build/pixelfall --solo --seed 42` with the logged number in place of 42. The
+`--seed` option accepts decimal integers from 0 through 18446744073709551615.
+`make run` always passes `--seed 57017` for reproducible development runs.
+
+A joining viewer uses the host's world, and a replay uses the seed stored in the
+recording. To reproduce player actions and map delivery timing too,
+[record the session](#record-and-replay). The
+[seed hierarchy](docs/pixelfall-architecture.md#seed-hierarchy) explains how to
+reproduce a single feature in a different world.
+
+Automatic sharing applies when you pass no arguments or only logging, `--seed`
+and `--slow-chunks` options. Use `make run ARGS="--solo"` for an independent
+room. You can combine `--solo` with options such as `--record` and `--demo`. Run
 `build/pixelfall --help` for all options.
 
 Pass Pixelfall options through `ARGS`. For example,

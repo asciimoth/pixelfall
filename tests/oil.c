@@ -70,7 +70,7 @@ int main(void) {
     assert(CELL(w, 64, 64) == OIL && CELL(w, 62, 65) == ROCK);
     memcpy(other->cells, w->cells, CELLS);
     memcpy(other->players, w->players, sizeof w->players);
-    assert(sim_restore(other, w->seed, w->tick));
+    assert(sim_restore(other, w->seeds.game, w->tick));
     size_t size = rigid_checkpoint_size(w);
     uint8_t *data = malloc(size);
     assert(data && rigid_encode(w, data, size) && rigid_decode(other, data, size));

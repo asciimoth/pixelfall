@@ -130,7 +130,7 @@ static void restore_boat(World *w) {
         size_t size;
         uint8_t *data = checkpoint_encode(w, SIZE_MAX, &size);
         assert(data);
-        World *restored = checkpoint_decode(data, size, w->seed, w->tick, false);
+        World *restored = checkpoint_decode(data, size, w->seeds.game, w->tick, false);
         free(data);
         assert(restored);
         sim_mark(&forecast, sim_tile(1008, y));
@@ -248,6 +248,7 @@ static void slow(Session *s, Session *peer) {
     assert(session_header(s, file, true));
     World *w = &s->world;
     int x = 108, y = SURFACE_Y + 100, t = sim_tile(x, y), k = sim_index(x, y);
+    const int delay = 181; // Scheduled for this tile under ROOM_SEED.
     for (int i = 1; i <= SLOW_MAX + 4; ++i) {
         Input in = {.radius = 1, .controls = MOVE_DOWN};
         if (i == 1)
@@ -263,8 +264,7 @@ static void slow(Session *s, Session *peer) {
             assert(w->activity.remaining[t] && !rigid_stats(w).bodies);
             assert(w->activity.wait[t] == 1 && w->activity.wait[t + 1] == 1);
         }
-        unsigned delay = SLOW_MIN + sim_random_word(w->seed, t) % (SLOW_MAX - SLOW_MIN + 1);
-        assert(w->activity.wait[t] == (i <= (int)delay ? i : 0));
+        assert(w->activity.wait[t] == (i <= delay ? i : 0));
         // Restore once without props and again with a body resting on
         // the temporary collider. Both must resume the same countdown.
         if (i == 1 || i == HZ) {

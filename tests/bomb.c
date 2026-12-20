@@ -54,7 +54,7 @@ static void rolling(void) {
     size_t size;
     uint8_t *bytes = checkpoint_encode(w, SIZE_MAX, &size);
     assert(bytes);
-    World *peer = checkpoint_decode(bytes, size, w->seed, w->tick, true);
+    World *peer = checkpoint_decode(bytes, size, w->seeds.game, w->tick, true);
     free(bytes);
     assert(peer);
     while (w->tick < BOMB_TICKS) {
@@ -265,7 +265,7 @@ static void flash(void) {
                     if (x < 0)
                         continue;
                     const Texel *tile = art_read(&overlay->texel, sim_tile(x, y));
-                    assert(tile[sim_index(x, y)] == texture_flash(dx, dy, i));
+                    assert(tile[sim_index(x, y)] == texture_flash(w->seeds.flash, dx, dy, i));
                 }
         step(w);
         pending = rigid_refresh(w, *cells, overlay, &pending);

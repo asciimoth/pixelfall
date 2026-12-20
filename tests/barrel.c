@@ -6,7 +6,7 @@
 
 static World *empty(void) {
     World *w = calloc(1, sizeof *w);
-    assert(w && sim_restore(w, 123, 0));
+    assert(w && sim_restore(w, 0, 0));
     return w;
 }
 
@@ -152,7 +152,7 @@ static void split(void) {
     assert(data && rigid_encode(w, data, size));
     World *peer = empty();
     memcpy(peer->cells, w->cells, CELLS);
-    assert(sim_restore(peer, w->seed, w->tick));
+    assert(sim_restore(peer, w->seeds.game, w->tick));
     // Corrupt just the hidden state in the first piece record.
     uint8_t *first =
         data + 48 + 18 * PLAYERS + TILES * (17 + 8 * TILE) + 16 * frame_get(data + 8, 4);

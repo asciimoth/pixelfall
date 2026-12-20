@@ -8,7 +8,7 @@ static void drift(World *w) {
     // Follow a single flame across both tile seams. It should rise slowly,
     // wander in both directions and expire on schedule wherever it ends up.
     int x = TILE, y = TILE;
-    assert(sim_restore(w, 5, 0));
+    assert(sim_restore(w, 0, 0));
     sim_write(w, x, y, NEW_FIRE);
     bool left = false, right = false;
     for (int t = 1; t <= NEW_FIRE - FIRE; ++t) {
@@ -35,7 +35,7 @@ static void linger(World *w) {
     // This seed leaves the wood unlit. The flame stays beside it for half
     // its life, then takes the next available upward step.
     memset(w->cells, AIR, CELLS);
-    assert(sim_restore(w, 0, 0));
+    assert(sim_restore(w, 35, 0));
     sim_write(w, 71, 64, NEW_FIRE);
     sim_write(w, 71, 65, WOOD);
     for (int t = 1; t <= 33; ++t) {
@@ -47,7 +47,7 @@ static void linger(World *w) {
 
 static void obstacles(World *w, World *full) {
     memset(w->cells, AIR, CELLS);
-    assert(sim_restore(w, 0, 0));
+    assert(sim_restore(w, 4909, 0));
     // These four flames all attempt to move on the first tick with this seed.
     // Leave the first in open air, seal the second with touching corners,
     // and give the third a single sideways outlet under a ceiling.
@@ -64,7 +64,7 @@ static void obstacles(World *w, World *full) {
     sim_write(w, 57, 64, FIRE + 1);
     sim_write(w, 57, 62, WATER);
     memcpy(full->cells, w->cells, CELLS);
-    assert(sim_restore(full, 0, 0));
+    assert(sim_restore(full, 4909, 0));
     Frame f = {.tick = 1};
     assert(sim_step(w, &f, false) && sim_step(full, &f, true));
     assert(w->digest == full->digest && !memcmp(w->cells, full->cells, CELLS));

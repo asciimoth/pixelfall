@@ -52,11 +52,12 @@ static void scatter(Drop *d, int dx, int dy, uint64_t sample) {
 }
 
 void particle_blast(World *w, Particles *p, int cx, int cy, uint64_t seed) {
+    uint64_t drops = seed_word(seed, 1), cells = seed_word(seed, 2);
     for (int i = 0; i < p->count; ++i) {
         Drop *d = &p->items[i];
         int dx = d->x - cx, dy = d->y - cy;
         if (dx * dx + dy * dy <= BOMB_REACH * BOMB_REACH && !sim_blocked(w, d->x, d->y))
-            scatter(d, dx, dy, sim_random_word(seed, d->id));
+            scatter(d, dx, dy, seed_word(drops, d->id));
     }
     // Strip the exposed surface first. Scan bottom-up so vacating a cell
     // cannot expose the next row of a deep pool in the same blast.
@@ -70,7 +71,7 @@ void particle_blast(World *w, Particles *p, int cx, int cy, uint64_t seed) {
             if ((c != GRAIN && !sim_is_liquid(c)) || sim_at_for(w, x, y - 1, c) != AIR)
                 continue;
             Drop drop = {.x = x, .y = y - 1};
-            scatter(&drop, dx, dy, sim_random_word(seed, sim_cell_key(w, x, y)));
+            scatter(&drop, dx, dy, seed_word(cells, sim_cell_key(w, x, y)));
             if (!particle_eject(w, p, x, y, drop))
                 return;
         }
@@ -78,7 +79,7 @@ void particle_blast(World *w, Particles *p, int cx, int cy, uint64_t seed) {
 
 bool particle_bleed(World *w, Particles *p, int slot) {
     const Player *player = &w->players[slot];
-    uint64_t sample = sim_mix(sim_mix(w->seed, w->tick), slot) * UINT64_C(11400714819323198485);
+    uint64_t sample = seed_event(w->seeds.bleed, w->tick, slot);
     int side = sample >> 63 ? 1 : -1;
     Drop drop = {.x = player->x / SUBCELL + (side > 0 ? PLAYER_W - 1 : 0),
                  .y = player->y / SUBCELL + 2 + (int)((sample >> 56) & 3),

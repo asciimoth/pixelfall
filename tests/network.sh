@@ -26,6 +26,7 @@ game=$1
 relay=$2
 check_replay=$3
 "$game" --help | grep -q -- '--beam-test'
+"$game" --seed 57017 --help | grep -q -- '--seed N'
 PIXELFALL_LOG_LEVEL=warn "$game" --headless --ticks 1 >"$dir/quiet.log"
 test ! -s "$dir/quiet.log"
 PIXELFALL_LOG_LEVEL=off "$game" --log-level debug --headless --ticks 1 >"$dir/debug.log"
@@ -39,6 +40,25 @@ if "$game" --beam-test --demo --headless --ticks 1 >"$dir/conflict.log"; then
     exit 1
 fi
 grep -q ' ERROR .*cannot use --demo' "$dir/conflict.log"
+
+# Reusing the number printed by a default launch reproduces its starting world.
+"$game" --headless --ticks 2 --record "$dir/random.pfr" >"$dir/random.log"
+seed=$(sed -n 's/.* INFO Game seed=\([0-9]*\)$/\1/p' "$dir/random.log")
+"$game" --headless --seed "$seed" --ticks 2 --record "$dir/repeated.pfr" >"$dir/repeated.log"
+# Compare the header (including the initial digest) before async deliveries.
+cmp -n 28 "$dir/random.pfr" "$dir/repeated.pfr"
+
+for seed in 0 18446744073709551615; do
+    "$game" --headless --seed "$seed" --ticks 2 --record "$dir/seed.pfr" >"$dir/seed.log"
+    grep -q " INFO Game seed=$seed$" "$dir/seed.log"
+    "$game" --headless --seed 1 --replay "$dir/seed.pfr" >"$dir/seed-replay.log"
+    grep -q " INFO Game seed=$seed$" "$dir/seed-replay.log"
+done
+for seed in '' -1 +1 ' 1' 1x 18446744073709551616; do
+    if "$game" --headless --ticks 1 --seed "$seed" >"$dir/bad-seed.log"; then exit 1; fi
+done
+if "$game" --headless --ticks 1 --seed 0 --seed 1 >"$dir/bad-seed.log"; then exit 1; fi
+if "$game" --headless --ticks 1 --seed >"$dir/bad-seed.log"; then exit 1; fi
 
 wait_log() {
     for _ in {1..100}; do
@@ -57,7 +77,7 @@ start_host() {
     shift 2
     local log="$dir/$name.log"
     : >"$log"
-    "$game" --headless --host "$port" --ticks "$ticks" "$@" >"$log" 2>&1 &
+    "$game" --seed 57017 --headless --host "$port" --ticks "$ticks" "$@" >"$log" 2>&1 &
     pids+=("$!")
     wait_listening "$log"
 }
@@ -90,7 +110,7 @@ if "$game" --headless --join 127.0.0.1 "$port" --ticks 1 >"$dir/late.log" 2>&1; 
 fi
 check_past_tick "$dir/late.log"
 wait_players
-"$game" --headless --ticks 48 --record "$dir/solo.pfr" >"$dir/solo.log"
+"$game" --seed 57017 --headless --ticks 48 --record "$dir/solo.pfr" >"$dir/solo.log"
 cmp "$dir/watch.pfr" "$dir/solo.pfr"
 
 # Ctrl+C leaves a joined client on the normal shutdown path, releases its
@@ -241,7 +261,7 @@ cmp "$dir/beam.trace" "$dir/beam-replay.trace"
 start_host beam-leave 100 --beam-test --record "$dir/beam-leave.pfr"
 "$game" --headless --join 127.0.0.1 "$port" --beam-test --ticks 12 >"$dir/beam-leave-peer.log" 2>&1
 wait_players
-"$game" --headless --beam-test --ticks 100 --record "$dir/beam-solo.pfr" >"$dir/beam-solo.log"
+"$game" --seed 57017 --headless --beam-test --ticks 100 --record "$dir/beam-solo.pfr" >"$dir/beam-solo.log"
 cmp "$dir/beam-leave.pfr" "$dir/beam-solo.pfr"
 
 # Stream clients skip updates under pressure and have no world digest. Check

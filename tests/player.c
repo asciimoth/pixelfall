@@ -344,7 +344,7 @@ static void water(World *w) {
     memset(w->cells, 0, CELLS);
     for (int row = SURFACE_Y + 64; row < SURFACE_Y + 74; ++row)
         CELL(w, 305, row) = WATER;
-    assert(sim_restore(w, w->seed, w->tick));
+    assert(sim_restore(w, w->seeds.game, w->tick));
     advance(w, idle, 1);
     assert(!p->swimming && p->vy == PLAYER_GRAVITY);
     rigid_close(w);
@@ -536,14 +536,14 @@ static void snapshot(World *w) {
                   .vy = -4,
                   .damage = 513,
                   .facing_left = true};
-    assert(sim_restore(w, w->seed, w->tick));
+    assert(sim_restore(w, w->seeds.game, w->tick));
     uint64_t digest = w->digest;
     assert(player_encode(bytes, sizeof bytes, p));
     assert(!memcmp(bytes, (uint8_t[]){52, 18, 2, 1, 186, 1, 82, 1, 1, 2, 33}, PLAYER_BYTES));
     p->facing_left = false;
-    assert(sim_restore(w, w->seed, w->tick) && w->digest != digest);
+    assert(sim_restore(w, w->seeds.game, w->tick) && w->digest != digest);
     assert(player_decode(p, bytes, sizeof bytes) && p->facing_left);
-    assert(sim_restore(w, w->seed, w->tick) && w->digest == digest);
+    assert(sim_restore(w, w->seeds.game, w->tick) && w->digest == digest);
     assert(!player_decode(p, bytes, sizeof bytes - 1));
     p->vy = 0;
     p->flying = true;

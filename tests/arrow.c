@@ -1,6 +1,8 @@
 #include "checkpoint.h"
 #include "stream_check.h"
 
+#include <math.h>
+
 static World *room(int x, int y, bool limited) {
     World *w = calloc(1, sizeof *w);
     assert(w && sim_resume(w, 1, 0, (Activity){.limited = limited}));
@@ -26,7 +28,7 @@ static World *restore(const World *w) {
     size_t size;
     uint8_t *data = checkpoint_encode(w, SIZE_MAX, &size);
     assert(data);
-    World *peer = checkpoint_decode(data, size, w->seed, w->tick, true);
+    World *peer = checkpoint_decode(data, size, w->seeds.game, w->tick, true);
     free(data);
     assert(peer && peer->digest == w->digest);
     return peer;
@@ -261,7 +263,7 @@ static void temporary_limit(void) {
     World *worlds[] = {w, other};
     PieceInfo outside;
     assert(rigid_piece(w, TMP_PROP_EVICTION_CHOICES + 1, &outside));
-    assert(rigid_limit_tmp(worlds, 2, sim_mix(w->seed, w->tick)));
+    assert(rigid_limit_tmp(worlds, 2, seed_word(w->seeds.eviction, w->tick)));
     assert(rigid_stats(w).bodies == TMP_PROP_LIMIT && rigid_stats(other).bodies == 1);
     PieceInfo next;
     assert(rigid_piece(w, TMP_PROP_EVICTION_CHOICES, &next) && next.id == outside.id);
@@ -373,7 +375,7 @@ static void shot_spread(void) {
     assert(rigid_piece(w, 0, &first) && first.anchored);
     assert(rigid_piece(w, 1, &second) && second.anchored);
     // The shots share the same aim and gravity but land a few cells apart.
-    float offset = first.y - second.y;
+    float offset = fabsf(first.y - second.y);
     assert(offset > 2 && offset < 15);
     close_room(w);
 }

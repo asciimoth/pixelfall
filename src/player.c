@@ -208,7 +208,7 @@ bool player_finish(Player *p, const World *w, int incoming_vy) {
 int player_heat(World *w, int slot) {
     Player *p = &w->players[slot];
     // One roll per player, even when surrounded by a whole pool of oil.
-    uint64_t roll = sim_random_word(sim_mix(w->seed, w->tick), slot);
+    uint64_t roll = seed_event(w->seeds.player, w->tick, slot);
     int fuel[(PLAYER_W + 2) * (PLAYER_H + 2)], count = 0;
     int right = p->x / SUBCELL + PLAYER_W, bottom = p->y / SUBCELL + PLAYER_H;
     for (int y = p->y / SUBCELL - 1; y <= bottom; ++y)

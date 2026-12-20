@@ -341,7 +341,7 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
     if (s->regions || s->frontier || size > CHECKPOINT_LIMIT)
         return false;
     World *staged =
-        checkpoint_decode(data, size, s->world.seed, s->verified, s->world.rigid != NULL);
+        checkpoint_decode(data, size, s->world.seeds.game, s->verified, s->world.rigid != NULL);
     if (!staged)
         return false;
     if (staged->tick == UINT64_MAX) {
@@ -369,7 +369,7 @@ bool session_header(Session *s, FILE *file, bool write) {
         // Bit 7 selects signed world coordinates, bit 0 the beam, bits 1-6 the load schedule.
         header[3] = 2 * s->world.activity.mode + (s->world.rigid != NULL) + (s->frontier ? 128 : 0);
         frame_put(header + 4, sim_fingerprint(), 8);
-        frame_put(header + 12, s->world.seed, 8);
+        frame_put(header + 12, s->world.seeds.game, 8);
         frame_put(header + 20, s->world.digest, 8);
         return fwrite(header, 1, sizeof header, file) == sizeof header;
     }

@@ -137,8 +137,14 @@ int main(void) {
         }
         if (i == 198)
             camera(a);
-        if (i == 420)
-            assert(sim_at(regions_page(a, -60 * TILE, -18 * TILE), 591, 300) >= FIRE);
+        if (i == 420) {
+            // The center can already be smoke. Check the ignition brush's footprint.
+            const World *room = regions_page(a, -60 * TILE, -18 * TILE);
+            bool burning = false;
+            for (int x = 591 - 4; x <= 591 + 4; ++x)
+                burning |= sim_at(room, x, 300) >= FIRE;
+            assert(burning);
+        }
         if (i == 169)
             assert(stats.tiles == 700 && stats.pages == 5);
         const World *away = regions_page(a, -60 * TILE, -18 * TILE);
@@ -193,7 +199,7 @@ int main(void) {
     }
     printf("travel %016" PRIx64 " ejected %" PRIu64 " landed %" PRIu64 " crossings %" PRIu64 "\n",
            a->world.digest, ejected, landed, crossings);
-    assert(crossed && ejected == 60 && landed == ejected && crossings == 8095);
+    assert(crossed && ejected == 65 && landed == ejected && crossings == 8095);
     free(crop);
     free(link);
     close_route(a);

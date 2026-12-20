@@ -31,7 +31,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 72;
+    uint64_t hash = 73;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -59,7 +59,7 @@ static uint64_t hash_transfers(uint64_t hash, Transfers a) {
 }
 
 static uint64_t hash_activity(const World *w) {
-    uint64_t hash = sim_mix(sim_mix(sim_fingerprint(), w->seed), w->tick);
+    uint64_t hash = sim_mix(sim_mix(sim_fingerprint(), w->seeds.game), w->tick);
     if (w->endless)
         hash = map_hash_pending(w, hash);
     if (w->activity.limited) {
@@ -202,7 +202,7 @@ bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
     w->transfers = (Transfers){0};
     w->stains = 0;
     memset(w->stain_rows, 0, sizeof w->stain_rows);
-    w->seed = seed;
+    w->seeds = seed_systems(seed);
     w->tick = tick;
     memset(w->tiles, 0, sizeof w->tiles);
     memset(&w->rows, 0, sizeof w->rows);
@@ -327,7 +327,7 @@ void sim_close(World *w) {
 static bool init(World *w, uint64_t seed, LoadMode mode, bool station, bool hash_state) {
     memset(w, 0, offsetof(World, wall));
     art_reset(&w->wall);
-    w->seed = seed;
+    w->seeds = seed_systems(seed);
     w->hash_state = hash_state;
     w->activity.limited = !station;
     w->activity.mode = mode;
@@ -400,7 +400,7 @@ void sim_stain(World *w, int x, int y) {
     art_edit(&w->wall, t)[k] = BLOOD_INK;
     sim_mark(&w->redraw, t);
     StainPixel pixels[STAIN_PIXELS];
-    int count = texture_splatter(x, y, ROOM_W, ROOM_H, pixels);
+    int count = texture_splatter(w->seeds.splatter, w->origin, x, y, ROOM_W, ROOM_H, pixels);
     for (int i = 0; i < count; ++i) {
         int a = pixels[i].x, b = pixels[i].y;
         int tile = sim_tile(a, b), index = sim_index(a, b);
@@ -534,7 +534,7 @@ void sim_crater(World *w, int cx, int cy) {
     enum { RIM = BOMB_RADIUS + 4, SPARKS = 8 };
     Origin targets[SPARKS];
     int count = 0;
-    uint64_t seed = sim_mix(w->seed, w->tick);
+    uint64_t seed = seed_event(w->seeds.crater, w->tick, sim_cell_key(w, cx, cy));
     for (int dy = -RIM; dy <= RIM; ++dy)
         for (int dx = -RIM; dx <= RIM; ++dx) {
             int x = cx + dx, y = cy + dy, d2 = dx * dx + dy * dy;
@@ -545,9 +545,8 @@ void sim_crater(World *w, int cx, int cy) {
             if (c != WOOD && c != OIL && rigid_at(w, x, y) != WOOD)
                 continue;
             ++count;
-            int slot = count <= SPARKS
-                           ? count - 1
-                           : (int)(sim_random_word(seed, sim_cell_key(w, x, y)) % count);
+            int slot =
+                count <= SPARKS ? count - 1 : (int)(seed_word(seed, sim_cell_key(w, x, y)) % count);
             if (slot < SPARKS)
                 targets[slot] = (Origin){x, y};
         }
@@ -668,8 +667,7 @@ static void move(World *w, int x, int y, uint8_t c, int side, bool diagonal) {
         if (sim_is_water(dest)) {
             // Water drag delays about one in four swaps. Stagger by cell and
             // tick to break up wide sheets of submerged sand.
-            uint64_t sample = sim_mix(sim_mix(w->seed, w->tick), sim_cell_key(w, a, b)) *
-                              UINT64_C(11400714819323198485);
+            uint64_t sample = seed_event(w->seeds.drag, w->tick, sim_cell_key(w, a, b));
             if ((sample >> 62) == 0) {
                 wake(w, x, y);
                 return;
@@ -821,8 +819,8 @@ static TileSet wood_spread_sources(const World *w) {
 }
 
 bool sim_wood_ignites(const World *w, uint64_t source, int direction) {
-    uint64_t sample = sim_random_word(w->seed, w->tick) + direction;
-    return sim_random_word(sample, source) % WOOD_IGNITION_ODDS == 0;
+    uint64_t sample = seed_event(w->seeds.ignition, w->tick, direction);
+    return seed_word(sample, source) % WOOD_IGNITION_ODDS == 0;
 }
 
 static void react(World *w, int x, int y, uint8_t c, bool wood_nearby) {
@@ -855,7 +853,7 @@ static void react(World *w, int x, int y, uint8_t c, bool wood_nearby) {
             // Fresh flames cannot propagate until the next tick.
             sim_visit(w, b * ROOM_W + a, 1);
         } else if (c == EMBER && d == 0 && next == AIR &&
-                   (w->tick + w->seed + column + 3 * row) % 6 == 0) {
+                   (w->tick + w->seeds.hearth + column + 3 * row) % 6 == 0) {
             // Stagger the hearth's flames by world column across grid shifts.
             change(w, a, b, NEW_FIRE - (column * 13 + w->tick / 6) % 25);
             sim_visit(w, b * ROOM_W + a, 1);
@@ -868,7 +866,7 @@ static void react(World *w, int x, int y, uint8_t c, bool wood_nearby) {
     // A destination visit prevents a second heat reaction this tick.
     if (c == FIRE || c == NEW_FIRE || (touching_wood && NEW_FIRE - c < FIRE_LINGER_TICKS))
         return;
-    uint64_t sample = sim_random_word(sim_mix(w->seed, w->tick), source);
+    uint64_t sample = seed_event(w->seeds.rise, w->tick, source);
     if (sample % FIRE_RISE_ODDS == 0) {
         // Half of the steps in open air drift left or right as they rise.
         int side = sample >> 63 ? 1 : -1;
@@ -966,7 +964,7 @@ static inline void scan_cell(World *w, int x, int y, uint8_t c, enum Pass pass, 
 static void scan_row(World *w, int y, enum Pass pass, const int *columns, int count, bool full,
                      const TileSet *wood_sources) {
     int direction = (w->tick & 1) ? 1 : -1;
-    int side = ((sim_mix(w->seed, w->tick) ^ y) & 1) ? -1 : 1;
+    int side = ((seed_word(w->seeds.scan, w->tick) ^ y) & 1) ? -1 : 1;
     int left = 0, right = ROOM_W;
     if (!full && (pass == FALL || pass == SPREAD)) {
         DirtySpan bounds = {0};
@@ -1094,15 +1092,6 @@ static TileSet tile_slice(TileSet ready, unsigned count, uint64_t round, unsigne
     return selected;
 }
 
-// SplitMix64 keyed by a stable index. Each job can draw independently
-// even when the work budget skips its neighbors.
-uint64_t sim_random_word(uint64_t seed, uint64_t index) {
-    uint64_t v = seed + (index + 1) * UINT64_C(0x9e3779b97f4a7c15);
-    v = (v ^ (v >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
-    v = (v ^ (v >> 27)) * UINT64_C(0x94d049bb133111eb);
-    return v ^ (v >> 31);
-}
-
 static void stain_row(World *w, int t, int row, int limit) {
     int y = t / COLS * TILE + row;
     // An odd stride visits all 64 columns and spaces out the early
@@ -1129,13 +1118,13 @@ static void stain_contacts(World *w) {
             sim_mark(&ready, t);
     // Changes can recur only on even ticks. Vary the starting rank
     // independently of that cadence and share the budget across tiles.
-    uint64_t sample = sim_random_word(w->seed, w->tick);
+    uint64_t sample = seed_word(w->seeds.stains, w->tick);
     TileSet jobs = tile_slice(ready, sim_count(&ready), sample, STAIN_TILES);
     for (int remaining = sim_count(&jobs); remaining && w->stains < STAIN_LIMIT; --remaining) {
         int limit = w->stains + (STAIN_LIMIT - w->stains + remaining - 1) / remaining;
         int t = pop_tile(&jobs);
         uint64_t key = sim_tile_key(w, t);
-        WorkSet rows = work_slice(w->stain_rows[t], sim_random_word(sample, key), STAIN_ROWS);
+        WorkSet rows = work_slice(w->stain_rows[t], seed_word(sample, key), STAIN_ROWS);
         while (rows && w->stains < limit)
             stain_row(w, t, work_pop(&rows), limit);
     }
@@ -1171,7 +1160,7 @@ static void diffuse_tile(World *w, int t, int phase, uint64_t random) {
     uint64_t first = w->endless ? sim_tile_key(w, t) : (uint64_t)t * TILE;
     for (int line = 0; line < TILE; ++line) {
         // Matching set bits in both halves select each pair with probability 1/4.
-        uint64_t bits = sim_random_word(random, first + line);
+        uint64_t bits = seed_word(random, first + line);
         WorkSet pairs = bits & (bits >> 32);
         while (pairs) {
             int start = 2 * work_pop(&pairs) + parity;
@@ -1206,8 +1195,8 @@ static void diffuse_liquids(World *w, bool full) {
         return;
     uint64_t pass = w->tick / MIX_INTERVAL - 1;
     uint64_t round = pass / 4;
-    int phase = (pass ^ sim_random_word(w->seed, round)) & 3;
-    uint64_t random = sim_mix(w->seed, w->tick);
+    int phase = (pass ^ seed_word(w->seeds.diffusion, round)) & 3;
+    uint64_t random = seed_word(w->seeds.pairs, w->tick);
     jobs = tile_slice(jobs, count, round, MIX_TILES);
     for (unsigned i = sim_count(&jobs); i; --i)
         diffuse_tile(w, pop_tile(&jobs), phase, random);
@@ -1475,7 +1464,7 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
 
 bool sim_step(World *w, const Frame *frame, bool full_scan) {
     return step(w, frame, full_scan, 0, false, NULL) &&
-           rigid_limit_tmp(&w, 1, sim_mix(w->seed, w->tick));
+           rigid_limit_tmp(&w, 1, seed_word(w->seeds.eviction, w->tick));
 }
 
 bool sim_step_window(World *w, const Frame *frame, unsigned slots, const Footprint *neighbors) {

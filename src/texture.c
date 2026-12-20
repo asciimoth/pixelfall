@@ -1,5 +1,5 @@
 #include "texture.h"
-#include "frame.h"
+#include "seed.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -26,11 +26,11 @@ const uint32_t texture_palette[256] = {
     [SKY_HILL + 4] = 0x11192c,
 };
 
-uint8_t texture_flash(int x, int y, int age) {
+uint8_t texture_flash(uint64_t seed, int x, int y, int age) {
     // Hold each cel for two ticks. A bright core breaks into a ring of
     // individually cooling puffs, leaving the crater visible through the gaps.
     int t = age / FLASH_HOLD, d2 = x * x + y * y;
-    unsigned noise = texture_noise((x + FLASH_RADIUS) / 2, (y + FLASH_RADIUS) / 2);
+    unsigned noise = seed_xy(seed, (x + FLASH_RADIUS) / 2, (y + FLASH_RADIUS) / 2);
     int edge = d2 + (int)(noise % 85) - 42;
     int radius = t < 3 ? 11 + 6 * t : 35 - 4 * t;
     if (radius > 0 && edge < radius * radius)
@@ -70,7 +70,8 @@ uint8_t texture_flash(int x, int y, int age) {
     return ink;
 }
 
-int texture_splatter(int x, int y, int width, int height, StainPixel pixels[STAIN_PIXELS]) {
+int texture_splatter(uint64_t seed, Origin origin, int x, int y, int width, int height,
+                     StainPixel pixels[STAIN_PIXELS]) {
     int count = 0;
     for (int b = y - STAIN_RADIUS; b <= y + STAIN_RADIUS; ++b) {
         if (b < 0 || b >= height)
@@ -81,7 +82,8 @@ int texture_splatter(int x, int y, int width, int height, StainPixel pixels[STAI
             // Give each target pixel a fixed reach. Even overlapping hits
             // along a flat wall leave a ragged edge.
             unsigned distance2 = (a - x) * (a - x) + (b - y) * (b - y);
-            if (distance2 && distance2 <= 1 + texture_noise(a, b) % 11)
+            if (distance2 &&
+                distance2 <= 1 + seed_xy(seed, (uint32_t)origin.x + a, (uint32_t)origin.y + b) % 11)
                 pixels[count++] = (StainPixel){a, b};
         }
     }

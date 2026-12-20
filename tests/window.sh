@@ -76,7 +76,7 @@ room_input() {
 log=build/room.log
 # Keep the test independent of a running local game.
 export PIXELFALL_PORT=$((20000 + RANDOM))
-"$1" >"$log" 2>&1 &
+"$1" --seed 57017 >"$log" 2>&1 &
 pid=$!
 trap cleanup EXIT
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
@@ -182,6 +182,9 @@ xdotool keyup Shift_L mousemove --window "$joined" 1240 820 click --repeat 2 1
 xdotool mousemove --window "$joined" 36 830 click 1
 wait_for_frame "$peer" "$joined" build/palette.png "
     p{8,820}.r > 0.95 && p{8,820}.g > 0.7 && p{120,820}.r > 0.09 && p{120,820}.r < 0.2"
+# The camera can settle one last cell during tool selection. Refresh the
+# offset before placing the barrel flush against the ledge.
+room_offset "$joined" build/palette.png
 # Tab selects Barrel. The two hoops straddle the staves on the right ledge.
 room_input "$joined" key Tab room 1068 640 click 1 room 900 600
 room_frame "$peer" "$joined" build/barrel.png '
@@ -331,7 +334,7 @@ log=build/demo.log
 # Allow the boat to settle after the software renderer has captured the
 # intermediate frames. Five seconds still includes exactly two demo cuts.
 demo_ticks=300
-"$1" --solo --beam --demo --ticks "$demo_ticks" --record build/window.pfr >"$log" 2>&1 &
+"$1" --seed 57017 --solo --beam --demo --ticks "$demo_ticks" --record build/window.pfr >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
 room_dx=28
@@ -409,7 +412,7 @@ fi
 # Fly diagonally into the western sky. Stamp rock at negative world X,
 # then cut it while hovering. The map should still follow the player.
 log=build/scroll.log
-"$1" --solo >"$log" 2>&1 &
+"$1" --seed 57017 --solo >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
 xdotool windowfocus "$window" mousemove --window "$window" 400 420
@@ -443,7 +446,7 @@ fi
 # A remote player sees a local preview while the stream host is paused.
 # Once the host resumes, the same rock has its confirmed, shaded top edge.
 log=build/stream-client.log
-"$1" --headless --host "$PIXELFALL_PORT" --beam --ticks 180 >build/stream-host.log 2>&1 &
+"$1" --seed 57017 --headless --host "$PIXELFALL_PORT" --beam --ticks 180 >build/stream-host.log 2>&1 &
 stream_host=$!
 "$1" --join 127.0.0.1 "$PIXELFALL_PORT" >"$log" 2>&1 &
 pid=$!
@@ -484,7 +487,7 @@ fi
 # over the hopper floor should appear only after the real rock arrives.
 log=build/slow-room.log
 peer_log=build/slow-join.log
-"$1" --slow-chunks >"$log" 2>&1 &
+"$1" --seed 57017 --slow-chunks >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$pid" --name '^Pixelfall$')
 # Pending chunks and the distant world both stay unexplored.

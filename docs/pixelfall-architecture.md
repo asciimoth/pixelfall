@@ -310,7 +310,7 @@ at the tick boundary. This limits the grid search to 1,024 candidate cells
 and leaves settled pools idle. All hits share a limit of 32 new stamps per
 tick. Skip previously stained centers and failed private art allocations.
 Each stamp covers the hit pixel and a speckled fringe up to three pixels away.
-Sample noise at each target pixel in room coordinates for walls or original
+Sample noise at each target pixel in world coordinates for walls or original
 local coordinates for props. Overlapping hits keep the same irregular edge.
 Stains travel with wall and prop art in checkpoints and stay outside the digest.
 
@@ -425,7 +425,7 @@ fields on every tick through 250 across the host, peer and file replay.
 |---|---|
 | 2 | The first exposed cell from the left on the gate's top row is (260, 507). All five players remain on the uncut wood. |
 | 11 | Water first crosses below the original gate at (275, 516). |
-| 161 | Water in the fall area (250 ≤ x < 390, 516 ≤ y < 697) first peaks at 5,777 cells. |
+| 161 | Water in the fall area (250 ≤ x < 390, 516 ≤ y < 697) first peaks at 5,782 cells. |
 | 250 | 168 of the original 174 hearth embers remain. The players are still grounded and unharmed. |
 
 #### Beam trace
@@ -442,11 +442,11 @@ observations.
 | 2, 11 | Two cuts open the center gate. Water reaches (275, 516). |
 | 75 | P1 lights 49 local pixels on the right beam. |
 | 80 | The off-center cut leaves ID 1 with 410 pixels and ID 2 with 320. |
-| 81 | One more pixel catches in the left fragment, bringing the total to 56. |
+| 81 | Three more pixels catch in the cut mask, bringing the total to 61. |
 | 92 | Both supports are erased while the fragments rotate in opposite directions. |
 | 103 | The first water leaves the grid for a particle. The left mask is still burning. |
-| 278 | All 13 water particles have landed. |
-| 360 | The left side still burns, with 117 and 11 pixels in its two pieces. The right fragment retains 317 pixels. |
+| 225 | All 13 water particles have landed. |
+| 360 | The left side still burns, with 84 and 7 pixels in its two pieces. The right fragment retains 317 pixels. |
 
 **Interactive props.** The first active player or prop opens the solver.
 A beam measures 8r × r cells and a box measures r × r, with r from 1 to 16.
@@ -479,8 +479,10 @@ Use a static body for each rooted component. Kicks can chip it, but it
 cannot be grabbed. Cutting or burning the last connection creates a
 dynamic body at the same pose. Landing cannot reattach a free piece.
 
-**Barrel contents.** The room seed, spawn tick and piece ID select water,
-oil or blood. Count ten liquid units per occupied pixel at placement. The
+**Barrel contents.** For player-spawned barrels, the barrel rule seed, spawn
+tick and piece ID select water, oil or blood. For map barrels, use the map
+seed and world anchor so contents are independent of discovery order.
+Count ten liquid units per occupied pixel at placement. The
 reservoir contributes to material accounting without changing the wood
 collider or buoyancy. Divide the remaining units by surviving area in
 first-pixel order, carrying fractional remainders to the next fragment.
@@ -557,7 +559,7 @@ including when the kick hits air.
 
 **Arrows.** Launch shots in player-slot order from the player's center toward
 the pointer, at a speed of 12 cells per tick. Apply up to 1.5 degrees of spread
-from a sample keyed by the world seed, tick and player slot. A Box2D body without
+from a sample keyed by the arrow rule seed, tick and player slot. A Box2D body without
 fixtures advances each tip under the same gravity as props. After movement, sweep the
 tip segments against the new player poses and masks in stored order. Check
 every entered cell, advancing diagonally at exact corners. Terrain and sand
@@ -995,7 +997,7 @@ Bits 0 through 5 store spawn, ground, heat, flight, swimming and left-facing
 state in that order. The rigid section stores one body handle per slot.
 Verify that each present handle maps to a distinct dynamic body with locked
 rotation and the player's published position and velocity.
-The fixed seed is part of the initial digest.
+The game seed is part of the initial digest.
 A frame starts with a little-endian 64-bit tick and a one-byte slot mask.
 Bit 7 selects signed 32-bit world coordinates for the entire frame if any
 sample lies outside the starting rectangle. Otherwise the frame uses the
@@ -1067,11 +1069,14 @@ These subscriptions never affect host simulation activity.
 The hello carries an eight-byte optional stop tick, a one-byte script ID and
 the two-byte initial view width. If the tick has passed, the host refuses the
 join before sending terrain. On the reliable ordered control channel, send a
-compressed local baseline, then differences
-from the last queued view. Updates carry base and target ticks, cumulative
-action and input sample acknowledgments, and nearby avatars, cursors and
-grips. A remote stroke can be visible while its owner is far away. Filter the
-two positions independently. For each live or newly cached tile in row order
+compressed local baseline, then differences from the last queued view.
+The first WINDOW packet carries the eight-byte little-endian view seed
+between its tag and compressed data. The viewer uses it for local shading
+and sparks. The host supplies generated images over the asset channel.
+Updates carry base and target ticks, cumulative action and input sample
+acknowledgments, and nearby avatars, cursors and grips. A remote stroke
+can be visible while its owner is far away. Filter the two positions
+independently. For each live or newly cached tile in row order
 send a change mask, then XOR bytes for changed planes only. The planes are
 composited material, texture reference or inline ink, pickable, airborne,
 foreground and background. Compare art separately against each viewer's
@@ -1476,6 +1481,46 @@ void pf_extract_view(const PfWorld *, PfRect view, PfView *out);
 
 ## 5. Pixels, rigid bodies and tick order
 
+### Seed hierarchy
+
+A new host or solo game takes one unsigned 64-bit game seed from Linux
+`getrandom` or [the command line](../README.md#run). The recording header
+stores it in little-endian order. The checkpoint owner keeps it alongside
+the checkpoint. Initialization and restore call [seed_systems](../src/seed.c)
+to derive the same immutable system and rule seeds. Split simulation grids
+share these values by copy. Each scripted station instead derives a local
+root from the regions seed and the station's signed page origin.
+
+Use [seed.h](../src/seed.h) for every new random choice. `seed_word(parent, i)`
+returns draw i of SplitMix64 directly using unsigned arithmetic modulo 2⁶⁴.
+The same operation derives a child seed. A draw costs a fixed number of
+integer operations, including for a large index. There is no shared cursor
+to synchronize or save. A single advancing generator would make later draws
+depend on which jobs finished first.
+
+- Give each system a permanent numeric ID under the game seed. Assign
+  separate child IDs to unrelated rules or feature types. Keep existing
+  IDs fixed when adding siblings. Cache frequently used seeds at startup.
+- For a map feature, use `seed_xy` on its type seed and canonical world
+  anchor. The low 32 bits hold x and the high 32 hold y, each converted
+  to unsigned. Use the same anchor for every chunk of a structure.
+- Pass the resulting seed to the generator. Use local coordinates and
+  stable draw indices inside it. Keep placement separate. For example,
+  `map_worker_castle_seed(world->seeds.map, anchor)` gives the number to
+  save. Pass that number to `map_worker_castle(chunks, saved)` with fresh
+  chunks at any origin to reproduce the same cells and wall art. The
+  [relocation test](../tests/seed.c) demonstrates this across two games.
+- For simulation events, use `seed_event(rule, tick, key)` with a stable
+  cell, piece or player key. Use world coordinates across grid shifts.
+  Include event order only when it is part of the rule. Keep discovery
+  order, worker identity, display timing and camera position out of the
+  inputs. Use separate visual seeds for generated art and viewer effects.
+
+A seed recreates pristine content under the same rules. Live edits, collisions
+and delivery ticks still depend on the session. Test reordered requests and
+restores, and bump the rules revision in `sim_fingerprint` when changing
+generation or simulation results.
+
 ### Data and update rules
 
 Use signed world-cell coordinates with explicit floor division and positive local remainders. For example, x = −1 belongs to tile −1 at local x = 63. Start with a compact array per tile and one static material table. A four-byte trial cell has an 8-bit material, 8-bit flags, 8-bit temperature bucket and 8-bit material-specific life or fuel. Widen only the field that needs it. Use explicit byte order in files and hashes. Optional hot fields can live in separate arrays.
@@ -1542,8 +1587,8 @@ The simulation copies its starting area and all grids share the worker.
 The worker also builds detached pieces for the starting area and each
 requested chunk. A chunk owns a growable array of props anchored in that
 tile. Empty chunks allocate no prop storage. Masks, dimensions and barrel
-contents are ready before delivery. The world seed and anchor coordinates
-determine each barrel's contents. The pyramid east of the quarry house
+contents are ready before delivery. The map worker derives a prop seed
+from the map seed and anchor coordinates to fill each barrel. The pyramid east of the quarry house
 puts 15 barrels in one chunk, ordered from the bottom row up.
 
 Only the simulation thread mutates grids and solvers. It checks live
@@ -1588,8 +1633,8 @@ means unrequested, zero means installed and values 1 through 254 count the
 age of a pending request starting at one and saturating at 254. The worker
 schedules normal arrivals two ticks after request. With `--slow-chunks`
 only the tanks start loaded and the worker samples 180 through 240 ticks
-from the seed and stable chunk position. Each subsequent submission advances
-this schedule by one tick, including empty submissions. After the last
+from the map delay seed and stable chunk position. Each subsequent
+submission advances this schedule by one tick, including empty submissions. After the last
 request completes and the worker reports no pending loads, the sender
 tracks consecutive idle ticks as a single interval. It acknowledges them
 in order without allocating batches or waking the worker.

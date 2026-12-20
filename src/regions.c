@@ -122,7 +122,7 @@ static bool store(Page *p) {
     p->cold = checkpoint_encode(w, SIZE_MAX, &p->cold_size);
     if (!p->cold)
         return false;
-    p->seed = w->seed;
+    p->seed = w->seeds.game;
     p->frozen_digest = w->digest;
     release(p);
     return true;
@@ -177,13 +177,13 @@ static Page *allocate(Regions *r, Position tile, uint64_t seed, bool room) {
         w->hash_state = true;
         for (int y = 0; y < STATION_H; ++y)
             sim_write(w, STATION_W, y, ROCK);
-        w->seed = key_hash(seed, key);
+        w->seeds = seed_systems(seed_xy(seed, key.x, key.y));
         for (int x = 0; x < STATION_W; ++x)
             sim_write(w, x, 48, ROCK);
         sim_commit(w, true);
         return p;
     }
-    sim_init_station(w, key_hash(seed, key));
+    sim_init_station(w, seed_xy(seed, key.x, key.y));
     for (int x = 0; x < STATION_W; ++x)
         sim_write(w, x, WALKWAY, ROCK);
     for (int x = 260; x < 380; ++x)
@@ -219,7 +219,7 @@ static bool arrive(Session *s, int slot, int station) {
     Regions *r = s->regions;
     Page *p = find(r, stations[station]);
     if (!p)
-        p = allocate(r, stations[station], s->world.seed, true);
+        p = allocate(r, stations[station], s->world.seeds.regions, true);
     if (!p || !load(r, p))
         return false;
     Page *from = r->home[slot];
@@ -263,11 +263,11 @@ bool regions_open(Session *s, Route route) {
         }
     for (Page *p = r->pages; p; p = p->next)
         sim_commit(p->world, false);
-    uint64_t seed = s->world.seed;
+    GameSeeds seeds = s->world.seeds;
     sim_close(&s->world);
     memset(&s->world, 0, offsetof(World, wall));
     art_reset(&s->world.wall);
-    s->world.seed = seed;
+    s->world.seeds = seeds;
     s->world.hash_state = true;
     for (int x = 0; x < -2 * BRIDGE_LEFT; ++x)
         sim_write(&s->world, x, WALKWAY, ROCK);
@@ -412,7 +412,7 @@ static bool drains(Session *s, uint64_t tick) {
                 continue;
             Page *q = find(r, below);
             if (!q)
-                q = allocate(r, below, s->world.seed, false);
+                q = allocate(r, below, s->world.seeds.regions, false);
             if (!q || !load(r, q))
                 return false;
             q->until = tick + GRACE;
@@ -525,7 +525,8 @@ bool regions_step(Session *s, const Frame *frame, bool full_scan) {
         r->stats.landed += w->transfers.landed;
         r->stats.spills += w->transfers.spills;
     }
-    if (!rigid_limit_tmp(active_rooms, rooms, sim_mix(s->world.seed, tick)) || !walk(s, frame))
+    if (!rigid_limit_tmp(active_rooms, rooms, seed_word(s->world.seeds.eviction, tick)) ||
+        !walk(s, frame))
         return false;
     r->frame = *frame;
     s->world.tick = tick;

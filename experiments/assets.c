@@ -50,7 +50,7 @@ static bool scene(Net *host, Session *s, Net *peers, int first, int side, Scene 
         char name[TEXTURE_NAME + 1];
         snprintf(name, sizeof name, "scene-%d", i);
         for (int j = 0; j < count; ++j) {
-            unsigned noise = texture_noise(i, j);
+            unsigned noise = seed_xy(0, i, j);
             pixels[j] = scene == MASKED && (noise & 1) ? 0 : inks[noise % (sizeof inks - 1)];
         }
         if (!texture_register(host->textures, first + i, name, side, side, pixels, count))
@@ -100,11 +100,11 @@ int main(void) {
     int opened = 0, result = EXIT_FAILURE;
     if (!s || !session_init(s, ROOM_SEED))
         goto done;
-    if (!net_open(&host, NULL, 0, false, false, INTERACTIVE))
+    if (!net_open(&host, NULL, 0, false, false, INTERACTIVE, s->world.seeds.art))
         goto close_session;
     for (; opened < VIEWERS; ++opened)
         if (!net_open(&peers[opened], "127.0.0.1", host.host->address.port, false, false,
-                      INTERACTIVE))
+                      INTERACTIVE, 0))
             goto close_net;
     printf("%d images per scene, %d loopback viewers\n", IMAGES, VIEWERS);
     if (drain(&host, s, peers, TEXTURE_SPRAY, true) && scene(&host, s, peers, 50000, 1, PUSH) &&

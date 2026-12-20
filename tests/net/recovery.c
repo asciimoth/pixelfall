@@ -11,10 +11,10 @@ enum { VIEW_ACK_BYTES = 3 }; // Tag and requested width in cells.
 // datagram. Both must match ENet, including its byte order.
 static void checksums(void) {
     Net host;
-    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE, 0));
     uint8_t bytes[1400];
     for (size_t i = 0; i < sizeof bytes; ++i)
-        bytes[i] = texture_noise(i, 41);
+        bytes[i] = seed_xy(0, i, 41);
     ENetBuffer packet = {.data = bytes, .dataLength = sizeof bytes};
     enet_uint32 expected = enet_crc32(&packet, 1);
     for (size_t i = 0; i <= sizeof bytes; ++i) {
@@ -33,6 +33,7 @@ static void follow(Net *host, Session *s, Net *peer) {
     } while (!peer->slot || peer->view->state.frame.tick < s->verified ||
              host->outstanding[peer->slot]);
     const Snapshot *v = s->frontier ? frontier_view(s, peer->slot) : session_view(s, UINT64_MAX);
+    assert(peer->view_seed == s->world.seeds.view);
     check_view(peer->view, v, peer->slot);
 }
 
@@ -50,11 +51,11 @@ static void await_image(Net *host, Session *s, Net *peer, TextureId id) {
 static void remote_previews(Session *s) {
     Net host, peer;
     assert(session_init(s, ROOM_SEED));
-    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE, s->world.seeds.art));
     texture_destroy(host.textures);
     host.textures = texture_create();
     assert(host.textures);
-    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE, 0));
     follow(&host, s, &peer);
     assert(!texture_at(peer.textures, 0));
     assert(texture_marked(&host.streams[peer.slot]->live.textures, TEXTURE_HOUSE));
@@ -103,10 +104,10 @@ static void remote_previews(Session *s) {
 
 static void textures(Session *s) {
     Net host, peer, other;
-    assert(session_init(s, ROOM_SEED));
-    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
+    assert(session_init(s, UINT64_MAX));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE, s->world.seeds.art));
     uint16_t port = host.host->address.port;
-    assert(net_open(&peer, "127.0.0.1", port, false, false, INTERACTIVE));
+    assert(net_open(&peer, "127.0.0.1", port, false, false, INTERACTIVE, 0));
     assert(!texture_at(peer.textures, 0));
     follow(&host, s, &peer);
     await_image(&host, s, &peer, TEXTURE_HOUSE);
@@ -120,7 +121,7 @@ static void textures(Session *s) {
     assert(!net_request_texture(&peer, 0) && !net_push_texture(&host, 1, 0));
 
     // Preload an image without any reference in the current view.
-    assert(net_open(&other, "127.0.0.1", port, false, false, INTERACTIVE));
+    assert(net_open(&other, "127.0.0.1", port, false, false, INTERACTIVE, 0));
     follow(&host, s, &other);
     assert(net_push_texture(&host, 0, TEXTURE_ARROW));
     await_image(&host, s, &peer, TEXTURE_ARROW);
@@ -209,8 +210,8 @@ static void textures(Session *s) {
 static void texture_window(Session *s) {
     Net host, peer;
     assert(session_init(s, ROOM_SEED));
-    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
-    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE, s->world.seeds.art));
+    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE, 0));
     follow(&host, s, &peer);
     await_image(&host, s, &peer, TEXTURE_SPRAY);
     TextureWindow *window = &host.delivery[peer.slot];
@@ -244,7 +245,7 @@ static void texture_window(Session *s) {
     uint8_t *pixels = malloc(TEXTURE_PIXELS);
     assert(pixels);
     for (int i = 0; i < TEXTURE_PIXELS; ++i)
-        pixels[i] = inks[texture_noise(i, 17) % (sizeof inks - 1)];
+        pixels[i] = inks[seed_xy(0, i, 17) % (sizeof inks - 1)];
     for (int i = 0; i < 2; ++i)
         assert(texture_register(host.textures, LARGE + i, i ? "second" : "first", 256, 256, pixels,
                                 TEXTURE_PIXELS));
@@ -301,8 +302,8 @@ static void texture_window(Session *s) {
 static void changing_view(Session *s) {
     Net host, peer;
     assert(session_init(s, ROOM_SEED));
-    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
-    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE, s->world.seeds.art));
+    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE, 0));
     follow(&host, s, &peer);
     await_image(&host, s, &peer, TEXTURE_SPRAY);
     TextureWindow *window = &host.delivery[peer.slot];
@@ -366,12 +367,12 @@ static void wall_images(Session *s) {
     w->players[2] =
         (Player){.x = 2820 * SUBCELL, .y = 320 * SUBCELL, .spawned = true, .flying = true};
     session_start(s);
-    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE, s->world.seeds.art));
     uint16_t port = host.host->address.port;
-    assert(net_open(&near, "127.0.0.1", port, false, false, INTERACTIVE));
+    assert(net_open(&near, "127.0.0.1", port, false, false, INTERACTIVE, 0));
     follow(&host, s, &near);
     await_image(&host, s, &near, TEXTURE_SPRAY);
-    assert(net_open(&far, "127.0.0.1", port, false, false, INTERACTIVE));
+    assert(net_open(&far, "127.0.0.1", port, false, false, INTERACTIVE, 0));
     follow(&host, s, &far);
     await_image(&host, s, &far, TEXTURE_SPRAY);
 
@@ -424,7 +425,7 @@ static void wall_images(Session *s) {
     sim_write(w, left, SURFACE_Y + 64, ROCK);
     art_edit(&w->wall, sim_tile(left, SURFACE_Y + 64))[0] = texture_ref(UINT16_MAX, 0);
     session_start(s);
-    assert(net_open(&near, "127.0.0.1", port, false, false, INTERACTIVE));
+    assert(net_open(&near, "127.0.0.1", port, false, false, INTERACTIVE, 0));
     while (!host.streams[slot])
         assert(net_pump(&near, NULL) && net_pump(&host, s));
     const StreamState *state = &host.streams[slot]->view.state;
@@ -447,8 +448,8 @@ static void wall_images(Session *s) {
 static void extra_frame(Session *s) {
     Net host, peer;
     assert(session_init(s, ROOM_SEED));
-    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
-    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE, s->world.seeds.art));
+    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE, 0));
     follow(&host, s, &peer);
     await_image(&host, s, &peer, TEXTURE_SPRAY);
     enum { ASSETS = 2, TEXTURE_DATA = 6 };
@@ -475,8 +476,8 @@ static void extra_frame(Session *s) {
 static void texture_pulls(Session *s) {
     Net host, peer;
     assert(session_init(s, ROOM_SEED));
-    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
-    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE, s->world.seeds.art));
+    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE, 0));
     follow(&host, s, &peer);
     await_image(&host, s, &peer, TEXTURE_SPRAY);
     TextureWindow *window = &host.delivery[peer.slot];
@@ -533,7 +534,7 @@ static void texture_pulls(Session *s) {
 static void invalid_assets(Session *s) {
     Net host, peer;
     assert(session_init(s, ROOM_SEED));
-    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE, s->world.seeds.art));
     enum { ASSETS = 2, TEXTURE_REQUEST = 5, TEXTURE_ACK = 7 };
     uint8_t request[1 + 2 * (TEXTURE_PULL + 1)] = {TEXTURE_REQUEST};
     for (int i = 0; i <= TEXTURE_PULL; ++i)
@@ -549,7 +550,7 @@ static void invalid_assets(Session *s) {
                    {duplicate, sizeof duplicate},
                    {ack, sizeof ack}};
     for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
-        assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+        assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE, 0));
         follow(&host, s, &peer);
         await_image(&host, s, &peer, TEXTURE_SPRAY);
         assert(net_push_texture(&host, peer.slot, TEXTURE_BARREL));
@@ -571,11 +572,11 @@ static void invalid_assets(Session *s) {
 static void scene_textures(Session *s) {
     Net host, peer, stalled;
     assert(session_init(s, ROOM_SEED));
-    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
-    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE, s->world.seeds.art));
+    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE, 0));
     follow(&host, s, &peer);
     await_image(&host, s, &peer, TEXTURE_SPRAY);
-    assert(net_open(&stalled, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+    assert(net_open(&stalled, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE, 0));
     follow(&host, s, &stalled);
     await_image(&host, s, &stalled, TEXTURE_SPRAY);
 
@@ -668,13 +669,13 @@ static void resize_views(Session *s) {
         s->world.players[i] = (Player){
             .spawned = true, .flying = true, .x = (1550 + 24 * i) * SUBCELL, .y = 576 * SUBCELL};
     session_start(s);
-    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE, s->world.seeds.art));
     host.widths[0] = 512;
     uint16_t port = host.host->address.port;
-    assert(net_open(&tall, "127.0.0.1", port, false, false, INTERACTIVE));
+    assert(net_open(&tall, "127.0.0.1", port, false, false, INTERACTIVE, 0));
     tall.widths[0] = VIEW_MIN_W;
     follow(&host, s, &tall);
-    assert(net_open(&wide, "127.0.0.1", port, false, false, INTERACTIVE));
+    assert(net_open(&wide, "127.0.0.1", port, false, false, INTERACTIVE, 0));
     wide.widths[0] = VIEW_MAX_W;
     follow(&host, s, &wide);
     const StreamState *a = &tall.view->state, *b = &wide.view->state;
@@ -703,9 +704,9 @@ static void stalled_viewer(Session *s) {
     Net host, observer, stalled = {0};
     assert(session_init(s, ROOM_SEED));
     assert(session_beam(s));
-    assert(net_open(&host, NULL, 0, false, false, BEAM_SCRIPT));
+    assert(net_open(&host, NULL, 0, false, false, BEAM_SCRIPT, s->world.seeds.art));
     uint16_t port = host.host->address.port;
-    assert(port && net_open(&observer, "127.0.0.1", port, false, false, BEAM_SCRIPT));
+    assert(port && net_open(&observer, "127.0.0.1", port, false, false, BEAM_SCRIPT, 0));
     follow(&host, s, &observer);
     assert(observer.slot == 1 && !net_input(&observer, (Input){.radius = 1}));
     for (int i = 1; i <= 120; ++i) {
@@ -715,7 +716,7 @@ static void stalled_viewer(Session *s) {
             follow(&host, s, &observer);
         if (i == 78) {
             // Join during the burn and stop servicing this connection.
-            assert(net_open(&stalled, "127.0.0.1", port, false, false, BEAM_SCRIPT));
+            assert(net_open(&stalled, "127.0.0.1", port, false, false, BEAM_SCRIPT, 0));
             follow(&host, s, &stalled);
             assert(stalled.slot == 2);
         }
@@ -745,9 +746,9 @@ static void reconnect(Session *s) {
     s->world.players[0] =
         (Player){.spawned = true, .flying = true, .x = 3000 * SUBCELL, .y = 500 * SUBCELL};
     assert(session_input(s, 0, (Input){.radius = 1}) && session_seal(s));
-    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE, s->world.seeds.art));
     for (int i = 0; i < 2; ++i) {
-        assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+        assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE, 0));
         if (i) {
             // Complete the handshake while the old avatar is still in the last view.
             while (!host.streams[1])
@@ -812,8 +813,8 @@ static void reconnect(Session *s) {
             assert(!host.streams[1] && !host.host->connectedPeers);
 
             // A replacement cannot start on the old avatar's final tick.
-            assert(
-                net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+            assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE,
+                            0));
             peer.join_limit = s->verified;
             while (net_pump(&peer, NULL))
                 assert(net_pump(&host, s));

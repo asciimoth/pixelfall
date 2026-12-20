@@ -1,5 +1,6 @@
 #include "texture.h"
 #include "builtin.h"
+#include "seed.h"
 
 #include <assert.h>
 #include <stdbool.h>
@@ -34,9 +35,9 @@ static void ridge(void) {
     // A ridge slopes at most two cells per column, plus up to three cells
     // of surface noise. The last and first columns are neighbors too.
     for (int layer = 0; layer < SKY_LAYERS; ++layer) {
-        int previous = builtin_ridge(SKY_W - 1, layer);
+        int previous = builtin_ridge(0, SKY_W - 1, layer);
         for (int x = 0; x < SKY_W; ++x) {
-            int height = builtin_ridge(x, layer);
+            int height = builtin_ridge(0, x, layer);
             assert(abs(height - previous) <= 5);
             previous = height;
         }
@@ -44,16 +45,16 @@ static void ridge(void) {
 }
 
 static void flash(void) {
-    assert(texture_flash(0, 0, 0) == FLASH_WHITE);
-    assert(texture_flash(0, 0, 10) == FLASH_GOLD);
-    assert(texture_flash(0, 0, 12) == FLASH_ORANGE);
-    assert(!texture_flash(0, 0, FLASH_TICKS - 1));
+    assert(texture_flash(0, 0, 0, 0) == FLASH_WHITE);
+    assert(texture_flash(0, 0, 0, 10) == FLASH_GOLD);
+    assert(texture_flash(0, 0, 0, 12) == FLASH_ORANGE);
+    assert(!texture_flash(0, 0, 0, FLASH_TICKS - 1));
 
     for (int age = 0; age < FLASH_TICKS; age += 2)
         for (int y = -FLASH_RADIUS; y <= FLASH_RADIUS; ++y)
             for (int x = -FLASH_RADIUS; x <= FLASH_RADIUS; ++x) {
-                uint8_t ink = texture_flash(x, y, age);
-                assert(ink == texture_flash(x, y, age + 1));
+                uint8_t ink = texture_flash(0, x, y, age);
+                assert(ink == texture_flash(0, x, y, age + 1));
                 assert(!ink || (ink >= FLASH_DARK && ink <= FLASH_WHITE && texture_color(ink)));
             }
 }
@@ -63,10 +64,10 @@ static void splatter(void) {
     const StainPixel hits[] = {
         {0, 0}, {WIDTH - 1, 0}, {0, HEIGHT - 1}, {WIDTH - 1, HEIGHT - 1}, {WIDTH / 2, HEIGHT / 2}};
     StainPixel pixels[STAIN_PIXELS];
-    assert(texture_splatter(0, 0, 1, 1, pixels) == 0);
+    assert(texture_splatter(0, (Origin){0}, 0, 0, 1, 1, pixels) == 0);
     for (size_t i = 0; i < sizeof hits / sizeof hits[0]; ++i) {
         StainPixel hit = hits[i];
-        int count = texture_splatter(hit.x, hit.y, WIDTH, HEIGHT, pixels);
+        int count = texture_splatter(0, (Origin){0}, hit.x, hit.y, WIDTH, HEIGHT, pixels);
         assert(count > 0 && count <= STAIN_PIXELS);
         bool marked[HEIGHT][WIDTH] = {0};
         for (int k = 0; k < count; ++k) {
@@ -89,12 +90,51 @@ static void splatter(void) {
     }
 }
 
+// Moving the solver changes local coordinates, but the same wall impact
+// at world cell (-8, -56) must stain the same neighboring world cells.
+static void shifted_splatter(void) {
+    StainPixel a[STAIN_PIXELS], b[STAIN_PIXELS];
+    uint64_t seed = seed_systems(123).splatter;
+    int n = texture_splatter(seed, (Origin){-64, -64}, 56, 8, 128, 128, a);
+    assert(n > 0 && n == texture_splatter(seed, (Origin){-128, -128}, 120, 72, 128, 128, b));
+    for (int i = 0; i < n; ++i) {
+        assert(a[i].x + 64 == b[i].x);
+        assert(a[i].y + 64 == b[i].y);
+    }
+}
+
+static void generated_images(void) {
+    uint64_t art = seed_systems(123).art;
+    TextureCatalog *a = builtin_catalog(art), *b = builtin_catalog(seed_systems(124).art);
+    TextureCatalog *again = builtin_catalog(art);
+    assert(a && b && again);
+    bool sky_changed = false;
+    for (TextureId id = 1; id <= TEXTURE_BUILTINS; ++id) {
+        const Texture *first = texture_get(a, id), *other = texture_get(b, id);
+        const Texture *repeat = texture_get(again, id);
+        assert(first && other && repeat);
+        assert(first->width == other->width && first->width == repeat->width);
+        assert(first->height == other->height && first->height == repeat->height);
+        size_t count = first->width * first->height;
+        assert(!memcmp(first->pixels, repeat->pixels, count));
+        bool changed = memcmp(first->pixels, other->pixels, count) != 0;
+        if (id >= TEXTURE_SKY)
+            sky_changed |= changed;
+        else
+            assert(changed == (id == TEXTURE_GRAIN));
+    }
+    assert(sky_changed);
+    texture_destroy(again);
+    texture_destroy(b);
+    texture_destroy(a);
+}
+
 static void stencils(void) {
-    assert(!builtin_texel(texture_ref(TEXTURE_HOUSE, 0)) && !builtin_spray(0, 0));
-    assert(builtin_texel(texture_ref(TEXTURE_HOUSE, 19)) == '#' && builtin_spray(1, 0) == 'P');
+    assert(!builtin_texel(0, texture_ref(TEXTURE_HOUSE, 0)) && !builtin_spray(0, 0));
+    assert(builtin_texel(0, texture_ref(TEXTURE_HOUSE, 19)) == '#' && builtin_spray(1, 0) == 'P');
     for (int y = 0; y < HOUSE_H; ++y)
         for (int x = 0; x < HOUSE_W; ++x) {
-            uint8_t ink = builtin_texel(texture_ref(TEXTURE_HOUSE, y * HOUSE_W + x));
+            uint8_t ink = builtin_texel(0, texture_ref(TEXTURE_HOUSE, y * HOUSE_W + x));
             assert(!ink || texture_color(ink));
         }
     for (int y = 0; y < SPRAY_H; ++y)
@@ -124,7 +164,7 @@ static void image_ink(void) {
 
 static void catalog(void) {
     TextureId decoded;
-    TextureCatalog *host = builtin_catalog(), *client = texture_create();
+    TextureCatalog *host = builtin_catalog(0), *client = texture_create();
     assert(host && client && !texture_at(client, 0));
     assert(!texture_find(client, "fir") && texture_find(host, "fir") == TEXTURE_FIR);
     assert(!texture_find(host, "Fir") && !texture_get(host, 0));
@@ -146,7 +186,7 @@ static void catalog(void) {
             assert(texture_id(ref) == id);
             assert(texture_resolve(client, ref) == image->pixels[i]);
             if (id < TEXTURE_SKY)
-                assert(image->pixels[i] == builtin_texel(ref));
+                assert(image->pixels[i] == builtin_texel(0, ref));
         }
         assert(!texture_resolve(client, texture_ref(id, UINT16_MAX)));
     }
@@ -254,7 +294,7 @@ static void batches(void) {
 }
 
 static void retirements(void) {
-    TextureCatalog *catalog = builtin_catalog();
+    TextureCatalog *catalog = builtin_catalog(0);
     assert(catalog);
     const uint8_t ink = 'J';
     assert(texture_register(catalog, 257, "first", 1, 1, &ink, 1));
@@ -341,7 +381,7 @@ static void collisions(void) {
 // delayed references to an earlier scene must never pick up its replacement.
 static void scenes(void) {
     enum { ACTIVE = 2000 };
-    TextureCatalog *catalog = builtin_catalog();
+    TextureCatalog *catalog = builtin_catalog(0);
     assert(catalog);
     const Texture *house = texture_get(catalog, TEXTURE_HOUSE);
     assert(house && !texture_retire(catalog, TEXTURE_HOUSE));
@@ -390,6 +430,8 @@ int main(void) {
     ridge();
     flash();
     splatter();
+    shifted_splatter();
+    generated_images();
     stencils();
     return 0;
 }

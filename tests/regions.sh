@@ -19,7 +19,7 @@ cleanup() {
 }
 trap cleanup EXIT
 args=(--headless --regions "$route")
-host_args=()
+host_args=(--seed 57017)
 if [[ $route == travel ]]; then host_args+=(--delay-load); fi
 "$game" "${args[@]}" "${host_args[@]}" --host "$port" --ticks "$ticks" >"$dir/host.log" 2>&1 &
 pids+=("$!")

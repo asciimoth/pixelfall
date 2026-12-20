@@ -40,6 +40,7 @@ typedef struct {
     NetScript script;
     int slot;
     int widths[PLAYERS]; // Local window in slot zero, remote requests in host slots.
+    uint64_t view_seed;  // Client only, from the first confirmed window.
     uint64_t join_limit; // Latest acceptable starting tick. Zero allows any tick.
     uint64_t bytes, dropped, received;
     StreamView *view;               // Client only, last confirmed view.
@@ -63,8 +64,9 @@ typedef struct {
     uint32_t samples[PLAYERS], sent_action;
 } Net;
 
+// Hosts build their catalog from art_seed. Clients ignore it.
 bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool local,
-              NetScript script);
+              NetScript script, uint64_t art_seed);
 void net_close(Net *net);
 // Client only. Request a reliable disconnect and service ENet for up to
 // timeout_ms to receive its acknowledgment. Call net_close to release transport.

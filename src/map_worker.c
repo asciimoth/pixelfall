@@ -13,6 +13,8 @@ typedef struct {
     ArtGrid *wall;
 } RoomMap;
 
+enum { MAP_CASTLE = 1, MAP_ISLAND = 2, MAP_FIR = 3, MAP_PROP = 4, MAP_DELAY = 5 };
+
 enum {
     BARREL_CENTER = 1952,
     BARREL_SHELF = SURFACE_Y + 182,
@@ -222,18 +224,24 @@ static void underground(RoomMap *w) {
 }
 
 // A grassy landing above a tapering, jagged outcrop.
-static void island(RoomMap *w, int center, int top, int radius) {
-    for (int x = center - radius; x <= center + radius; ++x) {
-        int inset = radius - abs(x - center);
-        int depth = 6 + inset / 2 + (int)(texture_noise(x / 6, center) % 12);
+static void island(RoomMap *w, int center, int top, int radius, uint64_t seed) {
+    uint64_t rock = seed_word(seed, 1), grass = seed_word(seed, 2);
+    for (int i = 0; i <= 2 * radius; ++i) {
+        int x = center - radius + i;
+        int inset = radius - abs(i - radius);
+        int depth = 6 + inset / 2 + (int)(seed_word(rock, i / 6) % 12);
         box(w, x, top, 1, depth, ROCK);
-        int turf = 2 + (int)(texture_noise(x, center) % 4);
+        int turf = 2 + (int)(seed_word(grass, i) % 4);
         for (int y = top; y < top + turf; ++y)
             art_edit(w->wall, sim_tile(x, y))[sim_index(x, y)] = y == top ? 'g' : 'V';
     }
 }
 
-static void build(RoomMap *w, bool station) {
+static void place_island(RoomMap *w, uint64_t islands, int center, int top, int radius) {
+    island(w, center, top, radius, seed_xy(islands, center, top));
+}
+
+static void build(RoomMap *w, bool station, uint64_t map_seed) {
     start_room(w, station ? 0 : SURFACE_Y);
     if (station) {
         box(w, 0, 369, STATION_W, 15, ROCK);
@@ -246,9 +254,10 @@ static void build(RoomMap *w, bool station) {
     marsh(w);
     cistern(w);
     underground(w);
-    island(w, 500, 160, 92);
+    uint64_t islands = seed_word(map_seed, MAP_ISLAND);
+    place_island(w, islands, 500, 160, 92);
     house(w, 490, 160 - HOUSE_H);
-    island(w, 2190, 94, 68);
+    place_island(w, islands, 2190, 94, 68);
 }
 
 // New chunks start with air and no wall art.
@@ -284,25 +293,32 @@ static void terrain(const RoomMap *map, MapChunk *chunk) {
 
 enum {
     CASTLE_LEFT = -24,
-    CASTLE_COLS = 10,
-    CASTLE_ROWS = 5,
     CASTLE_H = CASTLE_ROWS * TILE,
-    CASTLE_TOP = WEST_GROUND / TILE - CASTLE_ROWS,
-    CASTLE_TILES = CASTLE_COLS * CASTLE_ROWS
+    CASTLE_TOP = WEST_GROUND / TILE - CASTLE_ROWS
 };
+
+uint64_t map_worker_castle_seed(uint64_t map_seed, Origin anchor) {
+    return seed_xy(seed_word(map_seed, MAP_CASTLE), anchor.x, anchor.y);
+}
+
+typedef struct {
+    MapChunk **chunks;
+    uint64_t stone, moss, battlements, ivy, leaves;
+} Castle;
+
 // Draw in castle-local cells so masonry courses and openings cross tile seams.
-static void masonry(MapChunk **chunks, int left, int top, int width, int height, uint8_t cell) {
+static void masonry(Castle *castle, int left, int top, int width, int height, uint8_t cell) {
     for (int y = top; y < top + height; ++y)
         for (int x = left; x < left + width; ++x) {
-            MapChunk *chunk = chunks[y / TILE * CASTLE_COLS + x / TILE];
+            MapChunk *chunk = castle->chunks[y / TILE * CASTLE_COLS + x / TILE];
             int k = sim_index(x, y);
             chunk->cells[k] = cell;
             uint8_t ink = 0;
             if (cell == ROCK) {
                 int u = x + (y / 7 % 2) * 7;
-                unsigned shade = texture_noise(u / 14, y / 7) % 5;
+                unsigned shade = seed_xy(castle->stone, u / 14, y / 7) % 5;
                 ink = y % 7 == 6 || u % 14 == 13 ? 'd' : y % 7 == 0 ? 'l' : shade ? 'm' : 'D';
-                if (y - top < 2 && texture_noise(x / 6, top) % 3)
+                if (y - top < 2 && seed_xy(castle->moss, x / 6, top) % 3)
                     ink = y == top ? 'g' : 'V';
             }
             chunk->wall[k] = ink;
@@ -310,87 +326,95 @@ static void masonry(MapChunk **chunks, int left, int top, int width, int height,
 }
 
 // Cut a pointed arch, leaving a clear path through the gate at ground level.
-static void arch(MapChunk **chunks, int center, int top, int radius, int bottom) {
+static void arch(Castle *castle, int center, int top, int radius, int bottom) {
     for (int dx = -radius; dx <= radius; ++dx) {
         int y = top + abs(dx) / 2 + dx * dx / radius;
-        masonry(chunks, center + dx, y, 1, bottom - y, AIR);
+        masonry(castle, center + dx, y, 1, bottom - y, AIR);
     }
 }
 
-static void battlements(MapChunk **chunks, int left, int top, int count) {
-    masonry(chunks, left, top, count * 18 - 6, 10, ROCK);
+static void battlements(Castle *castle, int left, int top, int count) {
+    masonry(castle, left, top, count * 18 - 6, 10, ROCK);
     for (int i = 0; i < count; ++i) {
-        int height = texture_noise(left, i) % 5 ? 12 : 4;
-        masonry(chunks, left + i * 18, top - height, 12, height, ROCK);
+        int height = seed_xy(castle->battlements, left, i) % 5 ? 12 : 4;
+        masonry(castle, left + i * 18, top - height, 12, height, ROCK);
     }
 }
 
-static void tower(MapChunk **chunks, int center, int top) {
-    masonry(chunks, center - 42, top, 85, CASTLE_H - top, ROCK);
-    battlements(chunks, center - 51, top, 6);
+static void tower(Castle *castle, int center, int top) {
+    masonry(castle, center - 42, top, 85, CASTLE_H - top, ROCK);
+    battlements(castle, center - 51, top, 6);
     for (int y = top + 18; y + 43 < CASTLE_H - 80; y += 56) {
         for (int i = -1; i <= 1; ++i)
-            arch(chunks, center + i * 24, y, 7, y + 32);
-        masonry(chunks, center - 46, y + 35, 93, 6, ROCK);
+            arch(castle, center + i * 24, y, 7, y + 32);
+        masonry(castle, center - 46, y + 35, 93, 6, ROCK);
     }
-    masonry(chunks, center - 49, CASTLE_H - 22, 99, 22, ROCK);
-    arch(chunks, center, CASTLE_H - 82, 26, CASTLE_H);
+    masonry(castle, center - 49, CASTLE_H - 22, 99, 22, ROCK);
+    arch(castle, center, CASTLE_H - 82, 26, CASTLE_H);
 }
 
 // Clumps of ivy trail down the surviving stone faces.
-static void ivy(MapChunk **chunks, int left, int top, int width) {
+static void ivy(Castle *castle, int left, int top, int width) {
     for (int x = left; x < left + width; ++x) {
-        int length = 3 + texture_noise(x / 4, top) % 32;
+        int length = 3 + seed_xy(castle->ivy, x / 4, top) % 32;
         for (int y = top; y < top + length; ++y) {
-            MapChunk *chunk = chunks[y / TILE * CASTLE_COLS + x / TILE];
+            MapChunk *chunk = castle->chunks[y / TILE * CASTLE_COLS + x / TILE];
             int k = sim_index(x, y);
             if (chunk->cells[k] != ROCK)
                 break;
-            unsigned leaf = texture_noise(x / 2, y / 3) % 5;
+            unsigned leaf = seed_xy(castle->leaves, x / 2, y / 3) % 5;
             chunk->wall[k] = !leaf ? 'g' : leaf < 3 ? 'V' : 'v';
         }
     }
 }
 
-static void castle(MapChunk **chunks) {
+void map_worker_castle(MapChunk *chunks[CASTLE_TILES], uint64_t seed) {
+    Castle data = {.chunks = chunks,
+                   .stone = seed_word(seed, 1),
+                   .moss = seed_word(seed, 2),
+                   .battlements = seed_word(seed, 3),
+                   .ivy = seed_word(seed, 4),
+                   .leaves = seed_word(seed, 5)};
+    Castle *castle = &data;
+    uint64_t rubble = seed_word(seed, 6), crown = seed_word(seed, 7), breach = seed_word(seed, 8);
     // A breached curtain wall. Only the stubs of the timber walk remain.
-    masonry(chunks, 94, 202, 108, 118, ROCK);
-    battlements(chunks, 94, 192, 6);
-    arch(chunks, 162, 224, 26, CASTLE_H);
-    masonry(chunks, 202, 202, 27, 6, WOOD);
-    masonry(chunks, 260, 202, 52, 6, WOOD);
+    masonry(castle, 94, 202, 108, 118, ROCK);
+    battlements(castle, 94, 192, 6);
+    arch(castle, 162, 224, 26, CASTLE_H);
+    masonry(castle, 202, 202, 27, 6, WOOD);
+    masonry(castle, 260, 202, 52, 6, WOOD);
     for (int i = 0; i < 9; ++i) {
-        int h = 6 + texture_noise(i, 2) % 18;
-        masonry(chunks, 202 + i * 8, CASTLE_H - h, 8, h, ROCK);
+        int h = 6 + seed_word(rubble, i) % 18;
+        masonry(castle, 202 + i * 8, CASTLE_H - h, 8, h, ROCK);
     }
 
     // Two high spans lead into the keep. The eastern tower has lost its crown.
-    masonry(chunks, 308, 158, 226, 162, ROCK);
-    battlements(chunks, 308, 148, 13);
+    masonry(castle, 308, 158, 226, 162, ROCK);
+    battlements(castle, 308, 148, 13);
     for (int i = 0; i < 2; ++i) {
         int x = 393 + i * 84;
-        arch(chunks, x, 183, 34, CASTLE_H);
-        masonry(chunks, x - 18, 158, 36, 5, WOOD);
+        arch(castle, x, 183, 34, CASTLE_H);
+        masonry(castle, x - 18, 158, 36, 5, WOOD);
     }
-    tower(chunks, 84, 76);
-    tower(chunks, 308, 30);
-    tower(chunks, 554, 98);
+    tower(castle, 84, 76);
+    tower(castle, 308, 30);
+    tower(castle, 554, 98);
     for (int i = 0; i < 10; ++i)
-        masonry(chunks, 526 + i * 8, 82, 8, 14 + i * 7 + texture_noise(i, 7) % 12, AIR);
+        masonry(castle, 526 + i * 8, 82, 8, 14 + i * 7 + seed_word(crown, i) % 12, AIR);
     // A broken parapet and a jagged breach down to the upper gallery.
     for (int i = 0; i < 8; ++i)
-        masonry(chunks, 106 + i * 4, 60, 4, 25 + i * 6 + texture_noise(i, 12) % 10, AIR);
-    ivy(chunks, 42, 86, 20);
-    ivy(chunks, 266, 40, 13);
-    ivy(chunks, 324, 195, 24);
-    ivy(chunks, 429, 148, 26);
-    ivy(chunks, 516, 151, 14);
+        masonry(castle, 106 + i * 4, 60, 4, 25 + i * 6 + seed_word(breach, i) % 10, AIR);
+    ivy(castle, 42, 86, 20);
+    ivy(castle, 266, 40, 13);
+    ivy(castle, 324, 195, 24);
+    ivy(castle, 429, 148, 26);
+    ivy(castle, 516, 151, 14);
 
     // Descending remnants of the outer stairs and a fallen gate lintel.
     for (int i = 0; i < 4; ++i)
-        masonry(chunks, 597 + i * 10, 264 + i * 14, 10, 56 - i * 14, ROCK);
-    masonry(chunks, 12, 308, 31, 12, ROCK);
-    masonry(chunks, 22, 301, 18, 7, ROCK);
+        masonry(castle, 597 + i * 10, 264 + i * 14, 10, 56 - i * 14, ROCK);
+    masonry(castle, 12, 308, 31, 12, ROCK);
+    masonry(castle, 22, 301, 18, 7, ROCK);
 }
 
 static bool in_castle(Origin o) {
@@ -425,11 +449,11 @@ static bool append_prop(MapProps **list, size_t *capacity, Origin o, Input in, u
         *capacity = next;
     }
     // Sample contents by world position so arrival order and solver IDs don't matter.
-    uint64_t key = (uint64_t)(uint32_t)in.x << 32 | (uint32_t)in.y;
+    uint64_t prop = seed_xy(seed_word(seed, MAP_PROP), in.x, in.y);
     in.x -= o.x;
     in.y -= o.y;
     PropShape shape = rigid_shape(in);
-    struct Piece *piece = rigid_make_piece(shape, sim_random_word(seed, key));
+    struct Piece *piece = rigid_make_piece(shape, seed_word(prop, 0));
     if (!piece)
         return false;
     (*list)->items[count] = (MapProp){shape.bounds, piece};
@@ -442,7 +466,7 @@ static bool generate_props(MapProps **list, uint64_t seed, Origin o) {
     if (o.x < 0) {
         if (o.y != WEST_GROUND - TILE)
             return true;
-        uint64_t roll = sim_random_word(seed, (uint32_t)(o.x / TILE));
+        uint64_t roll = seed_xy(seed_word(seed, MAP_FIR), o.x, o.y);
         if (roll % 4)
             return true;
         int x = o.x + 14 + (int)((roll >> 8) % 36);
@@ -506,7 +530,7 @@ struct MapWorker {
     uint64_t last_submission, last_request, next_result;
     uint64_t idle_begin, idle_end;
     bool delayed;
-    uint64_t seed;
+    uint64_t seed, delay_seed;
     LoadMode mode;
     Grid cells;
     ArtGrid wall;
@@ -585,7 +609,7 @@ static bool schedule(MapWorker *worker, const Packet *packet) {
         unsigned delay = LOAD_TICKS;
         if (worker->mode == SLOW_CHUNKS)
             delay =
-                SLOW_MIN + sim_random_word(worker->seed, request.key) % (SLOW_MAX - SLOW_MIN + 1);
+                SLOW_MIN + seed_word(worker->delay_seed, request.key) % (SLOW_MAX - SLOW_MIN + 1);
         unsigned remaining = request.age < delay ? delay - request.age : 0;
         worker->pending[worker->count++] = (Pending){request.origin, remaining};
     }
@@ -645,7 +669,7 @@ static bool generate(MapWorker *worker, MapBatch *batch) {
         for (int i = 0; i < CASTLE_TILES; ++i)
             chunks[i]->origin = (Origin){(CASTLE_LEFT + i % CASTLE_COLS) * TILE,
                                          (CASTLE_TOP + i / CASTLE_COLS) * TILE};
-        castle(chunks);
+        map_worker_castle(chunks, map_worker_castle_seed(worker->seed, chunks[0]->origin));
     }
     return true;
 }
@@ -661,7 +685,7 @@ static void *run(void *context) {
     MapWorker *worker = context;
     RoomMap source = {worker->cells, &worker->wall};
     art_reset(source.wall);
-    build(&source, false);
+    build(&source, false, worker->seed);
     MapStart *start = worker->start;
     if (start) {
         for (int t = 0; t < TILES; ++t) {
@@ -704,6 +728,7 @@ MapWorker *map_worker_open(uint64_t seed, LoadMode mode, MapStart *start) {
     if (!worker)
         return NULL;
     worker->seed = seed;
+    worker->delay_seed = seed_word(seed, MAP_DELAY);
     worker->start = start;
     if (start)
         memset(start->props, 0, sizeof start->props);
@@ -816,7 +841,7 @@ bool map_worker_receive(MapWorker *worker, bool wait, MapBatch *batch) {
 void map_worker_fill(World *w, bool station) {
     if (w->activity.mode == RESIDENT) {
         RoomMap room = {w->cells, &w->wall};
-        build(&room, station);
+        build(&room, station, w->seeds.map);
         return;
     }
     for (int t = 0; t < TILES; ++t) {

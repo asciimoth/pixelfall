@@ -95,7 +95,7 @@ bool map_resume(World *w) {
             return false;
         requests[count++] = (MapRequest){tile_origin(w, t), sim_tile_key(w, t), age};
     }
-    w->map = map_worker_open(w->seed, w->activity.mode, &start);
+    w->map = map_worker_open(w->seeds.map, w->activity.mode, &start);
     if (!w->map)
         return false;
     memcpy(w->pending_props, start.props, sizeof start.props);

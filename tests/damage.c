@@ -6,7 +6,7 @@
 
 static World *empty(void) {
     World *w = calloc(1, sizeof *w);
-    assert(w && sim_restore(w, 123, 0));
+    assert(w && sim_restore(w, 87, 0));
     return w;
 }
 

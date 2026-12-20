@@ -40,7 +40,7 @@ typedef struct Frontier {
 } Frontier;
 
 static Chunk **lookup(Frontier *f, int col, int row) {
-    unsigned bucket = texture_noise(col, row) % BUCKETS;
+    unsigned bucket = seed_xy(0, col, row) % BUCKETS;
     Chunk **link = &f->chunks[bucket];
     while (*link && ((*link)->col != col || (*link)->row != row))
         link = &(*link)->next;
@@ -396,7 +396,7 @@ static bool arrange(Session *s, const Frame *frame) {
                 return false;
             if (grid->view)
                 art_reset(&grid->view->overlay.texel);
-            grid->world->seed = s->world.seed;
+            grid->world->seeds = s->world.seeds;
             grid->world->tick = s->world.tick;
             grid->world->hash_state = s->world.hash_state;
             grid->world->activity.mode = s->world.activity.mode;
@@ -524,7 +524,7 @@ bool frontier_step(Session *s, const Frame *frame, uint64_t through, bool poll) 
         if (!sim_step_window(w, &local, grid->layout.slots, &neighbors[j]))
             return false;
     }
-    if (!rigid_limit_tmp(worlds, f->count, sim_mix(s->world.seed, frame->tick)))
+    if (!rigid_limit_tmp(worlds, f->count, seed_word(s->world.seeds.eviction, frame->tick)))
         return false;
     if (!s->world.hash_state)
         return true;

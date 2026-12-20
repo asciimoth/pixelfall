@@ -37,7 +37,7 @@ static void row_masks(World *w, World *full) {
     sim_write(w, 0, TILE - 2, NEW_FIRE);
     memcpy(full->cells, w->cells, CELLS);
     memset(full->players, 0, sizeof full->players);
-    assert(sim_restore(full, w->seed, w->tick));
+    assert(sim_restore(full, w->seeds.game, w->tick));
     assert(!memcmp(&w->rows, &full->rows, sizeof w->rows));
     for (int t = 2; t <= 5; ++t) {
         Frame frame = {.tick = t};
@@ -627,15 +627,16 @@ static void stroke_edges(World *w) {
 }
 
 static void wooden_house(World *w, World *plain) {
-    sim_init(w, 1);
-    sim_init(plain, 1);
+    sim_init(w, 3);
+    sim_init(plain, 3);
     art_reset(&plain->wall);
     for (int y = SURFACE_Y + 267; y < SURFACE_Y + 315; ++y)
         for (int x = 578; x < 578 + HOUSE_W; ++x) {
             Texel ref = art_read(&w->wall, sim_tile(x, y))[sim_index(x, y)];
             assert(!ref || texture_id(ref) == TEXTURE_HOUSE);
-            uint8_t texel = builtin_texel(ref);
-            assert(texel == builtin_texel(texture_ref(TEXTURE_HOUSE,
+            uint8_t texel = builtin_texel(w->seeds.art, ref);
+            assert(texel == builtin_texel(w->seeds.art,
+                                          texture_ref(TEXTURE_HOUSE,
                                                       (y - SURFACE_Y - 267) * HOUSE_W + x - 578)));
             assert(CELL(w, x, y) == (texel ? WOOD : AIR));
             assert(!texel || texture_color(texel));
@@ -703,9 +704,9 @@ static void wood_spread_seams(World *w, World *full) {
         uint64_t ignition;
     } cases[] = {
         {63, 60, 64, 60, 64, 61, 11},
-        {64, 85, 63, 85, 63, 86, 20},
-        {90, 63, 90, 64, 90, 65, 14},
-        {170, 64, 170, 63, 171, 63, 24},
+        {64, 85, 63, 85, 63, 86, 1},
+        {90, 63, 90, 64, 90, 65, 13},
+        {170, 64, 170, 63, 171, 63, 6},
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
         memset(w->cells, 0, CELLS);
@@ -714,7 +715,7 @@ static void wood_spread_seams(World *w, World *full) {
         CELL(w, cases[i].rock_x, cases[i].rock_y) = ROCK;
         memcpy(full->cells, w->cells, CELLS);
         memcpy(full->players, w->players, sizeof w->players);
-        assert(sim_restore(w, 3, 0) && sim_restore(full, 3, 0));
+        assert(sim_restore(w, 10, 0) && sim_restore(full, 10, 0));
         uint64_t ignition = cases[i].ignition;
         for (uint64_t tick = 1; tick <= ignition; ++tick) {
             Frame frame = {.tick = tick};
@@ -788,7 +789,7 @@ int main(void) {
     CELL(w, 62, 63) = WOOD;
     CELL(w, 63, 63) = NEW_FIRE;
     CELL(w, 324, 60) = EMBER;
-    assert(sim_restore(w, 5, 0));
+    assert(sim_restore(w, 8, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
     assert(CELL(w, 2, 3) == NEW_SMOKE && CELL(w, 2, 4) == AIR);
     assert(CELL(w, 62, 63) == WOOD);
@@ -813,7 +814,7 @@ int main(void) {
     int wood = total(w, WOOD);
     memcpy(other->cells, w->cells, CELLS);
     memcpy(other->players, w->players, sizeof w->players);
-    assert(sim_resume(other, w->seed, w->tick, w->activity));
+    assert(sim_resume(other, w->seeds.game, w->tick, w->activity));
     size_t size = rigid_checkpoint_size(w);
     uint8_t *data = malloc(size);
     assert(data && rigid_encode(w, data, size) && rigid_decode(other, data, size));

@@ -27,7 +27,7 @@ void minimap_close(Minimap *map) {
 }
 
 static MapTile **lookup(Minimap *map, int col, int row) {
-    MapTile **link = &map->buckets[texture_noise(col, row) % MAP_BUCKETS];
+    MapTile **link = &map->buckets[seed_xy(0, col, row) % MAP_BUCKETS];
     while (*link && ((*link)->col != col || (*link)->row != row))
         link = &(*link)->next;
     return link;

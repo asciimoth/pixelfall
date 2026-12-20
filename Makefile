@@ -9,7 +9,7 @@ WARNINGS := -std=c17 -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -Isrc
 RIGID_FLAGS = -pthread -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
-CORE := src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/builtin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_worker.c src/sim.c src/player.c src/session.c src/checkpoint.c
+CORE := src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/builtin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_worker.c src/sim.c src/player.c src/session.c src/checkpoint.c
 APP := src/minimap.c src/main.c src/view.c src/motion.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
@@ -26,7 +26,7 @@ help: ## List available commands
 build: build/pixelfall ## Build the C17 viewer
 
 run: build/pixelfall ## Host or join the local world, or pass ARGS="--solo" to play independently
-	./$< $(ARGS)
+	./$< --seed 57017 $(ARGS)
 
 build/:
 	mkdir -p $@
@@ -106,8 +106,8 @@ test-network: build/pixelfall build/relay build/test-replay build/recovery ## Te
 	timeout 40s bash tests/network.sh ./$< ./build/relay ./build/test-replay
 
 bench-regions: build/pixelfall ## Compare five players together and apart, then run five ENet processes
-	./$< --regions shared --headless --ticks 840
-	./$< --regions split --headless --ticks 840
+	./$< --seed 57017 --regions shared --headless --ticks 840
+	./$< --seed 57017 --regions split --headless --ticks 840
 	timeout 45s bash tests/regions.sh ./$< split 840
 
 test-regions: build/pixelfall ## Split and reunite five players over streaming ENet with a delayed cold load

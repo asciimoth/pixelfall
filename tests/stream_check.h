@@ -11,7 +11,7 @@
 
 // Inspect the host's original snapshot independently of a network client.
 static inline uint8_t snapshot_ink(const Snapshot *s, int x, int y) {
-    return builtin_texel(session_texel(s, x, y));
+    return builtin_texel(seed_systems(ROOM_SEED).art, session_texel(s, x, y));
 }
 
 static inline void check_tiles(const StreamView *client, const Snapshot *view) {

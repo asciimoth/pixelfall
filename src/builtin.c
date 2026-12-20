@@ -1,4 +1,5 @@
 #include "builtin.h"
+#include "seed.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -214,7 +215,7 @@ Texel builtin_prop(TextureId id, int x, int y, int width, int height) {
     return texture_ref(id, texture_offset(s->width, s->height, x, y, width, height));
 }
 
-uint8_t builtin_texel(Texel texel) {
+uint8_t builtin_texel(uint64_t art, Texel texel) {
     TextureId id = texture_id(texel);
     if (!id)
         return texel <= UINT8_MAX ? texel : 0;
@@ -230,35 +231,37 @@ uint8_t builtin_texel(Texel texel) {
             return GRAIN_EDGE;
         if (u == 2 && row == 2)
             return GRAIN_LIGHT;
-        return texture_noise(u / 5, row) % 3 ? GRAIN_DARK : GRAIN_GOLD;
+        return seed_xy(seed_word(art, 1), u / 5, row) % 3 ? GRAIN_DARK : GRAIN_GOLD;
     }
     char ink = s->rows[offset + offset / s->width];
     return ink == '.' ? 0 : ink;
 }
 
-int builtin_ridge(int column, int layer) {
+int builtin_ridge(uint64_t art, int column, int layer) {
     enum { STEP = 48, PEAKS = SKY_W / STEP };
     _Static_assert(SKY_W % STEP == 0, "panorama must contain whole ridge segments");
     // Interpolate back to the first peak at the panorama seam.
     int k = column / STEP, t = column % STEP;
-    int a = texture_noise(k, layer) % 70, b = texture_noise((k + 1) % PEAKS, layer) % 70;
+    uint64_t peaks = seed_word(art, 2);
+    int a = seed_xy(peaks, k, layer) % 70, b = seed_xy(peaks, (k + 1) % PEAKS, layer) % 70;
     int height = (a * (STEP - t) + b * t) / STEP;
-    return 155 + layer * 45 + height + texture_noise(column / 3, layer) % 4;
+    return 155 + layer * 45 + height + seed_xy(seed_word(art, 3), column / 3, layer) % 4;
 }
 
 // Generate one tile at a time. Use panorama coordinates for both ridges
 // and trees so branches crossing a tile boundary stay continuous.
-static void backdrop(uint8_t *pixels, int tile) {
+static void backdrop(uint64_t art, uint8_t *pixels, int tile) {
+    uint64_t stars = seed_word(art, 4), trees = seed_word(art, 5);
     int left = tile % SKY_COLS * SKY_TILE;
     int top = tile / SKY_COLS * SKY_TILE - SKY_ORIGIN;
     for (int i = 0; i < SKY_TILE; ++i) {
         int x = left + i;
         int heights[SKY_LAYERS];
         for (int k = 0; k < SKY_LAYERS; ++k)
-            heights[k] = builtin_ridge(x, k);
+            heights[k] = builtin_ridge(art, x, k);
         for (int j = 0; j < SKY_TILE; ++j) {
             int y = top + j;
-            uint8_t ink = y < 136 && texture_noise(x, y) % 367 == 0 ? SKY_STAR : 0;
+            uint8_t ink = y < 136 && seed_xy(stars, x, y) % 367 == 0 ? SKY_STAR : 0;
             int a = x - 429, b = y - 160;
             if (a * a + b * b <= 29 * 29 && !(b > 8 && y % 6 == 0))
                 ink = SKY_SUN;
@@ -268,8 +271,8 @@ static void backdrop(uint8_t *pixels, int tile) {
             pixels[j * SKY_TILE + i] = ink;
         }
     }
-    for (int x = 8; x < SKY_W - 8; x += 5 + texture_noise(x, 0) % 10) {
-        int base = builtin_ridge(x, 3) + 3, h = 15 + texture_noise(x, 1) % 43;
+    for (int x = 8; x < SKY_W - 8; x += 5 + seed_xy(trees, x, 0) % 10) {
+        int base = builtin_ridge(art, x, 3) + 3, h = 15 + seed_xy(trees, x, 1) % 43;
         for (int i = 0; i < h; ++i) {
             int row = base - h + i - top;
             if ((unsigned)row >= SKY_TILE)
@@ -284,7 +287,7 @@ static void backdrop(uint8_t *pixels, int tile) {
     }
 }
 
-TextureCatalog *builtin_catalog(void) {
+TextureCatalog *builtin_catalog(uint64_t art) {
     TextureCatalog *catalog = texture_create();
     if (!catalog)
         return NULL;
@@ -297,7 +300,7 @@ TextureCatalog *builtin_catalog(void) {
         if (count > TEXTURE_PIXELS)
             goto fail;
         for (size_t i = 0; i < count; ++i)
-            pixels[i] = builtin_texel(texture_ref(id, i));
+            pixels[i] = builtin_texel(art, texture_ref(id, i));
         if (!texture_register(catalog, id, s->name, s->width, s->height, pixels, count))
             goto fail;
     }
@@ -305,7 +308,7 @@ TextureCatalog *builtin_catalog(void) {
     for (int i = 0; i < SKY_TILES; ++i) {
         char name[TEXTURE_NAME + 1];
         snprintf(name, sizeof name, "sky-%d", i);
-        backdrop(pixels, i);
+        backdrop(art, pixels, i);
         if (!texture_register(catalog, TEXTURE_SKY + i, name, SKY_TILE, SKY_TILE, pixels,
                               SKY_TILE * SKY_TILE))
             goto fail;

@@ -138,7 +138,7 @@ static void adjacent_wall(World *w, Particles *p, bool stationary) {
 
 static void blood_impacts(World *w, Particles *p) {
     memset(w->cells, AIR, CELLS);
-    assert(sim_restore(w, 0, 0) && rigid_open(w));
+    assert(sim_restore(w, 1, 0) && rigid_open(w));
     assert(rigid_add(w, 64, 64, 8, 4, 0, 0));
     assert(rigid_add(w, 80, 64, 8, 4, 0, 0));
     sim_write(w, 60, 63, ROCK);

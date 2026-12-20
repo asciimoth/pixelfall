@@ -3,6 +3,7 @@
 
 #include "art.h"
 #include "work.h"
+#include "seed.h"
 
 // The guarded footprint also bounds the longest single paint segment
 // another grid needs to accept, independent of any player's window size.
@@ -170,7 +171,8 @@ typedef struct {
     TileSet prop_tiles;      // Tiles covered by either layer of the current prop map.
     Transfers transfers;     // this tick, excluding movement and timer decrements
     Player players[PLAYERS];
-    uint64_t seed, tick, digest;
+    GameSeeds seeds;
+    uint64_t tick, digest;
     TileInfo tiles[TILES];
     uint64_t tile_hashes[TILES]; // Cached only while state hashing is enabled.
     CellRows rows;
@@ -261,8 +263,6 @@ static inline uint64_t sim_mix(uint64_t hash, uint64_t word) {
     return hash ^ (hash >> 31);
 }
 
-// Independent deterministic sample for a stable simulation index.
-uint64_t sim_random_word(uint64_t seed, uint64_t index);
 // One ignition attempt per tick from a stable world or prop-local pixel key.
 // Directions are up, left, right, down (0..3).
 bool sim_wood_ignites(const World *w, uint64_t source, int direction);

@@ -24,7 +24,7 @@ enum Message {
     TEXTURE_RETIRE
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK };
-enum { PROTOCOL = 32, HELLO_BYTES = 20 };
+enum { PROTOCOL = 33, HELLO_BYTES = 20, FIRST_WINDOW_HEADER = 9 };
 enum { PING_INTERVAL_MS = 1000, PEER_TIMEOUT_MIN_MS = 20000 };
 _Static_assert(STREAM_BYTES >= (size_t)TEXTURE_BYTES, "reuse the stream scratch buffers");
 _Static_assert(TEXTURE_BATCH_BYTES <= (size_t)TEXTURE_BYTES, "batch fits the image decoder");
@@ -56,7 +56,7 @@ static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *da
 }
 
 bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool local,
-              NetScript script) {
+              NetScript script, uint64_t art_seed) {
     *net = (Net){.loss_test = loss_test, .script = script, .widths = {VIEW_W}};
     if (enet_initialize() != 0)
         return false;
@@ -86,7 +86,7 @@ bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool
         net->host = enet_host_create(NULL, 1, CHANNELS, 0, 0);
     if (!net->host)
         goto fail;
-    net->textures = join ? texture_create() : builtin_catalog();
+    net->textures = join ? texture_create() : builtin_catalog(art_seed);
     if (!net->textures)
         goto fail;
     net->raw = malloc(STREAM_BYTES);
@@ -96,7 +96,7 @@ bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool
         net->wire_bytes = calloc(UINT16_MAX + 1, sizeof *net->wire_bytes);
         if (!net->wire_bytes)
             goto fail;
-        net->compressed = malloc(1 + ZSTD_compressBound(STREAM_BYTES));
+        net->compressed = malloc(FIRST_WINDOW_HEADER + ZSTD_compressBound(STREAM_BYTES));
         if (script >= SHARED_SCRIPT) {
             net->crop = malloc(sizeof *net->crop);
             if (!net->crop)
@@ -108,7 +108,7 @@ bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool
     if (join)
         net->view->station = script >= SHARED_SCRIPT;
     net->host->checksum = packet_crc;
-    net->host->maximumPacketSize = 1 + ZSTD_compressBound(STREAM_BYTES);
+    net->host->maximumPacketSize = FIRST_WINDOW_HEADER + ZSTD_compressBound(STREAM_BYTES);
     net->host->maximumWaitingData = 4 * net->host->maximumPacketSize + TEXTURE_WINDOW_BYTES;
     if (join) {
         net->server = enet_host_connect(net->host, &endpoint, CHANNELS, PROTOCOL);
@@ -484,10 +484,13 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     if (!size)
         return false;
     net->compressed[0] = WINDOW;
-    size_t n = ZSTD_compress(net->compressed + 1, ZSTD_compressBound(STREAM_BYTES), net->raw, size,
-                             STREAM_COMPRESSION);
+    size_t header = initial ? FIRST_WINDOW_HEADER : 1;
+    if (initial)
+        frame_put(net->compressed + 1, s->world.seeds.view, 8);
+    size_t n = ZSTD_compress(net->compressed + header, ZSTD_compressBound(STREAM_BYTES), net->raw,
+                             size, STREAM_COMPRESSION);
     if (ZSTD_isError(n) ||
-        !send_packet(net, &net->host->peers[slot - 1], CONTROL, net->compressed, n + 1))
+        !send_packet(net, &net->host->peers[slot - 1], CONTROL, net->compressed, n + header))
         return false;
     if (base->live.changed || base->prefetch.changed)
         net->delivery[slot].idle = false;
@@ -509,15 +512,17 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
                (net->join_limit && view->state.frame.tick == net->join_limit &&
                 end_tick > net->join_limit);
     }
-    if (data[0] != WINDOW || n <= 1)
+    size_t header = net->slot ? 1 : FIRST_WINDOW_HEADER;
+    if (data[0] != WINDOW || n <= header)
         return false;
-    size_t size = ZSTD_decompress(net->raw, STREAM_BYTES, data + 1, n - 1);
+    size_t size = ZSTD_decompress(net->raw, STREAM_BYTES, data + header, n - header);
     StreamLimits limits = {net->join_limit, net->samples[slot], net->sent_action};
     if (ZSTD_isError(size) || !stream_read(view, slot, limits, net->raw, size)) {
         log_write(LOG_ERROR, "Invalid streamed view after tick %" PRIu64, view->state.frame.tick);
         return false;
     }
     if (!net->slot) {
+        net->view_seed = frame_get(data + 1, 8);
         // The interactive stencil is the only guaranteed off-map preload.
         if (!net->script)
             texture_mark(&net->sent[0], TEXTURE_SPRAY);

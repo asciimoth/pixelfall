@@ -93,7 +93,7 @@ int main(void) {
             assert(a.burning == 49 && m.converted >= 49);
         if (t == 80) {
             PieceInfo p, q;
-            assert(a.bodies == 2 && a.burning == 55 && rigid_piece(w, 0, &p) &&
+            assert(a.bodies == 2 && a.burning == 58 && rigid_piece(w, 0, &p) &&
                    rigid_piece(w, 1, &q));
             assert(p.id == 1 && p.pixels == 410 && q.id == 2 && q.pixels == 320);
             const Snapshot *v = session_view(host, UINT64_MAX);
@@ -101,7 +101,7 @@ int main(void) {
             assert(v->cells[sim_tile(536, SURFACE_Y + 31)][sim_index(536, SURFACE_Y + 31)] == AIR);
         }
         if (t == 81)
-            assert(a.burning == 56); // Only one more pixel catches in the cut mask.
+            assert(a.burning == 61); // Three more pixels catch in the cut mask.
         if (t == 92) {
             PieceInfo p, q;
             assert(a.bodies == 2 && rigid_piece(w, 0, &p) && rigid_piece(w, 1, &q));
@@ -114,7 +114,7 @@ int main(void) {
                 assert(sim_at(w, x, SURFACE_Y + 121) != WATER); // no spill through the tank floor
         assert(w->players[0].grounded && w->players[1].grounded);
         assert(!w->players[0].damage && !w->players[1].damage);
-        if (t == 278)
+        if (t == 225)
             assert(!a.airborne && m.landed == 1);
     }
     assert(gate == 11 && first == 103);
@@ -123,10 +123,10 @@ int main(void) {
     // Two remnants of the left side and the right fragment survive.
     RigidStats end = rigid_stats(w);
     PieceInfo left, right, chip;
-    assert(end.bodies == 3 && end.burning == 51);
-    assert(rigid_piece(w, 0, &left) && left.id == 1 && left.pixels == 117);
+    assert(end.bodies == 3 && end.burning == 32);
+    assert(rigid_piece(w, 0, &left) && left.id == 1 && left.pixels == 84);
     assert(rigid_piece(w, 1, &right) && right.id == 2 && right.pixels == 317);
-    assert(rigid_piece(w, 2, &chip) && chip.id == 9 && chip.pixels == 11);
+    assert(rigid_piece(w, 2, &chip) && chip.id == 8 && chip.pixels == 7);
     assert(rigid_at(w, 500, SURFACE_Y + 71) == AIR && rigid_at(w, 570, SURFACE_Y + 71) == WOOD);
     compare(host, peer);
     assert(session_finish(file));
