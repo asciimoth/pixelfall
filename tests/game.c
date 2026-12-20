@@ -152,6 +152,8 @@ int main(void) {
 
     ok = log_set_level(NULL);
     assert(ok);
+    ok = game_load("tests/helpers", &game);
+    assert(ok && game.seeded && game.seed == UINT64_C(0xe220a8397b1dcdaf));
     check_logs(dir, path);
     int result = unlink(path);
     assert(!result);

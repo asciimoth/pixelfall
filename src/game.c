@@ -1,8 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "game.h"
+#include "game_helpers.h"
 #include "log.h"
-#include "seed.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -151,25 +151,15 @@ static int game_log(lua_State *L) {
     return 0;
 }
 
-static bool read_seed(lua_State *L, uint64_t *seed) {
-    // Use decimal strings above Lua's consecutive integer range.
-    if (lua_type(L, -1) == LUA_TNUMBER) {
-        double value = lua_tonumber(L, -1);
-        if (!(value >= 0 && value < 0x1p53 && (uint64_t)value == value))
-            return false;
-        *seed = (uint64_t)value;
-        return true;
-    }
-    const char *text = string_at(L, -1);
-    return text && seed_parse(text, seed);
-}
-
 static int set_setting(lua_State *L) {
     const char *key = string_at(L, 2);
     if (!key)
         return luaL_error(L, "expected a string key in game");
-    if (!strcmp(key, "log"))
-        return luaL_error(L, "game.log is read-only");
+    lua_pushvalue(L, 2);
+    lua_rawget(L, lua_upvalueindex(1));
+    if (!lua_isnil(L, -1))
+        return luaL_error(L, "game.%s is read-only", key);
+    lua_pop(L, 1);
     if (strcmp(key, "name") && strcmp(key, "title") && strcmp(key, "seed"))
         return luaL_error(L, "unknown game setting '%s'", key);
     lua_rawset(L, 1);
@@ -193,8 +183,10 @@ static int run_main(lua_State *L) {
     lua_newtable(L);
     lua_pushcfunction(L, game_log);
     lua_setfield(L, -2, "log");
-    lua_setfield(L, -2, "__index");
-    lua_pushcfunction(L, set_setting);
+    game_helpers_register(L);
+    lua_pushvalue(L, -1);
+    lua_setfield(L, -3, "__index");
+    lua_pushcclosure(L, set_setting, 1);
     lua_setfield(L, -2, "__newindex");
     lua_setmetatable(L, settings);
     lua_pushvalue(L, settings);
@@ -229,7 +221,7 @@ static int run_main(lua_State *L) {
     lua_pushliteral(L, "seed");
     lua_rawget(L, settings);
     if (!lua_isnil(L, -1)) {
-        if (!read_seed(L, &game->seed))
+        if (!game_helpers_read_seed(L, -1, &game->seed))
             return luaL_error(L, "game.seed must be a nonnegative exact integer below 2^53 or an "
                                  "unsigned 64-bit decimal string");
         game->seeded = true;

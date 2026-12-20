@@ -10,7 +10,9 @@ CPPFLAGS += -Isrc
 RIGID_FLAGS = -pthread -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
 CORE := src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/builtin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_worker.c src/sim.c src/player.c src/session.c src/checkpoint.c
-APP := src/game.c src/minimap.c src/main.c src/view.c src/motion.c src/net_enet.c
+GAME := src/game.c src/game_helpers.c
+GAME_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(GAME))
+APP := $(GAME) src/minimap.c src/main.c src/view.c src/motion.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
 SOURCES := $(wildcard src/*.c tests/*.c tests/net/*.c tests/net/*.h experiments/*.c) $(HEADERS)
@@ -32,7 +34,7 @@ run: build/pixelfall ## Host or join the demo world, or pass ARGS="--solo" to pl
 build/:
 	mkdir -p $@
 
-build/pixelfall build/test-game build/coverage/game.o: CPPFLAGS += $(shell pkg-config --cflags luajit)
+build/pixelfall build/test-game $(GAME_OBJECTS): CPPFLAGS += $(shell pkg-config --cflags luajit)
 build/pixelfall build/test-game build/coverage/test-game: LDLIBS += $(shell pkg-config --libs luajit)
 
 build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
@@ -41,8 +43,8 @@ build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
 
 build/test-motion: src/motion.c
 build/test-minimap: src/minimap.c
-build/test-game: src/game.c
-build/coverage/test-game: build/coverage/game.o
+build/test-game: $(GAME)
+build/coverage/test-game: $(GAME_OBJECTS)
 
 build/test-link build/coverage/test-link: tests/net/link.c tests/net/link.h
 
@@ -93,7 +95,7 @@ COVER_TESTS := $(patsubst build/%,build/coverage/%,$(TESTS))
 build/coverage/:
 	mkdir -p $@
 
-$(COVER_OBJECTS) build/coverage/game.o: build/coverage/%.o: src/%.c $(HEADERS) Makefile | build/coverage/
+$(COVER_OBJECTS) $(GAME_OBJECTS): build/coverage/%.o: src/%.c $(HEADERS) Makefile | build/coverage/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) -O1 --coverage -fprofile-abs-path -c $< -o $@
 
 $(COVER_TESTS): build/coverage/test-%: tests/%.c $(COVER_OBJECTS)
@@ -102,7 +104,7 @@ $(COVER_TESTS): build/coverage/test-%: tests/%.c $(COVER_OBJECTS)
 coverage: $(COVER_TESTS) ## Run CPU tests with GCC and report line and branch coverage
 	rm -f build/coverage/*.gcda build/coverage/*.gcov
 	@set -e; for test in $^; do ./$$test; done
-	cd build/coverage && gcov -b -r -s "$(CURDIR)" $(notdir $(COVER_OBJECTS)) game.o
+	cd build/coverage && gcov -b -r -s "$(CURDIR)" $(notdir $(COVER_OBJECTS) $(GAME_OBJECTS))
 
 test-replay: build/test-replay ## Verify 10,000 ticks twice at different draw rates
 	PIXELFALL_LONG_TEST=1 ./$<

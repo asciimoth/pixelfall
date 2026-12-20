@@ -1484,11 +1484,13 @@ void pf_extract_view(const PfWorld *, PfRect view, PfView *out);
 [main.lua](../demo/main.lua) in a fresh LuaJIT state. It temporarily enters the
 game directory so Lua modules and ordinary file reads share one resource root.
 The global [`game` table](../LUA.md#settings) holds settings and exposes
-[`game.log`](../LUA.md#logging) through `__index`. Its `__newindex` rejects
-unknown settings and protects the log function from assignment. Pixelfall
-validates and copies the final settings, closes LuaJIT and restores the launch
-directory before starting workers, networking or playback. This keeps the
-startup script out of simulation ticks and replay state.
+[`game.log`](../LUA.md#logging) and the [startup helpers](../LUA.md#startup-helpers)
+through `__index`. Its `__newindex` rejects unknown settings and assignments to
+engine functions. The [helpers](../src/game_helpers.c) take explicit seeds and
+process images as Lua byte strings, so the script needs no session state or
+texture catalog. Pixelfall validates and copies the final settings, closes
+LuaJIT and restores the launch directory before starting workers, networking or
+playback. This keeps the startup script out of simulation ticks and replay state.
 
 **Future gameplay scripting.** After the networked prototype, let host Lua read a snapshot of tick t and emit bounded, typed commands for t+1 or later. Every simulation, including the host, consumes those commands exactly once. Restrict direct world writes. A script choosing to ignite oil emits one command. The C rules determine which adjacent cells catch fire. Store future scheduled simulation commands in shared state. Private script state belongs in a host save, outside the replica digest. UI scripts may run locally.
 
