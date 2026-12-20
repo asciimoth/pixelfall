@@ -286,6 +286,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
     uint64_t closing = 0;
     bool script = o->beam_test || s->regions;
     Stats stats = {.demo = o->demo,
+                   .hash_state = s->world.hash_state,
                    .mode = s->regions  ? "REGIONS"
                            : script    ? "BEAM TEST"
                            : o->replay ? "REPLAY"
@@ -350,14 +351,13 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
                       : script   ? session_beam_demo(s)
                                  : sample(s, net, &player, steps, NULL)))
                     return false;
-                if (!session_seal(s))
-                    return false;
-                if (!script)
-                    player.accepted = s->controls[0].accepted;
-                if (o->record && !session_save(s, file)) {
-                    perror(o->record);
+                if (!(o->record ? session_record(s, file) : session_seal(s))) {
+                    if (o->record && ferror(file))
+                        perror(o->record);
                     return false;
                 }
+                if (!script)
+                    player.accepted = s->controls[0].accepted;
                 if (net->host)
                     net_broadcast(net, s);
             }
@@ -367,7 +367,8 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
                 ejected += a.ejected;
                 landed += a.landed;
                 spills += a.spills;
-                trace = sim_mix(trace, s->world.digest);
+                if (stats.hash_state)
+                    trace = sim_mix(trace, s->world.digest);
             }
             uint64_t elapsed = SDL_GetTicksNS() - begin;
             stats.step_us = elapsed / 1000;
@@ -390,7 +391,8 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             }
             stats.slot = waiting || script || o->replay ? -1 : 0;
             stats.verified = s->verified;
-            stats.digest = s->verified_digest;
+            if (stats.hash_state)
+                stats.digest = s->world.digest;
             if (s->regions) {
                 RegionStats regions = regions_stats(s);
                 stats.frozen = regions.frozen;
@@ -426,11 +428,14 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             SDL_Delay(1);
         }
     }
-    if (s->world.rigid)
-        printf("%s trace=%016" PRIx64 " ejected=%" PRIu64 " landed=%" PRIu64 " spills=%" PRIu64
-               " builds=%" PRIu64 " collider_ms=%.3f solver_ms=%.3f\n",
-               scene, trace, ejected, landed, spills, profile.builds, profile.build_ms,
-               profile.step_ms);
+    if (s->world.rigid) {
+        printf("%s", scene);
+        if (stats.hash_state)
+            printf(" trace=%016" PRIx64, trace);
+        printf(" ejected=%" PRIu64 " landed=%" PRIu64 " spills=%" PRIu64 " builds=%" PRIu64
+               " collider_ms=%.3f solver_ms=%.3f\n",
+               ejected, landed, spills, profile.builds, profile.build_ms, profile.step_ms);
+    }
     if (costs && costs->count) {
         printf("grace_room_ticks=%" PRIu64 " grace_us=%" PRIu64 " crossings=%" PRIu64
                " loaded=%" PRIu64 " stored=%" PRIu64 " sleeping_tiles=%" PRIu64 "\n",
@@ -444,8 +449,11 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
                percentile(costs, 95), percentile(costs, 99), costs->max, costs->changed,
                costs->tested, costs->colliders, costs->ejected, costs->landed, costs->spills);
     }
-    printf("tick=%" PRIu64 " digest=%016" PRIx64 " dropped=%" PRIu64 " tx=%" PRIu64 " actions=%u\n",
-           s->verified, s->verified_digest, net->dropped, net->bytes, player.accepted);
+    printf("tick=%" PRIu64, s->verified);
+    if (stats.hash_state)
+        printf(" digest=%016" PRIx64, s->world.digest);
+    printf(" dropped=%" PRIu64 " tx=%" PRIu64 " actions=%u\n", net->dropped, net->bytes,
+           player.accepted);
     return true;
 }
 
@@ -524,7 +532,9 @@ int main(int argc, char **argv) {
     }
     // Region streams rasterize each viewer's crop separately.
     bool headless = options.headless && (!options.port || options.route);
-    if (!session_init_room(s, ROOM_SEED, headless, options.slow_chunks ? SLOW_CHUNKS : ON_DEMAND)) {
+    LoadMode mode = options.slow_chunks ? SLOW_CHUNKS : ON_DEMAND;
+    bool hash_state = options.record || options.beam_test;
+    if (!session_init_room(s, ROOM_SEED, headless, mode, hash_state)) {
         fprintf(stderr, "Cannot start map worker\n");
         goto done;
     }

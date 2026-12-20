@@ -25,7 +25,7 @@ The next milestone check is A2 on two physical Wi-Fi machines. The [B1 gate trac
 - [x] Create a small C17 build with a headless path and a temporary palette-texture viewer. Use one binary with host, join and replay modes. Keep each world in its own allocation so tests can run multiple instances.
 - [x] Split files by current need. Begin with `sim.c`, `frame.c`, `session.c`, `net_enet.c`, `view.c` and `tests/replay.c`. Add a solver adapter and a checkpoint codec when their first tests exist.
 - [x] Hard-code a 640 × 384 room, two visible player cursors, a platform, sand and water. Add place and erase tools. Use 64 × 64 tiles in a fixed array, integer updates, per-pass visited marks and a continuous world-row traversal with one worker.
-- [x] Define the frame encoder and decoder first. Write canonical byte fixtures for a no-op, simultaneous edits to the same pixel and an edit crossing four tiles. The host must step the decoded frame just as replay does.
+- [x] Define the frame encoder and decoder first. Write canonical byte fixtures for a no-op, simultaneous edits to the same pixel and an edit crossing four tiles. When recording, the host steps the decoded frame just as replay does.
 - [x] Save the seed, initial state fingerprint, frames and post-step digests. Replay 10,000 ticks twice at different display rates. Compare every tick. On mismatch, print the first tile and field.
 
 ### A2 · One host, one peer, immediately

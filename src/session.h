@@ -4,15 +4,8 @@
 #include "rigid.h"
 #include <stdio.h>
 
-enum { DELAY = 2, RECORD_BYTES = 1 + FRAME_BYTES + 8, KICK_POSE_TICKS = 8 };
+enum { DELAY = 2, KICK_POSE_TICKS = 8 };
 #define ROOM_SEED UINT64_C(57017)
-
-// A length-prefixed frame followed by its expected post-step digest.
-typedef struct {
-    uint64_t tick;
-    uint64_t map_tick; // Last accepted map completion for signed world replay.
-    uint8_t bytes[RECORD_BYTES];
-} Record;
 
 typedef struct {
     uint8_t ticks_left;
@@ -60,7 +53,7 @@ typedef struct {
     uint32_t accepted;
 } Control;
 
-// Heap allocate. Only the latest record is retained for capture.
+// Heap allocate.
 // Only verified snapshots are published, including the initial tick.
 typedef struct {
     struct Frontier *frontier;
@@ -70,9 +63,8 @@ typedef struct {
     World world;
     Snapshot views[DELAY + 1];
     TileSet pending[DELAY + 1];
-    Record record;
     Control controls[PLAYERS];
-    uint64_t verified, verified_digest, start;
+    uint64_t verified, start;
 } Session;
 
 // Refresh one local image from a completed tick. Previous may alias the
@@ -83,11 +75,11 @@ void session_capture(const World *world, Snapshot *view, const Snapshot *previou
 // Release workers, solvers, grids and sleeping chunks before resetting or freeing s.
 void session_close(Session *s);
 // Initialization defaults to ON_DEMAND. False on worker startup failure.
-bool session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode);
+bool session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode, bool hash_state);
 bool session_init(Session *s, uint64_t seed);
 // Skip image publication for local simulation and replay. Only the frame is available.
 bool session_init_headless(Session *s, uint64_t seed);
-// Publish a validated world and its completed frame. Reset capture and live controls.
+// Publish a validated world and its completed frame. Reset live controls and view history.
 void session_start(Session *s);
 // Upgrade a fresh room to the solver scene. False if the solver could not start.
 // This scene, prop placement and replay can all attach a solver.
@@ -96,7 +88,7 @@ bool session_beam(Session *s);
 bool session_beam_demo(Session *s);
 
 enum { CHECKPOINT_LIMIT = 16 * 1024 * 1024 };
-// Capture a verified tick after tick zero. Caller frees the uncompressed
+// Capture a verified tick after tick zero. Requires state hashing. Caller frees the uncompressed
 // bytes. Returns NULL and sets *size to zero on failure or size limit.
 uint8_t *session_checkpoint(const Session *s, size_t *size);
 // Restore a local checkpoint from the same build and initial room. The
@@ -105,8 +97,8 @@ bool session_join(Session *s, const uint8_t *data, size_t size);
 // Supply a valid sample at the host, with sequential action IDs per connection.
 // False for an invalid sample or out-of-order action. Retries update movement only.
 bool session_input(Session *s, int slot, Input input);
-// Seal, decode and apply one tick locally. Borrow until next step. NULL on failure.
-const Record *session_seal(Session *s);
+// Seal and apply one tick locally from the host's accepted inputs. False on failure.
+bool session_seal(Session *s);
 // Borrow until the next step. UINT64_MAX selects the latest verified view.
 const Snapshot *session_view(const Session *s, uint64_t estimate);
 
@@ -134,7 +126,9 @@ Camera session_camera(const Snapshot *view, int slot);
 // Caller owns the stream. Pass write=true for capture, false for playback.
 // Header requires a fresh session. End a capture with session_finish.
 bool session_header(Session *s, FILE *file, bool write);
-bool session_save(const Session *s, FILE *file);
+// Advance one live tick and write it to an open recording. Requires state hashing.
+// A write failure returns false after the live tick has been applied and published.
+bool session_record(Session *s, FILE *file);
 bool session_finish(FILE *file);
 // Advance one recorded tick or report a clean end through done.
 bool session_load(Session *s, FILE *file, bool *done);

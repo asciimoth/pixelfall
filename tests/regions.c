@@ -96,15 +96,15 @@ int main(void) {
     bool negative = false, crossed = false;
     for (int i = 1; i <= ROUTE_TICKS; ++i) {
         assert(regions_demo(a));
-        const Record *record = session_seal(a);
-        assert(record);
+        Frame f = {.tick = i};
+        for (int slot = 0; slot < PLAYERS; ++slot)
+            f.slots[slot] = a->controls[slot].latest;
+        assert(session_seal(a));
         regions_draw(a, crop, 3);
         const StreamView *client = stream_update(link, crop, 3, 0);
         assert(client->state.live.right == VIEW_W / TILE &&
                client->state.live.bottom == VIEW_H / TILE);
         assert(client->state.players[3].spawned);
-        Frame f;
-        assert(frame_decode(&f, record->bytes + 1, record->bytes[0]));
         assert(regions_step(b, &f, true));
         if (a->world.digest != b->world.digest) {
             fprintf(stderr, "Different at tick %d\n", i);

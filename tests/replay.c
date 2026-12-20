@@ -20,13 +20,13 @@ static void flip_byte(FILE *file, long offset) {
 // one of those replies to the next frame must still fail verification.
 static void completion_tick(Session *s) {
     FILE *file = tmpfile();
-    assert(file && session_init_room(s, ROOM_SEED, true, SLOW_CHUNKS));
+    assert(file && session_init_room(s, ROOM_SEED, true, SLOW_CHUNKS, true));
     assert(frontier_open(s) && session_header(s, file, true));
     for (int i = 0; i < 3; ++i) {
         assert(session_input(s, 0, (Input){.radius = 1}));
-        assert(session_seal(s) && session_save(s, file));
+        assert(session_record(s, file));
     }
-    assert(s->record.map_tick == 3);
+    assert(s->world.map_tick == 3);
     long progress = ftell(file) - TILES * 8 - 8;
     assert(session_finish(file));
     flip_byte(file, progress); // 3 becomes 2, still in the valid range.
@@ -110,7 +110,7 @@ int main(int argc, char **argv) {
         if (i % 100 == 5)
             assert(
                 session_input(s, 1, (Input){i % ROOM_W, SURFACE_Y + 127, CUT, 5, i / 100 + 1, 0}));
-        assert(session_seal(s) && session_save(s, file));
+        assert(session_record(s, file));
     }
     assert(session_finish(file));
     uint64_t digest = s->world.digest;
@@ -145,7 +145,7 @@ int main(int argc, char **argv) {
     assert(session_header(s, file, false));
     assert(!session_load(s, file, &done) && !done);
     assert(!session_view(s, UINT64_MAX)->frame.tick && !session_seal(s));
-    assert(!session_save(s, file));
+    assert(!session_record(s, file));
 
     // Alter the rules fingerprint, then try a truncated record.
     flip_byte(file, 4);

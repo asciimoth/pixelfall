@@ -18,7 +18,7 @@ static void step(World *w, Input in) {
 // Travel toward a bridge pier. It should be requested in advance, then
 // installed while still asleep. Unrelated tiles stay cold indefinitely.
 static void travel(World *w) {
-    assert(sim_init_room(w, ROOM_SEED, ON_DEMAND));
+    assert(sim_init_room(w, ROOM_SEED, ON_DEMAND, true));
     int x = 840, y = SURFACE_Y + 211;
     int t = sim_tile(x, y), k = sim_index(x, y);
     assert(w->activity.wait[t] == COLD && !w->cells[t][k]);
@@ -49,7 +49,7 @@ static void travel(World *w) {
 // One due tile supersedes later timers, but a previously cut hole stays open.
 // Each missing tile arrives once, including empty tiles outside the forecast.
 static void batch(World *w) {
-    assert(sim_init_room(w, ROOM_SEED, SLOW_CHUNKS));
+    assert(sim_init_room(w, ROOM_SEED, SLOW_CHUNKS, true));
     w->origin = (Origin){-24 * TILE, 5 * TILE};
     memset(w->cells, 0, sizeof w->cells);
     memset(w->wall, 0, sizeof w->wall);
@@ -83,7 +83,7 @@ static void batch(World *w) {
 // Isolate spanning props from activity. Half a boat must never appear.
 // Arrivals after a player leaves still complete, in stable order, once.
 static void props(World *w) {
-    assert(sim_init_room(w, ROOM_SEED, ON_DEMAND));
+    assert(sim_init_room(w, ROOM_SEED, ON_DEMAND, true));
     int y = SURFACE_Y + 300;
     TileSet forecast = {0};
     sim_mark(&forecast, sim_tile(1040, y));
@@ -118,7 +118,7 @@ static void props(World *w) {
 // A player can place a background box on the first half of the boat's
 // footprint before the other half arrives. The live box must win.
 static void occupied_boat(World *w) {
-    assert(sim_init_room(w, ROOM_SEED, ON_DEMAND));
+    assert(sim_init_room(w, ROOM_SEED, ON_DEMAND, true));
     int y = SURFACE_Y + 300;
     TileSet forecast = {0};
     sim_mark(&forecast, sim_tile(1040, y));
@@ -138,7 +138,7 @@ static void occupied_boat(World *w) {
 // Exercise both recovery paths and obstruct a generated prop with an avatar.
 // No damage or buried collision pixels, even with a partial subcell at the edge.
 static void teleport(World *w) {
-    assert(sim_init_room(w, ROOM_SEED, ON_DEMAND));
+    assert(sim_init_room(w, ROOM_SEED, ON_DEMAND, true));
     w->players[0] = hover(2520, SURFACE_Y + 306);
     w->players[1] = hover(1650, 975);
     w->players[1].x++;
@@ -173,7 +173,7 @@ static void teleport(World *w) {
 // The last grain at the lip of an empty tile must be reconsidered on
 // arrival, even if that tile doesn't import a single material pixel.
 static void seam(World *w) {
-    assert(sim_init_room(w, ROOM_SEED, SLOW_CHUNKS));
+    assert(sim_init_room(w, ROOM_SEED, SLOW_CHUNKS, true));
     int x = 300, y = SURFACE_Y + 192, t = sim_tile(x, y);
     sim_write(w, x, y - 1, GRAIN);
     assert(rigid_open(w) && rigid_add(w, 270, y - 10, 8, 8, 2, 0));
@@ -197,7 +197,7 @@ static void slow(Session *s, Session *peer) {
     FILE *file = tmpfile();
     TestStream *link = calloc(1, sizeof *link);
     assert(file && link);
-    assert(session_init_room(s, ROOM_SEED, false, SLOW_CHUNKS));
+    assert(session_init_room(s, ROOM_SEED, false, SLOW_CHUNKS, true));
     assert(session_init_headless(peer, ROOM_SEED));
     assert(session_header(s, file, true));
     World *w = &s->world;
@@ -212,7 +212,7 @@ static void slow(Session *s, Session *peer) {
             in = (Input){350, SURFACE_Y + 180, SPAWN_BOX, 8, 3, MOVE_DOWN};
         assert(session_input(s, 0, in));
         memcpy(peer->controls, s->controls, sizeof s->controls);
-        assert(session_seal(s) && session_save(s, file));
+        assert(session_record(s, file));
         if (i == 1) {
             assert(w->activity.remaining[t] && !rigid_stats(w).bodies);
             assert(w->activity.wait[t] == 1 && w->activity.wait[t + 1] == 1);

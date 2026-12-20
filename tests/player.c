@@ -369,7 +369,7 @@ static void flight(Session *s) {
             in = toggle;
             in.action = 2;
         }
-        assert(session_input(s, 0, in) && session_seal(s) && session_save(s, file));
+        assert(session_input(s, 0, in) && session_record(s, file));
         stream_check(link, s, 0);
         assert(p->flying == (t < 90) && !p->swimming);
         if (t <= 4)

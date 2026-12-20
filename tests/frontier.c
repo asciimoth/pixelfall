@@ -89,9 +89,9 @@ static void reactions(World *w) {
         for (int i = 0; i < 12; ++i) {
             assert(sim_step(w, &(Frame){.tick = i + 1}, false));
             if (offset == 1)
-                reference[i] = w->tiles[t].hash;
+                reference[i] = w->tile_hashes[t];
             else
-                assert(reference[i] == w->tiles[t].hash);
+                assert(reference[i] == w->tile_hashes[t]);
         }
     }
 }
@@ -272,7 +272,7 @@ static void split_boat(Session *s) {
 }
 
 static void split_map(Session *s, TestStream *link) {
-    assert(session_init_room(s, ROOM_SEED, false, SLOW_CHUNKS));
+    assert(session_init_room(s, ROOM_SEED, false, SLOW_CHUNKS, false));
     assert(frontier_open(s));
     World *host = &s->world;
     // Three players fit on the host's map but occupy two solver grids.
@@ -292,6 +292,7 @@ static void split_map(Session *s, TestStream *link) {
         assert(map.slots == 7);
         for (int i = 0; i < 3; ++i) {
             World *w = frontier_world(s, i);
+            assert(!w->hash_state && !w->digest);
             assert(map.centers[i].x == x_at(w, i) + PLAYER_W / 2 + 20 * TILE);
             assert(map.centers[i].y == y_at(w, i) + PLAYER_H / 2 + 3 * TILE);
             int t = sim_tile(map.centers[i].x, map.centers[i].y);
@@ -623,8 +624,7 @@ static void replay(Session *s) {
         if (i == 390)
             fly = (Input){-240, -120, BUILD_ROCK, 2, 2, MOVE_UP | WALK_LEFT};
         assert(session_input(s, 1, (Input){.radius = 1}));
-        step(s, 0, fly);
-        assert(session_save(s, file));
+        assert(session_input(s, 0, fly) && session_record(s, file));
     }
     World *w = &s->world;
     assert(frontier_world(s, 1) != w);
@@ -632,8 +632,7 @@ static void replay(Session *s) {
     assert(sim_at(w, -240 - w->origin.x, -120 - w->origin.y) == ROCK);
     assert(session_input(s, 1, (Input){.radius = 1}));
     Input home = {-240, -120, RETURN_TO_SPAWN, 1, 3, HIDE_CURSOR};
-    step(s, 0, home);
-    assert(session_save(s, file));
+    assert(session_input(s, 0, home) && session_record(s, file));
     assert(frontier_world(s, 1) == w);
     Origin spawn = sim_spawn_center(0);
     assert(x_at(w, 0) == spawn.x - PLAYER_W / 2);
@@ -643,8 +642,7 @@ static void replay(Session *s) {
     // A retried key press carries new movement without teleporting again.
     home.controls |= MOVE_UP;
     for (int i = 0; i < LOAD_TICKS + 2; ++i) {
-        step(s, 0, home);
-        assert(session_save(s, file));
+        assert(session_input(s, 0, home) && session_record(s, file));
     }
     assert(y_at(w, 0) < spawn.y - PLAYER_H / 2);
     assert(session_finish(file));

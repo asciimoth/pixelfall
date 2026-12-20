@@ -57,9 +57,10 @@ subsystem when its first caller and test need it.
 Follow the [architecture](docs/pixelfall-architecture.md) as these features
 land. Keep the standalone probe separate from the engine.
 
-- Have the host and replay consume the same decoded frame once per 60 Hz tick.
-  Record empty frames explicitly. Compare each streamed view with the host's
-  visible layers at the same tick. Keep the last confirmed view during a stall.
+- Step one accepted frame per 60 Hz tick. When recording, step the same decoded
+  frame that replay reads and record empty frames explicitly. Compare each
+  streamed view with the host's visible layers at the same tick. Keep the last
+  confirmed view during a stall.
 - Encode fixed-width fields in little-endian order. Validate lengths, IDs,
   and tick ranges before applying edits. Hash canonical fields in stable
   order. Exclude pointers, struct padding, and presentation state.

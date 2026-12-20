@@ -362,7 +362,8 @@ static bool arrange(Session *s, const Frame *frame) {
         changed |= move[i];
     }
     if (changed) {
-        f->history = sim_mix(f->history, s->world.digest);
+        if (s->world.hash_state)
+            f->history = sim_mix(f->history, s->world.digest);
         for (int i = 0; i < f->count; ++i)
             if (move[i] && !freeze(f, f->windows[i].world))
                 return false;
@@ -377,6 +378,7 @@ static bool arrange(Session *s, const Frame *frame) {
                 return false;
             grid->world->seed = s->world.seed;
             grid->world->tick = s->world.tick;
+            grid->world->hash_state = s->world.hash_state;
             grid->world->activity.mode = s->world.activity.mode;
             grid->world->activity.limited = true;
         }
@@ -503,6 +505,8 @@ bool frontier_step(Session *s, const Frame *frame, uint64_t through, bool poll) 
     }
     if (!rigid_limit_tmp(worlds, f->count, sim_mix(s->world.seed, frame->tick)))
         return false;
+    if (!s->world.hash_state)
+        return true;
     // A completion can update only the sleeping table, or just advance a
     // delayed load. Verify its timing even when every visible tile agrees.
     uint64_t digest = sim_mix(f->history, s->world.map_tick);

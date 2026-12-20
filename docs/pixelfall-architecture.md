@@ -87,6 +87,9 @@ Two later changes are especially useful. [PR 507](https://github.com/IntQuant/no
 start at the same verified state and execute each sealed frame once in order.
 The digest detects a violation with high probability. A network viewer may
 skip intermediate ticks because it receives the resulting visible state.
+Normal play applies the accepted inputs directly. Recording encodes and decodes
+the frame before stepping, and playback checks the resulting digest. Scripted
+beam and region traces also compute digests for diagnostics.
 
 ## 3. What the probe measured
 

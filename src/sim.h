@@ -108,7 +108,6 @@ static inline int sim_index(int x, int y) {
 
 _Static_assert(TILE *TILE <= UINT16_MAX, "tile counters must hold a full tile");
 typedef struct {
-    uint64_t hash;
     uint16_t mobile, smoke, hot, wood, fuses;
     uint16_t liquids[OIL - WATER + 1];
     bool dirty;
@@ -175,9 +174,11 @@ typedef struct {
     Player players[PLAYERS];
     uint64_t seed, tick, digest;
     TileInfo tiles[TILES];
+    uint64_t tile_hashes[TILES]; // Cached only while state hashing is enabled.
     CellRows rows;
     int active;
     Activity activity;
+    bool hash_state;
     bool endless;
     Origin origin;             // Signed cell at the top left of this local simulation grid.
     unsigned resolved_props;   // Built-in placements already tried in this endless world.
@@ -252,7 +253,7 @@ void sim_ignite_fuel(World *w, int x, int y);
 void sim_crater(World *w, int x, int y);
 // Best-effort mark at a blood collision. Ignore out-of-room hits and excess contacts.
 void sim_stain(World *w, int x, int y);
-// Refresh the tick digest after scene setup or a restore. Full recomputes every tile.
+// Publish dirty tiles and refresh activity counts. When hashing state, full rehashes every tile.
 void sim_commit(World *w, bool full);
 
 static inline uint64_t sim_mix(uint64_t hash, uint64_t word) {
@@ -275,8 +276,9 @@ Origin sim_spawn_center(int slot);
 void sim_spawn(World *world, int slot, bool station);
 // Load a guarded starting area from the separate room map, or the full terrain
 // without map props (RESIDENT) for isolated grid experiments.
+// Enable state hashing for recordings, checkpoints and verification.
 // False if the map worker cannot start. Release resources with sim_close before reuse.
-bool sim_init_room(World *world, uint64_t seed, LoadMode mode);
+bool sim_init_room(World *world, uint64_t seed, LoadMode mode, bool hash_state);
 void sim_close(World *world);
 void sim_init(World *world, uint64_t seed);
 // Bounded starting room for the independent region traces.

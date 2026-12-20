@@ -1478,9 +1478,13 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
                                       left, left + VIEW_W - 1, world_top, world_top + VIEW_H - 1);
             return SDL_RenderPresent(r);
         }
-        SDL_RenderDebugTextFormat(r, 8, top + 4,
-                                  "VERIFIED %" PRIu64 "  VIEW %" PRIu64 "  HASH %016" PRIx64,
-                                  stats->verified, s->frame.tick, stats->digest);
+        if (stats->hash_state)
+            SDL_RenderDebugTextFormat(r, 8, top + 4,
+                                      "VERIFIED %" PRIu64 "  VIEW %" PRIu64 "  HASH %016" PRIx64,
+                                      stats->verified, s->frame.tick, stats->digest);
+        else
+            SDL_RenderDebugTextFormat(r, 8, top + 4, "TICK %" PRIu64 "  VIEW %" PRIu64,
+                                      stats->verified, s->frame.tick);
         SDL_RenderDebugTextFormat(
             r, 8, top + 17, "ACTIVE CELLS %d  STEP %u us  RTT %u ms  TX %" PRIu64 " B/s",
             s->full->active_cells, stats->step_us, stats->rtt, stats->bytes_sec);

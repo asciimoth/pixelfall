@@ -174,7 +174,7 @@ size_t rigid_checkpoint_size(const World *w);
 bool rigid_encode(const World *w, uint8_t *data, size_t size);
 bool rigid_decode(World *w, const uint8_t *data, size_t size);
 
-// Trusted local tick boundary only. Restore into the same live solver.
+// Trusted local tick boundary with state hashing enabled. Restore into the same live solver.
 // Caller owns the returned image and releases it with free. On failure stop.
 typedef struct RigidSave RigidSave;
 RigidSave *rigid_save(const World *w);

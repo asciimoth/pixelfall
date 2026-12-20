@@ -17,7 +17,7 @@ static int compare(const void *a, const void *b) {
 // Impact bursts exercise displacement and retries that a steady pour misses.
 static bool pool(Session *s, uint8_t liquid, int width, int depth, int rows) {
     enum { LEFT = 200, SURFACE = 300, SIZE = 16, TICKS = 180 };
-    session_init_room(s, ROOM_SEED, false, RESIDENT);
+    session_init_room(s, ROOM_SEED, false, RESIDENT, true);
     World *w = &s->world;
     memset(w->cells, AIR, CELLS);
     for (int y = 1; y <= SURFACE + depth; ++y)

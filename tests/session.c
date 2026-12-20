@@ -24,14 +24,32 @@ static void retry_movement(Session *host, TestStream *peer) {
     }
 }
 
+static void recording_write_failure(Session *s) {
+    assert(session_init(s, ROOM_SEED));
+    FILE *file = fopen("/dev/null", "rb");
+    assert(file);
+    Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
+    assert(session_input(s, 0, toggle));
+    assert(!session_record(s, file));
+    int write_failed = ferror(file);
+    assert(write_failed);
+    assert(s->verified == 1 && s->controls[0].accepted == 1);
+    assert(session_input(s, 0, toggle) && session_seal(s));
+    const Snapshot *view = session_view(s, UINT64_MAX);
+    assert(view->frame.tick == 2 && !view->frame.slots[0].action && view->players[0].flying);
+    fclose(file);
+    session_close(s);
+}
+
 int main(void) {
     Session *host = malloc(sizeof *host);
     TestStream *peer = calloc(1, sizeof *peer);
     assert(host && peer);
+    recording_write_failure(host);
     retry_movement(host, peer);
     session_close(host);
     memset(peer, 0, sizeof *peer);
-    assert(session_init(host, ROOM_SEED));
+    assert(session_init_room(host, ROOM_SEED, false, ON_DEMAND, false));
     Input cut = {260, SURFACE_Y + 128, CUT, 1, 1, 0};
     assert(!session_input(host, -1, cut));
     assert(!session_input(host, PLAYERS, cut));
@@ -41,13 +59,12 @@ int main(void) {
     assert(session_input(host, 1, (Input){64, 10, POUR_WATER, 1, 0, 0}));
     assert(!session_input(host, 2, (Input){64, 10, CUT, 1, 4, 0}));
     for (int i = 1; i <= 6; ++i) {
-        const Record *r = session_seal(host);
-        assert(r && session_input(host, 0, cut));
-        Frame f;
-        assert(frame_decode(&f, r->bytes + 1, r->bytes[0]));
-        assert(f.slots[0].action == (i == 1));
-        assert(f.slots[1].tool == (i <= 3 ? POUR_WATER : IDLE));
-        assert(f.slots[1].radius == (i <= 3 ? 1 : 0));
+        assert(session_seal(host) && session_input(host, 0, cut));
+        const Frame *f = &session_view(host, UINT64_MAX)->frame;
+        assert(!host->world.digest && !host->world.tile_hashes[sim_tile(cut.x, cut.y)]);
+        assert(f->slots[0].action == (i == 1));
+        assert(f->slots[1].tool == (i <= 3 ? POUR_WATER : IDLE));
+        assert(f->slots[1].radius == (i <= 3 ? 1 : 0));
         if (i != 4)
             stream_check(peer, host, 1);
         else

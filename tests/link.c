@@ -12,7 +12,7 @@ static void painted_room(void) {
     TestStream *peer = calloc(1, sizeof *peer);
     Snapshot *reference = malloc(sizeof *reference);
     assert(host && peer && reference);
-    assert(session_init_room(host, ROOM_SEED, false, RESIDENT));
+    assert(session_init_room(host, ROOM_SEED, false, RESIDENT, true));
     World *w = &host->world;
     memset(w->cells, AIR, CELLS);
     assert(sim_restore(w, ROOM_SEED, 0));

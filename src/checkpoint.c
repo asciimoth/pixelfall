@@ -85,7 +85,7 @@ static const uint8_t *read_grid(Grid *grid, const uint8_t *masks, const uint8_t 
 
 uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size) {
     *size = 0;
-    if (w->endless)
+    if (w->endless || !w->hash_state)
         return NULL;
     Frame completed = {.tick = w->tick};
     memcpy(completed.slots, w->previous, sizeof completed.slots);

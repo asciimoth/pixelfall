@@ -57,7 +57,7 @@ static uint64_t hash_transfers(uint64_t hash, Transfers a) {
     return sim_mix(sim_mix(sim_mix(hash, a.ejected), a.landed), a.spills);
 }
 
-void sim_commit(World *w, bool full) {
+static uint64_t hash_activity(const World *w) {
     uint64_t hash = sim_mix(sim_mix(sim_fingerprint(), w->seed), w->tick);
     if (w->endless)
         hash = sim_mix(hash, w->resolved_props);
@@ -66,27 +66,38 @@ void sim_commit(World *w, bool full) {
         for (int i = 0; i < TILES; ++i)
             hash = sim_mix(hash, w->activity.remaining[i] | (unsigned)w->activity.wait[i] << 8);
     }
+    return hash;
+}
+
+void sim_commit(World *w, bool full) {
+    bool hash_state = w->hash_state;
+    uint64_t hash = hash_state ? hash_activity(w) : 0;
     w->active = 0;
     for (int i = 0; i < TILES; ++i) {
         TileInfo *tile = &w->tiles[i];
         if (tile->dirty || full) {
-            uint64_t h = UINT64_C(14695981039346656037);
-            for (int j = 0; j < TILE * TILE; j += 8) {
-                uint64_t word;
-                memcpy(&word, &w->cells[i][j], 8);
+            if (hash_state) {
+                uint64_t h = UINT64_C(14695981039346656037);
+                for (int j = 0; j < TILE * TILE; j += 8) {
+                    uint64_t word;
+                    memcpy(&word, &w->cells[i][j], 8);
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-                word = __builtin_bswap64(word);
+                    word = __builtin_bswap64(word);
 #endif
-                h = sim_mix(h, word);
+                    h = sim_mix(h, word);
+                }
+                w->tile_hashes[i] = h;
             }
             sim_mark(&w->redraw, i);
-            tile->hash = h;
             tile->dirty = false;
         }
-        hash = sim_mix(hash, tile->hash);
+        if (hash_state)
+            hash = sim_mix(hash, w->tile_hashes[i]);
         if (!w->activity.limited || w->activity.remaining[i])
             w->active += tile->mobile + tile->hot + tile->fuses;
     }
+    if (!hash_state)
+        return;
     for (int i = 0; i < PLAYERS; ++i)
         hash = player_hash(hash, &w->players[i]);
     if (w->rigid) {
@@ -165,6 +176,7 @@ bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
         if (activity.remaining[i] > (activity.limited ? GRACE + 1 : 0) ||
             (activity.wait[i] && activity.mode == RESIDENT))
             return false;
+    w->hash_state = true;
     w->endless = false;
     w->map = NULL;
     w->map_tick = 0;
@@ -311,9 +323,10 @@ void sim_close(World *w) {
     rigid_close(w);
 }
 
-static bool init(World *w, uint64_t seed, LoadMode mode, bool station) {
+static bool init(World *w, uint64_t seed, LoadMode mode, bool station, bool hash_state) {
     memset(w, 0, offsetof(World, component));
     w->seed = seed;
+    w->hash_state = hash_state;
     w->activity.limited = !station;
     w->activity.mode = mode;
     if (!map_start(w, station))
@@ -329,15 +342,15 @@ static bool init(World *w, uint64_t seed, LoadMode mode, bool station) {
 }
 
 void sim_init_station(World *w, uint64_t seed) {
-    init(w, seed, RESIDENT, true);
+    init(w, seed, RESIDENT, true, true);
 }
 
-bool sim_init_room(World *w, uint64_t seed, LoadMode mode) {
-    return init(w, seed, mode, false);
+bool sim_init_room(World *w, uint64_t seed, LoadMode mode, bool hash_state) {
+    return init(w, seed, mode, false, hash_state);
 }
 
 void sim_init(World *w, uint64_t seed) {
-    sim_init_room(w, seed, RESIDENT);
+    sim_init_room(w, seed, RESIDENT, true);
 }
 
 static bool paint_surface(World *w, int x, int y, uint8_t texel) {

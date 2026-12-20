@@ -977,7 +977,6 @@ static void clear_map(Rigid *r) {
     for (int i = 0; i < r->used; ++i)
         r->map[r->touched[i]] = 0;
     r->used = 0;
-    r->stats.coverage = 0;
 }
 
 // Sample the liquid before removing any of it. A gap left by the previous
@@ -1112,7 +1111,6 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
                 r->map[pos] = code;
                 sim_mark(&w->prop_tiles, sim_tile(x, y));
                 r->touched[r->used++] = pos;
-                r->stats.coverage = sim_mix(sim_mix(r->stats.coverage, pos), r->map[pos]);
             }
         }
 }
@@ -2198,11 +2196,38 @@ static int contact_pixel(const Piece *p, b2Vec2 offset) {
     return best;
 }
 
+static void hash_contact(RigidStats *out, unsigned piece, const b2ContactData *contact) {
+    const b2Manifold *m = &contact->manifold;
+    uint64_t h = sim_mix(out->contacts, piece);
+    h = sim_mix(h, shape_key(contact->shapeIdA));
+    h = sim_mix(h, shape_key(contact->shapeIdB));
+    h = sim_mix(h, bits(m->normal.x));
+    h = sim_mix(h, bits(m->normal.y));
+    h = sim_mix(h, m->pointCount);
+    for (int k = 0; k < m->pointCount; ++k) {
+        const b2ManifoldPoint *pt = &m->points[k];
+        h = sim_mix(h, pt->id);
+        h = sim_mix(h, bits(pt->separation));
+        h = sim_mix(h, bits(pt->anchorA.x));
+        h = sim_mix(h, bits(pt->anchorA.y));
+        h = sim_mix(h, bits(pt->anchorB.x));
+        h = sim_mix(h, bits(pt->anchorB.y));
+        out->impulses = sim_mix(out->impulses, bits(pt->normalImpulse));
+        out->impulses = sim_mix(out->impulses, bits(pt->tangentImpulse));
+        out->impulses = sim_mix(out->impulses, bits(pt->totalNormalImpulse));
+    }
+    out->points += m->pointCount;
+    out->contacts = h;
+}
+
 static bool contacts(World *w, bool collect_hits) {
     Rigid *r = w->rigid;
     RigidStats *out = &r->stats;
-    out->contacts = out->impulses = 0;
-    out->points = 0;
+    bool hash_state = w->hash_state;
+    if (hash_state) {
+        out->contacts = out->impulses = 0;
+        out->points = 0;
+    }
     for (int i = 0; i < r->state.count; ++i) {
         Piece *p = r->pieces[i];
         if (!b2Body_IsEnabled(p->body))
@@ -2211,37 +2236,27 @@ static bool contacts(World *w, bool collect_hits) {
             fprintf(stderr, "Rigid piece %u exceeded %d contact candidates\n", p->id, CONTACTS);
             return false;
         }
+        if (!collect_hits && !hash_state)
+            continue;
         int n = b2Body_GetContactData(p->body, r->contacts, CONTACTS);
         for (int j = 0; j < n; ++j) {
             const b2ContactData *c = &r->contacts[j];
+            if (hash_state)
+                hash_contact(out, p->id, c);
+            if (!collect_hits)
+                continue;
             const b2Manifold *m = &c->manifold;
             bool first = B2_ID_EQUALS(p->body, b2Shape_GetBody(c->shapeIdA));
             b2BodyId other = b2Shape_GetBody(first ? c->shapeIdB : c->shapeIdA);
             int slot = 0;
             while (slot < PLAYERS && !B2_ID_EQUALS(other, r->state.players[slot]))
                 ++slot;
-            uint64_t h = sim_mix(out->contacts, p->id);
-            h = sim_mix(h, shape_key(c->shapeIdA));
-            h = sim_mix(h, shape_key(c->shapeIdB));
-            h = sim_mix(h, bits(m->normal.x));
-            h = sim_mix(h, bits(m->normal.y));
-            h = sim_mix(h, m->pointCount);
             for (int k = 0; k < m->pointCount; ++k) {
                 const b2ManifoldPoint *pt = &m->points[k];
-                h = sim_mix(h, pt->id);
-                h = sim_mix(h, bits(pt->separation));
-                h = sim_mix(h, bits(pt->anchorA.x));
-                h = sim_mix(h, bits(pt->anchorA.y));
-                h = sim_mix(h, bits(pt->anchorB.x));
-                h = sim_mix(h, bits(pt->anchorB.y));
-                out->impulses = sim_mix(out->impulses, bits(pt->normalImpulse));
-                out->impulses = sim_mix(out->impulses, bits(pt->tangentImpulse));
-                out->impulses = sim_mix(out->impulses, bits(pt->totalNormalImpulse));
-                ++out->points;
                 // Only new contacts can strike. A drag can sustain a large
                 // impulse against the same wall. Keep the strongest point
                 // across fixtures so a flat face loses just one pixel.
-                if (!collect_hits || pt->totalNormalImpulse <= p->strikes[slot].impulse)
+                if (pt->totalNormalImpulse <= p->strikes[slot].impulse)
                     continue;
                 b2Vec2 anchor = first ? pt->anchorA : pt->anchorB;
                 bool landing = slot < PLAYERS && B2_ID_EQUALS(p->body, r->landings[slot]);
@@ -2257,7 +2272,6 @@ static bool contacts(World *w, bool collect_hits) {
                 p->strikes[slot].impulse = pt->totalNormalImpulse;
                 p->strikes[slot].pixel = contact_pixel(p, anchor);
             }
-            out->contacts = h;
         }
     }
     return true;
@@ -3200,6 +3214,12 @@ RigidStats rigid_stats(const World *w) {
     const State *s = &r->state;
     RigidStats stats = r->stats;
     stats.solver = b2World_GetStateHash(r->solver);
+    // The touched list preserves the raster order, and each position is assigned once.
+    stats.coverage = 0;
+    for (int i = 0; i < r->used; ++i) {
+        int pos = r->touched[i];
+        stats.coverage = sim_mix(sim_mix(stats.coverage, pos), r->map[pos]);
+    }
     // Prop diagnostics exclude characters, which have no material masks.
     stats.awake = 0;
     stats.bodies = s->count;
@@ -3293,7 +3313,7 @@ struct RigidSave {
 
 RigidSave *rigid_save(const World *w) {
     const Rigid *r = w->rigid;
-    if (!r)
+    if (!r || !w->hash_state)
         return NULL;
     int bytes = b2World_GetSnapshot(r->solver, NULL, 0);
     if (bytes <= 0 || (size_t)bytes > SIZE_MAX - sizeof(RigidSave))

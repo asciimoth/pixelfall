@@ -291,9 +291,9 @@ grep -Eq 'actions=[1-9][0-9]*$' build/late-prop.log
 late=
 grep -q 'actions=4$' "$log"
 grep -q 'actions=19$' build/join.log
-grep -q '^room trace=' "$log"
+grep -q '^room ejected=' "$log"
 grep -Eq '^Joined as player 3 at tick [1-9]' build/late-prop.log
-result=$(awk '/^tick=/ { print $1 }' "$log")
+result=$(awk '/^tick=[0-9]+ dropped=/ { print $1 }' "$log")
 test -n "$result"
 for client in build/join.log build/late-prop.log; do
     grep -Eq "^$result stream rx=[1-9]" "$client"

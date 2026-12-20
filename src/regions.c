@@ -173,6 +173,7 @@ static Page *allocate(Regions *r, Position tile, uint64_t seed, bool room) {
         return NULL;
     if (!room) {
         // A catch basin below a drain.
+        w->hash_state = true;
         for (int y = 0; y < STATION_H; ++y)
             sim_write(w, STATION_W, y, ROCK);
         w->seed = key_hash(seed, key);
@@ -256,6 +257,7 @@ bool regions_open(Session *s, Route route) {
     sim_close(&s->world);
     memset(&s->world, 0, offsetof(World, component));
     s->world.seed = seed;
+    s->world.hash_state = true;
     for (int x = 0; x < -2 * BRIDGE_LEFT; ++x)
         sim_write(&s->world, x, WALKWAY, ROCK);
     commit(s);

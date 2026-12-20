@@ -68,8 +68,7 @@ int main(void) {
                 in = (Input){i ? 380 : 260, SURFACE_Y + 127, CUT, 4, 1, MOVE_DOWN};
             assert(session_input(host, i, in));
         }
-        const Record *r = session_seal(host);
-        assert(r && session_save(host, file));
+        assert(session_record(host, file));
         stream_check(link, host, 1);
         trace[t] = observe(host);
         if (trace[t].released >= 0 && !release)

@@ -39,7 +39,6 @@ void session_capture(const World *w, Snapshot *v, const Snapshot *previous, Tile
 
 static void publish(Session *s, const Input slots[PLAYERS]) {
     uint64_t tick = s->world.tick;
-    s->verified_digest = s->world.digest;
     int slot = tick % (DELAY + 1);
     Snapshot *v = &s->views[slot];
     if (s->headless) {
@@ -72,7 +71,6 @@ static void publish(Session *s, const Input slots[PLAYERS]) {
 
 void session_start(Session *s) {
     s->start = s->world.tick;
-    s->record.tick = 0;
     memset(s->controls, 0, sizeof s->controls);
     // A checkpoint of this view must carry the same stroke origins as the world.
     publish(s, s->world.previous);
@@ -84,23 +82,23 @@ void session_close(Session *s) {
     sim_close(&s->world);
 }
 
-bool session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode) {
+bool session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode, bool hash_state) {
     s->headless = headless;
     s->poll_map = false;
     s->frontier = NULL;
     s->regions = NULL;
-    if (!sim_init_room(&s->world, seed, mode))
+    if (!sim_init_room(&s->world, seed, mode, hash_state))
         return false;
     session_start(s);
     return true;
 }
 
 bool session_init(Session *s, uint64_t seed) {
-    return session_init_room(s, seed, false, ON_DEMAND);
+    return session_init_room(s, seed, false, ON_DEMAND, true);
 }
 
 bool session_init_headless(Session *s, uint64_t seed) {
-    return session_init_room(s, seed, true, ON_DEMAND);
+    return session_init_room(s, seed, true, ON_DEMAND, true);
 }
 
 bool session_beam(Session *s) {
@@ -264,66 +262,51 @@ bool session_input(Session *s, int slot, Input input) {
     return true;
 }
 
-// Only replay supplies expected tile hashes and a digest. Verify both before publishing.
-static bool advance(Session *s, Record *record, const uint8_t hashes[TILES * 8]) {
-    Frame f;
-    uint8_t *data = record->bytes;
-    if (!frame_decode(&f, data + 1, data[0]))
-        return false;
-    bool ok;
+static bool advance(Session *s, const Frame *frame, uint64_t map_tick, bool poll) {
     if (s->regions)
-        ok = regions_step(s, &f, false);
-    else if (s->frontier)
-        ok = frontier_step(s, &f, hashes ? record->map_tick : f.tick, !hashes && s->poll_map);
-    else
-        ok = sim_step(&s->world, &f, false);
-    if (!ok)
-        return false;
-    uint8_t *hash = data + 1 + data[0];
-    if (!hashes) {
-        record->map_tick = s->world.map_tick;
-        frame_put(hash, s->world.digest, 8);
-    } else {
-        for (int i = 0; i < TILES; ++i) {
-            if (s->world.tiles[i].hash != frame_get(hashes + i * 8, 8)) {
-                fprintf(stderr,
-                        "First differing tile (%d,%d), material/lifetime at tick %" PRIu64 "\n",
-                        i % COLS, i / COLS, s->world.tick);
-                return false;
-            }
-        }
-        uint64_t expected = frame_get(hash, 8);
-        if (expected != s->world.digest) {
-            fprintf(stderr,
-                    "Digest mismatch at tick %" PRIu64 " expected %016" PRIx64 " got %016" PRIx64
-                    "\n",
-                    f.tick, expected, s->world.digest);
-            fprintf(stderr, "Sealed frame ");
-            for (unsigned i = 1; i <= data[0]; ++i)
-                fprintf(stderr, "%02x", data[i]);
-            fputc('\n', stderr);
-            return false;
-        }
-    }
-    publish(s, f.slots);
-    return true;
+        return regions_step(s, frame, false);
+    if (s->frontier)
+        return frontier_step(s, frame, map_tick, poll);
+    return sim_step(&s->world, frame, false);
 }
 
-const Record *session_seal(Session *s) {
+enum { RECORD_BYTES = 1 + FRAME_BYTES + 8 };
+
+static bool write_record(const Session *s, uint8_t data[RECORD_BYTES], FILE *file) {
+    frame_put(data + 1 + data[0], s->world.digest, 8);
+    size_t n = data[0] + 9;
+    if (fwrite(data, 1, n, file) != n)
+        return false;
+    if (s->frontier) {
+        uint8_t progress[8];
+        frame_put(progress, s->world.map_tick, 8);
+        if (fwrite(progress, 1, sizeof progress, file) != sizeof progress)
+            return false;
+    }
+    uint8_t hashes[TILES * 8];
+    for (int i = 0; i < TILES; ++i)
+        frame_put(hashes + i * 8, s->world.tile_hashes[i], 8);
+    return fwrite(hashes, 1, sizeof hashes, file) == sizeof hashes;
+}
+
+static bool seal(Session *s, uint8_t data[RECORD_BYTES]) {
     if (s->verified != s->world.tick || s->world.tick == UINT64_MAX)
-        return NULL;
-    Frame f = {.tick = s->world.tick + 1};
+        return false;
+    Frame frame = {.tick = s->world.tick + 1};
     for (int i = 0; i < PLAYERS; ++i) {
         Control *c = &s->controls[i];
         if (s->world.tick - c->sampled > 2)
             c->latest = (Input){0};
-        f.slots[i] = c->latest;
+        frame.slots[i] = c->latest;
     }
-    Record *r = &s->record;
-    r->tick = f.tick;
-    r->bytes[0] = frame_encode(r->bytes + 1, FRAME_BYTES, &f);
-    if (!r->bytes[0] || !advance(s, r, NULL))
-        return NULL;
+    if (data) {
+        data[0] = frame_encode(data + 1, FRAME_BYTES, &frame);
+        if (!data[0] || !frame_decode(&frame, data + 1, data[0]))
+            return false;
+    }
+    if (!advance(s, &frame, frame.tick, s->poll_map))
+        return false;
+    publish(s, frame.slots);
     // A keyboard action can interrupt a drag for one frame. Resume it only
     // if the anchor survived all players' edits and the ensuing fracture.
     for (int i = 0; i < PLAYERS; ++i) {
@@ -341,7 +324,17 @@ const Record *session_seal(Session *s) {
                 c->latest.tool = IDLE;
         }
     }
-    return r;
+    return true;
+}
+
+bool session_seal(Session *s) {
+    return seal(s, NULL);
+}
+
+bool session_record(Session *s, FILE *file) {
+    uint8_t data[RECORD_BYTES];
+    return file && s->world.hash_state && !s->regions && seal(s, data) &&
+           write_record(s, data, file);
 }
 
 uint8_t *session_checkpoint(const Session *s, size_t *size) {
@@ -377,44 +370,27 @@ bool session_header(Session *s, FILE *file, bool write) {
         return false;
     uint8_t header[28];
     if (write) {
+        if (!s->world.hash_state || s->world.tick)
+            return false;
         memcpy(header, "PFR", 3);
         // Bit 7 selects signed world coordinates, bit 0 the beam, bits 1-6 the load schedule.
         header[3] = 2 * s->world.activity.mode + (s->world.rigid != NULL) + (s->frontier ? 128 : 0);
         frame_put(header + 4, sim_fingerprint(), 8);
         frame_put(header + 12, s->world.seed, 8);
         frame_put(header + 20, s->world.digest, 8);
-        return !s->world.tick && fwrite(header, 1, sizeof header, file) == sizeof header;
+        return fwrite(header, 1, sizeof header, file) == sizeof header;
     }
     if (fread(header, 1, sizeof header, file) != sizeof header || memcmp(header, "PFR", 3) ||
         (header[3] & 127) / 2 > SLOW_CHUNKS || frame_get(header + 4, 8) != sim_fingerprint())
         return false;
     session_close(s);
-    if (!session_init_room(s, frame_get(header + 12, 8), s->headless, (header[3] & 127) / 2))
+    if (!session_init_room(s, frame_get(header + 12, 8), s->headless, (header[3] & 127) / 2, true))
         return false;
     if ((header[3] & 1) && !session_beam(s))
         return false;
     if ((header[3] & 128) && !frontier_open(s))
         return false;
     return s->world.digest == frame_get(header + 20, 8);
-}
-
-bool session_save(const Session *s, FILE *file) {
-    const Record *r = &s->record;
-    if (!r->tick || r->tick != s->world.tick || s->verified != s->world.tick)
-        return false;
-    size_t n = r->bytes[0] + 9;
-    if (fwrite(r->bytes, 1, n, file) != n)
-        return false;
-    if (s->frontier) {
-        uint8_t progress[8];
-        frame_put(progress, r->map_tick, 8);
-        if (fwrite(progress, 1, sizeof progress, file) != sizeof progress)
-            return false;
-    }
-    uint8_t hashes[TILES * 8];
-    for (int i = 0; i < TILES; ++i)
-        frame_put(hashes + i * 8, s->world.tiles[i].hash, 8);
-    return fwrite(hashes, 1, sizeof hashes, file) == sizeof hashes;
 }
 
 bool session_finish(FILE *file) {
@@ -424,10 +400,9 @@ bool session_finish(FILE *file) {
 bool session_load(Session *s, FILE *file, bool *done) {
     uint8_t hashes[TILES * 8];
     uint64_t next = s->world.tick + 1;
-    Record record = {.tick = next};
-    uint8_t *data = record.bytes;
+    uint8_t data[RECORD_BYTES];
     *done = false;
-    if (s->verified != s->world.tick || fread(data, 1, 1, file) != 1)
+    if (!s->world.hash_state || s->verified != s->world.tick || fread(data, 1, 1, file) != 1)
         return false;
     if (!data[0]) {
         *done = fgetc(file) == EOF && !ferror(file);
@@ -436,16 +411,38 @@ bool session_load(Session *s, FILE *file, bool *done) {
     size_t frame_size = data[0], n = frame_size + 8;
     if (frame_size > FRAME_BYTES || fread(data + 1, 1, n, file) != n)
         return false;
+    uint64_t map_tick = next;
     if (s->frontier) {
         uint8_t progress[8];
         if (fread(progress, 1, sizeof progress, file) != sizeof progress)
             return false;
-        record.map_tick = frame_get(progress, 8);
-        if (record.map_tick < s->world.map_tick || record.map_tick > next)
+        map_tick = frame_get(progress, 8);
+        if (map_tick < s->world.map_tick || map_tick > next)
             return false;
     }
-    if (fread(hashes, 1, sizeof hashes, file) != sizeof hashes || !advance(s, &record, hashes))
+    Frame frame;
+    if (fread(hashes, 1, sizeof hashes, file) != sizeof hashes ||
+        !frame_decode(&frame, data + 1, frame_size) || frame.tick != next ||
+        !advance(s, &frame, map_tick, false))
         return false;
-    s->record = record;
+    for (int i = 0; i < TILES; ++i) {
+        if (s->world.tile_hashes[i] != frame_get(hashes + i * 8, 8)) {
+            fprintf(stderr, "First differing tile (%d,%d), material/lifetime at tick %" PRIu64 "\n",
+                    i % COLS, i / COLS, frame.tick);
+            return false;
+        }
+    }
+    uint64_t expected = frame_get(data + 1 + frame_size, 8);
+    if (expected != s->world.digest) {
+        fprintf(stderr,
+                "Digest mismatch at tick %" PRIu64 " expected %016" PRIx64 " got %016" PRIx64 "\n",
+                frame.tick, expected, s->world.digest);
+        fprintf(stderr, "Sealed frame ");
+        for (size_t i = 1; i <= frame_size; ++i)
+            fprintf(stderr, "%02x", data[i]);
+        fputc('\n', stderr);
+        return false;
+    }
+    publish(s, frame.slots);
     return true;
 }

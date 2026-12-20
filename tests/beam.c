@@ -22,8 +22,9 @@ static int mass(const World *w) {
 
 static void compare(const Session *host, const Session *other) {
     const World *a = &host->world, *b = &other->world;
-    assert(a->tick == b->tick && a->digest == b->digest);
+    assert(a->tick == b->tick);
     RigidStats left = rigid_stats(a), right = rigid_stats(b);
+    assert(left.solver == right.solver);
     assert(left.masks == right.masks && left.coverage == right.coverage);
     assert(left.particles == right.particles && left.bodies == right.bodies);
     for (int i = 0; i < left.bodies; ++i) {
@@ -46,8 +47,8 @@ int main(void) {
     FILE *file = tmpfile();
     assert(host && peer && file);
     assert(session_init(host, ROOM_SEED));
-    assert(session_init(peer, ROOM_SEED));
-    assert(session_beam(host));
+    assert(session_init_room(peer, ROOM_SEED, false, ON_DEMAND, false));
+    assert(session_beam(host) && session_beam(peer));
     for (int y = SURFACE_Y + 71; y < SURFACE_Y + 112; ++y)
         for (int x = 465; x < 600; ++x)
             assert(sim_at(&host->world, x, y) == WATER);
@@ -63,8 +64,9 @@ int main(void) {
     double build = 0, step = 0;
     for (int t = 1; t <= TICKS; ++t) {
         assert(session_beam_demo(host));
-        const Record *r = session_seal(host);
-        assert(r && session_save(host, file));
+        assert(session_record(host, file));
+        assert(session_beam_demo(peer) && session_seal(peer));
+        assert(!peer->world.digest && !memcmp(w->cells, peer->world.cells, CELLS));
         stream_check(link, host, 1);
         // Compare tile skipping with all passes and hashes recomputed.
         const Frame *f = &session_view(host, UINT64_MAX)->frame;
@@ -117,6 +119,7 @@ int main(void) {
     }
     assert(gate == 11 && first == 103);
     assert(ejected == 13 && ejected == landed);
+    assert(!rigid_save(&peer->world));
     // Two remnants of the left side and the right fragment survive.
     RigidStats end = rigid_stats(w);
     PieceInfo left, right, chip;
@@ -125,6 +128,7 @@ int main(void) {
     assert(rigid_piece(w, 1, &right) && right.id == 2 && right.pixels == 317);
     assert(rigid_piece(w, 2, &chip) && chip.id == 9 && chip.pixels == 11);
     assert(rigid_at(w, 500, SURFACE_Y + 71) == AIR && rigid_at(w, 570, SURFACE_Y + 71) == WOOD);
+    compare(host, peer);
     assert(session_finish(file));
     rewind(file);
     assert(session_header(peer, file, false));

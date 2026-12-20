@@ -7,8 +7,7 @@
 static void step(Session *s, FILE *file, Input in) {
     assert(session_input(s, 0, in));
     assert(session_input(s, 1, (Input){.radius = 1, .controls = MOVE_DOWN}));
-    const Record *r = session_seal(s);
-    assert(r && session_save(s, file));
+    assert(session_record(s, file));
     // Walking and jumping across the entire map must never outrun prefetch.
     for (int t = 0; t < TILES; ++t)
         assert(!s->world.activity.remaining[t] || !s->world.activity.wait[t]);

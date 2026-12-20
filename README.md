@@ -266,9 +266,9 @@ sends a compressed view of the current area and then updates it. Use the same
 build on every machine. Older network protocols are incompatible. Restart the
 client after a disconnect to get a fresh view.
 
-**F3** on the host shows the verified tick and hash, displayed tick, active
-cells, step time, round trip time and outgoing application bytes per second. Use
-`--record` on the host to save a full replay.
+**F3** on the host shows the simulation tick, displayed tick, active cells, step
+time, round trip time and outgoing application bytes per second. Use `--record`
+on the host to save a full replay and show the per-tick hash.
 
 ## Stream a local view
 
@@ -367,6 +367,9 @@ stall. These read-only traces do not support room recording. See the
 writing. Pixelfall waits up to 2.5 seconds for confirmation of pending edits,
 jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
 reports any unconfirmed edits.
+
+Ordinary play steps the accepted inputs directly. Recording, playback and the
+scripted beam and region traces enable per-tick state hashes.
 
 Use the same build for all players and for replay. The game uses rules revision
 **70**. Recordings from earlier revisions require the matching build. Playback

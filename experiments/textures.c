@@ -20,7 +20,7 @@ static Input barrel(int i, Tool tool) {
 
 // Shelves keep every barrel within reach of the same deterministic edits.
 static void setup(Session *s, Scene scene) {
-    session_init_room(s, ROOM_SEED, false, RESIDENT);
+    session_init_room(s, ROOM_SEED, false, RESIDENT, true);
     World *w = &s->world;
     memset(w->cells, scene < BARRELS ? ROCK : AIR, CELLS);
     if (!sim_restore(w, ROOM_SEED, 0))

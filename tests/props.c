@@ -10,8 +10,7 @@
 
 static const Snapshot *step(Session *host, TestStream *peer, FILE *file, Input input) {
     assert(session_input(host, 0, input));
-    const Record *r = session_seal(host);
-    assert(r && session_save(host, file));
+    assert(session_record(host, file));
     stream_check(peer, host, 0);
     return session_view(host, UINT64_MAX);
 }
@@ -477,7 +476,7 @@ static void background(Session *host, TestStream *peer) {
 static void growth(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
     // Use the bare terrain so the world-wide brush cannot add map props to the ID test.
-    assert(session_init_room(host, ROOM_SEED, false, RESIDENT));
+    assert(session_init_room(host, ROOM_SEED, false, RESIDENT, true));
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;

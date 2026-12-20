@@ -3,7 +3,7 @@
 
 #include "sim.h"
 
-// Capture a bounded world after tick zero. The caller frees the returned bytes.
+// Capture a bounded world with state hashing enabled. The caller frees the bytes.
 // On failure or if the image exceeds limit bytes, return NULL and set *size to zero.
 uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size);
 
