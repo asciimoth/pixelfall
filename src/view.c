@@ -1,4 +1,5 @@
 #include "view.h"
+#include "minimap.h"
 #include "motion.h"
 #include "player.h"
 #include "rigid.h"
@@ -18,11 +19,8 @@ enum {
     SHORTCUTS = 9,
     NAV_W = 20,
     NAV_H = 12,
-    MAP_W = 150,
-    MAP_H = 54,
     MAP_PAD = 4,
-    MARKER_STEP = 4, // Three pixels of suit color and a one-pixel separator.
-    MAP_LEGEND_H = 12,
+    MARKER_STEP = 6, // Five pixels of suit color and a one-pixel separator.
     MAP_TOP = TOP + 6,
     ARROW_EMBERS = 4096,
     ARROW_EMBER_MAX_MS = 220
@@ -67,7 +65,8 @@ typedef struct {
 struct View {
     SDL_Window *window;
     SDL_Renderer *renderer;
-    SDL_Texture *texture;
+    SDL_Texture *texture, *map_texture;
+    Minimap map;
     const TextureCatalog *textures;
     TextureSet *wanted;
     Viewport requested, size; // Desired crop and the one available for presentation.
@@ -101,7 +100,7 @@ static void layout_hud(View *v) {
     v->previous_page = (SDL_FRect){v->palette_width + 2, v->bar_top + 3, NAV_W, NAV_H};
     v->next_page = (SDL_FRect){v->size.width - NAV_W - 6, v->bar_top + 3, NAV_W, NAV_H};
     v->minimap_panel = (SDL_FRect){v->size.width - MAP_W - 2 * MAP_PAD - 6, MAP_TOP,
-                                   MAP_W + 2 * MAP_PAD, MAP_H + 2 * MAP_PAD + MAP_LEGEND_H};
+                                   MAP_W + 2 * MAP_PAD, MAP_H + 2 * MAP_PAD};
     int left = 0;
     size_t page = 0;
     v->page_starts[page] = 0;
@@ -270,8 +269,12 @@ View *view_open(const TextureCatalog *textures, TextureSet *wanted) {
     // Allocate once and stream only the active subrectangle on each draw.
     v->texture = SDL_CreateTexture(v->renderer, SDL_PIXELFORMAT_XRGB8888,
                                    SDL_TEXTUREACCESS_STREAMING, VIEW_MAX_W, VIEW_MAX_H);
+    if (!v->texture || !SDL_SetTextureScaleMode(v->texture, SDL_SCALEMODE_NEAREST))
+        goto fail;
+    v->map_texture = SDL_CreateTexture(v->renderer, SDL_PIXELFORMAT_XRGB8888,
+                                       SDL_TEXTUREACCESS_STREAMING, MAP_W, MAP_H);
     int width, height;
-    if (!v->texture || !SDL_SetTextureScaleMode(v->texture, SDL_SCALEMODE_NEAREST) ||
+    if (!v->map_texture || !SDL_SetTextureScaleMode(v->map_texture, SDL_SCALEMODE_NEAREST) ||
         !SDL_GetRenderOutputSize(v->renderer, &width, &height))
         goto fail;
     v->camera.top = SURFACE_Y;
@@ -289,6 +292,8 @@ fail:
 }
 
 void view_close(View *v) {
+    minimap_close(&v->map);
+    SDL_DestroyTexture(v->map_texture);
     SDL_DestroyTexture(v->texture);
     SDL_DestroyRenderer(v->renderer);
     SDL_DestroyWindow(v->window);
@@ -1175,50 +1180,32 @@ static bool grab_ready(const Picture *s, int holder, unsigned blocked, int x, in
     return sample(s, x, y).pickable;
 }
 
-// Scroll in whole chunks so the tile grid stays crisp and a simulation
-// rebase moves neither the markers nor the camera outline.
-static int chart_start(int camera, int view, int extent) {
-    return ((camera + view / 2 + TILE / 2) / TILE) * TILE - extent / 2;
-}
-
-static Minimap minimap(const View *v, const Picture *s, Camera *camera) {
-    Camera chart = {chart_start(camera->left, v->size.width, ROOM_W),
-                    chart_start(camera->top, v->size.height, ROOM_H)};
+// Keep the wider horizontal strip and the terrain canvas centered on the same map pixel.
+static MapPlayers positions(const View *v, const Picture *s, Camera *camera) {
+    Camera chart = {(v->map.center.x - MAP_W / 2) * (int64_t)MAP_SCALE - v->origin.x,
+                    (v->map.center.y - MAP_H / 2) * (int64_t)MAP_SCALE - v->origin.y};
     camera->left -= chart.left;
     camera->top -= chart.top;
-    if (s->full)
-        return session_minimap(s->full, chart);
-    TileSet active = {0}, loaded = {0};
-    sim_include(&active, s->local->state.live);
-    sim_include(&loaded, s->local->state.cached);
-    return session_local_map(&s->frame, s->players, active, loaded, chart);
+    return s->full ? session_map_players(s->full, chart)
+                   : session_local_players(&s->frame, s->players, chart);
 }
 
-// The strip uses the same projected chunks, viewport and markers as the map.
-static void draw_positions(const View *v, const Minimap *m, int camera) {
+static void draw_positions(const View *v, const MapPlayers *m, int camera) {
     SDL_Renderer *r = v->renderer;
     color(r, 0x283450);
     SDL_RenderFillRect(r, &(SDL_FRect){0, TOP - 2, v->size.width, 2});
-    color(r, 0x385866);
-    for (int col = 0; col < COLS; ++col) {
-        int row = 0;
-        while (row < ROWS && !sim_marked(&m->active, row * COLS + col))
-            ++row;
-        if (row == ROWS)
-            continue;
-        int left = col * v->size.width / COLS, right = (col + 1) * v->size.width / COLS;
-        SDL_RenderFillRect(r, &(SDL_FRect){left, TOP - 2, right - left, 2});
-    }
     color(r, 0x91a6bd);
+    const int margin = (ROOM_W - MAP_W * MAP_SCALE) / 2;
+    camera += margin;
     int left = camera * v->size.width / ROOM_W,
         right = (camera + v->size.width) * v->size.width / ROOM_W;
     SDL_RenderFillRect(r, &(SDL_FRect){left, TOP - 2, right - left, 2});
     for (int i = 0; i < PLAYERS; ++i) {
-        if (!(m->slots & (1u << i)) || (unsigned)m->centers[i].x >= ROOM_W)
+        int x = m->centers[i].x + margin;
+        if (!(m->slots & (1u << i)) || (unsigned)x >= ROOM_W)
             continue;
         color(r, players[i]);
-        SDL_RenderFillRect(
-            r, &(SDL_FRect){m->centers[i].x * v->size.width / ROOM_W - 1, TOP - 4, 3, 4});
+        SDL_RenderFillRect(r, &(SDL_FRect){x * v->size.width / ROOM_W - 1, TOP - 4, 3, 4});
     }
 }
 
@@ -1255,24 +1242,31 @@ static void space_markers(MapMarker markers[], int count, SDL_Rect map) {
     }
 }
 
-static void map_outline(SDL_Renderer *r, SDL_Rect map, float scale, Camera view, Viewport size,
-                        int slot) {
-    SDL_Rect area = {map.x + (int)SDL_floor(view.left * scale),
-                     map.y + (int)SDL_floor(view.top * scale), (int)SDL_ceil(size.width * scale),
-                     (int)SDL_ceil(size.height * scale)};
-    SDL_Rect visible;
-    if (SDL_GetRectIntersection(&area, &map, &visible)) {
-        color(r, players[slot]);
-        SDL_RenderRect(r, &(SDL_FRect){visible.x, visible.y, visible.w, visible.h});
+// Short corner brackets leave the terrain legible where several views overlap.
+static void corners(SDL_Renderer *r, SDL_Rect area, int length, uint32_t rgb) {
+    color(r, rgb);
+    for (int i = 0; i < 4; ++i) {
+        int x = area.x + (i & 1 ? area.w - 1 : 0);
+        int y = area.y + (i & 2 ? area.h - 1 : 0);
+        SDL_RenderFillRect(r, &(SDL_FRect){i & 1 ? x - length + 1 : x, y, length, 1});
+        SDL_RenderFillRect(r, &(SDL_FRect){x, i & 2 ? y - length + 1 : y, 1, length});
     }
 }
 
-static void map_players(const View *v, const Minimap *m, Camera camera, const Stats *stats,
-                        SDL_Rect map, float scale) {
+static void map_outline(SDL_Renderer *r, SDL_Rect map, Camera view, Viewport size, int slot) {
+    SDL_Rect area = {map.x + view.left / MAP_SCALE, map.y + view.top / MAP_SCALE,
+                     (size.width + MAP_SCALE - 1) / MAP_SCALE,
+                     (size.height + MAP_SCALE - 1) / MAP_SCALE};
+    corners(r, area, 6, players[slot]);
+}
+
+static void map_players(const View *v, const MapPlayers *m, Camera camera, const Stats *stats,
+                        SDL_Rect map) {
     SDL_Renderer *r = v->renderer;
     int slot = stats->focus;
     MapMarker markers[PLAYERS];
     int count = 0;
+    SDL_SetRenderClipRect(r, &map);
     for (int i = 0; i < PLAYERS; ++i) {
         if (!(m->slots & (1u << i)))
             continue;
@@ -1280,62 +1274,49 @@ static void map_players(const View *v, const Minimap *m, Camera camera, const St
         if (i != slot) {
             int width = stats->widths[i];
             Viewport size = session_viewport(width ? width : VIEW_W);
-            map_outline(r, map, scale, (Camera){x - size.width / 2, y - size.height / 2}, size, i);
+            map_outline(r, map, (Camera){x - size.width / 2, y - size.height / 2}, size, i);
         }
-        if (!in_world(x, y))
+        if ((unsigned)x >= MAP_W * MAP_SCALE || (unsigned)y >= MAP_H * MAP_SCALE)
             continue;
         int index = count++;
         while (index > 0 && m->centers[markers[index - 1].slot].x > x) {
             markers[index] = markers[index - 1];
             --index;
         }
-        markers[index] = (MapMarker){i, map.x + (int)(x * scale), map.y + (int)(y * scale)};
+        markers[index] = (MapMarker){i, map.x + x / MAP_SCALE, map.y + y / MAP_SCALE};
     }
-    // Keep the eased local view on top when several outlines coincide.
     if ((unsigned)slot < PLAYERS && (m->slots & (1u << slot)))
-        map_outline(r, map, scale, camera, v->size, slot);
-    // The panel padding keeps the entire marker visible even at a world edge.
+        map_outline(r, map, camera, v->size, slot);
+    SDL_SetRenderClipRect(r, NULL);
     space_markers(markers, count, map);
     for (int i = 0; i < count; ++i) {
         int x = markers[i].x, y = markers[i].y;
-        color(r, 0x090d20);
-        SDL_RenderFillRect(r, &(SDL_FRect){x - 2, y - 2, 5, 5});
-        color(r, players[markers[i].slot]);
-        SDL_RenderFillRect(r, &(SDL_FRect){x - 1, y - 1, 3, 3});
+        for (int radius = 3; radius >= 2; --radius) {
+            color(r, radius == 3 ? 0x090d20 : players[markers[i].slot]);
+            for (int j = -radius; j <= radius; ++j) {
+                int half = radius - abs(j);
+                SDL_RenderFillRect(r, &(SDL_FRect){x - half, y + j, 2 * half + 1, 1});
+            }
+        }
     }
 }
 
-static void draw_minimap(const View *v, const Minimap *m, Camera camera, const Stats *stats,
-                         bool local) {
+static bool draw_minimap(View *v, const MapPlayers *m, Camera camera, const Stats *stats) {
     SDL_Renderer *r = v->renderer;
-    const uint32_t active = 0x418d92, sleeping = 0x283450;
-    const float scale = SDL_min((float)MAP_W / ROOM_W, (float)MAP_H / ROOM_H);
-    const int width = (int)SDL_round(ROOM_W * scale), height = (int)SDL_round(ROOM_H * scale);
-    const int x = (int)v->minimap_panel.x + MAP_PAD + (MAP_W - width) / 2;
-    const int y = MAP_TOP + MAP_PAD + (MAP_H - height) / 2;
-    color(r, 0x10162c);
-    SDL_RenderFillRect(r, &v->minimap_panel);
-    color(r, 0x60718d);
-    SDL_RenderRect(r, &v->minimap_panel);
-    float tile = TILE * scale;
-    float gap = tile >= 3 ? 1 : 0;
-    for (int t = 0; t < TILES; ++t) {
-        if (!sim_marked(&m->loaded, t))
-            continue;
-        color(r, sim_marked(&m->active, t) ? active : sleeping);
-        SDL_RenderFillRect(
-            r, &(SDL_FRect){x + t % COLS * tile, y + t / COLS * tile, tile - gap, tile - gap});
-    }
-    map_players(v, m, camera, stats, (SDL_Rect){x, y, width, height}, scale);
-    const int legend_x = (int)v->minimap_panel.x + MAP_PAD,
-              legend_y = MAP_TOP + MAP_PAD + MAP_H + 3;
-    color(r, active);
-    SDL_RenderFillRect(r, &(SDL_FRect){legend_x, legend_y, 7, 7});
-    color(r, sleeping);
-    SDL_RenderFillRect(r, &(SDL_FRect){legend_x + 68, legend_y, 7, 7});
-    color(r, 0xc2cae0);
-    SDL_RenderDebugText(r, legend_x + 11, legend_y, local ? "LIVE" : "ACTIVE");
-    SDL_RenderDebugText(r, legend_x + 79, legend_y, local ? "CACHED" : "SLEEPING");
+    if (minimap_render(&v->map) &&
+        !SDL_UpdateTexture(v->map_texture, NULL, v->map.pixels, sizeof v->map.pixels[0]))
+        return false;
+    SDL_FRect panel = v->minimap_panel;
+    SDL_Rect map = {(int)panel.x + MAP_PAD, (int)panel.y + MAP_PAD, MAP_W, MAP_H};
+    color(r, 0x080d1b);
+    SDL_RenderFillRect(r, &panel);
+    color(r, 0x526582);
+    SDL_RenderRect(r, &(SDL_FRect){panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2});
+    corners(r, (SDL_Rect){map.x - 3, map.y - 3, MAP_W + 6, MAP_H + 6}, 9, 0xffcc72);
+    if (!SDL_RenderTexture(r, v->map_texture, NULL, &(SDL_FRect){map.x, map.y, map.w, map.h}))
+        return false;
+    map_players(v, m, camera, stats, map);
+    return true;
 }
 
 static void follow(View *v, const Stats *stats, const Picture *s) {
@@ -1470,7 +1451,10 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     if (!resize(v, size))
         return false;
     follow(v, stats, s);
-    v->map_visible = !v->hide_map && !station && (!stats->waiting || stats->verified);
+    bool exploring = !station && (!stats->waiting || stats->verified);
+    v->map_visible = exploring && !v->hide_map;
+    if (exploring && !minimap_update(&v->map, s->full, s->local, v->camera, v->size))
+        return SDL_OutOfMemory();
     bool in_room = pointer_target(v, &held);
     Input in = held;
     in.x = in_room || dragging(v) ? held.x - v->origin.x : 0;
@@ -1610,8 +1594,8 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
                             : station      ? "F3  METRICS"
                                            : "M MAP F3 HUD");
     Camera viewport = v->camera;
-    Minimap map = station ? (Minimap){0} : minimap(v, s, &viewport);
-    if (!station && (stats->slot >= 0 || sim_count(&map.active)))
+    MapPlayers map = exploring ? positions(v, s, &viewport) : (MapPlayers){0};
+    if (exploring && (stats->slot >= 0 || map.slots))
         draw_positions(v, &map, viewport.left);
     if (stats->slot >= 0) {
         draw_palette(v, in.tool, s->players[stats->slot].flying);
@@ -1625,8 +1609,8 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
                                       stats->frozen);
         SDL_RenderDebugText(r, v->size.width - 74, v->bar_top + 10, "ESC EXIT");
     }
-    if (v->map_visible)
-        draw_minimap(v, &map, viewport, stats, s->local != NULL);
+    if (v->map_visible && !draw_minimap(v, &map, viewport, stats))
+        return false;
     if (v->stats)
         draw_metrics(v, s, stats);
     return SDL_RenderPresent(r);

@@ -123,12 +123,13 @@ wait_for_frame "$peer" "$joined" build/join.png "
     p{772,168+$host_dy}.b > 0.65 && p{772,168+$host_dy}.r > 0.52 &&
     p{580,414}.g > 0.95 && p{636,414}.r > 0.9 && p{642,418}.g > 0.95"
 
-# The spawn points project one pixel apart. Both markers should be readable,
-# with the host to the left and the joined player's viewport on top.
+# Nearby suit diamonds stay distinct over the starting pool. Check the
+# local brackets, sand, water and the unexplored area beyond the camera.
 wait_for_frame "$peer" "$joined" build/minimap-spawn.png '
-    p{1104,114}.g > 0.95 && p{1104,114}.r < 0.5 && p{1108,114}.g < 0.1 &&
-    p{1112,114}.r > 0.95 && p{1112,114}.b > 0.7 && p{1116,96}.r > 0.95 &&
-    p{980,66}.g < 0.1'
+    p{1090,156}.g > 0.95 && p{1090,156}.r < 0.5 && p{1096,156}.g < 0.1 &&
+    p{1102,156}.r > 0.95 && p{1102,156}.b > 0.7 && p{1020,108}.r > 0.95 &&
+    p{1046,166}.r > 0.95 && p{1046,166}.b < 0.45 && p{1138,164}.b > 0.9 &&
+    p{1210,156}.g < 0.15'
 # The minimap intercepts clicks and cuts over terrain.
 xdotool mousemove --window "$joined" 1100 110 click 1 key space
 # W after a flight toggle is continuous movement, even before confirmation.
@@ -138,11 +139,11 @@ xdotool key f keydown w sleep 6.1 keyup w
 sleep 0.4
 wait_for_frame "$peer" "$joined" build/minimap-test.png '
     p{636,414}.r > 0.95 && p{642,418}.g > 0.95 &&
-    (p{1110,112}.r > 0.95 || p{1110,114}.r > 0.95) &&
-    p{1093,109}.g > 0.5 && p{1093,109}.g < 0.6 && p{980,66}.g < 0.1'
+    p{1100,156}.r > 0.95 && p{1100,156}.b > 0.7 &&
+    p{1080,142}.g > 0.25 && p{1080,142}.g < 0.35 && p{980,66}.g < 0.15'
 # Hide the map to reach the terrain behind it.
 xdotool key m
-wait_for_frame "$peer" "$joined" build/minimap-test-hidden.png 'p{952,52}.g < 0.3'
+wait_for_frame "$peer" "$joined" build/minimap-test-hidden.png 'p{940,54}.g < 0.3'
 # Descend to the gate, which stops flight. Wait for the stone rim to settle.
 xdotool keydown s
 wait_for_frame "$peer" "$joined" build/flight.png '
@@ -279,10 +280,10 @@ wait_for_frame "$peer" "$joined" build/resized.png "
 xdotool key space mousemove --window "$joined" 500 200
 wait_for_frame "$peer" "$joined" build/cut.png "
     p{$rock_x,$rock_y}.g < 0.25"
-# Restore the map and check its legend and border at the new right edge.
+# Restore the map and check its corner trim, player and fog at the new right edge.
 xdotool key m
 wait_for_frame "$peer" "$joined" build/minimap-resized.png '
-    p{522,75}.g > 0.4 && p{532,134}.g > 0.5 && p{635,134}.g < 0.25'
+    p{510,41}.g > 0.7 && p{634,117}.r > 0.95 && p{750,55}.g < 0.15'
 # Both limits fit at 1x. Check the centered suit and the toolbar near the bottom.
 xdotool windowsize --sync "$joined" 384 688
 wait_for_frame "$peer" "$joined" build/portrait.png '
@@ -292,7 +293,7 @@ wait_for_frame "$peer" "$joined" build/portrait.png '
 xdotool mousemove --window "$joined" 368 668 click 1 mousemove --window "$joined" 24 670 click 1 key F3
 wait_for_frame "$peer" "$joined" build/portrait-metrics.png '
     p{5,665}.r > 0.95 && p{5,665}.g < 0.55 &&
-    p{16,107}.g > 0.9 && p{19,113}.g > 0.9 && p{378,140}.g < 0.1'
+    p{16,137}.g > 0.9 && p{19,143}.g > 0.9 && p{378,170}.g < 0.1'
 xdotool key F3 windowsize --sync "$joined" 896 322
 wait_for_frame "$peer" "$joined" build/wide.png '
     p{446,152}.r > 0.95 && p{446,152}.b > 0.7 && p{245,299}.r > 0.95 && p{245,299}.g < 0.55'
@@ -414,8 +415,8 @@ wait_for_frame "$pid" "$window" build/scroll-start.png 'p{636,414}.g > 0.95'
 xdotool key f key 3 keydown w keydown a sleep 4.2 keyup w keyup a
 sleep 0.5
 wait_for_frame "$pid" "$window" build/scroll-west.png '
-    p{636,414}.g > 0.95 && p{400,420}.g < 0.55 && (p{1110,114}.g > 0.95 || p{1108,112}.g > 0.95 ||
-    p{1108,114}.g > 0.95 || p{1110,112}.g > 0.95)'
+    p{636,414}.g > 0.95 && p{400,420}.g < 0.55 &&
+    p{1100,156}.g > 0.95 && p{1100,156}.r < 0.5'
 xdotool click 1 mousemove --window "$window" 780 330
 wait_for_frame "$pid" "$window" build/scroll-rock.png '
     p{400,408}.r > 0.52 && p{400,408}.b > 0.65 && p{400,420}.b > 0.25'
@@ -447,8 +448,8 @@ pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --pid "$pid" --name '^Pixelfall$')
 xdotool windowfocus "$window"
 wait_for_frame "$pid" "$window" build/stream-ready.png '
-    p{636,414}.r > 0.95 && p{636,414}.g < 0.6 && p{1092,108}.g > 0.5 &&
-    p{1158,108}.g > 0.18 && p{1158,108}.g < 0.24 && p{1200,96}.g < 0.1'
+    p{636,414}.r > 0.95 && p{636,414}.g < 0.6 && p{1138,164}.b > 0.9 &&
+    p{1046,166}.r > 0.95 && p{1200,96}.g < 0.15'
 xdotool key f key 3 key F3 mousemove --window "$window" 870 190
 sleep 0.4
 kill -STOP "$stream_host"
@@ -467,7 +468,7 @@ wait_for_frame "$pid" "$window" build/preview-delivered.png '
 wait_for_frame "$pid" "$window" build/stream.png '
     p{870,178}.r > 0.52 && p{870,178}.b > 0.65 &&
     p{636,414}.r > 0.95 && p{636,414}.g < 0.6 &&
-    (p{1110,108}.r > 0.95 || p{1110,114}.r > 0.95)'
+    p{1100,156}.r > 0.95'
 xdotool key Escape
 wait "$pid"
 grep -q 'actions=2$' "$log"
@@ -484,9 +485,9 @@ peer_log=build/slow-join.log
 "$1" --slow-chunks >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$pid" --name '^Pixelfall$')
-# The host map leaves the pending chunks and the distant world blank.
+# Pending chunks and the distant world both stay unexplored.
 wait_for_frame "$pid" "$window" build/slow-map-loading.png '
-    p{1093,122}.g < 0.1 && p{1099,122}.g > 0.5 && p{1201,122}.g < 0.1'
+    p{1046,166}.g < 0.15 && p{1090,162}.b > 0.9 && p{1210,156}.g < 0.15'
 "$1" >"$peer_log" 2>&1 &
 peer=$!
 joined=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$peer" --name '^Pixelfall$')
@@ -497,11 +498,10 @@ wait_for_frame "$peer" "$joined" build/slow-loading.png '
     p{580,414}.g > 0.95 && p{636,414}.r > 0.9'
 wait_for_frame "$peer" "$joined" build/slow-loaded.png '
     p{254,554}.g > 0.65 && p{254,554}.b > 0.65 && p{180,510}.r > 0.8'
-# The pending chunks appear as active or sleeping once they are installed.
+# The hopper appears once installed. Terrain beyond the camera stays hidden.
 xdotool windowraise "$window"
 wait_for_frame "$pid" "$window" build/slow-map-loaded.png '
-    p{1093,122}.g > 0.5 && p{1159,122}.g > 0.18 && p{1159,122}.g < 0.24 &&
-    p{1201,122}.g < 0.1'
+    p{1046,166}.r > 0.95 && p{1046,166}.b < 0.45 && p{1210,156}.g < 0.15'
 grep -q "^Listening on UDP $PIXELFALL_PORT" "$log"
 grep -q '^Joined as player 2 .* (stream)' "$peer_log"
 # Interrupt a held paint stroke. Its final stamp must reach the host before leaving.

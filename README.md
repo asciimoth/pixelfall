@@ -75,15 +75,16 @@ extreme window shapes have black borders. The scripted `--regions` views stay at
 640 × 384.
 
 Your camera eases toward your character's center on both axes. The minimap in
-the upper right scrolls with your camera and covers 50 × 18 nearby chunks. It
-shows each visible player as a dot in their suit color. Nearby dots spread apart
-slightly so you can see everyone. Matching outlines show the part of the world
-each player can see. Yours follows your camera and appears on top. Other
-outlines are centered on the players' shared positions. The host minimap shows
-chunks as they load. Teal tiles are active and dark blue tiles are sleeping. On
-a client, teal tiles are live and dark blue tiles are cached. Press **M** to
-hide or show the minimap. The strip under the top bar shows your horizontal view
-in pale blue.
+the upper right covers 20 × 12 chunks around the camera. Bright colors show
+terrain and liquids in the chunks you can see. Explored chunks fade to their
+last known state when you leave and update when you return. Stripes mark
+unexplored areas. The map remembers your travels for this session, even while
+hidden. Press **M** to hide or show it.
+
+Diamonds mark nearby players in their suit colors. They spread apart slightly
+when players stand together. Matching corner brackets show each player's view.
+Yours follow the camera and appear on top. The strip under the top bar shows
+your horizontal view in pale blue.
 
 Each player keeps a 640 × 384 area active with a 128-cell margin on all four
 sides, rounded out to whole 64 × 64 tiles. Overlapping areas share tiles. After
@@ -290,8 +291,8 @@ Streaming is automatic. Each window requests its own view shape. When you resize
 a joined window, it shows the last confirmed view until the host sends the new
 crop. A client downloads the area around its player, including two live tiles
 beyond the view on each side. One more ring of tiles waits in the cache. Travel
-to load new terrain and evict distant tiles. The minimap shows live and cached
-tiles and nearby players. **F3** shows the view dimensions and coordinates,
+to load new terrain and evict distant tiles. Explored terrain stays on your
+minimap after eviction. **F3** shows the view dimensions and coordinates,
 incoming view and texture bytes per second and the number of unconfirmed input
 samples.
 

@@ -18,14 +18,13 @@ KickPose session_kick(KickPose previous, Input input, bool facing_left);
 // Small per-grid summaries let the host draw the same tick across a split
 // without borrowing another solver's mutable view.
 typedef struct {
-    TileSet active, loaded;
     unsigned slots;
     Origin centers[PLAYERS];
-} Minimap;
+} MapPlayers;
 
 typedef struct {
     Origin origin;
-    Minimap map;
+    MapPlayers map;
 } MapLayer;
 
 typedef struct {
@@ -134,12 +133,10 @@ static inline Camera session_reframe(Camera camera, Viewport size) {
                     camera.top + VIEW_H / 2 - size.height / 2};
 }
 
-// Project installed chunks and suit centers onto a tile-aligned chart relative
-// to the primary grid. Centers in the result are relative to the chart.
-Minimap session_minimap(const Snapshot *view, Camera chart);
+// Project suit centers relative to a chart origin in local grid cells.
+MapPlayers session_map_players(const Snapshot *view, Camera chart);
 // Project a single client cache with its local predicted pose.
-Minimap session_local_map(const Frame *frame, const Player players[PLAYERS], TileSet active,
-                          TileSet loaded, Camera chart);
+MapPlayers session_local_players(const Frame *frame, const Player players[PLAYERS], Camera chart);
 // Add the neighboring grid's map metadata to a host snapshot at the same tick.
 void session_add_neighbor(Snapshot *host, const Snapshot *neighbor);
 

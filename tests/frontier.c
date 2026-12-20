@@ -297,19 +297,19 @@ static void split_map(Session *s, TestStream *link) {
         const Snapshot *v = session_view(s, UINT64_MAX);
         assert(v->neighbor_count == 1);
         Camera chart = {-20 * TILE - v->origin.x, -3 * TILE - v->origin.y};
-        Minimap map = session_minimap(v, chart);
+        MapPlayers map = session_map_players(v, chart);
         assert(map.slots == 7);
         for (int i = 0; i < 3; ++i) {
             World *w = frontier_world(s, i);
             assert(!w->hash_state && !w->digest);
             assert(map.centers[i].x == x_at(w, i) + PLAYER_W / 2 + 20 * TILE);
             assert(map.centers[i].y == y_at(w, i) + PLAYER_H / 2 + 3 * TILE);
-            int t = sim_tile(map.centers[i].x, map.centers[i].y);
+            const Snapshot *owner = frontier_view(s, i);
+            int t = sim_tile(x_at(w, i) - owner->origin.x, y_at(w, i) - owner->origin.y);
             // Only the starting tank is installed while both other players wait.
-            assert(sim_marked(&map.loaded, t) == (i == 0 || tick == SLOW_MAX));
-            assert(sim_marked(&map.active, t) == sim_marked(&map.loaded, t));
+            assert(sim_marked(&owner->loaded_tiles, t) == (i == 0 || tick == SLOW_MAX));
+            assert(sim_marked(&owner->active_tiles, t));
         }
-        assert(!sim_marked(&map.loaded, 0));
     }
     // The bottom of player 2's view extends a few cells past the partition.
     // That edge must show the owning grid and accept a stamp on both sides.

@@ -1665,10 +1665,22 @@ Walking requires directional input so a prop can carry an idle rider.
 The [motion tests](../tests/motion.c) cover skipped and repeated draws,
 grid changes and intermittent footing.
 
-The minimap tracks a 50 × 18 tile area around that camera.
-The host combines installed chunks and player positions from all grids at
-the displayed tick. The [frontier tests](../tests/frontier.c) cover split
-views, the minimap during loading, signed limits, return travel and replay.
+The [minimap](../src/minimap.c) keeps a sparse history per viewer, indexed
+by signed world tile coordinates. Each tile intersecting the displayed crop
+contributes the center material of each 8 × 8 cell block. The viewer skips
+loading placeholders, props, airborne drops and transient effects. It reads
+the displayed snapshot or live stream tiles so prefetched chunks and other
+players' views cannot reveal terrain. Leaving a tile freezes its 64 samples
+until the viewer sees it again, even after a grid shift or stream eviction.
+
+The viewer rebuilds the 160 × 96 pixel canvas when the map scrolls by a pixel,
+the visible tile bounds change or new samples change a tile. Hidden maps
+continue collecting samples without rendering. Player markers and viewport
+corners draw separately, using the displayed tick's positions across grids.
+The [minimap tests](../tests/minimap.c) cover exploration, overlays and
+redraws. The [frontier tests](../tests/frontier.c) cover split views, signed
+limits, return travel and replay.
+
 Resolve input against the last presented view before queuing a stamp.
 A stationary held brush follows the scrolling terrain. The frame contains
 world coordinates, so retries, late joins and replays need no camera state.

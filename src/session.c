@@ -174,62 +174,37 @@ Camera session_follow(const Player *p) {
                     p->y / SUBCELL + PLAYER_H / 2 - VIEW_H / 2};
 }
 
-static Minimap map_layer(const Frame *frame, const Player players[PLAYERS], TileSet active,
-                         TileSet loaded) {
-    Minimap map = {.active = active, .loaded = loaded};
+MapPlayers session_local_players(const Frame *frame, const Player players[PLAYERS], Camera chart) {
+    MapPlayers map = {0};
     for (int i = 0; i < PLAYERS; ++i) {
         if (!frame->slots[i].radius || !players[i].spawned)
             continue;
         map.slots |= 1u << i;
-        map.centers[i] =
-            (Origin){players[i].x / SUBCELL + PLAYER_W / 2, players[i].y / SUBCELL + PLAYER_H / 2};
+        map.centers[i] = (Origin){players[i].x / SUBCELL + PLAYER_W / 2 - chart.left,
+                                  players[i].y / SUBCELL + PLAYER_H / 2 - chart.top};
     }
     return map;
 }
 
 void session_add_neighbor(Snapshot *host, const Snapshot *v) {
-    Minimap map = map_layer(&v->frame, v->players, v->active_tiles, v->loaded_tiles);
+    MapPlayers map = session_local_players(&v->frame, v->players, (Camera){0});
     host->neighbors[host->neighbor_count++] = (MapLayer){v->origin, map};
 }
 
-static void project(Minimap *chart, const Minimap *layer, int64_t dx, int64_t dy) {
-    // Include centers up to half a viewport beyond the chart for clipped outlines.
-    if (dx < -ROOM_W - VIEW_MAX_W / 2 || dx > ROOM_W + VIEW_MAX_W / 2 ||
-        dy < -ROOM_H - VIEW_MAX_H / 2 || dy > ROOM_H + VIEW_MAX_H / 2)
-        return;
-    for (int i = 0; i < PLAYERS; ++i) {
-        if (!(layer->slots & (1u << i)))
-            continue;
-        chart->slots |= 1u << i;
-        chart->centers[i] = (Origin){layer->centers[i].x + dx, layer->centers[i].y + dy};
-    }
-    for (int word = 0; word < TILE_WORDS; ++word) {
-        WorkSet installed = layer->loaded.words[word];
-        while (installed) {
-            int t = 64 * word + work_pop(&installed);
-            int x = t % COLS + dx / TILE, y = t / COLS + dy / TILE;
-            if ((unsigned)x >= COLS || (unsigned)y >= ROWS)
-                continue;
-            sim_mark(&chart->loaded, y * COLS + x);
-            if (sim_marked(&layer->active, t))
-                sim_mark(&chart->active, y * COLS + x);
-        }
-    }
-}
-
-Minimap session_local_map(const Frame *frame, const Player players[PLAYERS], TileSet active,
-                          TileSet loaded, Camera chart) {
-    Minimap map = {0}, layer = map_layer(frame, players, active, loaded);
-    project(&map, &layer, -chart.left, -chart.top);
-    return map;
-}
-
-Minimap session_minimap(const Snapshot *v, Camera chart) {
-    Minimap map = session_local_map(&v->frame, v->players, v->active_tiles, v->loaded_tiles, chart);
+MapPlayers session_map_players(const Snapshot *v, Camera chart) {
+    MapPlayers map = session_local_players(&v->frame, v->players, chart);
     for (int i = 0; i < v->neighbor_count; ++i) {
         const MapLayer *layer = &v->neighbors[i];
-        project(&map, &layer->map, (int64_t)layer->origin.x - v->origin.x - chart.left,
-                (int64_t)layer->origin.y - v->origin.y - chart.top);
+        int64_t dx = (int64_t)layer->origin.x - v->origin.x - chart.left;
+        int64_t dy = (int64_t)layer->origin.y - v->origin.y - chart.top;
+        if (dx < -ROOM_W || dx > ROOM_W || dy < -ROOM_H || dy > ROOM_H)
+            continue;
+        for (int j = 0; j < PLAYERS; ++j) {
+            if (!(layer->map.slots & (1u << j)))
+                continue;
+            map.slots |= 1u << j;
+            map.centers[j] = (Origin){layer->map.centers[j].x + dx, layer->map.centers[j].y + dy};
+        }
     }
     return map;
 }
