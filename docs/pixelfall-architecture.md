@@ -1483,17 +1483,23 @@ void pf_extract_view(const PfWorld *, PfRect view, PfView *out);
 **Game startup.** [game_load](../src/game.c) runs the local game's
 [init.lua](../demo/init.lua) in a fresh LuaJIT state. It temporarily enters the
 game directory so Lua modules and ordinary file reads share one resource root.
-The global [`game` table](../LUA.md#settings) holds settings and exposes
+The global [`game` table](../LUA.md#settings) exposes settings,
 [`game.log`](../LUA.md#logging) and the [startup helpers](../LUA.md#startup-helpers)
-through `__index`. Its `__newindex` rejects unknown settings and assignments to
-engine functions. The [helpers](../src/game_helpers.c) take explicit seeds and
-process images as Lua byte strings, so the script needs no session state or
+through `__index`. Keeping values in a separate table sends every assignment
+through `__newindex`, including repeated changes to the same title.
+The [helpers](../src/game_helpers.c) take explicit seeds and process images as
+Lua byte strings, so the script needs no session state or
 texture catalog. Networked launches open the transport first so the actual
 loopback bind determines the automatic role. After `init.lua` returns,
 [`game.on_role`](../LUA.md#role-callback) can finish local setup in the same
-state. Pixelfall validates and copies the final settings, closes LuaJIT and
-restores the launch directory before building the network texture catalog,
-starting workers or beginning playback. This keeps the startup script out of simulation ticks and replay state.
+state. Pixelfall fixes the game name and seed setting at this point and restores
+the launch directory before opening recordings or replays.
+
+The application owns one Lua state until session cleanup. The main thread
+connects title changes to the local SDL window before calling
+[`game.on_window`](../LUA.md#window-callback). The game module can still run
+headlessly without SDL. Neither the Lua state nor the window title enters the
+simulation tick or the replay digest.
 
 **Future gameplay scripting.** After the networked prototype, let host Lua read a snapshot of tick t and emit bounded, typed commands for t+1 or later. Every simulation, including the host, consumes those commands exactly once. Restrict direct world writes. A script choosing to ignite oil emits one command. The C rules determine which adjacent cells catch fire. Store future scheduled simulation commands in shared state. Private script state belongs in a host save, outside the replica digest. UI scripts may run locally.
 

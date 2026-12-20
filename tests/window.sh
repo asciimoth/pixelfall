@@ -72,6 +72,12 @@ room_input() {
     xdotool "${args[@]}"
 }
 
+# The demo assigns its role-specific title after SDL creates the window.
+demo_window() {
+    local process=$1 role=$2
+    timeout 10s xdotool search --sync --onlyvisible --all --pid "$process" --name "^Pixelfall [(]${role}[)]$"
+}
+
 # Exercise real coordinate conversion, a numbered stamp and the shared room HUD.
 log=build/room.log
 # Keep the test independent of a running local game.
@@ -79,7 +85,7 @@ export PIXELFALL_PORT=$((20000 + RANDOM))
 "$1" demo --seed 57017 >"$log" 2>&1 &
 pid=$!
 trap cleanup EXIT
-window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
+window=$(demo_window "$pid" host)
 xdotool windowfocus "$window"
 sleep 0.4
 grep -q 'Vulkan device:' "$log"
@@ -112,7 +118,7 @@ host_dy=$room_dy
 # send an edit back and check the final view tick after the host ends the session.
 "$1" demo >build/join.log 2>&1 &
 peer=$!
-joined=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$peer" --name '^Pixelfall$')
+joined=$(demo_window "$peer" client)
 xdotool windowfocus "$joined"
 for _ in {1..50}; do
     kill -0 "$peer"
@@ -336,7 +342,7 @@ log=build/demo.log
 demo_ticks=300
 "$1" demo --seed 57017 --solo --beam --demo --ticks "$demo_ticks" --record build/window.pfr >"$log" 2>&1 &
 pid=$!
-window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
+window=$(demo_window "$pid" host)
 room_dx=28
 xdotool windowmove "$window" 0 0 windowfocus "$window"
 wait_for_frame "$pid" "$window" build/demo-ready.png '
@@ -400,7 +406,7 @@ fi
 log=build/replay-window.log
 "$1" demo --replay build/window.pfr >"$log" 2>&1 &
 pid=$!
-window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Pixelfall$')
+window=$(demo_window "$pid" host)
 xdotool windowfocus "$window" mousemove --window "$window" 640 420
 xdotool key --repeat 36 --delay 10 space
 wait "$pid"
@@ -452,7 +458,7 @@ log=build/stream-client.log
 stream_host=$!
 "$1" demo --join 127.0.0.1 "$PIXELFALL_PORT" >"$log" 2>&1 &
 pid=$!
-window=$(timeout 10s xdotool search --sync --onlyvisible --pid "$pid" --name '^Pixelfall$')
+window=$(demo_window "$pid" client)
 xdotool windowfocus "$window"
 wait_for_frame "$pid" "$window" build/stream-ready.png '
     p{636,414}.r > 0.95 && p{636,414}.g < 0.6 && p{1138,164}.b > 0.9 &&
@@ -491,13 +497,13 @@ log=build/slow-room.log
 peer_log=build/slow-join.log
 "$1" demo --seed 57017 --slow-chunks >"$log" 2>&1 &
 pid=$!
-window=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$pid" --name '^Pixelfall$')
+window=$(demo_window "$pid" host)
 # Pending chunks and the distant world both stay unexplored.
 wait_for_frame "$pid" "$window" build/slow-map-loading.png '
     p{1046,166}.g < 0.15 && p{1090,162}.b > 0.9 && p{1210,156}.g < 0.15'
 "$1" demo >"$peer_log" 2>&1 &
 peer=$!
-joined=$(timeout 10s xdotool search --sync --onlyvisible --all --pid "$peer" --name '^Pixelfall$')
+joined=$(demo_window "$peer" client)
 xdotool windowfocus "$joined" key 1 keydown Shift_L key Tab Tab Tab Tab keyup Shift_L \
     mousemove --window "$joined" 254 554
 wait_for_frame "$peer" "$joined" build/slow-loading.png '

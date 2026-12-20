@@ -20,6 +20,9 @@ typedef struct {
 // images to wanted for the next network pump. Hosts and solo viewers pass NULL.
 // The window title is borrowed only during setup.
 View *view_open(const char *title, const TextureCatalog *textures, TextureSet *wanted);
+// GameSetTitle callback. Pass a live View as context. Returns NULL on success
+// or a borrowed SDL error message on failure.
+const char *view_set_title(void *context, const char *title);
 void view_close(View *view);
 // Requested world width in cells, before network confirmation.
 int view_width(const View *view);

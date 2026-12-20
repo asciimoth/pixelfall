@@ -4,5 +4,7 @@ game.seed = 57017
 game.log("info", "Loaded")
 
 function game.on_role(role)
-    game.title = game.name .. " (" .. role .. ")"
+    function game.on_window()
+        game.title = game.name .. " (" .. role .. ")"
+    end
 end

@@ -292,6 +292,11 @@ fail:
     return NULL;
 }
 
+const char *view_set_title(void *context, const char *title) {
+    View *v = context;
+    return SDL_SetWindowTitle(v->window, title) ? NULL : SDL_GetError();
+}
+
 void view_close(View *v) {
     minimap_close(&v->map);
     SDL_DestroyTexture(v->map_texture);

@@ -81,7 +81,8 @@ Use `off` to silence logs. Set `PIXELFALL_LOG_LEVEL` for a default across runs.
 Each launch runs the game's `init.lua` once with LuaJIT. Only run games you
 trust. Scripts have access to the LuaJIT standard libraries. Set the required
 game name in `init.lua`. Multiplayer requires the same name on the host and
-client. The window title defaults to the game name. The default world seed is
+client. The window title defaults to the game name. Scripts can update it
+whenever the window is open by assigning `game.title`. The default world seed is
 optional.
 
 ```lua
@@ -90,7 +91,8 @@ game.title = "My world"
 game.seed = 42
 ```
 
-See the [Lua API reference](LUA.md) for settings, resource paths and `game.log`.
+See the [Lua API reference](LUA.md) for settings, callbacks, resource paths and
+`game.log`.
 
 ## Controls
 
@@ -475,7 +477,7 @@ Run `make fmt` to format sources and `make check` before committing. The full
 check builds the viewer, checks formatting and spelling, runs linters and Git
 hooks, and runs these tests without a physical display or GPU.
 
-- `make test-unit` covers Lua startup settings and logging, frame bytes,
+- `make test-unit` covers Lua settings, callbacks and logging, frame bytes,
   material movement and reactions, tile seams, movement, digging, oil chains,
   input ordering and replay. Map tests cover queue overflow, large batches,
   prefetching, slow arrivals, blocked seams, prop spawning, collision recovery

@@ -34,7 +34,7 @@ run: build/pixelfall ## Host or join the demo world, or pass ARGS="--solo" to pl
 build/:
 	mkdir -p $@
 
-build/pixelfall build/test-game $(GAME_OBJECTS): CPPFLAGS += $(shell pkg-config --cflags luajit)
+build/pixelfall build/test-game build/coverage/test-game $(GAME_OBJECTS): CPPFLAGS += $(shell pkg-config --cflags luajit)
 build/pixelfall build/test-game build/coverage/test-game: LDLIBS += $(shell pkg-config --libs luajit)
 
 build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/

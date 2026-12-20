@@ -5,20 +5,20 @@
 Each process runs the game directory's `init.lua` once before starting a
 session. This includes hosts, joining clients, solo games, replays and headless
 runs. Joining clients read the game name and their local window settings.
-Pixelfall copies the settings and closes the LuaJIT state before play begins.
+Pixelfall keeps the LuaJIT state until the session ends. Callbacks share
+globals, loaded modules and captured local variables with the startup script.
 
 Only run games you trust. Scripts have access to the LuaJIT standard libraries.
-Relative paths in `io.open` and `dofile` start in the game directory.
-`require("settings")` looks for `settings.lua` and then `settings/init.lua`
-there. Pixelfall sets `package.path` to `./?.lua;./?/init.lua` and clears
-`package.cpath`. Paths passed to `--record` and `--replay` use the launch
-directory.
+In startup scripts and callbacks, relative paths in `io.open` and `dofile` start
+in the game directory. `require("settings")` looks for `settings.lua` and then
+`settings/init.lua` there. Pixelfall sets `package.path` to
+`./?.lua;./?/init.lua` and clears `package.cpath`. Paths passed to `--record`
+and `--replay` use the launch directory.
 
 ## Settings
 
-The global `game` table provides settings and engine functions during startup.
-It is available in `init.lua` and the modules it loads. Assign settings as in
-the [demo](demo/init.lua).
+The global `game` table provides settings and engine functions in `init.lua`,
+its modules and callbacks. Assign settings as in the [demo](demo/init.lua).
 
 ```lua
 game.name = "Pixelfall"
@@ -26,14 +26,20 @@ game.title = "Pixelfall demo"
 game.seed = 57017
 ```
 
-Pixelfall uses the final value of each setting. Omit an optional setting or
-assign `nil` to use its default.
+Pixelfall reads the final `game.name` and `game.seed` after `game.on_role`
+returns. Assigning either field after startup raises a Lua error. Omit an
+optional setting or assign `nil` to use its default.
 
 - `game.name` identifies the game built on Pixelfall and is required. Supply a
   string of 1 to 255 bytes without a zero byte. The host disconnects joining
   clients whose game name differs. The comparison is case-sensitive.
 - `game.title` sets the local window title. Supply a string of 1 to 255 bytes
-  without a zero byte. The default is the final value of `game.name`.
+  without a zero byte. Before the window opens, the last assignment sets its
+  initial title. Once the window opens, each assignment updates it immediately.
+  Assigning `nil` restores the game name and leaves `game.title` as `nil`.
+  Invalid values and window update failures raise a Lua error at the assignment
+  and leave the previous value intact. Headless processes store the setting
+  without opening a window.
 - `game.seed` sets the default seed for a new world. Supply a nonnegative
   integer below 2^53 or a decimal string from `"0"` through
   `"18446744073709551615"` for the full unsigned 64-bit range. The `--seed`
@@ -69,17 +75,40 @@ hosts. A client receives its role before the host accepts the join.
 
 The callback runs in the same Lua state and game directory, including in
 headless mode. It can change any startup setting. Pixelfall ignores return
-values. Omit the callback or assign `nil` to skip it. Any other non-function
-value or an uncaught callback error stops startup and logs the error.
+values. Omit the callback or assign `nil` to skip it. Assigning a non-function
+value other than `nil` raises a Lua error. An uncaught callback error stops
+startup and logs the error.
+
+## Window callback
+
+Pixelfall calls the optional `game.on_window()` once after opening the local
+window, before entering the main loop. Hosts, solo games, replays and joining
+clients run it to configure their own window. A client can still be waiting for
+the host to accept the join. Headless processes skip it.
+
+For example, capture the role during startup and use it when the window opens.
+
+```lua
+game.name = "Pixelfall"
+function game.on_role(role)
+    function game.on_window()
+        game.title = game.name .. " (" .. role .. ")"
+    end
+end
+```
+
+The callback takes no arguments. Pixelfall ignores return values. Omit it or
+assign `nil` to skip it. Assigning a non-function value other than `nil` raises
+a Lua error. An uncaught error in the callback is logged and stops the session.
 
 ## Logging
 
 `game.log(level, value, ...)`
 
-Write one line to the local engine log during startup. Pass a case-insensitive
-level (`debug`, `info`, `warn` or `error`) and one or more Lua values. The
-engine applies the same log threshold as for C messages. The function returns no
-values. An invalid level or a missing value raises a Lua error.
+Write one line to the local engine log. Pass a case-insensitive level (`debug`,
+`info`, `warn` or `error`) and one or more Lua values. The engine applies the
+same log threshold as for C messages. The function returns no values. An invalid
+level or a missing value raises a Lua error.
 
 For example, place this call in `init.lua`.
 

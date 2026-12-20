@@ -582,6 +582,7 @@ int main(int argc, char **argv) {
     Net net = {0};
     TextureCatalog *offline = NULL;
     FILE *file = NULL;
+    Game game = {0};
     View *view = NULL;
     Costs *costs = NULL;
     NetScript script = options.beam_test         ? BEAM_SCRIPT
@@ -593,7 +594,6 @@ int main(int argc, char **argv) {
         log_write(LOG_ERROR, "Cannot open ENet on port %u", options.port);
         goto done;
     }
-    GameConfig game;
     if (!game_load(options.game_dir, net.server ? GAME_CLIENT : GAME_HOST, &game))
         goto done;
     if (!options.seeded && game.seeded) {
@@ -617,8 +617,11 @@ int main(int argc, char **argv) {
         goto done;
     }
     if (net.server) {
-        if (!options.headless && !(view = view_open(game.title, net.textures, &net.wanted[0])))
-            goto done;
+        if (!options.headless) {
+            view = view_open(game.title, net.textures, &net.wanted[0]);
+            if (!view || !game_bind_window(&game, view_set_title, view))
+                goto done;
+        }
         net.join_limit = options.ticks;
         log_write(LOG_INFO, "Joining %s on UDP %u", options.ip ? options.ip : "127.0.0.1",
                   options.port);
@@ -664,7 +667,8 @@ int main(int argc, char **argv) {
         if (!net.host)
             offline = builtin_catalog(s->world.seeds.art);
         const TextureCatalog *textures = net.host ? net.textures : offline;
-        if (!textures || !(view = view_open(game.title, textures, NULL)))
+        if (!textures || !(view = view_open(game.title, textures, NULL)) ||
+            !game_bind_window(&game, view_set_title, view))
             goto done;
     }
     if (options.record && !open_recording(s, &file, options.record, true))
@@ -687,6 +691,7 @@ done:
                   s          ? s->world.tick
                   : net.view ? net.view->state.frame.tick
                              : 0);
+    game_close(&game);
     if (view)
         view_close(view);
     if (net.host)
