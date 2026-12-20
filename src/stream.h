@@ -49,7 +49,8 @@ static inline const Texture *stream_texture(const TextureCatalog *catalog, Textu
 typedef struct {
     bool station; // Set on both endpoints for pre-cropped region views.
     StreamState state;
-    TextureSet textures; // Accumulated IDs from changed art planes.
+    TextureSet textures;                 // IDs in the current cache, including sleeping tiles.
+    uint32_t references[UINT16_MAX + 1]; // Cached pixel count per image.
     StreamTile tiles[STREAM_TILES];
 } StreamView;
 

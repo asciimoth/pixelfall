@@ -161,7 +161,7 @@ bool texture_register(TextureCatalog *catalog, TextureId id, const char *name, u
         return false;
     for (size_t i = 0; i < count; ++i) {
         uint8_t ink = pixels[i];
-        if (ink && (ink <= ARROW_LAST_INK || !texture_color(ink)))
+        if (ink && !texture_is_paint(ink))
             return false;
     }
     Texture *image = malloc(sizeof *image + count);

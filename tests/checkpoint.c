@@ -201,6 +201,11 @@ static void shared_barrels(Session *host, Session *peer) {
     const Snapshot *fresh = session_view(host, UINT64_MAX);
     uint8_t original = snapshot_ink(fresh, 400, SURFACE_Y + 220);
     assert(original && rigid_paint(w, 400, SURFACE_Y + 220, original) && !rigid_texture_bytes(w));
+    // A private override must always be legal in the next checkpoint.
+    const uint8_t invalid[] = {0, LOADING_INK, FLASH_WHITE, ARROW_FLAME, '.', UINT8_MAX};
+    for (size_t i = 0; i < sizeof invalid; ++i)
+        assert(!rigid_paint(w, 400, SURFACE_Y + 220, invalid[i]));
+    assert(!rigid_texture_bytes(w));
     RigidSave *save = rigid_save(w);
     assert(save);
     assert(session_input(host, 0, (Input){400, SURFACE_Y + 220, PAINT, 2, 2, 0}));

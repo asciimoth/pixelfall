@@ -714,6 +714,8 @@ static void draw_arrow(const World *w, RigidOverlay *overlay, TileSet *covered, 
 }
 
 bool rigid_paint(World *w, int x, int y, uint8_t texel) {
+    if (!texture_is_paint(texel))
+        return false;
     Rigid *r = w->rigid;
     int code = r->map[y * ROOM_W + x] - 1;
     if (code < 0)
@@ -735,7 +737,7 @@ bool rigid_paint(World *w, int x, int y, uint8_t texel) {
 }
 
 static const uint16_t *source_offsets(Rigid *r, const Piece *p) {
-    if (p->texture >= TEXTURE_SKY)
+    if (p->texture > TEXTURE_BUILTINS)
         return NULL; // Runtime images already match the local mask.
     for (int i = 0; i < r->scale_count; ++i) {
         const PropScale *scale = &r->scales[i];
@@ -3617,7 +3619,7 @@ static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsign
             for (int x = p->left; x < p->right; ++x) {
                 int local = y * p->width + x;
                 uint8_t texel = paint(p, local);
-                if (texel && (!p->mask[local] || texel <= ARROW_LAST_INK || !texture_color(texel)))
+                if (texel && (!p->mask[local] || !texture_is_paint(texel)))
                     return false;
             }
     }

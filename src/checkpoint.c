@@ -195,8 +195,7 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
                 continue;
             // Generated image data may be unavailable when restoring a chunk.
             if (!sim_is_solid(staged->cells[i][j]) ||
-                (!texture_id(texel) &&
-                 (texel <= ARROW_LAST_INK || texel > UINT8_MAX || !texture_color(texel))))
+                (!texture_id(texel) && !texture_is_paint(texel)))
                 goto fail;
         }
     }

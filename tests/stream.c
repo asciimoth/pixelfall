@@ -27,6 +27,8 @@ static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
     assert(!client->state.cached.right && !texture_marked(&client->textures, 257));
     assert(stream_read(client, slot, (StreamLimits){0}, data, n));
     assert(texture_marked(&client->textures, 257));
+    assert(client->references[257] == STREAM_TILES * TILE * TILE);
+    assert(base->references[257] == client->references[257]);
     TileRect r = client->state.cached;
     assert(r.right - r.left == STREAM_COLS && r.bottom - r.top == STREAM_ROWS);
     check_tiles(client, v);
@@ -56,6 +58,7 @@ static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
                stream_texel(&client->tiles[i], 0) == 0x01010101);
     assert(stream_read(client, slot, (StreamLimits){0}, data, n));
     assert(client->state.players[0].spawned && !client->state.frame.slots[0].radius);
+    assert(!texture_marked(&base->textures, 257) && !texture_marked(&client->textures, 257));
     check_tiles(client, v);
     for (int i = 0; i < STREAM_TILES; ++i)
         assert(!memcmp(&client->tiles[i], &base->tiles[i], sizeof(StreamTile)));
@@ -88,6 +91,36 @@ static void art_rows(StreamView *base, StreamView *client, uint8_t *data) {
     assert(texture_marked(&client->textures, UINT16_MAX));
     check_tiles(client, v);
 
+    // With only offset changes, the same image still has one cached pixel.
+    ++v->frame.tick;
+    art_edit(grid, 0)[LAST] = texture_ref(UINT16_MAX, 42);
+    n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
+    assert(n && stream_read(client, 0, limits, data, n));
+    assert(base->references[UINT16_MAX] == 1 && client->references[UINT16_MAX] == 1);
+    check_tiles(client, v);
+
+    // Validate reconstructed ink, including the high byte of an inline
+    // value. The same XOR row must still decode against the original image.
+    ++v->frame.tick;
+    art_edit(grid, 0)[LAST] = ARROW_FLAME;
+    n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
+    assert(n == empty + 8 + TILE * sizeof(Texel));
+    uint8_t *ink = data + FLAGS + 1 + 8 + TILE - 1;
+    *ink ^= ARROW_FLAME ^ '.';
+    assert(!stream_read(client, 0, limits, data, n));
+    *ink ^= ARROW_FLAME ^ '.';
+    ink[TILE] ^= 1;
+    assert(!stream_read(client, 0, limits, data, n));
+    ink[TILE] ^= 1;
+    assert(texture_marked(&client->textures, UINT16_MAX));
+    assert(stream_texel(&client->tiles[0], LAST) == texture_ref(UINT16_MAX, 42));
+    assert(stream_read(client, 0, limits, data, n));
+    check_tiles(client, v);
+
+    ++v->frame.tick;
+    art_edit(grid, 0)[LAST] = UINT32_MAX;
+    n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
+    assert(n && stream_read(client, 0, limits, data, n));
     ++v->frame.tick;
     art_fill(grid, 0, LOADING_INK);
     n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
@@ -97,6 +130,8 @@ static void art_rows(StreamView *base, StreamView *client, uint8_t *data) {
     assert(stream_texel(&client->tiles[0], LAST) == UINT32_MAX);
     data[FLAGS] &= ~64u;
     assert(stream_read(client, 0, limits, data, n));
+    assert(!texture_marked(&base->textures, UINT16_MAX));
+    assert(!texture_marked(&client->textures, UINT16_MAX));
     check_tiles(client, v);
 
     ++v->frame.tick;
@@ -149,6 +184,11 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     v->cells[t][TILE * 7] = NEW_SMOKE;
     v->cells[t][TILE * TILE - 1] = NEW_FIRE;
     v->cells[t + 1][1] = WATER;
+    // Only one of the two tiles sharing an image is live. Removing its
+    // reference must retain demand until the sleeping tile refreshes too.
+    enum { SHARED = 12345, REPLACEMENT = 12346 };
+    art_edit(&v->overlay.texel, t - 1)[2] = texture_ref(SHARED, 3);
+    art_edit(&v->overlay.texel, t)[0] = texture_ref(SHARED, 5);
     size_t n = stream_write(base, v, 1, 0, 0, data, STREAM_BYTES);
     assert(n && stream_read(client, 1, limits, data, n));
     assert(!client->state.players[0].spawned && !client->state.frame.slots[0].radius);
@@ -160,6 +200,7 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     // Changing a sleeping tile and a distant tile must have no effect on
     // the bytes sent to a stationary player.
     v->frame.tick = 1;
+    art_edit(&v->overlay.texel, t - 1)[2] = texture_ref(REPLACEMENT, 3);
     v->grips[0] = (GripPose){.x = 333, .y = 550, .id = 42};
     StreamView *copy = malloc(sizeof *copy);
     uint8_t *other = malloc(STREAM_BYTES);
@@ -176,6 +217,9 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     assert(!memcmp(data, other, n));
     assert(stream_read(client, 1, limits, data, n));
     assert(sleeping->cells[0] == ROCK && sleeping->cells[TILE * 7] == NEW_SMOKE);
+    assert(texture_marked(&base->textures, SHARED) && texture_marked(&client->textures, SHARED));
+    assert(texture_marked(&base->textures, REPLACEMENT));
+    assert(texture_marked(&client->textures, REPLACEMENT));
     assert(client->state.grips[0].id && client->state.grips[0].x == 333);
     assert(!client->state.players[0].spawned && !client->state.frame.slots[0].x);
     free(other);
@@ -203,6 +247,7 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
     assert(!stream_read(client, 1, limits, data, n));
     assert(client->state.frame.slots[0].x == 305 && !client->state.players[0].spawned);
     assert(sleeping->cells[0] == WOOD && stream_texel(sleeping, 0) == BRUSH_INK);
+    assert(!texture_marked(&base->textures, SHARED) && !texture_marked(&client->textures, SHARED));
     check_tiles(client, v);
 
     // Visit both clipped extremes and force reuse of the same ring slots.
@@ -213,6 +258,9 @@ static void travel(StreamView *base, StreamView *client, uint8_t *data) {
         n = stream_write(base, v, 1, 2, 3, data, STREAM_BYTES);
         assert(n && stream_read(client, 1, limits, data, n));
         check_tiles(client, v);
+        bool cached = stream_contains(client->state.cached, edge - 1, row);
+        assert(texture_marked(&client->textures, REPLACEMENT) == cached);
+        assert(texture_marked(&base->textures, REPLACEMENT) == cached);
         if (!i) {
             assert(client->state.players[0].spawned);
             assert(client->state.frame.slots[0].controls & HIDE_CURSOR);

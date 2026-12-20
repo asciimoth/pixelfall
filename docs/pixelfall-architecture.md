@@ -1058,7 +1058,9 @@ even for a stale tile. The XOR difference corrects every miss. Unchanged
 tiles never advance on their own. Skip prediction for gaps longer than a
 smoke particle's lifetime. Compress with Zstandard level 8 and use ENet's
 packet checksum. Publish all layers together after checking the base, tick
-range, lengths and acknowledgments against the samples and actions sent.
+range, lengths, inline ink and acknowledgments against the samples and actions sent.
+Check ink after reconstructing each changed pixel against its old value.
+An image ID and offset remain valid even if the catalog has no such pixel.
 A broken stream terminates the connection. Rejoin for a fresh local baseline.
 
 Normally send every second tick, sooner on a newly accepted action. After
@@ -1090,11 +1092,19 @@ samples the supplied catalog in all modes. Palette colors, material shading
 and tool geometry are local drawing rules.
 
 The host queues the IDs used in a viewer's initial cache, plus the spray
-stencil for interactive play. For example, a spawn handler can call
+stencil for interactive play. The client counts those initial references
+as already requested even when the view arrives before the images.
+A spawn handler can call
 `net_push_texture(net, 0, TEXTURE_BARREL)` to preload the barrel for all
-connected viewers. A nonzero slot targets one viewer. The client collects
-IDs as it decodes changed art planes. It also accepts explicit requests
-through `net_request_texture`. Each pump pulls up to 16 unseen IDs.
+connected viewers. A nonzero slot targets one viewer.
+
+Both endpoints count cached pixels per image ID. Update counts as art rows
+change, including transitions to uniform tiles. A sleeping tile keeps its
+references until refreshed or evicted. Clear counts when the grid origin
+changes. This keeps demand tied to the current cache without rescanning
+unchanged pixels or altering the XOR baseline on image arrival.
+Each client pump pulls up to 16 unseen IDs from this cache and explicit
+requests through `net_request_texture`.
 A reliable request stays pending on the host until the image is registered
 or the viewer leaves. Duplicate pushes and overlapping pulls coalesce per
 connection. The host selects from a bit set of unsent IDs per viewer.
@@ -1109,8 +1119,11 @@ Zstandard frame after the tag. Its uncompressed fields are a 16-bit ID,
 16-bit width and height, a one-byte name length, name bytes and one palette
 byte per pixel. Bound decompression to `TEXTURE_BYTES` and check the entire
 image before publishing it. Accept identical duplicates and reject
-conflicting registrations. Prioritize pulls and queued view references over
-speculative pushes. Each viewer has a window of up to four unacknowledged
+conflicting registrations. Among images that fit, serve built-in pulls
+first so tool previews and the backdrop can load during a scene change.
+Then serve images in the current cache, other reliable pulls and finally
+speculative pushes. Break ties by ascending ID.
+Each viewer has a window of up to four unacknowledged
 asset messages totaling at most 72 KiB of application data including tags. One
 maximum-size image always fits in an empty window. Remember the wire size
 of a deferred image and use the remaining space for smaller requests.
@@ -1185,9 +1198,10 @@ i7-12800H. Rates are decimal kbit/s.
 The initial views were 3,385 and 109 bytes. The largest live 30 Hz beam
 update was 2,769 bytes. Grouping bytes within each row separately cost
 4,119 bytes for the initial beam view and 295.3 kbit/s live. Grouping
-across rows gave the rates in the table. The client tile cache and decode buffer
-each use about 4.75 MiB, excluding ENet, the catalog, compression and
-rendering. The host holds a cache per peer. The catalog's direct index
+across rows gave the rates in the table. The client cache uses about 5 MiB,
+including 256 KiB for image reference counts. The decode buffer uses about
+4.75 MiB. These figures exclude ENet, the catalog, compression and rendering.
+The host holds a cache per peer. The catalog's direct index
 uses 512 KiB on this 64-bit build. Pixels cost one byte each for live images
 only, up to 256 MiB if all 4,096 images have 65,536 pixels. The retirement
 set costs 8 KiB. The host caches wire sizes by ID in 256 KiB shared across

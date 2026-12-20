@@ -112,6 +112,9 @@ static void catalog(void) {
     const Texture *sun = texture_get(client, TEXTURE_SKY + SKY_COLS + 1);
     assert(sun && sun->width == SKY_TILE && sun->height == SKY_TILE);
     assert(sun->pixels[(SKY_ORIGIN + 160 - SKY_TILE) * SKY_TILE + 429 - SKY_TILE] == SKY_SUN);
+    // All built-ins except the repeating grain scale to the original mask.
+    assert(builtin_prop(sun->id, 1, 1, 2, 2) == texture_ref(sun->id, 180 * SKY_TILE + 180));
+    assert(builtin_prop(TEXTURE_BUILTINS + 1, 1, 1, 2, 2) == texture_ref(TEXTURE_BUILTINS + 1, 3));
     assert(texture_resolve(client, texture_ref(TEXTURE_FIR, 12)) == 'g');
     assert(texture_resolve(client, texture_ref(TEXTURE_HOUSE, 19)) == '#');
 

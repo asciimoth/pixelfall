@@ -169,7 +169,9 @@ static bool receive_texture(Net *net, const uint8_t *data, size_t n) {
         net->received += n;
         return send_id(net, TEXTURE_ACK, 0);
     }
-    if (n <= 1 || data[0] != TEXTURE_DATA || n - 1 > ZSTD_compressBound(TEXTURE_BYTES))
+    // ZSTD_decompress also accepts concatenated frames.
+    if (n <= 1 || data[0] != TEXTURE_DATA || n - 1 > ZSTD_compressBound(TEXTURE_BYTES) ||
+        ZSTD_findFrameCompressedSize(data + 1, n - 1) != n - 1)
         return false;
     size_t size = ZSTD_decompress(net->raw, TEXTURE_BYTES, data + 1, n - 1);
     if (ZSTD_isError(size) || !texture_decode(net->textures, net->raw, size))
@@ -198,37 +200,40 @@ static bool request_missing(Net *net) {
     return true;
 }
 
-// Find one fitting preload while looking for higher-priority pulls and
-// view references. Skip remaining preloads a word at a time.
-static const Texture *next_texture(const Net *net, int slot, size_t available) {
-    const Texture *preload = NULL;
-    bool waiting = false;
+// Within a priority class, use ascending IDs and skip images known to
+// exceed the remaining budget. An unknown wire size gets one trial.
+static const Texture *first_fitting(const Net *net, int slot, size_t available,
+                                    const TextureSet *priority, bool *waiting) {
     for (int i = 0; i < TEXTURE_WORDS; ++i) {
-        WorkSet todo = net->wanted[slot].words[i];
-        if (!todo)
-            continue;
-        WorkSet priority =
-            net->delivery[slot].requested.words[i] | net->streams[slot]->textures.words[i];
-        if (preload || waiting)
-            todo &= priority;
+        WorkSet todo = net->wanted[slot].words[i] & priority->words[i];
         while (todo) {
-            unsigned bit = work_pop(&todo);
-            TextureId id = i * 64 + bit;
+            TextureId id = i * 64 + work_pop(&todo);
             const Texture *image = texture_get(net->textures, id);
             if (!image)
                 continue;
-            bool needed = (priority >> bit) & 1;
-            if (net->wire_bytes[id] > available) {
-                waiting |= needed;
-                continue;
-            }
-            if (needed)
+            if (net->wire_bytes[id] <= available)
                 return image;
-            preload = image;
-            todo &= priority;
+            *waiting = true;
         }
     }
-    return waiting ? NULL : preload;
+    return NULL;
+}
+
+static const Texture *next_texture(const Net *net, int slot, size_t available) {
+    bool waiting = false;
+    const Texture *pull =
+        first_fitting(net, slot, available, &net->delivery[slot].requested, &waiting);
+    // Tool previews and sky tiles are visible outside the tile cache.
+    if (pull && pull->id <= TEXTURE_BUILTINS)
+        return pull;
+    const Texture *current =
+        first_fitting(net, slot, available, &net->streams[slot]->textures, &waiting);
+    if (current)
+        return current;
+    // Small pulls can share a window with a deferred image. Speculation waits.
+    if (pull || waiting)
+        return pull;
+    return first_fitting(net, slot, available, &net->wanted[slot], &waiting);
 }
 
 static bool send_asset(Net *net, int slot, TextureId id, const uint8_t *data, size_t n) {
@@ -311,7 +316,7 @@ static bool deliver_textures(Net *net, int slot) {
             continue;
         if (!send_asset(net, slot, id, net->compressed, n + 1))
             return false;
-        net->wanted[slot].words[id / 64] &= ~(UINT64_C(1) << (id % 64));
+        texture_unmark(&net->wanted[slot], id);
         texture_mark(&net->sent[slot], id);
     }
     return true;
@@ -381,9 +386,14 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
         fprintf(stderr, "Invalid streamed view after tick %" PRIu64 "\n", view->state.frame.tick);
         return false;
     }
-    if (!net->slot)
+    if (!net->slot) {
+        // The host queues every initial reference at HELLO, even if the
+        // image is registered later. Preserve pushes that beat this view.
+        for (int i = 0; i < TEXTURE_WORDS; ++i)
+            net->sent[0].words[i] |= view->textures.words[i];
         fprintf(stderr, "Joined as player %d at tick %" PRIu64 " (stream)\n", slot + 1,
                 view->state.frame.tick);
+    }
     net->slot = slot;
     net->received += n;
     return send_packet(net, net->server, CONTROL, (uint8_t[]){WINDOW_ACK}, 1);

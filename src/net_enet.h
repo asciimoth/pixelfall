@@ -43,6 +43,9 @@ typedef struct {
     // Call texture_retire on the host between pumps to evict a runtime
     // image locally and queue its removal from viewers that received it.
     TextureCatalog *textures;
+    // Host slots track outstanding demand and images queued for delivery.
+    // Client slot zero tracks explicit demand and IDs already covered by
+    // an initial preload, received push or reliable request.
     TextureSet wanted[PLAYERS], sent[PLAYERS];
     TextureWindow delivery[PLAYERS];
     uint32_t *wire_bytes; // Host only, keyed by stable ID.

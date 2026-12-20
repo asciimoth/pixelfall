@@ -204,8 +204,10 @@ static const Source sources[TEXTURE_SKY] = {
 Texel builtin_prop(TextureId id, int x, int y, int width, int height) {
     if (!id)
         return 0;
-    if (id >= TEXTURE_SKY)
+    if (id > TEXTURE_BUILTINS)
         return texture_ref(id, y * width + x);
+    if (id >= TEXTURE_SKY)
+        return texture_ref(id, texture_offset(SKY_TILE, SKY_TILE, x, y, width, height));
     const Source *s = &sources[id];
     if (id == TEXTURE_GRAIN)
         return texture_ref(id, x % 16 + y % 8 * 16);

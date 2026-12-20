@@ -61,6 +61,10 @@ static inline void texture_mark(TextureSet *set, TextureId id) {
         work_add(&set->words[id / 64], id % 64);
 }
 
+static inline void texture_unmark(TextureSet *set, TextureId id) {
+    set->words[id / 64] &= ~(UINT64_C(1) << (id % 64));
+}
+
 static inline bool texture_marked(const TextureSet *set, TextureId id) {
     return (set->words[id / 64] >> (id % 64)) & 1;
 }
@@ -155,5 +159,11 @@ int texture_splatter(int x, int y, int width, int height, StainPixel pixels[STAI
 
 // Return 0xRRGGBB for an art palette entry, or zero for an unknown entry.
 uint32_t texture_color(uint8_t texel);
+
+// Nonzero ink allowed in images, on walls and in private prop overrides.
+// Check the whole value before narrowing a decoded inline texel.
+static inline bool texture_is_paint(Texel texel) {
+    return texel > ARROW_LAST_INK && texel <= UINT8_MAX && texture_color(texel);
+}
 
 #endif

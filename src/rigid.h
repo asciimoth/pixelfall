@@ -157,8 +157,8 @@ void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay);
 // Return tiles with transient overlays to undo next time.
 TileSet rigid_refresh(const World *w, Grid cells, RigidOverlay *overlay, const TileSet *pending);
 // Paint a visible wooden pixel under an in-bounds room coordinate. Requires
-// an open solver and a nonzero palette index. Hidden or absent pixels are skipped.
-// False if allocating the first override plane fails. Stop the session.
+// an open solver. Hidden or absent pixels are skipped. False for invalid paint
+// or if allocating the first override plane fails.
 bool rigid_paint(World *w, int x, int y, uint8_t texel);
 // Mark a foreground contact on the current mask. Ignore cosmetic allocation failure.
 void rigid_stain(World *w, int x, int y);

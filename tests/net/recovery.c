@@ -3,6 +3,8 @@
 #include "map_worker.h"
 #include "../stream_check.h"
 
+#include <zstd.h>
+
 // Exercise the real compressed, ordered channel without client sessions.
 static void follow(Net *host, Session *s, Net *peer) {
     do {
@@ -34,6 +36,7 @@ static void remote_previews(Session *s) {
     assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
     follow(&host, s, &peer);
     assert(!texture_at(peer.textures, 0));
+    assert(texture_marked(&host.wanted[peer.slot], TEXTURE_HOUSE));
     assert(!texture_resolve(peer.textures, texture_ref(TEXTURE_HOUSE, 19)));
     assert(!texture_resolve(peer.textures, texture_ref(TEXTURE_GRAIN, 0)));
     assert(!stream_texture(peer.textures, &peer.wanted[0], TEXTURE_SPRAY));
@@ -47,6 +50,9 @@ static void remote_previews(Session *s) {
         assert(!mask && !rigid_footprint(shape, mask, shape.bounds.width / 2, 0));
         while (!texture_marked(&host.wanted[peer.slot], id))
             assert(net_pump(&peer, NULL) && net_pump(&host, s));
+        // The host already queued initial references, even for images
+        // registered later. No redundant pull should precede the tool.
+        assert(!texture_marked(&host.delivery[peer.slot].requested, TEXTURE_HOUSE));
         const uint8_t pixels[] = {'P', 0, 0, 0};
         assert(
             texture_register(host.textures, id, i ? "bomb" : "fir", 2, 2, pixels, sizeof pixels));
@@ -58,6 +64,8 @@ static void remote_previews(Session *s) {
                 assert(rigid_footprint(shape, mask, x, y) ==
                        (x < shape.bounds.width / 2 && y < shape.bounds.height / 2));
     }
+    assert(texture_register(host.textures, TEXTURE_HOUSE, "house", 1, 1, (uint8_t[]){'P'}, 1));
+    await_image(&host, s, &peer, TEXTURE_HOUSE);
     uint8_t grain[] = {'P', 'J'};
     assert(texture_register(host.textures, TEXTURE_GRAIN, "grain", 2, 1, grain, sizeof grain));
     assert(net_push_texture(&host, peer.slot, TEXTURE_GRAIN));
@@ -234,6 +242,78 @@ static void texture_window(Session *s) {
     session_close(s);
 }
 
+// A reliable pull survives a change of scene. When the two images become
+// available together, show the current one before servicing the old pull.
+static void changing_view(Session *s) {
+    Net host, peer;
+    assert(session_init(s, ROOM_SEED));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
+    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+    follow(&host, s, &peer);
+    await_image(&host, s, &peer, TEXTURE_SPRAY);
+    TextureWindow *window = &host.delivery[peer.slot];
+    enum { OLD = 200, CURRENT = UINT16_MAX, X = 400, Y = SURFACE_Y + 220 };
+    assert(rigid_spawn(&s->world, (Input){X, Y, SPAWN_BOX, 1, 1, 0}));
+    PieceInfo piece;
+    assert(rigid_piece(&s->world, 0, &piece));
+    const TextureId ids[] = {OLD, CURRENT};
+    for (int i = 0; i < 2; ++i) {
+        assert(rigid_set_texture(&s->world, piece.id, ids[i]));
+        assert(session_seal(s) && session_seal(s));
+        net_broadcast(&host, s);
+        follow(&host, s, &peer);
+        while (!texture_marked(&window->requested, ids[i]))
+            assert(net_pump(&host, s) && net_pump(&peer, NULL));
+    }
+    assert(!texture_marked(&host.streams[peer.slot]->textures, OLD));
+    assert(!texture_marked(&peer.streams[0]->textures, OLD));
+    assert(texture_register(host.textures, OLD, "old", 1, 1, (uint8_t[]){'J'}, 1));
+    assert(texture_register(host.textures, CURRENT, "new", 1, 1, (uint8_t[]){'P'}, 1));
+    assert(net_push_texture(&host, peer.slot, TEXTURE_ARROW));
+    // Tool masks are requested outside the tile stream. They should not
+    // wait behind a scene's worth of visible runtime images.
+    assert(net_request_texture(&peer, TEXTURE_BOMB) && net_pump(&peer, NULL));
+    assert(net_pump(&host, s));
+    assert(window->count == 4 && window->pending[0].id == TEXTURE_BOMB);
+    assert(window->pending[1].id == CURRENT && window->pending[2].id == OLD);
+    assert(window->pending[3].id == TEXTURE_ARROW);
+    await_image(&host, s, &peer, TEXTURE_ARROW);
+    assert(texture_get(peer.textures, OLD) && texture_get(peer.textures, CURRENT));
+    net_close(&peer);
+    net_close(&host);
+    session_close(s);
+}
+
+// Each data message carries exactly one frame. A second, empty frame
+// produces identical decompressed bytes but is not part of the image.
+static void extra_frame(Session *s) {
+    Net host, peer;
+    assert(session_init(s, ROOM_SEED));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
+    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+    follow(&host, s, &peer);
+    await_image(&host, s, &peer, TEXTURE_SPRAY);
+    enum { ASSETS = 2, TEXTURE_DATA = 6 };
+    uint8_t raw[128], packet[256] = {TEXTURE_DATA};
+    size_t n = texture_encode(texture_get(host.textures, TEXTURE_ARROW), raw, sizeof raw);
+    assert(n && !texture_get(peer.textures, TEXTURE_ARROW));
+    size_t image = ZSTD_compress(packet + 1, sizeof packet - 1, raw, n, 1);
+    assert(!ZSTD_isError(image));
+    size_t extra = ZSTD_compress(packet + 1 + image, sizeof packet - 1 - image, "", 0, 1);
+    assert(!ZSTD_isError(extra));
+    ENetPacket *p = enet_packet_create(packet, 1 + image + extra, ENET_PACKET_FLAG_RELIABLE);
+    assert(p && !enet_peer_send(&host.host->peers[peer.slot - 1], ASSETS, p));
+    enet_host_flush(host.host);
+    unsigned revision = texture_revision(peer.textures);
+    uint64_t sent = peer.bytes;
+    while (net_pump(&peer, NULL))
+        assert(texture_revision(peer.textures) == revision);
+    assert(texture_revision(peer.textures) == revision && peer.bytes == sent);
+    net_close(&peer);
+    net_close(&host);
+    session_close(s);
+}
+
 static void scene_textures(Session *s) {
     Net host, peer, stalled;
     assert(session_init(s, ROOM_SEED));
@@ -403,6 +483,8 @@ int main(void) {
     remote_previews(s);
     textures(s);
     texture_window(s);
+    changing_view(s);
+    extra_frame(s);
     scene_textures(s);
     stalled_viewer(s);
     reconnect(s);
