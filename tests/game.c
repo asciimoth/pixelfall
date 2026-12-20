@@ -23,7 +23,8 @@ static void check_logs(const char *directory, const char *path) {
     assert(logs);
     int fd = dup2(fileno(logs), STDOUT_FILENO);
     assert(fd == STDOUT_FILENO);
-    write_file(path, "local log = game.log\n"
+    write_file(path, "game.name = 'Log test'\n"
+                     "local log = game.log\n"
                      "log('debug', 'hidden')\n"
                      "log('Info', '100% %s', true, 1.25, nil, false)\n"
                      "local child = {key = 'a\\n\"b\\0c'}\n"
@@ -38,7 +39,7 @@ static void check_logs(const char *directory, const char *path) {
                      "log('info', 'after\\nlong line')\n");
     GameConfig game;
     bool ok = game_load(directory, &game);
-    assert(ok && !game.seeded && !strcmp(game.title, "Pixelfall"));
+    assert(ok && !game.seeded && !strcmp(game.name, "Log test") && !strcmp(game.title, "Log test"));
     write_file(path, "error('bad setting')");
     ok = game_load(directory, &game);
     assert(!ok);
@@ -82,12 +83,19 @@ int main(void) {
     snprintf(module, sizeof module, "%s/settings.lua", dir);
     snprintf(asset, sizeof asset, "%s/title.txt", dir);
 
-    GameConfig game = {.title = "unchanged", .seed = 42, .seeded = true};
+    GameConfig game = {.name = "unchanged", .title = "unchanged", .seed = 42, .seeded = true};
     bool ok = log_set_level("off");
     assert(ok);
     ok = game_load(dir, &game);
     assert(!ok);
     const char *invalid[] = {
+        "",
+        "game.title = 'A title'",
+        "game.name = 'Test'; game.name = nil",
+        "game.name = 5",
+        "game.name = ''",
+        "game.name = 'test\\0'",
+        "game.name = string.rep('x', 256)",
         "game.title =",
         "error('failure')",
         "error({})",
@@ -95,25 +103,26 @@ int main(void) {
         "return { seed = 42 }",
         "game.typo = nil",
         "game[1] = 1",
-        "game.title = 5",
-        "game.title = ''",
-        "game.title = 'test\\0'",
-        "game.title = string.rep('x', 256)",
-        "game.title = 'Custom'; game.seed = -1",
-        "game.seed = 1.5",
-        "game.seed = 0/0",
-        "game.seed = 2^53",
-        "game.seed = '18446744073709551616'",
-        "game.seed = '1\\0'",
-        "game.seed = 42; game.seed = -1",
-        "game.log = nil",
-        "game.log('invalid', 'test')",
-        "game.log('info')",
+        "game.name = 'Test'; game.title = 5",
+        "game.name = 'Test'; game.title = ''",
+        "game.name = 'Test'; game.title = 'test\\0'",
+        "game.name = 'Test'; game.title = string.rep('x', 256)",
+        "game.name = 'Test'; game.title = 'Custom'; game.seed = -1",
+        "game.name = 'Test'; game.seed = 1.5",
+        "game.name = 'Test'; game.seed = 0/0",
+        "game.name = 'Test'; game.seed = 2^53",
+        "game.name = 'Test'; game.seed = '18446744073709551616'",
+        "game.name = 'Test'; game.seed = '1\\0'",
+        "game.name = 'Test'; game.seed = 42; game.seed = -1",
+        "game.name = 'Test'; game.log = nil",
+        "game.name = 'Test'; game.log('invalid', 'test')",
+        "game.name = 'Test'; game.log('info')",
     };
     for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
         write_file(path, invalid[i]);
         ok = game_load(dir, &game);
-        assert(!ok && !strcmp(game.title, "unchanged") && game.seeded && game.seed == 42);
+        assert(!ok && !strcmp(game.name, "unchanged") && !strcmp(game.title, "unchanged") &&
+               game.seeded && game.seed == 42);
     }
     write_file(asset, "Local game");
     write_file(module, "local file = assert(io.open('title.txt'))\n"
@@ -122,21 +131,24 @@ int main(void) {
                        "game.log('info', 'Loading settings')\n"
                        "game.title = title\n"
                        "return { seed = '18446744073709551615' }");
-    write_file(path, "game.seed = require('settings').seed\n"
+    write_file(path, "game.name = 'Test'; game.seed = require('settings').seed\n"
                      "assert(jit.version and _G.title == nil and _G.seed == nil)");
     ok = game_load(dir, &game);
-    assert(ok && !strcmp(game.title, "Local game") && game.seeded && game.seed == UINT64_MAX);
+    assert(ok && !strcmp(game.name, "Test") && !strcmp(game.title, "Local game") && game.seeded &&
+           game.seed == UINT64_MAX);
     write_file(module, "return { seed = 0 }");
     ok = game_load(dir, &game);
-    assert(ok && game.seeded && game.seed == 0 && !strcmp(game.title, "Pixelfall"));
-    write_file(path, "title = 'Global'; seed = 42; game.seed = 42; game.seed = nil");
+    assert(ok && game.seeded && game.seed == 0 && !strcmp(game.title, "Test"));
+    write_file(path,
+               "game.name = 'Test'; game.title = 'Custom'; game.name = 'X'; game.title = nil; "
+               "title = 'Global'; seed = 42; game.seed = 42; game.seed = nil");
     ok = game_load(dir, &game);
-    assert(ok && !game.seeded && !strcmp(game.title, "Pixelfall"));
-    write_file(path, "game.seed = 2^53-2; game.seed = game.seed + 1; "
-                     "game.title = string.rep('x', 255)");
+    assert(ok && !strcmp(game.name, "X") && !game.seeded && !strcmp(game.title, "X"));
+    write_file(path,
+               "game.name = string.rep('n', 255); game.seed = 2^53-2; game.seed = game.seed + 1");
     ok = game_load(dir, &game);
-    assert(ok && game.seeded && game.seed == UINT64_C(9007199254740991) &&
-           strlen(game.title) == 255);
+    assert(ok && strlen(game.name) == GAME_NAME_MAX && game.seeded &&
+           game.seed == UINT64_C(9007199254740991) && !strcmp(game.title, game.name));
 
     ok = log_set_level(NULL);
     assert(ok);

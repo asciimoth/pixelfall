@@ -1067,9 +1067,12 @@ These subscriptions never affect host simulation activity.
 
 **Transport.** The connection checks the protocol and rules fingerprint.
 The hello carries an eight-byte optional stop tick, a one-byte script ID and
-the two-byte initial view width. If the tick has passed, the host refuses the
-join before sending terrain. On the reliable ordered control channel, send a
-compressed local baseline, then differences from the last queued view.
+the two-byte initial view width, followed by the required game name. The
+remaining bytes encode the name without a terminator. The host requires an
+exact byte match with its Lua-configured name. It disconnects a client with a
+different name or a past stop tick before sending terrain. On the reliable
+ordered control channel, send a compressed local baseline, then differences
+from the last queued view.
 The first WINDOW packet carries the eight-byte little-endian view seed
 between its tag and compressed data. The viewer uses it for local shading
 and sparks. The host supplies generated images over the asset channel.
@@ -1852,9 +1855,10 @@ describe the messages. All integers use explicit little-endian encoding.
 | Input | SAMPLE with a monotonically increasing sequence and one player input | Unreliable and sequenced. Retry the oldest unconfirmed action with fresh movement. |
 | Assets | TEXTURE_REQUEST, TEXTURE_DATA, TEXTURE_RETIRE, TEXTURE_ACK | Reliable and ordered independently of control. |
 
-The host rejects incompatible scripts before sending a baseline. It can skip
-unsent ticks independently per connection. Each receiver applies all queued
-deltas in order. A missing fragment delays that viewer while ENet retransmits.
+The host rejects mismatched game names and incompatible scripts before sending
+a baseline. It can skip unsent ticks independently per connection. Each
+receiver applies all queued deltas in order. A missing fragment delays that
+viewer while ENet retransmits.
 A client holding an invalid update keeps its last complete view and exits.
 Reconnecting establishes a new baseline and resets input sequences.
 

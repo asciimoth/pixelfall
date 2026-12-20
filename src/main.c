@@ -608,8 +608,8 @@ int main(int argc, char **argv) {
         }
     }
     // Bind first. Automatic loopback sharing discovers its role here.
-    if (options.port && !net_open(&net, options.ip, options.port, options.loss, options.automatic,
-                                  script, seed_systems(options.seed).art)) {
+    if (options.port && !net_open(&net, game.name, options.ip, options.port, options.loss,
+                                  options.automatic, script, seed_systems(options.seed).art)) {
         log_write(LOG_ERROR, "Cannot open ENet on port %u", options.port);
         goto done;
     }

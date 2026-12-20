@@ -100,11 +100,11 @@ int main(void) {
     int opened = 0, result = EXIT_FAILURE;
     if (!s || !session_init(s, ROOM_SEED))
         goto done;
-    if (!net_open(&host, NULL, 0, false, false, INTERACTIVE, s->world.seeds.art))
+    if (!net_open(&host, "Pixelfall", NULL, 0, false, false, INTERACTIVE, s->world.seeds.art))
         goto close_session;
     for (; opened < VIEWERS; ++opened)
-        if (!net_open(&peers[opened], "127.0.0.1", host.host->address.port, false, false,
-                      INTERACTIVE, 0))
+        if (!net_open(&peers[opened], "Pixelfall", "127.0.0.1", host.host->address.port, false,
+                      false, INTERACTIVE, 0))
             goto close_net;
     printf("%d images per scene, %d loopback viewers\n", IMAGES, VIEWERS);
     if (drain(&host, s, peers, TEXTURE_SPRAY, true) && scene(&host, s, peers, 50000, 1, PUSH) &&

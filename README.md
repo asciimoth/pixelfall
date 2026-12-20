@@ -79,10 +79,13 @@ Use `off` to silence logs. Set `PIXELFALL_LOG_LEVEL` for a default across runs.
 ## Configure a game
 
 Each launch runs the game's `main.lua` once with LuaJIT. Only run games you
-trust. Scripts have access to the LuaJIT standard libraries. Assign the window
-title and default world seed on `game` in `main.lua`.
+trust. Scripts have access to the LuaJIT standard libraries. Set the required
+game name in `main.lua`. Multiplayer requires the same name on the host and
+client. The window title defaults to the game name. The default world seed is
+optional.
 
 ```lua
+game.name = "My game"
 game.title = "My world"
 game.seed = 42
 ```

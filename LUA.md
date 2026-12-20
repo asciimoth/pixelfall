@@ -4,8 +4,8 @@
 
 Each process runs the game directory's `main.lua` once before starting a
 session. This includes hosts, joining clients, solo games, replays and headless
-runs. Each client needs its local window settings. Pixelfall copies the settings
-and closes the LuaJIT state before play begins.
+runs. Joining clients read the game name and their local window settings.
+Pixelfall copies the settings and closes the LuaJIT state before play begins.
 
 Only run games you trust. Scripts have access to the LuaJIT standard libraries.
 Relative paths in `io.open` and `dofile` start in the game directory.
@@ -21,15 +21,19 @@ It is available in `main.lua` and the modules it loads. Assign settings as in
 the [demo](demo/main.lua).
 
 ```lua
-game.title = "Pixelfall"
+game.name = "Pixelfall"
+game.title = "Pixelfall demo"
 game.seed = 57017
 ```
 
-Both settings are optional. Pixelfall uses the final value of each setting. Omit
-a setting or assign `nil` to use its default.
+Pixelfall uses the final value of each setting. Omit an optional setting or
+assign `nil` to use its default.
 
+- `game.name` identifies the game built on Pixelfall and is required. Supply a
+  string of 1 to 255 bytes without a zero byte. The host disconnects joining
+  clients whose game name differs. The comparison is case-sensitive.
 - `game.title` sets the local window title. Supply a string of 1 to 255 bytes
-  without a zero byte. The default is `"Pixelfall"`.
+  without a zero byte. The default is the final value of `game.name`.
 - `game.seed` sets the default seed for a new world. Supply a nonnegative
   integer below 2^53 or a decimal string from `"0"` through
   `"18446744073709551615"` for the full unsigned 64-bit range. The `--seed`

@@ -170,7 +170,7 @@ static int set_setting(lua_State *L) {
         return luaL_error(L, "expected a string key in game");
     if (!strcmp(key, "log"))
         return luaL_error(L, "game.log is read-only");
-    if (strcmp(key, "title") && strcmp(key, "seed"))
+    if (strcmp(key, "name") && strcmp(key, "title") && strcmp(key, "seed"))
         return luaL_error(L, "unknown game setting '%s'", key);
     lua_rawset(L, 1);
     return 0;
@@ -208,14 +208,23 @@ static int run_main(lua_State *L) {
     lua_pop(L, 1);
 
     // Read the final settings directly from the game table.
+    lua_pushliteral(L, "name");
+    lua_rawget(L, settings);
+    if (lua_isnil(L, -1))
+        return luaL_error(L, "game.name is required");
+    const char *name = string_at(L, -1);
+    if (!name || !*name || strlen(name) > GAME_NAME_MAX)
+        return luaL_error(L, "game.name must be a string of 1 to %d bytes without NUL",
+                          GAME_NAME_MAX);
+    strcpy(game->name, name);
+    lua_pop(L, 1);
+
     lua_pushliteral(L, "title");
     lua_rawget(L, settings);
-    if (!lua_isnil(L, -1)) {
-        const char *title = string_at(L, -1);
-        if (!title || !*title || strlen(title) >= sizeof game->title)
-            return luaL_error(L, "game.title must be a string of 1 to 255 bytes without NUL");
-        strcpy(game->title, title);
-    }
+    const char *title = lua_isnil(L, -1) ? game->name : string_at(L, -1);
+    if (!title || !*title || strlen(title) >= sizeof game->title)
+        return luaL_error(L, "game.title must be a string of 1 to 255 bytes without NUL");
+    strcpy(game->title, title);
     lua_pop(L, 1);
     lua_pushliteral(L, "seed");
     lua_rawget(L, settings);
@@ -238,7 +247,7 @@ bool game_load(const char *directory, GameConfig *config) {
             close(cwd);
         return false;
     }
-    GameConfig game = {.title = "Pixelfall"};
+    GameConfig game = {0};
     lua_State *L = luaL_newstate();
     bool ok = false;
     if (!L)

@@ -23,8 +23,8 @@ enum Message {
     TEXTURE_ACK,
     TEXTURE_RETIRE
 };
-enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK };
-enum { PROTOCOL = 33, HELLO_BYTES = 20, FIRST_WINDOW_HEADER = 9 };
+enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
+enum { PROTOCOL = 34, HELLO_HEADER = 20, FIRST_WINDOW_HEADER = 9 };
 enum { PING_INTERVAL_MS = 1000, PEER_TIMEOUT_MIN_MS = 20000 };
 _Static_assert(STREAM_BYTES >= (size_t)TEXTURE_BYTES, "reuse the stream scratch buffers");
 _Static_assert(TEXTURE_BATCH_BYTES <= (size_t)TEXTURE_BYTES, "batch fits the image decoder");
@@ -55,9 +55,12 @@ static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *da
     return true;
 }
 
-bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool local,
-              NetScript script, uint64_t art_seed) {
+bool net_open(Net *net, const char *game_name, const char *address, uint16_t port, bool loss_test,
+              bool local, NetScript script, uint64_t art_seed) {
     *net = (Net){.loss_test = loss_test, .script = script, .widths = {VIEW_W}};
+    if (!game_name || !*game_name || strlen(game_name) > GAME_NAME_MAX)
+        return false;
+    strcpy(net->game_name, game_name);
     if (enet_initialize() != 0)
         return false;
     ENetAddress endpoint = {ENET_HOST_ANY, port};
@@ -591,9 +594,15 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
         enet_peer_disconnect_now(peer, STOPPING);
         return;
     }
-    if (!net->streams[slot] && channel == CONTROL && n == HELLO_BYTES && data[0] == HELLO) {
+    if (!net->streams[slot] && channel == CONTROL && n > HELLO_HEADER && data[0] == HELLO) {
         if (frame_get(data + 1, 8) != sim_fingerprint() || data[17] != net->script) {
             enet_peer_disconnect_now(peer, BAD_VERSION);
+            return;
+        }
+        size_t name_size = strlen(net->game_name);
+        if (n - HELLO_HEADER != name_size ||
+            memcmp(data + HELLO_HEADER, net->game_name, name_size)) {
+            enet_peer_disconnect(peer, WRONG_GAME);
             return;
         }
         uint64_t stop = frame_get(data + 9, 8);
@@ -653,7 +662,8 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
         }
     }
     // A malformed remote input must not stop other players.
-    release_slot(net, s, slot);
+    if (net->streams[slot])
+        release_slot(net, s, slot);
     enet_peer_disconnect_now(peer, BAD_PACKET);
 }
 
@@ -673,12 +683,14 @@ bool net_pump(Net *net, Session *s) {
             // Allow a temporarily stalled viewer to drain its ordered backlog.
             enet_peer_timeout(ev.peer, 0, PEER_TIMEOUT_MIN_MS, 0);
             if (net->server) {
-                uint8_t data[HELLO_BYTES] = {HELLO};
+                uint8_t data[HELLO_HEADER + GAME_NAME_MAX] = {HELLO};
                 frame_put(data + 1, sim_fingerprint(), 8);
                 frame_put(data + 9, net->join_limit, 8);
                 data[17] = net->script;
                 frame_put(data + 18, net->widths[0], 2);
-                if (!send_packet(net, net->server, CONTROL, data, sizeof data))
+                size_t name_size = strlen(net->game_name);
+                memcpy(data + HELLO_HEADER, net->game_name, name_size);
+                if (!send_packet(net, net->server, CONTROL, data, HELLO_HEADER + name_size))
                     return false;
             } else if (ev.data != PROTOCOL || net->ending) {
                 enet_peer_disconnect_now(ev.peer, net->ending ? STOPPING : BAD_VERSION);
@@ -690,15 +702,18 @@ bool net_pump(Net *net, Session *s) {
                     return false;
                 }
                 const char *reason = ev.data == BAD_VERSION  ? "Incompatible protocol or room"
+                                     : ev.data == WRONG_GAME ? "Game name does not match host"
                                      : ev.data == NO_VIEW    ? "Host could not send a view"
                                      : ev.data == BAD_PACKET ? "Invalid input"
                                                              : "Host disconnected";
                 log_write(LOG_ERROR, "%s.", reason);
                 return false;
             }
-            if (net->streams[slot] && net->streams[slot]->view.state.cached.right)
-                log_write(LOG_INFO, "Player %d disconnected (stream)", slot + 1);
-            release_slot(net, s, slot);
+            if (net->streams[slot]) {
+                if (net->streams[slot]->view.state.cached.right)
+                    log_write(LOG_INFO, "Player %d disconnected (stream)", slot + 1);
+                release_slot(net, s, slot);
+            }
         } else if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
             ENetPacket *p = ev.packet;
             bool ok = true;

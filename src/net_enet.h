@@ -1,6 +1,7 @@
 #ifndef PIXELFALL_NET_ENET_H
 #define PIXELFALL_NET_ENET_H
 
+#include "game.h"
 #include "stream.h"
 #include <enet/enet.h>
 
@@ -38,6 +39,7 @@ typedef struct {
     ENetPeer *server;
     bool ending, loss_test;
     NetScript script;
+    char game_name[GAME_NAME_MAX + 1];
     int slot;
     int widths[PLAYERS]; // Local window in slot zero, remote requests in host slots.
     uint64_t view_seed;  // Client only, from the first confirmed window.
@@ -64,9 +66,10 @@ typedef struct {
     uint32_t samples[PLAYERS], sent_action;
 } Net;
 
-// Hosts build their catalog from art_seed. Clients ignore it.
-bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool local,
-              NetScript script, uint64_t art_seed);
+// Copy a required game name of 1 to GAME_NAME_MAX bytes, matched exactly at join.
+// Hosts build their catalog from art_seed. Clients ignore it. False on invalid input or failure.
+bool net_open(Net *net, const char *game_name, const char *address, uint16_t port, bool loss_test,
+              bool local, NetScript script, uint64_t art_seed);
 void net_close(Net *net);
 // Client only. Request a reliable disconnect and service ENet for up to
 // timeout_ms to receive its acknowledgment. Call net_close to release transport.

@@ -4,7 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+enum { GAME_NAME_MAX = 255 };
+
 typedef struct {
+    char name[GAME_NAME_MAX + 1];
     char title[256];
     bool seeded;
     uint64_t seed;
