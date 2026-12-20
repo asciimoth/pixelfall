@@ -580,7 +580,7 @@ static void travel(Session *s, TestStream *link) {
     assert(stream_contains(late->state.live, u / TILE, v / TILE));
     tile = &late->tiles[stream_index(u / TILE, v / TILE)];
     assert(tile->cells[sim_index(u, v)] == ROCK && stream_texel(tile, sim_index(u, v)) == ref);
-    assert(stream_referenced(&late->textures, IMAGE));
+    assert(texture_marked(&late->textures, IMAGE));
     session_close(s);
 }
 

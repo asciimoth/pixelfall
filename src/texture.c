@@ -92,12 +92,20 @@ int texture_splatter(int x, int y, int width, int height, StainPixel pixels[STAI
     return count;
 }
 
-// The direct index covers sparse 16-bit IDs. The dense list bounds both
-// allocations and the cost of occasional name searches and enumeration.
+// Keep the mutable name chains separate from borrowed, immutable images.
+// Slots 1..count enumerate live images. Zero ends each bucket's chain.
+typedef struct {
+    TextureId id;
+    uint16_t next;
+} NameEntry;
+
 struct TextureCatalog {
     Texture *by_id[UINT16_MAX + 1];
-    Texture *images[TEXTURE_LIMIT];
-    size_t count;
+    uint16_t by_name[TEXTURE_LIMIT];
+    NameEntry entries[TEXTURE_LIMIT + 1];
+    uint16_t count;
+    unsigned revision;
+    TextureSet retired;
 };
 
 const Texture *texture_get(const TextureCatalog *catalog, TextureId id) {
@@ -105,14 +113,29 @@ const Texture *texture_get(const TextureCatalog *catalog, TextureId id) {
 }
 
 const Texture *texture_at(const TextureCatalog *catalog, size_t index) {
-    return index < catalog->count ? catalog->images[index] : NULL;
+    return index < catalog->count ? catalog->by_id[catalog->entries[index + 1].id] : NULL;
+}
+
+static unsigned name_bucket(const char *name) {
+    uint32_t hash = 2166136261u;
+    while (*name)
+        hash = (hash ^ (uint8_t)*name++) * 16777619u;
+    return hash % TEXTURE_LIMIT;
+}
+
+static TextureId find_in_bucket(const TextureCatalog *catalog, unsigned bucket, const char *name) {
+    uint16_t slot = catalog->by_name[bucket];
+    while (slot) {
+        NameEntry entry = catalog->entries[slot];
+        if (!strcmp(catalog->by_id[entry.id]->name, name))
+            return entry.id;
+        slot = entry.next;
+    }
+    return 0;
 }
 
 TextureId texture_find(const TextureCatalog *catalog, const char *name) {
-    for (size_t i = 0; i < catalog->count; ++i)
-        if (!strcmp(catalog->images[i]->name, name))
-            return catalog->images[i]->id;
-    return 0;
+    return find_in_bucket(catalog, name_bucket(name), name);
 }
 
 uint8_t texture_resolve(const TextureCatalog *catalog, Texel texel) {
@@ -126,9 +149,15 @@ uint8_t texture_resolve(const TextureCatalog *catalog, Texel texel) {
 
 bool texture_register(TextureCatalog *catalog, TextureId id, const char *name, uint16_t width,
                       uint16_t height, const uint8_t *pixels, size_t count) {
-    if (!id || !name || !*name || strlen(name) > TEXTURE_NAME || !pixels || !count ||
-        count > TEXTURE_PIXELS || count != (size_t)width * height ||
-        catalog->count == TEXTURE_LIMIT || texture_get(catalog, id) || texture_find(catalog, name))
+    if (!id || !name || !*name || !pixels || !count || count > TEXTURE_PIXELS ||
+        count != (size_t)width * height || catalog->count == TEXTURE_LIMIT ||
+        texture_get(catalog, id) || texture_marked(&catalog->retired, id))
+        return false;
+    size_t length = strlen(name);
+    if (length > TEXTURE_NAME)
+        return false;
+    unsigned bucket = name_bucket(name);
+    if (find_in_bucket(catalog, bucket, name))
         return false;
     for (size_t i = 0; i < count; ++i) {
         uint8_t ink = pixels[i];
@@ -141,11 +170,51 @@ bool texture_register(TextureCatalog *catalog, TextureId id, const char *name, u
     image->id = id;
     image->width = width;
     image->height = height;
-    memcpy(image->name, name, strlen(name) + 1);
+    memcpy(image->name, name, length + 1);
     memcpy(image->pixels, pixels, count);
+    uint16_t slot = ++catalog->count;
+    catalog->entries[slot] = (NameEntry){id, catalog->by_name[bucket]};
+    catalog->by_name[bucket] = slot;
     catalog->by_id[id] = image;
-    catalog->images[catalog->count++] = image;
+    ++catalog->revision;
     return true;
+}
+
+// Return the link pointing to a registered image, even at the bucket head.
+static uint16_t *name_link(TextureCatalog *catalog, TextureId id) {
+    uint16_t *link = &catalog->by_name[name_bucket(catalog->by_id[id]->name)];
+    while (catalog->entries[*link].id != id)
+        link = &catalog->entries[*link].next;
+    return link;
+}
+
+bool texture_retire(TextureCatalog *catalog, TextureId id) {
+    Texture *image = catalog->by_id[id];
+    if (!image || image->id <= TEXTURE_BUILTINS)
+        return false;
+    uint16_t *link = name_link(catalog, id);
+    uint16_t slot = *link;
+    *link = catalog->entries[slot].next;
+    // Unlink first in case the last entry belongs to the same chain.
+    if (slot != catalog->count) {
+        NameEntry last = catalog->entries[catalog->count];
+        *name_link(catalog, last.id) = slot;
+        catalog->entries[slot] = last;
+    }
+    --catalog->count;
+    catalog->by_id[id] = NULL;
+    texture_mark(&catalog->retired, id);
+    ++catalog->revision;
+    free(image);
+    return true;
+}
+
+const TextureSet *texture_retired(const TextureCatalog *catalog) {
+    return &catalog->retired;
+}
+
+unsigned texture_revision(const TextureCatalog *catalog) {
+    return catalog->revision;
 }
 
 TextureCatalog *texture_create(void) {
@@ -154,8 +223,8 @@ TextureCatalog *texture_create(void) {
 
 void texture_destroy(TextureCatalog *catalog) {
     if (catalog)
-        for (size_t i = 0; i < catalog->count; ++i)
-            free(catalog->images[i]);
+        for (size_t i = 1; i <= catalog->count; ++i)
+            free(catalog->by_id[catalog->entries[i].id]);
     free(catalog);
 }
 
@@ -192,4 +261,20 @@ bool texture_decode(TextureCatalog *catalog, const uint8_t *data, size_t size) {
         return width == old->width && height == old->height && !strcmp(name, old->name) &&
                !memcmp(pixels, old->pixels, count);
     return texture_register(catalog, id, name, width, height, pixels, count);
+}
+
+bool texture_decode_retirements(TextureCatalog *catalog, const uint8_t *data, size_t size) {
+    if (!size || size > 2 * TEXTURE_LIMIT || size % 2)
+        return false;
+    // Strict ordering also rules out duplicates before the first removal.
+    TextureId previous = TEXTURE_BUILTINS;
+    for (size_t i = 0; i < size; i += 2) {
+        TextureId id = frame_get(data + i, 2);
+        if (id <= previous || !texture_get(catalog, id))
+            return false;
+        previous = id;
+    }
+    for (size_t i = 0; i < size; i += 2)
+        texture_retire(catalog, frame_get(data + i, 2));
+    return true;
 }

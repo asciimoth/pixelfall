@@ -1,6 +1,7 @@
 #ifndef PIXELFALL_TEXTURE_H
 #define PIXELFALL_TEXTURE_H
 
+#include "work.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -50,6 +51,20 @@ enum { BRUSH_INK = 'C', BRUSH_RGB = 0x38f5eb };
 // Session-scoped immutable images. Zero is reserved for inline palette ink.
 // Keep names out of simulation, snapshot and drawing loops.
 typedef uint16_t TextureId;
+enum { TEXTURE_WORDS = (UINT16_MAX + 1) / 64 };
+typedef struct {
+    WorkSet words[TEXTURE_WORDS];
+} TextureSet;
+
+static inline void texture_mark(TextureSet *set, TextureId id) {
+    if (id)
+        work_add(&set->words[id / 64], id % 64);
+}
+
+static inline bool texture_marked(const TextureSet *set, TextureId id) {
+    return (set->words[id / 64] >> (id % 64)) & 1;
+}
+
 enum {
     TEXTURE_GRAIN = 1,
     TEXTURE_BARREL,
@@ -74,8 +89,8 @@ static inline TextureId texture_id(Texel texel) {
 }
 
 enum {
-    TEXTURE_LIMIT = 256, // Images per session, including built-ins.
-    TEXTURE_NAME = 63,   // Bytes excluding the terminator.
+    TEXTURE_LIMIT = 4096, // Simultaneously resident images, including built-ins.
+    TEXTURE_NAME = 63,    // Bytes excluding the terminator.
     TEXTURE_PIXELS = 65536,
     TEXTURE_BYTES = 7 + TEXTURE_NAME + TEXTURE_PIXELS
 };
@@ -92,12 +107,20 @@ typedef struct TextureCatalog TextureCatalog;
 TextureCatalog *texture_create(void);
 void texture_destroy(TextureCatalog *catalog);
 // Copy a nonempty row-major image of ordinary palette entries. Zero leaves
-// the material visible. IDs and names must be unique. False leaves the
-// catalog unchanged.
+// the material visible. Use a fresh session ID and a unique live name.
+// False leaves the catalog unchanged.
 bool texture_register(TextureCatalog *catalog, TextureId id, const char *name, uint16_t width,
                       uint16_t height, const uint8_t *pixels, size_t count);
-// Lookups return zero or NULL when absent. Borrowed images remain valid
-// until texture_destroy. Enumerate in registration order starting at zero.
+// Retire a runtime image once its scene has released all references. Free
+// its name and pixels immediately. Stale references resolve to bare material.
+// False for a built-in, zero or absent ID. Call between draws and network pumps.
+bool texture_retire(TextureCatalog *catalog, TextureId id);
+// Borrow the set of permanently retired IDs for ordered client eviction.
+const TextureSet *texture_retired(const TextureCatalog *catalog);
+// Changes after each successful registration or retirement.
+unsigned texture_revision(const TextureCatalog *catalog);
+// Lookups return zero or NULL when absent. Borrow until retirement or catalog
+// destruction. Enumerate from zero. Retirement moves the last image into the gap.
 TextureId texture_find(const TextureCatalog *catalog, const char *name);
 const Texture *texture_get(const TextureCatalog *catalog, TextureId id);
 const Texture *texture_at(const TextureCatalog *catalog, size_t index);
@@ -116,6 +139,9 @@ static inline uint16_t texture_offset(int src_w, int src_h, int x, int y, int wi
 // the entire packet and accepts identical retransmissions idempotently.
 size_t texture_encode(const Texture *image, uint8_t *out, size_t capacity);
 bool texture_decode(TextureCatalog *catalog, const uint8_t *data, size_t size);
+// Retire a nonempty, strictly increasing list of little-endian 16-bit
+// runtime IDs. A malformed list or missing image leaves the catalog intact.
+bool texture_decode_retirements(TextureCatalog *catalog, const uint8_t *data, size_t size);
 
 static inline uint32_t texture_noise(uint32_t x, uint32_t y) {
     uint32_t v = x * 32531u + y * 9176u;

@@ -24,9 +24,9 @@ static void full_cache(StreamView *base, StreamView *client, uint8_t *data) {
     size_t n = stream_write(base, v, slot, 0, 0, data, STREAM_BYTES);
     assert(n > STREAM_BYTES - 256 && n <= STREAM_BYTES);
     assert(!stream_read(client, slot, (StreamLimits){0}, data, n - 1));
-    assert(!client->state.cached.right && !stream_referenced(&client->textures, 257));
+    assert(!client->state.cached.right && !texture_marked(&client->textures, 257));
     assert(stream_read(client, slot, (StreamLimits){0}, data, n));
-    assert(stream_referenced(&client->textures, 257));
+    assert(texture_marked(&client->textures, 257));
     TileRect r = client->state.cached;
     assert(r.right - r.left == STREAM_COLS && r.bottom - r.top == STREAM_ROWS);
     check_tiles(client, v);
@@ -82,10 +82,10 @@ static void art_rows(StreamView *base, StreamView *client, uint8_t *data) {
     assert(!stream_read(client, 0, limits, data, n - 1));
     data[FLAGS + 8] = 0;
     assert(!stream_read(client, 0, limits, data, n));
-    assert(!stream_referenced(&client->textures, UINT16_MAX));
+    assert(!texture_marked(&client->textures, UINT16_MAX));
     data[FLAGS + 8] = 128;
     assert(stream_read(client, 0, limits, data, n));
-    assert(stream_referenced(&client->textures, UINT16_MAX));
+    assert(texture_marked(&client->textures, UINT16_MAX));
     check_tiles(client, v);
 
     ++v->frame.tick;

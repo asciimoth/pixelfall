@@ -156,6 +156,29 @@ static void catalog(void) {
     free(data);
 }
 
+static void retirements(void) {
+    TextureCatalog *catalog = builtin_catalog();
+    assert(catalog);
+    const uint8_t ink = 'J';
+    assert(texture_register(catalog, 257, "first", 1, 1, &ink, 1));
+    assert(texture_register(catalog, UINT16_MAX, "last", 1, 1, &ink, 1));
+    unsigned revision = texture_revision(catalog);
+    const uint8_t valid[] = {1, 1, 255, 255};
+    assert(!texture_decode_retirements(catalog, valid, 0));
+    assert(!texture_decode_retirements(catalog, valid, 3));
+    const uint8_t invalid[][4] = {
+        {0, 0, 1, 1}, {TEXTURE_HOUSE, 0, 1, 1}, {1, 1, 1, 1}, {255, 255, 1, 1}, {1, 1, 2, 1}};
+    for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+        assert(!texture_decode_retirements(catalog, invalid[i], sizeof invalid[i]));
+        assert(texture_revision(catalog) == revision);
+        assert(texture_get(catalog, 257) && texture_get(catalog, UINT16_MAX));
+    }
+    assert(texture_decode_retirements(catalog, valid, sizeof valid));
+    assert(!texture_find(catalog, "first") && !texture_find(catalog, "last"));
+    assert(texture_get(catalog, TEXTURE_HOUSE));
+    texture_destroy(catalog);
+}
+
 static void limits(void) {
     TextureCatalog *catalog = texture_create();
     uint8_t *pixels = calloc(TEXTURE_PIXELS, 1), *data = malloc(TEXTURE_BYTES);
@@ -177,14 +200,86 @@ static void limits(void) {
     }
     assert(!texture_register(catalog, TEXTURE_LIMIT, "full", 1, 1, pixels, 1));
     assert(texture_get(catalog, UINT16_MAX) == last);
+    assert(texture_retire(catalog, UINT16_MAX));
+    assert(!texture_get(catalog, UINT16_MAX) && !texture_resolve(catalog, UINT32_MAX));
+    assert(!texture_decode(catalog, data, TEXTURE_BYTES));
+    assert(texture_register(catalog, TEXTURE_LIMIT, "full", 1, 1, pixels, 1));
+    assert(texture_at(catalog, TEXTURE_LIMIT - 1)->id == TEXTURE_LIMIT);
     texture_destroy(catalog);
     free(pixels);
     free(data);
 }
 
+// These names share a hash bucket. Retire the middle entry, then the
+// head, while holding a reference to the image that moves into the gap.
+static void collisions(void) {
+    TextureCatalog *catalog = texture_create();
+    assert(catalog);
+    const uint8_t pixel = 'J';
+    assert(texture_register(catalog, 101, "scene-24", 1, 1, &pixel, 1));
+    assert(texture_register(catalog, 102, "scene-222", 1, 1, &pixel, 1));
+    assert(texture_register(catalog, 103, "scene-378", 1, 1, &pixel, 1));
+    const Texture *last = texture_get(catalog, 103);
+    assert(last && texture_retire(catalog, 102));
+    assert(!texture_find(catalog, "scene-222"));
+    assert(texture_find(catalog, "scene-378") == 103 && texture_at(catalog, 1) == last);
+    assert(texture_find(catalog, "scene-24") == 101);
+    assert(texture_retire(catalog, 103));
+    assert(texture_find(catalog, "scene-24") == 101);
+    assert(texture_register(catalog, 104, "scene-222", 1, 1, &pixel, 1));
+    assert(texture_retire(catalog, 101));
+    assert(texture_find(catalog, "scene-222") == 104);
+    assert(!texture_at(catalog, 1));
+    texture_destroy(catalog);
+}
+
+// Replace a scene a few images at a time. Each new scene reuses names, and
+// delayed references to an earlier scene must never pick up its replacement.
+static void scenes(void) {
+    enum { ACTIVE = 2000 };
+    TextureCatalog *catalog = builtin_catalog();
+    assert(catalog);
+    const Texture *house = texture_get(catalog, TEXTURE_HOUSE);
+    assert(house && !texture_retire(catalog, TEXTURE_HOUSE));
+    assert(!texture_retire(catalog, 0) && !texture_retire(catalog, UINT16_MAX));
+    for (int id = TEXTURE_BUILTINS + 1; id <= UINT16_MAX; ++id) {
+        int slot = (id - TEXTURE_BUILTINS - 1) % ACTIVE;
+        char name[TEXTURE_NAME + 1];
+        snprintf(name, sizeof name, "scene-%d", slot);
+        const uint8_t ink = id % 3 ? 'J' : 'P';
+        if (id > TEXTURE_BUILTINS + ACTIVE) {
+            TextureId old = id - ACTIVE;
+            assert(texture_find(catalog, name) == old);
+            assert(!texture_register(catalog, id, name, 1, 1, &ink, 1));
+            assert(texture_retire(catalog, old) && !texture_retire(catalog, old));
+            assert(!texture_find(catalog, name) && !texture_get(catalog, old));
+            assert(!texture_register(catalog, old, name, 1, 1, &ink, 1));
+        }
+        assert(texture_register(catalog, id, name, 1, 1, &ink, 1));
+        assert(texture_find(catalog, name) == id);
+        assert(texture_resolve(catalog, texture_ref(id, 0)) == ink);
+        if (id > TEXTURE_BUILTINS + ACTIVE)
+            assert(!texture_resolve(catalog, texture_ref(id - ACTIVE, 0)));
+    }
+    for (int i = 0; i < TEXTURE_BUILTINS + ACTIVE; ++i) {
+        const Texture *image = texture_at(catalog, i);
+        assert(image && texture_get(catalog, image->id) == image);
+        assert(texture_find(catalog, image->name) == image->id);
+    }
+    assert(!texture_at(catalog, TEXTURE_BUILTINS + ACTIVE));
+    for (int id = UINT16_MAX; id > UINT16_MAX - ACTIVE; --id)
+        assert(texture_retire(catalog, id));
+    assert(!texture_at(catalog, TEXTURE_BUILTINS));
+    assert(texture_get(catalog, TEXTURE_HOUSE) == house);
+    texture_destroy(catalog);
+}
+
 int main(void) {
     catalog();
+    retirements();
     limits();
+    collisions();
+    scenes();
     ridge();
     flash();
     splatter();

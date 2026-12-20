@@ -631,7 +631,8 @@ kind and material mask separate from its numeric texture ID. The host
 determines the physical silhouette when it creates the prop. Changing a
 prop's image leaves its shape and solver state intact.
 
-The host keeps a catalog of immutable images for the session.
+The host keeps a catalog of up to 4,096 live images, including 25 built-ins.
+This leaves room for two scenes of 2,000 runtime images during a transition.
 [Built-in sources](../src/builtin.c) populate it at startup. A file loader or
 generator can call `texture_register` with a unique 16-bit ID above
 `TEXTURE_BUILTINS`, a case-sensitive name, dimensions and a row-major array
@@ -639,9 +640,22 @@ of palette indices. Registration copies the pixels. Publish completed
 images on the application thread between network pumps. Use
 `texture_find(catalog, "fir")` for debug or script lookup and
 `texture_get(catalog, id)` for direct access. A client
-learns the name with the [image](#texture-delivery). Each catalog holds up
-to 256 images, each with up to 65,536 pixels and a name of 1–63 bytes.
-Assign a fresh ID and name for a different image.
+learns the name with the [image](#texture-delivery). Each image holds up
+to 65,536 pixels and a name of 1–63 bytes.
+
+The scene owner calls `texture_retire(catalog, id)` between draws and network
+pumps once the image is safe to delete. Account for shared props, walls,
+sleeping regions and any checkpoints that still need the art. On a network
+host, pass `net->textures`. The next pumps also retire the image on viewers.
+Retirement frees the pixels and name immediately, ends borrows of that image
+and moves the last catalog entry into the vacant enumeration slot. Other
+image pointers stay valid. Built-ins stay resident.
+
+Use a fresh ID even when reusing a name. The 16-bit ID space allows 65,510
+runtime images over a session. One bit per ID records retirements so delayed
+views, old tile references and late asset packets cannot bind to new pixels.
+The catalog uses direct ID lookup for drawing and a hash table of live names
+for registration, lookup and removal.
 
 A 32-bit `Texel` holds the texture ID in the high half and a row-major source
 offset in the low half. ID zero carries inline palette ink, including paint,
@@ -1083,7 +1097,11 @@ IDs as it decodes changed art planes. It also accepts explicit requests
 through `net_request_texture`. Each pump pulls up to 16 unseen IDs.
 A reliable request stays pending on the host until the image is registered
 or the viewer leaves. Duplicate pushes and overlapping pulls coalesce per
-connection. Reconnecting starts with an empty catalog and fresh demand.
+connection. The host selects from a bit set of unsent IDs per viewer.
+Idle queues wake on new demand, acknowledgments or catalog changes, including
+late registrations. While images are in flight, queuing a view also lets
+the host give a newly visible preload priority. Reconnecting starts with
+an empty catalog and fresh demand.
 
 Use a separate, reliable ordered ENet channel. Requests and acknowledgments
 carry a 16-bit ID after the message tag. Each data message contains one
@@ -1093,13 +1111,21 @@ byte per pixel. Bound decompression to `TEXTURE_BYTES` and check the entire
 image before publishing it. Accept identical duplicates and reject
 conflicting registrations. Prioritize pulls and queued view references over
 speculative pushes. Each viewer has a window of up to four unacknowledged
-images totaling at most 72 KiB of compressed data including tags. One
+asset messages totaling at most 72 KiB of application data including tags. One
 maximum-size image always fits in an empty window. Remember the wire size
 of a deferred image and use the remaining space for smaller requests.
 Speculative pushes wait while a requested image is deferred. Limit each
 pump to four compression attempts per viewer, including images that turn
 out to exceed the remaining budget. Each acknowledgment retires the
-oldest outstanding ID. View updates and inputs progress independently.
+oldest outstanding message. View updates and inputs progress independently.
+
+Retirement cancels unsent demand. For images sent to a viewer, including
+those still in flight, queue a `TEXTURE_RETIRE` tag and a strictly increasing
+list of 16-bit IDs on the same ordered asset channel. Each batch precedes
+any new images that may need the freed names or slots. The receiver validates
+the complete list against its live runtime images before freeing them and
+acknowledges the batch with ID zero. Retired references in an older view
+fall back to bare material without changing the delta baseline.
 
 Draw through the viewer's catalog every frame. Missing images, transparent
 pixels and out-of-range offsets use the bare material. On a background
@@ -1162,8 +1188,10 @@ update was 2,769 bytes. Grouping bytes within each row separately cost
 across rows gave the rates in the table. The client tile cache and decode buffer
 each use about 4.75 MiB, excluding ENet, the catalog, compression and
 rendering. The host holds a cache per peer. The catalog's direct index
-uses 512 KiB on this 64-bit build, plus metadata and up to 16 MiB of
-indexed image data. The host `Session` reserves about 96 MiB of address
+uses 512 KiB on this 64-bit build. Pixels cost one byte each for live images
+only, up to 256 MiB if all 4,096 images have 65,536 pixels. The retirement
+set costs 8 KiB. The host caches wire sizes by ID in 256 KiB shared across
+viewers. The host `Session` reserves about 96 MiB of address
 space before separate allocations for solvers, workers and additional grids.
 Resident memory depends on the number of art pages touched. In 840-tick
 split runs with four remote viewers, the headless host peaked at 97 MiB
@@ -1171,6 +1199,15 @@ with sparse art and cropped station views, down from 203 MiB with dense
 grids. Both builds ended with digest `5f321bf806166eb9`.
 
 #### Texture CPU measurements
+
+For 2,000 generated 32 × 32 images named `scene-0` through `scene-1999`,
+registration took 1.69 ms and looking up all names in permuted order took
+0.035 ms. With the linear name search from `4df735d` and its capacity raised to
+4,096, the same operations took 6.28 ms and 4.86 ms. Each run averaged 12
+catalogs, excluding catalog creation, destruction and name generation.
+Retiring a scene of 2,000 images in permuted order took 0.051 ms per scene,
+averaged over 29 transitions. These are median CPU times from five
+alternating runs on CPU 6 with GCC 16.2 and `-O2`.
 
 The following times are medians of three alternating runs on CPU 6 of the
 same machine. The baseline used streamed images, dense art grids, full
@@ -1558,7 +1595,7 @@ describe the messages. All integers use explicit little-endian encoding.
 |---|---|---|
 | Control | HELLO, WINDOW, WINDOW_ACK, END | Reliable and ordered. The host queues the final view before END. |
 | Input | SAMPLE with a monotonically increasing sequence and one player input | Unreliable and sequenced. Retry the oldest unconfirmed action with fresh movement. |
-| Assets | TEXTURE_REQUEST, TEXTURE_DATA, TEXTURE_ACK | Reliable and ordered independently of control. |
+| Assets | TEXTURE_REQUEST, TEXTURE_DATA, TEXTURE_RETIRE, TEXTURE_ACK | Reliable and ordered independently of control. |
 
 The host rejects incompatible scripts before sending a baseline. It can skip
 unsent ticks independently per connection. Each receiver applies all queued

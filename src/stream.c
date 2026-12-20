@@ -152,7 +152,7 @@ static size_t write_art(StreamTile *old, const ArtGrid *grid, int t, uint8_t *fl
             out[n + plane + x] = diff >> 8;
             out[n + 2 * plane + x] = diff >> 16;
             out[n + 3 * plane + x] = diff >> 24;
-            stream_reference(textures, texture_id(art[start + x]));
+            texture_mark(textures, texture_id(art[start + x]));
         }
         if (old->art == ART_MIXED)
             memcpy(old->texels + start, art + start, ART_ROW);
@@ -256,7 +256,7 @@ static void apply_tile(StreamTile *tile, const uint8_t *data, uint64_t ticks,
             for (int x = 0; x < TILE; ++x) {
                 row[x] ^= data[x] | (Texel)data[plane + x] << 8 | (Texel)data[2 * plane + x] << 16 |
                           (Texel)data[3 * plane + x] << 24;
-                stream_reference(textures, texture_id(row[x]));
+                texture_mark(textures, texture_id(row[x]));
             }
             data += TILE;
         }

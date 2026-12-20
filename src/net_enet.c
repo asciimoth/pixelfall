@@ -10,10 +10,21 @@
 #include <zstd.h>
 
 enum Channel { CONTROL, INPUT, ASSETS, CHANNELS };
-enum Message { HELLO, SAMPLE, END, WINDOW, WINDOW_ACK, TEXTURE_REQUEST, TEXTURE_DATA, TEXTURE_ACK };
+enum Message {
+    HELLO,
+    SAMPLE,
+    END,
+    WINDOW,
+    WINDOW_ACK,
+    TEXTURE_REQUEST,
+    TEXTURE_DATA,
+    TEXTURE_ACK,
+    TEXTURE_RETIRE
+};
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK };
-enum { PROTOCOL = 28, HELLO_BYTES = 18 };
+enum { PROTOCOL = 29, HELLO_BYTES = 18 };
 _Static_assert(STREAM_BYTES >= (size_t)TEXTURE_BYTES, "reuse the stream scratch buffers");
+_Static_assert(1 + 2 * TEXTURE_LIMIT <= TEXTURE_WINDOW_BYTES, "one retirement batch must fit");
 _Static_assert(1 + ZSTD_COMPRESSBOUND(TEXTURE_BYTES) <= TEXTURE_WINDOW_BYTES,
                "one maximum-size image must always fit");
 
@@ -68,6 +79,9 @@ bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool
     if (join)
         net->streams[0] = calloc(1, sizeof(StreamView));
     else {
+        net->wire_bytes = calloc(UINT16_MAX + 1, sizeof *net->wire_bytes);
+        if (!net->wire_bytes)
+            goto fail;
         net->compressed = malloc(1 + ZSTD_compressBound(STREAM_BYTES));
         if (script >= SHARED_SCRIPT) {
             net->crop = malloc(sizeof *net->crop);
@@ -97,6 +111,7 @@ void net_close(Net *net) {
     for (int i = 0; i < PLAYERS; ++i)
         free(net->streams[i]);
     free(net->compressed);
+    free(net->wire_bytes);
     free(net->raw);
     texture_destroy(net->textures);
     free(net->crop);
@@ -120,19 +135,23 @@ unsigned net_rtt(const Net *net) {
 }
 
 bool net_request_texture(Net *net, TextureId id) {
-    if (!net->server || !net->slot || net->ending || !id)
+    if (!net->server || !net->slot || net->ending || !id ||
+        texture_marked(texture_retired(net->textures), id))
         return false;
-    stream_reference(&net->wanted[0], id);
+    texture_mark(&net->wanted[0], id);
     return true;
 }
 
 bool net_push_texture(Net *net, int slot, TextureId id) {
     if (!net->host || net->server || net->ending || !id || (unsigned)slot >= PLAYERS ||
-        (slot && !net->streams[slot]))
+        (slot && !net->streams[slot]) || texture_marked(texture_retired(net->textures), id))
         return false;
-    for (int i = 1; i < PLAYERS; ++i)
-        if (net->streams[i] && (!slot || i == slot))
-            stream_reference(&net->wanted[i], id);
+    for (int i = 1; i < PLAYERS; ++i) {
+        if (!net->streams[i] || (slot && i != slot) || texture_marked(&net->sent[i], id))
+            continue;
+        texture_mark(&net->wanted[i], id);
+        net->delivery[i].idle = false;
+    }
     return true;
 }
 
@@ -144,13 +163,21 @@ static bool send_id(Net *net, enum Message type, TextureId id) {
 
 // A push can arrive before the first view or cross a pull in flight.
 static bool receive_texture(Net *net, const uint8_t *data, size_t n) {
+    if (n && data[0] == TEXTURE_RETIRE) {
+        if (!texture_decode_retirements(net->textures, data + 1, n - 1))
+            return false;
+        net->received += n;
+        return send_id(net, TEXTURE_ACK, 0);
+    }
     if (n <= 1 || data[0] != TEXTURE_DATA || n - 1 > ZSTD_compressBound(TEXTURE_BYTES))
         return false;
     size_t size = ZSTD_decompress(net->raw, TEXTURE_BYTES, data + 1, n - 1);
     if (ZSTD_isError(size) || !texture_decode(net->textures, net->raw, size))
         return false;
     net->received += n;
-    return send_id(net, TEXTURE_ACK, frame_get(net->raw, 2));
+    TextureId id = frame_get(net->raw, 2);
+    texture_mark(&net->sent[0], id);
+    return send_id(net, TEXTURE_ACK, id);
 }
 
 static bool request_missing(Net *net) {
@@ -163,7 +190,7 @@ static bool request_missing(Net *net) {
             TextureId id = i * 64 + work_pop(&todo);
             if (!texture_get(net->textures, id) && !send_id(net, TEXTURE_REQUEST, id))
                 return false;
-            stream_reference(sent, id);
+            texture_mark(sent, id);
             if (!--budget)
                 return true;
         }
@@ -171,44 +198,105 @@ static bool request_missing(Net *net) {
     return true;
 }
 
-// Pulls and references in a queued view take precedence over preloads.
-// A generator may register a requested image between network pumps.
-static size_t next_texture(const Net *net, int slot, size_t available) {
-    size_t preload = TEXTURE_LIMIT;
+// Find one fitting preload while looking for higher-priority pulls and
+// view references. Skip remaining preloads a word at a time.
+static const Texture *next_texture(const Net *net, int slot, size_t available) {
+    const Texture *preload = NULL;
     bool waiting = false;
-    for (size_t i = 0; i < TEXTURE_LIMIT; ++i) {
-        const Texture *image = texture_at(net->textures, i);
-        if (!image)
-            break;
-        TextureId id = image->id;
-        if (!stream_referenced(&net->wanted[slot], id) || stream_referenced(&net->sent[slot], id))
+    for (int i = 0; i < TEXTURE_WORDS; ++i) {
+        WorkSet todo = net->wanted[slot].words[i];
+        if (!todo)
             continue;
-        bool needed = stream_referenced(&net->delivery[slot].requested, id) ||
-                      stream_referenced(&net->streams[slot]->textures, id);
-        // A large image can wait for an ACK while smaller requests go through.
-        // Reserve the remaining space for those requests ahead of preloads.
-        if (net->wire_bytes[i] > available) {
-            waiting |= needed;
-            continue;
+        WorkSet priority =
+            net->delivery[slot].requested.words[i] | net->streams[slot]->textures.words[i];
+        if (preload || waiting)
+            todo &= priority;
+        while (todo) {
+            unsigned bit = work_pop(&todo);
+            TextureId id = i * 64 + bit;
+            const Texture *image = texture_get(net->textures, id);
+            if (!image)
+                continue;
+            bool needed = (priority >> bit) & 1;
+            if (net->wire_bytes[id] > available) {
+                waiting |= needed;
+                continue;
+            }
+            if (needed)
+                return image;
+            preload = image;
+            todo &= priority;
         }
-        if (needed)
-            return i;
-        if (preload == TEXTURE_LIMIT)
-            preload = i;
     }
-    return waiting ? TEXTURE_LIMIT : preload;
+    return waiting ? NULL : preload;
+}
+
+static bool send_asset(Net *net, int slot, TextureId id, const uint8_t *data, size_t n) {
+    if (!send_packet(net, &net->host->peers[slot - 1], ASSETS, data, n))
+        return false;
+    TextureWindow *window = &net->delivery[slot];
+    window->pending[window->count].id = id;
+    window->pending[window->count].bytes = n;
+    window->bytes += n;
+    ++window->count;
+    return true;
+}
+
+// Retire only images this peer received or has in flight. Queue the batch
+// before any replacement that might need the same name or catalog slot.
+static bool sync_catalog(Net *net, int slot) {
+    TextureWindow *window = &net->delivery[slot];
+    const TextureSet *retired = texture_retired(net->textures);
+    TextureSet *sent = &net->sent[slot];
+    net->raw[0] = TEXTURE_RETIRE;
+    size_t n = 1;
+    for (int i = 0; i < TEXTURE_WORDS; ++i) {
+        WorkSet removed = retired->words[i];
+        if (!removed)
+            continue;
+        net->wanted[slot].words[i] &= ~removed;
+        window->requested.words[i] &= ~removed;
+        WorkSet known = sent->words[i] & removed;
+        while (known) {
+            frame_put(net->raw + n, i * 64 + work_pop(&known), 2);
+            n += 2;
+        }
+    }
+    if (n > 1) {
+        if (n > TEXTURE_WINDOW_BYTES - window->bytes)
+            return true; // Retry this revision after the next ACK.
+        if (!send_asset(net, slot, 0, net->raw, n))
+            return false;
+        for (int i = 0; i < TEXTURE_WORDS; ++i)
+            sent->words[i] &= ~retired->words[i];
+    }
+    window->revision = texture_revision(net->textures);
+    window->idle = false;
+    return true;
 }
 
 static bool deliver_textures(Net *net, int slot) {
     TextureWindow *window = &net->delivery[slot];
+    if (window->count == TEXTURE_WINDOW)
+        return true;
+    unsigned revision = texture_revision(net->textures);
+    if (window->revision != revision) {
+        if (!sync_catalog(net, slot))
+            return false;
+        if (window->revision != revision)
+            return true;
+    }
+    if (window->idle)
+        return true;
     // Count attempts as well as sends. Several newly registered images may
     // exceed the remaining budget on their first compression.
     for (int attempt = 0; attempt < TEXTURE_WINDOW && window->count < TEXTURE_WINDOW; ++attempt) {
         size_t available = TEXTURE_WINDOW_BYTES - window->bytes;
-        size_t i = next_texture(net, slot, available);
-        if (i == TEXTURE_LIMIT)
+        const Texture *image = next_texture(net, slot, available);
+        if (!image) {
+            window->idle = true;
             break;
-        const Texture *image = texture_at(net->textures, i);
+        }
         TextureId id = image->id;
         size_t size = texture_encode(image, net->raw, TEXTURE_BYTES);
         if (!size)
@@ -218,16 +306,13 @@ static bool deliver_textures(Net *net, int slot) {
                                  size, 1);
         if (ZSTD_isError(n))
             return false;
-        net->wire_bytes[i] = n + 1;
+        net->wire_bytes[id] = n + 1;
         if (n + 1 > available)
             continue;
-        if (!send_packet(net, &net->host->peers[slot - 1], ASSETS, net->compressed, n + 1))
+        if (!send_asset(net, slot, id, net->compressed, n + 1))
             return false;
-        stream_reference(&net->sent[slot], id);
-        window->pending[window->count].id = id;
-        window->pending[window->count].bytes = n + 1;
-        window->bytes += n + 1;
-        ++window->count;
+        net->wanted[slot].words[id / 64] &= ~(UINT64_C(1) << (id % 64));
+        texture_mark(&net->sent[slot], id);
     }
     return true;
 }
@@ -268,6 +353,10 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     if (ZSTD_isError(n) ||
         !send_packet(net, &net->host->peers[slot - 1], CONTROL, net->compressed, n + 1))
         return false;
+    // A new reference can promote a preload that fits beside an in-flight
+    // image, even while a larger request is waiting for its ACK.
+    if (net->delivery[slot].count)
+        net->delivery[slot].idle = false;
     ++net->outstanding[slot];
     return true;
 }
@@ -383,13 +472,14 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
         TextureId id = frame_get(data + 1, 2);
         TextureWindow *window = &net->delivery[slot];
         if (id && data[0] == TEXTURE_REQUEST) {
-            if (!net->ending) {
-                stream_reference(&window->requested, id);
+            if (!net->ending && !texture_marked(texture_retired(net->textures), id)) {
+                texture_mark(&window->requested, id);
                 net_push_texture(net, slot, id);
             }
             return;
         }
-        if (id && data[0] == TEXTURE_ACK && window->count && window->pending[0].id == id) {
+        if (data[0] == TEXTURE_ACK && window->count && window->pending[0].id == id) {
+            window->idle = false;
             window->bytes -= window->pending[0].bytes;
             --window->count;
             memmove(window->pending, window->pending + 1, window->count * sizeof *window->pending);

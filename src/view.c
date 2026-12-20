@@ -183,7 +183,7 @@ static uint32_t sky(const View *v, int x, int y) {
         if (ink)
             c = texture_color(ink);
     } else if (v->wanted) {
-        stream_reference(v->wanted, TEXTURE_SKY + index);
+        texture_mark(v->wanted, TEXTURE_SKY + index);
     }
     int64_t depth = world_y - (UNDERGROUND - TILE);
     return depth > 0 ? blend(c, 0x090d20, depth, TILE) : c;

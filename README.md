@@ -429,9 +429,10 @@ hooks, and runs these tests without a physical display or GPU.
 - `make test-network` checks spectators, reconnects, late joins during a burn, a
   stalled viewer, bounded queues and final view delivery. It also checks texture
   push and pull priorities, limits on outstanding images and bytes, and a barrel
-  whose image arrives after placement. It runs four clients over
-  [simulated Wi-Fi](#simulate-wi-fi) and checks each player's actions against a
-  headless replay of the host recording.
+  whose image arrives after placement. One viewer stalls while another cycles
+  through 30 scenes of 2,000 textures each. Both end with the last scene's
+  images. It runs four clients over [simulated Wi-Fi](#simulate-wi-fi) and
+  checks each player's actions against a headless replay of the host recording.
 - `make test-regions` streams a five-player split and reunion with a delayed
   cold load on the host.
 - `make test-window` checks automatic local sharing, toolbar edits, floating,

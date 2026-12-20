@@ -34,29 +34,13 @@ typedef struct {
     uint32_t accepted, sample; // Cumulative action and movement acknowledgments for this slot.
 } StreamState;
 
-// Accumulate references while encoding and decoding changed art planes.
-// Image arrival never modifies a tile or its XOR baseline.
-enum { TEXTURE_WORDS = (UINT16_MAX + 1) / 64 };
-typedef struct {
-    WorkSet words[TEXTURE_WORDS];
-} TextureSet;
-
-static inline void stream_reference(TextureSet *set, TextureId id) {
-    if (id)
-        work_add(&set->words[id / 64], id % 64);
-}
-
-static inline bool stream_referenced(const TextureSet *set, TextureId id) {
-    return (set->words[id / 64] >> (id % 64)) & 1;
-}
-
 // Tool previews and the backdrop can need images outside the tile stream.
 // Collect missing IDs for the next pump. Local viewers pass NULL for wanted.
 static inline const Texture *stream_texture(const TextureCatalog *catalog, TextureSet *wanted,
                                             TextureId id) {
     const Texture *image = texture_get(catalog, id);
     if (!image && wanted)
-        stream_reference(wanted, id);
+        texture_mark(wanted, id);
     return image;
 }
 
@@ -65,7 +49,7 @@ static inline const Texture *stream_texture(const TextureCatalog *catalog, Textu
 typedef struct {
     bool station; // Set on both endpoints for pre-cropped region views.
     StreamState state;
-    TextureSet textures;
+    TextureSet textures; // Accumulated IDs from changed art planes.
     StreamTile tiles[STREAM_TILES];
 } StreamView;
 
