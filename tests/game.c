@@ -60,9 +60,9 @@ static void check_logs(const char *directory, const char *path) {
         "xxx...\n",
         "xxx...\n",
         " INFO after\\nlong line\n",
-        "/main.lua:1: bad setting\n",
-        "/main.lua: {[\"code\"] = 42}\n",
-        "/main.lua:2: unknown game setting 'seeds'\n",
+        "/init.lua:1: bad setting\n",
+        "/init.lua: {[\"code\"] = 42}\n",
+        "/init.lua:2: unknown game setting 'seeds'\n",
     };
     for (size_t i = 0; i < sizeof expected / sizeof *expected; ++i) {
         char *result = fgets(line, sizeof line, logs);
@@ -79,7 +79,7 @@ int main(void) {
     char *dir = mkdtemp(directory);
     assert(dir);
     char path[sizeof directory + 16], module[sizeof directory + 16], asset[sizeof directory + 16];
-    snprintf(path, sizeof path, "%s/main.lua", dir);
+    snprintf(path, sizeof path, "%s/init.lua", dir);
     snprintf(module, sizeof module, "%s/settings.lua", dir);
     snprintf(asset, sizeof asset, "%s/title.txt", dir);
 

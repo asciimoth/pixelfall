@@ -37,7 +37,7 @@ make run
 ```
 
 `make run` launches `build/pixelfall demo`. The required argument is a game
-directory containing [main.lua](demo/main.lua). To start another game, run
+directory containing [init.lua](demo/init.lua). To start another game, run
 `build/pixelfall path/to/game`.
 
 Run `make run` again in another terminal to join the same world. The first
@@ -78,9 +78,9 @@ Use `off` to silence logs. Set `PIXELFALL_LOG_LEVEL` for a default across runs.
 
 ## Configure a game
 
-Each launch runs the game's `main.lua` once with LuaJIT. Only run games you
+Each launch runs the game's `init.lua` once with LuaJIT. Only run games you
 trust. Scripts have access to the LuaJIT standard libraries. Set the required
-game name in `main.lua`. Multiplayer requires the same name on the host and
+game name in `init.lua`. Multiplayer requires the same name on the host and
 client. The window title defaults to the game name. The default world seed is
 optional.
 

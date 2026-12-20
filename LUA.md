@@ -2,7 +2,7 @@
 
 ## Startup
 
-Each process runs the game directory's `main.lua` once before starting a
+Each process runs the game directory's `init.lua` once before starting a
 session. This includes hosts, joining clients, solo games, replays and headless
 runs. Joining clients read the game name and their local window settings.
 Pixelfall copies the settings and closes the LuaJIT state before play begins.
@@ -17,8 +17,8 @@ directory.
 ## Settings
 
 The global `game` table provides settings and engine functions during startup.
-It is available in `main.lua` and the modules it loads. Assign settings as in
-the [demo](demo/main.lua).
+It is available in `init.lua` and the modules it loads. Assign settings as in
+the [demo](demo/init.lua).
 
 ```lua
 game.name = "Pixelfall"
@@ -44,8 +44,8 @@ To use a value returned by a module, assign it on `game`, for example
 `game.seed = require("settings").seed`.
 
 Assigning an unknown field on `game` or overwriting any engine function raises a
-Lua error at the assignment. A missing `main.lua`, an uncaught Lua error, an
-invalid setting value or a non-`nil` return from `main.lua` stops startup.
+Lua error at the assignment. A missing `init.lua`, an uncaught Lua error, an
+invalid setting value or a non-`nil` return from `init.lua` stops startup.
 Pixelfall logs the error.
 
 ## Logging
@@ -57,7 +57,7 @@ level (`debug`, `info`, `warn` or `error`) and one or more Lua values. The
 engine applies the same log threshold as for C messages. The function returns no
 values. An invalid level or a missing value raises a Lua error.
 
-For example, place this call in `main.lua`.
+For example, place this call in `init.lua`.
 
 ```lua
 game.log("info", "Starting", { spawn = { x = 12, y = 30 }, ready = true })
@@ -72,7 +72,7 @@ bytes end with `...` at a UTF-8 character boundary.
 
 ## Startup helpers
 
-These functions run locally wherever `main.lua` runs. They have no shared state.
+These functions run locally wherever `init.lua` runs. They have no shared state.
 Pass seeds explicitly. During startup, `game.seed` holds only the value assigned
 by the script. The engine chooses the session seed later.
 

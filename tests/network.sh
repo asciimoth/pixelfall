@@ -49,17 +49,17 @@ grep -q ' ERROR .*cannot use --demo' "$dir/conflict.log"
 # Fail before touching the recording. With no configured seed, the logged
 # random seed must reproduce the same starting world.
 mkdir -p "$dir/custom"
-echo 'error("startup failed")' >"$dir/custom/main.lua"
+echo 'error("startup failed")' >"$dir/custom/init.lua"
 echo untouched >"$dir/random.pfr"
 if "$game" "$dir/custom" --headless --ticks 2 --record "$dir/random.pfr" >"$dir/startup.log"; then
     exit 1
 fi
-grep -q ' ERROR .*main.lua.*startup failed' "$dir/startup.log"
+grep -q ' ERROR .*init\.lua.*startup failed' "$dir/startup.log"
 grep -qx untouched "$dir/random.pfr"
-: >"$dir/custom/main.lua"
+: >"$dir/custom/init.lua"
 if "$game" "$dir/custom" --headless --ticks 2 >"$dir/no-name.log"; then exit 1; fi
 grep -q ' ERROR .*game.name is required' "$dir/no-name.log"
-echo 'game.name = "Custom"' >"$dir/custom/main.lua"
+echo 'game.name = "Custom"' >"$dir/custom/init.lua"
 "$game" "$dir/custom" --headless --ticks 2 --record "$dir/random.pfr" >"$dir/random.log"
 seed=$(sed -n 's/.* INFO Game seed=\([0-9]*\)$/\1/p' "$dir/random.log")
 "$game" demo --headless --seed "$seed" --ticks 2 --record "$dir/repeated.pfr" >"$dir/repeated.log"
@@ -136,7 +136,7 @@ cmp "$dir/watch.pfr" "$dir/solo.pfr"
 start_host interrupt 3600 --record "$dir/interrupt.pfr"
 host_pid=${pids[0]}
 # Game names are case-sensitive even when the window titles match.
-echo 'game.name = "pixelfall"; game.title = "Pixelfall"' >"$dir/custom/main.lua"
+echo 'game.name = "pixelfall"; game.title = "Pixelfall"' >"$dir/custom/init.lua"
 if timeout 5s "$game" "$dir/custom" --headless --join 127.0.0.1 "$port" >"$dir/wrong-game.log" 2>&1; then
     exit 1
 fi
@@ -144,7 +144,7 @@ grep -q ' ERROR Game name does not match host' "$dir/wrong-game.log"
 if grep -q ' INFO Joined as player ' "$dir/wrong-game.log"; then exit 1; fi
 if grep -Eq ' INFO Player [0-9]+ joined ' "$dir/interrupt.log"; then exit 1; fi
 
-echo 'game.name = "Pixelfall"; game.title = "Another title"' >"$dir/custom/main.lua"
+echo 'game.name = "Pixelfall"; game.title = "Another title"' >"$dir/custom/init.lua"
 "$game" "$dir/custom" --headless --join 127.0.0.1 "$port" >"$dir/interrupt-peer.log" 2>&1 &
 peer_pid=$!
 pids+=("$peer_pid")

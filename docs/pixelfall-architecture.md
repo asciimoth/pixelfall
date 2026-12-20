@@ -1481,7 +1481,7 @@ void pf_extract_view(const PfWorld *, PfRect view, PfView *out);
 **Compute.** Start on the CPU to keep collision data, command execution, hashing and debugging in one place. A GPU [block cellular automaton](https://github.com/GelamiSalami/GPU-Falling-Sand-CA) can be an interesting later experiment. A different update order changes results. Compare identical rules or explicitly version the new rules, and include transfers, body interaction, checkpointing and verification in any speed comparison. Lighting and purely visual embers are lower-risk compute work.
 
 **Game startup.** [game_load](../src/game.c) runs the local game's
-[main.lua](../demo/main.lua) in a fresh LuaJIT state. It temporarily enters the
+[init.lua](../demo/init.lua) in a fresh LuaJIT state. It temporarily enters the
 game directory so Lua modules and ordinary file reads share one resource root.
 The global [`game` table](../LUA.md#settings) holds settings and exposes
 [`game.log`](../LUA.md#logging) and the [startup helpers](../LUA.md#startup-helpers)

@@ -166,7 +166,7 @@ static int set_setting(lua_State *L) {
     return 0;
 }
 
-static int run_main(lua_State *L) {
+static int run_init(lua_State *L) {
     GameConfig *game = lua_touserdata(L, 1);
     luaL_openlibs(L);
     lua_getglobal(L, "package");
@@ -192,11 +192,11 @@ static int run_main(lua_State *L) {
     lua_pushvalue(L, settings);
     lua_setglobal(L, "game");
 
-    if (luaL_loadfile(L, "main.lua"))
+    if (luaL_loadfile(L, "init.lua"))
         return lua_error(L);
     lua_call(L, 0, 1);
     if (!lua_isnil(L, -1))
-        return luaL_error(L, "assign settings on game without returning a value from main.lua");
+        return luaL_error(L, "assign settings on game without returning a value from init.lua");
     lua_pop(L, 1);
 
     // Read the final settings directly from the game table.
@@ -245,7 +245,7 @@ bool game_load(const char *directory, GameConfig *config) {
     if (!L)
         log_write(LOG_ERROR, "Cannot create LuaJIT state");
     else {
-        ok = lua_cpcall(L, run_main, &game) == 0;
+        ok = lua_cpcall(L, run_init, &game) == 0;
         if (!ok) {
             Message error = {0};
             if (lua_checkstack(L, 2 * LOG_DEPTH))
@@ -253,10 +253,10 @@ bool game_load(const char *directory, GameConfig *config) {
             else
                 append(&error, luaL_typename(L, -1));
             const char *detail = finish(&error);
-            if (!strncmp(detail, "main.lua:", sizeof "main.lua:" - 1))
+            if (!strncmp(detail, "init.lua:", sizeof "init.lua:" - 1))
                 log_write(LOG_ERROR, "%s/%s", directory, detail);
             else
-                log_write(LOG_ERROR, "%s/main.lua: %s", directory, detail);
+                log_write(LOG_ERROR, "%s/init.lua: %s", directory, detail);
         }
         lua_close(L);
     }
