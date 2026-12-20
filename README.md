@@ -280,11 +280,13 @@ cache. Travel to load new terrain and evict distant tiles. The minimap shows
 live and cached tiles and nearby players. **F3** shows incoming view and texture
 bytes per second and the number of unconfirmed input samples.
 
-The host sends textures as walls and props enter your tile cache. The client
-requests backdrop tiles and tool previews as needed. While an image is on the
-way, you see the underlying material or sky gradient. Fir and Bomb show a gray
-box until their outlines arrive. You can still place, grab, cut and paint props.
-The next draw uses the downloaded image, including on a paused view.
+The host sends textures as walls and props enter your tile cache. It prioritizes
+the live area over the outer ring and preloads the Spray stencil when you join.
+The client requests backdrop tiles and tool previews as needed. While an image
+is on the way, you see the underlying material or sky gradient. Fir and Bomb
+show a gray box until their outlines arrive. You can still place, grab, cut and
+paint props. The next draw uses the downloaded image, including on a paused
+view.
 
 Movement, jumps and kicks respond locally for up to eight samples. During a
 short stall the preview holds there. After a second it falls back to the last
@@ -431,9 +433,10 @@ hooks, and runs these tests without a physical display or GPU.
   delivery by area, push and pull priorities, limits on outstanding batches and
   bytes, malformed requests, and a barrel whose image arrives after placement.
   It replaces a wall image while the transfer window is full and checks that a
-  distant player receives none of that wall's images. One viewer stalls while
-  another cycles through 30 scenes of 2,000 textures each. Both end with the
-  last scene's images. It runs four clients over
+  distant player receives none of that wall's images. A crowded join checks that
+  live art and the Spray stencil arrive ahead of prefetches. One viewer stalls
+  while another cycles through 30 scenes of 2,000 textures each. Both end with
+  the last scene's images. It runs four clients over
   [simulated Wi-Fi](#simulate-wi-fi) and checks each player's actions against a
   headless replay of the host recording.
 - `make test-regions` streams a five-player split and reunion with a delayed
@@ -478,7 +481,8 @@ times five simultaneous explosion flashes and hashes the visible art.
 
 `make bench-assets` sends 2,000 textures per scene to four loopback viewers. It
 reports combined CPU time and application bytes in both directions for host
-pushes and client pulls, then checks the pixels, names and retirements. See the
+pushes and client pulls, then checks the pixels, names and retirements. The
+masked push uses images with roughly half their pixels transparent. See the
 [texture measurements](docs/pixelfall-architecture.md#texture-delivery).
 `make probe` and `make bench` run the separate synthetic experiments.
 

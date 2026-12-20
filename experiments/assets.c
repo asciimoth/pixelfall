@@ -38,7 +38,9 @@ static uint64_t viewer_bytes(const Net *peers) {
     return bytes;
 }
 
-static bool scene(Net *host, Session *s, Net *peers, int first, int side, bool pull) {
+typedef enum { PUSH, PULL, MASKED } Scene;
+
+static bool scene(Net *host, Session *s, Net *peers, int first, int side, Scene scene) {
     static const uint8_t inks[] = "#BwbrRoahYGpstlmdvVgSMDWPLXCNfJKk";
     uint8_t pixels[SIDE * SIDE] = {0};
     if (side < 1 || side > SIDE || first <= TEXTURE_BUILTINS || first > UINT16_MAX - IMAGES + 1)
@@ -47,15 +49,17 @@ static bool scene(Net *host, Session *s, Net *peers, int first, int side, bool p
     for (int i = 0; i < IMAGES; ++i) {
         char name[TEXTURE_NAME + 1];
         snprintf(name, sizeof name, "scene-%d", i);
-        for (int j = 0; j < count; ++j)
-            pixels[j] = inks[texture_noise(i, j) % (sizeof inks - 1)];
+        for (int j = 0; j < count; ++j) {
+            unsigned noise = texture_noise(i, j);
+            pixels[j] = scene == MASKED && (noise & 1) ? 0 : inks[noise % (sizeof inks - 1)];
+        }
         if (!texture_register(host->textures, first + i, name, side, side, pixels, count))
             return false;
     }
     uint64_t sent = host->bytes, replies = viewer_bytes(peers);
     clock_t start = clock();
     for (int id = first; id < first + IMAGES; ++id) {
-        if (pull) {
+        if (scene == PULL) {
             for (int i = 0; i < VIEWERS; ++i)
                 if (!net_request_texture(&peers[i], id))
                     return false;
@@ -84,8 +88,9 @@ static bool scene(Net *host, Session *s, Net *peers, int first, int side, bool p
         for (int id = first; id < first + IMAGES; ++id)
             if (!texture_marked(texture_retired(peers[i].textures), id))
                 return false;
-    printf("%s %2dx%-2d %.3f CPU ms, host %" PRIu64 " bytes, viewers %" PRIu64 " bytes\n",
-           pull ? "pull" : "push", side, side, ms, sent, replies);
+    const char *label = scene == MASKED ? "masked push" : scene == PULL ? "pull" : "push";
+    printf("%s %2dx%-2d %.3f CPU ms, host %" PRIu64 " bytes, viewers %" PRIu64 " bytes\n", label,
+           side, side, ms, sent, replies);
     return true;
 }
 
@@ -102,8 +107,9 @@ int main(void) {
                       INTERACTIVE))
             goto close_net;
     printf("%d images per scene, %d loopback viewers\n", IMAGES, VIEWERS);
-    if (drain(&host, s, peers, TEXTURE_SPRAY, true) && scene(&host, s, peers, 50000, 1, false) &&
-        scene(&host, s, peers, 52000, SIDE, false) && scene(&host, s, peers, 54000, SIDE, true))
+    if (drain(&host, s, peers, TEXTURE_SPRAY, true) && scene(&host, s, peers, 50000, 1, PUSH) &&
+        scene(&host, s, peers, 52000, SIDE, PUSH) && scene(&host, s, peers, 54000, SIDE, PULL) &&
+        scene(&host, s, peers, 56000, SIDE, MASKED))
         result = EXIT_SUCCESS;
 close_net:
     while (opened)

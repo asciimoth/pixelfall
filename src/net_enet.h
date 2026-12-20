@@ -13,11 +13,12 @@ typedef enum { INTERACTIVE, BEAM_SCRIPT, SHARED_SCRIPT, SPLIT_SCRIPT, TRAVEL_SCR
 enum {
     TEXTURE_WINDOW = 4,
     TEXTURE_WINDOW_BYTES = 72 * 1024,
-    TEXTURE_BATCH = 64,          // Maximum images in a single data message.
-    TEXTURE_PULL = TEXTURE_BATCH // Maximum IDs requested in one client pump.
+    TEXTURE_BATCH_BYTES = 24 * 1024, // Uncompressed, except a single larger image.
+    TEXTURE_BATCH = 64,              // Maximum images in a single data message.
+    TEXTURE_PULL = TEXTURE_BATCH     // Maximum IDs requested in one client pump.
 };
 typedef struct {
-    TextureSet requested;
+    TextureSet requested; // Reliable pulls, including the implicit stencil request at join.
     struct {
         TextureId id; // First image ID, or zero for a retirement batch.
         size_t bytes;

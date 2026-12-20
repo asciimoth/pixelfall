@@ -52,12 +52,18 @@ typedef struct {
     StreamTile tiles[STREAM_TILES];
 } StreamView;
 
+// An image can have pixels in both the live rectangle and its sleeping ring.
+typedef struct {
+    TextureSet textures;
+    uint32_t references[UINT16_MAX + 1]; // Cached pixel count per image in this area.
+    bool changed;                        // An ID entered or left during the last write.
+} StreamDemand;
+
 // Only the host schedules images for cached tiles. Zero-initialize per peer.
 typedef struct {
     StreamView view;
-    TextureSet textures;                 // IDs in the queued view, including sleeping tiles.
-    uint32_t references[UINT16_MAX + 1]; // Cached pixel count per image.
-    bool demand_changed;                 // An ID entered or left during the last write.
+    StreamDemand live, prefetch;
+    WorkSet image_rows[STREAM_TILES]; // Only these rows contribute image references.
 } StreamSender;
 
 static inline bool stream_contains(TileRect rect, int col, int row) {

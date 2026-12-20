@@ -120,58 +120,86 @@ static void predict_cells(uint8_t *cells, uint64_t ticks) {
     }
 }
 
-// Track demand alongside the XOR baseline. Moving within an image or
-// changing inline ink leaves the reference counts alone.
-static void change_image(StreamSender *sender, TextureId before, TextureId after) {
-    if (before == after)
-        return;
-    if (before) {
-        assert(sender->references[before]);
-        if (--sender->references[before] == 0) {
-            texture_unmark(&sender->textures, before);
-            sender->demand_changed = true;
+static void release_image(StreamDemand *demand, TextureId id, unsigned count) {
+    assert(demand->references[id] >= count);
+    demand->references[id] -= count;
+    if (!demand->references[id]) {
+        texture_unmark(&demand->textures, id);
+        demand->changed = true;
+    }
+}
+
+static void add_image(StreamDemand *demand, TextureId id, unsigned count) {
+    if (!demand->references[id]) {
+        texture_mark(&demand->textures, id);
+        demand->changed = true;
+    }
+    demand->references[id] += count;
+}
+
+// Tiles crossing a cache boundary often contain long spans of the same
+// image or inline ink. Move each run at once. A NULL destination evicts it.
+static void move_art(const StreamTile *tile, WorkSet rows, StreamDemand *from, StreamDemand *to) {
+    while (rows) {
+        const Texel *row = tile->texels + work_pop(&rows) * TILE;
+        for (int start = 0, end; start < TILE; start = end) {
+            TextureId id = texture_id(row[start]);
+            end = start + 1;
+            while (end < TILE && texture_id(row[end]) == id)
+                ++end;
+            if (id) {
+                release_image(from, id, end - start);
+                if (to)
+                    add_image(to, id, end - start);
+            }
         }
     }
-    if (after && ++sender->references[after] == 1) {
-        texture_mark(&sender->textures, after);
-        sender->demand_changed = true;
-    }
 }
 
-static void discard_art(StreamSender *sender, const StreamTile *tile) {
-    if (tile->art == ART_MIXED)
-        for (int i = 0; i < PIXELS; ++i)
-            change_image(sender, texture_id(tile->texels[i]), 0);
+static bool same_area(TileRect a, TileRect b) {
+    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
 }
 
-// Release departing tiles before their ring slots can be overwritten.
-static void evict(StreamSender *sender, TileRect cached, bool moved_origin) {
-    TileRect old = sender->view.state.cached;
-    sender->demand_changed = moved_origin;
+// Transfer the queued pixels before writing any deltas or reusing ring
+// slots. A tile can change priority even if its contents never change.
+static void move_cache(StreamSender *sender, TileRect live, TileRect cached, bool moved_origin) {
+    const StreamState *old = &sender->view.state;
     if (moved_origin) {
-        memset(sender->references, 0, sizeof sender->references);
-        sender->textures = (TextureSet){0};
+        memset(&sender->live, 0, sizeof sender->live);
+        memset(&sender->prefetch, 0, sizeof sender->prefetch);
+        sender->live.changed = sender->prefetch.changed = true;
         return;
     }
-    if (cached.left == old.left && cached.top == old.top && cached.right == old.right &&
-        cached.bottom == old.bottom)
+    sender->live.changed = sender->prefetch.changed = false;
+    if (same_area(cached, old->cached) && same_area(live, old->live))
         return;
-    for (int y = old.top; y < old.bottom; ++y)
-        for (int x = old.left; x < old.right; ++x)
+    for (int y = old->cached.top; y < old->cached.bottom; ++y)
+        for (int x = old->cached.left; x < old->cached.right; ++x) {
+            int index = stream_index(x, y);
+            WorkSet rows = sender->image_rows[index];
+            if (!rows)
+                continue;
+            const StreamTile *tile = &sender->view.tiles[index];
+            bool was_live = stream_contains(old->live, x, y);
+            StreamDemand *from = was_live ? &sender->live : &sender->prefetch;
             if (!stream_contains(cached, x, y))
-                discard_art(sender, &sender->view.tiles[stream_index(x, y)]);
+                move_art(tile, rows, from, NULL);
+            else if (was_live != stream_contains(live, x, y))
+                move_art(tile, rows, from, was_live ? &sender->prefetch : &sender->live);
+        }
 }
 
 // Send a constant tile in the flag byte alone. Mixed tiles carry a row mask
 // and four byte planes across the selected rows, low byte first. Compare against this
 // peer's actual baseline, including when a sleeping tile becomes live again.
 static size_t write_art(StreamTile *old, const ArtGrid *grid, int t, uint8_t *flags, uint8_t *out,
-                        StreamSender *sender) {
+                        StreamDemand *demand, WorkSet *image_rows) {
     unsigned slot = grid->slot[t];
     if (slot <= LOADING_INK) {
         if (old->art != slot) {
             *flags |= ART_CHANGED | (slot ? ART_LOADING : ART_PLAIN);
-            discard_art(sender, old);
+            move_art(old, *image_rows, demand, NULL);
+            *image_rows = 0;
             old->art = slot;
         }
         return 0;
@@ -188,16 +216,28 @@ static size_t write_art(StreamTile *old, const ArtGrid *grid, int t, uint8_t *fl
     frame_put(out, rows, 8);
     unsigned plane = work_count(rows) * TILE;
     size_t n = 8;
+    *image_rows &= ~rows;
     while (rows) {
-        int start = work_pop(&rows) * TILE;
+        int y = work_pop(&rows);
+        int start = y * TILE;
+        Texel combined = 0;
         for (int x = 0; x < TILE; ++x) {
             Texel diff = base[start + x] ^ art[start + x];
+            combined |= art[start + x];
             out[n + x] = diff;
             out[n + plane + x] = diff >> 8;
             out[n + 2 * plane + x] = diff >> 16;
             out[n + 3 * plane + x] = diff >> 24;
-            change_image(sender, texture_id(base[start + x]), texture_id(art[start + x]));
+            if (texture_id(diff)) {
+                TextureId before = texture_id(base[start + x]), after = texture_id(art[start + x]);
+                if (before)
+                    release_image(demand, before, 1);
+                if (after)
+                    add_image(demand, after, 1);
+            }
         }
+        if (texture_id(combined))
+            work_add(image_rows, y);
         if (old->art == ART_MIXED)
             memcpy(old->texels + start, art + start, ART_ROW);
         n += TILE;
@@ -211,7 +251,7 @@ static size_t write_art(StreamTile *old, const ArtGrid *grid, int t, uint8_t *fl
 // Only changed planes occupy space before compression. XOR keeps unchanged
 // pixels zero even when the underlying texture or terrain is noisy.
 static size_t write_tile(StreamTile *old, const Snapshot *v, int t, uint8_t *out, uint64_t ticks,
-                         StreamSender *sender) {
+                         StreamDemand *demand, WorkSet *image_rows) {
     *out = 0;
     size_t n = 1;
     if (memcmp(old->cells, v->cells[t], PIXELS)) {
@@ -221,7 +261,7 @@ static size_t write_tile(StreamTile *old, const Snapshot *v, int t, uint8_t *out
             out[n++] = old->cells[j] ^ v->cells[t][j];
         memcpy(old->cells, v->cells[t], PIXELS);
     }
-    n += write_art(old, &v->overlay.texel, t, out, out + n, sender);
+    n += write_art(old, &v->overlay.texel, t, out, out + n, demand, image_rows);
     const uint64_t *masks[] = {v->overlay.pickable, v->overlay.airborne, v->overlay.foreground,
                                v->overlay.background};
     uint64_t *prior[] = {old->pickable, old->airborne, old->foreground, old->background};
@@ -257,19 +297,23 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
     if (!used)
         return 0;
     bool moved = s->origin.x != view->origin.x || s->origin.y != view->origin.y;
-    evict(base, cached, moved);
+    move_cache(base, live, cached, moved);
     if (moved)
         s->cached = (TileRect){0};
     s->origin = view->origin;
     for (int y = cached.top; y < cached.bottom; ++y)
         for (int x = cached.left; x < cached.right; ++x) {
-            StreamTile *old = &base->view.tiles[stream_index(x, y)];
-            if (!stream_contains(s->cached, x, y))
+            int index = stream_index(x, y);
+            StreamTile *old = &base->view.tiles[index];
+            bool active = stream_contains(live, x, y);
+            if (!stream_contains(s->cached, x, y)) {
                 memset(old, 0, offsetof(StreamTile, texels));
-            else if (!stream_contains(live, x, y))
+                base->image_rows[index] = 0;
+            } else if (!active)
                 continue; // Sleeping cache entries retain their exact old baseline.
-            used += write_tile(old, view, y * COLS + x, data + used,
-                               view->frame.tick - s->frame.tick, base);
+            used +=
+                write_tile(old, view, y * COLS + x, data + used, view->frame.tick - s->frame.tick,
+                           active ? &base->live : &base->prefetch, &base->image_rows[index]);
         }
     s->frame.tick = view->frame.tick;
     s->live = live;

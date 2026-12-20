@@ -125,6 +125,7 @@ enum {
 typedef struct {
     TextureId id;
     uint16_t width, height;
+    uint8_t name_length;
     char name[TEXTURE_NAME + 1];
     uint8_t pixels[];
 } Texture;
@@ -162,6 +163,11 @@ static inline uint16_t texture_offset(int src_w, int src_h, int x, int y, int wi
     int u = (2LL * x + 1) * src_w / (2LL * width);
     int v = (2LL * y + 1) * src_h / (2LL * height);
     return v * src_w + u;
+}
+
+// Bytes needed to encode a catalog image, including its header and name.
+static inline size_t texture_encoded_size(const Texture *image) {
+    return 7 + image->name_length + (size_t)image->width * image->height;
 }
 
 // Encode one catalog image or return zero on insufficient space.

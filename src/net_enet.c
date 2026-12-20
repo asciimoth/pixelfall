@@ -25,6 +25,7 @@ enum Message {
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK };
 enum { PROTOCOL = 31, HELLO_BYTES = 18 };
 _Static_assert(STREAM_BYTES >= (size_t)TEXTURE_BYTES, "reuse the stream scratch buffers");
+_Static_assert(TEXTURE_BATCH_BYTES <= (size_t)TEXTURE_BYTES, "batch fits the image decoder");
 _Static_assert(1 + 2 * TEXTURE_LIMIT <= TEXTURE_WINDOW_BYTES, "one retirement batch must fit");
 _Static_assert(1 + ZSTD_COMPRESSBOUND(TEXTURE_BYTES) <= TEXTURE_WINDOW_BYTES,
                "one maximum-size image must always fit");
@@ -249,7 +250,6 @@ typedef struct {
 // frame fits, so a failed trial always has exactly one cacheable wire size.
 static bool gather(const Net *net, int slot, size_t available, const TextureSet *priority,
                    TextureId last, Batch *batch, bool *waiting) {
-    enum { BATCH_BYTES = 16 * 1024 };
     const TextureSet *live = texture_live(net->textures);
     for (unsigned i = texture_next_word(priority, 0); i <= last / 64;
          i = texture_next_word(priority, i + 1)) {
@@ -262,14 +262,13 @@ static bool gather(const Net *net, int slot, size_t available, const TextureSet 
                 *waiting = true;
                 continue;
             }
-            const Texture *image = texture_get(net->textures, id);
-            size_t limit = batch->count ? BATCH_BYTES : TEXTURE_BYTES;
-            size_t n = texture_encode(image, net->raw + batch->size, limit - batch->size);
-            if (!n || (batch->count && 1 + ZSTD_compressBound(batch->size + n) > available))
-                return batch->count != 0;
+            size_t size = batch->size + texture_encoded_size(texture_get(net->textures, id));
+            if (batch->count &&
+                (size > TEXTURE_BATCH_BYTES || 1 + ZSTD_compressBound(size) > available))
+                return true;
             batch->ids[batch->count++] = id;
-            batch->size += n;
-            if (batch->count == TEXTURE_BATCH || batch->size >= BATCH_BYTES)
+            batch->size = size;
+            if (batch->count == TEXTURE_BATCH || size >= TEXTURE_BATCH_BYTES)
                 return true;
         }
     }
@@ -281,11 +280,12 @@ static bool next_batch(const Net *net, int slot, size_t available, Batch *batch)
     const TextureSet *pulls = &net->delivery[slot].requested;
     // Read the queued baseline directly. A new image can leave with the
     // view that needs it. Eviction drops only implicit, unsent demand.
-    const TextureSet *current = &net->streams[slot]->textures;
+    const StreamSender *current = net->streams[slot];
     // Tool previews and sky tiles are visible outside the tile cache.
     if (gather(net, slot, available, pulls, TEXTURE_BUILTINS, batch, &waiting) ||
-        gather(net, slot, available, current, UINT16_MAX, batch, &waiting) ||
-        gather(net, slot, available, pulls, UINT16_MAX, batch, &waiting))
+        gather(net, slot, available, &current->live.textures, UINT16_MAX, batch, &waiting) ||
+        gather(net, slot, available, pulls, UINT16_MAX, batch, &waiting) ||
+        gather(net, slot, available, &current->prefetch.textures, UINT16_MAX, batch, &waiting))
         return true;
     // Small pulls can share a window with a deferred image. Speculation waits.
     return !waiting &&
@@ -309,17 +309,24 @@ static bool sync_catalog(Net *net, int slot) {
     TextureWindow *window = &net->delivery[slot];
     const TextureSet *retired = texture_retired(net->textures);
     TextureSet *sent = &net->sent[slot];
+    TextureSet *wanted = &net->wanted[slot];
     net->raw[0] = TEXTURE_RETIRE;
     size_t n = 1;
-    for (unsigned i = texture_next_word(retired, 0); i < TEXTURE_WORDS;
-         i = texture_next_word(retired, i + 1)) {
-        WorkSet removed = retired->words[i];
-        texture_remove_bits(&net->wanted[slot], i, removed);
-        texture_remove_bits(&window->requested, i, removed);
-        WorkSet known = sent->words[i] & removed;
-        while (known) {
-            frame_put(net->raw + n, i * 64 + work_pop(&known), 2);
-            n += 2;
+    // Retirements accumulate over the whole session. Only visit words
+    // that still contain demand or deliveries for this viewer.
+    for (unsigned g = 0; g < TEXTURE_GROUPS; ++g) {
+        WorkSet words = sent->occupied[g] | wanted->occupied[g] | window->requested.occupied[g];
+        words &= retired->occupied[g];
+        while (words) {
+            unsigned i = g * 64 + work_pop(&words);
+            WorkSet removed = retired->words[i];
+            texture_remove_bits(wanted, i, removed);
+            texture_remove_bits(&window->requested, i, removed);
+            WorkSet known = sent->words[i] & removed;
+            while (known) {
+                frame_put(net->raw + n, i * 64 + work_pop(&known), 2);
+                n += 2;
+            }
         }
     }
     if (n > 1) {
@@ -360,9 +367,18 @@ static const PackedBatch *pack_batch(Net *net, BatchCache *cache, const Batch *b
             !memcmp(item->batch.ids, batch->ids, batch->count * sizeof *batch->ids))
             return item;
     }
+    // Copy pixels only on a cache miss, once for all matching viewers.
+    size_t used = 0;
+    for (unsigned i = 0; i < batch->count; ++i) {
+        const Texture *image = texture_get(net->textures, batch->ids[i]);
+        size_t bytes = texture_encode(image, net->raw + used, batch->size - used);
+        if (!bytes)
+            return NULL;
+        used += bytes;
+    }
     uint8_t *data = net->compressed + cache->used;
     data[0] = TEXTURE_DATA;
-    size_t n = ZSTD_compress(data + 1, ZSTD_compressBound(TEXTURE_BYTES), net->raw, batch->size, 1);
+    size_t n = ZSTD_compress(data + 1, ZSTD_compressBound(TEXTURE_BYTES), net->raw, used, 1);
     if (ZSTD_isError(n))
         return NULL;
     PackedBatch *item = &cache->items[cache->count++];
@@ -448,7 +464,7 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     if (ZSTD_isError(n) ||
         !send_packet(net, &net->host->peers[slot - 1], CONTROL, net->compressed, n + 1))
         return false;
-    if (base->demand_changed)
+    if (base->live.changed || base->prefetch.changed)
         net->delivery[slot].idle = false;
     ++net->outstanding[slot];
     return true;
@@ -558,8 +574,10 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
             enet_peer_disconnect_now(peer, NO_VIEW);
             return;
         }
+        // The interactive viewer counts the stencil as already requested.
+        // Give it the same priority as a tool pull even on a crowded join.
         if (!net->script)
-            net_push_texture(net, slot, TEXTURE_SPRAY);
+            texture_mark(&net->delivery[slot].requested, TEXTURE_SPRAY);
         fprintf(stderr, "Player %d joined (stream)\n", slot + 1);
         return;
     }

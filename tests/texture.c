@@ -104,6 +104,24 @@ static void stencils(void) {
         }
 }
 
+static void image_ink(void) {
+    TextureCatalog *catalog = texture_create();
+    assert(catalog);
+    for (unsigned i = 0; i <= UINT8_MAX; ++i) {
+        TextureId id = TEXTURE_BUILTINS + 1 + i;
+        const uint8_t pixels[] = {0, 'J', 0, i};
+        bool allowed = !i || (i > ARROW_LAST_INK && texture_color(i));
+        assert(texture_register(catalog, id, "ink", 2, 2, pixels, sizeof pixels) == allowed);
+        if (allowed) {
+            assert(texture_resolve(catalog, texture_ref(id, 3)) == i);
+            assert(texture_retire(catalog, id));
+        } else {
+            assert(!texture_get(catalog, id) && !texture_find(catalog, "ink"));
+        }
+    }
+    texture_destroy(catalog);
+}
+
 static void catalog(void) {
     TextureId decoded;
     TextureCatalog *host = builtin_catalog(), *client = texture_create();
@@ -119,7 +137,7 @@ static void catalog(void) {
         assert(image && texture_at(host, id - 1) == image);
         assert(texture_find(host, image->name) == id);
         size_t n = texture_encode(image, data, TEXTURE_BYTES);
-        assert(n && !texture_encode(image, data, n - 1));
+        assert(n && n == texture_encoded_size(image) && !texture_encode(image, data, n - 1));
         assert(texture_decode(client, data, n, &decoded, 1) &&
                texture_decode(client, data, n, &decoded, 1));
         assert(decoded == id && texture_find(client, image->name) == id);
@@ -271,6 +289,7 @@ static void limits(void) {
     name[TEXTURE_NAME] = 0;
     assert(texture_register(catalog, UINT16_MAX, name, 256, 256, pixels, TEXTURE_PIXELS));
     const Texture *last = texture_get(catalog, UINT16_MAX);
+    assert(texture_encoded_size(last) == TEXTURE_BYTES);
     assert(texture_encode(last, data, TEXTURE_BYTES) == TEXTURE_BYTES);
     assert(texture_decode(catalog, data, TEXTURE_BYTES, &decoded, 1));
     assert(texture_resolve(catalog, UINT32_MAX) == 'g');
@@ -361,6 +380,7 @@ static void scenes(void) {
 
 int main(void) {
     sparse_ids();
+    image_ink();
     catalog();
     batches();
     retirements();

@@ -657,7 +657,9 @@ views, old tile references and late asset packets cannot bind to new pixels.
 The catalog uses direct ID lookup for drawing and a hash table of live names
 for registration, lookup and removal. Each ID set has an 8 KiB bitmap and
 a 128-byte index of nonempty words. This lets the network pump skip empty
-ranges even when the only pending ID is 65,535.
+ranges even when the only pending ID is 65,535. Each catalog derives a
+256-entry table of valid image bytes from the palette. One lookup validates
+either transparent or painted pixels, including on the receiving side.
 
 A 32-bit `Texel` holds the texture ID in the high half and a row-major source
 offset in the low half. ID zero carries inline palette ink, including paint,
@@ -1106,12 +1108,16 @@ host can send a newly referenced image before the viewer acknowledges
 the view. Interactive sessions also preload the spray stencil. A viewer
 that selects Spray before the stencil arrives waits for the preload.
 
-Only the sender counts cached pixels per image ID. Update counts as art
-rows change, including transitions to uniform tiles. A sleeping tile keeps
-its references until refreshed or evicted. Clear counts when the grid
-origin changes. Removing the last reference cancels unsent automatic
-delivery. A queued image stays in flight. Image arrival leaves the view
-and its XOR baseline intact.
+Only the sender counts cached pixels per image ID. Keep separate counts for
+live tiles and the sleeping ring. A shared image takes the higher priority
+and travels once. When the camera moves, transfer counts for tiles crossing
+the boundary, even when the tile bytes stay identical. Use the queued
+pixels before applying new deltas. A mask per tile identifies rows with
+references, so the transfer can skip inline art and count runs of equal
+IDs together. Update counts as art rows change, including transitions to
+uniform tiles. Clear counts when the grid origin changes. Removing the
+last reference cancels unsent automatic delivery. A queued image stays in
+flight. Image arrival leaves the view and its XOR baseline intact.
 
 A spawn handler can call `net_push_texture(net, 0, TEXTURE_BARREL)` to
 preload the barrel for all connected viewers. A nonzero slot targets one
@@ -1126,10 +1132,10 @@ Assets have their own reliable ordered ENet channel. Each client pump
 sends at most one request. A request lists 1–64
 strictly increasing nonzero 16-bit IDs after its tag. The host intersects
 the viewer's demand with the catalog's live IDs, skipping requests that
-await registration. Among images that fit, serve built-in pulls first so
-tool previews and the backdrop can load during a scene change. Then serve
-images in the current cache, other reliable pulls and finally speculative
-pushes. Break ties by ascending ID.
+await registration. Among images that fit, serve built-in pulls first,
+including the implicit request for the interactive spray stencil. Then
+serve live tiles, other reliable pulls, the sleeping ring and finally
+speculative pushes. Break ties by ascending ID.
 
 Each data message contains one Zstandard frame after the tag. It holds
 1–64 images of the same priority in strictly increasing ID order. Each
@@ -1148,16 +1154,19 @@ always fits in an empty window. Remember the wire size of a deferred
 image and use the remaining space for smaller requests. Speculative
 pushes wait while a requested image is deferred.
 
-Group small records up to 16 KiB before compression, so four full groups
-fit even at Zstandard's size bound. Add records only while this bound
-fits the remaining window. Larger images travel individually. This keeps
-a speculative compression failure attributable to one image. When several
-viewers need the same ordered list during one pump, compress it once in
-the host's existing scratch buffer. ENet copies each outgoing message.
-View updates and inputs progress independently.
+Group small records up to 24 KiB before compression. Add records only
+while Zstandard's size bound fits the remaining window. Larger images
+travel individually. This keeps a speculative compression failure
+attributable to one image. Plan batches from dimensions and stored name
+lengths. When several viewers need the same ordered list during one pump,
+copy and compress the pixels once in the host's existing scratch buffers.
+ENet copies each outgoing message. View updates and inputs progress
+independently.
 
-Retirement cancels unsent demand. For images sent to a viewer, including
-those still in flight, queue a `TEXTURE_RETIRE` tag and a strictly increasing
+Retirement cancels unsent demand. Intersect the retired word index with
+each viewer's pushes, pulls and sent images to skip unrelated retirement
+history. For images sent to a viewer, including those still in flight,
+queue a `TEXTURE_RETIRE` tag and a strictly increasing
 list of 16-bit IDs on the same ordered asset channel. Each batch precedes
 any new images that may need the freed names or slots. The receiver validates
 the complete list against its live runtime images before freeing them and
@@ -1226,14 +1235,14 @@ the final acknowledgment. The individual messages took 10,160 and 10,176
 ms respectively. These are median elapsed times from three alternating
 runs. The endpoints pumped continuously on loopback.
 
-**Current measurements.** The following medians compare five alternating
+**Checksum and request batching.** The following medians compare five alternating
 runs of `make bench-assets` on the same CPU and build flags against
 `0ed9d2d`. The workloads include one host and four viewers. Profiling
 identified ENet's byte-at-a-time checksum and per-pixel palette validation
-as major costs. The current build uses zlib 1.3.2 for the same CRC32, an
+as major costs. The measured build used zlib 1.3.2 for the same CRC32, an
 inline palette lookup, indexed bit sets and up to 64 IDs per pull.
 
-| Workload | Baseline CPU ms | Current CPU ms | Host bytes | Viewer bytes |
+| Workload | Baseline CPU ms | Optimized CPU ms | Host bytes | Viewer bytes |
 | --- | ---: | ---: | ---: | ---: |
 | Push 1 × 1 | 1.475 | 1.181 | 40,208 | 384 |
 | Push 32 × 32 | 44.022 | 23.426 | 5,319,068 | 1,608 |
@@ -1247,6 +1256,39 @@ image was 10 ms. At 80 ms it was 40 ms. Waiting for a pull after each
 view took 30 and 120 ms respectively. The viewer sent four application
 bytes per change for the two acknowledgments. The measurements exclude
 presentation and assume space in the asset window.
+
+**Transfer measurements.** Seven alternating runs of the `make bench-assets`
+workload compared the current implementation with `8aef9ed` on CPU 6 using
+the same toolchain and flags as above. Both builds ran the same four scenes.
+The masked scene uses the low bit of each pixel's noise value to make
+roughly half the pixels transparent. Times are median CPU milliseconds
+for one host and four loopback viewers to transfer 2,000 images.
+
+| Workload | Baseline CPU ms | Current CPU ms | Host bytes | Viewer bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Push 1 × 1 | 1.187 | 1.131 | 40,208 | 384 |
+| Push 32 × 32 | 23.505 | 20.619 | 5,308,868 | 1,044 |
+| Pull 32 × 32 | 22.381 | 19.472 | 5,313,396 | 17,256 |
+| Masked push 32 × 32 | 49.258 | 21.855 | 4,028,212 | 1,044 |
+
+In three alternating runs through the UDP relay with one viewer at 20 ms
+round trip, the median 32 × 32 pull took 461 ms through the final
+acknowledgment, down from 705 ms. Trial caps of 32, 48 and 64 KiB gave
+similar times to 24 KiB, so the sender keeps the smaller fragment groups.
+Adding up to 5 ms of jitter per direction and 0.5% simulated packet loss
+gave 1,057 ms at `8aef9ed` and 738 ms here. These trials pumped continuously.
+
+A second trial ran the same pull alongside 90 simulation ticks with
+12 rock stamps spaced 100 ms apart. All 45 views arrived in each run.
+Across three runs per build, median time from sending a stamp to receiving
+its confirmation stayed at 27 ms on the delay-only link. With jitter
+and loss the medians were 31 and 29 ms respectively.
+
+To isolate retirement history, four connected viewers stayed in the
+initial room while the host registered and retired 60,000 unused images.
+The next 4,000 register, retire and pump cycles took 1.816 ms of CPU
+time versus 55.584 ms at `8aef9ed`, with no additional application bytes.
+These are medians of five alternating runs.
 
 #### Measured application downlink
 
@@ -1268,9 +1310,11 @@ update was 2,769 bytes. Grouping bytes within each row separately cost
 4,119 bytes for the initial beam view and 295.3 kbit/s live. Grouping
 across rows gave the rates in the table. The client cache and decode
 buffer each use about 4.75 MiB. These figures exclude ENet, the catalog,
-compression and rendering. The host holds a cache per peer plus 256 KiB
-of reference counts and an indexed set of image IDs. The catalog's direct index
-uses 512 KiB on this 64-bit build. Pixels cost one byte each for live images
+compression and rendering. The host holds a cache per peer plus 512 KiB
+of reference counts, two indexed sets of image IDs and one 64-bit row
+mask per tile. The full sender uses 5,523,552 bytes per peer. The
+catalog's direct index uses 512 KiB on this 64-bit build. Pixels cost one
+byte each for live images
 only, up to 256 MiB if all 4,096 images have 65,536 pixels. The host
 caches wire sizes by ID in 256 KiB shared across
 viewers. The host `Session` reserves about 96 MiB of address

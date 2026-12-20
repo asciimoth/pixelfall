@@ -102,6 +102,7 @@ struct TextureCatalog {
     uint16_t count;
     unsigned revision;
     TextureSet live, retired;
+    bool allowed[256]; // Image ink, including transparent pixels.
 };
 
 const Texture *texture_get(const TextureCatalog *catalog, TextureId id) {
@@ -155,17 +156,16 @@ bool texture_register(TextureCatalog *catalog, TextureId id, const char *name, u
     unsigned bucket = name_bucket(name);
     if (find_in_bucket(catalog, bucket, name))
         return false;
-    for (size_t i = 0; i < count; ++i) {
-        uint8_t ink = pixels[i];
-        if (ink && !texture_is_paint(ink))
+    for (size_t i = 0; i < count; ++i)
+        if (!catalog->allowed[pixels[i]])
             return false;
-    }
     Texture *image = malloc(sizeof *image + count);
     if (!image)
         return false;
     image->id = id;
     image->width = width;
     image->height = height;
+    image->name_length = length;
     memcpy(image->name, name, length + 1);
     memcpy(image->pixels, pixels, count);
     uint16_t slot = ++catalog->count;
@@ -223,7 +223,13 @@ unsigned texture_revision(const TextureCatalog *catalog) {
 }
 
 TextureCatalog *texture_create(void) {
-    return calloc(1, sizeof(TextureCatalog));
+    TextureCatalog *catalog = calloc(1, sizeof *catalog);
+    // Use one lookup per pixel even when transparent and painted pixels
+    // alternate unpredictably. Derive the table from the drawing palette.
+    if (catalog)
+        for (unsigned i = 0; i <= UINT8_MAX; ++i)
+            catalog->allowed[i] = !i || texture_is_paint(i);
+    return catalog;
 }
 
 void texture_destroy(TextureCatalog *catalog) {
@@ -234,9 +240,8 @@ void texture_destroy(TextureCatalog *catalog) {
 }
 
 size_t texture_encode(const Texture *image, uint8_t *out, size_t capacity) {
-    size_t length = strlen(image->name);
-    size_t count = (size_t)image->width * image->height;
-    size_t size = 7 + length + count;
+    size_t length = image->name_length;
+    size_t size = texture_encoded_size(image);
     if (capacity < size)
         return 0;
     frame_put(out, image->id, 2);
@@ -244,7 +249,7 @@ size_t texture_encode(const Texture *image, uint8_t *out, size_t capacity) {
     frame_put(out + 4, image->height, 2);
     out[6] = length;
     memcpy(out + 7, image->name, length);
-    memcpy(out + 7 + length, image->pixels, count);
+    memcpy(out + 7 + length, image->pixels, size - 7 - length);
     return size;
 }
 
