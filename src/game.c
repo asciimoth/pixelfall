@@ -160,14 +160,21 @@ static int set_setting(lua_State *L) {
     if (!lua_isnil(L, -1))
         return luaL_error(L, "game.%s is read-only", key);
     lua_pop(L, 1);
-    if (strcmp(key, "name") && strcmp(key, "title") && strcmp(key, "seed"))
+    if (strcmp(key, "name") && strcmp(key, "title") && strcmp(key, "seed") &&
+        strcmp(key, "on_role"))
         return luaL_error(L, "unknown game setting '%s'", key);
     lua_rawset(L, 1);
     return 0;
 }
 
+typedef struct {
+    GameConfig config;
+    GameRole role;
+} Startup;
+
 static int run_init(lua_State *L) {
-    GameConfig *game = lua_touserdata(L, 1);
+    Startup *startup = lua_touserdata(L, 1);
+    GameConfig *game = &startup->config;
     luaL_openlibs(L);
     lua_getglobal(L, "package");
     lua_pushliteral(L, "./?.lua;./?/init.lua");
@@ -199,6 +206,17 @@ static int run_init(lua_State *L) {
         return luaL_error(L, "assign settings on game without returning a value from init.lua");
     lua_pop(L, 1);
 
+    lua_pushliteral(L, "on_role");
+    lua_rawget(L, settings);
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+    } else {
+        if (!lua_isfunction(L, -1))
+            return luaL_error(L, "game.on_role must be a function or nil");
+        lua_pushstring(L, startup->role == GAME_CLIENT ? "client" : "host");
+        lua_call(L, 1, 0);
+    }
+
     // Read the final settings directly from the game table.
     lua_pushliteral(L, "name");
     lua_rawget(L, settings);
@@ -229,7 +247,7 @@ static int run_init(lua_State *L) {
     return 0;
 }
 
-bool game_load(const char *directory, GameConfig *config) {
+bool game_load(const char *directory, GameRole role, GameConfig *config) {
     // Give require, dofile and io.open the same root. Restore the caller's
     // directory before opening any recording or starting the session.
     int cwd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -239,13 +257,13 @@ bool game_load(const char *directory, GameConfig *config) {
             close(cwd);
         return false;
     }
-    GameConfig game = {0};
+    Startup startup = {.role = role};
     lua_State *L = luaL_newstate();
     bool ok = false;
     if (!L)
         log_write(LOG_ERROR, "Cannot create LuaJIT state");
     else {
-        ok = lua_cpcall(L, run_init, &game) == 0;
+        ok = lua_cpcall(L, run_init, &startup) == 0;
         if (!ok) {
             Message error = {0};
             if (lua_checkstack(L, 2 * LOG_DEPTH))
@@ -266,6 +284,6 @@ bool game_load(const char *directory, GameConfig *config) {
     }
     close(cwd);
     if (ok)
-        *config = game;
+        *config = startup.config;
     return ok;
 }

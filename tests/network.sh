@@ -118,6 +118,19 @@ check_stream() {
     if grep -q 'unconfirmed edits' "$1"; then exit 1; fi
 }
 
+# Stop before opening a window so both automatic roles can be checked headlessly.
+cat >"$dir/custom/init.lua" <<'LUA'
+game.name = "Pixelfall"
+function game.on_role(role)
+    error("automatic role " .. role)
+end
+LUA
+check_role() {
+    if PIXELFALL_PORT="$port" "$game" "$dir/custom" >"$dir/role.log"; then exit 1; fi
+    grep -q " ERROR .*automatic role $1$" "$dir/role.log"
+}
+check_role host
+
 # A spectator has no brush. Its presence must leave even the recorded slot mask
 # unchanged. Once it reaches tick 12, a new join cannot go back to tick 1.
 start_host watch 48 --record "$dir/watch.pfr"
@@ -135,6 +148,7 @@ cmp "$dir/watch.pfr" "$dir/solo.pfr"
 # slot, and finishes the host's recording when the host is interrupted.
 start_host interrupt 3600 --record "$dir/interrupt.pfr"
 host_pid=${pids[0]}
+check_role client
 # Game names are case-sensitive even when the window titles match.
 echo 'game.name = "pixelfall"; game.title = "Pixelfall"' >"$dir/custom/init.lua"
 if timeout 5s "$game" "$dir/custom" --headless --join 127.0.0.1 "$port" >"$dir/wrong-game.log" 2>&1; then

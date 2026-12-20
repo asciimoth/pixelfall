@@ -38,16 +38,16 @@ static void check_logs(const char *directory, const char *path) {
                      "log('info', string.rep('x', 10000))\n"
                      "log('info', 'after\\nlong line')\n");
     GameConfig game;
-    bool ok = game_load(directory, &game);
+    bool ok = game_load(directory, GAME_HOST, &game);
     assert(ok && !game.seeded && !strcmp(game.name, "Log test") && !strcmp(game.title, "Log test"));
     write_file(path, "error('bad setting')");
-    ok = game_load(directory, &game);
+    ok = game_load(directory, GAME_HOST, &game);
     assert(!ok);
     write_file(path, "error({code = 42})");
-    ok = game_load(directory, &game);
+    ok = game_load(directory, GAME_HOST, &game);
     assert(!ok);
     write_file(path, "game.title = 'Custom'\ngame.seeds = 42");
-    ok = game_load(directory, &game);
+    ok = game_load(directory, GAME_HOST, &game);
     assert(!ok);
     rewind(logs);
     char line[4200];
@@ -86,7 +86,7 @@ int main(void) {
     GameConfig game = {.name = "unchanged", .title = "unchanged", .seed = 42, .seeded = true};
     bool ok = log_set_level("off");
     assert(ok);
-    ok = game_load(dir, &game);
+    ok = game_load(dir, GAME_HOST, &game);
     assert(!ok);
     const char *invalid[] = {
         "",
@@ -114,16 +114,30 @@ int main(void) {
         "game.name = 'Test'; game.seed = '18446744073709551616'",
         "game.name = 'Test'; game.seed = '1\\0'",
         "game.name = 'Test'; game.seed = 42; game.seed = -1",
+        "game.name = 'Test'; game.on_role = true",
+        "game.name = 'Test'; game.on_role = function() error('failed') end",
+        "game.name = 'Test'; game.on_role = function() game.seed = -1 end",
         "game.name = 'Test'; game.log = nil",
         "game.name = 'Test'; game.log('invalid', 'test')",
         "game.name = 'Test'; game.log('info')",
     };
     for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
         write_file(path, invalid[i]);
-        ok = game_load(dir, &game);
+        ok = game_load(dir, GAME_HOST, &game);
         assert(!ok && !strcmp(game.name, "unchanged") && !strcmp(game.title, "unchanged") &&
                game.seeded && game.seed == 42);
     }
+    write_file(path, "local ready = false\n"
+                     "function game.on_role(role)\n"
+                     "  assert(ready and not game.title)\n"
+                     "  game.title = role\n"
+                     "  if role == 'host' then game.seed = 42 end\n"
+                     "end\n"
+                     "game.name = 'Test'; ready = true");
+    ok = game_load(dir, GAME_HOST, &game);
+    assert(ok && !strcmp(game.title, "host") && game.seeded && game.seed == 42);
+    ok = game_load(dir, GAME_CLIENT, &game);
+    assert(ok && !strcmp(game.title, "client") && !game.seeded);
     write_file(asset, "Local game");
     write_file(module, "local file = assert(io.open('title.txt'))\n"
                        "local title = file:read('*a')\n"
@@ -133,26 +147,26 @@ int main(void) {
                        "return { seed = '18446744073709551615' }");
     write_file(path, "game.name = 'Test'; game.seed = require('settings').seed\n"
                      "assert(jit.version and _G.title == nil and _G.seed == nil)");
-    ok = game_load(dir, &game);
+    ok = game_load(dir, GAME_HOST, &game);
     assert(ok && !strcmp(game.name, "Test") && !strcmp(game.title, "Local game") && game.seeded &&
            game.seed == UINT64_MAX);
     write_file(module, "return { seed = 0 }");
-    ok = game_load(dir, &game);
+    ok = game_load(dir, GAME_HOST, &game);
     assert(ok && game.seeded && game.seed == 0 && !strcmp(game.title, "Test"));
     write_file(path,
                "game.name = 'Test'; game.title = 'Custom'; game.name = 'X'; game.title = nil; "
                "title = 'Global'; seed = 42; game.seed = 42; game.seed = nil");
-    ok = game_load(dir, &game);
+    ok = game_load(dir, GAME_HOST, &game);
     assert(ok && !strcmp(game.name, "X") && !game.seeded && !strcmp(game.title, "X"));
     write_file(path,
                "game.name = string.rep('n', 255); game.seed = 2^53-2; game.seed = game.seed + 1");
-    ok = game_load(dir, &game);
+    ok = game_load(dir, GAME_HOST, &game);
     assert(ok && strlen(game.name) == GAME_NAME_MAX && game.seeded &&
            game.seed == UINT64_C(9007199254740991) && !strcmp(game.title, game.name));
 
     ok = log_set_level(NULL);
     assert(ok);
-    ok = game_load("tests/helpers", &game);
+    ok = game_load("tests/helpers", GAME_HOST, &game);
     assert(ok && game.seeded && game.seed == UINT64_C(0xe220a8397b1dcdaf));
     check_logs(dir, path);
     int result = unlink(path);

@@ -55,12 +55,8 @@ static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *da
     return true;
 }
 
-bool net_open(Net *net, const char *game_name, const char *address, uint16_t port, bool loss_test,
-              bool local, NetScript script, uint64_t art_seed) {
-    *net = (Net){.loss_test = loss_test, .script = script, .widths = {VIEW_W}};
-    if (!game_name || !*game_name || strlen(game_name) > GAME_NAME_MAX)
-        return false;
-    strcpy(net->game_name, game_name);
+bool net_open(Net *net, const char *address, uint16_t port, bool local) {
+    *net = (Net){0};
     if (enet_initialize() != 0)
         return false;
     ENetAddress endpoint = {ENET_HOST_ANY, port};
@@ -89,27 +85,6 @@ bool net_open(Net *net, const char *game_name, const char *address, uint16_t por
         net->host = enet_host_create(NULL, 1, CHANNELS, 0, 0);
     if (!net->host)
         goto fail;
-    net->textures = join ? texture_create() : builtin_catalog(art_seed);
-    if (!net->textures)
-        goto fail;
-    net->raw = malloc(STREAM_BYTES);
-    if (join)
-        net->view = calloc(1, sizeof(StreamView));
-    else {
-        net->wire_bytes = calloc(UINT16_MAX + 1, sizeof *net->wire_bytes);
-        if (!net->wire_bytes)
-            goto fail;
-        net->compressed = malloc(FIRST_WINDOW_HEADER + ZSTD_compressBound(STREAM_BYTES));
-        if (script >= SHARED_SCRIPT) {
-            net->crop = malloc(sizeof *net->crop);
-            if (!net->crop)
-                goto fail;
-        }
-    }
-    if (!net->raw || (join ? !net->view : !net->compressed))
-        goto fail;
-    if (join)
-        net->view->station = script >= SHARED_SCRIPT;
     net->host->checksum = packet_crc;
     net->host->maximumPacketSize = FIRST_WINDOW_HEADER + ZSTD_compressBound(STREAM_BYTES);
     net->host->maximumWaitingData = 4 * net->host->maximumPacketSize + TEXTURE_WINDOW_BYTES;
@@ -122,6 +97,39 @@ bool net_open(Net *net, const char *game_name, const char *address, uint16_t por
 fail:
     net_close(net);
     return false;
+}
+
+bool net_start(Net *net, const char *game_name, bool loss_test, NetScript script,
+               uint64_t art_seed) {
+    if (!game_name || !*game_name || strlen(game_name) > GAME_NAME_MAX)
+        return false;
+    strcpy(net->game_name, game_name);
+    net->loss_test = loss_test;
+    net->script = script;
+    net->widths[0] = VIEW_W;
+    bool join = net->server != NULL;
+    net->textures = join ? texture_create() : builtin_catalog(art_seed);
+    if (!net->textures)
+        return false;
+    net->raw = malloc(STREAM_BYTES);
+    if (join)
+        net->view = calloc(1, sizeof(StreamView));
+    else {
+        net->wire_bytes = calloc(UINT16_MAX + 1, sizeof *net->wire_bytes);
+        if (!net->wire_bytes)
+            return false;
+        net->compressed = malloc(FIRST_WINDOW_HEADER + ZSTD_compressBound(STREAM_BYTES));
+        if (script >= SHARED_SCRIPT) {
+            net->crop = malloc(sizeof *net->crop);
+            if (!net->crop)
+                return false;
+        }
+    }
+    if (!net->raw || (join ? !net->view : !net->compressed))
+        return false;
+    if (join)
+        net->view->station = script >= SHARED_SCRIPT;
+    return true;
 }
 
 void net_close(Net *net) {

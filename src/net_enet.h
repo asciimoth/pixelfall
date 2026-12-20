@@ -66,10 +66,13 @@ typedef struct {
     uint32_t samples[PLAYERS], sent_action;
 } Net;
 
+// Open the transport and resolve the role. On success call net_close even if startup fails.
+bool net_open(Net *net, const char *address, uint16_t port, bool local);
+// Call once after net_open and before pumping the transport.
 // Copy a required game name of 1 to GAME_NAME_MAX bytes, matched exactly at join.
 // Hosts build their catalog from art_seed. Clients ignore it. False on invalid input or failure.
-bool net_open(Net *net, const char *game_name, const char *address, uint16_t port, bool loss_test,
-              bool local, NetScript script, uint64_t art_seed);
+bool net_start(Net *net, const char *game_name, bool loss_test, NetScript script,
+               uint64_t art_seed);
 void net_close(Net *net);
 // Client only. Request a reliable disconnect and service ENet for up to
 // timeout_ms to receive its acknowledgment. Call net_close to release transport.

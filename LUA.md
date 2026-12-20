@@ -48,6 +48,30 @@ Lua error at the assignment. A missing `init.lua`, an uncaught Lua error, an
 invalid setting value or a non-`nil` return from `init.lua` stops startup.
 Pixelfall logs the error.
 
+## Role callback
+
+Assign a function to `game.on_role` to finish local setup once Pixelfall knows
+whether this process hosts or joins. For example, each process can label its own
+window.
+
+```lua
+game.name = "Pixelfall"
+function game.on_role(role)
+    game.title = game.name .. " (" .. role .. ")"
+end
+```
+
+Pixelfall calls the function once after `init.lua` returns, before it reads the
+final settings. The argument is `"client"` for a joining process and `"host"`
+for a network host, solo game or replay. Solo games and replays run the
+simulation locally. In automatic mode the process that binds the local port
+hosts. A client receives its role before the host accepts the join.
+
+The callback runs in the same Lua state and game directory, including in
+headless mode. It can change any startup setting. Pixelfall ignores return
+values. Omit the callback or assign `nil` to skip it. Any other non-function
+value or an uncaught callback error stops startup and logs the error.
+
 ## Logging
 
 `game.log(level, value, ...)`

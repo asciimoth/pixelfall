@@ -568,13 +568,6 @@ int main(int argc, char **argv) {
         log_write(LOG_ERROR, "%s", error);
         return EXIT_FAILURE;
     }
-    GameConfig game;
-    if (!game_load(options.game_dir, &game))
-        return EXIT_FAILURE;
-    if (!options.seeded && game.seeded) {
-        options.seed = game.seed;
-        options.seeded = true;
-    }
     log_write(LOG_DEBUG,
               "Session settings: headless=%d tick_limit=%" PRIu64 " port=%u automatic=%d",
               options.headless, options.ticks, options.port, options.automatic);
@@ -596,6 +589,17 @@ int main(int argc, char **argv) {
                        : options.route == SPLIT  ? SPLIT_SCRIPT
                        : options.route == TRAVEL ? TRAVEL_SCRIPT
                                                  : INTERACTIVE;
+    if (options.port && !net_open(&net, options.ip, options.port, options.automatic)) {
+        log_write(LOG_ERROR, "Cannot open ENet on port %u", options.port);
+        goto done;
+    }
+    GameConfig game;
+    if (!game_load(options.game_dir, net.server ? GAME_CLIENT : GAME_HOST, &game))
+        goto done;
+    if (!options.seeded && game.seeded) {
+        options.seed = game.seed;
+        options.seeded = true;
+    }
     if (!options.seeded && !options.ip && !options.replay) {
         ssize_t n;
         do {
@@ -607,10 +611,9 @@ int main(int argc, char **argv) {
             goto done;
         }
     }
-    // Bind first. Automatic loopback sharing discovers its role here.
-    if (options.port && !net_open(&net, game.name, options.ip, options.port, options.loss,
-                                  options.automatic, script, seed_systems(options.seed).art)) {
-        log_write(LOG_ERROR, "Cannot open ENet on port %u", options.port);
+    if (options.port &&
+        !net_start(&net, game.name, options.loss, script, seed_systems(options.seed).art)) {
+        log_write(LOG_ERROR, "Cannot start network session");
         goto done;
     }
     if (net.server) {
