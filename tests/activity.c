@@ -1,4 +1,5 @@
 #include "stream_check.h"
+#include "demo.h"
 #include "session.h"
 
 #include <assert.h>
@@ -192,6 +193,7 @@ static void reach(World *w) {
 static void paint_asleep(World *w, World *plain) {
     sim_init(w, ROOM_SEED);
     sim_init(plain, ROOM_SEED);
+    w->textures = plain->textures = demo_textures();
     sim_write(w, 2900, 20, FUSE);
     sim_write(plain, 2900, 20, FUSE);
     const Input marks[] = {{2900, SURFACE_Y + 350, PAINT, 2, 1, 0},
@@ -215,6 +217,7 @@ static void forest(Session *s, Session *peer) {
     assert(session_init_room(s, ROOM_SEED, false, RESIDENT, true));
     assert(session_init(peer, ROOM_SEED));
     World *w = &s->world;
+    w->textures = peer->world.textures = demo_textures();
     hover(&w->players[0], 306);
     int edge = VIEW_W + GUARD * TILE;
     int first = edge + TILE / 2;

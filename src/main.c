@@ -4,7 +4,6 @@
 #include "game.h"
 #include "log.h"
 #include "seed.h"
-#include "builtin.h"
 #include "view.h"
 #include "frontier.h"
 #include "regions.h"
@@ -501,7 +500,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
     return true;
 }
 
-// A replay initializes the session from its header before generating any art.
+// Replays initialize the session from their header.
 // For a new game, wait until the viewer is ready before creating the recording.
 static bool open_recording(Session *s, FILE **file, const char *path, bool write) {
     *file = fopen(path, write ? "wb" : "rb");
@@ -580,7 +579,6 @@ int main(int argc, char **argv) {
     Session *s = NULL;
     bool ok = false;
     Net net = {0};
-    TextureCatalog *offline = NULL;
     FILE *file = NULL;
     Game game = {0};
     View *view = NULL;
@@ -611,14 +609,13 @@ int main(int argc, char **argv) {
             goto done;
         }
     }
-    if (options.port &&
-        !net_start(&net, game.name, options.loss, script, seed_systems(options.seed).art)) {
+    if (options.port && !net_start(&net, &game, options.loss, script)) {
         log_write(LOG_ERROR, "Cannot start network session");
         goto done;
     }
     if (net.server) {
         if (!options.headless) {
-            view = view_open(game.title, net.textures, &net.wanted[0]);
+            view = view_open(game.title, game.textures, &game.wanted);
             if (!view || !game_bind_window(&game, view_set_title, view))
                 goto done;
         }
@@ -650,6 +647,13 @@ int main(int argc, char **argv) {
         }
         s->poll_map = true;
     }
+    if (!game_start_world(&game, s->world.seeds.game))
+        goto done;
+    s->world.textures = game.textures;
+    // The replay header can create the beam before Lua knows its grain seed.
+    // Refresh the initial snapshot with the tiled source offsets before display.
+    if (options.replay && s->world.rigid && !headless)
+        session_start(s);
     if (options.route && (!regions_open(s, options.route) || !(costs = calloc(1, sizeof *costs))))
         goto done;
     if (costs) {
@@ -664,10 +668,7 @@ int main(int argc, char **argv) {
         goto done;
     log_write(LOG_INFO, "Game seed=%" PRIu64, s->world.seeds.game);
     if (!options.headless) {
-        if (!net.host)
-            offline = builtin_catalog(s->world.seeds.art);
-        const TextureCatalog *textures = net.host ? net.textures : offline;
-        if (!textures || !(view = view_open(game.title, textures, NULL)) ||
+        if (!(view = view_open(game.title, game.textures, NULL)) ||
             !game_bind_window(&game, view_set_title, view))
             goto done;
     }
@@ -691,16 +692,15 @@ done:
                   s          ? s->world.tick
                   : net.view ? net.view->state.frame.tick
                              : 0);
-    game_close(&game);
     if (view)
         view_close(view);
     if (net.host)
         net_close(&net);
-    texture_destroy(offline);
     free(costs);
     if (s) {
         session_close(s);
         free(s);
     }
+    game_close(&game);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -1,5 +1,5 @@
 #include "stream_check.h"
-#include "builtin.h"
+#include "demo.h"
 #include "checkpoint.h"
 #include "player.h"
 #include "rigid.h"
@@ -67,7 +67,7 @@ static void advance(Session *host, Session *peer) {
 // action through failed joins and clear it on a successful replacement.
 static void join_boundaries(Session *host, Session *peer) {
     assert(session_init_room(host, ROOM_SEED, true, RESIDENT, true));
-    assert(session_init(peer, ROOM_SEED));
+    demo_session(peer, ROOM_SEED);
     assert(session_seal(peer));
     Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
     assert(session_input(peer, 0, toggle));
@@ -92,7 +92,8 @@ static void join_boundaries(Session *host, Session *peer) {
 
     // The peer now has a solver. Restore a later image with a solver too.
     session_close(host);
-    assert(session_init(host, ROOM_SEED) && session_beam(host));
+    demo_session(host, ROOM_SEED);
+    assert(session_beam(host));
     for (int i = 0; i < 7; ++i)
         assert(session_seal(host));
     data = session_checkpoint(host, &size);
@@ -138,13 +139,14 @@ static void solver_requirement(Session *host, Session *peer) {
 // Alternating rows force both planes to use every bit of every tile mask.
 static void dense_paint(Session *host, Session *peer) {
     assert(session_init_headless(host, ROOM_SEED));
-    assert(session_init(peer, ROOM_SEED));
+    demo_session(peer, ROOM_SEED);
     World *w = &host->world;
     for (int t = 0; t < TILES; ++t)
         for (int y = 0; y < TILE; ++y)
             memset(w->cells[t] + y * TILE, y % 2 ? WOOD : ROCK, TILE);
     sim_close(w);
     assert(sim_restore(w, ROOM_SEED, 0));
+    w->textures = demo_textures();
     for (int t = 0; t < TILES; ++t)
         for (int y = 0; y < TILE; ++y)
             for (int x = 0; x < TILE; ++x)
@@ -168,8 +170,8 @@ static void dense_paint(Session *host, Session *peer) {
 }
 
 static void rooted_fir(Session *host, Session *peer) {
-    assert(session_init(host, ROOM_SEED));
-    assert(session_init(peer, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
+    demo_session(peer, ROOM_SEED);
     assert(session_input(host, 0, (Input){430, SURFACE_Y + 210, SPAWN_FIR, DEFAULT_RADIUS, 1, 0}));
     assert(session_seal(host));
     join_room(host, peer);
@@ -189,8 +191,8 @@ static void rooted_fir(Session *host, Session *peer) {
 }
 
 static void shared_barrels(Session *host, Session *peer) {
-    assert(session_init(host, ROOM_SEED));
-    assert(session_init(peer, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
+    demo_session(peer, ROOM_SEED);
     World *w = &host->world;
     for (int slot = 0; slot < 3; ++slot)
         assert(session_input(host, slot,
@@ -202,7 +204,7 @@ static void shared_barrels(Session *host, Session *peer) {
     uint8_t original = snapshot_ink(fresh, 400, SURFACE_Y + 220);
     assert(original && rigid_paint(w, 400, SURFACE_Y + 220, original) && !rigid_texture_bytes(w));
     // A private override must always be legal in the next checkpoint.
-    const uint8_t invalid[] = {0, LOADING_INK, FLASH_WHITE, ARROW_FLAME, '.', UINT8_MAX};
+    const uint8_t invalid[] = {0, LOADING_INK, ARROW_FEATHER, ARROW_FLAME, '.', UINT8_MAX};
     for (size_t i = 0; i < sizeof invalid; ++i)
         assert(!rigid_paint(w, 400, SURFACE_Y + 220, invalid[i]));
     assert(!rigid_texture_bytes(w));
@@ -240,8 +242,8 @@ static void shared_barrels(Session *host, Session *peer) {
 
 // Crop a painted box twice. Its clean neighbor keeps the original image alive.
 static void cropped_art(Session *host, Session *peer) {
-    assert(session_init(host, ROOM_SEED));
-    assert(session_init(peer, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
+    demo_session(peer, ROOM_SEED);
     World *w = &host->world;
     for (int x = 300; x < 340; ++x)
         sim_write(w, x, 40, ROCK);
@@ -267,7 +269,7 @@ static void cropped_art(Session *host, Session *peer) {
     assert(rigid_set_texture(w, 1, 12345));
     // Split the cropped image into two different crops. The larger child
     // keeps the original ID even though its pixels are discovered second.
-    uint8_t pink = builtin_spray(SPRAY_W / 2, SPRAY_H / 2);
+    uint8_t pink = demo_spray(SPRAY_W / 2, SPRAY_H / 2);
     assert(rigid_paint(w, 311, 33, pink));
     for (int y = 33; y < 40; ++y)
         rigid_edit(w, 313, y, ERASE);
@@ -294,12 +296,12 @@ static void cropped_art(Session *host, Session *peer) {
 
 // Check the private image behind an opaque overlay and a temporary flame.
 static void hidden_art(Session *host, Session *peer) {
-    assert(session_init(host, ROOM_SEED));
-    assert(session_init(peer, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
+    demo_session(peer, ROOM_SEED);
     World *w = &host->world;
     assert(session_input(host, 0, (Input){430, SURFACE_Y + 222, SPAWN_BOX, 8, 1, BACKGROUND_PROP}));
     assert(session_seal(host));
-    uint8_t pink = builtin_spray(SPRAY_W / 2, SPRAY_H / 2);
+    uint8_t pink = demo_spray(SPRAY_W / 2, SPRAY_H / 2);
     assert(rigid_paint(w, 430, SURFACE_Y + 222, pink));
     rigid_edit(w, 430, SURFACE_Y + 222, IGNITE);
     assert(session_seal(host) && rigid_at(w, 430, SURFACE_Y + 222) >= FIRE);
@@ -333,6 +335,7 @@ static void body_mapping(const World *source) {
     memcpy(staged->cells, source->cells, CELLS);
     memcpy(staged->players, source->players, sizeof staged->players);
     assert(sim_resume(staged, source->seeds.game, source->tick, source->activity));
+    staged->textures = source->textures;
 
     // The rigid header, grips and player body IDs precede the fixed-width tile records.
     enum {
@@ -398,7 +401,7 @@ static void body_mapping(const World *source) {
     uint8_t original = *texel;
     *texel = LOADING_INK;
     assert(!rigid_decode(staged, data, size) && !staged->rigid);
-    *texel = builtin_spray(SPRAY_W / 2, SPRAY_H / 2);
+    *texel = demo_spray(SPRAY_W / 2, SPRAY_H / 2);
     assert(rigid_decode(staged, data, size) && staged->digest == source->digest);
     rigid_close(staged);
     *texel = original;
@@ -414,8 +417,8 @@ static void body_mapping(const World *source) {
 }
 
 static void sleeping_box(Session *host, Session *peer) {
-    assert(session_init(host, ROOM_SEED));
-    assert(session_init(peer, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
+    demo_session(peer, ROOM_SEED);
     for (int x = 300; x <= 340; ++x)
         sim_write(&host->world, x, 40, ROCK);
     sim_write(&host->world, 320, 31, GRAIN);
@@ -454,7 +457,7 @@ static void sleeping_box(Session *host, Session *peer) {
     join_room(host, peer);
     const Snapshot *painted = session_view(peer, UINT64_MAX);
     assert(rigid_marked(painted->overlay.background, 530, SURFACE_Y + 98));
-    uint8_t ink = builtin_spray(SPRAY_W / 2, SPRAY_H / 2);
+    uint8_t ink = demo_spray(SPRAY_W / 2, SPRAY_H / 2);
     assert(snapshot_ink(painted, 530, SURFACE_Y + 98) == ink);
     assert(snapshot_ink(painted, 610, SURFACE_Y + 300) == ink);
     // A peer joining mid-stroke must connect the next sample to the same start.
@@ -485,8 +488,8 @@ static void sleeping_box(Session *host, Session *peer) {
 // Restore both the old collider and its pending refit, plus the queued blast.
 static void burning_box(Session *host, Session *peer) {
     // Choose a seed where the wood catches on the same tick as the oil.
-    assert(session_init(host, 41));
-    assert(session_init(peer, 41));
+    demo_session(host, 41);
+    demo_session(peer, 41);
     World *w = &host->world;
     for (int x = 310; x < 330; ++x)
         sim_write(w, x, 40, ROCK);
@@ -511,12 +514,13 @@ static void burning_box(Session *host, Session *peer) {
 // solved terrain still owns that cell until the next collider rebuild.
 static void burning_overlap(Session *host, Session *peer) {
     // Choose a seed where the tip lights the wood at tick 12.
-    assert(session_init(host, 68));
-    assert(session_init(peer, 68));
+    demo_session(host, 68);
+    demo_session(peer, 68);
     World *w = &host->world;
     memset(w->cells, AIR, CELLS);
     sim_close(w);
     assert(sim_restore(w, 68, 0) && rigid_open(w));
+    w->textures = demo_textures();
     for (int x = 30; x < 120; ++x) {
         sim_write(w, x, 80, ROCK);
         sim_write(w, x, 79, WOOD);
@@ -538,8 +542,8 @@ static void burning_overlap(Session *host, Session *peer) {
 }
 
 static void held_beam(Session *host, Session *peer) {
-    assert(session_init(host, ROOM_SEED));
-    assert(session_init(peer, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
+    demo_session(peer, ROOM_SEED);
     size_t size;
     assert(!session_checkpoint(host, &size) && !size);
     assert(session_seal(host));
@@ -568,12 +572,13 @@ static void held_beam(Session *host, Session *peer) {
 
 // Join on the first tick of player damage in a room without props.
 static void first_drop(Session *host, Session *peer) {
-    assert(session_init(host, ROOM_SEED));
-    assert(session_init(peer, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
+    demo_session(peer, ROOM_SEED);
     World *w = &host->world;
     memset(w->cells, 0, CELLS);
     sim_close(w);
     assert(sim_restore(w, ROOM_SEED, 0));
+    w->textures = demo_textures();
     for (int x = 140; x < 260; ++x)
         sim_write(w, x, 226, ROCK);
     w->players[0] =
@@ -602,12 +607,13 @@ static void first_drop(Session *host, Session *peer) {
 // Join before the strike, during knockback, and
 // on the tick when the box chips against the floor.
 static void impacts(Session *host, Session *peer) {
-    assert(session_init(host, ROOM_SEED));
-    assert(session_init(peer, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
+    demo_session(peer, ROOM_SEED);
     World *w = &host->world;
     memset(w->cells, 0, CELLS);
     sim_close(w);
     assert(sim_restore(w, ROOM_SEED, 0));
+    w->textures = demo_textures();
     for (int x = 40; x < 80; ++x)
         sim_write(w, x, 120, ROCK);
     w->players[0] = (Player){.spawned = true, .flying = true, .x = 60 * SUBCELL, .y = 60 * SUBCELL};
@@ -635,12 +641,13 @@ static void impacts(Session *host, Session *peer) {
 }
 
 static void mixing_pool(Session *host, Session *peer) {
-    assert(session_init(host, ROOM_SEED));
-    assert(session_init(peer, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
+    demo_session(peer, ROOM_SEED);
     World *w = &host->world;
     memset(w->cells, ROCK, CELLS);
     sim_close(w);
     assert(sim_restore(w, ROOM_SEED, 0));
+    w->textures = demo_textures();
     sim_write(w, 63, 64, BLOOD);
     sim_write(w, 64, 64, WATER);
     assert(session_seal(host) && session_seal(host));
@@ -655,8 +662,8 @@ static void mixing_pool(Session *host, Session *peer) {
 }
 
 static void breaking_beam(Session *host, Session *peer) {
-    assert(session_init(host, ROOM_SEED));
-    assert(session_init(peer, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
+    demo_session(peer, ROOM_SEED);
     assert(session_beam(host) && session_beam(peer));
     for (int i = 1; i <= 12 * HZ; ++i) {
         assert(session_beam_demo(host));

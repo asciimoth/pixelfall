@@ -1,5 +1,4 @@
 #include "sim.h"
-#include "builtin.h"
 #include "map.h"
 #include "player.h"
 #include "rigid.h"
@@ -177,6 +176,7 @@ bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
         if (activity.remaining[i] > (activity.limited ? GRACE + 1 : 0) ||
             (activity.wait[i] && activity.mode == RESIDENT))
             return false;
+    w->textures = NULL;
     w->hash_state = true;
     w->endless = false;
     w->map = NULL;
@@ -413,9 +413,12 @@ void sim_stain(World *w, int x, int y) {
 }
 
 static bool spray(World *w, int cx, int cy) {
+    const Texture *stencil = texture_get(w->textures, TEXTURE_SPRAY);
+    if (!stencil)
+        return true;
     for (int j = 0; j < SPRAY_H; ++j)
         for (int i = 0; i < SPRAY_W; ++i) {
-            uint8_t ink = builtin_spray(i, j);
+            uint8_t ink = texture_sample(stencil, i, j, SPRAY_W, SPRAY_H);
             int x = cx + i - SPRAY_W / 2, y = cy + j - SPRAY_H / 2;
             if (ink && inside(x, y) && !paint_span(w, x, x, y, ink))
                 return false;

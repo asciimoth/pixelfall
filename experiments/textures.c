@@ -1,4 +1,5 @@
 #include "session.h"
+#include "game.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -19,13 +20,14 @@ static Input barrel(int i, Tool tool) {
 }
 
 // Shelves keep every barrel within reach of the same deterministic edits.
-static void setup(Session *s, Scene scene) {
+static void setup(Session *s, Scene scene, const TextureCatalog *textures) {
     if (!session_init_room(s, ROOM_SEED, false, RESIDENT, true))
         exit(EXIT_FAILURE);
     World *w = &s->world;
     memset(w->cells, scene < BARRELS ? ROCK : AIR, CELLS);
     if (!sim_restore(w, ROOM_SEED, 0))
         exit(EXIT_FAILURE);
+    w->textures = textures;
     if (scene >= BARRELS && scene <= CLEARED) {
         for (int y = 26; y < ROOM_H; y += 36)
             for (int x = 0; x < ROOM_W; ++x)
@@ -74,8 +76,9 @@ static void sample(Session *s, Scene scene, int tick) {
     }
 }
 
-static void run(Session *s, Session *peer, Scene scene, const char *name) {
-    setup(s, scene);
+static void run(Session *s, Session *peer, const TextureCatalog *textures, Scene scene,
+                const char *name) {
+    setup(s, scene, textures);
     double times[STEPS];
     for (int t = 0; t < STEPS; ++t) {
         sample(s, scene, t);
@@ -97,7 +100,10 @@ static void run(Session *s, Session *peer, Scene scene, const char *name) {
     clock_t start = clock();
     uint8_t *data = session_checkpoint(s, &size);
     double save_ms = (clock() - start) * 1000.0 / CLOCKS_PER_SEC;
-    if (!data || !session_init(peer, ROOM_SEED) || !session_join(peer, data, size))
+    if (!data || !session_init(peer, ROOM_SEED))
+        exit(EXIT_FAILURE);
+    peer->world.textures = textures;
+    if (!session_join(peer, data, size))
         exit(EXIT_FAILURE);
     const Snapshot *host_view = session_view(s, UINT64_MAX);
     const Snapshot *peer_view = session_view(peer, UINT64_MAX);
@@ -126,9 +132,9 @@ static void run(Session *s, Session *peer, Scene scene, const char *name) {
     rigid_close(&s->world);
 }
 
-// Include the first use of every flash cel. Time only the 30 visible ticks.
-static void flashes(Session *s) {
-    setup(s, BLASTS);
+// Time the 30 visible ticks with all five blasts sharing the catalog frames.
+static void flashes(Session *s, const TextureCatalog *textures) {
+    setup(s, BLASTS, textures);
     for (int x = 0; x < VIEW_W; ++x)
         sim_write(&s->world, x, 128, ROCK);
     for (int i = 0; i < PLAYERS; ++i)
@@ -161,19 +167,27 @@ static void flashes(Session *s) {
 }
 
 int main(void) {
+    Game game = {0};
+    if (!game_load("demo", GAME_HOST, &game))
+        return EXIT_FAILURE;
+    if (!game_start_world(&game, ROOM_SEED)) {
+        game_close(&game);
+        return EXIT_FAILURE;
+    }
     Session *s = malloc(sizeof *s), *peer = malloc(sizeof *peer);
     if (!s || !peer)
         return EXIT_FAILURE;
     printf("Session %zu bytes, %d players, %d ticks, %d props\n", sizeof *s, PLAYERS, STEPS, PROPS);
-    run(s, peer, IDLE_WALL, "plain wall");
-    run(s, peer, SHORT, "short brush");
-    run(s, peer, DIAGONAL, "diagonals");
-    run(s, peer, BARRELS, "barrels");
-    run(s, peer, STAMPS, "spray");
-    run(s, peer, LEAKS, "leaking");
-    run(s, peer, CLEARED, "after cuts");
-    run(s, peer, CYCLES, "spawn cycles");
-    flashes(s);
+    run(s, peer, game.textures, IDLE_WALL, "plain wall");
+    run(s, peer, game.textures, SHORT, "short brush");
+    run(s, peer, game.textures, DIAGONAL, "diagonals");
+    run(s, peer, game.textures, BARRELS, "barrels");
+    run(s, peer, game.textures, STAMPS, "spray");
+    run(s, peer, game.textures, LEAKS, "leaking");
+    run(s, peer, game.textures, CLEARED, "after cuts");
+    run(s, peer, game.textures, CYCLES, "spawn cycles");
+    flashes(s, game.textures);
+    game_close(&game);
     free(peer);
     free(s);
 }

@@ -354,7 +354,7 @@ static bool valid_art(const StreamTile *prior, const uint8_t *data, WorkSet rows
             if (texture_id(base) != art_half(data + 2 * plane + x, plane))
                 continue;
             Texel ink = (uint16_t)base ^ art_half(data + x, plane);
-            if (ink > ARROW_LAST_INK && !texture_is_paint(ink))
+            if (ink > ARROW_LAST_INK && !texture_is_paint(ink & ~OVERLAY_INK))
                 return false;
         }
         data += TILE;

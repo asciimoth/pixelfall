@@ -39,7 +39,7 @@ typedef struct {
     ENetPeer *server;
     bool ending, loss_test;
     NetScript script;
-    char game_name[GAME_NAME_MAX + 1];
+    Game *game; // Borrowed until net_close.
     int slot;
     int widths[PLAYERS]; // Local window in slot zero, remote requests in host slots.
     uint64_t view_seed;  // Client only, from the first confirmed window.
@@ -54,8 +54,8 @@ typedef struct {
     TextureCatalog *textures;
     // Host slots track speculative pushes and images queued for delivery.
     // The current tile cache and reliable pulls supply the other demand.
-    // Client slot zero tracks explicit demand and IDs already covered by
-    // the stencil preload, received images or a reliable request.
+    // On clients game->wanted tracks demand. sent[0] covers the stencil
+    // preload, received images and reliable requests.
     TextureSet wanted[PLAYERS], sent[PLAYERS];
     TextureWindow delivery[PLAYERS];
     uint32_t *wire_bytes; // Host only, keyed by stable ID.
@@ -69,10 +69,9 @@ typedef struct {
 // Open the transport and resolve the role. On success call net_close even if startup fails.
 bool net_open(Net *net, const char *address, uint16_t port, bool local);
 // Call once after net_open and before pumping the transport.
-// Copy a required game name of 1 to GAME_NAME_MAX bytes, matched exactly at join.
-// Hosts build their catalog from art_seed. Clients ignore it. False on invalid input or failure.
-bool net_start(Net *net, const char *game_name, bool loss_test, NetScript script,
-               uint64_t art_seed);
+// Borrow the loaded game until net_close. Clients start with an empty catalog.
+// False on role mismatch or startup failure.
+bool net_start(Net *net, Game *game, bool loss_test, NetScript script);
 void net_close(Net *net);
 // Client only. Request a reliable disconnect and service ENet for up to
 // timeout_ms to receive its acknowledgment. Call net_close to release transport.

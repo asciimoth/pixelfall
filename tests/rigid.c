@@ -1,5 +1,5 @@
 #include "rigid.h"
-#include "builtin.h"
+#include "demo.h"
 #include "texture.h"
 
 #include <assert.h>
@@ -12,6 +12,7 @@
 static World *seeded(uint64_t seed) {
     World *w = calloc(1, sizeof *w);
     assert(w && sim_restore(w, seed, 0) && rigid_open(w));
+    w->textures = demo_textures();
     return w;
 }
 
@@ -57,7 +58,8 @@ static void prop_scales(void) {
                 for (int x = 0; x < width; ++x) {
                     int tile = sim_tile(20 + x, width * 4 + y);
                     int k = sim_index(20 + x, width * 4 + y);
-                    assert(art_read(&overlay->texel, tile)[k] == builtin_prop(id, x, y, width, 3));
+                    assert(art_read(&overlay->texel, tile)[k] ==
+                           texture_prop(demo_textures(), id, x, y, width, 3));
                 }
         }
     }

@@ -1,9 +1,11 @@
 #include "game_helpers.h"
+#include "game_image.h"
 #include "seed.h"
 #include "texture.h"
 
 #include <inttypes.h>
 #include <lauxlib.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -65,7 +67,7 @@ static int lerp(lua_State *L) {
     return 1;
 }
 
-static int push_seed(lua_State *L, uint64_t seed) {
+int game_helpers_push_seed(lua_State *L, uint64_t seed) {
     char text[sizeof "18446744073709551615"];
     snprintf(text, sizeof text, "%" PRIu64, seed);
     lua_pushstring(L, text);
@@ -74,13 +76,13 @@ static int push_seed(lua_State *L, uint64_t seed) {
 
 static int word(lua_State *L) {
     uint64_t seed = check_seed(L, 1), index = check_seed(L, 2);
-    return push_seed(L, seed_word(seed, index));
+    return game_helpers_push_seed(L, seed_word(seed, index));
 }
 
 static int xy(lua_State *L) {
     uint64_t seed = check_seed(L, 1);
     int x = integer(L, 2, INT32_MIN, INT32_MAX), y = integer(L, 3, INT32_MIN, INT32_MAX);
-    return push_seed(L, seed_xy(seed, x, y));
+    return game_helpers_push_seed(L, seed_xy(seed, x, y));
 }
 
 static double unit(uint64_t word) {
@@ -143,11 +145,17 @@ static Size dimensions(lua_State *L, int index) {
     return (Size){width, height};
 }
 
+static Size grid_bounds(lua_State *L, int *x, int *y) {
+    Size size = dimensions(L, 4);
+    *x = integer(L, 2, INT32_MIN, INT32_MAX - (size.width - 1));
+    *y = integer(L, 3, INT32_MIN, INT32_MAX - (size.height - 1));
+    return size;
+}
+
 static int noise_grid(lua_State *L) {
     uint64_t seed = check_seed(L, 1);
-    Size size = dimensions(L, 4);
-    int x = integer(L, 2, INT32_MIN, INT32_MAX - (size.width - 1));
-    int y = integer(L, 3, INT32_MIN, INT32_MAX - (size.height - 1));
+    int x, y;
+    Size size = grid_bounds(L, &x, &y);
     double spacing = integer(L, 6, 1, UINT16_MAX);
     size_t count = size.width * size.height;
     uint8_t *out = lua_newuserdata(L, count);
@@ -160,6 +168,32 @@ static int noise_grid(lua_State *L) {
 static const uint8_t *bytes(lua_State *L, int index, size_t *size) {
     luaL_checktype(L, index, LUA_TSTRING);
     return (const uint8_t *)lua_tolstring(L, index, size);
+}
+
+// Take the remainder before any conversion to a Lua number. Adjacent
+// rectangles sample the same field even when their coordinates are negative.
+static int random_grid(lua_State *L) {
+    uint64_t seed = check_seed(L, 1);
+    int x, y;
+    Size size = grid_bounds(L, &x, &y);
+    size_t length;
+    const uint8_t *choices = NULL;
+    if (lua_type(L, 6) == LUA_TNUMBER) {
+        length = integer(L, 6, 1, 256);
+    } else {
+        choices = bytes(L, 6, &length);
+        luaL_argcheck(L, length, 6, "expected a nonempty string of choices");
+    }
+    int bits = lua_isnoneornil(L, 7) ? 64 : integer(L, 7, 1, 64);
+    uint64_t mask = UINT64_MAX >> (64 - bits);
+    size_t count = size.width * size.height;
+    uint8_t *out = lua_newuserdata(L, count);
+    for (int j = 0; j < size.height; ++j)
+        for (int i = 0; i < size.width; ++i) {
+            size_t value = (seed_xy(seed, x + i, y + j) & mask) % length;
+            out[j * size.width + i] = choices ? choices[value] : (uint8_t)value;
+        }
+    return push_bytes(L, out, count);
 }
 
 static int bytes_count(lua_State *L) {
@@ -195,16 +229,16 @@ static int is_paint(lua_State *L) {
     return 1;
 }
 
-static const uint8_t *image(lua_State *L, Size size) {
+static const uint8_t *image(lua_State *L, int index, Size size) {
     size_t count;
-    const uint8_t *pixels = bytes(L, 1, &count);
-    luaL_argcheck(L, count == (size_t)size.width * size.height, 1, "wrong pixel count");
+    const uint8_t *pixels = bytes(L, index, &count);
+    luaL_argcheck(L, count == (size_t)size.width * size.height, index, "wrong pixel count");
     return pixels;
 }
 
 static int resize(lua_State *L) {
     Size src = dimensions(L, 2), dst = dimensions(L, 4);
-    const uint8_t *pixels = image(L, src);
+    const uint8_t *pixels = image(L, 1, src);
     size_t count = dst.width * dst.height;
     uint8_t *out = lua_newuserdata(L, count);
     for (int y = 0; y < dst.height; ++y)
@@ -216,7 +250,7 @@ static int resize(lua_State *L) {
 
 static int crop(lua_State *L) {
     Size src = dimensions(L, 2), dst = dimensions(L, 6);
-    const uint8_t *pixels = image(L, src);
+    const uint8_t *pixels = image(L, 1, src);
     int x = integer(L, 4, 0, src.width - dst.width);
     int y = integer(L, 5, 0, src.height - dst.height);
     size_t count = dst.width * dst.height;
@@ -226,7 +260,185 @@ static int crop(lua_State *L) {
     return push_bytes(L, out, count);
 }
 
-void game_helpers_register(lua_State *L) {
+static int palette_index(lua_State *L) {
+    uint32_t rgb = integer(L, 1, 0, 0xffffff);
+    int alpha = lua_isnoneornil(L, 2) ? 255 : integer(L, 2, 0, UINT8_MAX);
+    lua_pushinteger(L, alpha < 128 ? 0 : game_image_index(rgb));
+    return 1;
+}
+
+static Game *current_game(lua_State *L) {
+    return lua_touserdata(L, lua_upvalueindex(1));
+}
+
+static Game *host_game(lua_State *L) {
+    Game *game = current_game(L);
+    if (game->role != GAME_HOST)
+        luaL_error(L, "only the host can change the texture catalog");
+    return game;
+}
+
+static const char *texture_name(lua_State *L, int index) {
+    size_t length;
+    const char *name = (const char *)bytes(L, index, &length);
+    luaL_argcheck(L, length && length <= TEXTURE_NAME && !memchr(name, 0, length), index,
+                  "expected a texture name of 1 to 63 bytes without NUL");
+    return name;
+}
+
+static TextureId lookup(lua_State *L, const TextureCatalog *catalog) {
+    if (lua_type(L, 1) == LUA_TSTRING)
+        return texture_find(catalog, texture_name(L, 1));
+    return integer(L, 1, 1, UINT16_MAX);
+}
+
+static Size read_png(lua_State *L, Game *game, int index) {
+    size_t length;
+    const char *path = (const char *)bytes(L, index, &length);
+    luaL_argcheck(L, length && !memchr(path, 0, length), index, "expected a path without NUL");
+    Size size;
+    const char *error = game_image_read(game, path, &size.width, &size.height);
+    if (error)
+        luaL_error(L, "cannot load texture '%s': %s", path, error);
+    return size;
+}
+
+static int push_image(lua_State *L, const uint8_t *pixels, Size size) {
+    push_bytes(L, pixels, size.width * size.height);
+    lua_pushinteger(L, size.width);
+    lua_pushinteger(L, size.height);
+    return 3;
+}
+
+static int read_texture(lua_State *L) {
+    Game *game = current_game(L);
+    Size size = read_png(L, game, 1);
+    return push_image(L, game->image_buffer, size);
+}
+
+static int add_image(lua_State *L, bool from_file) {
+    Game *game = host_game(L);
+    TextureCatalog *catalog = game->textures;
+    const char *name = texture_name(L, 1);
+    if (texture_find(catalog, name))
+        return luaL_error(L, "duplicate texture name '%s'", name);
+    if (texture_count(catalog) == TEXTURE_LIMIT)
+        return luaL_error(L, "texture catalog full");
+    int arg = from_file ? 3 : 5;
+    TextureId id =
+        lua_isnoneornil(L, arg) ? texture_next_id(catalog) : integer(L, arg, 1, UINT16_MAX);
+    if (!id)
+        return luaL_error(L, "texture IDs exhausted");
+    if (texture_get(catalog, id) || texture_marked(texture_retired(catalog), id))
+        return luaL_error(L, "texture ID %d already used", id);
+
+    Size size;
+    const uint8_t *pixels;
+    if (from_file) {
+        size = read_png(L, game, 2);
+        pixels = game->image_buffer;
+    } else {
+        size = dimensions(L, 3);
+        pixels = image(L, 2, size);
+    }
+    if (id == TEXTURE_HOUSE && (size.width != HOUSE_W || size.height != HOUSE_H))
+        return luaL_error(L, "house texture must be %d by %d", HOUSE_W, HOUSE_H);
+    if (id >= TEXTURE_SKY && id <= TEXTURE_SKY_LAST &&
+        (size.width != SKY_TILE || size.height != SKY_TILE))
+        return luaL_error(L, "sky tiles must be %d by %d", SKY_TILE, SKY_TILE);
+    if (id >= TEXTURE_FLASH && id <= TEXTURE_WORLD_LAST &&
+        (size.width != FLASH_SIDE || size.height != FLASH_SIDE))
+        return luaL_error(L, "flash frames must be %d by %d", FLASH_SIDE, FLASH_SIDE);
+    if (!texture_register(catalog, id, name, size.width, size.height, pixels,
+                          size.width * size.height))
+        return luaL_error(
+            L, "cannot register texture '%s' (invalid palette ink or allocation failure)", name);
+    lua_pushinteger(L, id);
+    return 1;
+}
+
+static int add_texture(lua_State *L) {
+    return add_image(L, false);
+}
+
+static int load_texture(lua_State *L) {
+    return add_image(L, true);
+}
+
+static int push_texture(lua_State *L) {
+    Game *game = host_game(L);
+    TextureId id = lookup(L, game->textures);
+    int slot = lua_isnoneornil(L, 2) ? 0 : integer(L, 2, 0, PLAYERS - 1);
+    lua_pushboolean(L, texture_get(game->textures, id) && game->push_texture &&
+                           game->push_texture(game->transport, slot, id));
+    return 1;
+}
+
+static int request_texture(lua_State *L) {
+    Game *game = current_game(L);
+    if (game->role != GAME_CLIENT)
+        return luaL_error(L, "only clients can request textures");
+    TextureId id = integer(L, 1, 1, UINT16_MAX);
+    bool available = !texture_marked(texture_retired(game->textures), id);
+    if (available && !texture_get(game->textures, id))
+        texture_mark(&game->wanted, id);
+    lua_pushboolean(L, available);
+    return 1;
+}
+
+static int remove_texture(lua_State *L) {
+    TextureCatalog *catalog = host_game(L)->textures;
+    lua_pushboolean(L, texture_retire(catalog, lookup(L, catalog)));
+    return 1;
+}
+
+static int find_texture(lua_State *L) {
+    TextureId id = texture_find(current_game(L)->textures, texture_name(L, 1));
+    if (id)
+        lua_pushinteger(L, id);
+    else
+        lua_pushnil(L);
+    return 1;
+}
+
+static int get_texture(lua_State *L) {
+    const TextureCatalog *catalog = current_game(L)->textures;
+    const Texture *t = texture_get(catalog, lookup(L, catalog));
+    if (!t) {
+        lua_pushnil(L);
+        return 1;
+    }
+    return push_image(L, t->pixels, (Size){t->width, t->height});
+}
+
+static int count_textures(lua_State *L) {
+    lua_pushinteger(L, texture_count(current_game(L)->textures));
+    return 1;
+}
+
+static int push_info(lua_State *L, const Texture *t) {
+    if (!t) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushinteger(L, t->id);
+    lua_pushstring(L, t->name);
+    lua_pushinteger(L, t->width);
+    lua_pushinteger(L, t->height);
+    return 4;
+}
+
+static int texture_info(lua_State *L) {
+    const TextureCatalog *catalog = current_game(L)->textures;
+    return push_info(L, texture_get(catalog, lookup(L, catalog)));
+}
+
+static int at_texture(lua_State *L) {
+    int position = integer(L, 1, 1, INT_MAX);
+    return push_info(L, texture_at(current_game(L)->textures, position - 1));
+}
+
+void game_helpers_register(lua_State *L, Game *game) {
     static const luaL_Reg helpers[] = {
         {"clamp", clamp},
         {"lerp", lerp},
@@ -234,15 +446,27 @@ void game_helpers_register(lua_State *L) {
         {"seed_xy", xy},
         {"random", random_draw},
         {"random_bytes", random_bytes},
+        {"random_grid", random_grid},
         {"noise2d", noise2d},
         {"noise_grid", noise_grid},
         {"bytes_count", bytes_count},
         {"bytes_map", bytes_map},
         {"texture_color", color},
+        {"texture_index", palette_index},
         {"texture_is_paint", is_paint},
         {"texture_resize", resize},
         {"texture_crop", crop},
         {NULL, NULL},
     };
+    static const luaL_Reg textures[] = {
+        {"texture_read", read_texture},    {"texture_add", add_texture},
+        {"texture_load", load_texture},    {"texture_remove", remove_texture},
+        {"texture_push", push_texture},    {"texture_request", request_texture},
+        {"texture_find", find_texture},    {"texture_get", get_texture},
+        {"texture_count", count_textures}, {"texture_info", texture_info},
+        {"texture_at", at_texture},        {NULL, NULL},
+    };
     luaL_register(L, NULL, helpers);
+    lua_pushlightuserdata(L, game);
+    luaL_setfuncs(L, textures, 1);
 }

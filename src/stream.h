@@ -35,7 +35,7 @@ typedef struct {
     uint32_t accepted, sample; // Cumulative action and movement acknowledgments for this slot.
 } StreamState;
 
-// Tool previews and the backdrop can need images outside the tile stream.
+// Avatars, tool previews and the backdrop can need images outside the tile stream.
 // Collect missing IDs for the next pump. Local viewers pass NULL for wanted.
 static inline const Texture *stream_texture(const TextureCatalog *catalog, TextureSet *wanted,
                                             TextureId id) {

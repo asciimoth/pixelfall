@@ -340,8 +340,8 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
 bool session_join(Session *s, const uint8_t *data, size_t size) {
     if (s->regions || s->frontier || size > CHECKPOINT_LIMIT)
         return false;
-    World *staged =
-        checkpoint_decode(data, size, s->world.seeds.game, s->verified, s->world.rigid != NULL);
+    World *staged = checkpoint_decode(data, size, s->world.seeds.game, s->verified,
+                                      s->world.rigid != NULL, s->world.textures);
     if (!staged)
         return false;
     if (staged->tick == UINT64_MAX) {
@@ -376,9 +376,11 @@ bool session_header(Session *s, FILE *file, bool write) {
     if (fread(header, 1, sizeof header, file) != sizeof header || memcmp(header, "PFR", 3) ||
         (header[3] & 127) / 2 > SLOW_CHUNKS || frame_get(header + 4, 8) != sim_fingerprint())
         return false;
+    const TextureCatalog *textures = s->world.textures;
     session_close(s);
     if (!session_init_room(s, frame_get(header + 12, 8), s->headless, (header[3] & 127) / 2, true))
         return false;
+    s->world.textures = textures;
     if ((header[3] & 1) && !session_beam(s))
         return false;
     if ((header[3] & 128) && !frontier_open(s))

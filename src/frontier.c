@@ -397,6 +397,7 @@ static bool arrange(Session *s, const Frame *frame) {
             if (grid->view)
                 art_reset(&grid->view->overlay.texel);
             grid->world->seeds = s->world.seeds;
+            grid->world->textures = s->world.textures;
             grid->world->tick = s->world.tick;
             grid->world->hash_state = s->world.hash_state;
             grid->world->activity.mode = s->world.activity.mode;

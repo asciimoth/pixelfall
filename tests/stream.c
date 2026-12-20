@@ -176,6 +176,14 @@ static void art_rows(StreamSender *base, StreamView *client, uint8_t *data) {
     assert(stream_read(client, 0, limits, data, n));
     check_tiles(client, v);
 
+    // A flash uses the paint palette but draws above every material.
+    ++v->frame.tick;
+    art_edit(grid, 0)[LAST] = OVERLAY_INK | FLASH_GOLD;
+    n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
+    assert(n && stream_read(client, 0, limits, data, n));
+    check_tiles(client, v);
+    assert(texture_resolve(NULL, stream_texel(&client->tiles[0], LAST)) == FLASH_GOLD);
+
     ++v->frame.tick;
     art_edit(grid, 0)[LAST] = UINT32_MAX;
     n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);

@@ -1,5 +1,5 @@
 #include "sim.h"
-#include "builtin.h"
+#include "demo.h"
 #include "rigid.h"
 #include "texture.h"
 
@@ -542,6 +542,7 @@ static void sinking_sheet(World *w) {
 static void spray_walls(World *w, World *plain) {
     sim_init(w, 1);
     sim_init(plain, 1);
+    w->textures = demo_textures();
     // Cover a house window, the room corner, the gate, water and air.
     Frame painted = {1,
                      {{587, SURFACE_Y + 298, SPRAY, 1, 1, 0},
@@ -563,7 +564,7 @@ static void spray_walls(World *w, World *plain) {
                 if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H)
                     continue;
                 int t = sim_tile(x, y), k = sim_index(x, y);
-                uint8_t ink = builtin_spray(i, j);
+                uint8_t ink = demo_spray(i, j);
                 assert(!ink || texture_color(ink));
                 Texel expected = ink && (CELL(w, x, y) == ROCK || CELL(w, x, y) == WOOD)
                                      ? ink
@@ -634,10 +635,11 @@ static void wooden_house(World *w, World *plain) {
         for (int x = 578; x < 578 + HOUSE_W; ++x) {
             Texel ref = art_read(&w->wall, sim_tile(x, y))[sim_index(x, y)];
             assert(!ref || texture_id(ref) == TEXTURE_HOUSE);
-            uint8_t texel = builtin_texel(w->seeds.art, ref);
-            assert(texel == builtin_texel(w->seeds.art,
-                                          texture_ref(TEXTURE_HOUSE,
-                                                      (y - SURFACE_Y - 267) * HOUSE_W + x - 578)));
+            uint8_t texel = texture_resolve(demo_textures(), ref);
+            assert(texel ==
+                   texture_resolve(
+                       demo_textures(),
+                       texture_ref(TEXTURE_HOUSE, (y - SURFACE_Y - 267) * HOUSE_W + x - 578)));
             assert(CELL(w, x, y) == (texel ? WOOD : AIR));
             assert(!texel || texture_color(texel));
         }

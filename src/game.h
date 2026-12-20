@@ -1,6 +1,7 @@
 #ifndef PIXELFALL_GAME_H
 #define PIXELFALL_GAME_H
 
+#include "texture.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -20,6 +21,13 @@ typedef struct {
     struct lua_State *lua;
     const char *directory;
     GameRole role;
+    int root;                 // Open game directory for asset reads, including during finalization.
+    TextureCatalog *textures; // Owned until game_close. Clients receive images from the host.
+    uint8_t *image_buffer;    // Reusable native RGBA scratch, allocated on first PNG read.
+    TextureSet wanted;        // Client pulls. Requests can precede transport startup.
+    // Optional network host binding. Queue an image for a slot or all current viewers (zero).
+    bool (*push_texture)(void *transport, int slot, TextureId id);
+    void *transport;
     GameSetTitle set_title;
     void *window;
 } Game;
@@ -30,12 +38,16 @@ typedef struct {
 // and releases any resources acquired during startup.
 bool game_load(const char *directory, GameRole role, Game *game);
 
+// Call once on the host with the resolved world seed, including for replays,
+// before the first tick or window. False on a wrong role or callback failure.
+bool game_start_world(Game *game, uint64_t seed);
+
 // After opening a window with game->title, forward subsequent assignments to
-// set_title and run game.on_window once. Borrow window through game_close.
+// set_title and run game.on_window once. Borrow window while bound.
 // False means the callback failed and the caller should close the game.
 bool game_bind_window(Game *game, GameSetTitle set_title, void *window);
 
-// Release the Lua state and reset game. Safe for a zeroed Game.
+// Release the Lua state, asset directory and catalog, then reset game. Safe for a zeroed Game.
 void game_close(Game *game);
 
 #endif

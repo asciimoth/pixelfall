@@ -1,4 +1,5 @@
 #include "stream_check.h"
+#include "demo.h"
 #include "net/link.h"
 
 #include "session.h"
@@ -16,6 +17,7 @@ static void painted_room(void) {
     World *w = &host->world;
     memset(w->cells, AIR, CELLS);
     assert(sim_restore(w, ROOM_SEED, 0));
+    w->textures = demo_textures();
     enum { FLOOR = ROOM_H - TILE };
     for (int x = 0; x < ROOM_W; ++x)
         for (int y = FLOOR; y < FLOOR + 8; ++y)

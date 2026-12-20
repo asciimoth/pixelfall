@@ -1,4 +1,5 @@
 #include "checkpoint.h"
+#include "demo.h"
 #include "stream_check.h"
 
 #include <math.h>
@@ -6,6 +7,7 @@
 static World *room(int x, int y, bool limited) {
     World *w = calloc(1, sizeof *w);
     assert(w && sim_resume(w, 1, 0, (Activity){.limited = limited}));
+    w->textures = demo_textures();
     w->players[0] = (Player){.x = x * SUBCELL, .y = y * SUBCELL, .spawned = true, .flying = true};
     return w;
 }
@@ -28,7 +30,7 @@ static World *restore(const World *w) {
     size_t size;
     uint8_t *data = checkpoint_encode(w, SIZE_MAX, &size);
     assert(data);
-    World *peer = checkpoint_decode(data, size, w->seeds.game, w->tick, true);
+    World *peer = checkpoint_decode(data, size, w->seeds.game, w->tick, true, w->textures);
     free(data);
     assert(peer && peer->digest == w->digest);
     return peer;

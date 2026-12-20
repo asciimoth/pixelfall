@@ -1,6 +1,5 @@
 #include "net_enet.h"
 #include "log.h"
-#include "builtin.h"
 #include "frontier.h"
 #include "regions.h"
 
@@ -24,7 +23,7 @@ enum Message {
     TEXTURE_RETIRE
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
-enum { PROTOCOL = 34, HELLO_HEADER = 20, FIRST_WINDOW_HEADER = 9 };
+enum { PROTOCOL = 35, HELLO_HEADER = 20, FIRST_WINDOW_HEADER = 9 };
 enum { PING_INTERVAL_MS = 1000, PEER_TIMEOUT_MIN_MS = 20000 };
 _Static_assert(STREAM_BYTES >= (size_t)TEXTURE_BYTES, "reuse the stream scratch buffers");
 _Static_assert(TEXTURE_BATCH_BYTES <= (size_t)TEXTURE_BYTES, "batch fits the image decoder");
@@ -99,18 +98,20 @@ fail:
     return false;
 }
 
-bool net_start(Net *net, const char *game_name, bool loss_test, NetScript script,
-               uint64_t art_seed) {
-    if (!game_name || !*game_name || strlen(game_name) > GAME_NAME_MAX)
+static bool push_texture(void *transport, int slot, TextureId id) {
+    return net_push_texture(transport, slot, id);
+}
+
+bool net_start(Net *net, Game *game, bool loss_test, NetScript script) {
+    if (!game || !*game->name || !game->textures ||
+        game->role != (net->server ? GAME_CLIENT : GAME_HOST))
         return false;
-    strcpy(net->game_name, game_name);
+    net->game = game;
     net->loss_test = loss_test;
     net->script = script;
     net->widths[0] = VIEW_W;
     bool join = net->server != NULL;
-    net->textures = join ? texture_create() : builtin_catalog(art_seed);
-    if (!net->textures)
-        return false;
+    net->textures = game->textures;
     net->raw = malloc(STREAM_BYTES);
     if (join)
         net->view = calloc(1, sizeof(StreamView));
@@ -129,17 +130,24 @@ bool net_start(Net *net, const char *game_name, bool loss_test, NetScript script
         return false;
     if (join)
         net->view->station = script >= SHARED_SCRIPT;
+    else {
+        game->transport = net;
+        game->push_texture = push_texture;
+    }
     return true;
 }
 
 void net_close(Net *net) {
+    if (net->game && net->game->transport == net) {
+        net->game->push_texture = NULL;
+        net->game->transport = NULL;
+    }
     for (int i = 0; i < PLAYERS; ++i)
         free(net->streams[i]);
     free(net->view);
     free(net->compressed);
     free(net->wire_bytes);
     free(net->raw);
-    texture_destroy(net->textures);
     free(net->crop);
     if (net->host) {
         for (size_t i = 0; i < net->host->peerCount; ++i)
@@ -182,7 +190,7 @@ bool net_request_texture(Net *net, TextureId id) {
     if (!net->server || !net->slot || net->ending || !id ||
         texture_marked(texture_retired(net->textures), id))
         return false;
-    texture_mark(&net->wanted[0], id);
+    texture_mark(&net->game->wanted, id);
     return true;
 }
 
@@ -231,7 +239,7 @@ static bool receive_texture(Net *net, const uint8_t *data, size_t n) {
 }
 
 static bool request_missing(Net *net) {
-    TextureSet *wanted = &net->wanted[0];
+    TextureSet *wanted = &net->game->wanted;
     TextureSet *sent = &net->sent[0];
     uint8_t data[1 + 2 * TEXTURE_PULL] = {TEXTURE_REQUEST};
     size_t n = 1;
@@ -312,8 +320,8 @@ static bool next_batch(const Net *net, int slot, size_t available, Batch *batch)
     // Read the queued baseline directly. A new image can leave with the
     // view that needs it. Eviction drops only implicit, unsent demand.
     const StreamSender *current = net->streams[slot];
-    // Tool previews and sky tiles are visible outside the tile cache.
-    if (gather(net, slot, available, pulls, TEXTURE_BUILTINS, batch, &waiting) ||
+    // The avatar, tool previews and sky are visible outside the tile cache.
+    if (gather(net, slot, available, pulls, TEXTURE_WORLD_LAST, batch, &waiting) ||
         gather(net, slot, available, &current->live.textures, UINT16_MAX, batch, &waiting) ||
         gather(net, slot, available, pulls, UINT16_MAX, batch, &waiting) ||
         gather(net, slot, available, &current->prefetch.textures, UINT16_MAX, batch, &waiting))
@@ -607,9 +615,9 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
             enet_peer_disconnect_now(peer, BAD_VERSION);
             return;
         }
-        size_t name_size = strlen(net->game_name);
+        size_t name_size = strlen(net->game->name);
         if (n - HELLO_HEADER != name_size ||
-            memcmp(data + HELLO_HEADER, net->game_name, name_size)) {
+            memcmp(data + HELLO_HEADER, net->game->name, name_size)) {
             enet_peer_disconnect(peer, WRONG_GAME);
             return;
         }
@@ -696,8 +704,8 @@ bool net_pump(Net *net, Session *s) {
                 frame_put(data + 9, net->join_limit, 8);
                 data[17] = net->script;
                 frame_put(data + 18, net->widths[0], 2);
-                size_t name_size = strlen(net->game_name);
-                memcpy(data + HELLO_HEADER, net->game_name, name_size);
+                size_t name_size = strlen(net->game->name);
+                memcpy(data + HELLO_HEADER, net->game->name, name_size);
                 if (!send_packet(net, net->server, CONTROL, data, HELLO_HEADER + name_size))
                     return false;
             } else if (ev.data != PROTOCOL || net->ending) {

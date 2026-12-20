@@ -152,7 +152,7 @@ uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size) {
 }
 
 World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64_t first_tick,
-                         bool require_solver) {
+                         bool require_solver, const TextureCatalog *textures) {
     if (size <= ROW_DATA || frame_get(data, 8) != checksum(data + 8, size - 8))
         return NULL;
     size_t offset = ROW_DATA;
@@ -181,8 +181,10 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
     Activity area = {.limited = data[ACTIVITY_OFFSET], .mode = data[LOAD_OFFSET]};
     memcpy(area.wait, data + LOAD_OFFSET + 1, TILES);
     memcpy(area.remaining, data + ACTIVITY_OFFSET + 1, TILES);
-    if (!sim_resume(staged, seed, frame.tick, area) ||
-        (size > base && !rigid_decode(staged, data + base, size - base)) ||
+    if (!sim_resume(staged, seed, frame.tick, area))
+        goto fail;
+    staged->textures = textures;
+    if ((size > base && !rigid_decode(staged, data + base, size - base)) ||
         staged->digest != frame_get(data + 8, 8))
         goto fail;
     read_grid(&staged->wall, WALL_ROW, data + ROW_MASKS + TILES * 8, wall);

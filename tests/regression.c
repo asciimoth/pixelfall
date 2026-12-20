@@ -1,4 +1,5 @@
 #include "session.h"
+#include "demo.h"
 #include "player.h"
 #include "texture.h"
 
@@ -78,6 +79,7 @@ int main(void) {
     assert(live && reference && scratch);
     assert(session_init_room(live, ROOM_SEED, false, ON_DEMAND, false));
     assert(sim_init_room(reference, ROOM_SEED, ON_DEMAND, true));
+    reference->textures = live->world.textures = demo_textures();
     for (int now = 1; now <= TICKS + DELAY; ++now) {
         if (now <= TICKS) {
             sample(live, now);

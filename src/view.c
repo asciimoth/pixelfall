@@ -711,7 +711,8 @@ static uint32_t background_prop(const View *v, const Picture *s, int x, int y, T
 static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell) {
     uint8_t c = cell.material;
     // Transient inks are always inline. Resolve images only on visible surfaces.
-    if (cell.texel >= FLASH_DARK && cell.texel <= ARROW_LAST_INK)
+    if ((cell.texel >= ARROW_FEATHER && cell.texel <= ARROW_LAST_INK) ||
+        (cell.texel & ~UINT8_MAX) == OVERLAY_INK)
         return texture_color(cell.texel);
     if (!c)
         return cell.background ? background_prop(v, s, x, y, cell.texel) : sky(v, x, y);
@@ -827,10 +828,8 @@ static void paint_preview(View *v, const Picture *s, Input in) {
             int x = in.x + i, y = in.y + j;
             if (!spray && i * i + j * j > rx * rx)
                 continue;
-            uint8_t ink = stencil
-                              ? stencil->pixels[texture_offset(stencil->width, stencil->height,
-                                                               i + rx, j + ry, SPRAY_W, SPRAY_H)]
-                              : BRUSH_INK;
+            uint8_t ink =
+                stencil ? texture_sample(stencil, i + rx, j + ry, SPRAY_W, SPRAY_H) : BRUSH_INK;
             if (!ink || !in_world(x, y) || !in_view(v, x - v->camera.left, y - v->camera.top))
                 continue;
             Pixel target = sample(s, x, y);
@@ -992,8 +991,9 @@ static void burning_sparks(SDL_Renderer *r, uint64_t seed, uint64_t tick, int sl
     }
 }
 
-static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, AvatarPose pose,
+static void avatar(const View *view, const Picture *s, int slot, bool local, AvatarPose pose,
                    uint32_t outline) {
+    SDL_Renderer *r = view->renderer;
     const Player *p = &s->players[slot];
     int x = pose.x, y = pose.y + TOP;
     uint64_t tick = s->frame.tick;
@@ -1023,15 +1023,6 @@ static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Avat
     if (kick.ticks_left)
         lean = -1;
 
-    // Each row faces right. Mirror about the center of the six-cell body.
-    static const char robes[][12] = {
-        "  ####     ", " #++++###  ", " #g#d++h+# ", "  #d++++++#", "  #dv####d#", "  #dv#w#w##",
-        "   #d####g#", "  #++g+wg# ", " #+dvvggv# ", "#dv#vvgvd# ", "#v#dvvgv#g ", " #d++g++d# ",
-    };
-    uint32_t shade = ((suit >> 1) & 0x7f7f7f) + 0x100d28;
-    static const char symbols[] = "#+dvgwh";
-    const uint32_t inks[] = {
-        outline, suit, shade, 0x814598, 0xffbd52, 0xffffd9, blend(suit, 0xffffff, 1, 2)};
     // Boots tuck up during a stride. A kick keeps its original direction
     // even when the player turns before the animation finishes.
     for (int foot = 0; foot < 2; ++foot) {
@@ -1054,10 +1045,19 @@ static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Avat
             SDL_RenderPoint(r, bx + !left, y + 9 - lift);
         }
     }
-    for (int row = 0; row < (int)SDL_arraysize(robes); ++row)
-        for (int col = 0; robes[row][col]; ++col) {
-            char ink = robes[row][col];
-            if (ink == ' ')
+    // Keep the player's position visible while the robe is in transit.
+    const Texture *robe = stream_texture(view->textures, view->wanted, TEXTURE_ROBE);
+    if (!robe) {
+        color(r, suit);
+        SDL_RenderFillRect(r, &(SDL_FRect){x, y, PLAYER_W, PLAYER_H});
+    }
+    // Each row faces right. Mirror about the center of the six-cell body.
+    enum { ROBE_W = 11, ROBE_H = 12 };
+    uint32_t shade = ((suit >> 1) & 0x7f7f7f) + 0x100d28;
+    for (int row = 0; robe && row < ROBE_H; ++row)
+        for (int col = 0; col < ROBE_W; ++col) {
+            uint8_t ink = texture_sample(robe, col, row, ROBE_W, ROBE_H);
+            if (!ink)
                 continue;
             int u = col - 4;
             int v = row - 3;
@@ -1069,7 +1069,11 @@ static void avatar(SDL_Renderer *r, const Picture *s, int slot, bool local, Avat
                 if (walking || thrown || p->vy > PLAYER_SPEED)
                     --v;
             }
-            color(r, inks[SDL_strchr(symbols, ink) - symbols]);
+            color(r, ink == '#'   ? outline
+                     : ink == 'C' ? suit
+                     : ink == 'd' ? shade
+                     : ink == 'S' ? blend(suit, 0xffffff, 1, 2)
+                                  : texture_color(ink));
             SDL_RenderPoint(r, x + (left ? PLAYER_W - 1 - u : u), y + v);
         }
     if (p->burning)
@@ -1535,10 +1539,10 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     for (int i = 0; i < PLAYERS; ++i)
         if (i != stats->slot && s->players[i].spawned) {
             bool pickable = picking && !(blocked_players & (1u << i));
-            avatar(r, s, i, false, v->motion.poses[i], pickable ? players[stats->slot] : 0x171128);
+            avatar(v, s, i, false, v->motion.poses[i], pickable ? players[stats->slot] : 0x171128);
         }
     if (stats->slot >= 0 && s->players[stats->slot].spawned)
-        avatar(r, s, stats->slot, true, v->motion.poses[stats->slot], 0x171128);
+        avatar(v, s, stats->slot, true, v->motion.poses[stats->slot], 0x171128);
     for (int i = 0; i < PLAYERS; ++i) {
         Input sample = s->frame.slots[i];
         if (rigid_holding(s->grips[i])) {

@@ -1,4 +1,5 @@
 #include "checkpoint.h"
+#include "demo.h"
 #include "particle.h"
 #include "rigid.h"
 
@@ -10,6 +11,7 @@
 static World *room(void) {
     World *w = calloc(1, sizeof *w);
     assert(w && sim_restore(w, 123, 0));
+    w->textures = demo_textures();
     for (int x = 0; x < 256; ++x)
         sim_write(w, x, 128, ROCK);
     return w;
@@ -37,7 +39,8 @@ static void rolling(void) {
         sim_write(w, x, spawn.y + PLAYER_H / 2, ROCK);
     Input bomb = {120, 30, SPAWN_BOMB, DEFAULT_RADIUS, 1, 0};
     PropShape shape = rigid_shape(bomb);
-    assert(!rigid_filled(shape, 0, 0) && rigid_filled(shape, BOMB_SIZE / 2, 0));
+    const Texture *mask = texture_get(w->textures, TEXTURE_BOMB);
+    assert(!rigid_footprint(shape, mask, 0, 0) && rigid_footprint(shape, mask, BOMB_SIZE / 2, 0));
     assert(sim_step(w, &(Frame){1, {bomb}}, false));
     PieceInfo start = piece(w, 0);
     assert(start.sine && start.omega && fabsf(start.omega) <= 2.5f);
@@ -54,7 +57,7 @@ static void rolling(void) {
     size_t size;
     uint8_t *bytes = checkpoint_encode(w, SIZE_MAX, &size);
     assert(bytes);
-    World *peer = checkpoint_decode(bytes, size, w->seeds.game, w->tick, true);
+    World *peer = checkpoint_decode(bytes, size, w->seeds.game, w->tick, true, w->textures);
     free(bytes);
     assert(peer);
     while (w->tick < BOMB_TICKS) {
@@ -258,6 +261,8 @@ static void flash(void) {
     assert(!art_equal(&overlay->texel, &w->wall));
     TileSet pending = rigid_refresh(w, *cells, overlay, &w->redraw);
     for (int i = 0; i < FLASH_TICKS; ++i) {
+        const Texture *frame = texture_get(w->textures, TEXTURE_FLASH + i / FLASH_HOLD);
+        assert(frame && frame->width == FLASH_SIDE && frame->height == FLASH_SIDE);
         for (int j = 0; j < 2; ++j)
             for (int dy = -FLASH_RADIUS; dy <= FLASH_RADIUS; ++dy)
                 for (int dx = -FLASH_RADIUS; dx <= FLASH_RADIUS; ++dx) {
@@ -265,7 +270,9 @@ static void flash(void) {
                     if (x < 0)
                         continue;
                     const Texel *tile = art_read(&overlay->texel, sim_tile(x, y));
-                    assert(tile[sim_index(x, y)] == texture_flash(w->seeds.flash, dx, dy, i));
+                    int k = (dy + FLASH_RADIUS) * FLASH_SIDE + dx + FLASH_RADIUS;
+                    uint8_t ink = frame->pixels[k];
+                    assert(tile[sim_index(x, y)] == (ink ? OVERLAY_INK | ink : 0));
                 }
         step(w);
         pending = rigid_refresh(w, *cells, overlay, &pending);

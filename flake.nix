@@ -63,6 +63,7 @@
               sdl3
               enet
               luajit
+              libpng
               vulkan-headers
               vulkan-loader
               zlib

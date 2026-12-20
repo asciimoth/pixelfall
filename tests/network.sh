@@ -59,9 +59,16 @@ grep -qx untouched "$dir/random.pfr"
 : >"$dir/custom/init.lua"
 if "$game" "$dir/custom" --headless --ticks 2 >"$dir/no-name.log"; then exit 1; fi
 grep -q ' ERROR .*game.name is required' "$dir/no-name.log"
-echo 'game.name = "Custom"' >"$dir/custom/init.lua"
+cat >"$dir/custom/init.lua" <<'LUA'
+game.name = "Custom"
+function game.on_world(seed)
+    assert(type(seed) == "string")
+    game.log("info", "World seed", seed)
+end
+LUA
 "$game" "$dir/custom" --headless --ticks 2 --record "$dir/random.pfr" >"$dir/random.log"
 seed=$(sed -n 's/.* INFO Game seed=\([0-9]*\)$/\1/p' "$dir/random.log")
+grep -q " INFO World seed $seed$" "$dir/random.log"
 "$game" demo --headless --seed "$seed" --ticks 2 --record "$dir/repeated.pfr" >"$dir/repeated.log"
 # Compare the header (including the initial digest) before async deliveries.
 cmp -n 28 "$dir/random.pfr" "$dir/repeated.pfr"
@@ -71,6 +78,8 @@ for seed in 0 18446744073709551615; do
     grep -q " INFO Game seed=$seed$" "$dir/seed.log"
     "$game" demo --headless --seed 1 --replay "$dir/seed.pfr" >"$dir/seed-replay.log"
     grep -q " INFO Game seed=$seed$" "$dir/seed-replay.log"
+    "$game" "$dir/custom" --headless --seed 1 --replay "$dir/seed.pfr" >"$dir/world-replay.log"
+    grep -q " INFO World seed $seed$" "$dir/world-replay.log"
 done
 for seed in '' -1 +1 ' 1' 1x 18446744073709551616; do
     if "$game" demo --headless --ticks 1 --seed "$seed" >"$dir/bad-seed.log"; then exit 1; fi

@@ -91,8 +91,15 @@ game.title = "My world"
 game.seed = 42
 ```
 
-See the [Lua API reference](LUA.md) for settings, callbacks, resource paths and
-`game.log`.
+Load static textures in `game.on_role` when the role is `"host"`. The
+[demo catalog](demo/assets/init.lua) registers seven PNG files from
+`demo/assets`. Once the world seed is known, `game.on_world(seed)`
+[generates the wood grain and sky](demo/assets/procedural.lua) and
+[explosion frames](demo/assets/flash.lua) in Lua. Joining clients fetch images
+from the host on demand. Scripts can also generate, inspect, transform and
+remove textures throughout the session. See the
+[Lua texture API](LUA.md#texture-catalog) for examples and the IDs used by the
+simulation and viewer.
 
 ## Controls
 
@@ -343,11 +350,11 @@ samples.
 
 The host sends textures as walls and props enter your tile cache. It prioritizes
 the live area over the outer ring and preloads the Spray stencil when you join.
-The client requests backdrop tiles and tool previews as needed. While an image
-is on the way, you see the underlying material or sky gradient. Fir and Bomb
-show a gray box until their outlines arrive. You can still place, grab, cut and
-paint props. The next draw uses the downloaded image, including on a paused
-view.
+The client requests the player robe, backdrop tiles and tool previews as needed.
+While an image is on the way, you see the underlying material or sky gradient.
+Fir and Bomb show a gray box until their outlines arrive. You can still place,
+grab, cut and paint props. The next draw uses the downloaded image, including on
+a paused view.
 
 Movement, jumps and kicks respond locally for up to eight samples. During a
 short stall the preview holds there. After a second it falls back to the last
@@ -468,27 +475,28 @@ Add `--loss-test` to the host to skip individual views and bursts of views.
 
 Outside the shell, `nix build` produces `result/bin/pixelfall` and
 `nix run . -- demo` launches the demo. For direnv, put `use flake` in a local
-`.envrc` and run `direnv allow`. The shell supplies GCC, LuaJIT, SDL3, Vulkan
-headers, the loader and validation layers, ENet, zlib, Zstandard and the pinned
-scalar Box2D 3.2.0 build. Entering it installs Git hooks. Use `make commit` for
-the Commitizen prompt.
+`.envrc` and run `direnv allow`. The shell supplies GCC, LuaJIT, libpng, SDL3,
+Vulkan headers, the loader and validation layers, ENet, zlib, Zstandard and the
+pinned scalar Box2D 3.2.0 build. Entering it installs Git hooks. Use
+`make commit` for the Commitizen prompt.
 
 Run `make fmt` to format sources and `make check` before committing. The full
 check builds the viewer, checks formatting and spelling, runs linters and Git
 hooks, and runs these tests without a physical display or GPU.
 
-- `make test-unit` covers Lua settings, callbacks and logging, frame bytes,
-  material movement and reactions, tile seams, movement, digging, oil chains,
-  input ordering and replay. Map tests cover queue overflow, large batches,
-  prefetching, slow arrivals, blocked seams, prop spawning, collision recovery
-  and restoring pending loads. Frontier tests cover signed coordinates, edits
-  across splits, returning to an evicted chunk and replay through a split and
-  reunion. Stream tests compare live materials, textures, collision and picking
-  masks, avatars, kicks and grips against the host. They cover the five-player
-  gate release, beam fracture, prop tools, vertical flight, the cistern trip,
-  eviction, prediction, skipped views and malformed updates. Local checkpoint
-  tests cover sleeping, held and burning props. The solver tests compare 5,000
-  ticks after restoring a sleeping stack and a breaking beam.
+- `make test-unit` covers Lua settings, callbacks, logging, PNG loading, texture
+  management, frame bytes, material movement and reactions, tile seams,
+  movement, digging, oil chains, input ordering and replay. Map tests cover
+  queue overflow, large batches, prefetching, slow arrivals, blocked seams, prop
+  spawning, collision recovery and restoring pending loads. Frontier tests cover
+  signed coordinates, edits across splits, returning to an evicted chunk and
+  replay through a split and reunion. Stream tests compare live materials,
+  textures, collision and picking masks, avatars, kicks and grips against the
+  host. They cover the five-player gate release, beam fracture, prop tools,
+  vertical flight, the cistern trip, eviction, prediction, skipped views and
+  malformed updates. Local checkpoint tests cover sleeping, held and burning
+  props. The solver tests compare 5,000 ticks after restoring a sleeping stack
+  and a breaking beam.
 - `make test-network` checks spectators, reconnects, late joins during a burn, a
   stalled viewer, bounded queues and final view delivery. It also checks texture
   delivery by area, push and pull priorities, limits on outstanding batches and

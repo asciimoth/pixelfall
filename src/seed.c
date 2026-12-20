@@ -27,7 +27,6 @@ GameSeeds seed_systems(uint64_t game) {
         .regions = seed_word(game, 6),
         .player = seed_word(game, 7),
         .view = seed_word(game, 8),
-        .art = seed_word(art, 0), // Built-in images.
         .scan = seed_word(cells, 1),
         .drag = seed_word(cells, 2),
         .ignition = seed_word(cells, 3),
@@ -47,7 +46,6 @@ GameSeeds seed_systems(uint64_t game) {
         .bleed = seed_word(particles, 1),
         .splash = seed_word(particles, 2),
         .scatter = seed_word(particles, 3),
-        .flash = seed_word(art, 1),
         .splatter = seed_word(art, 2),
     };
 }

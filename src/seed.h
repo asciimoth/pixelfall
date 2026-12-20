@@ -28,11 +28,11 @@ static inline uint64_t seed_event(uint64_t rule, uint64_t tick, uint64_t key) {
 // Immutable per world. Only game is persisted. Cache independent rule seeds
 // so the inner loops need only the tick and a stable object or cell key.
 typedef struct {
-    uint64_t game, map, regions, player, art, view;
+    uint64_t game, map, regions, player, view;
     uint64_t scan, drag, ignition, rise, hearth, crater, diffusion, pairs, stains;
     uint64_t barrel, spin, blast, kick, leak, arrow, eviction;
     uint64_t bleed, splash, scatter;
-    uint64_t flash, splatter;
+    uint64_t splatter;
 } GameSeeds;
 
 GameSeeds seed_systems(uint64_t game);

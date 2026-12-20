@@ -1,5 +1,5 @@
 #include "texture.h"
-#include "builtin.h"
+#include "demo.h"
 #include "seed.h"
 
 #include <assert.h>
@@ -31,32 +31,21 @@ static void sparse_ids(void) {
     assert(texture_next_word(&set, 0) == TEXTURE_WORDS);
 }
 
-static void ridge(void) {
-    // A ridge slopes at most two cells per column, plus up to three cells
-    // of surface noise. The last and first columns are neighbors too.
-    for (int layer = 0; layer < SKY_LAYERS; ++layer) {
-        int previous = builtin_ridge(0, SKY_W - 1, layer);
-        for (int x = 0; x < SKY_W; ++x) {
-            int height = builtin_ridge(0, x, layer);
-            assert(abs(height - previous) <= 5);
-            previous = height;
+static void flash(void) {
+    const TextureCatalog *catalog = demo_textures();
+    int center = FLASH_RADIUS * FLASH_SIDE + FLASH_RADIUS;
+    assert(texture_resolve(catalog, texture_ref(TEXTURE_FLASH, center)) == FLASH_WHITE);
+    assert(texture_resolve(catalog, texture_ref(TEXTURE_FLASH + 5, center)) == FLASH_GOLD);
+    assert(texture_resolve(catalog, texture_ref(TEXTURE_FLASH + 6, center)) == FLASH_ORANGE);
+    assert(!texture_resolve(catalog, texture_ref(TEXTURE_FLASH + FLASH_CELS - 1, center)));
+    for (int i = 0; i < FLASH_CELS; ++i) {
+        const Texture *frame = texture_get(catalog, TEXTURE_FLASH + i);
+        assert(frame && frame->width == FLASH_SIDE && frame->height == FLASH_SIDE);
+        for (int k = 0; k < FLASH_SIDE * FLASH_SIDE; ++k) {
+            uint8_t ink = frame->pixels[k];
+            assert(!ink || (ink >= FLASH_DARK && ink <= FLASH_WHITE && texture_color(ink)));
         }
     }
-}
-
-static void flash(void) {
-    assert(texture_flash(0, 0, 0, 0) == FLASH_WHITE);
-    assert(texture_flash(0, 0, 0, 10) == FLASH_GOLD);
-    assert(texture_flash(0, 0, 0, 12) == FLASH_ORANGE);
-    assert(!texture_flash(0, 0, 0, FLASH_TICKS - 1));
-
-    for (int age = 0; age < FLASH_TICKS; age += 2)
-        for (int y = -FLASH_RADIUS; y <= FLASH_RADIUS; ++y)
-            for (int x = -FLASH_RADIUS; x <= FLASH_RADIUS; ++x) {
-                uint8_t ink = texture_flash(0, x, y, age);
-                assert(ink == texture_flash(0, x, y, age + 1));
-                assert(!ink || (ink >= FLASH_DARK && ink <= FLASH_WHITE && texture_color(ink)));
-            }
 }
 
 static void splatter(void) {
@@ -104,42 +93,58 @@ static void shifted_splatter(void) {
 }
 
 static void generated_images(void) {
-    uint64_t art = seed_systems(123).art;
-    TextureCatalog *a = builtin_catalog(art), *b = builtin_catalog(seed_systems(124).art);
-    TextureCatalog *again = builtin_catalog(art);
-    assert(a && b && again);
-    bool sky_changed = false;
-    for (TextureId id = 1; id <= TEXTURE_BUILTINS; ++id) {
-        const Texture *first = texture_get(a, id), *other = texture_get(b, id);
-        const Texture *repeat = texture_get(again, id);
-        assert(first && other && repeat);
-        assert(first->width == other->width && first->width == repeat->width);
-        assert(first->height == other->height && first->height == repeat->height);
-        size_t count = first->width * first->height;
-        assert(!memcmp(first->pixels, repeat->pixels, count));
-        bool changed = memcmp(first->pixels, other->pixels, count) != 0;
-        if (id >= TEXTURE_SKY)
-            sky_changed |= changed;
-        else
-            assert(changed == (id == TEXTURE_GRAIN));
+    Game first = {0}, again = {0}, other = {0};
+    assert(game_load("demo", GAME_HOST, &first));
+    assert(texture_count(first.textures) == 7);
+    assert(!texture_get(first.textures, TEXTURE_GRAIN));
+    assert(!texture_get(first.textures, TEXTURE_SKY));
+    assert(game_load("demo", GAME_HOST, &again) && game_load("demo", GAME_HOST, &other));
+    // These seeds differ below the precision of Lua numbers.
+    assert(game_start_world(&first, UINT64_MAX));
+    assert(game_start_world(&again, UINT64_MAX));
+    assert(game_start_world(&other, UINT64_MAX - 1));
+    for (TextureId id = 1; id <= TEXTURE_WORLD_LAST; ++id) {
+        const Texture *a = texture_get(first.textures, id);
+        const Texture *b = texture_get(again.textures, id);
+        const Texture *c = texture_get(other.textures, id);
+        assert(a && b && c && a->width == b->width && a->height == b->height);
+        assert(a->width == c->width && a->height == c->height);
+        size_t count = a->width * a->height;
+        assert(!memcmp(a->pixels, b->pixels, count));
+        bool procedural = id == TEXTURE_GRAIN || (id >= TEXTURE_SKY && id <= TEXTURE_SKY_LAST) ||
+                          id >= TEXTURE_FLASH;
+        assert((memcmp(a->pixels, c->pixels, count) != 0) == procedural);
     }
-    assert(sky_changed);
-    texture_destroy(again);
-    texture_destroy(b);
-    texture_destroy(a);
+    // The top tile row contains only stars. Check the child seed and signed
+    // panorama coordinates on both sides of every tile boundary.
+    uint64_t stars = seed_word(seed_word(seed_word(UINT64_MAX, 4), 0), 4);
+    for (int col = 0; col < SKY_COLS; ++col) {
+        const Texture *tile = texture_get(first.textures, TEXTURE_SKY + col);
+        assert(tile->width == SKY_TILE && tile->height == SKY_TILE);
+        for (int y = 0; y < SKY_TILE; ++y)
+            for (int x = 0; x < SKY_TILE; ++x) {
+                uint64_t draw = seed_xy(stars, col * SKY_TILE + x, y - SKY_ORIGIN);
+                assert(tile->pixels[y * SKY_TILE + x] == (draw % 367 ? 0 : SKY_STAR));
+            }
+    }
+    game_close(&other);
+    game_close(&again);
+    game_close(&first);
 }
 
 static void stencils(void) {
-    assert(!builtin_texel(0, texture_ref(TEXTURE_HOUSE, 0)) && !builtin_spray(0, 0));
-    assert(builtin_texel(0, texture_ref(TEXTURE_HOUSE, 19)) == '#' && builtin_spray(1, 0) == 'P');
+    assert(!texture_resolve(demo_textures(), texture_ref(TEXTURE_HOUSE, 0)) && !demo_spray(0, 0));
+    assert(texture_resolve(demo_textures(), texture_ref(TEXTURE_HOUSE, 19)) == '#' &&
+           demo_spray(1, 0) == 'P');
     for (int y = 0; y < HOUSE_H; ++y)
         for (int x = 0; x < HOUSE_W; ++x) {
-            uint8_t ink = builtin_texel(0, texture_ref(TEXTURE_HOUSE, y * HOUSE_W + x));
+            uint8_t ink =
+                texture_resolve(demo_textures(), texture_ref(TEXTURE_HOUSE, y * HOUSE_W + x));
             assert(!ink || texture_color(ink));
         }
     for (int y = 0; y < SPRAY_H; ++y)
         for (int x = 0; x < SPRAY_W; ++x) {
-            uint8_t ink = builtin_spray(x, y);
+            uint8_t ink = demo_spray(x, y);
             assert(!ink || texture_color(ink));
         }
 }
@@ -148,7 +153,7 @@ static void image_ink(void) {
     TextureCatalog *catalog = texture_create();
     assert(catalog);
     for (unsigned i = 0; i <= UINT8_MAX; ++i) {
-        TextureId id = TEXTURE_BUILTINS + 1 + i;
+        TextureId id = TEXTURE_WORLD_LAST + 1 + i;
         const uint8_t pixels[] = {0, 'J', 0, i};
         bool allowed = !i || (i > ARROW_LAST_INK && texture_color(i));
         assert(texture_register(catalog, id, "ink", 2, 2, pixels, sizeof pixels) == allowed);
@@ -164,7 +169,10 @@ static void image_ink(void) {
 
 static void catalog(void) {
     TextureId decoded;
-    TextureCatalog *host = builtin_catalog(0), *client = texture_create();
+    Game game = {0};
+    assert(game_load("demo", GAME_HOST, &game));
+    assert(game_start_world(&game, ROOM_SEED));
+    TextureCatalog *host = game.textures, *client = texture_create();
     assert(host && client && !texture_at(client, 0));
     assert(!texture_find(client, "fir") && texture_find(host, "fir") == TEXTURE_FIR);
     assert(!texture_find(host, "Fir") && !texture_get(host, 0));
@@ -172,9 +180,9 @@ static void catalog(void) {
     assert(!texture_resolve(client, texture_ref(TEXTURE_FIR, 12)));
     uint8_t *data = malloc(TEXTURE_BYTES);
     assert(data);
-    for (TextureId id = 1; id <= TEXTURE_BUILTINS; ++id) {
+    for (TextureId id = 1; id <= TEXTURE_WORLD_LAST; ++id) {
         const Texture *image = texture_get(host, id);
-        assert(image && texture_at(host, id - 1) == image);
+        assert(image);
         assert(texture_find(host, image->name) == id);
         size_t n = texture_encode(image, data, TEXTURE_BYTES);
         assert(n && n == texture_encoded_size(image) && !texture_encode(image, data, n - 1));
@@ -185,19 +193,23 @@ static void catalog(void) {
             Texel ref = texture_ref(id, i);
             assert(texture_id(ref) == id);
             assert(texture_resolve(client, ref) == image->pixels[i]);
-            if (id < TEXTURE_SKY)
-                assert(image->pixels[i] == builtin_texel(0, ref));
         }
         assert(!texture_resolve(client, texture_ref(id, UINT16_MAX)));
     }
     assert(texture_resolve(client, texture_ref(TEXTURE_GRAIN, 0)) == GRAIN_EDGE);
     assert(texture_resolve(client, texture_ref(TEXTURE_GRAIN, 2 * 16 + 2)) == GRAIN_LIGHT);
+    const Texture *robe = texture_get(client, TEXTURE_ROBE);
+    assert(robe && robe->width == 11 && robe->height == 12);
+    assert(!robe->pixels[0] && robe->pixels[2] == '#' && robe->pixels[13] == 'C');
+    assert(robe->pixels[24] == ROBE_GOLD && robe->pixels[29] == 'S');
     const Texture *sun = texture_get(client, TEXTURE_SKY + SKY_COLS + 1);
     assert(sun && sun->width == SKY_TILE && sun->height == SKY_TILE);
     assert(sun->pixels[(SKY_ORIGIN + 160 - SKY_TILE) * SKY_TILE + 429 - SKY_TILE] == SKY_SUN);
-    // All built-ins except the repeating grain scale to the original mask.
-    assert(builtin_prop(sun->id, 1, 1, 2, 2) == texture_ref(sun->id, 180 * SKY_TILE + 180));
-    assert(builtin_prop(TEXTURE_BUILTINS + 1, 1, 1, 2, 2) == texture_ref(TEXTURE_BUILTINS + 1, 3));
+    // Images other than the repeating grain scale to the original mask.
+    assert(texture_prop(demo_textures(), sun->id, 1, 1, 2, 2) ==
+           texture_ref(sun->id, 180 * SKY_TILE + 180));
+    assert(texture_prop(demo_textures(), TEXTURE_WORLD_LAST + 1, 1, 1, 2, 2) ==
+           texture_ref(TEXTURE_WORLD_LAST + 1, 3));
     assert(texture_resolve(client, texture_ref(TEXTURE_FIR, 12)) == 'g');
     assert(texture_resolve(client, texture_ref(TEXTURE_HOUSE, 19)) == '#');
 
@@ -238,11 +250,11 @@ static void catalog(void) {
     assert(texture_resolve(client, texture_ref(id, 3)) == 'W');
     assert(!texture_resolve(client, texture_ref(id, 4)));
     texture_destroy(client);
-    texture_destroy(host);
+    game_close(&game);
     free(data);
 }
 
-// A bad suffix must roll back even a built-in, without retiring its ID
+// A bad suffix must roll back even a fixed slot, without retiring its ID
 // or removing a pre-existing image encountered in the middle of the batch.
 static void batches(void) {
     TextureCatalog *catalog = texture_create();
@@ -294,7 +306,9 @@ static void batches(void) {
 }
 
 static void retirements(void) {
-    TextureCatalog *catalog = builtin_catalog(0);
+    Game game = {0};
+    assert(game_load("demo", GAME_HOST, &game));
+    TextureCatalog *catalog = game.textures;
     assert(catalog);
     const uint8_t ink = 'J';
     assert(texture_register(catalog, 257, "first", 1, 1, &ink, 1));
@@ -304,7 +318,7 @@ static void retirements(void) {
     assert(!texture_decode_retirements(catalog, valid, 0));
     assert(!texture_decode_retirements(catalog, valid, 3));
     const uint8_t invalid[][4] = {
-        {0, 0, 1, 1}, {TEXTURE_HOUSE, 0, 1, 1}, {1, 1, 1, 1}, {255, 255, 1, 1}, {1, 1, 2, 1}};
+        {0, 0, 1, 1}, {TEXTURE_HOUSE, 0, 0, 1}, {1, 1, 1, 1}, {255, 255, 1, 1}, {1, 1, 2, 1}};
     for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
         assert(!texture_decode_retirements(catalog, invalid[i], sizeof invalid[i]));
         assert(texture_revision(catalog) == revision);
@@ -313,7 +327,10 @@ static void retirements(void) {
     assert(texture_decode_retirements(catalog, valid, sizeof valid));
     assert(!texture_find(catalog, "first") && !texture_find(catalog, "last"));
     assert(texture_get(catalog, TEXTURE_HOUSE));
-    texture_destroy(catalog);
+    const uint8_t house[] = {TEXTURE_HOUSE, 0};
+    assert(texture_decode_retirements(catalog, house, sizeof house));
+    assert(!texture_get(catalog, TEXTURE_HOUSE));
+    game_close(&game);
 }
 
 static void limits(void) {
@@ -381,17 +398,20 @@ static void collisions(void) {
 // delayed references to an earlier scene must never pick up its replacement.
 static void scenes(void) {
     enum { ACTIVE = 2000 };
-    TextureCatalog *catalog = builtin_catalog(0);
+    Game game = {0};
+    assert(game_load("demo", GAME_HOST, &game));
+    assert(game_start_world(&game, ROOM_SEED));
+    TextureCatalog *catalog = game.textures;
     assert(catalog);
     const Texture *house = texture_get(catalog, TEXTURE_HOUSE);
-    assert(house && !texture_retire(catalog, TEXTURE_HOUSE));
+    assert(house);
     assert(!texture_retire(catalog, 0) && !texture_retire(catalog, UINT16_MAX));
-    for (int id = TEXTURE_BUILTINS + 1; id <= UINT16_MAX; ++id) {
-        int slot = (id - TEXTURE_BUILTINS - 1) % ACTIVE;
+    for (int id = TEXTURE_WORLD_LAST + 1; id <= UINT16_MAX; ++id) {
+        int slot = (id - TEXTURE_WORLD_LAST - 1) % ACTIVE;
         char name[TEXTURE_NAME + 1];
         snprintf(name, sizeof name, "scene-%d", slot);
         const uint8_t ink = id % 3 ? 'J' : 'P';
-        if (id > TEXTURE_BUILTINS + ACTIVE) {
+        if (id > TEXTURE_WORLD_LAST + ACTIVE) {
             TextureId old = id - ACTIVE;
             assert(texture_find(catalog, name) == old);
             assert(!texture_register(catalog, id, name, 1, 1, &ink, 1));
@@ -402,23 +422,25 @@ static void scenes(void) {
         assert(texture_register(catalog, id, name, 1, 1, &ink, 1));
         assert(texture_find(catalog, name) == id);
         assert(texture_resolve(catalog, texture_ref(id, 0)) == ink);
-        if (id > TEXTURE_BUILTINS + ACTIVE)
+        if (id > TEXTURE_WORLD_LAST + ACTIVE)
             assert(!texture_resolve(catalog, texture_ref(id - ACTIVE, 0)));
     }
-    for (int i = 0; i < TEXTURE_BUILTINS + ACTIVE; ++i) {
+    for (int i = 0; i < TEXTURE_WORLD_LAST + ACTIVE; ++i) {
         const Texture *image = texture_at(catalog, i);
         assert(image && texture_get(catalog, image->id) == image);
         assert(texture_find(catalog, image->name) == image->id);
     }
-    assert(!texture_at(catalog, TEXTURE_BUILTINS + ACTIVE));
+    assert(!texture_at(catalog, TEXTURE_WORLD_LAST + ACTIVE));
     for (int id = UINT16_MAX; id > UINT16_MAX - ACTIVE; --id)
         assert(texture_retire(catalog, id));
-    assert(!texture_at(catalog, TEXTURE_BUILTINS));
+    assert(!texture_at(catalog, TEXTURE_WORLD_LAST));
     assert(texture_get(catalog, TEXTURE_HOUSE) == house);
-    texture_destroy(catalog);
+    assert(!texture_next_id(catalog));
+    game_close(&game);
 }
 
 int main(void) {
+    generated_images();
     sparse_ids();
     image_ink();
     catalog();
@@ -427,11 +449,9 @@ int main(void) {
     limits();
     collisions();
     scenes();
-    ridge();
     flash();
     splatter();
     shifted_splatter();
-    generated_images();
     stencils();
     return 0;
 }

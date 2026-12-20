@@ -10,7 +10,9 @@
 // Indexed pixel art. Zero means use the material's normal color.
 enum { HOUSE_W = 56, HOUSE_H = 48, SPRAY_W = 13, SPRAY_H = 11, BOMB_SIZE = 11 };
 enum { GRAIN_EDGE = 128, GRAIN_LIGHT, GRAIN_DARK, GRAIN_GOLD };
-enum { SKY_STAR = GRAIN_GOLD + 1, SKY_SUN, SKY_HILL, SKY_LAYERS = 5 };
+enum { SKY_STAR = GRAIN_GOLD + 1, SKY_SUN, SKY_HILL };
+enum { ROBE_PURPLE = SKY_HILL + 5, ROBE_GOLD, ROBE_WHITE };
+enum { FLASH_DARK = ROBE_WHITE + 1, FLASH_SMOKE, FLASH_RED, FLASH_ORANGE, FLASH_GOLD, FLASH_WHITE };
 // The parallax backdrop is tiled in row-major order. Zero shows the sky
 // gradient. The top tile row also repeats above the panorama.
 enum {
@@ -23,11 +25,9 @@ enum {
     SKY_ORIGIN = 288
 };
 enum { LOADING_INK = 1 }; // Snapshot only. Never stored on a painted wall.
-// Reserved for the transient color plane. Sample offsets within FLASH_RADIUS
-// for ages 0..FLASH_TICKS-1. Zero leaves the underlying art visible.
-enum { FLASH_DARK = 2, FLASH_SMOKE, FLASH_RED, FLASH_ORANGE, FLASH_GOLD, FLASH_WHITE };
+// Reserved for the transient color plane.
 enum {
-    ARROW_FEATHER = FLASH_WHITE + 1,
+    ARROW_FEATHER = LOADING_INK + 1,
     ARROW_SHAFT,
     ARROW_EDGE,
     ARROW_POINT,
@@ -37,8 +37,13 @@ enum {
     ARROW_H = 3,
     ARROW_TIP = ARROW_W + ARROW_W - 1
 };
-enum { FLASH_RADIUS = 48, FLASH_TICKS = 30, FLASH_HOLD = 2 };
-uint8_t texture_flash(uint64_t seed, int x, int y, int age);
+enum {
+    FLASH_RADIUS = 48,
+    FLASH_SIDE = 2 * FLASH_RADIUS + 1,
+    FLASH_TICKS = 30,
+    FLASH_HOLD = 2,
+    FLASH_CELS = FLASH_TICKS / FLASH_HOLD
+};
 enum { BLOOD_INK = 'K', BLOOD_EDGE = 'k' };
 enum {
     STAIN_RADIUS = 3,
@@ -94,6 +99,7 @@ static inline unsigned texture_next_word(const TextureSet *set, unsigned start) 
     return TEXTURE_WORDS;
 }
 
+// Fixed slots used by the world and viewer. Games supply the images.
 enum {
     TEXTURE_GRAIN = 1,
     TEXTURE_BARREL,
@@ -103,10 +109,17 @@ enum {
     TEXTURE_HOUSE,
     TEXTURE_SPRAY,
     TEXTURE_SKY,
-    TEXTURE_BUILTINS = TEXTURE_SKY + SKY_TILES - 1
+    TEXTURE_SKY_LAST = TEXTURE_SKY + SKY_TILES - 1,
+    TEXTURE_ROBE,
+    TEXTURE_FLASH,
+    TEXTURE_WORLD_LAST = TEXTURE_FLASH + FLASH_CELS - 1
 };
 
-// A snapshot stores either inline ink (0..255) or an image ID and the
+// Short-lived overlay pixels travel inline with the view so the first blast
+// is visible even when an image transfer would arrive after the frame expires.
+enum { OVERLAY_INK = 1 << 8 };
+
+// A snapshot stores either inline ink (optionally flagged) or an image ID and the
 // row-major source pixel. Neither depends on whether the image has arrived.
 typedef uint32_t Texel;
 static inline Texel texture_ref(TextureId id, uint16_t offset) {
@@ -118,7 +131,7 @@ static inline TextureId texture_id(Texel texel) {
 }
 
 enum {
-    TEXTURE_LIMIT = 4096, // Simultaneously resident images, including built-ins.
+    TEXTURE_LIMIT = 4096, // Simultaneously resident images.
     TEXTURE_NAME = 63,    // Bytes excluding the terminator.
     TEXTURE_PIXELS = 65536,
     TEXTURE_BYTES = 7 + TEXTURE_NAME + TEXTURE_PIXELS
@@ -141,10 +154,14 @@ void texture_destroy(TextureCatalog *catalog);
 // False leaves the catalog unchanged.
 bool texture_register(TextureCatalog *catalog, TextureId id, const char *name, uint16_t width,
                       uint16_t height, const uint8_t *pixels, size_t count);
-// Retire a runtime image once its scene has released all references. Free
+// Retire an image once its scene has released all references. Free
 // its name and pixels immediately. Stale references resolve to bare material.
-// False for a built-in, zero or absent ID. Call between draws and network pumps.
+// False for zero or an absent ID. Call between draws and network pumps.
 bool texture_retire(TextureCatalog *catalog, TextureId id);
+// Next unused ID outside the fixed slots, or zero when exhausted.
+// The ID remains available until registered.
+TextureId texture_next_id(TextureCatalog *catalog);
+size_t texture_count(const TextureCatalog *catalog);
 // Borrow the live and permanently retired ID sets until catalog destruction.
 const TextureSet *texture_live(const TextureCatalog *catalog);
 const TextureSet *texture_retired(const TextureCatalog *catalog);
@@ -166,6 +183,16 @@ static inline uint16_t texture_offset(int src_w, int src_h, int x, int y, int wi
     return v * src_w + u;
 }
 
+// Sample an image inside the given uncut target bounds.
+static inline uint8_t texture_sample(const Texture *image, int x, int y, int width, int height) {
+    return image->pixels[texture_offset(image->width, image->height, x, y, width, height)];
+}
+
+// Tile grain and scale other images to the uncut prop bounds. For an
+// absent image, preserve the reference with a one-to-one pixel offset.
+Texel texture_prop(const TextureCatalog *catalog, TextureId id, int x, int y, int width,
+                   int height);
+
 // Bytes needed to encode a catalog image, including its header and name.
 static inline size_t texture_encoded_size(const Texture *image) {
     return 7 + image->name_length + (size_t)image->width * image->height;
@@ -180,7 +207,7 @@ size_t texture_encode(const Texture *image, uint8_t *out, size_t capacity);
 size_t texture_decode(TextureCatalog *catalog, const uint8_t *data, size_t size, TextureId *ids,
                       size_t capacity);
 // Retire a nonempty, strictly increasing list of little-endian 16-bit
-// runtime IDs. A malformed list or missing image leaves the catalog intact.
+// IDs. A malformed list or missing image leaves the catalog intact.
 bool texture_decode_retirements(TextureCatalog *catalog, const uint8_t *data, size_t size);
 
 // Return the number of edge pixels around an in-bounds hit, clipped to the

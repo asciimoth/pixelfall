@@ -1,4 +1,5 @@
 #include "checkpoint.h"
+#include "demo.h"
 #include "map.h"
 #include "map_worker.h"
 #include "stream_check.h"
@@ -85,6 +86,7 @@ static void batch(World *w) {
 // Arrivals after a player leaves still complete, in stable order, once.
 static void props(World *w) {
     assert(sim_init_room(w, ROOM_SEED, ON_DEMAND, true));
+    w->textures = demo_textures();
     int y = SURFACE_Y + 300;
     TileSet forecast = {0};
     sim_mark(&forecast, sim_tile(1040, y));
@@ -120,6 +122,7 @@ static void props(World *w) {
 // then keep the missing boat missing after a successful placement and cut.
 static void restore_boat(World *w) {
     assert(sim_init_room(w, ROOM_SEED, ON_DEMAND, true));
+    w->textures = demo_textures();
     int y = SURFACE_Y + 300;
     TileSet forecast = {0};
     sim_mark(&forecast, sim_tile(1040, y));
@@ -130,7 +133,7 @@ static void restore_boat(World *w) {
         size_t size;
         uint8_t *data = checkpoint_encode(w, SIZE_MAX, &size);
         assert(data);
-        World *restored = checkpoint_decode(data, size, w->seeds.game, w->tick, false);
+        World *restored = checkpoint_decode(data, size, w->seeds.game, w->tick, false, w->textures);
         free(data);
         assert(restored);
         sim_mark(&forecast, sim_tile(1008, y));
@@ -165,6 +168,7 @@ static void pyramid(World *w) {
 // footprint before the other half arrives. The live box must win.
 static void occupied_boat(World *w) {
     assert(sim_init_room(w, ROOM_SEED, ON_DEMAND, true));
+    w->textures = demo_textures();
     int y = SURFACE_Y + 300;
     TileSet forecast = {0};
     sim_mark(&forecast, sim_tile(1040, y));

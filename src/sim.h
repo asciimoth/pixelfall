@@ -172,6 +172,9 @@ typedef struct {
     Transfers transfers;     // this tick, excluding movement and timer decrements
     Player players[PLAYERS];
     GameSeeds seeds;
+    // Optional game catalog. Bind after initialization, before the first tick.
+    // Borrow through sim_close. Only the simulation thread reads the catalog.
+    const TextureCatalog *textures;
     uint64_t tick, digest;
     TileInfo tiles[TILES];
     uint64_t tile_hashes[TILES]; // Cached only while state hashing is enabled.

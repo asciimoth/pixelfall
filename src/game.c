@@ -9,6 +9,7 @@
 #include <lauxlib.h>
 #include <lualib.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -173,7 +174,7 @@ static int set_setting(lua_State *L) {
         // The required name is copied only after on_role finishes.
         if (*game->name)
             return luaL_error(L, "game.%s is read-only after startup", key);
-    } else if (!strcmp(key, "on_role") || !strcmp(key, "on_window")) {
+    } else if (!strcmp(key, "on_role") || !strcmp(key, "on_world") || !strcmp(key, "on_window")) {
         if (!lua_isnil(L, 3) && !lua_isfunction(L, 3))
             return luaL_error(L, "game.%s must be a function or nil", key);
     } else {
@@ -202,7 +203,7 @@ static int run_init(lua_State *L) {
     int settings = lua_gettop(L);
     lua_pushcfunction(L, game_log);
     lua_setfield(L, settings, "log");
-    game_helpers_register(L);
+    game_helpers_register(L, game);
 
     lua_newtable(L);
     lua_newtable(L);
@@ -255,6 +256,17 @@ static int run_init(lua_State *L) {
     return 0;
 }
 
+static int run_world(lua_State *L) {
+    const uint64_t *seed = lua_touserdata(L, 1);
+    lua_getglobal(L, "game");
+    lua_getfield(L, -1, "on_world");
+    if (!lua_isnil(L, -1)) {
+        game_helpers_push_seed(L, *seed);
+        lua_call(L, 1, 0);
+    }
+    return 0;
+}
+
 static int run_window(lua_State *L) {
     lua_getglobal(L, "game");
     lua_getfield(L, -1, "on_window");
@@ -265,10 +277,11 @@ static int run_window(lua_State *L) {
 
 // Keep relative paths local to the game during each Lua call. Restore the
 // launch directory before the application opens a recording or replay.
-static int enter_directory(const char *directory) {
+static int enter_directory(const Game *game) {
     int cwd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (cwd < 0 || chdir(directory) != 0) {
-        log_write(LOG_ERROR, "Cannot enter game directory %s: %s", directory, strerror(errno));
+    if (cwd < 0 || fchdir(game->root) != 0) {
+        log_write(LOG_ERROR, "Cannot enter game directory %s: %s", game->directory,
+                  strerror(errno));
         if (cwd >= 0)
             close(cwd);
         return -1;
@@ -284,10 +297,13 @@ static bool restore_directory(int cwd) {
     return ok;
 }
 
-static bool run(Game *game, lua_CFunction call) {
+static bool run_callback(Game *game, lua_CFunction call, void *context) {
+    int cwd = enter_directory(game);
+    if (cwd < 0)
+        return false;
     const char *directory = game->directory;
     lua_State *L = game->lua;
-    bool ok = lua_cpcall(L, call, game) == 0;
+    bool ok = lua_cpcall(L, call, context) == 0;
     if (!ok) {
         Message error = {0};
         if (lua_checkstack(L, 2 * LOG_DEPTH))
@@ -301,47 +317,54 @@ static bool run(Game *game, lua_CFunction call) {
             log_write(LOG_ERROR, "%s/init.lua: %s", directory, detail);
         lua_pop(L, 1);
     }
-    return ok;
+    return restore_directory(cwd) && ok;
 }
 
 bool game_load(const char *directory, GameRole role, Game *game) {
-    int cwd = enter_directory(directory);
-    if (cwd < 0)
+    game->root = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (game->root < 0) {
+        log_write(LOG_ERROR, "Cannot open game directory %s: %s", directory, strerror(errno));
         return false;
+    }
     game->lua = luaL_newstate();
     if (!game->lua) {
         log_write(LOG_ERROR, "Cannot create LuaJIT state");
-        restore_directory(cwd);
+        close(game->root);
         return false;
     }
     game->directory = directory;
     game->role = role;
-    bool ok = run(game, run_init);
-    if (!restore_directory(cwd) || !ok) {
+    game->textures = texture_create();
+    if (!game->textures)
+        log_write(LOG_ERROR, "Cannot create texture catalog");
+    if (!game->textures || !run_callback(game, run_init, game)) {
         game_close(game);
         return false;
     }
     return true;
 }
 
+bool game_start_world(Game *game, uint64_t seed) {
+    return game->role == GAME_HOST && run_callback(game, run_world, &seed);
+}
+
 bool game_bind_window(Game *game, GameSetTitle set_title, void *window) {
-    int cwd = enter_directory(game->directory);
-    if (cwd < 0)
-        return false;
     game->set_title = set_title;
     game->window = window;
-    bool ok = run(game, run_window);
-    return restore_directory(cwd) && ok;
+    return run_callback(game, run_window, NULL);
 }
 
 void game_close(Game *game) {
     if (game->lua) {
         // Lua finalizers can access files and assign settings during lua_close.
         game->set_title = NULL;
-        int cwd = enter_directory(game->directory);
+        int cwd = enter_directory(game);
         lua_close(game->lua);
         if (cwd >= 0)
             restore_directory(cwd);
+        free(game->image_buffer);
+        texture_destroy(game->textures);
+        close(game->root);
         *game = (Game){0};
     }
 }

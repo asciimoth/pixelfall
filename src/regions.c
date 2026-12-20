@@ -25,6 +25,7 @@ typedef struct Page {
 
 typedef struct Regions {
     Route route;
+    const TextureCatalog *textures;
     bool resident;
     RegionObserver observe;
     void *context;
@@ -133,7 +134,7 @@ static bool load(Regions *r, Page *p) {
         return true;
     if (r->observe)
         r->observe(r->context, PAGE_LOAD);
-    World *w = checkpoint_decode(p->cold, p->cold_size, p->seed, 0, false);
+    World *w = checkpoint_decode(p->cold, p->cold_size, p->seed, 0, false, r->textures);
     if (!w)
         return false;
     if (w->digest != p->frozen_digest) {
@@ -172,6 +173,7 @@ static Page *allocate(Regions *r, Position tile, uint64_t seed, bool room) {
     if (!w)
         return NULL;
     if (!room) {
+        w->textures = r->textures;
         // A catch basin below a drain.
         art_reset(&w->wall);
         w->hash_state = true;
@@ -184,6 +186,7 @@ static Page *allocate(Regions *r, Position tile, uint64_t seed, bool room) {
         return p;
     }
     sim_init_station(w, seed_xy(seed, key.x, key.y));
+    w->textures = r->textures;
     for (int x = 0; x < STATION_W; ++x)
         sim_write(w, x, WALKWAY, ROCK);
     for (int x = 260; x < 380; ++x)
@@ -255,6 +258,7 @@ bool regions_open(Session *s, Route route) {
             memset(v->cells, 0, sizeof v->cells);
             memset(&v->overlay, 0, offsetof(RigidOverlay, texel));
         }
+    r->textures = s->world.textures;
     r->route = route;
     for (int i = 0; i < PLAYERS; ++i)
         if (!arrive(s, i, route == SPLIT ? i : 0)) {
@@ -268,6 +272,7 @@ bool regions_open(Session *s, Route route) {
     memset(&s->world, 0, offsetof(World, wall));
     art_reset(&s->world.wall);
     s->world.seeds = seeds;
+    s->world.textures = r->textures;
     s->world.hash_state = true;
     for (int x = 0; x < -2 * BRIDGE_LEFT; ++x)
         sim_write(&s->world, x, WALKWAY, ROCK);

@@ -43,7 +43,7 @@ typedef enum { PUSH, PULL, MASKED } Scene;
 static bool scene(Net *host, Session *s, Net *peers, int first, int side, Scene scene) {
     static const uint8_t inks[] = "#BwbrRoahYGpstlmdvVgSMDWPLXCNfJKk";
     uint8_t pixels[SIDE * SIDE] = {0};
-    if (side < 1 || side > SIDE || first <= TEXTURE_BUILTINS || first > UINT16_MAX - IMAGES + 1)
+    if (side < 1 || side > SIDE || first <= TEXTURE_WORLD_LAST || first > UINT16_MAX - IMAGES + 1)
         return false;
     int count = side * side;
     for (int i = 0; i < IMAGES; ++i) {
@@ -94,17 +94,32 @@ static bool scene(Net *host, Session *s, Net *peers, int first, int side, Scene 
     return true;
 }
 
+static bool open_view(Net *net, Game *game, const char *address, uint16_t port) {
+    if (!game_load("demo", address ? GAME_CLIENT : GAME_HOST, game))
+        return false;
+    if (net_open(net, address, port, false)) {
+        if (net_start(net, game, false, INTERACTIVE))
+            return true;
+        net_close(net);
+    }
+    game_close(game);
+    return false;
+}
+
 int main(void) {
     Session *s = malloc(sizeof *s);
     Net host, peers[VIEWERS];
+    Game game = {0}, clients[VIEWERS] = {0};
     int opened = 0, result = EXIT_FAILURE;
     if (!s || !session_init(s, ROOM_SEED))
         goto done;
-    if (!net_open(&host, "Pixelfall", NULL, 0, false, false, INTERACTIVE, s->world.seeds.art))
+    if (!open_view(&host, &game, NULL, 0))
         goto close_session;
+    if (!game_start_world(&game, s->world.seeds.game))
+        goto close_net;
+    s->world.textures = game.textures;
     for (; opened < VIEWERS; ++opened)
-        if (!net_open(&peers[opened], "Pixelfall", "127.0.0.1", host.host->address.port, false,
-                      false, INTERACTIVE, 0))
+        if (!open_view(&peers[opened], &clients[opened], "127.0.0.1", host.host->address.port))
             goto close_net;
     printf("%d images per scene, %d loopback viewers\n", IMAGES, VIEWERS);
     if (drain(&host, s, peers, TEXTURE_SPRAY, true) && scene(&host, s, peers, 50000, 1, PUSH) &&
@@ -112,11 +127,14 @@ int main(void) {
         scene(&host, s, peers, 56000, SIDE, MASKED))
         result = EXIT_SUCCESS;
 close_net:
-    while (opened)
+    while (opened) {
         net_close(&peers[--opened]);
+        game_close(&clients[opened]);
+    }
     net_close(&host);
 close_session:
     session_close(s);
+    game_close(&game);
 done:
     free(s);
     return result;

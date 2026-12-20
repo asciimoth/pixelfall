@@ -69,8 +69,7 @@ static inline TextureId rigid_mask_id(PropShape shape) {
 // Missing image masks leave the preview empty until delivery.
 static inline bool rigid_footprint(PropShape shape, const Texture *mask, int x, int y) {
     if (rigid_mask_id(shape))
-        return mask && mask->pixels[texture_offset(mask->width, mask->height, x, y,
-                                                   shape.bounds.width, shape.bounds.height)];
+        return mask && texture_sample(mask, x, y, shape.bounds.width, shape.bounds.height);
     if (shape.kind == PROP_BARREL) {
         int inset = rigid_barrel_inset(shape, y);
         return x >= inset && x < shape.bounds.width - inset;
@@ -78,16 +77,14 @@ static inline bool rigid_footprint(PropShape shape, const Texture *mask, int x, 
     return y >= shape.rim || x < shape.rim || x >= shape.bounds.width - shape.rim;
 }
 
-// Authoritative host mask for simulation and map generation.
-bool rigid_filled(PropShape shape, int x, int y);
-
 // Placement checks use the same grid rules in the viewer and the solver.
 // The caller checks overlap with other props separately.
 static inline bool rigid_can_place(PropShape shape, uint8_t cell) {
     return cell == AIR || (shape.background && sim_is_liquid(cell));
 }
 
-// Build a detached map piece, including mask and contents, without a solver.
+// Prepare a detached map piece and its contents without a solver. Image-shaped
+// masks are filled from the world's current catalog during installation.
 // The caller owns it until installation and may discard it with free().
 struct Piece *rigid_make_piece(PropShape shape, uint64_t sample);
 // Consume a prepared piece, including on conflict or failure. Finish the
@@ -127,8 +124,8 @@ RigidStats rigid_stats(const World *w);
 void rigid_accumulate(const World *w, RigidProfile *profile);
 // Index in ascending stable ID order. Returns false for an absent piece.
 bool rigid_piece(const World *w, int index, PieceInfo *info);
-// Change only the image of a live piece. Generated images have one pixel per
-// original mask cell. Fragments inherit the image and keep their local paint.
+// Change only the image of a live piece. Images scale to the uncut bounds.
+// Fragments inherit the image and keep their local paint.
 // False for a missing piece or the reserved zero texture ID.
 bool rigid_set_texture(World *w, unsigned piece_id, TextureId texture);
 // Live paint override bytes. Excludes the image catalog, metadata and views.

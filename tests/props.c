@@ -1,5 +1,5 @@
 #include "stream_check.h"
-#include "builtin.h"
+#include "demo.h"
 #include "checkpoint.h"
 #include "rigid.h"
 #include "session.h"
@@ -19,7 +19,7 @@ static const Snapshot *step(Session *host, TestStream *peer, FILE *file, Input i
 static void verify_replay(Session *host, FILE *file) {
     Session *replay = malloc(sizeof *replay);
     assert(replay);
-    assert(session_init(replay, ROOM_SEED));
+    demo_session(replay, ROOM_SEED);
     World *w = &host->world;
     assert(session_finish(file));
     rewind(file);
@@ -45,7 +45,7 @@ static void verify_replay(Session *host, FILE *file) {
 
 static void play(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    assert(session_init(host, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
@@ -115,7 +115,7 @@ static void play(Session *host, TestStream *peer) {
 // nor a retry should turn a held grab into a release or repeat the action.
 static void retry_while_holding(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    assert(session_init(host, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     step(host, peer, file, (Input){320, 30, SPAWN_BEAM, 8, 1, 0});
@@ -149,7 +149,7 @@ static Input player_grab(const Snapshot *v, int target, unsigned action) {
 
 static void grab_players(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    assert(session_init(host, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     assert(session_input(host, 1, (Input){.tool = TOGGLE_FLIGHT, .radius = 1, .action = 1}));
@@ -170,7 +170,8 @@ static void grab_players(Session *host, TestStream *peer) {
     size_t size;
     uint8_t *data = session_checkpoint(host, &size);
     assert(data);
-    World *restored = checkpoint_decode(data, size, ROOM_SEED, v->frame.tick, true);
+    World *restored =
+        checkpoint_decode(data, size, ROOM_SEED, v->frame.tick, true, host->world.textures);
     free(data);
     assert(restored && rigid_grip(restored, 0).player == 2);
 
@@ -200,7 +201,7 @@ static void grab_players(Session *host, TestStream *peer) {
 
 static void kick_replay(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    assert(session_init(host, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     step(host, peer, file,
@@ -242,7 +243,7 @@ static void kick_replay(Session *host, TestStream *peer) {
 }
 
 static void release(Session *s) {
-    assert(session_init(s, ROOM_SEED));
+    demo_session(s, ROOM_SEED);
     assert(session_beam(s));
     Input grab = {531, SURFACE_Y + 32, GRAB, 1, 1, 0};
     assert(session_input(s, 0, grab) && session_seal(s));
@@ -263,16 +264,16 @@ static void release(Session *s) {
 
 static void spray(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    assert(session_init(host, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
     // The bottom of the stencil crosses from a resting beam onto its stone shelf.
     step(host, peer, file, (Input){430, SURFACE_Y + 222, SPAWN_BEAM, 8, 1, 0});
     const Snapshot *v = step(host, peer, file, (Input){454, SURFACE_Y + 222, SPRAY, 1, 2, 0});
-    uint8_t center = builtin_spray(SPRAY_W / 2, SPRAY_H / 2);
+    uint8_t center = demo_spray(SPRAY_W / 2, SPRAY_H / 2);
     assert(snapshot_ink(v, 454, SURFACE_Y + 222) == center);
-    assert(snapshot_ink(v, 454, SURFACE_Y + 226) == builtin_spray(6, 9));
+    assert(snapshot_ink(v, 454, SURFACE_Y + 226) == demo_spray(6, 9));
     assert(rigid_at(w, 454, SURFACE_Y + 222) == WOOD && sim_at(w, 454, SURFACE_Y + 226) == ROCK);
 
     // Pick the painted point, split off the shorter end and move it.
@@ -287,7 +288,7 @@ static void spray(Session *host, TestStream *peer) {
 
 static void paint_stroke(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    assert(session_init(host, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
@@ -317,7 +318,7 @@ static void paint_stroke(Session *host, TestStream *peer) {
 
 static void fell_fir(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    assert(session_init(host, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
@@ -359,7 +360,7 @@ static void fell_fir(Session *host, TestStream *peer) {
 
 static void barrel(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    assert(session_init(host, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
@@ -371,11 +372,11 @@ static void barrel(Session *host, TestStream *peer) {
     PropShape shape = rigid_shape(in);
     PropRect b = shape.bounds;
     assert(b.width == 9 && b.height == 11);
-    assert(!rigid_filled(shape, 0, 0) && rigid_filled(shape, 0, 5));
+    assert(!rigid_footprint(shape, NULL, 0, 0) && rigid_footprint(shape, NULL, 0, 5));
     for (int y = 0; y < b.height; ++y)
         for (int x = 0; x < b.width; ++x) {
             int col = b.x + x, row = b.y + y;
-            bool solid = rigid_filled(shape, x, y);
+            bool solid = rigid_footprint(shape, NULL, x, y);
             assert(rigid_at(w, col, row) == (solid ? WOOD : AIR));
             uint8_t texel = snapshot_ink(v, col, row);
             assert((texture_color(texel) != 0) == solid);
@@ -395,7 +396,7 @@ static void barrel(Session *host, TestStream *peer) {
 
 static void boat(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    assert(session_init(host, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
@@ -425,7 +426,7 @@ static void boat(Session *host, TestStream *peer) {
 
 static void background(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
-    assert(session_init(host, ROOM_SEED));
+    demo_session(host, ROOM_SEED);
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
@@ -478,6 +479,7 @@ static void growth(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
     // Use the bare terrain so the world-wide brush cannot add map props to the ID test.
     assert(session_init_room(host, ROOM_SEED, false, RESIDENT, true));
+    host->world.textures = demo_textures();
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;

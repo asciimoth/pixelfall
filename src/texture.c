@@ -23,52 +23,9 @@ const uint32_t texture_palette[256] = {
     [GRAIN_LIGHT] = 0xffdf96,   [GRAIN_DARK] = 0xc76a39,   [GRAIN_GOLD] = 0xe68a48,
     [SKY_STAR] = 0xd4c4db,      [SKY_SUN] = 0xffdfa1,      [SKY_HILL] = 0x655479,
     [SKY_HILL + 1] = 0x3e4266,  [SKY_HILL + 2] = 0x222e50, [SKY_HILL + 3] = 0x18213b,
-    [SKY_HILL + 4] = 0x11192c,
+    [SKY_HILL + 4] = 0x11192c,  [ROBE_PURPLE] = 0x814598,  [ROBE_GOLD] = 0xffbd52,
+    [ROBE_WHITE] = 0xffffd9,
 };
-
-uint8_t texture_flash(uint64_t seed, int x, int y, int age) {
-    // Hold each cel for two ticks. A bright core breaks into a ring of
-    // individually cooling puffs, leaving the crater visible through the gaps.
-    int t = age / FLASH_HOLD, d2 = x * x + y * y;
-    unsigned noise = seed_xy(seed, (x + FLASH_RADIUS) / 2, (y + FLASH_RADIUS) / 2);
-    int edge = d2 + (int)(noise % 85) - 42;
-    int radius = t < 3 ? 11 + 6 * t : 35 - 4 * t;
-    if (radius > 0 && edge < radius * radius)
-        return edge < radius * radius / 2 && t < 5 ? FLASH_WHITE
-               : t < 6                             ? FLASH_GOLD
-                                                   : FLASH_ORANGE;
-    int wave = 15 + t * 4;
-    if (t < 8 && d2 >= wave * wave && d2 < (wave + 2) * (wave + 2) && noise % 8 >= (unsigned)t)
-        return t < 4 ? FLASH_WHITE : FLASH_GOLD;
-
-    static const int rays[][2] = {{10, 0},  {9, 4},  {7, 7},   {4, 9},   {0, 10},  {-4, 9},
-                                  {-7, 7},  {-9, 4}, {-10, 0}, {-9, -4}, {-7, -7}, {-4, -9},
-                                  {0, -10}, {4, -9}, {7, -7},  {9, -4}};
-    uint8_t ink = 0;
-    for (int i = 0; i < 16; ++i) {
-        int a = rays[i][0], b = rays[i][1];
-        int along = (a * x + b * y) / 10, across = (a * y - b * x) / 10;
-        int reach = 10 + 5 * t + i * 7 % 11;
-        if (t < 8 && along > reach - 12 && along <= reach && across * across <= (reach - along) / 4)
-            return t < 3 ? FLASH_WHITE : FLASH_GOLD;
-        int phase = t + (i * 7 % 5);
-        int r = (t < 3 ? 4 + 3 * t : 15 - phase) + (i % 3);
-        if (r <= 0)
-            continue;
-        int distance = (t < 4 ? 7 + t * 4 : 21 + t / 2) + i * 3 % 7;
-        int u = x - a * distance / 10, v = y - b * distance / 10 + t * t / 16;
-        int q = u * u + v * v + (int)(noise % 13) - 6;
-        if (q >= r * r)
-            continue;
-        bool hot = q * 2 < r * r;
-        uint8_t color = phase < 7    ? (hot ? FLASH_GOLD : FLASH_ORANGE)
-                        : phase < 11 ? (hot ? FLASH_ORANGE : FLASH_RED)
-                                     : (hot ? FLASH_SMOKE : FLASH_DARK);
-        if (color > ink)
-            ink = color;
-    }
-    return ink;
-}
 
 int texture_splatter(uint64_t seed, Origin origin, int x, int y, int width, int height,
                      StainPixel pixels[STAIN_PIXELS]) {
@@ -102,13 +59,37 @@ struct TextureCatalog {
     uint16_t by_name[TEXTURE_LIMIT];
     NameEntry entries[TEXTURE_LIMIT + 1];
     uint16_t count;
-    unsigned revision;
+    unsigned revision, next_id;
     TextureSet live, retired;
     bool allowed[256]; // Image ink, including transparent pixels.
 };
 
+size_t texture_count(const TextureCatalog *catalog) {
+    return catalog->count;
+}
+
+TextureId texture_next_id(TextureCatalog *catalog) {
+    while (catalog->next_id <= UINT16_MAX) {
+        TextureId id = catalog->next_id;
+        if (!texture_get(catalog, id) && !texture_marked(&catalog->retired, id))
+            return id;
+        ++catalog->next_id;
+    }
+    return 0;
+}
+
+Texel texture_prop(const TextureCatalog *catalog, TextureId id, int x, int y, int width,
+                   int height) {
+    const Texture *image = texture_get(catalog, id);
+    if (!image)
+        return texture_ref(id, y * width + x);
+    if (id == TEXTURE_GRAIN)
+        return texture_ref(id, x % image->width + y % image->height * image->width);
+    return texture_ref(id, texture_offset(image->width, image->height, x, y, width, height));
+}
+
 const Texture *texture_get(const TextureCatalog *catalog, TextureId id) {
-    return catalog->by_id[id];
+    return catalog ? catalog->by_id[id] : NULL;
 }
 
 const Texture *texture_at(const TextureCatalog *catalog, size_t index) {
@@ -140,7 +121,7 @@ TextureId texture_find(const TextureCatalog *catalog, const char *name) {
 uint8_t texture_resolve(const TextureCatalog *catalog, Texel texel) {
     TextureId id = texture_id(texel);
     if (!id)
-        return texel <= UINT8_MAX ? texel : 0;
+        return texel <= UINT8_MAX || texture_is_paint(texel ^ OVERLAY_INK) ? (uint8_t)texel : 0;
     const Texture *image = texture_get(catalog, id);
     unsigned offset = (uint16_t)texel;
     return image && offset < (unsigned)image->width * image->height ? image->pixels[offset] : 0;
@@ -204,7 +185,7 @@ static void remove_image(TextureCatalog *catalog, TextureId id) {
 }
 
 bool texture_retire(TextureCatalog *catalog, TextureId id) {
-    if (id <= TEXTURE_BUILTINS || !texture_get(catalog, id))
+    if (!texture_get(catalog, id))
         return false;
     remove_image(catalog, id);
     texture_mark(&catalog->retired, id);
@@ -228,9 +209,11 @@ TextureCatalog *texture_create(void) {
     TextureCatalog *catalog = calloc(1, sizeof *catalog);
     // Use one lookup per pixel even when transparent and painted pixels
     // alternate unpredictably. Derive the table from the drawing palette.
-    if (catalog)
+    if (catalog) {
+        catalog->next_id = TEXTURE_WORLD_LAST + 1;
         for (unsigned i = 0; i <= UINT8_MAX; ++i)
             catalog->allowed[i] = !i || texture_is_paint(i);
+    }
     return catalog;
 }
 
@@ -308,7 +291,7 @@ bool texture_decode_retirements(TextureCatalog *catalog, const uint8_t *data, si
     if (!size || size > 2 * TEXTURE_LIMIT || size % 2)
         return false;
     // Strict ordering also rules out duplicates before the first removal.
-    TextureId previous = TEXTURE_BUILTINS;
+    TextureId previous = 0;
     for (size_t i = 0; i < size; i += 2) {
         TextureId id = frame_get(data + i, 2);
         if (id <= previous || !texture_get(catalog, id))

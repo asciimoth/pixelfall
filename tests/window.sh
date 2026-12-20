@@ -114,9 +114,11 @@ wait_for_frame "$pid" "$window" build/hover.png '
     p{634,436}.g > 0.95 && p{644,436}.g > 0.95'
 host_dy=$room_dy
 
-# Start another flagless viewer after the host edit. Check the snapshot, then
-# send an edit back and check the final view tick after the host ends the session.
-"$1" demo >build/join.log 2>&1 &
+# Give the joining viewer only the startup script. The sky, player robe
+# and all other images must come from the host.
+mkdir -p build/window-client
+cp demo/init.lua build/window-client/
+"$1" build/window-client >build/join.log 2>&1 &
 peer=$!
 joined=$(demo_window "$peer" client)
 xdotool windowfocus "$joined"
