@@ -1,20 +1,19 @@
 # pixelfall
 ## Architecture for a shared, destructible pixel world
 
-**Decision record · 18 December 2026 · Experimental C17 engine · 2–5 players on a trusted LAN**
+**Decision record · 18 December 2026 · Work-in-progress C17 game engine · 2–5 players on a trusted LAN**
 
 The host simulates all active areas once at 60 Hz and sends each viewer a
 [local view](#streaming-a-local-view). All network games use this protocol,
-including automatic loopback sharing and scripted traces. Only the host and
-file replay consume sealed command frames. Full-world client simulation,
-frame backfill and network checkpoint recovery have been retired.
+including automatic loopback sharing and scripted traces. The host can record
+sealed command frames for deterministic file replay.
 
 The first playable test is a room with a water tank, burning supports and a cuttable beam. Two people work on it at once. Both must see the beam split, the same fragments fall, the same water escape and the same exit open. Then put all five players in separate rooms, keep every room busy, and bring everyone back together. This second test determines whether the architecture survives.
 
-**Main risk.** Busy, overlapping views can cost more bandwidth than the
-original command protocol. Measure encoding time, queue age, retransmission
-and visible latency on the intended LAN. The host must sustain the union of
-active areas while preparing up to four independent streams.
+**Main risk.** Busy, overlapping views increase bandwidth and encoding work.
+Measure encoding time, queue age, retransmission and visible latency on the
+intended LAN. The host must sustain the union of active areas while preparing
+up to four independent streams.
 
 **Assumptions to verify.** One of five players hosts, identical executable and content at first, 60 simulation ticks/s, approximately 640 × 384 visible cells, and finite activity around players. A distant, unattended region can eventually freeze with its contents saved. The design handles simultaneous activity at opposite ends of a world. Unbounded real-time simulation of every abandoned region would require a different resource budget. All timing and capacity targets below are proposed experiments.
 
@@ -77,7 +76,7 @@ Two later changes are especially useful. [PR 507](https://github.com/IntQuant/no
 |---|---|---|---|
 | Host sends visible state and deltas | Area changed, update rate, client count and entropy | Fire, water and debris move at once. Bursts arrive precisely when the deadline is tightest. | **Current network protocol.** Bound each client cache and the number of queued views. |
 | Every peer waits for every input | Small input stream, slowest peer’s delivery time | One missing packet stalls everyone. | Centralize final input selection. |
-| **Host seals commands, peers replay** | Inputs, external decisions, sum of active CPU work on each peer | A slow client falls behind. Any nondeterministic branch can spread. | Retired for networking. Kept as the local replay model. |
+| **Host seals commands, peers replay** | Inputs, external decisions, sum of active CPU work on each peer | A slow client falls behind. Any nondeterministic branch can spread. | Use sealed commands for local replay. |
 | Predict and roll back the whole world | Dirty history, rollback depth and mistake frequency | A correction during collapse pays for multiple expensive ticks and solver restores. | Defer until real LAN latency measurements justify it. |
 | Peers own nearby areas | Ownership transitions, boundaries, shared contacts | Two players meet as a body spans regions. The engine must reconcile histories. | Avoid multiplayer ownership transfer. |
 
@@ -903,50 +902,36 @@ supported beam at tick 120 and saves again in mid-collapse at tick 145 with
 droplets in flight and pending oil blasts. It compares at least 5,000 ticks
 after each restore, including a later removal under the stack. The trusted
 local save pairs the engine state with a Box2D snapshot. Restoring in place
-preserves handles and solver history. A late join uses the
-[Box2D snapshot API](https://box2d.org/documentation/recording.html#snapshot)
-to create a separate world on the joining client. Rebuilding from poses would
-lose warm-start impulses, contacts and sleeping islands. A synchronized reset
-would also change the simulation for existing players. Transferring the current
-state keeps the result independent of when someone joins and avoids saving
-the entire session. Recording version 3 identifies the beam scene and uses the
-same frame records as version 2.
+preserves handles and solver history, including warm-start impulses, contacts
+and sleeping islands. A late join receives a compressed local view at the
+host's current tick. The replay header identifies the recorded scene.
 
-**Local results.** With rules revision 19 and `-O2 -g`, the same
+**Local results.** In one build with `-O2 -g`, the same
 `build/test-rigid` binary pinned with `taskset -c 6` and `taskset -c 14`
-produced continuation trace `0x600871cae8388adc` on both cores. The 360-tick
-beam test logged 771 collider builds and final digest `0xc6be40a083231789`.
+produced matching continuation traces. The 360-tick beam test logged 771
+collider builds.
 
-The revision 19 headless `--beam-test` recording on CPU 4 matched playback
+The headless `--beam-test` recording on CPU 4 matched playback
 through tick 108,000. Playback started on CPU 12 and finished on CPU 6 of
-the same machine. The rolling trace was `6a8b818b93365444` and the final
-digest was `2e83d1839bbe9213`. All 14 ejected units landed. Both runs logged
-three spill searches and 813 collider builds.
-
-Before the surface splash changes, a headless recording on CPU 6 replayed on CPU 14
-through tick 108,000 with trace `7fb6f350159e4c8e` and final digest
-`01b6a95a4b889097`. A 30-minute ENet loopback run with the same executable
-on CPUs 4 and 12 matched both values with zero gap repairs and zero missed
-deadlines reported. Its 56,160,029-byte capture matched the headless recording
-byte for byte. The script runs the interaction once, then lets the scene
-settle. Physical two-machine qualification is still open.
+the same machine. All 14 ejected units landed. Both runs logged three spill
+searches and 813 collider builds. The script runs the interaction once, then
+lets the scene settle. Physical two-machine qualification is still open.
 
 #### Current wire contract
 
-Protocol 24 uses [streamed local views](#streaming-a-local-view). ENet
+The wire protocol uses [streamed local views](#streaming-a-local-view). ENet
 connections scope slot identity and action counters. Both endpoints must agree
 on the script. Interactive rooms accept an ordinary viewer even when the host
 starts with a beam. Read-only scripts own their controls on the host. Viewers
 send no samples and receive zero action acknowledgments. Disconnecting a viewer
 leaves all scripted actions intact.
 
-**Local checkpoints.** Page storage and solver continuation tests still use
+**Local checkpoints.** Page storage and solver continuation tests use
 the checkpoint codec. It stores grid and wall rows, the completed frame,
 players, activity, transfer ledger, rigid masks, grip anchors, airborne
 particles, textures and the solver image. Check the checksum and digest,
 rebuild caches and verify solver references in a separate world before
-publishing. Solver images require the same build. The network never transfers
-these checkpoints.
+publishing. Solver images require the same build.
 
 Each 11-byte player record contains 16-bit x and y, two 16-bit velocity
 components biased by 342, 16-bit damage and one byte of flags.
@@ -1045,19 +1030,17 @@ can cause a visible correction.
 
 **Measured application downlink.** Run `make bench-stream`. One 360-tick
 simulation has two players breaking the beam and one hovering over the dunes.
-Measure compressed view messages per remote player. The command row below
-comes from the retired protocol on the same ticks. The interval sweep also
+Measure compressed view messages per remote player. The interval sweep also
 sends early on a newly accepted action and forces the last tick. The table
 excludes initial views, ENet headers, acknowledgments, retransmissions and
 uplink. Measurements used GCC 16.2.0, `-O2 -g`, Zstandard 1.5.7 and an
 i7-12800H. Rates are decimal kbit/s.
 
-| Protocol | Beam peer | Dunes peer |
+| View update rate | Beam peer | Dunes peer |
 |---|---:|---:|
-| Commands at 60 Hz | 46.7 | 46.7 |
-| Stream at 60 Hz | 362.6 | 20.8 |
-| Stream at 30 Hz (playable) | 208.5 | 10.4 |
-| Stream at 15 Hz | 134.3 | 5.2 |
+| 60 Hz | 362.6 | 20.8 |
+| 30 Hz (playable) | 208.5 | 10.4 |
+| 15 Hz | 134.3 | 5.2 |
 
 The initial views were 3,068 and 3,608 bytes. The largest live 30 Hz beam
 update was 2,361 bytes. On the same beam trace at 30 Hz, plain XOR with
@@ -1065,9 +1048,7 @@ level 1 used 291.1 kbit/s. Predicting fire and smoke reduced it to 238.2
 kbit/s. Level 8 reduced it further to 208.5 kbit/s at the cost of extra
 encoding work. On this build the client cache and decode buffer
 each use about 2.16 MiB, excluding ENet, compression and rendering. The host
-also holds a cache per peer. This trace favors commands for busy overlapping
-views. Try [isolated regional replay](#escape-route-b--regional-replication)
-where dependencies permit it.
+also holds a cache per peer.
 
 **Local checks.** With a headless demo host and four streaming demo clients
 on loopback, one client paused for two seconds. All four reached tick 450
@@ -1085,7 +1066,7 @@ time was 38.1 ms and p95 was 40.6 ms. This excludes the input sampling
 wait, drawing and display latency. Measure visible corrections and actual
 Wi-Fi traffic on the intended machines.
 
-Protocol 24 sends signed 32-bit cell positions for input. Each streamed
+Input messages carry signed 32-bit cell positions. Each streamed
 view includes its signed, tile-aligned origin. The actor and tile payloads
 use local coordinates. Both endpoints discard the old delta baseline when
 the origin changes. Camera easing, parallax and queued tools stay in world
@@ -1388,32 +1369,20 @@ page buffers occupied 3.15 MB with row encoding and 61.88 MB with full
 grids. These are the sums of the allocations' usable sizes, excluding active
 worlds and scratch space.
 
-The following headless run used the retired command protocol and predates the wider default world. Its station
-arrays held 10 × 6 tiles. The current trace keeps those logical bounds
-inside the larger world arrays. The run used the i7-12800H's eight efficiency cores
-(`taskset -c 12-19 make bench-regions test-regions`), GCC 16.2.0,
-`-O2 -g`, serial Box2D 3.2.0 and seed 57017. Times are milliseconds for
-one tick, including frame application, simulation, hashing, local view
-extraction and host broadcast when applicable. The network rows report
-the process with the highest p99 of five on loopback. Rendering, socket
-polling between ticks and packet transit are separate.
+This headless CPU measurement used 10 × 6 tile station arrays, the i7-12800H's
+eight efficiency cores (`taskset -c 12-19`), GCC 16.2.0, `-O2 -g`, serial
+Box2D 3.2.0 and seed 57017. Times are milliseconds per tick and include frame
+application, simulation, hashing and local view extraction.
 
 | Workload | Ticks | p50 | p95 | p99 | Maximum |
 |---|---:|---:|---:|---:|---:|
 | Shared, one process | 840 | 0.756 | 1.207 | 1.258 | 2.225 |
 | Split, one process | 840 | 3.655 | 5.226 | 5.475 | 8.898 |
-| Split, five processes | 840 | 4.729 | 6.020 | 6.373 | 9.398 |
-| Travel, five processes with one delayed load | 1,092 | 4.583 | 6.931 | 7.573 | 108.137 |
 
-All replicas agreed through split digest `11a04510509d257c` and travel
-digest `d572a738b84bcce4`. Travel transferred 8,095 units through drains,
-ejected and landed 20 drops, stored 14 pages and loaded six. The host
-spent 1,092,578 µs across 1,010 unattended room steps, including the fires
-and their interacting contents. The 100 ms injected load shows up in
-the delayed peer's maximum. The local p99 stayed under 12 ms with one
-worker, so the parallel scheduling experiment remains conditional. These
-measurements cover one machine. Repeat on the intended hardware for LAN
-qualification.
+The local p99 stayed under 12 ms with one worker, so the parallel scheduling
+experiment remains conditional. Run `make bench-regions` and `make test-regions`
+to measure streamed views over loopback. Repeat on the intended hardware for
+LAN qualification.
 
 
 ## 7. Wire protocol, playout and recovery
@@ -1451,8 +1420,7 @@ and tool poses with the host at that same tick. A viewer has no global hash.
 
 ## 8. Failure modes and alternatives
 
-The following alternatives were considered during the full-replica experiment.
-They are design notes for future comparisons.
+These design alternatives cover failure modes in command-based replication.
 
 | Failed experiment | First action | Larger change only if required |
 |---|---|---|

@@ -1,8 +1,11 @@
 # pixelfall
 
-Explore a shared world through a 640 × 384 window. Head east from the starting
-tank, cross the lake and sand quarry, then follow the marsh walkway to the
-cistern. Cut the wooden plug under the cistern to flood the dunes.
+Pixelfall is a work-in-progress C17 game engine for shared, destructible pixel
+worlds. The included viewer opens a 640 × 384 window for solo or LAN play.
+
+Head east from the starting tank, cross the lake and sand quarry, then follow
+the marsh walkway to the cistern. Cut the wooden plug under the cistern to flood
+the dunes.
 
 Press **F** and fly up with **W** to find two floating islands, one above the
 right-hand starting tank and one above the marsh. The catch basins, lake and
@@ -247,7 +250,7 @@ random and removed.
 
 ## Share the room
 
-Build with `make build` on each machine using the same revision. The host runs
+Run `make build` on each machine from the same checkout revision. The host runs
 
 ```sh
 build/pixelfall --host 24680 --record build/game.pfr
@@ -262,8 +265,7 @@ build/pixelfall --join 192.168.1.20 24680
 ```
 
 You can join or reconnect mid-game, including after a prop breaks. The host
-sends a compressed view of the current area and then updates it. Use the same
-build on every machine. Older network protocols are incompatible. Restart the
+sends a compressed view of the current area and then updates it. Restart the
 client after a disconnect to get a fresh view.
 
 **F3** on the host shows the simulation tick, displayed tick, active cells, step
@@ -371,13 +373,12 @@ reports any unconfirmed edits.
 Ordinary play steps the accepted inputs directly. Recording, playback and the
 scripted beam and region traces enable per-tick state hashes.
 
-Use the same build for all players and for replay. The game uses rules revision
-**70**. Recordings from earlier revisions require the matching build. Playback
-automatically selects the recorded scene and reproduces chunk arrival times.
-Playback is read-only. The camera follows the first active player, including in
-games recorded by a headless host. **F3** toggles the metrics and **Esc** exits.
-Replay stops at the first mismatch. Add `--headless` to check a replay at full
-speed without a display.
+Replay with the build that made the recording. Playback automatically selects
+the recorded scene and reproduces chunk arrival times. Playback is read-only.
+The camera follows the first active player, including in games recorded by a
+headless host. **F3** toggles the metrics and **Esc** exits. Replay stops at the
+first mismatch. Add `--headless` to check a replay at full speed without a
+display.
 
 ```sh
 build/pixelfall --replay build/game.pfr

@@ -2,7 +2,7 @@
 
 **First goal** — Two computers on Wi-Fi can cut the same support, release water onto fire and agree on the falling pieces. **Capacity goal** — One host and four remote players can repeat the experiment together, in five distant regions, and after reuniting.
 
-Build a C17 simulation that accepts one ordered command frame per fixed 60 Hz tick. A player-hosted server decides the frame. Only the host simulates the active regions. Clients stream nearby views and predict local movement. Replay verifies the recorded frames. See **pixelfall-architecture.md** for the research, protocol and alternatives. **pixelfall-probe.c** is a reproducible cost experiment, separate from the planned engine. The shared-room prototype now runs on ENet. See the [run instructions](../README.md) and [room measurements](pixelfall-architecture.md#shared-room-experiment). Physical LAN qualification remains open.
+Pixelfall is a work-in-progress C17 game engine. A player-hosted server decides one ordered command frame per fixed 60 Hz tick and simulates the active regions. Clients receive nearby views over ENet and predict local movement. Replay verifies the recorded frames. See **pixelfall-architecture.md** for the research, protocol and alternatives. **pixelfall-probe.c** is a standalone replication cost experiment. See the [run instructions](../README.md) and [room measurements](pixelfall-architecture.md#shared-room-experiment). Physical LAN qualification remains open.
 
 ## Build order
 
