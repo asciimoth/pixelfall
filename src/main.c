@@ -234,6 +234,8 @@ static bool stream_client(const Options *o, Net *net, View *view) {
     while (!quit && !net->ending && (!o->ticks || state->frame.tick < o->ticks)) {
         uint64_t previous_tick = state->frame.tick;
         int previous_slot = net->slot;
+        if (view)
+            net->widths[0] = view_width(view);
         if (!net_pump(net, NULL))
             return false;
         uint64_t now = SDL_GetTicksNS();
@@ -270,6 +272,7 @@ static bool stream_client(const Options *o, Net *net, View *view) {
                 traffic = now;
                 previous = net->received;
             }
+            stats.widths = state->widths;
             stats.slot = net->slot && net->script ? -1 : net->slot;
             stats.focus = net->script && !o->beam_test ? -1 : net->slot;
             stats.verified = state->frame.tick;
@@ -319,6 +322,8 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             player.flight_selected = s->world.players[0].flying;
         if (view && !view_poll(view, &player.cursor, can_edit ? stamp : NULL, &player, &quit))
             return false;
+        if (view)
+            net->widths[0] = view_width(view);
         // A tap and Escape can be delivered in the same event poll. Give already
         // queued stamps a chance to appear in a verified frame before closing.
         if (quit && !closing && player.accepted < player.sent) {
@@ -403,6 +408,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
                 traffic = ready;
                 previous = net->bytes;
             }
+            stats.widths = net->widths;
             stats.slot = waiting || script || o->replay ? -1 : 0;
             stats.verified = s->verified;
             if (stats.hash_state)

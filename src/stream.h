@@ -7,8 +7,8 @@
 // The outer tile is prefetched once and may be stale until it becomes live.
 enum {
     STREAM_MARGIN = 2,
-    STREAM_COLS = (VIEW_W + TILE - 2) / TILE + 1 + 2 * (STREAM_MARGIN + 1),
-    STREAM_ROWS = (VIEW_H + TILE - 2) / TILE + 1 + 2 * (STREAM_MARGIN + 1),
+    STREAM_COLS = (VIEW_MAX_W + TILE - 2) / TILE + 1 + 2 * (STREAM_MARGIN + 1),
+    STREAM_ROWS = (VIEW_MAX_H + TILE - 2) / TILE + 1 + 2 * (STREAM_MARGIN + 1),
     STREAM_TILES = STREAM_COLS * STREAM_ROWS
 };
 
@@ -25,7 +25,8 @@ static inline Texel stream_texel(const StreamTile *tile, int index) {
 
 typedef struct {
     Origin origin;
-    Frame frame; // Only nearby avatars and cursor samples. Never used as simulation input.
+    Frame frame;         // Only nearby avatars and cursor samples. Never used as simulation input.
+    int widths[PLAYERS]; // Confirmed view widths of nearby players, in cells.
     Player players[PLAYERS];
     KickPose kicks[PLAYERS];
     GripPose grips[PLAYERS];
@@ -61,6 +62,7 @@ typedef struct {
 
 // Only the host schedules images for cached tiles. Zero-initialize per peer.
 typedef struct {
+    int widths[PLAYERS]; // Requested widths. Zero selects the reference view.
     StreamView view;
     StreamDemand live, prefetch;
     WorkSet image_rows[STREAM_TILES]; // Only these rows contribute image references.

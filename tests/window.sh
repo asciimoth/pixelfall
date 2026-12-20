@@ -269,20 +269,33 @@ for _ in {1..50}; do
 done
 grep -q 'Player 3 joined' "$log"
 
-# With a 960 x 720 window the room is letterboxed. Resize with the pointer
-# stationary over the future location of the host's rock, then cut it.
-rock_x=$(((800 + room_dx) * 3 / 4))
-rock_y=$(((180 + room_dy) * 3 / 4 + 36))
-xdotool mousemove --window "$joined" "$rock_x" "$rock_y" windowsize --sync "$joined" 960 720
+# A 768 x 792 window fits 512 x 480 world cells at 1.5x. Keep the pointer
+# still while the stream changes shape, then cut the host's rock.
+rock_x=$(((800 + room_dx - 128) * 3 / 4))
+rock_y=$(((180 + room_dy + 96) * 3 / 4))
+xdotool mousemove --window "$joined" "$rock_x" "$rock_y" windowsize --sync "$joined" 768 792
 wait_for_frame "$peer" "$joined" build/resized.png "
-    p{$rock_x,$rock_y}.g > 0.25 && p{$rock_x,$rock_y}.b > 0.33 && p{8,650}.r > 0.95"
+    p{$rock_x,$rock_y}.g > 0.25 && p{$rock_x,$rock_y}.b > 0.33 && p{8,760}.r > 0.95"
 xdotool key space mousemove --window "$joined" 500 200
 wait_for_frame "$peer" "$joined" build/cut.png "
     p{$rock_x,$rock_y}.g < 0.25"
-# Restore the map in the letterboxed view and check its legend and border.
+# Restore the map and check its legend and border at the new right edge.
 xdotool key m
 wait_for_frame "$peer" "$joined" build/minimap-resized.png '
-    p{714,75}.g > 0.4 && p{724,170}.g > 0.5 && p{827,170}.g < 0.25'
+    p{522,75}.g > 0.4 && p{532,134}.g > 0.5 && p{635,134}.g < 0.25'
+# Both limits fit at 1x. Check the centered suit and the toolbar near the bottom.
+xdotool windowsize --sync "$joined" 384 688
+wait_for_frame "$peer" "$joined" build/portrait.png '
+    p{190,335}.r > 0.95 && p{190,335}.b > 0.7 && p{5,665}.r > 0.95'
+# The portrait toolbar puts Fire first on page two. Keep it selected through
+# the next resize. Check the T in STREAM stays at the normal 8-pixel scale.
+xdotool mousemove --window "$joined" 368 668 click 1 mousemove --window "$joined" 24 670 click 1 key F3
+wait_for_frame "$peer" "$joined" build/portrait-metrics.png '
+    p{5,665}.r > 0.95 && p{5,665}.g < 0.55 &&
+    p{16,107}.g > 0.9 && p{19,113}.g > 0.9 && p{378,140}.g < 0.1'
+xdotool key F3 windowsize --sync "$joined" 896 322
+wait_for_frame "$peer" "$joined" build/wide.png '
+    p{446,152}.r > 0.95 && p{446,152}.b > 0.7 && p{245,299}.r > 0.95 && p{245,299}.g < 0.55'
 
 # Return focus to the host before testing two taps and an immediate exit.
 xdotool windowraise "$window" windowfocus --sync "$window" \

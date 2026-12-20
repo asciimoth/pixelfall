@@ -23,7 +23,7 @@ enum Message {
     TEXTURE_RETIRE
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK };
-enum { PROTOCOL = 31, HELLO_BYTES = 18 };
+enum { PROTOCOL = 32, HELLO_BYTES = 20 };
 enum { PING_INTERVAL_MS = 1000, PEER_TIMEOUT_MIN_MS = 20000 };
 _Static_assert(STREAM_BYTES >= (size_t)TEXTURE_BYTES, "reuse the stream scratch buffers");
 _Static_assert(TEXTURE_BATCH_BYTES <= (size_t)TEXTURE_BYTES, "batch fits the image decoder");
@@ -56,7 +56,7 @@ static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *da
 
 bool net_open(Net *net, const char *address, uint16_t port, bool loss_test, bool local,
               NetScript script) {
-    *net = (Net){.loss_test = loss_test, .script = script};
+    *net = (Net){.loss_test = loss_test, .script = script, .widths = {VIEW_W}};
     if (enet_initialize() != 0)
         return false;
     ENetAddress endpoint = {ENET_HOST_ANY, port};
@@ -477,6 +477,7 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
             return false;
         view = s->frontier ? frontier_view(s, slot) : session_view(s, UINT64_MAX);
     }
+    memcpy(base->widths, net->widths, sizeof base->widths);
     size_t size =
         stream_write(base, view, slot, accepted, net->samples[slot], net->raw, STREAM_BYTES);
     if (!size)
@@ -524,13 +525,17 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
     }
     net->slot = slot;
     net->received += n;
-    return send_packet(net, net->server, CONTROL, (uint8_t[]){WINDOW_ACK}, 1);
+    // Coalesce resize requests on the reliable view acknowledgments.
+    uint8_t ack[3] = {WINDOW_ACK};
+    frame_put(ack + 1, net->widths[0], 2);
+    return send_packet(net, net->server, CONTROL, ack, sizeof ack);
 }
 
 static void release_slot(Net *net, Session *s, int slot) {
     net->wanted[slot] = net->sent[slot] = (TextureSet){0};
     net->delivery[slot] = (TextureWindow){0};
     net->limits[slot] = net->samples[slot] = net->outstanding[slot] = 0;
+    net->widths[slot] = 0;
     free(net->streams[slot]);
     net->streams[slot] = NULL;
     if (!net->script)
@@ -590,6 +595,12 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
             enet_peer_disconnect_now(peer, PAST_TICK);
             return;
         }
+        int width = frame_get(data + 18, 2);
+        if (!session_valid_width(width)) {
+            enet_peer_disconnect_now(peer, BAD_PACKET);
+            return;
+        }
+        net->widths[slot] = width;
         net->limits[slot] = stop;
         StreamSender *base = net->streams[slot] = calloc(1, sizeof *base);
         if (base)
@@ -619,7 +630,9 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
             return;
         }
     }
-    if (channel == CONTROL && n == 1 && data[0] == WINDOW_ACK && net->outstanding[slot]) {
+    if (channel == CONTROL && n == 3 && data[0] == WINDOW_ACK && net->outstanding[slot] &&
+        session_valid_width(frame_get(data + 1, 2))) {
+        net->widths[slot] = frame_get(data + 1, 2);
         --net->outstanding[slot];
         return;
     }
@@ -658,6 +671,7 @@ bool net_pump(Net *net, Session *s) {
                 frame_put(data + 1, sim_fingerprint(), 8);
                 frame_put(data + 9, net->join_limit, 8);
                 data[17] = net->script;
+                frame_put(data + 18, net->widths[0], 2);
                 if (!send_packet(net, net->server, CONTROL, data, sizeof data))
                     return false;
             } else if (ev.data != PROTOCOL || net->ending) {

@@ -4,7 +4,14 @@
 #include "art.h"
 #include "work.h"
 
-enum { GUARD = 2, GRACE = 2 * HZ };
+// The guarded footprint also bounds the longest single paint segment
+// another grid needs to accept, independent of any player's window size.
+enum {
+    GUARD = 2,
+    GRACE = 2 * HZ,
+    VIEW_MAX_W = VIEW_W + 2 * GUARD * TILE,
+    VIEW_MAX_H = VIEW_H + 2 * GUARD * TILE
+};
 enum { BOMB_TICKS = 3 * HZ, BOMB_RADIUS = 28, BOMB_REACH = 80 };
 enum { DIG_DEPTH = 4, DIG_RADIUS = 6 };
 _Static_assert(ROOM_W % TILE == 0 && ROOM_H % TILE == 0, "world must contain whole tiles");

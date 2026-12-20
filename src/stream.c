@@ -6,7 +6,7 @@
 
 enum {
     HEADER = 8 + 8 + 4 + 4 + 8 + 1,
-    ACTOR = PLAYER_BYTES + INPUT_BYTES + 1 + 1 + 2 + 2,
+    ACTOR = PLAYER_BYTES + INPUT_BYTES + 1 + 1 + 2 + 2 + 2,
     PIXELS = TILE * TILE,
     ART_ROW = TILE * sizeof(Texel),
     ART_CHANGED = 2,
@@ -19,13 +19,14 @@ enum {
 _Static_assert(TILE == 64 && sizeof(Texel) == 4, "one mask bit per row and four byte planes");
 _Static_assert(HEADER + PLAYERS * ACTOR <= 256, "stream header allowance");
 
-static TileRect area(const StreamView *base, const Player *player, int tiles) {
+static TileRect area(const StreamView *base, const Player *player, int width, int tiles) {
     if (base->station)
         return (TileRect){0, 0, VIEW_W / TILE, VIEW_H / TILE};
-    Camera c = session_follow(player);
+    Viewport size = session_viewport(width);
+    Camera c = session_reframe(session_follow(player), size);
     int margin = tiles * TILE;
-    return sim_rect(c.left - margin, c.top - margin, c.left + VIEW_W + margin - 1,
-                    c.top + VIEW_H + margin - 1);
+    return sim_rect(c.left - margin, c.top - margin, c.left + size.width + margin - 1,
+                    c.top + size.height + margin - 1);
 }
 
 static uint64_t baseline(const StreamState *s) {
@@ -38,7 +39,8 @@ static bool nearby(TileRect rect, int x, int y) {
 
 // Avatar and cursor can be in different places. Never include a distant
 // player's position just because they made a visible edit.
-static size_t actors(const Snapshot *v, int slot, TileRect live, uint8_t *data) {
+static size_t actors(const Snapshot *v, int slot, TileRect live, const int widths[PLAYERS],
+                     uint8_t *data) {
     size_t used = HEADER;
     data[HEADER - 1] = 0;
     for (int i = 0; i < PLAYERS; ++i) {
@@ -74,6 +76,7 @@ static size_t actors(const Snapshot *v, int slot, TileRect live, uint8_t *data) 
         out[1] = grip.player ? grip.player + 1 : grip.id != 0;
         frame_put(out + 2, grip.x, 2);
         frame_put(out + 4, grip.y, 2);
+        frame_put(out + 6, widths[i], 2);
         used += ACTOR;
     }
     return used;
@@ -92,9 +95,10 @@ static bool read_actor(StreamState *s, int i, const uint8_t *data) {
                              .y = frame_get(data + 4, 2),
                              .id = data[1] == 1,
                              .player = data[1] > 1 ? data[1] - 1 : 0};
-    return s->kicks[i].ticks_left <= KICK_POSE_TICKS && data[1] <= PLAYERS + 1 &&
-           s->grips[i].player != (unsigned)i + 1 && s->grips[i].x < ROOM_W &&
-           s->grips[i].y < ROOM_H;
+    s->widths[i] = frame_get(data + 6, 2);
+    return session_valid_width(s->widths[i]) && s->kicks[i].ticks_left <= KICK_POSE_TICKS &&
+           data[1] <= PLAYERS + 1 && s->grips[i].player != (unsigned)i + 1 &&
+           s->grips[i].x < ROOM_W && s->grips[i].y < ROOM_H;
 }
 
 // Predict short-lived materials from the previous tile alone. Fire usually
@@ -285,15 +289,21 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
         (s->cached.right && view->frame.tick <= s->frame.tick) || sample < s->sample ||
         accepted < s->accepted || accepted > sample)
         return 0;
-    TileRect live = area(&base->view, &view->players[slot], STREAM_MARGIN);
-    TileRect cached = area(&base->view, &view->players[slot], STREAM_MARGIN + 1);
+    int widths[PLAYERS];
+    for (int i = 0; i < PLAYERS; ++i) {
+        widths[i] = base->widths[i] && !base->view.station ? base->widths[i] : VIEW_W;
+        if (!session_valid_width(widths[i]))
+            return 0;
+    }
+    TileRect live = area(&base->view, &view->players[slot], widths[slot], STREAM_MARGIN);
+    TileRect cached = area(&base->view, &view->players[slot], widths[slot], STREAM_MARGIN + 1);
     frame_put(data, baseline(s), 8);
     frame_put(data + 8, view->frame.tick, 8);
     frame_put(data + 16, accepted, 4);
     frame_put(data + 20, sample, 4);
     frame_put(data + 24, view->origin.x, 4);
     frame_put(data + 28, view->origin.y, 4);
-    size_t used = actors(view, slot, live, data);
+    size_t used = actors(view, slot, live, widths, data);
     if (!used)
         return 0;
     bool moved = s->origin.x != view->origin.x || s->origin.y != view->origin.y;
@@ -316,6 +326,7 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
                            active ? &base->live : &base->prefetch, &base->image_rows[index]);
         }
     s->frame.tick = view->frame.tick;
+    memcpy(s->widths, widths, sizeof widths);
     s->live = live;
     s->cached = cached;
     s->accepted = accepted;
@@ -418,8 +429,8 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
         }
 
     // Validate plane lengths and ink before changing even the first cache slot.
-    next.live = area(base, &next.players[slot], STREAM_MARGIN);
-    next.cached = area(base, &next.players[slot], STREAM_MARGIN + 1);
+    next.live = area(base, &next.players[slot], next.widths[slot], STREAM_MARGIN);
+    next.cached = area(base, &next.players[slot], next.widths[slot], STREAM_MARGIN + 1);
     const uint8_t *updates[STREAM_TILES] = {0};
     for (int y = next.cached.top; y < next.cached.bottom; ++y)
         for (int x = next.cached.left; x < next.cached.right; ++x) {

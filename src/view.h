@@ -6,6 +6,7 @@
 typedef struct View View;
 typedef struct {
     const char *mode;
+    const int *widths; // PLAYERS entries for minimap outlines, zero for the default.
     int slot;
     int focus; // Camera slot, -1 for a fixed station, PLAYERS for an empty replay.
     uint64_t verified, digest, bytes_sec;
@@ -18,6 +19,8 @@ typedef struct {
 // images to wanted for the next network pump. Hosts and solo viewers pass NULL.
 View *view_open(const TextureCatalog *textures, TextureSet *wanted);
 void view_close(View *view);
+// Requested world width in cells, before network confirmation.
+int view_width(const View *view);
 
 // Update held input and enqueue single stamps. False on queue overflow or SDL failure.
 // A NULL callback suspends edits and cancels held gestures until a fresh press.

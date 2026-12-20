@@ -4,6 +4,16 @@
 #include <math.h>
 #include <stdlib.h>
 
+Viewport motion_viewport(int width, int height) {
+    if (width <= 0 || height <= 0)
+        return session_viewport(VIEW_W);
+    // Solve w / (area / w + bars) = drawable aspect, then round once.
+    double aspect = (double)width / height;
+    double half = aspect * (HUD_TOP + HUD_BOTTOM) / 2;
+    double cells = half + sqrt(half * half + VIEW_AREA * aspect);
+    return session_viewport((int)round(fmin(VIEW_MAX_W, fmax(VIEW_MIN_W, cells))));
+}
+
 // Keep the previous pixel through small reversals around a rounding boundary.
 static double snap(double value, double previous, bool reset) {
     // Allow five subcells past the midpoint, always less than a full cell.
@@ -53,7 +63,7 @@ static void project(AvatarPose *pose, const Player *player, uint8_t controls, do
 }
 
 Camera motion_update(Motion *m, Origin origin, int focus, uint64_t tick, const Frame *frame,
-                     const Player players[PLAYERS], const Player *confirmed) {
+                     const Player players[PLAYERS], const Player *confirmed, Viewport size) {
     const Player *p = (unsigned)focus < PLAYERS ? &players[focus] : NULL;
     Camera target = focus < 0 ? (Camera){0} : session_follow(p);
     double left = (double)origin.x + target.left, top = (double)origin.y + target.top;
@@ -83,8 +93,17 @@ Camera motion_update(Motion *m, Origin origin, int focus, uint64_t tick, const F
     m->focus = focus;
     m->ready = true;
 
-    for (int i = 0; i < PLAYERS; ++i)
-        project(&m->poses[i], &players[i], frame->slots[i].controls, m->x.eased - origin.x,
-                m->y.eased - origin.y, ticks, reset);
-    return (Camera){(int)(m->x.pixel - origin.x), (int)(m->y.pixel - origin.y)};
+    // Apply the crop after easing so resizing between ticks never pans the camera.
+    Camera offset = session_reframe((Camera){0}, size);
+    for (int i = 0; i < PLAYERS; ++i) {
+        AvatarPose *pose = &m->poses[i];
+        // Compare subcell motion against the previous pixel in the new crop.
+        pose->x += m->offset.left - offset.left;
+        pose->y += m->offset.top - offset.top;
+        project(pose, &players[i], frame->slots[i].controls, m->x.eased - origin.x + offset.left,
+                m->y.eased - origin.y + offset.top, ticks, reset);
+    }
+    m->offset = offset;
+    return (Camera){(int)(m->x.pixel - origin.x) + offset.left,
+                    (int)(m->y.pixel - origin.y) + offset.top};
 }

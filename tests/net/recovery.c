@@ -5,6 +5,8 @@
 
 #include <zstd.h>
 
+enum { VIEW_ACK_BYTES = 3 }; // Tag and requested width in cells.
+
 // Sending uses scattered command buffers. Receiving checks the contiguous
 // datagram. Both must match ENet, including its byte order.
 static void checksums(void) {
@@ -170,7 +172,7 @@ static void textures(Session *s) {
         assert(texture_resolve(peer.textures, stream_texel(tile, k + 1)) == BRUSH_INK);
     }
     assert(texture_marked(&host.streams[peer.slot]->live.textures, ID));
-    assert(peer.bytes == before + 2); // Only the two view ACKs.
+    assert(peer.bytes == before + 2 * VIEW_ACK_BYTES);
     uint8_t pixels[WIDTH * HEIGHT];
     memset(pixels, 'g', sizeof pixels);
     pixels[HEIGHT / 2 * WIDTH + WIDTH / 2] = 'J';
@@ -349,7 +351,7 @@ static void changing_view(Session *s) {
     uint64_t before = peer.bytes;
     follow(&host, s, &peer);
     await_image(&host, s, &peer, EVICTED);
-    assert(peer.bytes == before + 4); // One view ACK and one asset ACK.
+    assert(peer.bytes == before + VIEW_ACK_BYTES + 3); // One view ACK and one asset ACK.
     net_close(&peer);
     net_close(&host);
     session_close(s);
@@ -402,7 +404,7 @@ static void wall_images(Session *s) {
     uint64_t before = near.bytes;
     follow(&host, s, &near);
     await_image(&host, s, &near, UINT16_MAX);
-    assert(near.bytes == before + 2 + 3 * (TEXTURE_WINDOW + 1));
+    assert(near.bytes == before + 2 * VIEW_ACK_BYTES + 3 * (TEXTURE_WINDOW + 1));
     for (int id = FIRST; id <= UINT16_MAX; ++id) {
         assert((texture_get(near.textures, id) != NULL) == (id != UINT16_MAX - 1));
         assert(!texture_get(far.textures, id));
@@ -657,6 +659,46 @@ static void scene_textures(Session *s) {
     session_close(s);
 }
 
+// Two nearby clients can join with different shapes and resize independently.
+// A request made while a view is in flight only affects subsequent updates.
+static void resize_views(Session *s) {
+    Net host, tall, wide;
+    assert(session_init_room(s, ROOM_SEED, false, RESIDENT, true));
+    for (int i = 0; i < 3; ++i)
+        s->world.players[i] = (Player){
+            .spawned = true, .flying = true, .x = (1550 + 24 * i) * SUBCELL, .y = 576 * SUBCELL};
+    session_start(s);
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
+    host.widths[0] = 512;
+    uint16_t port = host.host->address.port;
+    assert(net_open(&tall, "127.0.0.1", port, false, false, INTERACTIVE));
+    tall.widths[0] = VIEW_MIN_W;
+    follow(&host, s, &tall);
+    assert(net_open(&wide, "127.0.0.1", port, false, false, INTERACTIVE));
+    wide.widths[0] = VIEW_MAX_W;
+    follow(&host, s, &wide);
+    const StreamState *a = &tall.view->state, *b = &wide.view->state;
+    assert(a->widths[tall.slot] == VIEW_MIN_W && b->widths[wide.slot] == VIEW_MAX_W);
+    assert(b->widths[0] == 512 && b->widths[tall.slot] == VIEW_MIN_W);
+    assert(a->live.bottom - a->live.top > b->live.bottom - b->live.top);
+    assert(a->live.right - a->live.left < b->live.right - b->live.left);
+
+    for (int i = 0; i < 2; ++i) {
+        assert(session_seal(s) && session_seal(s));
+        net_broadcast(&host, s);
+        tall.widths[0] = VIEW_MAX_W;
+        follow(&host, s, &tall);
+        follow(&host, s, &wide);
+        assert(a->widths[tall.slot] == (i ? VIEW_MAX_W : VIEW_MIN_W));
+        assert(a->widths[wide.slot] == VIEW_MAX_W && b->widths[wide.slot] == VIEW_MAX_W);
+        assert(b->widths[tall.slot] == a->widths[tall.slot]);
+    }
+    net_close(&wide);
+    net_close(&tall);
+    net_close(&host);
+    session_close(s);
+}
+
 static void stalled_viewer(Session *s) {
     Net host, observer, stalled = {0};
     assert(session_init(s, ROOM_SEED));
@@ -806,6 +848,7 @@ int main(void) {
     texture_pulls(s);
     invalid_assets(s);
     scene_textures(s);
+    resize_views(s);
     stalled_viewer(s);
     reconnect(s);
     free(s);

@@ -39,6 +39,7 @@ typedef struct {
     bool ending, loss_test;
     NetScript script;
     int slot;
+    int widths[PLAYERS]; // Local window in slot zero, remote requests in host slots.
     uint64_t join_limit; // Latest acceptable starting tick. Zero allows any tick.
     uint64_t bytes, dropped, received;
     StreamView *view;               // Client only, last confirmed view.

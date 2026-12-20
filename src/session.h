@@ -111,6 +111,29 @@ typedef struct {
     int left, top;
 } Camera;
 
+// Keep every centered render crop within the deterministic activity guard.
+// Width alone identifies a shape on the wire. Round height to the nearest cell.
+enum { VIEW_AREA = VIEW_W * VIEW_H, VIEW_MIN_W = (VIEW_AREA + VIEW_MAX_H - 1) / VIEW_MAX_H };
+
+typedef struct {
+    int width, height;
+} Viewport;
+
+static inline bool session_valid_width(int width) {
+    return width >= VIEW_MIN_W && width <= VIEW_MAX_W;
+}
+
+// Pass a valid width in cells.
+static inline Viewport session_viewport(int width) {
+    return (Viewport){width, (VIEW_AREA + width / 2) / width};
+}
+
+// Preserve the reference camera's center, including for odd crop sizes.
+static inline Camera session_reframe(Camera camera, Viewport size) {
+    return (Camera){camera.left + VIEW_W / 2 - size.width / 2,
+                    camera.top + VIEW_H / 2 - size.height / 2};
+}
+
 // Project installed chunks and suit centers onto a tile-aligned chart relative
 // to the primary grid. Centers in the result are relative to the chart.
 Minimap session_minimap(const Snapshot *view, Camera chart);

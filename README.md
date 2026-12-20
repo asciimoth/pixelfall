@@ -1,7 +1,7 @@
 # pixelfall
 
 Pixelfall is a work-in-progress C17 game engine for shared, destructible pixel
-worlds. The included viewer opens a 640 × 384 window for solo or LAN play.
+worlds. The resizable viewer supports solo and LAN play.
 
 Head east from the starting tank, cross the lake and sand quarry, then follow
 the marsh walkway to the cistern. Cut the wooden plug under the cistern to flood
@@ -67,6 +67,12 @@ To travel east, jump out of the starting tank onto its right rim. Jump across
 the stone ledge to the next tank and follow the descending steps to the bridge.
 On the way back, jump from the bridge onto the lowest step and work your way up.
 Jump from the left edge of the highest step into the water.
+
+Resize the window to see more of the world horizontally or vertically. The
+camera shows about 246,000 cells (60 chunks by area) at any window size. It
+starts at 640 × 384 cells and adapts between 384 × 640 and 896 × 274. More
+extreme window shapes have black borders. The scripted `--regions` views stay at
+640 × 384.
 
 Your camera eases toward your character's center on both axes. The minimap in
 the upper right scrolls with your camera and covers 50 × 18 nearby chunks. It
@@ -144,17 +150,17 @@ blood particles and blue water particles gradually mix by swapping places with
 their neighbors. Blood leaves red stains on rock, wood and foreground props.
 Stains move with props when you throw or cut them.
 
-Click a tool on the toolbar. Use its **\<** and **>** arrows or scroll over it
-to browse more tools. Press **Tab** or **Shift+Tab** to select the next or
-previous tool across pages. **1** through **9** select the numbered tools from
-any page. For brushes, use **1** sand, **2** water, **3** rock, **4** wood,
-**5** fire or **6** oil. Select **BLOOD** on the second toolbar page to pour
-blood. Oil floats on water. Pour more water on top and it sinks through the oil,
-then spreads beneath it. Light the oil with fire to start a chain reaction. Each
-blast can ignite nearby oil for the next tick. Hold the left button to paint,
-the right to erase. Scroll over the room to resize the brush. **Space** cuts a
-circle of radius 16 when the cursor is in the room. Try it at each end of the
-wooden gate under the starting tank. **Esc** quits.
+The toolbar fits as many tools per page as the window allows. Click a tool to
+select it. Use the **\<** and **>** arrows or scroll over it to browse more
+tools. Press **Tab** or **Shift+Tab** to select the next or previous tool across
+pages. **1** through **9** select the numbered tools from any page. For brushes,
+use **1** sand, **2** water, **3** rock, **4** wood, **5** fire or **6** oil.
+Select **BLOOD** to pour blood. Oil floats on water. Pour more water on top and
+it sinks through the oil, then spreads beneath it. Light the oil with fire to
+start a chain reaction. Each blast can ignite nearby oil for the next tick. Hold
+the left button to paint, the right to erase. Scroll over the room to resize the
+brush. **Space** cuts a circle of radius 16 when the cursor is in the room. Try
+it at each end of the wooden gate under the starting tank. **Esc** quits.
 
 The viewer needs a Wayland or X11 session and a Vulkan driver. Use
 `vulkaninfo --summary` to inspect devices. For software rendering in the shell,
@@ -171,9 +177,9 @@ gaps and can die out on thin strips. Flames linger near wood, then rise and
 drift sideways through open air. Burning pixels on props move with the prop.
 Burning or erasing wood removes its paint.
 
-To draw freehand, select **PAINT** on the second toolbar page. Hold the left
-button and drag to paint turquoise on rock, wood or props. Scroll over the room
-to resize the round brush. Moving onto the toolbar ends the stroke.
+To draw freehand, select **PAINT**. Hold the left button and drag to paint
+turquoise on rock, wood or props. Scroll over the room to resize the round
+brush. Moving onto the toolbar ends the stroke.
 
 Select **SPRAY** and left-click to stamp a neon heart. The preview shows where
 the ink will stick. The stamp is always 13 × 11 pixels and clips to rock, wood
@@ -186,8 +192,8 @@ a prop. Right-click still erases the material underneath.
 ## Spawn and throw props
 
 **7** selects wooden beams, and **9** selects a wooden boat with a flat floor
-and short sides. The second toolbar page has **BOX** and **BARREL**. A barrel is
-wood all the way through, including its painted metal hoops. Each barrel holds a
+and short sides. The toolbar also has **BOX** and **BARREL**. A barrel is wood
+all the way through, including its painted metal hoops. Each barrel holds a
 random supply of water, oil or blood. Try nicking a side with a small eraser to
 see what drips out. Widen the hole for a faster stream. If you split a barrel,
 the pieces share what's left and leak from their own cut edges. Erasing a whole
@@ -220,11 +226,10 @@ fire can spread.
 
 ## Drop a bomb
 
-Select **BOMB** on the second toolbar page and left-click in open space. The
-bomb starts rolling with a little random spin and sinks in water, blood and oil.
-Throw it with the middle mouse button or kick it with **Q**. It flashes faster
-as its three-second fuse runs down. Kicks, impacts, fire, cuts and other bombs
-leave the shell intact.
+Select **BOMB** and left-click in open space. The bomb starts rolling with a
+little random spin and sinks in water, blood and oil. Throw it with the middle
+mouse button or kick it with **Q**. It flashes faster as its three-second fuse
+runs down. Kicks, impacts, fire, cuts and other bombs leave the shell intact.
 
 The blast erases a circle 28 cells in radius, including wood and props on both
 layers. It can ignite wood and oil along the rim. The shock wave launches
@@ -234,9 +239,9 @@ props, a bomb pauses when its area goes to sleep.
 
 ## Plant and cut firs
 
-Select **FIR** on the second toolbar page. Scroll to resize the tree, then
-left-click where you want the base of the trunk. Firs always grow upward in the
-background. You can walk through them, paint them or set them on fire.
+Select **FIR**. Scroll to resize the tree, then left-click where you want the
+base of the trunk. Firs always grow upward in the background. You can walk
+through them, paint them or set them on fire.
 
 For a clean cut, scroll down to a small brush and **right-drag** across the bare
 trunk. Any wood still connected to the original bottom row stays fixed, even if
@@ -279,11 +284,14 @@ on the host to save a full replay and show the per-tick hash.
 
 ## Stream a local view
 
-Streaming is automatic. A client downloads the area around its player, including
-two live tiles beyond the view on each side. One more ring of tiles waits in the
-cache. Travel to load new terrain and evict distant tiles. The minimap shows
-live and cached tiles and nearby players. **F3** shows incoming view and texture
-bytes per second and the number of unconfirmed input samples.
+Streaming is automatic. Each window requests its own view shape. When you resize
+a joined window, it shows the last confirmed view until the host sends the new
+crop. A client downloads the area around its player, including two live tiles
+beyond the view on each side. One more ring of tiles waits in the cache. Travel
+to load new terrain and evict distant tiles. The minimap shows live and cached
+tiles and nearby players. **F3** shows the view dimensions and coordinates,
+incoming view and texture bytes per second and the number of unconfirmed input
+samples.
 
 The host sends textures as walls and props enter your tile cache. It prioritizes
 the live area over the outer ring and preloads the Spray stencil when you join.
@@ -454,7 +462,8 @@ hooks, and runs these tests without a physical display or GPU.
   player joining and editing after placement, lifting a beam and placing a boat.
   It pauses a host to check the local rock preview and the Bomb outline before
   and after image delivery. Inspect screenshots and logs in `build/`, including
-  `room.png`, `join.png`, `blocked.png`, `barrel.png`, `spray.png`, `paint.png`,
+  `room.png`, `join.png`, `resized.png`, `portrait.png`, `portrait-metrics.png`,
+  `wide.png`, `blocked.png`, `barrel.png`, `spray.png`, `paint.png`,
   `blood-brush.png`, `join-fir.png`, `join-box.png`, `background.png`,
   `background-water.png`, `background-grab.png`, `background-lift.png`,
   `grab-ready.png`, `grab.png`, `boat-preview.png`, `preview-pending.png`,

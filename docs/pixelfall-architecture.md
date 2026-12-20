@@ -1046,20 +1046,28 @@ would break the simulation. A pressure pass can follow a connected pool out
 of view and back in one tick. A cut can affect a distant part of a rigid body.
 
 **Interest and lifetime.** The host uses each slot's confirmed player position
-to center a 640 × 384 view. It adds two live tiles per side for camera easing,
-shading and tool previews, then one prefetched ring. Rounding out and clipping
-gives at most 15 × 11 live tiles and 17 × 13 total. The outer ring freezes at
-its last transmitted contents even if the host changes those tiles. On entry
-to the live area, send the difference from those cached contents. On eviction,
+to center that client's viewport. Each reliable view acknowledgment includes
+the requested width in cells. The host checks the range and sends the selected
+width with each nearby actor for the minimap. Both endpoints derive the crop
+from the width in the update, so a resize in flight cannot change how a delta
+is decoded. The client presents the confirmed crop until the next one arrives.
+
+Add two live tiles per side for camera easing, shading and tool previews, then
+one prefetched ring. Round out and clip to the grid. The default view covers
+at most 15 × 11 live tiles and 17 × 13 total. A 21 × 17 ring buffer accommodates
+the widest and tallest crops without relocating shared tiles. The outer ring
+freezes at its last transmitted contents even if the host changes those tiles.
+On entry to the live area, send the difference from that cache. On eviction,
 forget the baseline. A newly covered coordinate always starts from zero,
 including when its ring slot used to hold a different tile. Camera lag is
 limited to 40 cells from confirmed center, leaving room for an 80-cell fir.
 These subscriptions never affect host simulation activity.
 
 **Transport.** The connection checks the protocol and rules fingerprint.
-The hello carries an eight-byte optional stop tick and a one-byte script ID. If that tick has
-passed, the host refuses the join before sending terrain. On the reliable
-ordered control channel, send a compressed local baseline, then differences
+The hello carries an eight-byte optional stop tick, a one-byte script ID and
+the two-byte initial view width. If the tick has passed, the host refuses the
+join before sending terrain. On the reliable ordered control channel, send a
+compressed local baseline, then differences
 from the last queued view. Updates carry base and target ticks, cumulative
 action and input sample acknowledgments, and nearby avatars, cursors and
 grips. A remote stroke can be visible while its owner is far away. Filter the
@@ -1606,7 +1614,9 @@ Before each tick, build a 640 × 384 simulation area from each participating
 player's committed position. Add 128 cells on all four sides, round outward
 to 64 × 64 tiles and combine the rectangles with physical tool targets.
 Overlapping tiles advance once. Delayed cosmetic strokes can recolor paused
-surfaces without advancing timers or waking the solver.
+surfaces without advancing timers or waking the solver. Retain off-grid paint
+endpoints up to the full guarded width or height plus the brush radius so a
+single drag across the widest or tallest crop can paint through a grid cut.
 
 Each tile stays active for 120 ticks after the last player leaves. The digest
 and checkpoint include one countdown byte per tile in row-major order.
@@ -1622,7 +1632,15 @@ crown. These extensions do not restart the countdown. Disable distant bodies in 
 until reactivation. There is no catch-up on return. The global tick keeps
 advancing for all active regions.
 
-Each window eases its 640 × 384 view toward the local player in the
+Fit the view and its 48 cells of top and bottom bars to the drawable aspect
+ratio. Solve for the width with a target world area of 640 × 384 cells, then
+round the width and corresponding height to whole cells. Limit the centered
+crop to the guarded activity rectangle. This covers 384 × 640 through 896 × 274
+without changing simulation or terrain generation based on display state.
+Use uniform scaling with letterboxing beyond these limits. Scripted region
+stations have a fixed source crop and keep the reference shape.
+
+Each window eases its camera toward the local player in the
 displayed verified snapshot or the stream client's predicted pose. The
 [viewer](../src/motion.c) advances its 65 ms camera easing by displayed
 ticks, assuming linear motion between samples when a draw skips ticks.

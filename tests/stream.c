@@ -33,7 +33,7 @@ static void check_demand(const StreamSender *sender, const StreamView *client) {
 }
 
 // Unaligned camera, all actors present and every plane nonempty, including
-// the outer ring. Exercise the maximum packet and the final byte check.
+// the outer ring. Exercise a full baseline and the final byte check.
 static void full_cache(StreamSender *base, StreamView *client, uint8_t *data) {
     Snapshot *v = calloc(1, sizeof *v);
     assert(v);
@@ -50,7 +50,10 @@ static void full_cache(StreamSender *base, StreamView *client, uint8_t *data) {
     int slot = PLAYERS - 1;
     assert(!stream_write(base, v, slot, 0, 0, data, STREAM_BYTES - 1));
     size_t n = stream_write(base, v, slot, 0, 0, data, STREAM_BYTES);
-    assert(n > STREAM_BYTES - 256 && n <= STREAM_BYTES);
+    TileRect r = base->view.state.cached;
+    int count = (r.right - r.left) * (r.bottom - r.top);
+    assert(n == 33 + PLAYERS * (PLAYER_BYTES + INPUT_BYTES + 8) +
+                    count * (1 + TILE * TILE + 4 * TILE * 8 + 8 + sizeof(ArtTile)));
     assert(!stream_read(client, slot, (StreamLimits){0}, data, n - 1));
     assert(!client->state.cached.right);
     assert(stream_read(client, slot, (StreamLimits){0}, data, n));
@@ -58,18 +61,38 @@ static void full_cache(StreamSender *base, StreamView *client, uint8_t *data) {
     TileRect live = client->state.live;
     int active = (live.right - live.left) * (live.bottom - live.top);
     assert(base->live.references[257] == (unsigned)active * TILE * TILE);
-    assert(base->prefetch.references[257] == (unsigned)(STREAM_TILES - active) * TILE * TILE);
+    assert(base->prefetch.references[257] == (unsigned)(count - active) * TILE * TILE);
     assert(texture_marked(&base->prefetch.textures, 257));
-    TileRect r = client->state.cached;
-    assert(r.right - r.left == STREAM_COLS && r.bottom - r.top == STREAM_ROWS);
+    assert(r.right - r.left == 17 && r.bottom - r.top == 13);
     check_tiles(client, v);
     check_demand(base, client);
     for (int i = 0; i < STREAM_TILES; ++i)
         assert(!memcmp(&client->tiles[i], &base->view.tiles[i], sizeof(StreamTile)));
 
+    // Resize around stationary players and return to the original crop. Check
+    // every slot, including newly prefetched tiles and surviving art demand.
+    base->widths[slot] = VIEW_MAX_W + 1;
+    ++v->frame.tick;
+    assert(!stream_write(base, v, slot, 0, 0, data, STREAM_BYTES));
+    base->widths[0] = 512;
+    const int widths[] = {VIEW_MIN_W, VIEW_MAX_W, VIEW_W};
+    for (int i = 0; i < 3; ++i) {
+        base->widths[slot] = widths[i];
+        n = stream_write(base, v, slot, 0, 0, data, STREAM_BYTES);
+        assert(n && stream_read(client, slot, (StreamLimits){0}, data, n));
+        assert(client->state.widths[slot] == widths[i] && client->state.widths[0] == 512);
+        TileRect cache = client->state.cached;
+        if (i == 0)
+            assert(cache.right - cache.left == 13 && cache.bottom - cache.top == STREAM_ROWS);
+        if (i == 1)
+            assert(cache.right - cache.left == STREAM_COLS && cache.bottom - cache.top < 13);
+        check_view(client, v, slot);
+        check_demand(base, client);
+        ++v->frame.tick;
+    }
+
     // Identical cache indices now refer to a completely different area.
     // Reject a misaligned or overflowing origin before retiring any old tile.
-    ++v->frame.tick;
     v->frame.slots[0] = (Input){0}; // No cursor, but the body is still solid.
     v->origin = (Origin){INT32_MIN, INT32_MAX - ROOM_H + 1};
     memset(v->cells, 0, sizeof v->cells);
@@ -84,10 +107,13 @@ static void full_cache(StreamSender *base, StreamView *client, uint8_t *data) {
     assert(!stream_read(client, slot, (StreamLimits){0}, data, n));
     frame_put(data + 28, v->origin.y, 4);
     assert(!stream_read(client, slot, (StreamLimits){0}, data, n - 1));
-    assert(client->state.frame.tick == 4000 && !client->state.origin.x && !client->state.origin.y);
-    for (int i = 0; i < STREAM_TILES; ++i)
-        assert(client->tiles[i].cells[0] == NEW_SMOKE &&
-               stream_texel(&client->tiles[i], 0) == 0x01010101);
+    assert(client->state.frame.tick == v->frame.tick - 1 && !client->state.origin.x &&
+           !client->state.origin.y);
+    for (int y = r.top; y < r.bottom; ++y)
+        for (int x = r.left; x < r.right; ++x) {
+            const StreamTile *tile = &client->tiles[stream_index(x, y)];
+            assert(tile->cells[0] == NEW_SMOKE && stream_texel(tile, 0) == 0x01010101);
+        }
     assert(stream_read(client, slot, (StreamLimits){0}, data, n));
     assert(client->state.players[0].spawned && !client->state.frame.slots[0].radius);
     assert(base->live.changed && !texture_marked(&base->live.textures, 257));
@@ -110,7 +136,7 @@ static void art_rows(StreamSender *base, StreamView *client, uint8_t *data) {
     assert(empty && stream_read(client, 0, limits, data, empty));
 
     // Changing the final pixel alone needs one row, even with all ID and offset bits set.
-    enum { FLAGS = 33 + PLAYER_BYTES + INPUT_BYTES + 6, LAST = TILE * TILE - 1 };
+    enum { FLAGS = 33 + PLAYER_BYTES + INPUT_BYTES + 8, LAST = TILE * TILE - 1 };
     ++v->frame.tick;
     art_edit(grid, 0)[LAST] = texture_ref(UINT16_MAX, UINT16_MAX);
     size_t n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
@@ -357,7 +383,8 @@ static void reject_delta(StreamSender *base, StreamView *client, uint8_t *data) 
         INPUT = PLAYER + PLAYER_BYTES,
         KICK_POSE = INPUT + INPUT_BYTES,
         GRIP = KICK_POSE + 1,
-        TILE_FLAGS = GRIP + 5
+        WIDTH = GRIP + 5,
+        TILE_FLAGS = WIDTH + 2
     };
     const struct {
         size_t offset;
@@ -375,6 +402,8 @@ static void reject_delta(StreamSender *base, StreamView *client, uint8_t *data) 
         {GRIP, PLAYERS + 2}, // Holding yourself or an unknown player.
         {GRIP + 2, 255},
         {GRIP + 4, 255},
+        {WIDTH + 1, 0},
+        {WIDTH + 1, 4},
         {TILE_FLAGS, 64},
         {n - 1, 1},
     };

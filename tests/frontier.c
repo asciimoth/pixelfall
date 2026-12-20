@@ -335,6 +335,30 @@ static void split_map(Session *s, TestStream *link) {
     session_close(s);
 }
 
+// A single drag in a tall window can start more than VIEW_H above the
+// neighboring grid and still paint both sides of the cut at y = TILE.
+static void portrait_stroke(Session *s) {
+    assert(session_init(s, ROOM_SEED));
+    assert(frontier_open(s));
+    World *lower = &s->world;
+    lower->players[0] = hover(900, 5 * TILE + 8);
+    lower->players[1] = hover(900, -3 * TILE + 8);
+    for (int i = 0; i <= LOAD_TICKS; ++i) {
+        assert(session_input(s, 0, (Input){.radius = 1}));
+        step(s, 1, (Input){.radius = 1});
+    }
+    assert(!lower->origin.y && frontier_world(s, 1) != lower);
+    step(s, 1, (Input){900, TILE, BUILD_ROCK, 6, 1, 0});
+    step(s, 1, (Input){900, -480, PAINT, 1, 2, 0});
+    step(s, 1, (Input){900, 110, PAINT_END, 1, 3, 0});
+    for (int y = TILE - 4; y <= TILE + 4; ++y) {
+        const World *owner = y < TILE ? frontier_world(s, 1) : lower;
+        int a = 900 - owner->origin.x, b = y - owner->origin.y;
+        assert(art_read(&owner->wall, sim_tile(a, b))[sim_index(a, b)] == BRUSH_INK);
+    }
+    session_close(s);
+}
+
 static void guarded_views(Session *s, TestStream *link) {
     assert(session_init(s, ROOM_SEED));
     assert(frontier_open(s));
@@ -692,6 +716,7 @@ int main(void) {
     catch_basin_boat(s);
     split_boat(s);
     split_map(s, link);
+    portrait_stroke(s);
     guarded_views(s, link);
     diagonal_split(s);
     memset(link, 0, sizeof *link);

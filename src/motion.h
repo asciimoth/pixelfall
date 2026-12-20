@@ -16,16 +16,23 @@ typedef struct {
 // Zero-initialize once per viewer. Never written back to a snapshot.
 typedef struct {
     CameraAxis x, y;
+    Camera offset; // Last crop relative to the reference view, in cells.
     AvatarPose poses[PLAYERS];
     uint64_t tick;
     int focus;
     bool ready;
 } Motion;
 
+enum { HUD_TOP = 20, HUD_BOTTOM = 28 };
+
+// Fit the world and both HUD bars into a drawable measured in pixels.
+// Return the reference size for an empty drawable.
+Viewport motion_viewport(int width, int height);
+
 // Project the displayed players and return the integer camera relative to origin.
 // Focus is a player slot, -1 for a fixed station or PLAYERS for the empty room.
 // Tick includes any local prediction. A confirmed stream player bounds camera lag.
 Camera motion_update(Motion *motion, Origin origin, int focus, uint64_t tick, const Frame *frame,
-                     const Player players[PLAYERS], const Player *confirmed);
+                     const Player players[PLAYERS], const Player *confirmed, Viewport size);
 
 #endif

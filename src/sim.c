@@ -31,7 +31,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 70;
+    uint64_t hash = 71;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -1348,7 +1348,8 @@ bool sim_brush_reaches(Tool tool, int64_t x, int64_t y) {
     bool stroke = tool == PAINT || tool == PAINT_END;
     if (!stroke && !(tool >= POUR_SAND && tool <= CUT) && tool != POUR_BLOOD && tool != SPRAY)
         return false;
-    int dx = MAX_RADIUS + (stroke ? VIEW_W : 0), dy = MAX_RADIUS + (stroke ? VIEW_H : 0);
+    int dx = MAX_RADIUS + (stroke ? VIEW_MAX_W : 0);
+    int dy = MAX_RADIUS + (stroke ? VIEW_MAX_H : 0);
     return x >= -dx && x < ROOM_W + dx && y >= -dy && y < ROOM_H + dy;
 }
 

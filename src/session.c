@@ -194,8 +194,8 @@ void session_add_neighbor(Snapshot *host, const Snapshot *v) {
 
 static void project(Minimap *chart, const Minimap *layer, int64_t dx, int64_t dy) {
     // Include centers up to half a viewport beyond the chart for clipped outlines.
-    if (dx < -ROOM_W - VIEW_W / 2 || dx > ROOM_W + VIEW_W / 2 || dy < -ROOM_H - VIEW_H / 2 ||
-        dy > ROOM_H + VIEW_H / 2)
+    if (dx < -ROOM_W - VIEW_MAX_W / 2 || dx > ROOM_W + VIEW_MAX_W / 2 ||
+        dy < -ROOM_H - VIEW_MAX_H / 2 || dy > ROOM_H + VIEW_MAX_H / 2)
         return;
     for (int i = 0; i < PLAYERS; ++i) {
         if (!(layer->slots & (1u << i)))
