@@ -7,7 +7,7 @@
 #include <zstd.h>
 
 enum { STEPS = 240, COLUMNS = 32, ROWS_OF_PROPS = 10, PROPS = COLUMNS * ROWS_OF_PROPS };
-typedef enum { IDLE_WALL, SHORT, DIAGONAL, BARRELS, STAMPS, LEAKS, CLEARED, CYCLES } Scene;
+typedef enum { IDLE_WALL, SHORT, DIAGONAL, BARRELS, STAMPS, LEAKS, CLEARED, CYCLES, BLASTS } Scene;
 
 static int compare(const void *a, const void *b) {
     double x = *(const double *)a, y = *(const double *)b;
@@ -20,7 +20,8 @@ static Input barrel(int i, Tool tool) {
 
 // Shelves keep every barrel within reach of the same deterministic edits.
 static void setup(Session *s, Scene scene) {
-    session_init_room(s, ROOM_SEED, false, RESIDENT, true);
+    if (!session_init_room(s, ROOM_SEED, false, RESIDENT, true))
+        exit(EXIT_FAILURE);
     World *w = &s->world;
     memset(w->cells, scene < BARRELS ? ROCK : AIR, CELLS);
     if (!sim_restore(w, ROOM_SEED, 0))
@@ -125,6 +126,40 @@ static void run(Session *s, Session *peer, Scene scene, const char *name) {
     rigid_close(&s->world);
 }
 
+// Include the first use of every flash cel. Time only the 30 visible ticks.
+static void flashes(Session *s) {
+    setup(s, BLASTS);
+    for (int x = 0; x < VIEW_W; ++x)
+        sim_write(&s->world, x, 128, ROCK);
+    for (int i = 0; i < PLAYERS; ++i)
+        if (!rigid_spawn(&s->world, (Input){64 + 128 * i, 122, SPAWN_BOMB, 1, 1, 0}))
+            exit(EXIT_FAILURE);
+    for (int i = 1; i < BOMB_TICKS; ++i)
+        if (!session_seal(s))
+            exit(EXIT_FAILURE);
+    if (rigid_stats(&s->world).bodies != PLAYERS)
+        exit(EXIT_FAILURE);
+    double times[FLASH_TICKS], total = 0;
+    uint64_t hash = 0;
+    for (int i = 0; i < FLASH_TICKS; ++i) {
+        clock_t start = clock();
+        if (!session_seal(s))
+            exit(EXIT_FAILURE);
+        times[i] = (clock() - start) * 1000.0 / CLOCKS_PER_SEC;
+        total += times[i];
+        const Snapshot *view = session_view(s, UINT64_MAX);
+        for (int y = 0; y < VIEW_H; ++y)
+            for (int x = 0; x < VIEW_W; ++x)
+                hash = sim_mix(hash, session_texel(view, x, y));
+    }
+    if (rigid_stats(&s->world).bodies)
+        exit(EXIT_FAILURE);
+    qsort(times, FLASH_TICKS, sizeof *times, compare);
+    printf("five flashes tick ms mean %.3f p95 %.3f art %016" PRIx64 "\n", total / FLASH_TICKS,
+           times[FLASH_TICKS * 95 / 100], hash);
+    session_close(s);
+}
+
 int main(void) {
     Session *s = malloc(sizeof *s), *peer = malloc(sizeof *peer);
     if (!s || !peer)
@@ -138,6 +173,7 @@ int main(void) {
     run(s, peer, LEAKS, "leaking");
     run(s, peer, CLEARED, "after cuts");
     run(s, peer, CYCLES, "spawn cycles");
+    flashes(s);
     free(peer);
     free(s);
 }

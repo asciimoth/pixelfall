@@ -428,11 +428,12 @@ hooks, and runs these tests without a physical display or GPU.
   and a breaking beam.
 - `make test-network` checks spectators, reconnects, late joins during a burn, a
   stalled viewer, bounded queues and final view delivery. It also checks texture
-  push and pull priorities, limits on outstanding images and bytes, and a barrel
-  whose image arrives after placement. One viewer stalls while another cycles
-  through 30 scenes of 2,000 textures each. Both end with the last scene's
-  images. It runs four clients over [simulated Wi-Fi](#simulate-wi-fi) and
-  checks each player's actions against a headless replay of the host recording.
+  push and pull priorities, limits on outstanding batches and bytes, malformed
+  requests, and a barrel whose image arrives after placement. One viewer stalls
+  while another cycles through 30 scenes of 2,000 textures each. Both end with
+  the last scene's images. It runs four clients over
+  [simulated Wi-Fi](#simulate-wi-fi) and checks each player's actions against a
+  headless replay of the host recording.
 - `make test-regions` streams a five-player split and reunion with a delayed
   cold load on the host.
 - `make test-window` checks automatic local sharing, toolbar edits, floating,
@@ -470,8 +471,14 @@ reports how many ticks exceed the 60 Hz budget. `make bench-textures` measures
 five-player brush strokes and 320 barrels at rest, sprayed, leaking or removed.
 It also cycles through every barrel size, checking that each batch releases its
 paint storage after removal. It compares each restored view with the host and
-reports tick time, live prop paint bytes and checkpoint sizes. `make probe` and
-`make bench` run the separate synthetic experiments.
+reports tick time, live prop paint bytes and checkpoint sizes. A final scene
+times five simultaneous explosion flashes and hashes the visible art.
+
+`make bench-assets` sends 2,000 textures per scene to four loopback viewers. It
+reports combined CPU time and application bytes in both directions for host
+pushes and client pulls, then checks the pixels, names and retirements. See the
+[texture measurements](docs/pixelfall-architecture.md#texture-delivery).
+`make probe` and `make bench` run the separate synthetic experiments.
 
 See the [engineering practices](CONTRIBUTING.md), the
 [architecture and measurements](docs/pixelfall-architecture.md) and the

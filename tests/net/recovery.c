@@ -111,6 +111,18 @@ static void textures(Session *s) {
     assert(net_request_texture(&peer, TEXTURE_BOMB));
     assert(net_pump(&host, s) && net_pump(&peer, NULL));
     assert(host.bytes == sent && peer.bytes == received);
+
+    // Both viewers get the same leading ID and batch length. Only the
+    // complete ID list determines whether a compressed frame can be reused.
+    assert(net_push_texture(&host, 0, TEXTURE_BARREL));
+    assert(net_push_texture(&host, peer.slot, TEXTURE_FIR));
+    assert(net_push_texture(&host, other.slot, TEXTURE_BOMB));
+    assert(net_pump(&host, s));
+    assert(host.delivery[peer.slot].count == 1 && host.delivery[other.slot].count == 1);
+    await_image(&host, s, &peer, TEXTURE_BARREL);
+    await_image(&host, s, &other, TEXTURE_BARREL);
+    assert(texture_get(peer.textures, TEXTURE_FIR) && !texture_get(other.textures, TEXTURE_FIR));
+    assert(texture_get(other.textures, TEXTURE_BOMB));
     net_close(&other);
     while (host.streams[2])
         assert(net_pump(&host, s));
@@ -314,6 +326,85 @@ static void extra_frame(Session *s) {
     session_close(s);
 }
 
+static void texture_pulls(Session *s) {
+    Net host, peer;
+    assert(session_init(s, ROOM_SEED));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
+    assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+    follow(&host, s, &peer);
+    await_image(&host, s, &peer, TEXTURE_SPRAY);
+    TextureWindow *window = &host.delivery[peer.slot];
+    enum { FIRST = UINT16_MAX - TEXTURE_PULL };
+    uint64_t before = peer.bytes;
+    for (int id = UINT16_MAX; id >= FIRST; --id)
+        assert(net_request_texture(&peer, id) && net_request_texture(&peer, id));
+    assert(net_pump(&peer, NULL) && peer.bytes == before + 1 + 2 * TEXTURE_PULL);
+    while (!texture_marked(&window->requested, UINT16_MAX - 1))
+        assert(net_pump(&host, s));
+    assert(!texture_marked(&window->requested, UINT16_MAX));
+    assert(net_pump(&peer, NULL) && peer.bytes == before + 1 + 2 * TEXTURE_PULL + 3);
+    while (!texture_marked(&window->requested, UINT16_MAX))
+        assert(net_pump(&host, s));
+    before = peer.bytes;
+    for (int id = FIRST; id <= UINT16_MAX; ++id) {
+        char name[TEXTURE_NAME + 1];
+        snprintf(name, sizeof name, "tile-%d", id);
+        assert(texture_register(host.textures, id, name, 1, 1, (uint8_t[]){'J'}, 1));
+        assert(net_push_texture(&host, 0, id));
+    }
+    assert(net_pump(&host, s) && window->count == 1 && window->pending[0].id == FIRST);
+    await_image(&host, s, &peer, UINT16_MAX);
+    for (int id = FIRST; id <= UINT16_MAX; ++id) {
+        assert(texture_resolve(peer.textures, texture_ref(id, 0)) == 'J');
+        assert(texture_marked(&host.sent[peer.slot], id) && texture_marked(&peer.sent[0], id));
+        assert(!texture_marked(&host.wanted[peer.slot], id));
+    }
+    assert(peer.bytes == before + 3 && !window->bytes);
+    net_close(&peer);
+    net_close(&host);
+    session_close(s);
+}
+
+// Reject incorrect list lengths, duplicate IDs and an ACK for the second
+// image instead of the first. Each fresh connection reuses the same slot.
+static void invalid_assets(Session *s) {
+    Net host, peer;
+    assert(session_init(s, ROOM_SEED));
+    assert(net_open(&host, NULL, 0, false, false, INTERACTIVE));
+    enum { ASSETS = 2, TEXTURE_REQUEST = 5, TEXTURE_ACK = 7 };
+    uint8_t request[1 + 2 * (TEXTURE_PULL + 1)] = {TEXTURE_REQUEST};
+    for (int i = 0; i <= TEXTURE_PULL; ++i)
+        frame_put(request + 1 + i * 2, i + 1, 2);
+    const uint8_t duplicate[] = {TEXTURE_REQUEST, 30, 0, 30, 0};
+    const uint8_t ack[] = {TEXTURE_ACK, TEXTURE_FIR, 0};
+    const struct {
+        const uint8_t *data;
+        size_t size;
+    } invalid[] = {{request, 1},
+                   {request, 4},
+                   {request, sizeof request},
+                   {duplicate, sizeof duplicate},
+                   {ack, sizeof ack}};
+    for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+        assert(net_open(&peer, "127.0.0.1", host.host->address.port, false, false, INTERACTIVE));
+        follow(&host, s, &peer);
+        await_image(&host, s, &peer, TEXTURE_SPRAY);
+        assert(net_push_texture(&host, peer.slot, TEXTURE_BARREL));
+        assert(net_push_texture(&host, peer.slot, TEXTURE_FIR));
+        assert(net_pump(&host, s) && host.delivery[peer.slot].count == 1);
+        ENetPacket *p =
+            enet_packet_create(invalid[i].data, invalid[i].size, ENET_PACKET_FLAG_RELIABLE);
+        assert(p && !enet_peer_send(peer.server, ASSETS, p));
+        enet_host_flush(peer.host);
+        while (host.streams[peer.slot])
+            assert(net_pump(&host, s));
+        assert(!host.delivery[peer.slot].count && !host.delivery[peer.slot].bytes);
+        net_close(&peer);
+    }
+    net_close(&host);
+    session_close(s);
+}
+
 static void scene_textures(Session *s) {
     Net host, peer, stalled;
     assert(session_init(s, ROOM_SEED));
@@ -344,6 +435,18 @@ static void scene_textures(Session *s) {
         if (scene) {
             assert(!window->pending[0].id && window->pending[0].bytes == 1 + 2 * ACTIVE);
             assert(!net_push_texture(&host, 0, start - 1));
+        } else {
+            // A full asset window must leave room for input and the
+            // resulting view before the scene finishes downloading.
+            assert(net_input(&peer, (Input){.tool = TOGGLE_FLIGHT, .radius = 1, .action = 1}));
+            while (!host.samples[peer.slot])
+                assert(net_pump(&host, s));
+            assert(window->count == TEXTURE_WINDOW);
+            assert(session_seal(s) && session_seal(s)); // Publish to both viewers at 30 Hz.
+            net_broadcast(&host, s);
+            follow(&host, s, &peer);
+            assert(peer.streams[0]->state.accepted == 1);
+            assert(!texture_get(peer.textures, start + ACTIVE - 1));
         }
         await_image(&host, s, &peer, start + ACTIVE - 1);
         for (int i = 0; i < ACTIVE; ++i) {
@@ -355,21 +458,25 @@ static void scene_textures(Session *s) {
         assert(host.delivery[stalled.slot].count == TEXTURE_WINDOW);
     }
     await_image(&host, s, &stalled, END - 1);
+    follow(&host, s, &stalled);
     for (int id = FIRST; id < END; ++id)
         assert((texture_get(stalled.textures, id) != NULL) == (id >= END - ACTIVE));
     net_close(&stalled);
 
-    // Retire an entire queue while its first four packets are in flight.
-    // The peer must drop those four and never receive the unsent fifth.
-    enum { FIRST_TEMP = UINT16_MAX - TEXTURE_WINDOW };
-    for (int i = 0; i <= TEXTURE_WINDOW; ++i) {
+    // Retire an entire queue while its first four batches are in flight.
+    // The viewer must release every member, including non-leading IDs.
+    enum { IN_FLIGHT = TEXTURE_WINDOW * TEXTURE_BATCH, FIRST_TEMP = UINT16_MAX - IN_FLIGHT };
+    for (int i = 0; i <= IN_FLIGHT; ++i) {
         char name[TEXTURE_NAME + 1];
         snprintf(name, sizeof name, "effect-%d", i);
         assert(texture_register(host.textures, FIRST_TEMP + i, name, 1, 1, (uint8_t[]){'P'}, 1));
         assert(net_push_texture(&host, 0, FIRST_TEMP + i));
     }
     assert(net_pump(&host, s) && window->count == TEXTURE_WINDOW);
-    for (int i = 0; i <= TEXTURE_WINDOW; ++i)
+    for (int i = 0; i < TEXTURE_WINDOW; ++i)
+        assert(window->pending[i].id == FIRST_TEMP + i * TEXTURE_BATCH);
+    assert(texture_marked(&host.wanted[peer.slot], UINT16_MAX));
+    for (int i = 0; i <= IN_FLIGHT; ++i)
         assert(texture_retire(host.textures, FIRST_TEMP + i));
     assert(net_request_texture(&peer, UINT16_MAX));
     assert(texture_register(host.textures, END, "effect-0", 1, 1, (uint8_t[]){'J'}, 1));
@@ -379,7 +486,9 @@ static void scene_textures(Session *s) {
     assert(!texture_marked(texture_retired(peer.textures), UINT16_MAX));
     assert(!texture_marked(&host.wanted[peer.slot], UINT16_MAX));
     assert(!texture_marked(&window->requested, UINT16_MAX));
-    for (int i = 0; i <= TEXTURE_WINDOW; ++i)
+    for (int i = 0; i < IN_FLIGHT; ++i)
+        assert(texture_marked(texture_retired(peer.textures), FIRST_TEMP + i));
+    for (int i = 0; i <= IN_FLIGHT; ++i)
         assert(!texture_get(peer.textures, FIRST_TEMP + i));
     assert(texture_get(peer.textures, TEXTURE_SPRAY));
     net_close(&peer);
@@ -485,6 +594,8 @@ int main(void) {
     texture_window(s);
     changing_view(s);
     extra_frame(s);
+    texture_pulls(s);
+    invalid_assets(s);
     scene_textures(s);
     stalled_viewer(s);
     reconnect(s);

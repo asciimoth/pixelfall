@@ -82,6 +82,7 @@ static void stencils(void) {
 }
 
 static void catalog(void) {
+    TextureId decoded;
     TextureCatalog *host = builtin_catalog(), *client = texture_create();
     assert(host && client && !texture_at(client, 0));
     assert(!texture_find(client, "fir") && texture_find(host, "fir") == TEXTURE_FIR);
@@ -96,8 +97,9 @@ static void catalog(void) {
         assert(texture_find(host, image->name) == id);
         size_t n = texture_encode(image, data, TEXTURE_BYTES);
         assert(n && !texture_encode(image, data, n - 1));
-        assert(texture_decode(client, data, n) && texture_decode(client, data, n));
-        assert(texture_find(client, image->name) == id);
+        assert(texture_decode(client, data, n, &decoded, 1) &&
+               texture_decode(client, data, n, &decoded, 1));
+        assert(decoded == id && texture_find(client, image->name) == id);
         for (int i = 0; i < image->width * image->height; ++i) {
             Texel ref = texture_ref(id, i);
             assert(texture_id(ref) == id);
@@ -134,8 +136,8 @@ static void catalog(void) {
     assert(size == 15 && data[0] == 0x39 && data[1] == 0x30);
     assert(data[2] == 2 && !data[3] && data[4] == 2 && !data[5] && data[6] == 4);
     for (size_t n = 0; n < size; ++n)
-        assert(!texture_decode(client, data, n));
-    assert(!texture_decode(client, data, size + 1));
+        assert(!texture_decode(client, data, n, &decoded, 1));
+    assert(!texture_decode(client, data, size + 1, &decoded, 1));
     const struct {
         int offset;
         uint8_t byte;
@@ -144,19 +146,68 @@ static void catalog(void) {
         uint8_t *at = data + corrupt[i].offset;
         uint8_t saved = *at;
         *at = corrupt[i].byte;
-        assert(!texture_decode(client, data, size));
+        assert(!texture_decode(client, data, size, &decoded, 1));
         assert(!texture_get(client, id) && !texture_find(client, "moss"));
         *at = saved;
     }
-    assert(texture_decode(client, data, size));
+    assert(texture_decode(client, data, size, &decoded, 1));
     data[size - 1] = 'b';
-    assert(!texture_decode(client, data, size));
+    assert(!texture_decode(client, data, size, &decoded, 1));
     assert(texture_find(client, "moss") == id);
     assert(texture_resolve(client, texture_ref(id, 3)) == 'W');
     assert(!texture_resolve(client, texture_ref(id, 4)));
     texture_destroy(client);
     texture_destroy(host);
     free(data);
+}
+
+// A bad suffix must roll back even a built-in, without retiring its ID
+// or removing a pre-existing image encountered in the middle of the batch.
+static void batches(void) {
+    TextureCatalog *catalog = texture_create();
+    const uint8_t ink = 'P';
+    assert(catalog && texture_register(catalog, 101, "scene-24", 1, 1, &ink, 1));
+    const Texture *prior = texture_get(catalog, 101);
+    unsigned revision = texture_revision(catalog);
+    // clang-format off
+    uint8_t data[] = {
+        TEXTURE_FIR, 0, 1, 0, 1, 0, 3, 'f', 'i', 'r', 'g',
+        101, 0, 1, 0, 1, 0, 8, 's', 'c', 'e', 'n', 'e', '-', '2', '4', 'P',
+        102, 0, 1, 0, 1, 0, 9, 's', 'c', 'e', 'n', 'e', '-', '2', '2', '2', 'J',
+        255, 255, 1, 0, 1, 0, 3, 'e', 'n', 'd', 'b',
+    };
+    // clang-format on
+    TextureId ids[4];
+    enum { LAST = sizeof data - 11 };
+    assert(!texture_decode(catalog, data, sizeof data, ids, 3));
+    assert(!texture_decode(catalog, data, sizeof data - 1, ids, 4));
+    data[sizeof data - 1] = LOADING_INK;
+    assert(!texture_decode(catalog, data, sizeof data, ids, 4));
+    data[sizeof data - 1] = 'b';
+    data[LAST + 1] = 0;
+    for (int id = 101; id <= 102; ++id) {
+        data[LAST] = id;
+        assert(!texture_decode(catalog, data, sizeof data, ids, 4));
+    }
+    data[LAST] = data[LAST + 1] = 255;
+    memcpy(data + LAST + 7, "fir", 3);
+    assert(!texture_decode(catalog, data, sizeof data, ids, 4));
+    assert(texture_revision(catalog) == revision);
+    assert(texture_at(catalog, 0) == prior && !texture_at(catalog, 1));
+    assert(texture_find(catalog, "scene-24") == 101 && !texture_find(catalog, "scene-222"));
+    assert(!texture_marked(texture_live(catalog), TEXTURE_FIR));
+    assert(!texture_marked(texture_retired(catalog), 102));
+    memcpy(data + LAST + 7, "end", 3);
+    for (int i = 0; i < 2; ++i) {
+        assert(texture_decode(catalog, data, sizeof data, ids, 4) == 4);
+        assert(ids[0] == TEXTURE_FIR && ids[1] == 101 && ids[2] == 102 && ids[3] == UINT16_MAX);
+        assert(texture_revision(catalog) == revision + 3 && texture_get(catalog, 101) == prior);
+        for (int j = 0; j < 4; ++j)
+            assert(texture_marked(texture_live(catalog), ids[j]));
+    }
+    assert(texture_retire(catalog, 102) && !texture_marked(texture_live(catalog), 102));
+    assert(!texture_decode(catalog, data, sizeof data, ids, 4));
+    texture_destroy(catalog);
 }
 
 static void retirements(void) {
@@ -183,6 +234,7 @@ static void retirements(void) {
 }
 
 static void limits(void) {
+    TextureId decoded;
     TextureCatalog *catalog = texture_create();
     uint8_t *pixels = calloc(TEXTURE_PIXELS, 1), *data = malloc(TEXTURE_BYTES);
     assert(catalog && pixels && data);
@@ -195,7 +247,7 @@ static void limits(void) {
     assert(texture_register(catalog, UINT16_MAX, name, 256, 256, pixels, TEXTURE_PIXELS));
     const Texture *last = texture_get(catalog, UINT16_MAX);
     assert(texture_encode(last, data, TEXTURE_BYTES) == TEXTURE_BYTES);
-    assert(texture_decode(catalog, data, TEXTURE_BYTES));
+    assert(texture_decode(catalog, data, TEXTURE_BYTES, &decoded, 1));
     assert(texture_resolve(catalog, UINT32_MAX) == 'g');
     for (int i = 1; i < TEXTURE_LIMIT; ++i) {
         snprintf(name, sizeof name, "image-%d", i);
@@ -205,7 +257,12 @@ static void limits(void) {
     assert(texture_get(catalog, UINT16_MAX) == last);
     assert(texture_retire(catalog, UINT16_MAX));
     assert(!texture_get(catalog, UINT16_MAX) && !texture_resolve(catalog, UINT32_MAX));
-    assert(!texture_decode(catalog, data, TEXTURE_BYTES));
+    assert(!texture_decode(catalog, data, TEXTURE_BYTES, &decoded, 1));
+    // One free slot cannot accommodate a pair. The first ID remains reusable.
+    const uint8_t pair[] = {0, 16, 1, 0, 1, 0, 1, 'x', 'P', 1, 16, 1, 0, 1, 0, 1, 'y', 'J'};
+    TextureId ids[2];
+    assert(!texture_decode(catalog, pair, sizeof pair, ids, 2));
+    assert(!texture_find(catalog, "x") && !texture_marked(texture_live(catalog), TEXTURE_LIMIT));
     assert(texture_register(catalog, TEXTURE_LIMIT, "full", 1, 1, pixels, 1));
     assert(texture_at(catalog, TEXTURE_LIMIT - 1)->id == TEXTURE_LIMIT);
     texture_destroy(catalog);
@@ -279,6 +336,7 @@ static void scenes(void) {
 
 int main(void) {
     catalog();
+    batches();
     retirements();
     limits();
     collisions();

@@ -36,7 +36,7 @@ enum {
     ARROW_H = 3,
     ARROW_TIP = ARROW_W + ARROW_W - 1
 };
-enum { FLASH_RADIUS = 48, FLASH_TICKS = 30 };
+enum { FLASH_RADIUS = 48, FLASH_TICKS = 30, FLASH_HOLD = 2 };
 uint8_t texture_flash(int x, int y, int age);
 enum { BLOOD_INK = 'K', BLOOD_EDGE = 'k' };
 enum {
@@ -119,7 +119,8 @@ bool texture_register(TextureCatalog *catalog, TextureId id, const char *name, u
 // its name and pixels immediately. Stale references resolve to bare material.
 // False for a built-in, zero or absent ID. Call between draws and network pumps.
 bool texture_retire(TextureCatalog *catalog, TextureId id);
-// Borrow the set of permanently retired IDs for ordered client eviction.
+// Borrow the live and permanently retired ID sets until catalog destruction.
+const TextureSet *texture_live(const TextureCatalog *catalog);
 const TextureSet *texture_retired(const TextureCatalog *catalog);
 // Changes after each successful registration or retirement.
 unsigned texture_revision(const TextureCatalog *catalog);
@@ -139,10 +140,14 @@ static inline uint16_t texture_offset(int src_w, int src_h, int x, int y, int wi
     return v * src_w + u;
 }
 
-// Encode a catalog image or return zero on insufficient space. Decode validates
-// the entire packet and accepts identical retransmissions idempotently.
+// Encode one catalog image or return zero on insufficient space.
 size_t texture_encode(const Texture *image, uint8_t *out, size_t capacity);
-bool texture_decode(TextureCatalog *catalog, const uint8_t *data, size_t size);
+// Decode consecutive images in strictly increasing ID order, at most
+// TEXTURE_BYTES in total. Return the number of IDs written, including
+// identical retransmissions. On any failure (including insufficient ID
+// capacity), return zero, leave the catalog unchanged and discard the output.
+size_t texture_decode(TextureCatalog *catalog, const uint8_t *data, size_t size, TextureId *ids,
+                      size_t capacity);
 // Retire a nonempty, strictly increasing list of little-endian 16-bit
 // runtime IDs. A malformed list or missing image leaves the catalog intact.
 bool texture_decode_retirements(TextureCatalog *catalog, const uint8_t *data, size_t size);

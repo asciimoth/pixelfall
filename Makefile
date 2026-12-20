@@ -16,7 +16,7 @@ TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
 SOURCES := $(wildcard src/*.c tests/*.c tests/net/*.c tests/net/*.h experiments/*.c) $(HEADERS)
 NIX_SOURCES := flake.nix
 
-.PHONY: bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures
+.PHONY: bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures
 .PHONY: check fmt fmt-check lint typos hooks commit clean coverage
 
 help: ## List available commands
@@ -42,7 +42,10 @@ build/test-link build/coverage/test-link: tests/net/link.c tests/net/link.h
 build/relay: tests/net/relay.c tests/net/link.c tests/net/link.h Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $@
 
-build/recovery: tests/net/recovery.c src/net_enet.c $(CORE) $(HEADERS) Makefile | build/
+build/assets: experiments/assets.c
+build/recovery: tests/net/recovery.c
+
+build/assets build/recovery: src/net_enet.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags libenet libzstd) \
 		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs libenet libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
 
@@ -56,6 +59,9 @@ bench-stream: build/stream ## Compare per-client traffic near and far from a bre
 	./$<
 
 bench-room: build/room ## Compare tile and full scans and measure full-map compression
+	./$<
+
+bench-assets: build/assets ## Measure ENet texture delivery to four loopback viewers
 	./$<
 
 bench-textures: build/textures ## Measure drawing, prop storage and late joins

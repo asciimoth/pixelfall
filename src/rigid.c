@@ -145,7 +145,15 @@ typedef struct {
 
 // At most one new bomb per player per tick in normal play. If paused bombs
 // expire together, replace the oldest artwork without limiting gameplay.
-enum { FLASHES = PLAYERS * FLASH_TICKS };
+enum {
+    FLASHES = PLAYERS * FLASH_TICKS,
+    FLASH_SIDE = 2 * FLASH_RADIUS + 1,
+    FLASH_CELS = (FLASH_TICKS + FLASH_HOLD - 1) / FLASH_HOLD
+};
+typedef struct {
+    bool ready;
+    uint8_t ink[FLASH_SIDE][FLASH_SIDE];
+} FlashCel;
 
 // One entry per distinct scaling, shared by all pieces and their fragments.
 // Keep this presentation cache outside solver state and saves.
@@ -159,6 +167,7 @@ typedef struct {
 struct Rigid {
     PropScale scales[PROP_SCALES];
     int scale_count;
+    FlashCel cels[FLASH_CELS];
     Flash flashes[FLASHES];
     unsigned next_flash;
     b2WorldId solver;
@@ -755,6 +764,19 @@ static const uint16_t *source_offsets(Rigid *r, const Piece *p) {
     return scale->offsets;
 }
 
+// Overlapping flashes and successive draws share the same local artwork.
+// Build the entire cel on first use, even when this blast is clipped.
+static const FlashCel *flash_cel(Rigid *r, int age) {
+    FlashCel *cel = &r->cels[age / FLASH_HOLD];
+    if (!cel->ready) {
+        for (int y = 0; y < FLASH_SIDE; ++y)
+            for (int x = 0; x < FLASH_SIDE; ++x)
+                cel->ink[y][x] = texture_flash(x - FLASH_RADIUS, y - FLASH_RADIUS, age);
+        cel->ready = true;
+    }
+    return cel;
+}
+
 static TileSet composite(const World *w, Grid cells, RigidOverlay *overlay) {
     const Rigid *r = w->rigid;
     TileSet covered = w->prop_tiles;
@@ -826,12 +848,13 @@ static TileSet composite(const World *w, Grid cells, RigidOverlay *overlay) {
         Flash f = r->flashes[i];
         if (!f.tick || w->tick - f.tick >= FLASH_TICKS)
             continue;
+        const FlashCel *cel = flash_cel(w->rigid, w->tick - f.tick);
         sim_include(&covered, sim_rect(f.x - FLASH_RADIUS, f.y - FLASH_RADIUS, f.x + FLASH_RADIUS,
                                        f.y + FLASH_RADIUS));
         for (int y = b2MaxInt(0, f.y - FLASH_RADIUS); y <= f.y + FLASH_RADIUS && y < ROOM_H; ++y)
             for (int x = b2MaxInt(0, f.x - FLASH_RADIUS); x <= f.x + FLASH_RADIUS && x < ROOM_W;
                  ++x) {
-                uint8_t ink = texture_flash(x - f.x, y - f.y, w->tick - f.tick);
+                uint8_t ink = cel->ink[y - f.y + FLASH_RADIUS][x - f.x + FLASH_RADIUS];
                 if (ink)
                     art_edit(&overlay->texel, sim_tile(x, y))[sim_index(x, y)] = ink;
             }

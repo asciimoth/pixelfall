@@ -236,7 +236,17 @@ static void players(void) {
 
 static void flash(void) {
     World *w = room();
-    assert(rigid_spawn(w, (Input){6, 122, SPAWN_BOMB, 1, 1, 0}));
+    // The left blast is clipped. The second needs the whole shared cel.
+    enum { Y = 122 };
+    const int centers[] = {6, 150};
+    for (int i = 0; i < 2; ++i) {
+        int x = centers[i];
+        for (int y = Y - 5; y <= Y + 5; ++y) {
+            sim_write(w, x - 6, y, ROCK);
+            sim_write(w, x + 6, y, ROCK);
+        }
+        assert(rigid_spawn(w, (Input){x, Y, SPAWN_BOMB, 1, 1, 0}));
+    }
     while (w->tick < BOMB_TICKS)
         step(w);
     Grid *cells = malloc(sizeof *cells);
@@ -248,6 +258,15 @@ static void flash(void) {
     assert(!art_equal(&overlay->texel, &w->wall));
     TileSet pending = rigid_refresh(w, *cells, overlay, &w->redraw);
     for (int i = 0; i < FLASH_TICKS; ++i) {
+        for (int j = 0; j < 2; ++j)
+            for (int dy = -FLASH_RADIUS; dy <= FLASH_RADIUS; ++dy)
+                for (int dx = -FLASH_RADIUS; dx <= FLASH_RADIUS; ++dx) {
+                    int x = centers[j] + dx, y = Y + dy;
+                    if (x < 0)
+                        continue;
+                    const Texel *tile = art_read(&overlay->texel, sim_tile(x, y));
+                    assert(tile[sim_index(x, y)] == texture_flash(dx, dy, i));
+                }
         step(w);
         pending = rigid_refresh(w, *cells, overlay, &pending);
         assert(!w->active && !rigid_stats(w).airborne);

@@ -654,8 +654,9 @@ image pointers stay valid. Built-ins stay resident.
 Use a fresh ID even when reusing a name. The 16-bit ID space allows 65,510
 runtime images over a session. One bit per ID records retirements so delayed
 views, old tile references and late asset packets cannot bind to new pixels.
-The catalog uses direct ID lookup for drawing and a hash table of live names
-for registration, lookup and removal.
+The catalog uses direct ID lookup for drawing, a hash table of live names
+for registration, lookup and removal, and an 8 KiB live ID bit set for
+network scheduling.
 
 A 32-bit `Texel` holds the texture ID in the high half and a row-major source
 offset in the low half. ID zero carries inline palette ink, including paint,
@@ -663,6 +664,12 @@ stains, flying arrows, flashes and loading stripes. Zero ink leaves a plain
 wall. The house uses a wood silhouette with a source reference per wall
 cell. Erasing a cell or burning its wood clears the reference, so rebuilding
 the wall cannot bring back a window.
+
+The solver builds each 97 × 97 explosion cel on first use. All blasts
+share 15 cels within that solver, each held for two ticks. The cache
+reserves about 138 KiB per solver, stays outside checkpoints and hashes,
+and leaves drawing order and clipping to the overlay. Viewers receive
+the same transient inline ink as other effects.
 
 Use `rigid_set_texture` to assign an image by piece ID. Runtime prop images
 use the original mask dimensions. Built-ins use nearest-neighbor sampling
@@ -1113,24 +1120,38 @@ late registrations. While images are in flight, queuing a view also lets
 the host give a newly visible preload priority. Reconnecting starts with
 an empty catalog and fresh demand.
 
-Use a separate, reliable ordered ENet channel. Requests and acknowledgments
-carry a 16-bit ID after the message tag. Each data message contains one
-Zstandard frame after the tag. Its uncompressed fields are a 16-bit ID,
-16-bit width and height, a one-byte name length, name bytes and one palette
-byte per pixel. Bound decompression to `TEXTURE_BYTES` and check the entire
-image before publishing it. Accept identical duplicates and reject
-conflicting registrations. Among images that fit, serve built-in pulls
-first so tool previews and the backdrop can load during a scene change.
-Then serve images in the current cache, other reliable pulls and finally
-speculative pushes. Break ties by ascending ID.
-Each viewer has a window of up to four unacknowledged
-asset messages totaling at most 72 KiB of application data including tags. One
-maximum-size image always fits in an empty window. Remember the wire size
-of a deferred image and use the remaining space for smaller requests.
-Speculative pushes wait while a requested image is deferred. Limit each
-pump to four compression attempts per viewer, including images that turn
-out to exceed the remaining budget. Each acknowledgment retires the
-oldest outstanding message. View updates and inputs progress independently.
+Assets have their own reliable ordered ENet channel. A request lists 1–16
+strictly increasing nonzero 16-bit IDs after its tag. The host intersects
+the viewer's demand with the catalog's live IDs, skipping requests that
+await registration. Among images that fit, serve built-in pulls first so
+tool previews and the backdrop can load during a scene change. Then serve
+images in the current cache, other reliable pulls and finally speculative
+pushes. Break ties by ascending ID.
+
+Each data message contains one Zstandard frame after the tag. It holds
+1–64 images of the same priority in strictly increasing ID order. Each
+record contains a 16-bit ID, 16-bit width and height, a one-byte name
+length, name bytes and one palette byte per pixel. Dimensions and name
+length determine where the next record starts. Bound decompression to
+`TEXTURE_BYTES`. Accept identical retransmissions. If any record fails,
+undo new registrations in reverse order, preserving the original catalog,
+its revision and existing borrows. Acknowledge a complete batch with its
+first ID. Each acknowledgment must match the oldest outstanding message.
+
+Each viewer has a window of up to four unacknowledged asset messages
+totaling at most 72 KiB of application data including tags. Limit each
+pump to four compression attempts per viewer. One maximum-size image
+always fits in an empty window. Remember the wire size of a deferred
+image and use the remaining space for smaller requests. Speculative
+pushes wait while a requested image is deferred.
+
+Group small records up to 16 KiB before compression, so four full groups
+fit even at Zstandard's size bound. Add records only while this bound
+fits the remaining window. Larger images travel individually. This keeps
+a speculative compression failure attributable to one image. When several
+viewers need the same ordered list during one pump, compress it once in
+the host's existing scratch buffer. ENet copies each outgoing message.
+View updates and inputs progress independently.
 
 Retirement cancels unsent demand. For images sent to a viewer, including
 those still in flight, queue a `TEXTURE_RETIRE` tag and a strictly increasing
@@ -1167,7 +1188,7 @@ backdrop. The uncompressed messages totaled 1,042,112 bytes. These
 counts include message tags and exclude ENet headers and acknowledgments.
 Each viewer pays only for the images delivered to it.
 
-The following times measure the interval from the first view to the last
+An earlier trial measured the interval from the first view to the last
 of 13 images in `--beam`. Each row shows two paired runs with a headless
 host and a Vulkan viewer under Xvfb and Lavapipe. Both configurations sent
 11,918 image bytes. Camera movement triggered the last sky tile requests
@@ -1179,6 +1200,27 @@ loopback without added delay.
 | None | 348, 346 ms | 349, 348 ms |
 | 20 ms | 415, 415 ms | 369, 368 ms |
 | 80 ms | 991, 1,007 ms | 427, 426 ms |
+
+**Scene transfers.** Run `make bench-assets` for 2,000 generated images
+per scene, one host and four loopback viewers. The timer covers queuing,
+compression, ENet, decoding, registration on viewers and all acknowledgments.
+It excludes startup, generation, pixel comparisons and retirement. Bytes
+count application payloads across all four connections, including tags.
+The baseline used individual images and requests at `09faf5f`. Times are
+medians of five alternating runs pinned to CPU 6 of an i7-12800H with GCC
+16.2.0, `-O2 -g`, ENet 1.3.18 and Zstandard 1.5.7.
+
+| Workload | Individual CPU ms | Batched CPU ms | Host bytes, individual → batched | Viewer bytes, individual → batched |
+| --- | ---: | ---: | ---: | ---: |
+| Push 1 × 1 | 43.757 | 1.530 | 219,560 → 40,208 | 24,000 → 384 |
+| Push 32 × 32 | 124.198 | 44.052 | 5,816,952 → 5,319,068 | 24,000 → 1,608 |
+| Pull 32 × 32 | 123.227 | 47.355 | 5,820,472 → 5,350,724 | 48,000 → 19,500 |
+
+With one viewer behind the UDP relay at 20 ms round trip and no jitter or
+loss, the 1 × 1 push took 163 ms and the 32 × 32 pull took 707 ms through
+the final acknowledgment. The individual messages took 10,160 and 10,176
+ms respectively. These are median elapsed times from three alternating
+runs. The endpoints pumped continuously on loopback.
 
 #### Measured application downlink
 
@@ -1213,6 +1255,13 @@ with sparse art and cropped station views, down from 203 MiB with dense
 grids. Both builds ended with digest `5f321bf806166eb9`.
 
 #### Texture CPU measurements
+
+The five simultaneous flashes in `make bench-textures` took 0.479 ms per
+tick on average over the 30 visible ticks, including first use of each
+cel. Recomputing every pixel for each blast took 2.877 ms. The p95 fell
+from 3.566 to 0.892 ms. Both runs produced the same visible texel hash
+(`46b95f11148d7d67`). These are medians of five alternating runs on the
+same CPU and build flags as the scene transfers.
 
 For 2,000 generated 32 × 32 images named `scene-0` through `scene-1999`,
 registration took 1.69 ms and looking up all names in permuted order took

@@ -33,7 +33,7 @@ uint32_t texture_color(uint8_t texel) {
 uint8_t texture_flash(int x, int y, int age) {
     // Hold each cel for two ticks. A bright core breaks into a ring of
     // individually cooling puffs, leaving the crater visible through the gaps.
-    int t = age / 2, d2 = x * x + y * y;
+    int t = age / FLASH_HOLD, d2 = x * x + y * y;
     unsigned noise = texture_noise((x + FLASH_RADIUS) / 2, (y + FLASH_RADIUS) / 2);
     int edge = d2 + (int)(noise % 85) - 42;
     int radius = t < 3 ? 11 + 6 * t : 35 - 4 * t;
@@ -105,7 +105,7 @@ struct TextureCatalog {
     NameEntry entries[TEXTURE_LIMIT + 1];
     uint16_t count;
     unsigned revision;
-    TextureSet retired;
+    TextureSet live, retired;
 };
 
 const Texture *texture_get(const TextureCatalog *catalog, TextureId id) {
@@ -176,6 +176,7 @@ bool texture_register(TextureCatalog *catalog, TextureId id, const char *name, u
     catalog->entries[slot] = (NameEntry){id, catalog->by_name[bucket]};
     catalog->by_name[bucket] = slot;
     catalog->by_id[id] = image;
+    texture_mark(&catalog->live, id);
     ++catalog->revision;
     return true;
 }
@@ -188,10 +189,7 @@ static uint16_t *name_link(TextureCatalog *catalog, TextureId id) {
     return link;
 }
 
-bool texture_retire(TextureCatalog *catalog, TextureId id) {
-    Texture *image = catalog->by_id[id];
-    if (!image || image->id <= TEXTURE_BUILTINS)
-        return false;
+static void remove_image(TextureCatalog *catalog, TextureId id) {
     uint16_t *link = name_link(catalog, id);
     uint16_t slot = *link;
     *link = catalog->entries[slot].next;
@@ -202,11 +200,22 @@ bool texture_retire(TextureCatalog *catalog, TextureId id) {
         catalog->entries[slot] = last;
     }
     --catalog->count;
+    texture_unmark(&catalog->live, id);
+    free(catalog->by_id[id]);
     catalog->by_id[id] = NULL;
+}
+
+bool texture_retire(TextureCatalog *catalog, TextureId id) {
+    if (id <= TEXTURE_BUILTINS || !texture_get(catalog, id))
+        return false;
+    remove_image(catalog, id);
     texture_mark(&catalog->retired, id);
     ++catalog->revision;
-    free(image);
     return true;
+}
+
+const TextureSet *texture_live(const TextureCatalog *catalog) {
+    return &catalog->live;
 }
 
 const TextureSet *texture_retired(const TextureCatalog *catalog) {
@@ -243,24 +252,53 @@ size_t texture_encode(const Texture *image, uint8_t *out, size_t capacity) {
     return size;
 }
 
-bool texture_decode(TextureCatalog *catalog, const uint8_t *data, size_t size) {
-    if (size < 7 || size > TEXTURE_BYTES)
-        return false;
+static size_t decode_image(TextureCatalog *catalog, const uint8_t *data, size_t size,
+                           TextureId previous) {
+    if (size < 7)
+        return 0;
     TextureId id = frame_get(data, 2);
     uint16_t width = frame_get(data + 2, 2), height = frame_get(data + 4, 2);
     size_t length = data[6], count = (size_t)width * height;
-    if (!length || length > TEXTURE_NAME || size - 7 < length || count != size - 7 - length ||
-        memchr(data + 7, 0, length))
-        return false;
+    if (id <= previous || !length || length > TEXTURE_NAME || size - 7 < length ||
+        count > size - 7 - length || memchr(data + 7, 0, length))
+        return 0;
     char name[TEXTURE_NAME + 1];
     memcpy(name, data + 7, length);
     name[length] = 0;
     const uint8_t *pixels = data + 7 + length;
     const Texture *old = texture_get(catalog, id);
-    if (old)
-        return width == old->width && height == old->height && !strcmp(name, old->name) &&
-               !memcmp(pixels, old->pixels, count);
-    return texture_register(catalog, id, name, width, height, pixels, count);
+    if (old) {
+        if (width != old->width || height != old->height || strcmp(name, old->name) ||
+            memcmp(pixels, old->pixels, count))
+            return 0;
+    } else if (!texture_register(catalog, id, name, width, height, pixels, count))
+        return 0;
+    return 7 + length + count;
+}
+
+size_t texture_decode(TextureCatalog *catalog, const uint8_t *data, size_t size, TextureId *ids,
+                      size_t capacity) {
+    if (!size || size > TEXTURE_BYTES || !ids)
+        return 0;
+    uint16_t initial = catalog->count;
+    size_t count = 0;
+    while (size) {
+        size_t n =
+            count < capacity ? decode_image(catalog, data, size, count ? ids[count - 1] : 0) : 0;
+        if (!n) {
+            // Registrations append. Undo only the new suffix, leaving
+            // existing images, their order and all borrowed pointers intact.
+            while (catalog->count > initial) {
+                remove_image(catalog, catalog->entries[catalog->count].id);
+                --catalog->revision;
+            }
+            return 0;
+        }
+        ids[count++] = frame_get(data, 2);
+        data += n;
+        size -= n;
+    }
+    return count;
 }
 
 bool texture_decode_retirements(TextureCatalog *catalog, const uint8_t *data, size_t size) {

@@ -10,11 +10,16 @@ typedef enum { INTERACTIVE, BEAM_SCRIPT, SHARED_SCRIPT, SPLIT_SCRIPT, TRAVEL_SCR
 
 // Images, retirement batches and their acknowledgments arrive in order.
 // Count application bytes including tags until acknowledged.
-enum { TEXTURE_WINDOW = 4, TEXTURE_WINDOW_BYTES = 72 * 1024 };
+enum {
+    TEXTURE_WINDOW = 4,
+    TEXTURE_WINDOW_BYTES = 72 * 1024,
+    TEXTURE_BATCH = 64, // Maximum images in a single data message.
+    TEXTURE_PULL = 16   // Maximum IDs requested in one client pump.
+};
 typedef struct {
     TextureSet requested;
     struct {
-        TextureId id; // Zero acknowledges a retirement batch.
+        TextureId id; // First image ID, or zero for a retirement batch.
         size_t bytes;
     } pending[TEXTURE_WINDOW];
     unsigned count;
