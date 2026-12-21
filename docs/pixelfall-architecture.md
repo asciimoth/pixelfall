@@ -1612,12 +1612,16 @@ headlessly without SDL. Window titles stay outside the digest.
 **Gameplay and views.** The [runtime plan](lua-runtime-plan.md) covers the
 boundary between [gameplay callbacks](../LUA.md#gameplay-callbacks), simulation
 and confirmed views. At the start of a host tick expose the previous completed
-state, including the installed sleeping chunks and pieces. Copy only the data
+state, including completed chunks and pieces in sleeping storage. Copy only the data
 Lua requests. Enumerating chunks returns origins so a single cell lookup never
 requires copying the whole map. On clients use the stream's live rectangle,
 loading flag, composite cells and visible prop masks. Keep prefetched tiles out
 of queries because they can be stale. Invoke client callbacks after decoding
 each view, independently of rendering and prediction.
+
+Explicit Lua chunk requests use the map worker's regular tick batches. Route
+completed terrain to its grid or sleeping storage, where Lua can read it before
+a grid moves over it. The client receives terrain through its camera stream.
 
 Carry lobby membership in one byte per view, separately from nearby avatars,
 and one byte per scripted recording tick. This includes spectators. Compare

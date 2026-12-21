@@ -1,15 +1,16 @@
 #include "game_play.h"
+#include "frontier.h"
 #include "game_assets.h"
 #include "game_helpers.h"
 #include "log.h"
+#include "map.h"
 #include "timers.h"
 
 #include <lauxlib.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { COMMANDS = 256 };
-typedef enum { SPAWN, REMOVE, MATERIAL, FORCE } CommandKind;
+typedef enum { SPAWN, REMOVE, MATERIAL, FORCE, LOAD_CHUNK } CommandKind;
 typedef struct {
     CommandKind kind;
     uint64_t instance;
@@ -30,7 +31,7 @@ typedef struct GamePlay {
     bool started, stopped;
     GameContext *context;
     unsigned count;
-    Command commands[COMMANDS];
+    Command commands[WORLD_COMMANDS];
     ScriptState state;
     bool writing;
     size_t pending_size;
@@ -90,9 +91,21 @@ int game_play_integer(lua_State *L, int i, int min, int max) {
 
 static GamePlay *queue(lua_State *L) {
     GamePlay *store = host_play(L);
-    if (store->count == COMMANDS)
+    if (store->count == WORLD_COMMANDS)
         luaL_error(L, "game command buffer full");
     return store;
+}
+
+void game_play_queue_chunk(lua_State *L, Origin origin) {
+    GamePlay *a = host_play(L);
+    for (unsigned i = 0; i < a->count; ++i) {
+        const Command *cmd = &a->commands[i];
+        if (cmd->kind == LOAD_CHUNK && cmd->x == origin.x && cmd->y == origin.y)
+            return;
+    }
+    if (a->count == WORLD_COMMANDS)
+        luaL_error(L, "game command buffer full");
+    a->commands[a->count++] = (Command){.kind = LOAD_CHUNK, .x = origin.x, .y = origin.y};
 }
 
 static int spawn(lua_State *L) {
@@ -106,9 +119,9 @@ static int spawn(lua_State *L) {
     if (!lua_isnoneornil(L, 4))
         cmd.def.image = game_assets_source(L, 4);
     // Tick and emission order are independent of storage and Lua collection.
-    if (a->context->frame->tick > UINT64_MAX / (COMMANDS + 1))
+    if (a->context->frame->tick > UINT64_MAX / (WORLD_COMMANDS + 1))
         return luaL_error(L, "instance range exhausted");
-    cmd.instance = (a->context->frame->tick - 1) * (COMMANDS + 1) + a->count + 1;
+    cmd.instance = (a->context->frame->tick - 1) * (WORLD_COMMANDS + 1) + a->count + 1;
     game_helpers_push_seed(L, cmd.instance);
     texture_retain(cmd.def.mask);
     texture_retain(cmd.def.image);
@@ -320,7 +333,13 @@ static bool invoke(Game *game, GameContext *context) {
     return ok;
 }
 
-static bool apply_command(const Command *cmd, World *const worlds[], int count, RigidStore *cold) {
+static bool apply_command(const Command *cmd, Session *s, World *const worlds[], int count,
+                          RigidStore *cold) {
+    if (cmd->kind == LOAD_CHUNK) {
+        Origin origin = {cmd->x, cmd->y};
+        return map_request_chunk(worlds, count, origin) ||
+               (s->frontier && frontier_request_chunk(s, origin));
+    }
     if (cmd->kind == REMOVE && cold)
         rigid_destroy_frozen(cold, cmd->instance);
     for (int i = 0; i < count; ++i) {
@@ -382,7 +401,7 @@ static bool dispatch(void *context, Session *s, World *const worlds[], int count
         rigid_bind_events(worlds[j], &a->state.events);
     }
     for (unsigned i = 0; ok && i < a->count; ++i)
-        ok = apply_command(&a->commands[i], worlds, count, cold);
+        ok = apply_command(&a->commands[i], s, worlds, count, cold);
     if (ok && a->writing) {
         memcpy(a->state.bytes, a->pending, a->pending_size);
         a->state.size = a->pending_size;

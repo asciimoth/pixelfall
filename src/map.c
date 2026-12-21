@@ -132,13 +132,28 @@ bool map_resume(World *w) {
     return w->activity.mode == RESIDENT || start_worker(w, false);
 }
 
-bool map_submit(World *const grids[], int count) {
+bool map_request_chunk(World *const grids[], int count, Origin origin) {
+    for (int i = 0; i < count; ++i) {
+        World *w = grids[i];
+        int t = local_tile(w, origin.x / TILE, origin.y / TILE);
+        if (t >= 0) {
+            if (w->activity.wait[t] == COLD)
+                w->activity.wait[t] = 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool map_submit(World *const grids[], int count, const Origin *outside, size_t outside_count) {
     if (count < 1 || count > PLAYERS)
         return false;
     World *root = grids[0];
     if (root->tick >= UINT64_MAX - 1)
         return true;
-    size_t needed = 0;
+    if (outside_count > SIZE_MAX / sizeof(MapRequest) - PLAYERS * TILES)
+        return false;
+    size_t needed = outside_count;
     for (int i = 0; i < count; ++i)
         for (int t = 0; t < TILES; ++t)
             needed += grids[i]->activity.wait[t] == 1;
@@ -158,6 +173,8 @@ bool map_submit(World *const grids[], int count) {
                 ++*age;
         }
     }
+    for (size_t i = 0; i < outside_count; ++i)
+        requests[n++] = (MapRequest){outside[i], sim_world_key(outside[i]), LOAD_TICKS};
     bool ok = map_worker_submit(root->map, root->tick + 2, requests, n);
     free(requests);
     return ok;

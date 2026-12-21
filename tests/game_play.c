@@ -125,18 +125,78 @@ static void client(void) {
     free(v);
 }
 
+static void prefetch(bool signed_world) {
+    Session *s = calloc(1, sizeof *s);
+    FILE *file = tmpfile();
+    assert(s && file);
+    for (int replay = 0; replay < 2; ++replay) {
+        Game game = {0};
+        assert(game_load("tests/generator/groups", GAME_HOST, &game));
+        check(&game, signed_world ? "signed_world=true" : "signed_world=false");
+        check(&game, "assert(not pcall(game.chunk_request, 0, 0))\n"
+                     "function game.on_start()\n"
+                     " assert(not pcall(game.chunk_request, 2147483648, 0))\n"
+                     " assert(not pcall(game.chunk_request, 0, -0.5))\n"
+                     " assert(game.chunk_request(0, 0) and not game.chunk(959, 63))\n"
+                     " for i=1,257 do assert(game.chunk_request(959, 63)) end\n"
+                     " assert(game.chunk_request(-65, -1) == signed_world)\n"
+                     " assert(game.chunk_request(2147483647, -2147483648) == signed_world)\n"
+                     "end\n"
+                     "function game.on_tick(t)\n"
+                     " if t=='1' or t=='2' then\n"
+                     "  assert(not game.chunk(960, 64) and not game.chunk(-65, -1))\n"
+                     "  assert(game.chunk_request(958, 63))\n"
+                     " elseif t=='3' then\n"
+                     "  assert(game.cell(959, 63)=='wood' and game.cell(960, 64)=='wood')\n"
+                     "  if signed_world then\n"
+                     "   local b,x,y=game.chunk(-65, -1)\n"
+                     "   assert(b:byte(4096)==2 and x==-128 and y==-64)\n"
+                     "   assert(game.cell(-64, 0)=='wood' and game.chunk_request(-64, 0))\n"
+                     "   assert(game.cell(2147483647, -2147483648)=='air')\n"
+                     "   local n=0; for _,o in ipairs(game.chunks()) do\n"
+                     "    if o.x==-128 and o.y==-64 then n=n+1 end end; assert(n==1)\n"
+                     "  end\n"
+                     " end\n"
+                     "end");
+        assert(game_start_world(&game, ROOM_SEED));
+        assert(session_init_assets(s, ROOM_SEED, true, ON_DEMAND, true, game.textures));
+        if (signed_world && !replay)
+            assert(frontier_open(s));
+        assert(session_header(s, file, !replay));
+        game_play_attach(&game, s);
+        bool done = false;
+        for (int i = 0; i < 3; ++i) {
+            if (replay)
+                assert(session_load(s, file, &done) && !done);
+            else
+                assert(session_record(s, file));
+        }
+        if (replay)
+            assert(session_load(s, file, &done) && done);
+        else {
+            assert(session_finish(file));
+            rewind(file);
+        }
+        session_close(s);
+        game_close(&game);
+    }
+    fclose(file);
+    free(s);
+}
+
 // Move a loaded grid far enough that its starting columns and a prop sleep.
 static void sleeping(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
     check(&game, "local block=game.prop{width=6,height=6}; local id; function game.on_tick(t) "
-                 "if t=='1' then id=game.spawn(block,110,400);game.spawn_material('rock',100,400) "
+                 "if t=='1' then id=game.spawn(block,110,400);game.spawn_material('rock',100,400); "
+                 "assert(game.chunk_request(4000,400)) "
                  "elseif t=='3' then "
                  "local p=game.props()[1];assert(p.frozen and not p.ref and p.instance==id); "
                  "assert(game.cell(100,400)=='rock' and game.cell(10,10)=='air'); "
                  "local found=0; for _,o in ipairs(game.chunks()) do "
                  "if o.x==64 and o.y==384 then found=found+1 end end;assert(found==1); "
-                 "assert(#game.chunk(10,10)==4096);game.destroy(id) "
+                 "assert(#game.chunk(10,10)==4096 and game.cell(4000,400)=='air');game.destroy(id) "
                  "elseif t=='4' then assert(#game.props()==0) end end");
     assert(game_start_world(&game, ROOM_SEED));
     Session *s = calloc(1, sizeof *s);
@@ -246,10 +306,10 @@ static void checkpoint(void) {
 static void timers(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
-    check(&game,
-          "assert(not pcall(game.after,1,error)); function game.on_start() "
-          "game.every(5,function(id,tick) game.state(game.state()..tick) end) "
-          "game.after(30,function() game.spawn_material('rock',100,100); error('test') end) end");
+    check(&game, "assert(not pcall(game.after,1,error)); function game.on_start() "
+                 "game.every(5,function(id,tick) game.state(game.state()..tick) end) "
+                 "game.after(30,function() game.spawn_material('rock',100,100); "
+                 "assert(game.chunk_request(1600,100)); error('test') end) end");
     assert(game_start_world(&game, ROOM_SEED));
     Session *s = calloc(1, sizeof *s);
     assert(s && session_init_assets(s, ROOM_SEED, true, ON_DEMAND, true, game.textures));
@@ -257,7 +317,8 @@ static void timers(void) {
     for (int i = 1; i < 30; ++i)
         assert(session_seal(s));
     assert(!session_seal(s) && s->verified == 29 &&
-           s->world.cells[sim_tile(100, 100)][sim_index(100, 100)] == AIR);
+           s->world.cells[sim_tile(100, 100)][sim_index(100, 100)] == AIR &&
+           s->world.activity.wait[sim_tile(1600, 100)] == COLD);
     assert(s->script_state->size == 9 && !memcmp(s->script_state->bytes, "510152025", 9));
     session_close(s);
     game_close(&game);
@@ -270,6 +331,8 @@ int main(void) {
     sleeping();
     split();
     client();
+    prefetch(false);
+    prefetch(true);
     host(false);
     host(true);
 }

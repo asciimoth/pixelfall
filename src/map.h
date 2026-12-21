@@ -36,8 +36,11 @@ bool map_resume(World *world);
 void map_close(World *world);
 // Queue cold tiles without repeating outstanding requests or activating the halo.
 void map_request(World *world, const TileSet *active, TileSet forecast);
+// Queue an aligned chunk if a grid owns it. True includes loaded or pending chunks.
+bool map_request_chunk(World *const grids[], int count, Origin origin);
 // Submit the preceding tick's requests before moving any grids. Never waits for space.
-bool map_submit(World *const grids[], int count);
+// Extra requests are tile-aligned signed origins outside the current grids.
+bool map_submit(World *const grids[], int count, const Origin *outside, size_t outside_count);
 // Route by current ownership. A successful sink takes ownership of any outlying chunk.
 typedef bool (*MapSink)(void *context, MapChunk *chunk);
 // Live hosts poll. Fixed-step callers and replay wait through the specified delivery tick.

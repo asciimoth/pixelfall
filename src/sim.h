@@ -216,12 +216,17 @@ _Static_assert(offsetof(World, wall) + sizeof(ArtGrid) == offsetof(World, compon
                    offsetof(World, component) + CELLS * sizeof(int) == sizeof(World),
                "the flood queue follows sparse wall storage");
 
+// Pack signed world coordinates for stable sampling across grid moves.
+static inline uint64_t sim_world_key(Origin origin) {
+    return (uint64_t)(uint32_t)origin.y << 32 | (uint32_t)origin.x;
+}
+
 // Number stations from the original terrain so extending the map doesn't
 // change the random drag and splash samples there. Standalone stations
 // and grid fixtures start at row zero.
 static inline uint64_t sim_cell_key(const World *w, int x, int y) {
     if (w->endless)
-        return (uint64_t)(uint32_t)(w->origin.y + y) << 32 | (uint32_t)(w->origin.x + x);
+        return sim_world_key((Origin){w->origin.x + x, w->origin.y + y});
     if (w->activity.limited)
         y = (y + ROOM_H - SURFACE_Y) % ROOM_H;
     int band = y / STATION_H;

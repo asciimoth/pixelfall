@@ -35,6 +35,8 @@ typedef struct Frontier {
     GridWindow windows[PLAYERS];
     int count;
     Chunk *chunks[BUCKETS];
+    Origin requests[WORLD_COMMANDS];
+    size_t request_count;
     RigidStore store;
     uint64_t history;
 } Frontier;
@@ -47,12 +49,31 @@ static Chunk **lookup(Frontier *f, int col, int row) {
     return link;
 }
 
+bool frontier_request_chunk(Session *s, Origin origin) {
+    Frontier *f = s->frontier;
+    Chunk **link = lookup(f, origin.x / TILE, origin.y / TILE);
+    if (*link)
+        return true;
+    if (f->request_count == WORLD_COMMANDS)
+        return false;
+    Chunk *c = malloc(sizeof *c);
+    if (!c)
+        return false;
+    // Already queued by the time arrange() can assign it to a moving grid.
+    *c = (Chunk){.col = origin.x / TILE, .row = origin.y / TILE, .wait = 2};
+    *link = c;
+    f->requests[f->request_count++] = origin;
+    if (s->world.hash_state)
+        f->history = sim_mix(f->history, sim_world_key(origin));
+    return true;
+}
+
 void frontier_chunks(const Session *s, FrontierVisit visit, void *context) {
     if (!s->frontier)
         return;
     for (int i = 0; i < BUCKETS; ++i)
         for (const Chunk *c = s->frontier->chunks[i]; c; c = c->next)
-            if (!c->wait)
+            if (!c->wait || c->arrival)
                 visit(context, (Origin){c->col * TILE, c->row * TILE});
 }
 
@@ -60,9 +81,9 @@ bool frontier_chunk(const Session *s, Origin origin, const uint8_t **cells, uint
     if (!s->frontier)
         return false;
     const Chunk *c = *lookup(s->frontier, origin.x / TILE, origin.y / TILE);
-    if (!c || c->wait)
+    if (!c || (c->wait && !c->arrival))
         return false;
-    *cells = c->has_cells ? c->data : NULL;
+    *cells = c->arrival ? c->arrival->cells : c->has_cells ? c->data : NULL;
     *uniform = c->uniform;
     return true;
 }
@@ -504,7 +525,10 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
         worlds[i] = f->windows[i].world;
     if (s->script && !s->script(s->script_context, s, worlds, f->count, &f->store, frame))
         return false;
-    if (!map_submit(worlds, f->count) || !arrange(s, frame))
+    if (!map_submit(worlds, f->count, f->requests, f->request_count))
+        return false;
+    f->request_count = 0;
+    if (!arrange(s, frame))
         return false;
     for (int i = 0; i < f->count; ++i)
         worlds[i] = f->windows[i].world;

@@ -40,6 +40,8 @@ typedef struct {
 // Require a live callback. The returned context expires when it returns.
 GameContext *game_play_context(lua_State *L);
 void game_play_queries(lua_State *L, Game *game);
+// Queue a validated, tile-aligned host request with the other world commands.
+void game_play_queue_chunk(lua_State *L, Origin origin);
 // Require an exact integer in the inclusive range or a known material name.
 int game_play_integer(lua_State *L, int index, int min, int max);
 uint8_t game_play_material(lua_State *L, int index);

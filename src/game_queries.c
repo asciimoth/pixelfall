@@ -288,12 +288,16 @@ static bool read_chunk(const GameContext *c, Origin o, const uint8_t **cells, ui
     return frontier_chunk(c->session, o, cells, uniform);
 }
 
+static Origin chunk_origin(int x, int y) {
+    Position tile = regions_tile(x, y);
+    return (Origin){tile.x * TILE, tile.y * TILE};
+}
+
 static int terrain(lua_State *L, bool single) {
     GameContext *c = game_play_context(L);
     int x = game_play_integer(L, 1, INT32_MIN, INT32_MAX);
     int y = game_play_integer(L, 2, INT32_MIN, INT32_MAX);
-    Position tile = regions_tile(x, y);
-    Origin o = {tile.x * TILE, tile.y * TILE};
+    Origin o = chunk_origin(x, y);
     const uint8_t *cells;
     uint8_t uniform = 0;
     if (!read_chunk(c, o, &cells, &uniform)) {
@@ -319,6 +323,23 @@ static int terrain(lua_State *L, bool single) {
 
 static int chunk(lua_State *L) {
     return terrain(L, false);
+}
+
+static int request_chunk(lua_State *L) {
+    GameContext *c = game_play_context(L);
+    int x = game_play_integer(L, 1, INT32_MIN, INT32_MAX);
+    int y = game_play_integer(L, 2, INT32_MIN, INT32_MAX);
+    Origin o = chunk_origin(x, y);
+    const uint8_t *cells;
+    uint8_t uniform;
+    bool accepted = read_chunk(c, o, &cells, &uniform);
+    if (!accepted && c->session &&
+        (c->session->frontier || ((unsigned)x < ROOM_W && (unsigned)y < ROOM_H))) {
+        game_play_queue_chunk(L, o);
+        accepted = true;
+    }
+    lua_pushboolean(L, accepted);
+    return 1;
 }
 
 static int cell(lua_State *L) {
@@ -423,11 +444,17 @@ static int props(lua_State *L) {
 }
 
 void game_play_queries(lua_State *L, Game *game) {
-    static const luaL_Reg functions[] = {{"lobby", lobby},     {"player", player},
-                                         {"players", players}, {"input", input},
-                                         {"cell", cell},       {"chunk", chunk},
-                                         {"chunks", chunks},   {"material_name", material_name},
-                                         {"props", props},     {NULL, NULL}};
+    static const luaL_Reg functions[] = {{"lobby", lobby},
+                                         {"player", player},
+                                         {"players", players},
+                                         {"input", input},
+                                         {"cell", cell},
+                                         {"chunk", chunk},
+                                         {"chunks", chunks},
+                                         {"chunk_request", request_chunk},
+                                         {"material_name", material_name},
+                                         {"props", props},
+                                         {NULL, NULL}};
     luaL_newmetatable(L, GAME_PIECE);
     lua_pushboolean(L, 0);
     lua_setfield(L, -2, "__metatable");

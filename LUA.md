@@ -561,11 +561,11 @@ end
 ### Reading the loaded world
 
 These queries run on demand during live callbacks. Hosts read the last completed
-simulation state across all grids and installed sleeping chunks. Clients read
-the current confirmed live area, excluding loading placeholders, the stale
-prefetch ring and local predictions. Queries never request terrain or wake a
-solver. World cell coordinates must be signed 32-bit integers. Invalid inputs
-and calls outside live callbacks raise errors.
+simulation state across all grids and completed chunks in sleeping storage.
+Clients read the current confirmed live area, excluding loading placeholders,
+the stale prefetch ring and local predictions. Queries never request terrain or
+wake a solver. World cell coordinates must be signed 32-bit integers. Invalid
+inputs and calls outside live callbacks raise errors.
 
 - `game.chunks()` returns an array of loaded chunk origins as `{x=..., y=...}`
   in world cells. Use the coordinates as keys if retaining a list. Order can
@@ -594,6 +594,24 @@ and calls outside live callbacks raise errors.
   like `game.chunk`. Bits 0, 1 and 2 indicate foreground, background and
   pickable pixels. Empty chunks are omitted. The stream carries no solver
   identities or hidden body data.
+
+### Requesting chunks
+
+`game.chunk_request(x, y)` takes signed 32-bit world cell coordinates during a
+live gameplay callback. It targets the 64 × 64 chunk containing that cell.
+Invalid coordinates and calls outside live callbacks raise Lua errors.
+
+On the host it returns true for an available or pending chunk, or queues a
+request for the map worker and returns true. Requests use the normal load
+schedule, coalesce by chunk and share the host world command limit. A bounded
+room returns false for coordinates outside the room. In a signed world a chunk
+can finish in sleeping storage. Its terrain can be read there, and generated
+props wait for a grid to own their footprint. Use `game.chunk(x, y)` in a later
+callback to check availability.
+
+On clients it returns true if the chunk is available in the confirmed live view
+and false otherwise. The network protocol streams chunks around the player's
+view and has no explicit chunk request.
 
 ### Host world commands
 

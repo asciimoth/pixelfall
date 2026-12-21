@@ -1405,7 +1405,7 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
             return false;
     }
     if (!w->endless && w->activity.mode != RESIDENT &&
-        (!map_submit(&w, 1) || !map_receive(&w, 1, frame->tick, false, NULL, NULL)))
+        (!map_submit(&w, 1, NULL, 0) || !map_receive(&w, 1, frame->tick, false, NULL, NULL)))
         return false;
     uint16_t damage[PLAYERS];
     for (int i = 0; i < PLAYERS; ++i) {

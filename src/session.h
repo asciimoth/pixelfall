@@ -57,7 +57,7 @@ typedef struct {
 
 // Explicit game-owned bytes and undelivered events. Opaque Lua VM objects
 // never cross a checkpoint boundary. Only attached games allocate this state.
-enum { SCRIPT_BYTES = 65536 };
+enum { SCRIPT_BYTES = 65536, WORLD_COMMANDS = 256 };
 typedef struct {
     RigidEvents events;
     unsigned members; // Last lobby delivered to gameplay callbacks.
