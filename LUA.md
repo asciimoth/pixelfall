@@ -70,6 +70,10 @@ Pixelfall logs the error.
 | [`game.on_start()`](#gameplay-callbacks)    | Host and client at start       |
 | `game.on_player_join(slot)`                 | Host and client                |
 | `game.on_player_leave(slot)`                | Host and client                |
+| [`game.on_map_message`][map-events]         | Host after map completion      |
+| [`game.on_main_message`][map-events]        | Map worker before generation   |
+| [`game.on_client_message`][net-events]      | Host at the next tick          |
+| [`game.on_host_message`][net-events]        | Client on confirmed views      |
 | [`game.on_prop`](#gameplay-callbacks)       | Host after prop events         |
 | [`game.on_tick(tick)`](#gameplay-callbacks) | Host before each tick          |
 | [`game.on_view(tick)`](#gameplay-callbacks) | Client on confirmed views      |
@@ -458,6 +462,9 @@ The following callbacks run in order, including in headless processes.
    can be reused. Hosts compare membership at tick boundaries. Clients compare
    consecutive views, which may skip short connections. Losing sight of a
    character or receiving no movement samples leaves membership unchanged.
+1. The host delivers [map messages](#map-worker-messages), then
+   [client messages](#client-and-host-messages) in ascending sender slot order.
+   The client delivers host messages. Each source preserves send order.
 1. On the host, `game.on_prop(instance, event, fragments)` delivers the previous
    tick's scripted prop events in simulation order. The event is `"fractured"`
    or `"exploded"`. The count gives the number of surviving fragments. The
@@ -473,7 +480,144 @@ The following callbacks run in order, including in headless processes.
    events.
 
 The special `--regions` benchmark runs its own station simulation without host
-gameplay callbacks. The read-only benchmark clients cannot submit controls.
+gameplay callbacks. The read-only benchmark clients cannot submit controls or
+send messages.
+
+### Client and host messages
+
+Send named events from live gameplay callbacks, including start, membership,
+messages and host timers. Each send copies a string `topic` of 1 to 63 bytes
+without NUL and a string `bytes` of 0 to 4,096 arbitrary bytes. You choose the
+encoding. Sends return nothing. Missing handlers ignore events, and handlers'
+return values are ignored.
+
+- A client calls `game.send_host(topic, bytes)`. The host receives
+  `game.on_client_message(slot, topic, bytes)`.
+- The host calls `game.send_client(slot, topic, bytes)` to reach one client, or
+  `game.broadcast(topic, bytes)` to reach all current remote members. Each
+  recipient receives `game.on_host_message(topic, bytes)`.
+
+The connection supplies the sender slot. Validate the topic, payload and the
+player's permissions on the host before acting. A target must be a current
+remote lobby member (1 through 4), including spectators. Slot zero runs the host
+script directly. Broadcasting to an empty lobby succeeds.
+
+A client attaches requests to the acknowledgment for the current confirmed view.
+The host handles them at the next tick after receipt. The client handles replies
+with the next delivered view, before `game.on_view`, so local UI and controls
+can react to confirmed host decisions. Skipping views preserves the order and
+contents of queued events. Several host ticks can contribute to a single view.
+Include a tick or request ID in your payload when you need one.
+
+A successful send queues an event. Delivery requires the connection to stay open
+and the receiver to keep advancing. Disconnecting clears unprocessed requests
+and undelivered events for that connection. A reused slot can belong to another
+player. For delayed replies, track the connection in your script and invalidate
+pending requests on leave. Host callbacks run again on replay with the recorded
+client requests.
+
+Each destination allows 32 messages and 8,192 encoded bytes per host tick or
+client view. Count three extra bytes per event plus its topic and payload.
+Broadcasts share the targeted budget for each recipient. If any destination is
+full, the broadcast fails for all. Several acknowledgments from one client can
+arrive before the same host tick. In either direction, a backlog exceeding 256
+events or 65,535 encoded bytes disconnects that client. Wrong roles, calls
+outside live callbacks, invalid arguments and exceeding a send budget raise Lua
+errors. An uncaught error stops the session and discards the batch.
+
+### Public state
+
+`game.replica()` returns the public binary string in live host and client
+callbacks. It starts empty. On the host, `game.replica(bytes)` replaces it with
+up to 4,096 bytes and returns nothing. Subsequent host callbacks see the pending
+value immediately. A failed callback discards the pending write. Invalid values,
+client writes and calls outside live callbacks raise errors.
+
+Clients receive the latest value with the first view and on changes, before any
+callbacks for that view. Multiple writes can collapse into one update. Use this
+for shared state that late joiners need, such as the current round or a
+scoreboard. Keep private data in [script state](#script-state).
+
+For example, a client can request a team color and display the current color in
+its window title. A late joiner sees the current choice even before making a
+request.
+
+```lua
+game.name = "Team colors"
+
+function game.on_role(role)
+    if role == "host" then
+        function game.on_client_message(slot, topic, color)
+            if topic ~= "vote" then return end
+            if color ~= "blue" and color ~= "gold" then return end
+            game.replica(color)
+            game.send_client(slot, "accepted", color)
+        end
+    else
+        function game.on_start()
+            game.send_host("vote", "blue")
+        end
+        function game.on_host_message(topic, value)
+            if topic == "accepted" then game.log("info", "Accepted", value) end
+        end
+        function game.on_view()
+            local color = game.replica()
+            if color ~= "" then game.title = "Team " .. color end
+        end
+    end
+end
+```
+
+### Map worker messages
+
+The host and its [map generator](#map-generation) have separate Lua states. Use
+the same topic and binary string rules as client and host messages. Each
+direction allows 32 events and 8,192 encoded bytes per host tick or worker
+batch, including all generated chunks in that batch.
+
+- In a host gameplay callback, `game.send_map(topic, bytes)` queues a message
+  for the persistent generator. It works even when no tiles are requested. A
+  missing generator or worker raises an error.
+- In the worker, assign `game.on_main_message(topic, bytes)` by the time the
+  module's factory returns. The worker captures this optional function once. An
+  invalid callback type fails startup. It runs before generation for the
+  associated batch.
+- In that handler or a chunk callback, the worker can call
+  `game.send_main(topic, bytes)`. The host receives
+  `game.on_map_message(topic, bytes)` in completion order. Messages from
+  generating the starting terrain arrive on the first tick. Regenerating loaded
+  terrain during checkpoint restore suppresses those events.
+
+Sends return nothing. Invalid arguments, calls outside the specified callbacks
+and exceeding a send budget raise Lua errors. Unhandled events are ignored.
+Uncaught worker errors fail the batch and stop the session. The session also
+stops if the host submits a 65th message batch while 64 are still outstanding.
+Shutdown discards outstanding work.
+
+A send at host tick N travels with map batch N+1. The host handles replies on
+the first tick after accepting that batch, at the earliest N+2. Live worlds can
+lag, and replay follows the recorded completion ticks. Keep generation
+reproducible from configuration and coordinates. A restored worker starts with a
+fresh Lua state.
+
+For example, register `game.map_generator("terrain")` on the host. Send
+`game.send_map("sample", "32")` from `game.on_start` and read the answer in
+`game.on_map_message`. In `terrain.lua` the worker can use its map seed without
+sharing a Lua table with the host.
+
+```lua
+return function(config, map_seed)
+    function game.on_main_message(topic, bytes)
+        if topic == "sample" then
+            local x = tonumber(bytes)
+            if x then game.send_main("sampled", game.seed_xy(map_seed, x, 0)) end
+        end
+    end
+    return function(chunk, x, y)
+        if x == 0 and y == 0 then game.send_main("origin", "") end
+    end
+end
+```
 
 ### Tick timers
 
@@ -603,10 +747,11 @@ Invalid coordinates and calls outside live callbacks raise Lua errors.
 
 On the host it returns true for an available or pending chunk, or queues a
 request for the map worker and returns true. Requests use the normal load
-schedule, coalesce by chunk and share the host world command limit. A bounded
-room returns false for coordinates outside the room. In a signed world a chunk
-can finish in sleeping storage. Its terrain can be read there, and generated
-props wait for a grid to own their footprint. Use `game.chunk(x, y)` in a later
+schedule. Only a new request counts toward the host world command limit.
+Repeating a request for the same chunk costs no extra commands. A bounded room
+returns false for coordinates outside the room. In a signed world a chunk can
+finish in sleeping storage. Its terrain can be read there, and generated props
+wait for a grid to own their footprint. Use `game.chunk(x, y)` in a later
 callback to check availability.
 
 On clients it returns true if the chunk is available in the confirmed live view
@@ -649,12 +794,14 @@ errors. An uncaught callback error discards the pending value with the commands.
 
 Use this string for state that must survive a bounded in-memory session
 checkpoint. For example, [Grove](demo/grove/init.lua) stores the instance ID of
-a temporary tree. Checkpoints carry these bytes, lobby membership, the timer ID
-sequence and pending prop events. Restore resumes after startup. Live timers
-prevent checkpoint capture and restore. Recreate private Lua objects from your
-own data as needed. The VM, arbitrary globals and Lua handles have process-local
-lifetimes. Recordings check the state bytes, lobby membership, timer ID
-sequence, live timer count and pending events on every tick.
+a temporary tree. Checkpoints carry these bytes, the public replica, lobby
+membership, the timer ID sequence and pending prop events. Restore resumes after
+startup. It discards the previous tick's outgoing events. Live timers, queued
+client requests and pending map messages prevent checkpoint capture and restore.
+Recreate private Lua objects from your own data as needed. The VM, arbitrary
+globals and Lua handles have process-local lifetimes. Recordings check the state
+bytes, replica, messages, lobby membership, timer ID sequence, live timer count
+and pending events on every tick.
 
 ## Map generation
 
@@ -929,3 +1076,6 @@ The robe uses palette bytes `#` for the outline, `C` for the player's color, `d`
 for shadow and `S` for highlights. Other inks keep their palette colors. The
 viewer mirrors and animates the robe and draws a solid player marker while the
 image is missing.
+
+[map-events]: #map-worker-messages
+[net-events]: #client-and-host-messages

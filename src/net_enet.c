@@ -25,10 +25,12 @@ enum Message {
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
 enum {
-    PROTOCOL = 39,
+    PROTOCOL = 40,
     HELLO_HEADER = 20,
     WINDOW_PREFIX = 10,
-    FIRST_WINDOW_HEADER = WINDOW_PREFIX + STREAM_MANIFEST_BYTES
+    GAME_HEADER = 4,
+    FIRST_WINDOW_HEADER = WINDOW_PREFIX + STREAM_MANIFEST_BYTES + GAME_HEADER +
+                          MESSAGE_BACKLOG_BYTES + MESSAGE_PAYLOAD
 };
 enum { PING_INTERVAL_MS = 1000, PEER_TIMEOUT_MIN_MS = 20000 };
 _Static_assert(STREAM_BYTES >= (size_t)TEXTURE_BYTES, "reuse the stream scratch buffers");
@@ -472,6 +474,44 @@ static bool deliver_textures(Net *net, int slot, BatchCache *cache) {
     return true;
 }
 
+// The sentinel distinguishes an unchanged snapshot from a change to empty.
+static size_t write_game(uint8_t *data, StreamSender *base, const ScriptState *state,
+                         bool initial) {
+    const MessageQueue *events = &base->messages;
+    frame_put(data, events->size, 2);
+    memcpy(data + GAME_HEADER, events->data, events->size);
+    size_t n = GAME_HEADER + events->size;
+    const Replica *value = state ? &state->replica : &base->replica;
+    if (!initial && value->size == base->replica.size &&
+        !memcmp(value->data, base->replica.data, value->size)) {
+        frame_put(data + 2, UINT16_MAX, 2);
+    } else {
+        frame_put(data + 2, value->size, 2);
+        memcpy(data + n, value->data, value->size);
+        n += value->size;
+        base->replica = *value;
+    }
+    return n;
+}
+
+static size_t read_game(GameUpdate *update, const uint8_t *data, size_t size, bool initial) {
+    if (size < GAME_HEADER)
+        return 0;
+    size_t events = frame_get(data, 2), replica = frame_get(data + 2, 2);
+    if (events > size - GAME_HEADER)
+        return 0;
+    update->events = (MessageSpan){data + GAME_HEADER, events};
+    if (messages_count(update->events) < 0)
+        return 0;
+    size_t n = GAME_HEADER + events;
+    if (replica == UINT16_MAX)
+        return initial ? 0 : n;
+    if (replica > MESSAGE_PAYLOAD || replica > size - n)
+        return 0;
+    update->replica = (MessageSpan){data + n, replica};
+    return n + replica;
+}
+
 // WINDOW and END share one reliable ordered channel. The preceding queued
 // view is therefore the exact decoder baseline. Bound application backlog
 // independently per peer, coalescing unsent ticks into the next delta.
@@ -524,11 +564,13 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
                 texture_mark(&net->priority, tool->variants[i].mask);
         }
     }
+    header += write_game(net->compressed + header, base, s->script_state, initial);
     size_t n = ZSTD_compress(net->compressed + header, ZSTD_compressBound(STREAM_BYTES), net->raw,
                              size, STREAM_COMPRESSION);
     if (ZSTD_isError(n) ||
         !send_packet(net, &net->host->peers[slot - 1], CONTROL, net->compressed, n + header))
         return false;
+    base->messages.size = base->messages.count = 0;
     if (base->live.changed || base->prefetch.changed)
         net->delivery[slot].idle = false;
     ++net->outstanding[slot];
@@ -560,6 +602,11 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
             return false;
         header += used;
     }
+    GameUpdate update = {0};
+    size_t used = read_game(&update, data + header, n - header, !net->slot);
+    if (!used || used >= n - header)
+        return false;
+    header += used;
     size_t size = ZSTD_decompress(net->raw, STREAM_BYTES, data + header, n - header);
     StreamLimits limits = {net->join_limit, net->samples[slot], net->sent_action};
     if (ZSTD_isError(size) || !stream_read(view, slot, limits, net->raw, size)) {
@@ -578,13 +625,14 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
                   view->state.frame.tick);
     }
     net->slot = slot;
-    if (!game_play_view(net->game, view, slot, data[1]))
+    if (!game_play_view(net->game, view, slot, data[1], &update))
         return false;
     net->received += n;
     // Coalesce resize requests on the reliable view acknowledgments.
-    uint8_t ack[3] = {WINDOW_ACK};
-    frame_put(ack + 1, net->widths[0], 2);
-    return send_packet(net, net->server, CONTROL, ack, sizeof ack);
+    net->raw[0] = WINDOW_ACK;
+    frame_put(net->raw + 1, net->widths[0], 2);
+    memcpy(net->raw + 3, update.reply.data, update.reply.size);
+    return send_packet(net, net->server, CONTROL, net->raw, 3 + update.reply.size);
 }
 
 static void release_slot(Net *net, Session *s, int slot) {
@@ -594,16 +642,40 @@ static void release_slot(Net *net, Session *s, int slot) {
     net->widths[slot] = 0;
     free(net->streams[slot]);
     net->streams[slot] = NULL;
-    if (net->script)
+    if (net->script) {
         s->members &= ~(1u << slot); // Leave benchmark controls and avatars intact.
-    else
+        if (s->script_state) {
+            MessageQueue *queue = &s->script_state->incoming[slot];
+            queue->size = queue->count = 0;
+        }
+    } else
         session_depart(s, slot);
+}
+
+// Accumulate once per verified tick, including skipped and final views.
+// A full backlog retires just this viewer, even during shutdown.
+static bool collect_messages(Net *net, Session *s, int slot) {
+    StreamSender *base = net->streams[slot];
+    if (!s->script_state || s->regions || base->message_tick == s->verified ||
+        (net->limits[slot] && s->verified > net->limits[slot]))
+        return true;
+    const Messages *batch = &s->script_state->outgoing[slot];
+    if (!messages_append(&base->messages, (MessageSpan){batch->data, batch->size})) {
+        log_write(LOG_WARN, "Message backlog full for player %d", slot + 1);
+        release_slot(net, s, slot);
+        enet_peer_disconnect_now(&net->host->peers[slot - 1], NO_VIEW);
+        return false;
+    }
+    base->message_tick = s->verified;
+    return true;
 }
 
 void net_broadcast(Net *net, Session *s) {
     uint64_t tick = s->verified;
     for (int i = 1; i < PLAYERS; ++i) {
-        if (!net->streams[i])
+        if (!net->streams[i] || !collect_messages(net, s, i))
+            continue;
+        if (net->limits[i] && tick > net->limits[i])
             continue;
         if (net->loss_test && tick != net->limits[i] &&
             (tick % 60 == 9 || (tick % 60 >= 24 && tick % 60 < 30))) {
@@ -633,6 +705,17 @@ bool net_input(Net *net, Input input) {
         net->sent_action = input.action;
     enet_host_flush(net->host);
     return true;
+}
+
+static bool accept_messages(Session *s, int slot, MessageSpan batch) {
+    if (!batch.size)
+        return true;
+    if (s->regions || s->controls[slot].departing || !(s->members & (1u << slot)))
+        return false;
+    if (s->script_state)
+        return messages_append(&s->script_state->incoming[slot], batch);
+    // An absent host handler still requires a well-formed acknowledgment.
+    return messages_batch_count(batch) >= 0;
 }
 
 static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, size_t n,
@@ -667,8 +750,10 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
         net->widths[slot] = width;
         net->limits[slot] = stop;
         StreamSender *base = net->streams[slot] = calloc(1, sizeof *base);
-        if (base)
+        if (base) {
+            base->message_tick = s->verified;
             base->view.station = net->crop != NULL;
+        }
         s->members |= 1u << slot;
         if (!base || !send_window(net, s, slot, false)) {
             release_slot(net, s, slot);
@@ -696,8 +781,9 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
             return;
         }
     }
-    if (channel == CONTROL && n == 3 && data[0] == WINDOW_ACK && net->outstanding[slot] &&
-        session_valid_width(frame_get(data + 1, 2))) {
+    if (channel == CONTROL && n >= 3 && data[0] == WINDOW_ACK && net->outstanding[slot] &&
+        session_valid_width(frame_get(data + 1, 2)) &&
+        accept_messages(s, slot, (MessageSpan){data + 3, n - 3})) {
         net->widths[slot] = frame_get(data + 1, 2);
         --net->outstanding[slot];
         return;
@@ -802,7 +888,7 @@ bool net_pump(Net *net, Session *s) {
     return true;
 }
 
-bool net_finish(Net *net, const Session *s) {
+bool net_finish(Net *net, Session *s) {
     uint64_t tick = s->verified;
     net->ending = true;
     uint8_t end[9] = {END};
@@ -812,9 +898,12 @@ bool net_finish(Net *net, const Session *s) {
             continue;
         ENetPeer *peer = &net->host->peers[i - 1];
         if (s->controls[i].departing) {
+            release_slot(net, s, i);
             enet_peer_disconnect_now(peer, STOPPING);
             continue;
         }
+        if (!collect_messages(net, s, i))
+            continue;
         if (!send_window(net, s, i, true) || !send_packet(net, peer, CONTROL, end, sizeof end))
             return false;
     }

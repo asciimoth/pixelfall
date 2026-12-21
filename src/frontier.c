@@ -77,15 +77,18 @@ void frontier_chunks(const Session *s, FrontierVisit visit, void *context) {
                 visit(context, (Origin){c->col * TILE, c->row * TILE});
 }
 
-bool frontier_chunk(const Session *s, Origin origin, const uint8_t **cells, uint8_t *uniform) {
+ChunkStatus frontier_chunk(const Session *s, Origin origin, const uint8_t **cells,
+                           uint8_t *uniform) {
     if (!s->frontier)
-        return false;
+        return CHUNK_MISSING;
     const Chunk *c = *lookup(s->frontier, origin.x / TILE, origin.y / TILE);
-    if (!c || (c->wait && !c->arrival))
-        return false;
+    if (!c)
+        return CHUNK_MISSING;
+    if (c->wait && !c->arrival)
+        return CHUNK_PENDING;
     *cells = c->arrival ? c->arrival->cells : c->has_cells ? c->data : NULL;
     *uniform = c->uniform;
-    return true;
+    return CHUNK_READY;
 }
 
 static bool sleep_arrival(void *context, MapChunk *chunk) {

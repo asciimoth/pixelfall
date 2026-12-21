@@ -104,7 +104,7 @@ static bool start_worker(World *w, bool initial) {
     unsigned max_age = w->activity.mode == SLOW_CHUNKS ? SLOW_MAX : LOAD_TICKS;
     if (!w->tick)
         max_age = 1;
-    MapStart start = {.source = map_source(w->textures)};
+    MapStart start = {.source = map_source(w->textures), .restoring = !initial};
     MapRequest requests[TILES];
     size_t count = 0;
     for (int t = 0; t < TILES; ++t) {
@@ -204,9 +204,16 @@ bool map_receive(World *const grids[], int count, uint64_t through, bool poll, M
     if (count < 1 || count > PLAYERS)
         return false;
     World *root = grids[0];
-    if (through < root->map_tick || through > root->tick + 1)
+    if (!root->map || through < root->map_tick || through > root->tick + 1)
         return false;
+    // Gameplay has finished reading the previous round, even if the game
+    // has no listener. Leave space for a complete reply when catching up.
+    MessageQueue *inbox = map_worker_inbox(root->map);
+    inbox->size = inbox->count = 0;
     while (root->map_tick < through) {
+        if (poll && (inbox->size > MESSAGE_BACKLOG_BYTES - MESSAGE_BYTES ||
+                     inbox->count > MESSAGE_BACKLOG - MESSAGE_COUNT))
+            break;
         MapBatch batch;
         if (!map_worker_receive(root->map, !poll, &batch))
             return false;

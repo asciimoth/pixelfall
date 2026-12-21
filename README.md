@@ -111,9 +111,13 @@ simulation. A game without a generator starts with empty terrain and provides
 its own placement tools.
 
 Use [gameplay callbacks](LUA.md#gameplay-callbacks) to inspect loaded chunks,
-control players and respond to lobby changes. Hosts can schedule
+control players and respond to lobby changes. Hosts can
+[request terrain](LUA.md#requesting-chunks), exchange
+[messages with the generator](LUA.md#map-worker-messages), schedule
 [tick timers](LUA.md#tick-timers), place materials and apply forces to props.
-Joining clients can inspect confirmed views and submit local inputs.
+Joining clients can inspect confirmed views, submit local inputs and
+[exchange events with the host](LUA.md#client-and-host-messages). Use
+[public state](LUA.md#public-state) for values that late joiners need.
 
 Run `./build/pixelfall demo/grove --solo` to try a
 [Lua-defined map](demo/grove/terrain.lua) and

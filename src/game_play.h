@@ -12,8 +12,16 @@ bool game_play_callback(const char *name);
 unsigned game_play_freeze(Game *game);
 // Borrow the game through session shutdown. Attach after opening a room or replay.
 void game_play_attach(Game *game, Session *session);
+// Borrow validated events and an optional new replica through one client view.
+// A NULL replica pointer keeps the previous value. Send reply only on success.
+typedef struct {
+    MessageSpan events, replica;
+    Messages reply;
+} GameUpdate;
+
 // Deliver one decoded client view. False on callback failure.
-bool game_play_view(Game *game, const StreamView *view, int slot, unsigned members);
+bool game_play_view(Game *game, const StreamView *view, int slot, unsigned members,
+                    GameUpdate *update);
 // Run stop once before teardown. False on callback failure.
 bool game_play_stop(Game *game);
 void game_play_close(Game *game);
@@ -26,6 +34,7 @@ typedef struct {
     const RigidStore *cold;
     Frame *frame;
     const StreamView *view;
+    GameUpdate *update;
     int slot;
     unsigned members;
     uint64_t tick;

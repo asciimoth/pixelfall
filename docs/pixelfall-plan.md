@@ -87,6 +87,7 @@ Local checkpoint validation and replay remain part of `make test-unit`.
 - [x] Run the default demo through [Lua props](../demo/props.lua), [placement variants](../demo/tools.lua) and [worker modules](../demo/map/terrain.lua). Verify shared image remapping, script state and pending events on checkpoint restore. Exercise [view-local image reuse](../tests/skin.c) with sleeping tiles and delayed packets.
 - [x] [Stream texture images](pixelfall-architecture.md#texture-delivery) independently of views. Check proactive pushes, pulls by numeric ID and late arrival while the client continues drawing and receiving edits.
 - [x] Extend the [Lua runtime](lua-runtime-plan.md) with lobby events, player input, loaded-world queries, forces and timers. Verify replay, cold reads and local-only client controls. Compare timer workloads with `make bench-timers`.
+- [x] Add [Lua messaging](lua-messaging-plan.md) across the network and map worker. Verify ordered replies, coalesced public state, late joins and deterministic replay.
 - [x] Reconnect with a fresh cache and action sequence. Reject incompatible scripts and joins past the requested stop tick.
 
 **Pass D** — A stalled viewer receives the correct final view. Other viewers keep advancing. Each numbered cut takes effect once. Measure the impact on other players during LAN qualification at E.

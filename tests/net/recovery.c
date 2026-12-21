@@ -1,5 +1,6 @@
 #include "net_enet.h"
 #include "frontier.h"
+#include "game_play.h"
 #include "map_worker.h"
 #include "../stream_check.h"
 #include "../demo.h"
@@ -9,11 +10,12 @@
 
 enum { VIEW_ACK_BYTES = 3 }; // Tag and requested width in cells.
 
-static bool open_peer(Net *net, const char *address, uint16_t port, NetScript script) {
+static bool open_game(Net *net, const char *address, uint16_t port, NetScript script,
+                      const char *directory) {
     if (!net_open(net, address, port, false))
         return false;
     Game *game = calloc(1, sizeof *game);
-    if (game && game_load("demo", address ? GAME_CLIENT : GAME_HOST, game) &&
+    if (game && game_load(directory, address ? GAME_CLIENT : GAME_HOST, game) &&
         net_start(net, game, false, script))
         return true;
     net_close(net);
@@ -21,6 +23,10 @@ static bool open_peer(Net *net, const char *address, uint16_t port, NetScript sc
         game_close(game);
     free(game);
     return false;
+}
+
+static bool open_peer(Net *net, const char *address, uint16_t port, NetScript script) {
+    return open_game(net, address, port, script, "demo");
 }
 
 static void close_peer(Net *net) {
@@ -972,10 +978,158 @@ static void reconnect(Session *s) {
     session_close(s);
 }
 
+static void check_script(Net *net, const char *code) {
+    int status = luaL_dostring(net->game->lua, code);
+    if (status)
+        fprintf(stderr, "%s\n", lua_tostring(net->game->lua, -1));
+    assert(!status);
+}
+
+// Two remote Lua VMs issue requests without player input. The reply takes a
+// round trip through the generator, while skipped views preserve all events.
+static void messaging(Session *s) {
+    Net host, peer, late;
+    const char *dir = "tests/messaging";
+    FILE *file = tmpfile();
+    assert(file);
+    assert(open_game(&host, NULL, 0, INTERACTIVE, dir));
+    assert(game_start_world(host.game, ROOM_SEED));
+    assert(session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, host.textures));
+    game_play_attach(host.game, s);
+    assert(frontier_open(s) && session_header(s, file, true));
+    uint16_t port = host.host->address.port;
+    assert(open_game(&peer, "127.0.0.1", port, INTERACTIVE, dir));
+    follow(&host, s, &peer);
+    assert(s->script_state->incoming[1].count == 2);
+    for (int tick = 1; tick <= 4; ++tick) {
+        assert(session_record(s, file));
+        net_broadcast(&host, s);
+        if (tick == 2) {
+            follow(&host, s, &peer);
+            check_script(&peer, "assert(initial=='' and latest=='round\\0one') "
+                                "assert(history=='/0,private1,t1,t2,/2,',history)");
+            assert(open_game(&late, "127.0.0.1", port, INTERACTIVE, dir));
+            follow(&host, s, &late);
+            check_script(&late, "assert(initial=='round\\0one' and history=='/2,')");
+        }
+    }
+    follow(&host, s, &peer);
+    follow(&host, s, &late);
+    check_script(&peer, "assert(history=='/0,private1,t1,t2,/2,replyx\\0'..'1,t3,t4,/4,',history)");
+    check_script(&late, "assert(history=='/2,private2,t3,t4,/4,',history)");
+
+    // Queue a final event on an odd tick. The next connection cannot inherit it.
+    assert(session_record(s, file));
+    net_broadcast(&host, s);
+    assert(host.streams[2]->messages.count == 2);
+    close_peer(&late);
+    while (host.streams[2])
+        assert(net_pump(&host, s));
+    assert(open_game(&late, "127.0.0.1", port, INTERACTIVE, dir));
+    while (!host.streams[2])
+        assert(net_pump(&host, s) && net_pump(&late, NULL));
+    assert(!host.outstanding[2]);
+    assert(session_record(s, file));
+    net_broadcast(&host, s);
+    follow(&host, s, &late);
+    follow(&host, s, &peer);
+    check_script(&late, "assert(initial=='' and history=='/6,',history)");
+    check_script(&peer, "assert(latest=='' and history:sub(-9)=='t5,t6,/6,')");
+    assert(s->script_state->incoming[2].count == 2);
+    close_peer(&late);
+    while (host.streams[2])
+        assert(net_pump(&host, s));
+    assert(!s->script_state->incoming[2].count);
+    assert(session_record(s, file) && session_finish(file));
+    net_broadcast(&host, s);
+    assert(net_finish(&host, s));
+    while (!peer.ending)
+        assert(net_pump(&peer, NULL) && net_pump(&host, s));
+    check_script(&peer, "assert(history:sub(-6)=='t7,/7,')");
+    close_peer(&peer);
+    session_close(s);
+    close_peer(&host);
+
+    // Playback without a transport sees the same accepted requests, worker
+    // replies and lobby transitions. The discarded requests stay discarded.
+    rewind(file);
+    Game replay = {0};
+    assert(game_load(dir, GAME_HOST, &replay) && game_start_world(&replay, ROOM_SEED));
+    s->world.textures = replay.textures;
+    s->headless = true;
+    assert(session_header(s, file, false));
+    game_play_attach(&replay, s);
+    bool done;
+    do {
+        assert(session_load(s, file, &done));
+    } while (!done);
+    assert(s->verified == 7 && s->script_state->members == 3 && s->script_state->size == 6);
+    session_close(s);
+    game_close(&replay);
+    fclose(file);
+}
+
+// A viewer with no acknowledgments exhausts only its own backlog. A malformed
+// batch on a valid acknowledgment must also retire just the sending connection.
+static void message_pressure(Session *s, bool final) {
+    Net host, stalled, peer;
+    const char *dir = "tests/messaging";
+    assert(open_game(&host, NULL, 0, INTERACTIVE, dir));
+    check_script(&host, "game.on_client_message=nil; function game.on_tick(t) "
+                        "if game.player(1) then for i=1,32 do game.send_client(1,'a','') end end "
+                        "game.send_client(2,'ok',t) end");
+    assert(game_start_world(host.game, ROOM_SEED));
+    assert(session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, host.textures));
+    game_play_attach(host.game, s);
+    uint16_t port = host.host->address.port;
+    assert(open_game(&stalled, "127.0.0.1", port, INTERACTIVE, dir));
+    follow(&host, s, &stalled);
+    assert(open_game(&peer, "127.0.0.1", port, INTERACTIVE, dir));
+    follow(&host, s, &peer);
+    for (int tick = 1; tick <= 14; ++tick) {
+        assert(session_seal(s));
+        net_broadcast(&host, s);
+        if (!(tick % 2))
+            follow(&host, s, &peer);
+    }
+    assert(host.streams[1] && host.streams[1]->messages.count == MESSAGE_BACKLOG);
+    check_script(&peer, "assert(history:find('ok13,ok14,/14,',1,true))");
+    assert(session_seal(s));
+    if (final) {
+        // The final tick can be queued directly, without a preceding broadcast.
+        assert(net_finish(&host, s) && !host.streams[1]);
+        while (!peer.ending)
+            assert(net_pump(&peer, NULL) && net_pump(&host, s));
+        check_script(&peer, "assert(history:sub(-9)=='ok15,/15,', history)");
+        goto done;
+    }
+    net_broadcast(&host, s);
+    assert(session_seal(s));
+    net_broadcast(&host, s);
+    assert(!host.streams[1] && host.outstanding[2] == 1);
+    enum { CONTROL = 0, WINDOW_ACK = 4 };
+    uint8_t ack[] = {WINDOW_ACK, 0, 0, 1, 0, 0, 't', 1};
+    frame_put(ack + 1, VIEW_W, 2);
+    ENetPacket *packet = enet_packet_create(ack, sizeof ack, ENET_PACKET_FLAG_RELIABLE);
+    assert(packet && !enet_peer_send(peer.server, CONTROL, packet));
+    enet_host_flush(peer.host);
+    while (host.streams[2])
+        assert(net_pump(&host, s));
+    assert(!s->script_state->incoming[2].size);
+done:
+    close_peer(&peer);
+    close_peer(&stalled);
+    session_close(s);
+    close_peer(&host);
+}
+
 int main(void) {
     checksums();
     Session *s = malloc(sizeof *s);
     assert(s);
+    messaging(s);
+    message_pressure(s, false);
+    message_pressure(s, true);
     remote_previews(s);
     bound_tool(s);
     textures(s);

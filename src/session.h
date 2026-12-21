@@ -1,6 +1,7 @@
 #ifndef PIXELFALL_SESSION_H
 #define PIXELFALL_SESSION_H
 
+#include "messages.h"
 #include "rigid.h"
 #include "timers.h"
 #include <stdio.h>
@@ -60,11 +61,18 @@ typedef struct {
 enum { SCRIPT_BYTES = 65536, WORLD_COMMANDS = 256 };
 typedef struct {
     RigidEvents events;
+    // Client inputs live through recording. Outputs expire at the next seal.
+    MessageQueue incoming[PLAYERS];
+    Messages outgoing[PLAYERS], to_map;
+    Replica replica;  // Public bytes, independent of the private checkpoint string.
     unsigned members; // Last lobby delivered to gameplay callbacks.
     Timers timers;    // Only the serial of an empty scheduler can cross a checkpoint.
     uint32_t size;
     uint8_t bytes[SCRIPT_BYTES];
 } ScriptState;
+
+// Discard this tick's events without clearing the last public snapshot.
+void session_clear_output(ScriptState *state);
 
 // Heap allocate.
 // Only verified snapshots are published, including the initial tick.
@@ -116,8 +124,9 @@ bool session_beam(Session *s);
 bool session_beam_demo(Session *s);
 
 enum { CHECKPOINT_LIMIT = 24 * 1024 * 1024 };
-// Capture a verified tick after tick zero. Requires state hashing and no live Lua timers. Caller
-// frees the uncompressed bytes. Returns NULL and sets *size to zero on failure or size limit.
+// Capture a verified tick after tick zero. Requires state hashing, no live Lua
+// timers and no pending requests or map replies. Caller frees the uncompressed
+// bytes. Returns NULL and sets *size to zero on failure or size limit.
 uint8_t *session_checkpoint(const Session *s, size_t *size);
 // Restore a local checkpoint from the same build and initial room. The
 // session takes ownership of any restored solver. False leaves s intact.

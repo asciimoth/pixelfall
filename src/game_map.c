@@ -2,6 +2,7 @@
 #include "game_assets.h"
 #include "game_config.h"
 #include "game_helpers.h"
+#include "game_messages.h"
 #include "log.h"
 #include "map_worker.h"
 
@@ -38,7 +39,9 @@ typedef struct {
     bool station;
     int width, height, group;
     size_t piece_bytes;
-    int callback;
+    int callback, on_message;
+    Messages *replies;
+    MessageSpan requests;
     size_t count;
     Asset locals[LOCALS];
 } Generator;
@@ -500,6 +503,16 @@ static void open_modules(lua_State *L, Generator *g) {
     lua_setglobal(L, "module");
 }
 
+static int send_main(lua_State *L) {
+    Generator *g = lua_touserdata(L, lua_upvalueindex(1));
+    if (!g->chunks && !g->requests.size)
+        return luaL_error(L, "expected a map callback");
+    MessageEvent event = game_messages_event(L, 1);
+    if (g->replies && !messages_push(g->replies, event))
+        return luaL_error(L, "main thread message buffer full");
+    return 0;
+}
+
 static int compile(lua_State *L) {
     Generator *g = lua_touserdata(L, 1);
     open_library(L, luaopen_base, "");
@@ -522,6 +535,9 @@ static int compile(lua_State *L) {
     game_helpers_pure(L);
     lua_pushcfunction(L, seed_mod);
     lua_setfield(L, -2, "seed_mod");
+    lua_pushlightuserdata(L, g);
+    lua_pushcclosure(L, send_main, 1);
+    lua_setfield(L, -2, "send_main");
     lua_setglobal(L, "game");
     static const luaL_Reg methods[] = {
         {"material", material}, {"fill", fill},        {"paint", paint},
@@ -547,6 +563,11 @@ static int compile(lua_State *L) {
     if (!lua_isfunction(L, -1))
         return luaL_error(L, "map generator must return a function");
     g->callback = luaL_ref(L, LUA_REGISTRYINDEX);
+    lua_getglobal(L, "game");
+    lua_getfield(L, -1, "on_main_message");
+    if (!lua_isnil(L, -1) && !lua_isfunction(L, -1))
+        return luaL_error(L, "game.on_main_message must be a function or nil");
+    g->on_message = luaL_ref(L, LUA_REGISTRYINDEX);
     return 0;
 }
 
@@ -588,6 +609,22 @@ static void *startup(const MapSource *source, uint64_t seed, bool station) {
     return g;
 }
 
+static int deliver(lua_State *L) {
+    Generator *g = lua_touserdata(L, 1);
+    game_messages_deliver(L, g->on_message, 0, g->requests);
+    return 0;
+}
+
+static bool receive(void *state, MessageSpan requests, Messages *replies) {
+    Generator *g = state;
+    g->replies = replies;
+    g->requests = requests;
+    bool ok = call(g, deliver);
+    g->replies = NULL;
+    g->requests = (MessageSpan){0};
+    return ok;
+}
+
 static int invoke(lua_State *L) {
     Generator *g = lua_touserdata(L, 1);
     Generator **borrow = lua_newuserdata(L, sizeof *borrow);
@@ -608,8 +645,9 @@ static int invoke(lua_State *L) {
     return 0;
 }
 
-static bool generate(void *state, MapChunk **chunks, int group) {
+static bool generate(void *state, MapChunk **chunks, int group, Messages *replies) {
     Generator *g = state;
+    g->replies = replies;
     g->chunks = chunks;
     g->group = group;
     const MapGroup *rect = group ? &g->map->source.groups[group - 1] : NULL;
@@ -617,6 +655,7 @@ static bool generate(void *state, MapChunk **chunks, int group) {
     g->height = rect ? rect->rows * TILE : TILE;
     g->piece_bytes = 0;
     bool ok = call(g, invoke);
+    g->replies = NULL;
     g->chunks = NULL;
     while (g->count)
         texture_release(g->locals[--g->count].image);
@@ -630,6 +669,7 @@ bool game_map_freeze(Game *game) {
         return true;
     MapSource *source = &game->map->source;
     source->open = startup;
+    source->receive = receive;
     source->generate = generate;
     source->close = shutdown;
     texture_set_map(game->textures, source);

@@ -2,6 +2,7 @@
 #define PIXELFALL_MAP_WORKER_H
 
 #include "map.h"
+#include "messages.h"
 
 enum { LOAD_TICKS = 2, SLOW_MIN = 3 * HZ, SLOW_MAX = 4 * HZ };
 _Static_assert(SLOW_MAX < (int)COLD, "pending age must fit below the sentinel");
@@ -36,7 +37,10 @@ typedef struct MapSource {
     size_t count;
     MapGroup groups[MAP_GROUPS];
     void *(*open)(const struct MapSource *source, uint64_t seed, bool station);
-    bool (*generate)(void *state, MapChunk **chunks, int group);
+    // Borrow buffers for each call. Receive runs before generation. A NULL
+    // reply buffer suppresses events during checkpoint reconstruction.
+    bool (*receive)(void *state, MessageSpan messages, Messages *replies);
+    bool (*generate)(void *state, MapChunk **chunks, int group, Messages *replies);
     void (*close)(void *state);
 } MapSource;
 
@@ -50,7 +54,7 @@ void texture_set_map(TextureCatalog *catalog, const MapSource *source);
 typedef struct {
     const MapSource *source;
     TileSet loaded;
-    bool station;
+    bool station, restoring;
     MapBatch initial;
 } MapStart;
 
@@ -62,6 +66,15 @@ void map_worker_close(MapWorker *worker);
 void map_worker_install(World *world, MapStart *start, bool initial);
 // Build a resident terrain fixture without leaving an active worker.
 bool map_worker_resident(World *world, bool station);
+
+// Simulation thread only. Stage a copy for the next submission. False on an
+// empty or invalid batch, allocation failure, duplicate staging or a missing receiver.
+bool map_worker_send(MapWorker *worker, const Messages *messages);
+// Borrow completed messages until map_receive starts the next round. NULL
+// for a room without a persistent worker. Only map_receive clears the queue.
+MessageQueue *map_worker_inbox(MapWorker *worker);
+// True while requests are in flight or replies await gameplay dispatch.
+bool map_worker_pending(const MapWorker *worker);
 
 // Send one batch per successive delivery tick, including empty ticks for delayed loads.
 // Copies requests. The sender retains overflow and retries in FIFO order.

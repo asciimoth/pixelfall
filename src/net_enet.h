@@ -89,8 +89,9 @@ bool net_request_texture(Net *net, TextureId id);
 bool net_push_texture(Net *net, int slot, TextureId id);
 // Retire a peer and clear its controls if queuing its view fails.
 void net_broadcast(Net *net, Session *s);
-// Queue final views before announcing the end. False on send failure.
-bool net_finish(Net *net, const Session *s);
+// Queue final views before announcing the end. Retire viewers that overflow
+// their message backlog. False on transport or view encoding failure.
+bool net_finish(Net *net, Session *s);
 unsigned net_rtt(const Net *net);
 
 #endif

@@ -15,7 +15,9 @@ enum { SLOTS = 64 };
 typedef struct Packet {
     struct Packet *next;
     MapBatch result;
+    Messages *mail; // Owned by the packet. Reuse request storage for the reply.
     size_t bytes;
+    bool sent;    // This submission carried messages to the generator.
     bool delayed; // Further ticks are needed to deliver pending requests.
     size_t count;
     MapRequest requests[];
@@ -42,8 +44,12 @@ struct MapWorker {
     atomic_size_t queued_bytes;
     const MapSource *source;
     void *generator;
+    Messages replies; // Worker thread scratch only.
     // Simulation thread only. Empty ticks between bursts can be acknowledged
     // locally once the worker has finished every request in the previous burst.
+    Messages *staged;
+    MessageQueue inbox;
+    size_t in_flight;
     uint64_t last_submission, last_request, next_result;
     uint64_t idle_begin, idle_end;
     bool delayed;
@@ -94,17 +100,21 @@ void map_worker_dispose(MapBatch *batch) {
     *batch = (MapBatch){0};
 }
 
+static void free_packet(Packet *packet) {
+    map_worker_dispose(&packet->result);
+    free(packet->mail);
+    free(packet);
+}
+
 static void discard(Queue *queue) {
     Packet *packet;
     while ((packet = take(queue))) {
-        map_worker_dispose(&packet->result);
-        free(packet);
+        free_packet(packet);
     }
     while (queue->first) {
         packet = queue->first;
         queue->first = packet->next;
-        map_worker_dispose(&packet->result);
-        free(packet);
+        free_packet(packet);
     }
 }
 
@@ -176,6 +186,7 @@ static bool charge_props(const MapProps *props, size_t *bytes) {
 }
 
 static bool generate(MapWorker *worker, MapBatch *batch, size_t *bytes) {
+    Messages *replies = worker->start && worker->start->restoring ? NULL : &worker->replies;
     bool due[MAP_GROUPS + 1] = {0};
     size_t count = 0;
     for (size_t i = 0; i < worker->count; ++i) {
@@ -220,7 +231,7 @@ static bool generate(MapWorker *worker, MapBatch *batch, size_t *bytes) {
         }
         MapChunk **out = &batch->chunks[next++];
         (*out)->origin = item.origin;
-        if (worker->generator && !worker->source->generate(worker->generator, out, 0))
+        if (worker->generator && !worker->source->generate(worker->generator, out, 0, replies))
             return false;
         if (!charge_props((*out)->props, bytes))
             return false;
@@ -236,7 +247,7 @@ static bool generate(MapWorker *worker, MapBatch *batch, size_t *bytes) {
         for (int i = 0; i < size; ++i)
             out[i]->origin =
                 (Origin){g->origin.x + i % g->columns * TILE, g->origin.y + i / g->columns * TILE};
-        if (!worker->source->generate(worker->generator, out, id))
+        if (!worker->source->generate(worker->generator, out, id, replies))
             return false;
         for (int i = 0; i < size; ++i)
             if (!charge_props(out[i]->props, bytes))
@@ -278,10 +289,38 @@ static bool prepare(MapWorker *worker) {
     return generate(worker, &start->initial, &bytes);
 }
 
+static bool process(MapWorker *worker, Packet *packet) {
+    if (packet->mail) {
+        MessageSpan requests = {packet->mail->data, packet->mail->size};
+        if (!worker->source->receive(worker->generator, requests, &worker->replies))
+            return false;
+    }
+    if (!schedule(worker, packet) || !generate(worker, &packet->result, &packet->bytes))
+        return false;
+    Messages *replies = &worker->replies;
+    if (replies->size && !packet->mail) {
+        packet->mail = malloc(sizeof *packet->mail);
+        if (!packet->mail)
+            return false;
+    }
+    if (packet->mail) {
+        *packet->mail = *replies;
+        replies->size = replies->count = 0;
+        packet->bytes += sizeof *packet->mail;
+    }
+    return packet->bytes <= MAP_RESULT_BYTES;
+}
+
 static void *run(void *context) {
     MapWorker *worker = context;
     if (!prepare(worker))
         goto failed;
+    // Startup transfers the initial terrain events before handing the inbox
+    // exclusively to the simulation thread.
+    Messages *initial = &worker->replies;
+    if (!messages_append(&worker->inbox, (MessageSpan){initial->data, initial->size}))
+        goto failed;
+    initial->size = initial->count = 0;
     worker->start = NULL;
     sem_post(&worker->ready);
     // A wake means either a submission or newly available completion space.
@@ -294,9 +333,8 @@ static void *run(void *context) {
         Packet *packet = take(&worker->submissions);
         if (!packet)
             continue;
-        if (!schedule(worker, packet) || !generate(worker, &packet->result, &packet->bytes)) {
-            map_worker_dispose(&packet->result);
-            free(packet);
+        if (!process(worker, packet)) {
+            free_packet(packet);
             break;
         }
         packet->delayed = worker->count != 0;
@@ -369,9 +407,31 @@ void map_worker_close(MapWorker *worker) {
     discard(&worker->completions);
     discard(&worker->submissions);
     free(worker->pending);
+    free(worker->staged);
     sem_destroy(&worker->ready);
     sem_destroy(&worker->wake);
     free(worker);
+}
+
+bool map_worker_send(MapWorker *worker, const Messages *messages) {
+    if (!worker || !worker->source || !worker->source->receive || worker->staged || !messages)
+        return false;
+    int count = messages_batch_count((MessageSpan){messages->data, messages->size});
+    if (count <= 0 || (size_t)count != messages->count)
+        return false;
+    worker->staged = malloc(sizeof *messages);
+    if (!worker->staged)
+        return false;
+    *worker->staged = *messages;
+    return true;
+}
+
+MessageQueue *map_worker_inbox(MapWorker *worker) {
+    return worker ? &worker->inbox : NULL;
+}
+
+bool map_worker_pending(const MapWorker *worker) {
+    return worker && (worker->staged || worker->inbox.size || worker->in_flight);
 }
 
 bool map_worker_submit(MapWorker *worker, uint64_t tick, const MapRequest *requests, size_t count) {
@@ -386,21 +446,31 @@ bool map_worker_submit(MapWorker *worker, uint64_t tick, const MapRequest *reque
         worker->next_result = tick;
     // There can be only one unconsumed idle interval. A new request must
     // finish (in FIFO order, after that interval) before another can begin.
-    if (!count && worker->next_result > worker->last_request && !worker->delayed) {
+    if (!count && !worker->staged && worker->next_result > worker->last_request &&
+        !worker->delayed) {
         if (!worker->last_submission || worker->idle_end != worker->last_submission)
             worker->idle_begin = tick;
         worker->idle_end = tick;
         worker->last_submission = tick;
         return true;
     }
+    // Bound message storage even when terrain submissions spill past the ring.
+    if (worker->staged && worker->in_flight == SLOTS)
+        return false;
     Packet *packet = malloc(sizeof *packet + count * sizeof *requests);
     if (!packet)
         return false;
     *packet = (Packet){.count = count, .result.tick = tick};
-    if (count) {
+    if (count)
         memcpy(packet->requests, requests, count * sizeof *requests);
-        worker->last_request = tick;
+    if (worker->staged) {
+        packet->mail = worker->staged;
+        worker->staged = NULL;
+        packet->sent = true;
+        ++worker->in_flight;
     }
+    if (count || packet->mail)
+        worker->last_request = tick;
     worker->last_submission = tick;
     enqueue(&worker->submissions, packet);
     flush(&worker->submissions, &worker->wake);
@@ -428,6 +498,16 @@ bool map_worker_receive(MapWorker *worker, bool wait, MapBatch *batch) {
     if (!packet)
         return false;
     atomic_fetch_sub(&worker->queued_bytes, packet->bytes);
+    if (packet->mail) {
+        MessageSpan reply = {packet->mail->data, packet->mail->size};
+        if (!messages_append(&worker->inbox, reply)) {
+            free_packet(packet);
+            return false;
+        }
+        free(packet->mail);
+    }
+    if (packet->sent)
+        --worker->in_flight;
     *batch = packet->result;
     worker->delayed = packet->delayed;
     worker->next_result = batch->tick + 1;

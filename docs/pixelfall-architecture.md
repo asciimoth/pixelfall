@@ -764,7 +764,10 @@ The image manifest records the name, original ID and content fingerprint of
 each referenced shared image. Before committing a restored solver, check the
 gameplay rules and translate those IDs to the new catalog. Reject missing
 or changed dependencies. Session checkpoints also retain pending script
-events and up to 64 KiB of explicit [game state](../LUA.md#script-state).
+events, the 4 KiB public replica and up to 64 KiB of explicit
+[game state](../LUA.md#script-state). Capture and restore require drained
+client inputs, map messages and Lua timers. A fresh restore replaces the
+startup terrain and its events.
 The game reconstructs any long-lived Lua objects from these bytes.
 The existing slot order decides overlapping edits. Simulation hashes exclude
 art, so replica tests also compare references and paint directly. Collision,
@@ -1039,7 +1042,10 @@ Bits 0 through 5 store spawn, ground, heat, flight, swimming and left-facing
 state in that order. The rigid section stores one body handle per slot.
 Verify that each present handle maps to a distinct dynamic body with locked
 rotation and the player's published position and velocity.
-The game seed is part of the initial digest.
+The initial digest covers the game seed and any messages emitted while
+generating the starting terrain. Replay checks this digest before the first
+gameplay callback consumes those messages.
+
 A frame starts with a little-endian 64-bit tick and a one-byte slot mask.
 Bit 7 selects signed 32-bit world coordinates for the entire frame if any
 sample lies outside the starting rectangle. Otherwise the frame uses the
@@ -1051,9 +1057,15 @@ simulation removes the avatar, its body, and its grips before applying that
 tick's inputs. A recording stores a one-byte length, the frame before any
 Lua replacements and an eight-byte post-step digest. Signed worlds append
 the last accepted map completion tick. Sessions with host gameplay callbacks
-then append a one-byte lobby mask, with bit zero set for the host. The primary
-grid's tile hashes follow for diagnostics. An explicit end marker closes
-the recording.
+then append a one-byte lobby mask with bit zero set for the host, followed by
+a one-byte mask of remote senders. Each set sender bit contributes a nonempty
+[message batch](#lua-messages) prefixed with a 16-bit byte count in ascending
+slot order. Reject senders outside the lobby or the remote slot range. Replay
+runs the same callbacks with these inputs and the recorded map progress.
+The post-step digest includes requests, outgoing messages per slot, worker
+requests, completed replies and the public replica alongside private script
+state. The primary grid's tile hashes follow for diagnostics. An explicit
+end marker closes the recording.
 
 The host takes the last received held sample at cutoff and retains it for
 two missed ticks. On the third it clears the sample and cursor.
@@ -1110,7 +1122,7 @@ including when its ring slot used to hold a different tile. Camera lag is
 limited to 40 cells from confirmed center, leaving room for an 80-cell fir.
 These subscriptions never affect host simulation activity.
 
-**Transport.** The connection checks protocol version 39 and the rules fingerprint.
+**Transport.** The connection checks protocol version 40 and the rules fingerprint.
 The hello carries an eight-byte optional stop tick, a one-byte script ID and
 the two-byte initial view width, followed by the required game name. The
 remaining bytes encode the name without a terminator. The host requires an
@@ -1138,9 +1150,10 @@ little-endian.
    pivot and bit 1 selects the background. A 16-bit mask ID follows.
    Zero mask ID means a solid rectangle.
 
-The client validates the manifest and baseline before publishing either.
-The host sends shared catalog images on the asset channel. Subsequent
-WINDOW packets carry the tag, lobby mask and compressed update.
+The client validates the manifest, game data and baseline before publishing
+the view. The host sends shared catalog images on the asset channel. Every
+WINDOW carries [game data](#lua-messages) immediately before the compressed
+update. Subsequent packets omit the seed and manifest.
 Updates carry base and target ticks, cumulative action and input sample
 acknowledgments, and nearby avatars, cursors and grips. A remote stroke
 can be visible while its owner is far away. Filter the two positions
@@ -1187,6 +1200,33 @@ the history runs out, fall back to the confirmed pose. Tint pending edits
 separately. Damage, terrain, fragments and the
 next collision field always come from the host. A skipped or delayed input
 can cause a visible correction.
+
+#### Lua messages
+
+The [Lua API](../LUA.md#client-and-host-messages) separates ordered events
+from one coalesced public snapshot. A late join needs the current score but
+should never replay prior score notifications. The [codec](../src/messages.c)
+uses an 8-bit topic length, a little-endian 16-bit payload length and the two
+byte strings in order. The sender supplies 1–63 nonzero topic bytes and
+0–4,096 payload bytes. Each sender has 32 events and 8 KiB per destination
+per tick or view. A combined backlog holds up to 256 events and 65,535 bytes.
+
+A client appends events to its reliable three-byte WINDOW_ACK header. This
+bounds submissions by the number of outstanding views and gives an exact
+ordering relative to joins. Validate the entire batch before admitting it.
+Derive sender identity from the peer and seal requests in slot order, preserving
+the order within a slot. Disconnect clears pending input and output. A scripted
+spectator also gets a leave boundary before the host reports a reused slot.
+
+Host Lua stages events using the sealed membership, independent of networking.
+Each connection collects its output on every broadcast tick, even if the view
+will be skipped. The final view uses the same collection rule. Overflow
+retires just that connection, including during shutdown. Two little-endian
+16-bit lengths precede the queued events and replica bytes in each WINDOW.
+The replica length 65,535 retains the previous value after the initial view.
+Zero explicitly clears it. The client applies the replica before callbacks and
+handles events after lobby changes. The [loopback test](../tests/net/recovery.c)
+checks two clients, private replies, skipped views, reuse and a final odd tick.
 
 #### Texture delivery
 
@@ -1683,8 +1723,9 @@ the recording, including all generator modules. The recording header checks
 the declared rules revision, generator module name and configuration, map
 groups, exported inputs and placement rules.
 Lua source lives in the game directory. Frame verification includes explicit
-script state, lobby membership, timer serial, live timer count and queued
-events. Keep gameplay scripts independent of wall time, viewport and table
+script state, the public replica, lobby membership, timer serial, live timer
+count, pending prop events and [Lua messages](#lua-messages). Keep gameplay
+scripts independent of wall time, viewport and table
 iteration order. A future world save must include persistent script state
 and any pending events.
 
@@ -1850,6 +1891,18 @@ Each sender keeps a FIFO list of unpublished batches while its ring is full.
 Releasing a completion slot wakes the worker to retry. The simulation
 retries on both submission and collection. Shutdown signals the worker,
 joins it and frees all outstanding packets and staged images.
+
+[Worker messages](../LUA.md#map-worker-messages) travel in those same batches.
+A host message forces submission even when there are no tile requests. The
+generator receives the events before generating tiles, then returns copied
+bytes in the same packet. Up to 64 outstanding submissions may carry messages.
+Each direction has the same event and byte budget as a network sender.
+The first terrain batch publishes its events at startup. Checkpoint reconstruction
+suppresses event output. A polling host stops collecting when the inbox lacks
+space for a complete reply batch. Scripts consume the resulting messages at
+the next gameplay boundary. Recording the last accepted map tick also records
+this cutoff. The [messaging tests](../tests/messaging.c) exercise both fixed
+and signed worlds and compare playback with live dispatch.
 
 Responses identify individual 64 × 64 chunks by signed cell origin. The
 worker combines due requests, including disjoint positions. A game can

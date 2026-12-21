@@ -1,0 +1,58 @@
+#ifndef PIXELFALL_MESSAGES_H
+#define PIXELFALL_MESSAGES_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+enum {
+    MESSAGE_TOPIC = 63,
+    MESSAGE_PAYLOAD = 4096,
+    MESSAGE_COUNT = 32,
+    MESSAGE_BYTES = 8192,
+    MESSAGE_BACKLOG = 256,
+    MESSAGE_BACKLOG_BYTES = UINT16_MAX
+};
+
+// Borrow immutable bytes until the source buffer is reused.
+typedef struct {
+    const uint8_t *data;
+    size_t size;
+} MessageSpan;
+
+typedef struct {
+    MessageSpan topic, payload;
+} MessageEvent;
+
+// One sender's output per destination per tick, client view or worker batch.
+// A backlog combines multiple such batches without changing event order.
+typedef struct {
+    size_t count, size;
+    uint8_t data[MESSAGE_BYTES];
+} Messages;
+
+typedef struct {
+    size_t count, size;
+    uint8_t data[MESSAGE_BACKLOG_BYTES];
+} MessageQueue;
+
+typedef struct {
+    size_t size;
+    uint8_t data[MESSAGE_PAYLOAD];
+} Replica;
+
+// Validate topic and payload lengths and contents.
+bool messages_valid(MessageEvent event);
+// Check arguments and remaining capacity. Push copies the event or leaves out intact.
+bool messages_fits(const Messages *out, MessageEvent event);
+bool messages_push(Messages *out, MessageEvent event);
+// Consume one complete event. False on empty or malformed input.
+bool messages_next(MessageSpan *input, MessageEvent *event);
+// Validate a whole backlog. Return the event count, or -1 for invalid data.
+int messages_count(MessageSpan input);
+// Apply one sender's stricter byte and event limits. Return the count or -1.
+int messages_batch_count(MessageSpan batch);
+// Validate and append a single sender batch. False leaves the queue intact.
+bool messages_append(MessageQueue *queue, MessageSpan batch);
+
+#endif

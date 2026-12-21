@@ -65,7 +65,7 @@ static void host(bool signed_world) {
                 }
                 assert(session_record(s, file));
                 if (i == 1)
-                    mask = ftell(file) - TILES * 8 - 1;
+                    mask = ftell(file) - TILES * 8 - 2;
                 if (i >= 5)
                     assert(s->controls[1].accepted == (i == 6));
             } else
@@ -114,10 +114,11 @@ static void client(void) {
     int count = 0;
     game.submit = submit;
     game.controller = &count;
-    assert(game_play_view(&game, v, 2, 7));
+    GameUpdate update = {0};
+    assert(game_play_view(&game, v, 2, 7, &update));
     v->state.frame.tick = 80;
     v->state.accepted = 1;
-    assert(game_play_view(&game, v, 2, 5));
+    assert(game_play_view(&game, v, 2, 5, &update));
     assert(game_play_stop(&game) && count == 2);
     check(&game, "assert(history()=='start,+0,+1,+2,77,-1,80,stop',history()); assert(not "
                  "pcall(game.chunks))");
@@ -145,6 +146,11 @@ static void prefetch(bool signed_world) {
                      "function game.on_tick(t)\n"
                      " if t=='1' or t=='2' then\n"
                      "  assert(not game.chunk(960, 64) and not game.chunk(-65, -1))\n"
+                     "  if t=='2' then\n"
+                     "   for i=1,256 do game.destroy('1') end\n"
+                     "   assert(not pcall(game.chunk_request, 1600, 64))\n"
+                     "   assert(game.chunk_request(-65, -1) == signed_world)\n"
+                     "  end\n"
                      "  assert(game.chunk_request(958, 63))\n"
                      " elseif t=='3' then\n"
                      "  assert(game.cell(959, 63)=='wood' and game.cell(960, 64)=='wood')\n"

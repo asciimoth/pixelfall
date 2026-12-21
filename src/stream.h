@@ -115,6 +115,9 @@ typedef struct {
 typedef struct {
     int widths[PLAYERS]; // Requested widths. Zero selects the reference view.
     StreamView view;
+    uint64_t message_tick; // Last tick accumulated, even if no view was sent.
+    MessageQueue messages;
+    Replica replica; // Last queued public snapshot.
     StreamDemand live, prefetch;
     WorkSet image_rows[STREAM_TILES]; // Only these rows contribute image references.
 } StreamSender;

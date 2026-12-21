@@ -264,15 +264,16 @@ static int chunks(lua_State *L) {
     return 1;
 }
 
-static bool read_chunk(const GameContext *c, Origin o, const uint8_t **cells, uint8_t *uniform) {
+static ChunkStatus read_chunk(const GameContext *c, Origin o, const uint8_t **cells,
+                              uint8_t *uniform) {
     if (c->view) {
         Origin base = c->view->state.origin;
         const StreamTile *tile =
             live_tile(c->view, o.x / TILE - base.x / TILE, o.y / TILE - base.y / TILE);
         if (!tile)
-            return false;
+            return CHUNK_MISSING;
         *cells = tile->cells;
-        return true;
+        return CHUNK_READY;
     }
     for (int i = 0; i < c->count; ++i) {
         const World *w = c->worlds[i];
@@ -280,10 +281,12 @@ static bool read_chunk(const GameContext *c, Origin o, const uint8_t **cells, ui
         if ((unsigned)x >= COLS || (unsigned)y >= ROWS)
             continue;
         int t = y * COLS + x;
-        if (!w->activity.wait[t] && !sim_marked(&w->excluded, t)) {
-            *cells = w->cells[t];
-            return true;
-        }
+        if (sim_marked(&w->excluded, t))
+            continue;
+        if (w->activity.wait[t])
+            return w->activity.wait[t] == COLD ? CHUNK_MISSING : CHUNK_PENDING;
+        *cells = w->cells[t];
+        return CHUNK_READY;
     }
     return frontier_chunk(c->session, o, cells, uniform);
 }
@@ -300,7 +303,7 @@ static int terrain(lua_State *L, bool single) {
     Origin o = chunk_origin(x, y);
     const uint8_t *cells;
     uint8_t uniform = 0;
-    if (!read_chunk(c, o, &cells, &uniform)) {
+    if (read_chunk(c, o, &cells, &uniform) != CHUNK_READY) {
         lua_pushnil(L);
         return 1;
     }
@@ -332,7 +335,7 @@ static int request_chunk(lua_State *L) {
     Origin o = chunk_origin(x, y);
     const uint8_t *cells;
     uint8_t uniform;
-    bool accepted = read_chunk(c, o, &cells, &uniform);
+    bool accepted = read_chunk(c, o, &cells, &uniform) != CHUNK_MISSING;
     if (!accepted && c->session &&
         (c->session->frontier || ((unsigned)x < ROOM_W && (unsigned)y < ROOM_H))) {
         game_play_queue_chunk(L, o);
