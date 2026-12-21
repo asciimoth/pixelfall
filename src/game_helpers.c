@@ -1,4 +1,5 @@
 #include "game_helpers.h"
+#include "game_data.h"
 #include "game_image.h"
 #include "seed.h"
 #include "texture.h"
@@ -536,6 +537,7 @@ void game_helpers_pure(lua_State *L) {
         {NULL, NULL},
     };
     luaL_register(L, NULL, helpers);
+    game_data_register(L);
 }
 
 void game_helpers_register(lua_State *L, Game *game) {

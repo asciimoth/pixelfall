@@ -164,6 +164,53 @@ iteration order. It expands tables up to eight levels deep, marks cycles with
 LuaJIT cdata appear as type names such as `<function>`. Messages over 4,095
 bytes end with `...` at a UTF-8 character boundary.
 
+## Data serialization
+
+These helpers run locally on the host, client and map worker, including during
+startup. Use them with [messages](#client-and-host-messages), the
+[public replica](#public-state) or [script state](#script-state). Each of those
+APIs still applies its own byte limit.
+
+- `game.json_encode(value)` returns compact JSON text. `game.json_decode(text)`
+  reads one JSON value from a string. Strings and object keys must be valid
+  UTF-8. Numbers decode to Lua doubles, so use decimal strings for large IDs and
+  seeds that must stay exact.
+- `game.cbor_encode(value)` returns a binary string. `game.cbor_decode(bytes)`
+  reads one value in the same CBOR subset. All strings, including map keys, are
+  CBOR byte strings and can contain arbitrary bytes. Containers have definite
+  lengths. The encoder uses compact integers for whole numbers from −2^53
+  through 2^53 and 64-bit floats otherwise, including negative zero. The decoder
+  rejects integers outside that range, tags, text strings, shorter floats and
+  indefinite lengths.
+
+Both formats accept booleans, finite numbers, strings, nulls and tables. Use
+`game.null` to keep a null field or array element. Encoding `nil` also writes
+null. Decoding null always returns `game.null`.
+
+Plain tables with consecutive integer keys from 1 encode as arrays. Tables with
+only string keys encode as objects, with keys sorted by byte value for replay.
+An empty table `{}` encodes as an object. Use `game.array()` to create an empty
+array. Arrays created this way or returned by a decoder keep their array shape
+when you remove the last element. Adding string keys to these arrays makes
+encoding fail. Decoders return plain Lua tables and copy repeated references
+independently.
+
+```lua
+local round = {scores = {3, 0}, winner = game.null, events = game.array()}
+local text = game.json_encode(round)
+-- {"events":[],"scores":[3,0],"winner":null}
+local bytes = game.cbor_encode(round)
+assert(game.cbor_decode(bytes).scores[1] == 3)
+assert(game.json_decode(text).winner == game.null)
+```
+
+Each encoded string can be at most 1 MiB, with at most 64 nested tables. Invalid
+arguments, unsupported values, cycles, custom metatables, sparse or mixed tables
+and exceeded limits raise Lua errors. Decoders reject malformed input, duplicate
+keys and trailing data. For messages from clients, use
+`local ok, value = pcall(game.cbor_decode, bytes)` and check both `ok` and the
+contents of `value` before acting.
+
 ## Math and image helpers
 
 These functions run locally in scripts and callbacks. They have no shared state.
@@ -884,7 +931,8 @@ file reads out of chunk generation. Missing modules, invalid return types or
 uncaught errors during setup abort worker startup. See the
 [demo generator](demo/map/terrain.lua) and [Grove](demo/grove/terrain.lua).
 
-The worker provides basic Lua, string, table, math and bit operations and the
+The worker provides basic Lua, string, table, math and bit operations,
+[data serialization](#data-serialization) and the
 [math and image helpers](#math-and-image-helpers). The worker also provides
 `game.seed_mod(seed, divisor [, shift])` for exact integer draws. It returns the
 remainder after shifting an unsigned seed right by 0 to 63 bits and dividing by

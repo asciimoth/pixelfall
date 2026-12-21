@@ -5,6 +5,7 @@ return function()
         assert(not pcall(game.send_main, "bad", {}))
         if topic == "fail" then error("worker message failed") end
         if topic == "echo" then received = bytes end
+        if topic == "answer" then bytes = game.cbor_encode(game.json_decode(bytes)) end
         game.send_main(topic, bytes)
     end
 

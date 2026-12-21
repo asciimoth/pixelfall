@@ -1211,6 +1211,15 @@ byte strings in order. The sender supplies 1–63 nonzero topic bytes and
 0–4,096 payload bytes. Each sender has 32 events and 8 KiB per destination
 per tick or view. A combined backlog holds up to 256 events and 65,535 bytes.
 
+Scripts can use the [serialization helpers](../LUA.md#data-serialization)
+for payloads and saved state. The [implementation](../src/game_data.c) uses
+yyjson for UTF-8 text. Its CBOR path writes Lua strings directly as byte
+strings, so binary data needs no escaping or intermediate JSON document.
+Both encoders sort object keys because replay checks the exact bytes and Lua
+hash iteration order can differ across states. The
+[messaging fixture](../tests/messaging/init.lua) sends JSON to the worker
+and forwards its CBOR reply to a client.
+
 A client appends events to its reliable three-byte WINDOW_ACK header. This
 bounds submissions by the number of outstanding views and gives an exact
 ordering relative to joins. Validate the entire batch before admitting it.

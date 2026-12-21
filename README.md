@@ -117,7 +117,9 @@ control players and respond to lobby changes. Hosts can
 [tick timers](LUA.md#tick-timers), place materials and apply forces to props.
 Joining clients can inspect confirmed views, submit local inputs and
 [exchange events with the host](LUA.md#client-and-host-messages). Use
-[public state](LUA.md#public-state) for values that late joiners need.
+[public state](LUA.md#public-state) for values that late joiners need. Scripts
+can [encode and decode data](LUA.md#data-serialization) as JSON or compact
+binary CBOR on the host, client and map worker.
 
 Run `./build/pixelfall demo/grove --solo` to try a
 [Lua-defined map](demo/grove/terrain.lua) and
@@ -502,9 +504,9 @@ Add `--loss-test` to the host to skip individual views and bursts of views.
 
 Outside the shell, `nix build` produces `result/bin/pixelfall` and
 `nix run . -- demo` launches the demo. For direnv, put `use flake` in a local
-`.envrc` and run `direnv allow`. The shell supplies GCC, LuaJIT, libpng, SDL3,
-Vulkan headers, the loader and validation layers, ENet, zlib, Zstandard and the
-pinned scalar Box2D 3.2.0 build. Entering it installs Git hooks. Use
+`.envrc` and run `direnv allow`. The shell supplies GCC, LuaJIT, yyjson, libpng,
+SDL3, Vulkan headers, the loader and validation layers, ENet, zlib, Zstandard
+and the pinned scalar Box2D 3.2.0 build. Entering it installs Git hooks. Use
 `make commit` for the Commitizen prompt.
 
 Run `make fmt` to format sources and `make check` before committing. The full

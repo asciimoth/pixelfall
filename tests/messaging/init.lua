@@ -19,6 +19,11 @@ function game.on_role(role)
 
         function game.on_host_message(topic, bytes)
             assert(game.lobby().role == "client")
+            if topic == "reply" then
+                local reply = game.cbor_decode(bytes)
+                assert(reply.slot == game.lobby().slot)
+                bytes = reply.data
+            end
             history = history .. topic .. bytes .. ","
         end
 
@@ -56,7 +61,7 @@ function game.on_role(role)
 
     function game.on_map_message(topic, bytes)
         if topic == "answer" then
-            local slot = tonumber(bytes:sub(-1))
+            local slot = game.cbor_decode(bytes).slot
             if game.player(slot) then game.send_client(slot, "reply", bytes) end
         else
             history = history .. topic .. bytes
@@ -67,7 +72,7 @@ function game.on_role(role)
         assert(game.player(slot))
         if topic == "ask" then
             assert(bytes == "x\0" .. slot)
-            game.send_map("answer", bytes)
+            game.send_map("answer", game.json_encode({slot = slot, data = bytes}))
             game.send_client(slot, "private", tostring(slot))
         else
             assert(topic == "empty" and bytes == "")

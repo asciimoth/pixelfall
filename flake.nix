@@ -63,6 +63,7 @@
               sdl3
               enet
               luajit
+              yyjson
               libpng
               vulkan-headers
               vulkan-loader
