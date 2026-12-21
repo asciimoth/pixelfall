@@ -5,11 +5,11 @@ local function grain(seed)
   local edge, light = index(0x864134), index(0xffdf96)
   local dark, gold = index(0xc76a39), index(0xe68a48)
   -- Each streak spans five pixels, with twice as much dark wood as gold.
-  local streaks = game.random_grid(seed, 0, 0, 4, 8, string.char(gold, dark, dark))
+  local streaks = game.random_grid(seed, 0, 0, 16, 8, string.char(gold, dark, dark), nil, 5)
   local pixels = {}
   for y = 0, 7 do
     for x = 0, 15 do
-      local ink = streaks:byte(y * 4 + floor(x / 5) + 1)
+      local ink = streaks:byte(y * 16 + x + 1)
       if x == 0 or y == 7 then
         ink = edge
       elseif x == 2 and y == 2 then
@@ -18,7 +18,7 @@ local function grain(seed)
       pixels[#pixels + 1] = ink
     end
   end
-  require("assets").grain = game.image(string.char(unpack(pixels)), 16, 8, "grain", true)
+  require("assets").grain = game.image(game.bytes_pack(pixels), 16, 8, "grain", true)
 end
 
 local side, columns, rows, origin = 240, 6, 3, 288
@@ -80,8 +80,7 @@ local function sky_tile(seed, left, top, heights, branches)
   -- Above the sun only the stars are visible.
   local first = math.max(0, 160 - 29 - top)
   if first >= side then return field end
-  local lines = {field:sub(1, first * side)}
-  local line = {}
+  local pixels = {}
   for j = first, side - 1 do
     local y = top + j
     local trees = branches[y]
@@ -97,11 +96,10 @@ local function sky_tile(seed, left, top, heights, branches)
         if y >= heights[layer][x] then ink = hills[layer] end
       end
       if trees and trees[x] then ink = hills[4] end
-      line[i + 1] = ink
+      pixels[#pixels + 1] = ink
     end
-    lines[#lines + 1] = string.char(unpack(line))
   end
-  return table.concat(lines)
+  return field:sub(1, first * side) .. game.bytes_pack(pixels)
 end
 
 return function(art)

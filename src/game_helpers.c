@@ -67,6 +67,11 @@ static int lerp(lua_State *L) {
     return 1;
 }
 
+static int truncate(lua_State *L) {
+    lua_pushnumber(L, trunc(number(L, 1)));
+    return 1;
+}
+
 int game_helpers_push_seed(lua_State *L, uint64_t seed) {
     char text[sizeof "18446744073709551615"];
     snprintf(text, sizeof text, "%" PRIu64, seed);
@@ -92,6 +97,13 @@ static double unit(uint64_t word) {
 static int random_draw(lua_State *L) {
     uint64_t seed = check_seed(L, 1), index = check_seed(L, 2);
     lua_pushnumber(L, unit(seed_word(seed, index)));
+    return 1;
+}
+
+static int random_int(lua_State *L) {
+    uint64_t seed = check_seed(L, 1), index = check_seed(L, 2);
+    int bound = integer(L, 3, 1, INT32_MAX);
+    lua_pushinteger(L, seed_word(seed, index) % bound);
     return 1;
 }
 
@@ -170,6 +182,10 @@ static const uint8_t *bytes(lua_State *L, int index, size_t *size) {
     return (const uint8_t *)lua_tolstring(L, index, size);
 }
 
+static int floor_divide(int value, int divisor) {
+    return value / divisor - (value % divisor < 0);
+}
+
 // Take the remainder before any conversion to a Lua number. Adjacent
 // rectangles sample the same field even when their coordinates are negative.
 static int random_grid(lua_State *L) {
@@ -185,14 +201,19 @@ static int random_grid(lua_State *L) {
         luaL_argcheck(L, length, 6, "expected a nonempty string of choices");
     }
     int bits = lua_isnoneornil(L, 7) ? 64 : integer(L, 7, 1, 64);
+    int step_x = lua_isnoneornil(L, 8) ? 1 : integer(L, 8, 1, UINT16_MAX);
+    int step_y = lua_isnoneornil(L, 9) ? 1 : integer(L, 9, 1, UINT16_MAX);
     uint64_t mask = UINT64_MAX >> (64 - bits);
     size_t count = size.width * size.height;
     uint8_t *out = lua_newuserdata(L, count);
-    for (int j = 0; j < size.height; ++j)
+    for (int j = 0; j < size.height; ++j) {
+        int row = floor_divide(y + j, step_y);
         for (int i = 0; i < size.width; ++i) {
-            size_t value = (seed_xy(seed, x + i, y + j) & mask) % length;
+            int col = floor_divide(x + i, step_x);
+            size_t value = (seed_xy(seed, col, row) & mask) % length;
             out[j * size.width + i] = choices ? choices[value] : (uint8_t)value;
         }
+    }
     return push_bytes(L, out, count);
 }
 
@@ -217,6 +238,23 @@ static int bytes_map(lua_State *L) {
         luaL_addchar(&out, lookup[data[i]]);
     luaL_pushresult(&out);
     return 1;
+}
+
+static int bytes_pack(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    size_t count = lua_objlen(L, 1);
+    luaL_argcheck(L, count <= TEXTURE_PIXELS, 1, "too many bytes");
+    uint8_t *out = lua_newuserdata(L, count);
+    for (int i = 1; i <= (int)count; ++i) {
+        lua_rawgeti(L, 1, i);
+        double value = lua_tonumber(L, -1);
+        if (lua_type(L, -1) != LUA_TNUMBER || !(value >= 0 && value <= UINT8_MAX) ||
+            (int)value != value)
+            return luaL_error(L, "expected an integer byte at position %d", i);
+        out[i - 1] = (uint8_t)value;
+        lua_pop(L, 1);
+    }
+    return push_bytes(L, out, count);
 }
 
 static int color(lua_State *L) {
@@ -308,6 +346,40 @@ static int push_image(lua_State *L, const uint8_t *pixels, Size size) {
     lua_pushinteger(L, size.width);
     lua_pushinteger(L, size.height);
     return 3;
+}
+
+static int texture_rows(lua_State *L) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    int transparent = 0;
+    if (!lua_isnoneornil(L, 2)) {
+        size_t length;
+        const uint8_t *marker = bytes(L, 2, &length);
+        luaL_argcheck(L, length == 1, 2, "expected one transparent byte");
+        transparent = marker[0];
+    }
+    size_t height = lua_objlen(L, 1), width;
+    luaL_argcheck(L, height >= 1 && height <= UINT16_MAX, 1, "row count out of range");
+    lua_rawgeti(L, 1, 1);
+    luaL_argcheck(L, lua_type(L, -1) == LUA_TSTRING, 1, "expected rows of bytes");
+    width = lua_objlen(L, -1);
+    lua_pop(L, 1);
+    luaL_argcheck(L, width >= 1 && width <= UINT16_MAX && width <= TEXTURE_PIXELS / height, 1,
+                  "image dimensions out of range");
+    uint8_t *out = lua_newuserdata(L, width * height);
+    for (int y = 1; y <= (int)height; ++y) {
+        size_t length;
+        lua_rawgeti(L, 1, y);
+        if (lua_type(L, -1) != LUA_TSTRING)
+            return luaL_error(L, "expected a string at row %d", y);
+        const uint8_t *row = (const uint8_t *)lua_tolstring(L, -1, &length);
+        if (length != width)
+            return luaL_error(L, "wrong length at row %d", y);
+        uint8_t *dst = out + (y - 1) * width;
+        for (size_t x = 0; x < width; ++x)
+            dst[x] = row[x] == transparent ? 0 : row[x];
+        lua_pop(L, 1);
+    }
+    return push_image(L, out, (Size){(int)width, (int)height});
 }
 
 static int read_texture(lua_State *L) {
@@ -443,20 +515,24 @@ void game_helpers_pure(lua_State *L) {
     static const luaL_Reg helpers[] = {
         {"clamp", clamp},
         {"lerp", lerp},
+        {"trunc", truncate},
         {"seed_word", word},
         {"seed_xy", xy},
         {"random", random_draw},
+        {"random_int", random_int},
         {"random_bytes", random_bytes},
         {"random_grid", random_grid},
         {"noise2d", noise2d},
         {"noise_grid", noise_grid},
         {"bytes_count", bytes_count},
         {"bytes_map", bytes_map},
+        {"bytes_pack", bytes_pack},
         {"texture_color", color},
         {"texture_index", palette_index},
         {"texture_is_paint", is_paint},
         {"texture_resize", resize},
         {"texture_crop", crop},
+        {"texture_rows", texture_rows},
         {NULL, NULL},
     };
     luaL_register(L, NULL, helpers);

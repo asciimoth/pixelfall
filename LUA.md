@@ -177,6 +177,8 @@ Operations return new values and leave their inputs unchanged.
   or equal.
 - `game.lerp(a, b, t)` returns the linear interpolation between two numbers. The
   weight `t` ranges from 0 (return `a`) to 1 (return `b`).
+- `game.trunc(value)` rounds toward zero. For example, `game.trunc(-2.7)`
+  returns -2.
 
 ### Random draws and child seeds
 
@@ -192,12 +194,19 @@ index always gives the same result, regardless of call order.
   the low 32 bits.
 - `game.random(seed, index)` returns a number in `[0, 1)` using the high 53 bits
   of the draw.
+- `game.random_int(seed, index, bound)` returns an integer from zero through
+  `bound - 1` by taking the full draw modulo `bound`. The bound must be an
+  integer from 1 through 2,147,483,647.
 - `game.random_bytes(seed, index, count)` returns a string of `count` bytes for
   an integer count from 0 through 65,536. Each byte is the high byte of one
   draw, starting at `index` and advancing by one modulo 2^64.
-- `game.random_grid(seed, x, y, width, height, choices [, bits])` returns a
-  row-major byte string. For each coordinate starting at `(x, y)`, it uses the
-  low `bits` of the `seed_xy` draw (1 through 64, default 64). Pass an integer
+- `game.random_grid(seed, x, y, width, height, choices [, bits [, step_x [, step_y]]])`
+  returns a row-major byte string. For each pixel `(px, py)` starting at
+  `(x, y)`, it uses the low `bits` of the `seed_xy` draw at
+  `(floor(px / step_x), floor(py / step_y))`. The bit count is an integer from 1
+  through 64 and defaults to 64. Each step is an integer from 1 through 65,535
+  and defaults to 1. Larger steps repeat each draw over a block of pixels. Pass
+  `nil` for `bits` to use all 64 bits with custom steps. Pass an integer
   `choices` from 1 through 256 to get the remainder modulo that number. Pass a
   nonempty string to use the remainder modulo its length as a zero-based offset
   into the string. For example, `"ggJ"` gives `g` twice the weight of `J`. All
@@ -225,7 +234,10 @@ index always gives the same result, regardless of call order.
   byte from 0 through 255 in a string.
 - `game.bytes_map(data, lookup)` returns a string of the same length as `data`.
   Each byte `b` becomes `lookup:byte(b + 1)`. Supply exactly 256 lookup bytes.
-  Both byte operations accept empty data.
+  Both `bytes_count` and `bytes_map` accept empty data.
+- `game.bytes_pack(values)` returns a byte string from an array of up to 65,536
+  integer bytes from 0 through 255. Use consecutive indices starting at 1. An
+  empty array returns an empty string.
 - `game.texture_color(byte)` returns the engine's numeric `0xRRGGBB` color for
   an integer palette index from 0 through 255, or 0 for an unknown or zero
   index.
@@ -246,6 +258,11 @@ strings only. Use [the catalog](#texture-catalog) to register a result.
 - `game.texture_crop(pixels, width, height, x, y, crop_width, crop_height)`
   returns the specified rectangle. Its top left corner uses zero-based integer
   coordinates and the entire rectangle must fit inside the input.
+- `game.texture_rows(rows [, transparent])` returns `pixels, width, height` from
+  an array of equal-length, nonempty byte strings, one per row. Pass a
+  single-byte string such as `"."` to replace that byte with transparent zero.
+  With the marker omitted, each row is copied as given. For example,
+  `game.image(game.texture_rows({"g.g", ".J."}, "."))` creates a 3 × 2 image.
 
 For example, generate a patch of green and brown pixels and count the green ones
 after scaling.

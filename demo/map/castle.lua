@@ -2,6 +2,7 @@
 -- group's own coordinate system, so a saved seed also works at a new site.
 return function(chunk, seed)
   local word, xy, mod = game.seed_word, game.seed_xy, game.seed_mod
+  local roll = game.random_int
   local floor, abs = math.floor, math.abs
   local stone, moss, crown = word(seed, 1), word(seed, 2), word(seed, 3)
   local vines, leaves = word(seed, 4), word(seed, 5)
@@ -33,14 +34,7 @@ return function(chunk, seed)
       rows[#rows + 1] = base:sub(x + 1, x + width)
     end
     chunk:paint(table.concat(rows), left, top, width, height)
-    local first = floor(left / 6)
-    local count = floor((left + width - 1) / 6) - first + 1
-    local cover = game.random_grid(moss, first, top, count, 1, 3)
-    local turf = {}
-    for i = 1, count do
-      turf[i] = cover:byte(i) == 0 and "\0\0\0\0\0\0" or "gggggg"
-    end
-    local top_row = table.concat(turf):sub(left % 6 + 1, left % 6 + width)
+    local top_row = game.random_grid(moss, left, top, width, 1, "\0gg", nil, 6)
     local underside = top_row:gsub("g", "V")
     chunk:paint(top_row .. underside, left, top, width, 2)
   end
@@ -74,14 +68,11 @@ return function(chunk, seed)
   local function ivy(left, top, width)
     for x = left, left + width - 1 do
       local length = 3 + mod(xy(vines, floor(x / 4), top), 32)
-      local start = floor(top / 3)
-      local samples = floor((top + length - 1) / 3) - start + 1
-      local ink = game.random_grid(leaves, floor(x / 2), start, 1, samples, "gVVvv")
       local h = 0
       while h < length and chunk:material(x, top + h) == "rock" do h = h + 1 end
       if h > 0 then
-        local trail = ink:gsub(".", "%0%0%0")
-        chunk:paint(trail:sub(top % 3 + 1, top % 3 + h), x, top, 1, h)
+        local trail = game.random_grid(leaves, x, top, 1, h, "gVVvv", nil, 2, 3)
+        chunk:paint(trail, x, top, 1, h)
       end
     end
   end
@@ -93,7 +84,7 @@ return function(chunk, seed)
   masonry(202, 202, 27, 6, "wood")
   masonry(260, 202, 52, 6, "wood")
   for i = 0, 8 do
-    local h = 6 + mod(word(rubble, i), 18)
+    local h = 6 + roll(rubble, i, 18)
     masonry(202 + i * 8, 320 - h, 8, h)
   end
 
@@ -109,10 +100,10 @@ return function(chunk, seed)
   tower(308, 30)
   tower(554, 98)
   for i = 0, 9 do
-    masonry(526 + i * 8, 82, 8, 14 + i * 7 + mod(word(damage, i), 12), "air")
+    masonry(526 + i * 8, 82, 8, 14 + i * 7 + roll(damage, i, 12), "air")
   end
   for i = 0, 7 do
-    masonry(106 + i * 4, 60, 4, 25 + i * 6 + mod(word(breach, i), 10), "air")
+    masonry(106 + i * 4, 60, 4, 25 + i * 6 + roll(breach, i, 10), "air")
   end
   ivy(42, 86, 20)
   ivy(266, 40, 13)

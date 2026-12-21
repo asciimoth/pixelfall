@@ -2,7 +2,7 @@
 -- Later requests replay only strokes touching the requested tile, in order.
 return function(layout, islands, station)
   local width, height = layout.width, layout.height
-  local word, xy, mod = game.seed_word, game.seed_xy, game.seed_mod
+  local word, xy, roll = game.seed_word, game.seed_xy, game.random_int
   local floor, abs, min, max = math.floor, math.abs, math.min, math.max
   local tiles, shore = {}, {}
   local base = station and 0 or layout.surface
@@ -214,9 +214,9 @@ return function(layout, islands, station)
     for i = 0, 2 * radius do
       local x = center - radius + i
       local inset = radius - abs(i - radius)
-      local depth = 6 + floor(inset / 2) + mod(word(rock, floor(i / 6)), 12)
+      local depth = 6 + floor(inset / 2) + roll(rock, floor(i / 6), 12)
       box(x, top - base, 1, depth, "rock")
-      local turf = "g" .. string.rep("V", 1 + mod(word(grass, i), 4))
+      local turf = "g" .. string.rep("V", 1 + roll(grass, i, 4))
       add(x, top, {"turf", x % 64, top % 64, turf})
     end
   end

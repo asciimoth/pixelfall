@@ -9,7 +9,7 @@ function game.on_world(seed)
   game.rules_version('grove-2')
   game.world_layout({{320, ground - 5}}, {0, 0, 832, 896}, {192, 384, 448, 192})
   -- The hood and scarf pick up each player's suit color.
-  local robe = table.concat({
+  local robe = game.texture_add("ranger", game.texture_rows({
     ".....J..g..",
     ".....g#g...",
     ".....###...",
@@ -22,10 +22,10 @@ function game.on_world(seed)
     "....#CCd#..",
     "...#SCddd#.",
     "...#######.",
-  }):gsub("%.", "\0")
-  game.bind_texture("robe", game.texture_add("ranger", robe, 11, 12))
+  }, "."))
+  game.bind_texture("robe", robe)
 
-  local pixels = table.concat({
+  local tree = game.image(game.texture_rows({
     "...g...",
     "..gJg..",
     ".Jgggg.",
@@ -34,8 +34,7 @@ function game.on_world(seed)
     "gggggJg",
     "...b...",
     "...w...",
-  }):gsub("%.", "\0")
-  local tree = game.image(pixels, 7, 8)
+  }, "."))
   sapling = game.prop {
     name = "sapling", image = tree, mask = tree, width = 21, height = 24,
     pivot = "bottom_center", anchor = "bottom", layer = "background",

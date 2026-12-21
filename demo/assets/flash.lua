@@ -1,4 +1,5 @@
 local floor, min, max = math.floor, math.min, math.max
+local trunc = game.trunc
 local radius, side = 48, 97
 local rays = {
   {10, 0}, {9, 4}, {7, 7}, {4, 9}, {0, 10}, {-4, 9}, {-7, 7}, {-9, 4},
@@ -12,18 +13,12 @@ for level, rgb in ipairs({0x48314c, 0x86516a, 0xe13436, 0xff7021, 0xffcf39, 0xff
   colors[level] = game.texture_index(rgb)
 end
 
--- Round offsets toward the center on both sides of an axis.
-local function tenth(n)
-  if n < 0 then return -floor(-n / 10) end
-  return floor(n / 10)
-end
-
 local function puff(pixels, noise, t, i, a, b)
   local phase = t + i * 7 % 5
   local size = (t < 3 and 4 + 3 * t or 15 - phase) + i % 3
   if size <= 0 then return end
   local distance = (t < 4 and 7 + t * 4 or 21 + floor(t / 2)) + i * 3 % 7
-  local cx, cy = tenth(a * distance), tenth(b * distance) - floor(t * t / 16)
+  local cx, cy = trunc(a * distance / 10), trunc(b * distance / 10) - floor(t * t / 16)
   local hot = phase < 7 and gold or phase < 11 and orange or smoke
   local cold = phase < 7 and orange or phase < 11 and red or dark
   -- Edge noise can extend a small puff two cells beyond its radius.
@@ -41,10 +36,10 @@ end
 
 local function spark(pixels, t, i, a, b)
   local reach = 10 + 5 * t + i * 7 % 11
-  local cx, cy = tenth(a * (reach - 6)), tenth(b * (reach - 6))
+  local cx, cy = trunc(a * (reach - 6) / 10), trunc(b * (reach - 6) / 10)
   for y = max(-radius, cy - 10), min(radius, cy + 10) do
     for x = max(-radius, cx - 10), min(radius, cx + 10) do
-      local along, across = tenth(a * x + b * y), tenth(a * y - b * x)
+      local along, across = trunc((a * x + b * y) / 10), trunc((a * y - b * x) / 10)
       if along > reach - 12 and along <= reach and across^2 <= (reach - along) / 4 then
         pixels[(y + radius) * side + x + radius + 1] = t < 3 and white or gold
       end
@@ -60,7 +55,6 @@ local function frame(t, edge, gaps, noise)
   end
   local core = t < 3 and 11 + 6 * t or 35 - 4 * t
   local wave = 15 + t * 4
-  local lines, line = {}, {}
   for y = -radius, radius do
     for x = -radius, radius do
       local k = (y + radius) * side + x + radius + 1
@@ -72,20 +66,16 @@ local function frame(t, edge, gaps, noise)
       elseif t < 8 and d >= wave^2 and d < (wave + 2)^2 and gaps:byte(k) >= t then
         heat = t < 4 and white or gold
       end
-      line[x + radius + 1] = colors[heat]
+      pixels[k] = colors[heat]
     end
-    lines[y + radius + 1] = string.char(unpack(line))
   end
-  return table.concat(lines)
+  return game.bytes_pack(pixels)
 end
 
 return function(seed)
   -- All frames reuse the same 32-bit draw per 2 x 2 block.
   local function field(count)
-    local half = radius + 1
-    local grid = game.random_grid(seed, 0, 0, half, half, count, 32)
-    local expanded = game.texture_resize(grid, half, half, half * 2, half * 2)
-    return game.texture_crop(expanded, half * 2, half * 2, 0, 0, side, side)
+    return game.random_grid(seed, 0, 0, side, side, count, 32, 2, 2)
   end
   local edge, gaps, noise = field(85), field(8), field(13)
   for t = 0, 14 do
