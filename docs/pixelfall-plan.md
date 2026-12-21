@@ -83,6 +83,8 @@ Local checkpoint validation and replay remain part of `make test-unit`.
 - [x] Join during a burn. Validate complete views before publication and reject wrong baselines, truncated updates and invalid acknowledgments.
 - [x] Bound each viewer's backlog to three ordinary updates. Coalesce unsent changes and force the final view before shutdown.
 - [x] Stall a viewer for over ten seconds, then resume. Verify that another viewer receives the fracture and splash while the first is stalled.
+- [x] [Define assets and props in Lua](../LUA.md#assets-and-props). Exercise reusable handles, tool and texture bindings, worker-side generation, scripted placement, sleeping pieces and replay.
+- [x] Run the default demo through [Lua props](../demo/props.lua), [placement variants](../demo/tools.lua) and [worker modules](../demo/map/terrain.lua). Verify shared image remapping, script state and pending events on checkpoint restore. Exercise [view-local image reuse](../tests/skin.c) with sleeping tiles and delayed packets.
 - [x] [Stream texture images](pixelfall-architecture.md#texture-delivery) independently of views. Check proactive pushes, pulls by numeric ID and late arrival while the client continues drawing and receiving edits.
 - [x] Reconnect with a fresh cache and action sequence. Reject incompatible scripts and joins past the requested stop tick.
 
@@ -128,4 +130,9 @@ A low average RTT is insufficient. Inspect the worst bursts on the actual LAN. N
 
 ## Defer until qualification
 
-Production Vulkan renderer, GPU simulation, general contour decomposition beyond the test pieces, full Flecs integration, Lua gameplay API, elaborate generation, progression, inventory, public lobbies, WAN behavior and host migration can wait. Begin content work only after the replicated room and split-world tests pass. Keep their replays as regression tests for every new material and script binding.
+- [ ] Add [on-disk world saves](pixelfall-architecture.md#future-on-disk-world-saves).
+  Flush long-frozen chunks, reclaim memory, restart the host and reload on demand.
+  Verify that edits, timers and anonymous prop assets survive slot reuse and that
+  waking a chunk during a write preserves newer edits.
+
+Production Vulkan renderer, GPU simulation, general contour decomposition beyond the test pieces, full Flecs integration, broader Lua gameplay APIs, elaborate generation, progression, inventory, public lobbies, WAN behavior and host migration can wait. Begin content work only after the replicated room and split-world tests pass. Keep their replays as regression tests for every new material and script binding.

@@ -13,7 +13,6 @@
 
 enum {
     TOP = HUD_TOP,
-    PARALLAX = 4,
     UNDERGROUND = SURFACE_Y + STATION_H,
     SKY_TOP = SURFACE_Y / 2,
     NAV_SPACE = 118,
@@ -27,21 +26,20 @@ enum {
     ARROW_EMBER_MAX_MS = 220
 };
 static const uint32_t players[] = {0x72ffdf, 0xff83c5, 0xffed71, 0xa7a3ff, 0xff995b};
-static const struct {
+typedef struct {
     Tool action;
     const char *label;
     uint32_t color;
-} tools[] = {
-    {POUR_SAND, "SAND", 0xffcc72},      {POUR_WATER, "WATER", 0x61d4ff},
-    {BUILD_ROCK, "ROCK", 0xc0cce0},     {BUILD_WOOD, "WOOD", 0xeea16a},
-    {IGNITE, "FIRE", 0xff8264},         {POUR_OIL, "OIL", 0xd6cf69},
-    {SPAWN_BEAM, "BEAM", 0xffbd76},     {GRAB, "GRAB", 0x7ce7d6},
-    {SPAWN_BOAT, "BOAT", 0xffbd76},     {SPAWN_BOX, "BOX", 0xffbd76},
-    {SPAWN_BARREL, "BARREL", 0xffbd76}, {SPRAY, "SPRAY", 0xff83c5},
-    {PAINT, "PAINT", BRUSH_RGB},        {POUR_BLOOD, "BLOOD", 0xf34a61},
-    {SPAWN_FIR, "FIR", 0x89df91},       {SPAWN_BOMB, "BOMB", 0xff9155},
+} PaletteItem;
+
+static const PaletteItem defaults[] = {
+    {POUR_SAND, "SAND", 0xffcc72},  {POUR_WATER, "WATER", 0x61d4ff},
+    {BUILD_ROCK, "ROCK", 0xc0cce0}, {BUILD_WOOD, "WOOD", 0xeea16a},
+    {IGNITE, "FIRE", 0xff8264},     {POUR_OIL, "OIL", 0xd6cf69},
+    {GRAB, "GRAB", 0x7ce7d6},       {SPRAY, "SPRAY", 0xff83c5},
+    {PAINT, "PAINT", BRUSH_RGB},    {POUR_BLOOD, "BLOOD", 0xf34a61},
 };
-enum { TOOL_COUNT = SDL_arraysize(tools) };
+enum { TOOL_CAPACITY = SDL_arraysize(defaults) + TOOL_LAST_CUSTOM - TOOL_FIRST_CUSTOM + 1 };
 
 typedef struct {
     SDL_FRect bounds;
@@ -76,8 +74,12 @@ struct View {
     // Rounding the height to whole cells costs at most half a row.
     uint32_t image[VIEW_AREA + VIEW_MAX_W / 2], sky_tint[SKY_H];
     uint32_t *pixels[VIEW_MAX_H];
-    ToolButton tool_buttons[TOOL_COUNT];
-    size_t page_starts[TOOL_COUNT + 1]; // Includes the final exclusive end.
+    StreamManifest manifest;
+    bool received_manifest;
+    PaletteItem palette[TOOL_CAPACITY];
+    size_t tool_count;
+    ToolButton tool_buttons[TOOL_CAPACITY];
+    size_t page_starts[TOOL_CAPACITY + 1]; // Includes the final exclusive end.
     size_t tool, page, page_count;
     int button;
     Origin origin; // Signed world coordinates of local cell (0, 0).
@@ -95,6 +97,43 @@ struct View {
     bool stats, hide_map, map_visible, in_room, shift, ctrl;
 };
 
+// The action key is stable across the host and clients even for sparse
+// bindings. Keyboard cycling and paging use the compact display order.
+static void build_palette(View *v) {
+    v->tool_count = 0;
+    // Positions are one-based. Ties follow the host's numeric tool keys.
+    size_t builtin = 0;
+    bool placed[TOOL_LAST_CUSTOM + 1] = {0};
+    for (size_t position = 1; position <= TOOL_CAPACITY; ++position) {
+        int chosen = 0;
+        for (int key = TOOL_FIRST_CUSTOM; key <= TOOL_LAST_CUSTOM; ++key) {
+            const StreamTool *tool = &v->manifest.tools[key];
+            if (!tool->count || placed[key])
+                continue;
+            if (builtin < SDL_arraysize(defaults) && (!tool->position || tool->position > position))
+                continue;
+            if (!chosen ||
+                (tool->position && (!v->manifest.tools[chosen].position ||
+                                    tool->position < v->manifest.tools[chosen].position)))
+                chosen = key;
+        }
+        if (chosen) {
+            const StreamTool *tool = &v->manifest.tools[chosen];
+            v->palette[v->tool_count++] = (PaletteItem){chosen, tool->label, tool->color};
+            placed[chosen] = true;
+        } else if (builtin < SDL_arraysize(defaults))
+            v->palette[v->tool_count++] = defaults[builtin++];
+        else
+            break;
+    }
+}
+
+static const char *tool_label(const View *v, size_t index, bool shift) {
+    const PaletteItem *item = &v->palette[index];
+    int alternate = v->manifest.tools[item->action].alternate;
+    return shift && alternate ? v->manifest.tools[alternate].label : item->label;
+}
+
 static void layout_hud(View *v) {
     v->bar_top = TOP + v->size.height;
     v->palette_width = v->size.width - NAV_SPACE;
@@ -105,9 +144,12 @@ static void layout_hud(View *v) {
     int left = 0;
     size_t page = 0;
     v->page_starts[page] = 0;
-    for (size_t i = 0; i < TOOL_COUNT; ++i) {
-        // Size buttons from default labels so Shift never moves them.
-        size_t length = SDL_strlen(tools[i].label) + (i < SHORTCUTS ? 2 : 0);
+    for (size_t i = 0; i < v->tool_count; ++i) {
+        // Reserve both labels so Shift never moves the buttons.
+        size_t length = SDL_strlen(v->palette[i].label);
+        length = SDL_max(length, SDL_strlen(tool_label(v, i, true)));
+        if (i < SHORTCUTS)
+            length += 2;
         int width = (int)length * 8 + 10;
         if (left + width > v->palette_width) {
             v->page_starts[++page] = i;
@@ -118,7 +160,7 @@ static void layout_hud(View *v) {
     }
     v->page_count = page + 1;
     v->page = v->tool_buttons[v->tool].page;
-    v->page_starts[v->page_count] = TOOL_COUNT;
+    v->page_starts[v->page_count] = v->tool_count;
 }
 
 static void turn_page(View *v, bool forward) {
@@ -176,16 +218,18 @@ static uint32_t sky_color(int y) {
 // Refresh borrowed pixels even when the confirmed tick hasn't changed.
 static void prepare_sky(View *v, bool station) {
     for (int i = 0; i < SKY_TILES; ++i) {
-        const Texture *tile = texture_get(v->textures, TEXTURE_SKY + i);
+        const Texture *tile = texture_get(v->textures, v->manifest.bindings[TEXTURE_SKY + i]);
         v->sky_tiles[i] =
             tile && tile->width == SKY_TILE && tile->height == SKY_TILE ? tile->pixels : NULL;
     }
     int64_t top = (int64_t)v->origin.y + v->camera.top;
     // Parallax follows camera motion only. A resize crops around the same sky pixel.
     Camera offset = v->motion.offset;
-    int sky_top = SKY_ORIGIN - SKY_TOP + (station ? SKY_TOP : (top - offset.top) / 2) + offset.top;
+    int sky_top = SKY_ORIGIN - SKY_TOP +
+                  (station ? SKY_TOP : (top - offset.top) / v->manifest.presentation.parallax_y) +
+                  offset.top;
     int64_t x0 = (int64_t)v->origin.x + v->camera.left - offset.left;
-    int left = pattern_index(x0 / PARALLAX + offset.left, SKY_W);
+    int left = pattern_index(x0 / v->manifest.presentation.parallax_x + offset.left, SKY_W);
     for (int x = 0; x < v->size.width; ++x) {
         int col = (left + x) % SKY_W;
         v->sky_columns[x] = (SkyColumn){col / SKY_TILE, col % SKY_TILE};
@@ -213,7 +257,7 @@ static uint32_t sky(const View *v, int x, int y) {
         if (ink)
             c = texture_color(ink);
     } else if (v->wanted) {
-        texture_mark(v->wanted, TEXTURE_SKY + index);
+        texture_mark(v->wanted, v->manifest.bindings[TEXTURE_SKY + index]);
     }
     return row->fade ? blend(c, 0x090d20, row->fade, TILE) : c;
 }
@@ -248,6 +292,8 @@ View *view_open(const char *title, const TextureCatalog *textures, TextureSet *w
         return NULL;
     v->textures = textures;
     v->wanted = wanted;
+    stream_manifest(&v->manifest, textures);
+    build_palette(v);
     if (!SDL_Init(SDL_INIT_VIDEO))
         goto fail;
     v->window = SDL_CreateWindow(title, VIEW_W * 2, (TOP + VIEW_H + HUD_BOTTOM) * 2,
@@ -360,8 +406,9 @@ static bool stop_outside(View *v, Input in, Stamp stamp, void *context) {
 }
 
 static Tool selected(const View *v) {
-    Tool tool = tools[v->tool].action;
-    return tool == SPAWN_BEAM && v->shift ? SPAWN_BOX : tool;
+    Tool tool = v->palette[v->tool].action;
+    int alternate = v->manifest.tools[tool].alternate;
+    return v->shift && alternate ? (Tool)alternate : tool;
 }
 
 bool view_holding(const View *v) {
@@ -439,7 +486,7 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             continue;
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
             SDL_Keycode key = e.key.key;
-            bool shortcut = key >= SDLK_1 && key - SDLK_1 < SDL_min(SHORTCUTS, TOOL_COUNT);
+            bool shortcut = key >= SDLK_1 && key - SDLK_1 < SHORTCUTS;
             if ((shortcut || e.key.scancode == SDL_SCANCODE_TAB) &&
                 !finish_paint(v, *held, stamp, context))
                 return false;
@@ -448,8 +495,8 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
                 continue;
             }
             if (e.key.scancode == SDL_SCANCODE_TAB) {
-                size_t next = v->shift ? (v->tool == 0 ? TOOL_COUNT - 1 : v->tool - 1)
-                                       : (v->tool + 1) % TOOL_COUNT;
+                size_t next = v->shift ? (v->tool == 0 ? v->tool_count - 1 : v->tool - 1)
+                                       : (v->tool + 1) % v->tool_count;
                 select_tool(v, next);
                 continue;
             }
@@ -492,9 +539,19 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             if (v->pointer.x >= 0 && v->pointer.x < v->size.width && v->pointer.y >= v->bar_top &&
                 v->pointer.y < (v->bar_top + HUD_BOTTOM))
                 turn_page(v, e.wheel.y < 0);
-            else if ((selected(v) != SPRAY && selected(v) != SPAWN_BOMB) ||
-                     v->button == SDL_BUTTON_RIGHT)
-                held->radius = SDL_clamp(held->radius + (e.wheel.y > 0 ? 1 : -1), 1, MAX_RADIUS);
+            else {
+                Tool tool = v->button == SDL_BUTTON_RIGHT ? ERASE : selected(v);
+                int variants = v->manifest.tools[tool].count;
+                // Start from the displayed variant, even if another brush
+                // left the shared radius above this tool's largest size.
+                if (tool != SPRAY && variants != 1) {
+                    int limit = variants ? variants : MAX_RADIUS;
+                    if (e.wheel.y < 0)
+                        held->radius = SDL_max(1, SDL_min(held->radius, limit) - 1);
+                    else if (held->radius < limit)
+                        ++held->radius;
+                }
+            }
         }
         if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == v->button) {
             if (!finish_paint(v, *held, stamp, context))
@@ -524,7 +581,10 @@ bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
             tap.tool = v->button == SDL_BUTTON_RIGHT    ? ERASE
                        : v->button == SDL_BUTTON_MIDDLE ? GRAB
                                                         : selected(v);
-            tap.controls = v->ctrl && frame_places_prop(tap.tool) ? BACKGROUND_PROP : 0;
+            tap.controls = v->ctrl && frame_places_prop(tap.tool) &&
+                                   v->manifest.tools[tap.tool].allow_background
+                               ? BACKGROUND_PROP
+                               : 0;
             bool single = frame_places_prop(tap.tool) || tap.tool == SPRAY;
             v->held_tool = tap.tool == GRAB ? DRAG : single ? IDLE : tap.tool;
             if (!stamp(context, tap))
@@ -696,15 +756,36 @@ static uint32_t fire_color(const Picture *s, unsigned n) {
     return (uint32_t[]){0xff492e, 0xffce53, 0xff7823}[(n + s->frame.tick / 3) % 3];
 }
 
+static uint8_t picture_ink(const View *v, const Picture *s, Texel ref) {
+    const SkinCache *skins = s->local ? &s->local->skins : &s->full->overlay.skins;
+    return skin_resolve(skins, v->textures, ref);
+}
+
+static uint32_t rock_color(int x, int y, unsigned noise, bool surface, bool edge) {
+    if (surface)
+        return 0x98a4b8;
+    if (edge)
+        return 0x63728a;
+    if (((int64_t)x + 8LL * pattern_group(y, 7)) % 17 == 0 || y % 7 == 0)
+        return 0x253044;
+    return noise % 11 == 0 ? 0x515b75 : 0x3d4962;
+}
+
 static uint32_t background_prop(const View *v, const Picture *s, int x, int y, Texel ref) {
     // Only a zero *reference* denotes burning background wood. A cache
     // miss still has its original surface, including under liquid.
-    uint8_t texel = texture_resolve(v->textures, ref);
+    uint8_t texel = picture_ink(v, s, ref);
     Pixel above = y ? sample(s, x, y - 1) : (Pixel){0};
     bool surface = !above.background || !above.texel;
     int wx = v->origin.x + x, wy = v->origin.y + y;
-    uint32_t rgb = ref ? wood_color(s->seeds.wood, texel, surface, wx, wy)
-                       : fire_color(s, seed_xy(s->seeds.material, wx, wy));
+    uint32_t rgb;
+    if (!ref)
+        rgb = fire_color(s, seed_xy(s->seeds.material, wx, wy));
+    else if (ref == BARE_ROCK_INK)
+        rgb = rock_color(wx, wy, seed_xy(s->seeds.material, wx, wy), surface,
+                         !x || !sample(s, x - 1, y).background);
+    else
+        rgb = wood_color(s->seeds.wood, texel, surface, wx, wy);
     return blend(rgb, 0x10162c, 1, 3);
 }
 
@@ -722,7 +803,7 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell)
     bool surface = above != c;
     switch (c) {
     case ROCK: {
-        uint8_t wall = texture_resolve(v->textures, cell.texel);
+        uint8_t wall = picture_ink(v, s, cell.texel);
         if (wall == LOADING_INK) {
             if (!(x % TILE) || !(y % TILE))
                 return 0x425475;
@@ -730,13 +811,7 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell)
         }
         if (wall)
             return texture_color(wall);
-        if (surface)
-            return 0x98a4b8;
-        if (!x || pixel(s, x - 1, y) != c)
-            return 0x63728a;
-        if (((int64_t)wx + 8LL * pattern_group(wy, 7)) % 17 == 0 || wy % 7 == 0)
-            return 0x253044;
-        return (n % 11 == 0 ? 0x515b75 : 0x3d4962);
+        return rock_color(wx, wy, n, surface, !x || pixel(s, x - 1, y) != c);
     }
     case GRAIN: {
         if (above == AIR)
@@ -772,7 +847,7 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell)
     case FUSE:
         return 0xfff4ae;
     case WOOD:
-        return wood_color(s->seeds.wood, texture_resolve(v->textures, cell.texel), surface, wx, wy);
+        return wood_color(s->seeds.wood, picture_ink(v, s, cell.texel), surface, wx, wy);
     case EMBER:
         return 0xff7530;
     default:
@@ -819,17 +894,21 @@ static bool placement_blocked(View *v, const Picture *s, PropShape shape, const 
 // Show only the ink that would land on the displayed surfaces.
 static void paint_preview(View *v, const Picture *s, Input in) {
     bool spray = in.tool == SPRAY;
-    const Texture *stencil = spray ? stream_texture(v->textures, v->wanted, TEXTURE_SPRAY) : NULL;
+    const Texture *stencil =
+        spray ? stream_texture(v->textures, v->wanted, v->manifest.bindings[TEXTURE_SPRAY]) : NULL;
     if (spray && !stencil)
         return;
-    int rx = spray ? SPRAY_W / 2 : in.radius, ry = spray ? SPRAY_H / 2 : in.radius;
+    int rx = spray ? v->manifest.presentation.spray_w / 2 : in.radius,
+        ry = spray ? v->manifest.presentation.spray_h / 2 : in.radius;
     for (int j = -ry; j <= ry; ++j)
         for (int i = -rx; i <= rx; ++i) {
             int x = in.x + i, y = in.y + j;
             if (!spray && i * i + j * j > rx * rx)
                 continue;
             uint8_t ink =
-                stencil ? texture_sample(stencil, i + rx, j + ry, SPRAY_W, SPRAY_H) : BRUSH_INK;
+                stencil ? texture_sample(stencil, i + rx, j + ry, v->manifest.presentation.spray_w,
+                                         v->manifest.presentation.spray_h)
+                        : BRUSH_INK;
             if (!ink || !in_world(x, y) || !in_view(v, x - v->camera.left, y - v->camera.top))
                 continue;
             Pixel target = sample(s, x, y);
@@ -861,33 +940,7 @@ static void preview(SDL_Renderer *r, PropShape shape, const Texture *mask, uint3
                 }
             continue;
         }
-        if (shape.kind == PROP_BARREL) {
-            for (int y = 0; y < b.height; ++y) {
-                int inset = rigid_barrel_inset(shape, y);
-                int left = b.x + inset - d, right = b.x + b.width - inset - 1 + d;
-                int row = TOP + b.y + y;
-                if (!y || y == b.height - 1) {
-                    int cap = row + (y ? d : -d);
-                    SDL_RenderLine(r, left, cap, right, cap);
-                }
-                SDL_RenderPoint(r, left, row);
-                SDL_RenderPoint(r, right, row);
-            }
-            continue;
-        }
-        if (!shape.rim) {
-            SDL_RenderRect(r,
-                           &(SDL_FRect){b.x - d, TOP + b.y - d, b.width + 2 * d, b.height + 2 * d});
-            continue;
-        }
-        int left = b.x - d, right = b.x + b.width - 1 + d;
-        int top = TOP + b.y - d, bottom = TOP + b.y + b.height - 1 + d;
-        int inner_left = b.x + shape.rim - 1 + d, inner_right = b.x + b.width - shape.rim - d;
-        int floor = TOP + b.y + shape.rim - d;
-        SDL_FPoint hull[] = {{left, top},          {inner_left, top},  {inner_left, floor},
-                             {inner_right, floor}, {inner_right, top}, {right, top},
-                             {right, bottom},      {left, bottom},     {left, top}};
-        SDL_RenderLines(r, hull, SDL_arraysize(hull));
+        SDL_RenderRect(r, &(SDL_FRect){b.x - d, TOP + b.y - d, b.width + 2 * d, b.height + 2 * d});
     }
 }
 
@@ -896,7 +949,7 @@ static void cursor(const View *v, Input in, int slot, bool automated) {
     Camera camera = v->camera;
     int radius = in.tool == CUT ? MAX_RADIUS : in.radius;
     if (in.tool == SPRAY)
-        radius = SPRAY_W / 2 + 2;
+        radius = v->manifest.presentation.spray_w / 2 + 2;
     if (in.tool == GRAB || in.tool == DRAG || in.tool == TOSS)
         radius = 3;
     if (!radius || (in.controls & HIDE_CURSOR))
@@ -1046,7 +1099,8 @@ static void avatar(const View *view, const Picture *s, int slot, bool local, Ava
         }
     }
     // Keep the player's position visible while the robe is in transit.
-    const Texture *robe = stream_texture(view->textures, view->wanted, TEXTURE_ROBE);
+    const Texture *robe =
+        stream_texture(view->textures, view->wanted, view->manifest.bindings[TEXTURE_ROBE]);
     if (!robe) {
         color(r, suit);
         SDL_RenderFillRect(r, &(SDL_FRect){x, y, PLAYER_W, PLAYER_H});
@@ -1104,17 +1158,28 @@ static void page_arrow(const View *v, const SDL_FRect *bounds, const char *label
     SDL_RenderDebugText(r, bounds->x + (bounds->w - 8) / 2, bounds->y + 2, label);
 }
 
-static void draw_palette(const View *v, Tool tool, bool flying) {
+static void draw_palette(const View *v, Input in, bool flying) {
+    Tool tool = in.tool;
     SDL_Renderer *r = v->renderer;
     size_t end = v->page_starts[v->page + 1];
     for (size_t i = v->page_starts[v->page]; i < end; ++i) {
         const SDL_FRect *bounds = &v->tool_buttons[i].bounds;
         bool hover = SDL_PointInRectFloat(&v->pointer, bounds);
-        bool active = tool == DRAG ? tools[i].action == GRAB : i == v->tool && tool == selected(v);
-        color(r, active ? tools[i].color : hover ? 0x324363 : 0x1b253d);
+        bool active =
+            tool == DRAG ? v->palette[i].action == GRAB : i == v->tool && tool == selected(v);
+        int alternate = v->manifest.tools[v->palette[i].action].alternate;
+        uint32_t accent =
+            v->shift && alternate ? v->manifest.tools[alternate].color : v->palette[i].color;
+        // Dark game colors need light lettering on either button state.
+        unsigned brightness =
+            299 * (accent >> 16) + 587 * (accent >> 8 & 255) + 114 * (accent & 255);
+        color(r, active ? accent : hover ? 0x324363 : 0x1b253d);
         SDL_RenderFillRect(r, bounds);
-        color(r, active ? 0x10162c : tools[i].color);
-        const char *name = tools[i].action == SPAWN_BEAM && v->shift ? "BOX" : tools[i].label;
+        bool dark = brightness < 120000;
+        color(r, dark ? 0xeaf1ff : active ? 0x10162c : accent);
+        if (dark && active)
+            SDL_RenderRect(r, bounds);
+        const char *name = tool_label(v, i, v->shift);
         char label[16];
         if (i < SHORTCUTS)
             SDL_snprintf(label, sizeof label, "%zu %s", i + 1, name);
@@ -1124,12 +1189,14 @@ static void draw_palette(const View *v, Tool tool, bool flying) {
         SDL_RenderDebugText(r, bounds->x + (bounds->w - text_width) / 2, v->bar_top + 10, label);
     }
     // Keep contextual hints in the space after the last tool on this page.
-    if ((tool == PAINT || tool == SPRAY || tool == SPAWN_FIR) &&
-        v->tool_buttons[v->tool].page == v->page) {
+    const StreamTool *binding = &v->manifest.tools[tool];
+    bool fixed = binding->count == 1;
+    bool bottom = binding->variants[stream_variant(binding, in.radius)].bottom;
+    if ((tool == PAINT || tool == SPRAY || bottom) && v->tool_buttons[v->tool].page == v->page) {
         const SDL_FRect *last = &v->tool_buttons[end - 1].bounds;
         int left = (int)(last->x + last->w) + 12;
         const char *verb = tool == PAINT ? "DRAG" : "CLICK";
-        const char *message = tool == SPAWN_FIR ? "TO PIN BASE" : "ON ROCK/WOOD/PROPS";
+        const char *message = bottom ? "TO PLACE BASE" : "ON ROCK/WOOD/PROPS";
         if (left + 4 + 8 * (int)(SDL_strlen(verb) + SDL_strlen(message)) <= v->palette_width)
             hint(r, left, v->bar_top + 10, verb, message);
     }
@@ -1148,10 +1215,10 @@ static void draw_palette(const View *v, Tool tool, bool flying) {
         hint(r, v->previous_page.x, v->bar_top + 16, "LMB/MMB", "DRAG");
     else if (tool == SPRAY)
         hint(r, v->previous_page.x, v->bar_top + 16, "LMB", "STAMP");
-    else if (frame_places_prop(tool) && tool != SPAWN_FIR && v->ctrl)
+    else if (binding->allow_background && v->ctrl)
         hint(r, v->previous_page.x, v->bar_top + 16, "CTRL", "BACK");
-    else if (tool == SPAWN_BOMB)
-        hint(r, v->previous_page.x, v->bar_top + 16, "LMB", "3S FUSE");
+    else if (fixed)
+        hint(r, v->previous_page.x, v->bar_top + 16, "LMB", "PLACE");
     else if (frame_places_prop(tool) || tool == PAINT)
         hint(r, v->previous_page.x, v->bar_top + 16, "WHEEL", "RESIZE");
     else {
@@ -1381,7 +1448,7 @@ static void pending_edits(View *v, const Picture *s, int slot) {
         int radius = in.tool == CUT ? MAX_RADIUS : in.radius;
         uint32_t tint = erase                   ? 0x14213b
                         : in.tool == POUR_BLOOD ? 0xf34a61
-                                                : tools[in.tool - 1].color;
+                                                : defaults[in.tool - 1].color;
         for (int j = -radius; j <= radius; ++j)
             for (int i = -radius; i <= radius; ++i) {
                 int x = in.x + i, y = in.y + j;
@@ -1519,10 +1586,10 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     if ((in.tool == SPRAY || in.tool == PAINT) && stats->slot >= 0 && in_room)
         paint_preview(v, s, in);
     bool placing = stats->slot >= 0 && frame_places_prop(in.tool);
-    if (placing && v->ctrl)
+    if (placing && v->ctrl && v->manifest.tools[in.tool].allow_background)
         in.controls |= BACKGROUND_PROP;
-    PropShape shape = placing ? rigid_shape(in) : (PropShape){0};
-    TextureId id = placing ? rigid_mask_id(shape) : 0;
+    TextureId id = 0;
+    PropShape shape = placing ? stream_shape(&v->manifest, in, &id) : (PropShape){0};
     const Texture *mask = id ? stream_texture(v->textures, v->wanted, id) : NULL;
     // Keep just the bounding box while the exact footprint is unknown.
     bool pending = id && !mask;
@@ -1576,7 +1643,19 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     }
     // Reserve the right side for the player, tool size and five damage digits.
     int tool_x = compact ? SDL_min(248, v->size.width - 184) : 356;
+    int damage_x = tool_x + 104;
     bool hints = v->size.width >= tool_x + 284;
+    // Leave room for the full game label and up to " 128x80". Narrow
+    // displays keep just the label if the dimensions would crowd damage.
+    bool show_size = true;
+    if (placing && v->manifest.tools[in.tool].count) {
+        int length = (int)SDL_strlen(v->manifest.tools[in.tool].label);
+        int extra = length + (shape.bounds.width >= 100) - 6;
+        if (extra > 0 && !compact)
+            tool_x -= extra * 8;
+        else if (extra > 0)
+            show_size = false;
+    }
     int mode_x = compact ? 8 : 99;
     const char *mode = stats->waiting && !hints ? "WAITING..." : stats->mode;
     color(r, stats->waiting && !hints ? 0xffc662 : 0xc2cae0);
@@ -1588,9 +1667,7 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     SDL_RenderDebugText(r, mode_x, 6, title);
     if (stats->slot >= 0) {
         color(r, players[stats->slot]);
-        const char *tool = in.tool == ERASE       ? "ERASE"
-                           : in.tool == SPAWN_BOX ? "BOX"
-                                                  : tools[v->tool].label;
+        const char *tool = in.tool == ERASE ? "ERASE" : tool_label(v, v->tool, v->shift);
         const Player *p = &s->players[stats->slot];
         const char *state = p->flying ? "FLY" : p->grounded ? "LAND" : p->swimming ? "SWIM" : "AIR";
         SDL_RenderDebugTextFormat(r, tool_x - 72, 6, "P%d %s", stats->slot + 1, state);
@@ -1600,10 +1677,13 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
             if (blocked) {
                 color(r, 0xff8264);
                 SDL_RenderDebugText(r, tool_x, 6, "BLOCKED");
-            } else
-                SDL_RenderDebugTextFormat(r, tool_x, 6, "%.6s %dx%d", tool, b.width, b.height);
+            } else if (show_size)
+                SDL_RenderDebugTextFormat(r, tool_x, 6, "%s %dx%d", tool, b.width, b.height);
+            else
+                SDL_RenderDebugText(r, tool_x, 6, tool);
         } else if (in.tool == SPRAY) {
-            SDL_RenderDebugTextFormat(r, tool_x, 6, "SPRAY %dx%d", SPRAY_W, SPRAY_H);
+            SDL_RenderDebugTextFormat(r, tool_x, 6, "SPRAY %dx%d", v->manifest.presentation.spray_w,
+                                      v->manifest.presentation.spray_h);
         } else if (in.tool == DRAG || in.tool == GRAB) {
             if (ready)
                 color(r, players[stats->slot]);
@@ -1614,7 +1694,7 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
         } else
             SDL_RenderDebugTextFormat(r, tool_x, 6, "%.6s R%d", tool, in.radius);
         color(r, p->burning ? 0xff8264 : 0x99abc9);
-        SDL_RenderDebugTextFormat(r, tool_x + 104, 6, "DMG %u", p->damage);
+        SDL_RenderDebugTextFormat(r, damage_x, 6, "DMG %u", p->damage);
     }
     color(r, stats->waiting ? 0xffc662 : 0x99abc9);
     if (hints)
@@ -1627,7 +1707,7 @@ static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
     if (exploring && (stats->slot >= 0 || map.slots))
         draw_positions(v, &map, viewport.left);
     if (stats->slot >= 0) {
-        draw_palette(v, in.tool, s->players[stats->slot].flying);
+        draw_palette(v, in, s->players[stats->slot].flying);
     } else {
         const char *status = stats->waiting && !stats->verified ? "WAITING FOR PEER" : "READ ONLY";
         color(r, 0xbccbe2);
@@ -1673,6 +1753,12 @@ bool view_stream(View *v, const StreamView *stream, const Prediction *pending, I
         SDL_RenderDebugText(r, v->size.width / 2 - 32, (v->bar_top + HUD_BOTTOM) / 2 + 19,
                             "ESC EXIT");
         return SDL_RenderPresent(r);
+    }
+    if (!v->received_manifest) {
+        v->manifest = stream->manifest;
+        build_palette(v);
+        layout_hud(v);
+        v->received_manifest = true;
     }
     const StreamState *s = &stream->state;
     StreamPreview preview = {0};

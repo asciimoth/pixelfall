@@ -23,7 +23,12 @@ enum Message {
     TEXTURE_RETIRE
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
-enum { PROTOCOL = 35, HELLO_HEADER = 20, FIRST_WINDOW_HEADER = 9 };
+enum {
+    PROTOCOL = 38,
+    HELLO_HEADER = 20,
+    WINDOW_PREFIX = 9,
+    FIRST_WINDOW_HEADER = WINDOW_PREFIX + STREAM_MANIFEST_BYTES
+};
 enum { PING_INTERVAL_MS = 1000, PEER_TIMEOUT_MIN_MS = 20000 };
 _Static_assert(STREAM_BYTES >= (size_t)TEXTURE_BYTES, "reuse the stream scratch buffers");
 _Static_assert(TEXTURE_BATCH_BYTES <= (size_t)TEXTURE_BYTES, "batch fits the image decoder");
@@ -187,7 +192,7 @@ unsigned net_rtt(const Net *net) {
 }
 
 bool net_request_texture(Net *net, TextureId id) {
-    if (!net->server || !net->slot || net->ending || !id ||
+    if (!net->server || !net->slot || net->ending || !id || texture_dynamic(id) ||
         texture_marked(texture_retired(net->textures), id))
         return false;
     texture_mark(&net->game->wanted, id);
@@ -195,8 +200,9 @@ bool net_request_texture(Net *net, TextureId id) {
 }
 
 bool net_push_texture(Net *net, int slot, TextureId id) {
-    if (!net->host || net->server || net->ending || !id || (unsigned)slot >= PLAYERS ||
-        (slot && !net->streams[slot]) || texture_marked(texture_retired(net->textures), id))
+    if (!net->host || net->server || net->ending || !id || texture_dynamic(id) ||
+        (unsigned)slot >= PLAYERS || (slot && !net->streams[slot]) ||
+        texture_marked(texture_retired(net->textures), id))
         return false;
     for (int i = 1; i < PLAYERS; ++i) {
         if (!net->streams[i] || (slot && i != slot) || texture_marked(&net->sent[i], id))
@@ -263,7 +269,7 @@ static bool receive_requests(Net *net, int slot, const uint8_t *data, size_t siz
     TextureId previous = 0;
     for (size_t i = 0; i < size; i += 2) {
         TextureId id = frame_get(data + i, 2);
-        if (id <= previous)
+        if (id <= previous || texture_dynamic(id))
             return false;
         previous = id;
     }
@@ -288,15 +294,15 @@ typedef struct {
 // a compression trial. Add smaller records only when even the worst-case
 // frame fits, so a failed trial always has exactly one cacheable wire size.
 static bool gather(const Net *net, int slot, size_t available, const TextureSet *priority,
-                   TextureId last, Batch *batch, bool *waiting) {
+                   const TextureSet *filter, Batch *batch, bool *waiting) {
     const TextureSet *live = texture_live(net->textures);
-    for (unsigned i = texture_next_word(priority, 0); i <= last / 64;
+    for (unsigned i = texture_next_word(priority, 0); i < TEXTURE_WORDS;
          i = texture_next_word(priority, i + 1)) {
         WorkSet todo = priority->words[i] & live->words[i] & ~net->sent[slot].words[i];
+        if (filter)
+            todo &= filter->words[i];
         while (todo) {
             TextureId id = i * 64 + work_pop(&todo);
-            if (id > last)
-                return batch->count != 0;
             if (net->wire_bytes[id] > available) {
                 *waiting = true;
                 continue;
@@ -321,14 +327,13 @@ static bool next_batch(const Net *net, int slot, size_t available, Batch *batch)
     // view that needs it. Eviction drops only implicit, unsent demand.
     const StreamSender *current = net->streams[slot];
     // The avatar, tool previews and sky are visible outside the tile cache.
-    if (gather(net, slot, available, pulls, TEXTURE_WORLD_LAST, batch, &waiting) ||
-        gather(net, slot, available, &current->live.textures, UINT16_MAX, batch, &waiting) ||
-        gather(net, slot, available, pulls, UINT16_MAX, batch, &waiting) ||
-        gather(net, slot, available, &current->prefetch.textures, UINT16_MAX, batch, &waiting))
+    if (gather(net, slot, available, &net->priority, pulls, batch, &waiting) ||
+        gather(net, slot, available, &current->live.textures, NULL, batch, &waiting) ||
+        gather(net, slot, available, pulls, NULL, batch, &waiting) ||
+        gather(net, slot, available, &current->prefetch.textures, NULL, batch, &waiting))
         return true;
     // Small pulls can share a window with a deferred image. Speculation waits.
-    return !waiting &&
-           gather(net, slot, available, &net->wanted[slot], UINT16_MAX, batch, &waiting);
+    return !waiting && gather(net, slot, available, &net->wanted[slot], NULL, batch, &waiting);
 }
 
 static bool send_asset(Net *net, int slot, TextureId id, const uint8_t *data, size_t n) {
@@ -503,9 +508,20 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     if (!size)
         return false;
     net->compressed[0] = WINDOW;
-    size_t header = initial ? FIRST_WINDOW_HEADER : 1;
-    if (initial)
+    size_t header = 1;
+    if (initial) {
         frame_put(net->compressed + 1, s->world.seeds.view, 8);
+        StreamManifest *manifest = &base->view.manifest;
+        stream_manifest(manifest, net->textures);
+        header = WINDOW_PREFIX + stream_manifest_write(manifest, net->compressed + WINDOW_PREFIX);
+        for (int role = 1; role <= TEXTURE_WORLD_LAST; ++role)
+            texture_mark(&net->priority, manifest->bindings[role]);
+        for (int key = TOOL_FIRST_CUSTOM; key <= TOOL_LAST_CUSTOM; ++key) {
+            const StreamTool *tool = &manifest->tools[key];
+            for (unsigned i = 0; i <= tool->count; ++i)
+                texture_mark(&net->priority, tool->variants[i].mask);
+        }
+    }
     size_t n = ZSTD_compress(net->compressed + header, ZSTD_compressBound(STREAM_BYTES), net->raw,
                              size, STREAM_COMPRESSION);
     if (ZSTD_isError(n) ||
@@ -531,9 +547,16 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
                (net->join_limit && view->state.frame.tick == net->join_limit &&
                 end_tick > net->join_limit);
     }
-    size_t header = net->slot ? 1 : FIRST_WINDOW_HEADER;
+    size_t header = net->slot ? 1 : WINDOW_PREFIX;
     if (data[0] != WINDOW || n <= header)
         return false;
+    StreamManifest manifest;
+    if (!net->slot) {
+        size_t used = stream_manifest_read(&manifest, data + header, n - header);
+        if (!used || used >= n - header)
+            return false;
+        header += used;
+    }
     size_t size = ZSTD_decompress(net->raw, STREAM_BYTES, data + header, n - header);
     StreamLimits limits = {net->join_limit, net->samples[slot], net->sent_action};
     if (ZSTD_isError(size) || !stream_read(view, slot, limits, net->raw, size)) {
@@ -542,9 +565,12 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
     }
     if (!net->slot) {
         net->view_seed = frame_get(data + 1, 8);
+        view->manifest = manifest;
+        for (int role = 1; role <= TEXTURE_WORLD_LAST; ++role)
+            texture_bind(net->textures, role, manifest.bindings[role]);
         // The interactive stencil is the only guaranteed off-map preload.
         if (!net->script)
-            texture_mark(&net->sent[0], TEXTURE_SPRAY);
+            texture_mark(&net->sent[0], manifest.bindings[TEXTURE_SPRAY]);
         log_write(LOG_INFO, "Joined as player %d at tick %" PRIu64 " (stream)", slot + 1,
                   view->state.frame.tick);
     }
@@ -644,7 +670,8 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
         // The interactive viewer counts the stencil as already requested.
         // Give it the same priority as a tool pull even on a crowded join.
         if (!net->script)
-            texture_mark(&net->delivery[slot].requested, TEXTURE_SPRAY);
+            texture_mark(&net->delivery[slot].requested,
+                         texture_binding(net->textures, TEXTURE_SPRAY));
         return;
     }
     if (net->streams[slot] && channel == ASSETS && n && data[0] == TEXTURE_REQUEST &&
@@ -672,7 +699,14 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
         uint32_t sample = frame_get(data + 1, 4);
         if (sample <= net->samples[slot])
             return;
-        if (session_input(s, slot, input)) {
+        // A syntactically valid custom key is usable only if this connection
+        // has received the host's definition for it.
+        const StreamTool *tool = frame_places_prop(input.tool)
+                                     ? &net->streams[slot]->view.manifest.tools[input.tool]
+                                     : NULL;
+        if ((!tool ||
+             (tool->count && (!(input.controls & BACKGROUND_PROP) || tool->allow_background))) &&
+            session_input(s, slot, input)) {
             net->samples[slot] = sample;
             return;
         }

@@ -8,10 +8,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum { BOMB_TICKS = 3 * HZ };
+
 static World *room(void) {
     World *w = calloc(1, sizeof *w);
-    assert(w && sim_restore(w, 123, 0));
-    w->textures = demo_textures();
+    assert(w && sim_resume_assets(w, 123, 0, (Activity){0}, demo_textures()));
     for (int x = 0; x < 256; ++x)
         sim_write(w, x, 128, ROCK);
     return w;
@@ -34,12 +35,12 @@ static void step(World *w) {
 
 static void rolling(void) {
     World *w = room();
-    Origin spawn = sim_spawn_center(0);
+    Origin spawn = sim_spawn_center(w->textures, 0);
     for (int x = spawn.x - PLAYER_W; x <= spawn.x + PLAYER_W; ++x)
         sim_write(w, x, spawn.y + PLAYER_H / 2, ROCK);
     Input bomb = {120, 30, SPAWN_BOMB, DEFAULT_RADIUS, 1, 0};
-    PropShape shape = rigid_shape(bomb);
-    const Texture *mask = texture_get(w->textures, TEXTURE_BOMB);
+    PropShape shape = demo_shape(bomb);
+    const Texture *mask = texture_get(w->textures, demo_id(TEXTURE_BOMB));
     assert(!rigid_footprint(shape, mask, 0, 0) && rigid_footprint(shape, mask, BOMB_SIZE / 2, 0));
     assert(sim_step(w, &(Frame){1, {bomb}}, false));
     PieceInfo start = piece(w, 0);
@@ -84,11 +85,11 @@ static void blast(void) {
     for (int i = 1; i < BOMB_TICKS; ++i)
         step(w);
 
-    sim_write(w, X, Y - BOMB_RADIUS, ROCK);
-    sim_write(w, X, Y - BOMB_RADIUS - 1, ROCK);
-    sim_write(w, X - BOMB_RADIUS - 1, Y, WOOD);
-    sim_write(w, X + BOMB_RADIUS + 1, Y, OIL);
-    sim_write(w, X + BOMB_REACH + 1, Y, WOOD);
+    sim_write(w, X, Y - DEFAULT_BLAST_RADIUS, ROCK);
+    sim_write(w, X, Y - DEFAULT_BLAST_RADIUS - 1, ROCK);
+    sim_write(w, X - DEFAULT_BLAST_RADIUS - 1, Y, WOOD);
+    sim_write(w, X + DEFAULT_BLAST_RADIUS + 1, Y, OIL);
+    sim_write(w, X + DEFAULT_BLAST_REACH + 1, Y, WOOD);
     sim_write(w, X - 35, Y - 10, GRAIN);
     sim_write(w, X + 35, Y - 10, WATER);
     sim_write(w, X - 35, Y - 20, BLOOD);
@@ -103,11 +104,11 @@ static void blast(void) {
     RigidSave *save = rigid_save(w);
     assert(save);
     step(w);
-    assert(sim_at(w, X, Y - BOMB_RADIUS) == AIR);
-    assert(sim_at(w, X, Y - BOMB_RADIUS - 1) == ROCK);
-    assert(sim_at(w, X - BOMB_RADIUS - 1, Y) >= FIRE);
-    assert(sim_at(w, X + BOMB_RADIUS + 1, Y) == FUSE);
-    assert(sim_at(w, X + BOMB_REACH + 1, Y) == WOOD);
+    assert(sim_at(w, X, Y - DEFAULT_BLAST_RADIUS) == AIR);
+    assert(sim_at(w, X, Y - DEFAULT_BLAST_RADIUS - 1) == ROCK);
+    assert(sim_at(w, X - DEFAULT_BLAST_RADIUS - 1, Y) >= FIRE);
+    assert(sim_at(w, X + DEFAULT_BLAST_RADIUS + 1, Y) == FUSE);
+    assert(sim_at(w, X + DEFAULT_BLAST_REACH + 1, Y) == WOOD);
     assert(rigid_stats(w).bodies == 3);
     assert(piece(w, 2).pixels == shell && piece(w, 2).vx < 0 && piece(w, 2).vy < 0);
     assert(piece(w, 0).vx > 25 && piece(w, 0).vy < 0);
@@ -124,18 +125,58 @@ static void blast(void) {
     release(w);
 }
 
+// The crater cuts cells, the wider impulse affects both loose material and
+// bodies. Each distance must survive a checkpoint taken before detonation.
+static void configurable_blast(void) {
+    enum { X = 140, Y = 70, RADIUS = 5, REACH = 16 };
+    World *w = room();
+    PropDef d = {.width = 5, .height = 5, .radius = RADIUS, .reach = REACH};
+    assert(!rigid_valid_prop(&d));
+    d.fuse = 2;
+    d.reach = RADIUS + BLAST_RIM - 1;
+    assert(!rigid_valid_prop(&d));
+    d.reach = REACH;
+    assert(rigid_valid_prop(&d));
+    assert(rigid_spawn_prop(w, &d, X, Y, 0));
+    PropDef target = {.width = 4, .height = 4};
+    assert(rigid_spawn_prop(w, &target, X + 10, Y, 0));
+    assert(rigid_spawn_prop(w, &target, X + 23, Y, 0));
+    sim_write(w, X, Y - RADIUS, ROCK);
+    sim_write(w, X, Y - RADIUS - 1, ROCK);
+    step(w);
+    size_t size;
+    uint8_t *bytes = checkpoint_encode(w, SIZE_MAX, &size);
+    assert(bytes);
+    World *peer = checkpoint_decode(bytes, size, w->seeds.game, w->tick, true, w->textures);
+    free(bytes);
+    assert(peer);
+    for (int i = 0; i < 2; ++i) {
+        World *world = i ? peer : w;
+        sim_write(world, X - REACH, Y, WATER);
+        sim_write(world, X - REACH - 2, Y, WATER);
+        step(world);
+        assert(sim_at(world, X, Y - RADIUS) == AIR);
+        assert(sim_at(world, X, Y - RADIUS - 1) == ROCK);
+        assert(world->transfers.ejected == 1);
+        assert(piece(world, 0).vx > 5 && piece(world, 1).vx == 0);
+    }
+    assert(w->digest == peer->digest);
+    release(peer);
+    release(w);
+}
+
 static void scatter(void) {
     World *w = room();
     Particles *p = calloc(1, sizeof *p);
     assert(p);
     enum { X = 96, Y = 96 };
-    sim_write(w, X - BOMB_REACH, Y, WATER);
-    sim_write(w, X - BOMB_REACH - 1, Y, GRAIN);
-    sim_write(w, X, Y + BOMB_REACH, BLOOD);
-    sim_write(w, X, Y - BOMB_REACH, OIL);
+    sim_write(w, X - DEFAULT_BLAST_REACH, Y, WATER);
+    sim_write(w, X - DEFAULT_BLAST_REACH - 1, Y, GRAIN);
+    sim_write(w, X, Y + DEFAULT_BLAST_REACH, BLOOD);
+    sim_write(w, X, Y - DEFAULT_BLAST_REACH, OIL);
     sim_write(w, X + 36, Y, GRAIN);
-    particle_blast(w, p, X, Y, 123);
-    assert(p->count == 4 && sim_at(w, X - BOMB_REACH - 1, Y) == GRAIN);
+    particle_blast(w, p, X, Y, DEFAULT_BLAST_REACH, 123);
+    assert(p->count == 4 && sim_at(w, X - DEFAULT_BLAST_REACH - 1, Y) == GRAIN);
     for (int i = 0; i < p->count; ++i) {
         Drop d = p->items[i];
         assert(sim_at(w, d.x, d.y + 1) == AIR);
@@ -146,9 +187,9 @@ static void scatter(void) {
     }
     // A second blast redirects the same units. A full queue leaves grid mass alone.
     p->next = UINT64_MAX;
-    sim_write(w, X + BOMB_REACH, Y, GRAIN);
-    particle_blast(w, p, X, Y, 456);
-    assert(p->count == 4 && sim_at(w, X + BOMB_REACH, Y) == GRAIN);
+    sim_write(w, X + DEFAULT_BLAST_REACH, Y, GRAIN);
+    particle_blast(w, p, X, Y, DEFAULT_BLAST_REACH, 456);
+    assert(p->count == 4 && sim_at(w, X + DEFAULT_BLAST_REACH, Y) == GRAIN);
     free(p);
     release(w);
 }
@@ -164,7 +205,7 @@ static void scatter_directions(void) {
         sim_write(w, X + i, Y, WATER);
         assert(particle_eject(w, p, X + i, Y, (Drop){.x = X, .y = Y + 48}));
     }
-    particle_blast(w, p, X, Y, 123);
+    particle_blast(w, p, X, Y, DEFAULT_BLAST_REACH, 123);
     bool left = false, right = false;
     for (int i = 0; i < COUNT; ++i) {
         Drop d = p->items[i];
@@ -261,7 +302,7 @@ static void flash(void) {
     assert(!art_equal(&overlay->texel, &w->wall));
     TileSet pending = rigid_refresh(w, *cells, overlay, &w->redraw);
     for (int i = 0; i < FLASH_TICKS; ++i) {
-        const Texture *frame = texture_get(w->textures, TEXTURE_FLASH + i / FLASH_HOLD);
+        const Texture *frame = texture_get(w->textures, demo_id(TEXTURE_FLASH + i / FLASH_HOLD));
         assert(frame && frame->width == FLASH_SIDE && frame->height == FLASH_SIDE);
         for (int j = 0; j < 2; ++j)
             for (int dy = -FLASH_RADIUS; dy <= FLASH_RADIUS; ++dy)
@@ -287,6 +328,7 @@ static void flash(void) {
 int main(void) {
     rolling();
     blast();
+    configurable_blast();
     scatter();
     scatter_directions();
     sink(WATER, WATER);

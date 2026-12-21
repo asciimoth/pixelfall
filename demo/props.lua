@@ -1,0 +1,69 @@
+local assets = require("assets")
+local floor = math.floor
+local props = {beam = {}, box = {}, boat = {}, barrel = {}, fir = {},
+               background = {box = {}, barrel = {}}}
+
+-- Author the physical silhouette independently of the surface art.
+local function silhouette(width, height, inset)
+  local rows = {}
+  for y = 0, height - 1 do
+    local gap = inset(y)
+    local empty = ("\0"):rep(gap)
+    rows[y + 1] = empty .. ("w"):rep(width - 2 * gap) .. empty
+  end
+  return game.image(table.concat(rows), width, height)
+end
+
+local function plank(width, height, mask)
+  return {width = width, height = height, mask = mask, image = assets.grain, sample = "tile"}
+end
+
+for size = 1, 16 do
+  props.beam[size] = game.prop(plank(8 * size, size))
+  local box = plank(size, size)
+  props.box[size] = game.prop(box)
+  box.layer = "background"
+  props.background.box[size] = game.prop(box)
+
+  local rim = floor((size + 1) / 2)
+  local edge = ("w"):rep(rim)
+  local sides = edge .. ("\0"):rep(8 * size - 2 * rim) .. edge
+  local hull = sides:rep(rim) .. ("w"):rep(8 * size * rim)
+  local mask = game.image(hull, 8 * size, 2 * rim)
+  props.boat[size] = game.prop(plank(8 * size, 2 * rim, mask))
+  mask:release()
+
+  local width, height = 6 + rim, 8 + floor(size / 2)
+  mask = silhouette(width, height, function(y)
+    local distance = math.min(y, height - 1 - y)
+    if distance == 0 and height >= 11 then return 2 end
+    if distance < floor(height / 3) then return 1 end
+    return 0
+  end)
+  local barrel = {image = assets.barrel, mask = mask, liquid = "random", fill = 10}
+  props.barrel[size] = game.prop(barrel)
+  barrel.layer = "background"
+  props.background.barrel[size] = game.prop(barrel)
+  mask:release()
+
+  props.fir[size] = game.prop {
+    image = assets.fir, mask = assets.fir, layer = "background",
+    width = 15 + 2 * floor(size / 3), height = 32 + 3 * size,
+    pivot = "bottom_center", anchor = "bottom",
+  }
+end
+
+props.bomb = game.prop {
+  image = assets.bomb, mask = assets.bomb, width = 11, height = 11,
+  material = "rock", collider = "circle", resistant = true, spin = true, fuse = 180,
+  radius = 28, reach = 80,
+}
+
+for _, burning in ipairs({false, true}) do
+  game.bind_projectile(game.prop {
+    image = assets.arrow, mask = assets.arrow, width = 9, height = 3,
+    layer = "background", speed = 12, attach = true, burning = burning,
+  })
+end
+
+return props

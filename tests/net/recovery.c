@@ -2,6 +2,7 @@
 #include "frontier.h"
 #include "map_worker.h"
 #include "../stream_check.h"
+#include "../demo.h"
 
 #include <lauxlib.h>
 #include <zstd.h>
@@ -60,6 +61,7 @@ static void follow(Net *host, Session *s, Net *peer) {
 }
 
 static void await_image(Net *host, Session *s, Net *peer, TextureId id) {
+    assert(id && texture_get(host->textures, id));
     while (!texture_get(peer->textures, id) || host->delivery[peer->slot].count)
         assert(net_pump(host, s) && net_pump(peer, NULL));
     const Texture *a = texture_get(host->textures, id), *b = texture_get(peer->textures, id);
@@ -68,41 +70,51 @@ static void await_image(Net *host, Session *s, Net *peer, TextureId id) {
     assert(!memcmp(a->pixels, b->pixels, (size_t)a->width * a->height));
 }
 
-// Use familiar IDs with deliberately different server pixels and dimensions.
+// Remap mask and stencil IDs to host images of different dimensions.
 // A local source lookup would show a complete tree or a round bomb.
 static void remote_previews(Session *s) {
     Net host, peer;
-    assert(session_init(s, ROOM_SEED));
+    demo_session(s, ROOM_SEED);
     assert(open_peer(&host, NULL, 0, INTERACTIVE));
-    texture_destroy(host.textures);
+    TextureCatalog *initial = host.textures;
     host.game->textures = host.textures = texture_create();
     assert(host.textures);
+    enum { FIR = 1000, BOMB = 1500, STENCIL = UINT16_MAX };
+    const Tool tools[] = {SPAWN_FIR, SPAWN_BOMB};
+    for (int i = 0; i < 2; ++i) {
+        TextureId id = i ? BOMB : FIR;
+        const uint8_t pixels[] = {'P', 0, 0, 0};
+        assert(
+            texture_register(host.textures, id, i ? "bomb" : "fir", 2, 2, pixels, sizeof pixels));
+        PropDef def = {.width = 11, .height = 15, .mask = texture_get(host.textures, id)};
+        assert(texture_bind_tool(host.textures, tools[i], &def, i ? "BOMB" : "FIR"));
+    }
+    int x = 128, y = SURFACE_Y + 64;
+    art_edit(&s->world.wall, sim_tile(x, y))[sim_index(x, y)] = texture_ref(TEXTURE_HOUSE, 19);
+    session_start(s);
+    assert(texture_bind(host.textures, TEXTURE_SPRAY, STENCIL));
     assert(open_peer(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE));
     follow(&host, s, &peer);
     assert(!texture_at(peer.textures, 0));
     assert(texture_marked(&host.streams[peer.slot]->live.textures, TEXTURE_HOUSE));
     assert(!texture_resolve(peer.textures, texture_ref(TEXTURE_HOUSE, 19)));
     assert(!texture_resolve(peer.textures, texture_ref(TEXTURE_GRAIN, 0)));
-    assert(!stream_texture(peer.textures, &peer.game->wanted, TEXTURE_SPRAY));
-    const Tool tools[] = {SPAWN_FIR, SPAWN_BOMB};
+    assert(!stream_texture(peer.textures, &peer.game->wanted, STENCIL));
     for (int i = 0; i < 2; ++i) {
-        PropShape shape = rigid_shape((Input){.tool = tools[i], .radius = MAX_RADIUS});
-        TextureId id = rigid_mask_id(shape);
-        assert(id == (i ? TEXTURE_BOMB : TEXTURE_FIR));
+        TextureId id;
+        PropShape shape = stream_shape(&peer.view->manifest,
+                                       (Input){.tool = tools[i], .radius = MAX_RADIUS}, &id);
+        assert(id == (i ? BOMB : FIR));
         assert(!texture_marked(&host.streams[peer.slot]->live.textures, id));
         const Texture *mask = stream_texture(peer.textures, &peer.game->wanted, id);
         assert(!mask && !rigid_footprint(shape, mask, shape.bounds.width / 2, 0));
         uint64_t sent = peer.bytes;
-        while (!texture_marked(&host.delivery[peer.slot].requested, id))
-            assert(net_pump(&peer, NULL) && net_pump(&host, s));
-        // Only the mask needs a pull. The house and stencil are covered at join.
-        assert(peer.bytes == sent + 3);
-        assert(!texture_marked(&host.delivery[peer.slot].requested, TEXTURE_HOUSE));
-        assert(texture_marked(&host.delivery[peer.slot].requested, TEXTURE_SPRAY));
-        const uint8_t pixels[] = {'P', 0, 0, 0};
-        assert(
-            texture_register(host.textures, id, i ? "bomb" : "fir", 2, 2, pixels, sizeof pixels));
         await_image(&host, s, &peer, id);
+        // Only the mask needs a pull. The house and stencil are covered at join.
+        assert(peer.bytes == sent + 6);
+        assert(!texture_marked(&host.delivery[peer.slot].requested, TEXTURE_HOUSE));
+        assert(texture_marked(&host.delivery[peer.slot].requested, STENCIL));
+
         mask = stream_texture(peer.textures, &peer.game->wanted, id);
         assert(mask && mask->pixels[0] == 'P');
         for (int y = 0; y < shape.bounds.height; ++y)
@@ -118,62 +130,143 @@ static void remote_previews(Session *s) {
     await_image(&host, s, &peer, TEXTURE_GRAIN);
     assert(texture_resolve(peer.textures, texture_ref(TEXTURE_GRAIN, 0)) == 'P');
     assert(!texture_resolve(peer.textures, texture_ref(TEXTURE_GRAIN, 2)));
-    assert(!texture_get(peer.textures, TEXTURE_SPRAY));
+    assert(!texture_get(peer.textures, STENCIL));
     close_peer(&peer);
+    texture_destroy(host.textures);
+    host.game->textures = host.textures = initial;
     close_peer(&host);
     session_close(s);
 }
 
+// A late join receives just the placement geometry and the assigned key.
+// The host can accept that key before the viewer receives the preview mask.
+static void bound_tool(Session *s) {
+    Net host, peer;
+    assert(open_peer(&host, NULL, 0, INTERACTIVE));
+    assert(!luaL_dostring(host.game->lua,
+                          "local ink = game.image('J',1,1)\n"
+                          "local pine = game.prop{image=ink,mask='fir',width=11,height=16,"
+                          "layer='background',anchor='bottom',pivot='bottom_center'}\n"
+                          "assert(game.bind_tool('Pine', pine, 95) == 95)\n"
+                          "ink:release() pine:release()"));
+    assert(game_start_world(host.game, ROOM_SEED));
+    assert(session_init_assets(s, ROOM_SEED, false, RESIDENT, true, host.textures));
+    assert(session_seal(s));
+    assert(open_peer(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE));
+    follow(&host, s, &peer);
+    StreamManifest *manifest = &peer.view->manifest;
+    assert(!strcmp(manifest->tools[TOOL_LAST_CUSTOM].label, "Pine"));
+    Input input = {400, SURFACE_Y + 220, TOOL_LAST_CUSTOM, 1, 1, 0};
+    TextureId id;
+    PropShape shape = stream_shape(manifest, input, &id);
+    assert(shape.masked && shape.background && shape.bounds.width == 11 &&
+           shape.bounds.height == 16 && shape.bounds.y == input.y - 15);
+    assert(id && id == texture_find(host.textures, "fir"));
+    assert(!texture_get(peer.textures, id));
+    assert(net_input(&peer, input));
+    while (!host.samples[peer.slot])
+        assert(net_pump(&host, s));
+    assert(session_seal(s));
+    PieceInfo piece;
+    assert(rigid_piece(&s->world, 0, &piece) && piece.background && piece.anchored);
+    net_broadcast(&host, s);
+    follow(&host, s, &peer);
+    // The skin travels with the view. Only the separately requested preview
+    // mask needs a catalog entry after releasing both Lua handles.
+    assert(!piece.texture && !stream_texture(peer.textures, &peer.game->wanted, id));
+    await_image(&host, s, &peer, id);
+    assert(peer.view->state.accepted == input.action);
+    const Texture *mask = texture_get(peer.textures, id);
+    unsigned cells = 0;
+    for (int y = 0; y < shape.bounds.height; ++y)
+        for (int x = 0; x < shape.bounds.width; ++x) {
+            if (!rigid_footprint(shape, mask, x, y))
+                continue;
+            int i = shape.bounds.x + x, j = shape.bounds.y + y;
+            const StreamTile *tile = &peer.view->tiles[stream_index(i / TILE, j / TILE)];
+            Texel texel = stream_texel(tile, sim_index(i, j));
+            assert(texture_dynamic(texture_id(texel)));
+            assert(skin_resolve(&peer.view->skins, peer.textures, texel) == 'J');
+            ++cells;
+        }
+    assert(cells == piece.pixels);
+
+    // Valid wire representation, but no definition for this key.
+    --input.tool;
+    ++input.action;
+    assert(net_input(&peer, input));
+    while (host.streams[peer.slot])
+        assert(net_pump(&host, s));
+    assert(!host.samples[peer.slot]);
+    close_peer(&peer);
+    session_close(s);
+    close_peer(&host);
+}
+
 static void textures(Session *s) {
     Net host, peer, other;
-    assert(session_init(s, UINT64_MAX));
     assert(open_peer(&host, NULL, 0, INTERACTIVE));
-    assert(game_start_world(host.game, s->world.seeds.game));
-    s->world.textures = host.textures;
+    assert(game_start_world(host.game, UINT64_MAX));
+    TextureId arrow = texture_find(host.textures, "arrow");
+    TextureId bomb = texture_find(host.textures, "bomb");
+    TextureId barrel = texture_find(host.textures, "barrel");
+    TextureId fir = texture_find(host.textures, "fir");
+    assert(session_init_assets(s, UINT64_MAX, false, ON_DEMAND, true, host.textures));
     uint16_t port = host.host->address.port;
     assert(open_peer(&peer, "127.0.0.1", port, INTERACTIVE));
     assert(!texture_at(peer.textures, 0));
     follow(&host, s, &peer);
-    await_image(&host, s, &peer, TEXTURE_HOUSE);
-    await_image(&host, s, &peer, TEXTURE_SPRAY);
-    assert(!stream_texture(peer.textures, &peer.game->wanted, TEXTURE_SKY));
-    await_image(&host, s, &peer, TEXTURE_SKY);
-    assert(!texture_get(peer.textures, TEXTURE_SKY + 1));
-    assert(!texture_get(peer.textures, TEXTURE_ARROW));
-    assert(!net_push_texture(&peer, 0, TEXTURE_ARROW) &&
-           !net_request_texture(&host, TEXTURE_ARROW));
+    // Every binding survives the join independently of the order images arrive.
+    for (int role = 1; role <= TEXTURE_WORLD_LAST; ++role)
+        assert(texture_binding(peer.textures, role) == texture_binding(host.textures, role));
+    await_image(&host, s, &peer, texture_binding(host.textures, TEXTURE_SPRAY));
+    assert(!stream_texture(peer.textures, &peer.game->wanted,
+                           texture_binding(host.textures, TEXTURE_SKY)));
+    await_image(&host, s, &peer, texture_binding(host.textures, TEXTURE_SKY));
+    assert(!texture_get(peer.textures, texture_binding(host.textures, TEXTURE_SKY + 1)));
+    assert(!texture_get(peer.textures, arrow));
+    assert(!net_push_texture(&peer, 0, arrow) && !net_request_texture(&host, arrow));
     assert(!net_request_texture(&peer, 0) && !net_push_texture(&host, 1, 0));
+    assert(!net_request_texture(&peer, TEXTURE_DYNAMIC_FIRST));
+    assert(!net_push_texture(&host, peer.slot, TEXTURE_DYNAMIC_FIRST + TEXTURE_DYNAMIC_COUNT - 1));
 
     // Preload an image without any reference in the current view.
     assert(open_peer(&other, "127.0.0.1", port, INTERACTIVE));
     follow(&host, s, &other);
     assert(!luaL_dostring(host.game->lua, "assert(game.texture_push('arrow'))"));
-    await_image(&host, s, &peer, TEXTURE_ARROW);
-    await_image(&host, s, &other, TEXTURE_ARROW);
-    assert(!texture_marked(&host.streams[peer.slot]->live.textures, TEXTURE_ARROW));
-    assert(!luaL_dostring(peer.game->lua, "assert(game.texture_request(4))"));
-    await_image(&host, s, &peer, TEXTURE_BOMB);
-    assert(!texture_get(other.textures, TEXTURE_BOMB));
+    await_image(&host, s, &peer, arrow);
+    await_image(&host, s, &other, arrow);
+    assert(!texture_marked(&host.streams[peer.slot]->live.textures, arrow));
+    lua_pushinteger(peer.game->lua, bomb);
+    lua_setglobal(peer.game->lua, "bomb");
+    assert(!luaL_dostring(peer.game->lua, "assert(game.texture_request(bomb))"));
+    await_image(&host, s, &peer, bomb);
+    assert(!texture_get(other.textures, bomb));
     uint64_t sent = host.bytes, received = peer.bytes;
-    assert(net_push_texture(&host, peer.slot, TEXTURE_BOMB));
-    assert(!luaL_dostring(peer.game->lua, "assert(game.texture_request(4))"));
+    assert(net_push_texture(&host, peer.slot, bomb));
+    assert(!luaL_dostring(peer.game->lua, "assert(game.texture_request(bomb))"));
     assert(net_pump(&host, s) && net_pump(&peer, NULL));
     assert(host.bytes == sent && peer.bytes == received);
 
     // Both viewers get the same leading ID and batch length. Only the
     // complete ID list determines whether a compressed frame can be reused.
-    assert(net_push_texture(&host, 0, TEXTURE_BARREL));
-    assert(net_push_texture(&host, peer.slot, TEXTURE_FIR));
-    assert(net_push_texture(&host, other.slot, TEXTURE_BOMB));
+    assert(net_push_texture(&host, 0, barrel));
+    assert(net_push_texture(&host, peer.slot, fir));
+    assert(net_push_texture(&host, other.slot, bomb));
     assert(net_pump(&host, s));
     assert(host.delivery[peer.slot].count == 1 && host.delivery[other.slot].count == 1);
-    await_image(&host, s, &peer, TEXTURE_BARREL);
-    await_image(&host, s, &other, TEXTURE_BARREL);
-    assert(texture_get(peer.textures, TEXTURE_FIR) && !texture_get(other.textures, TEXTURE_FIR));
-    assert(texture_get(other.textures, TEXTURE_BOMB));
+    await_image(&host, s, &peer, barrel);
+    await_image(&host, s, &other, barrel);
+    assert(texture_get(peer.textures, fir) && !texture_get(other.textures, fir));
+    assert(texture_get(other.textures, bomb));
     close_peer(&other);
     while (host.streams[2])
         assert(net_pump(&host, s));
+
+    // Keep the demo boat's first appearance out of the ACK count below.
+    TextureId grain = texture_find(host.textures, "grain");
+    assert(net_push_texture(&host, peer.slot, grain));
+    await_image(&host, s, &peer, grain);
 
     // Publish a prop before the host has generated its image. Normal view
     // acknowledgments and paint continue without a round trip for the image.
@@ -181,7 +274,7 @@ static void textures(Session *s) {
     World *w = &s->world;
     assert(rigid_spawn(w, (Input){X, Y, SPAWN_BARREL, 8, 1, 0}));
     PieceInfo piece;
-    assert(rigid_piece(w, 0, &piece) && piece.texture == TEXTURE_BARREL);
+    assert(rigid_piece(w, 0, &piece) && piece.texture == barrel);
     assert(!rigid_set_texture(w, piece.id, 0));
     assert(rigid_set_texture(w, piece.id, ID));
     assert(rigid_paint(w, X + 1, Y, BRUSH_INK));
@@ -198,9 +291,10 @@ static void textures(Session *s) {
     }
     assert(texture_marked(&host.streams[peer.slot]->live.textures, ID));
     assert(peer.bytes == before + 2 * VIEW_ACK_BYTES);
-    assert(!luaL_dostring(
-        host.game->lua, "local pixels = ('g'):rep(65) .. 'J' .. ('g'):rep(54)\n"
-                        "assert(game.texture_add('pine-barrel', pixels, 10, 12, 12345) == 12345)"));
+    uint8_t pixels[120];
+    memset(pixels, 'g', sizeof pixels);
+    pixels[65] = 'J';
+    assert(texture_register(host.textures, ID, "pine-barrel", 10, 12, pixels, sizeof pixels));
     uint64_t tick = peer.view->state.frame.tick;
     await_image(&host, s, &peer, ID);
     assert(peer.view->state.frame.tick == tick);
@@ -212,8 +306,8 @@ static void textures(Session *s) {
 
     // Retire the scene art before the next view reaches this viewer. The
     // confirmed tile is still the XOR baseline, including the paint override.
-    assert(rigid_set_texture(w, piece.id, TEXTURE_BARREL));
-    assert(!luaL_dostring(host.game->lua, "assert(game.texture_remove('pine-barrel'))"));
+    assert(rigid_set_texture(w, piece.id, barrel));
+    assert(texture_retire(host.textures, ID));
     before = peer.bytes;
     while (texture_get(peer.textures, ID) || host.delivery[peer.slot].count)
         assert(net_pump(&host, s) && net_pump(&peer, NULL));
@@ -227,20 +321,22 @@ static void textures(Session *s) {
     assert(session_seal(s) && session_seal(s));
     net_broadcast(&host, s);
     follow(&host, s, &peer);
-    assert(texture_id(stream_texel(tile, k)) == TEXTURE_BARREL);
+    assert(texture_id(stream_texel(tile, k)) == barrel);
     close_peer(&peer);
-    close_peer(&host);
     session_close(s);
+    close_peer(&host);
 }
 
 static void texture_window(Session *s) {
     Net host, peer;
-    assert(session_init(s, ROOM_SEED));
+    demo_session(s, ROOM_SEED);
     assert(open_peer(&host, NULL, 0, INTERACTIVE));
     assert(game_start_world(host.game, s->world.seeds.game));
+    TextureId barrel = texture_find(host.textures, "barrel");
+    s->world.textures = host.textures;
     assert(open_peer(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE));
     follow(&host, s, &peer);
-    await_image(&host, s, &peer, TEXTURE_SPRAY);
+    await_image(&host, s, &peer, texture_binding(host.textures, TEXTURE_SPRAY));
     TextureWindow *window = &host.delivery[peer.slot];
 
     // The late registration must jump ahead of speculative sky preloads.
@@ -249,7 +345,7 @@ static void texture_window(Session *s) {
     while (!texture_marked(&window->requested, REQUESTED))
         assert(net_pump(&peer, NULL) && net_pump(&host, s));
     for (int i = 0; i < TEXTURE_WINDOW + 2; ++i)
-        assert(net_push_texture(&host, peer.slot, TEXTURE_SKY + i));
+        assert(net_push_texture(&host, peer.slot, texture_binding(host.textures, TEXTURE_SKY + i)));
     assert(texture_register(host.textures, REQUESTED, "late", 1, 1, (uint8_t[]){'J'}, 1));
     assert(net_pump(&host, s));
     assert(window->count == TEXTURE_WINDOW && window->pending[0].id == REQUESTED);
@@ -259,7 +355,7 @@ static void texture_window(Session *s) {
     assert(bytes == window->bytes && bytes <= TEXTURE_WINDOW_BYTES);
     uint64_t sent = host.bytes;
     assert(net_pump(&host, s) && host.bytes == sent);
-    await_image(&host, s, &peer, TEXTURE_SKY + TEXTURE_WINDOW + 1);
+    await_image(&host, s, &peer, texture_binding(host.textures, TEXTURE_SKY + TEXTURE_WINDOW + 1));
     assert(texture_get(peer.textures, REQUESTED) && !window->bytes);
 
     // Two noisy, maximum-size images exhaust the byte budget before the count limit.
@@ -278,7 +374,7 @@ static void texture_window(Session *s) {
                                 TEXTURE_PIXELS));
     free(pixels);
     assert(texture_register(host.textures, UINT16_MAX, "tiny", 1, 1, (uint8_t[]){'P'}, 1));
-    assert(net_push_texture(&host, peer.slot, TEXTURE_BARREL));
+    assert(net_push_texture(&host, peer.slot, barrel));
     assert(net_pump(&host, s));
     assert(window->count == 2 && window->pending[0].id == LARGE);
     assert(window->pending[1].id == UINT16_MAX);
@@ -292,13 +388,13 @@ static void texture_window(Session *s) {
     assert(rigid_spawn(&s->world, (Input){400, SURFACE_Y + 220, SPAWN_BARREL, 8, 1, 0}));
     assert(session_seal(s) && session_seal(s));
     net_broadcast(&host, s);
-    assert(texture_marked(&host.streams[peer.slot]->live.textures, TEXTURE_BARREL));
+    assert(texture_marked(&host.streams[peer.slot]->live.textures, barrel));
     assert(net_pump(&host, s));
-    assert(window->count == 3 && window->pending[2].id == TEXTURE_BARREL);
+    assert(window->count == 3 && window->pending[2].id == barrel);
     assert(window->bytes <= TEXTURE_WINDOW_BYTES);
     await_image(&host, s, &peer, LARGE + 1);
     assert(texture_get(peer.textures, LARGE) && texture_get(peer.textures, UINT16_MAX));
-    assert(texture_get(peer.textures, TEXTURE_BARREL) && !window->bytes);
+    assert(texture_get(peer.textures, barrel) && !window->bytes);
 
     // A pair that fills the batch exactly, then a pair one byte too long.
     // Each one-letter name adds eight bytes including the image header.
@@ -320,19 +416,24 @@ static void texture_window(Session *s) {
     for (int i = 0; i < 4; ++i)
         assert(texture_resolve(peer.textures, texture_ref(FIRST + i, widths[i] - 1)) == 'J');
     close_peer(&peer);
-    close_peer(&host);
     session_close(s);
+    close_peer(&host);
 }
 
 // Explicit pulls survive a change of scene. Cache demand alone expires
 // as soon as the last reference leaves the viewer's queued baseline.
 static void changing_view(Session *s) {
     Net host, peer;
-    assert(session_init(s, ROOM_SEED));
+    demo_session(s, ROOM_SEED);
     assert(open_peer(&host, NULL, 0, INTERACTIVE));
+    TextureId arrow = texture_find(host.textures, "arrow");
+    enum { BOMB = 60000 };
+    assert(texture_register(host.textures, BOMB, "new-bomb", 1, 1, (uint8_t[]){'P'}, 1));
+    PropDef def = {.width = 1, .height = 1, .mask = texture_get(host.textures, BOMB)};
+    assert(texture_bind_tool(host.textures, TOOL_LAST_CUSTOM, &def, "BOMB"));
     assert(open_peer(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE));
     follow(&host, s, &peer);
-    await_image(&host, s, &peer, TEXTURE_SPRAY);
+    await_image(&host, s, &peer, texture_binding(host.textures, TEXTURE_SPRAY));
     TextureWindow *window = &host.delivery[peer.slot];
     enum { OLD = 200, EVICTED = 201, CURRENT = UINT16_MAX, X = 400, Y = SURFACE_Y + 220 };
     assert(rigid_spawn(&s->world, (Input){X, Y, SPAWN_BOX, 1, 1, 0}));
@@ -356,15 +457,15 @@ static void changing_view(Session *s) {
     assert(texture_register(host.textures, OLD, "old", 1, 1, (uint8_t[]){'J'}, 1));
     assert(texture_register(host.textures, EVICTED, "gone", 1, 1, (uint8_t[]){'J'}, 1));
     assert(texture_register(host.textures, CURRENT, "new", 1, 1, (uint8_t[]){'P'}, 1));
-    assert(net_push_texture(&host, peer.slot, TEXTURE_ARROW));
+    assert(net_push_texture(&host, peer.slot, arrow));
     // Tool masks are requested outside the tile stream. They should not
     // wait behind a scene's worth of visible runtime images.
-    assert(net_request_texture(&peer, TEXTURE_BOMB) && net_pump(&peer, NULL));
+    assert(net_request_texture(&peer, BOMB) && net_pump(&peer, NULL));
     assert(net_pump(&host, s));
-    assert(window->count == 4 && window->pending[0].id == TEXTURE_BOMB);
+    assert(window->count == 4 && window->pending[0].id == BOMB);
     assert(window->pending[1].id == CURRENT && window->pending[2].id == OLD);
-    assert(window->pending[3].id == TEXTURE_ARROW);
-    await_image(&host, s, &peer, TEXTURE_ARROW);
+    assert(window->pending[3].id == arrow);
+    await_image(&host, s, &peer, arrow);
     assert(texture_get(peer.textures, OLD) && texture_get(peer.textures, CURRENT));
     assert(!texture_get(peer.textures, EVICTED));
 
@@ -381,27 +482,28 @@ static void changing_view(Session *s) {
     await_image(&host, s, &peer, EVICTED);
     assert(peer.bytes == before + VIEW_ACK_BYTES + 3); // One view ACK and one asset ACK.
     close_peer(&peer);
-    close_peer(&host);
     session_close(s);
+    close_peer(&host);
 }
 
 // Fill one viewer's entire window from new wall references alone. Replace
 // the last reference while the viewer is stalled, before it can be sent.
 static void wall_images(Session *s) {
     Net host, near, far;
-    assert(session_init_room(s, ROOM_SEED, false, RESIDENT, true));
+    assert(demo_room(s, ROOM_SEED, false, RESIDENT, true));
     World *w = &s->world;
     w->players[2] =
         (Player){.x = 2820 * SUBCELL, .y = 320 * SUBCELL, .spawned = true, .flying = true};
     session_start(s);
     assert(open_peer(&host, NULL, 0, INTERACTIVE));
+    TextureId spray = texture_binding(host.textures, TEXTURE_SPRAY);
     uint16_t port = host.host->address.port;
     assert(open_peer(&near, "127.0.0.1", port, INTERACTIVE));
     follow(&host, s, &near);
-    await_image(&host, s, &near, TEXTURE_SPRAY);
+    await_image(&host, s, &near, spray);
     assert(open_peer(&far, "127.0.0.1", port, INTERACTIVE));
     follow(&host, s, &far);
-    await_image(&host, s, &far, TEXTURE_SPRAY);
+    await_image(&host, s, &far, spray);
 
     enum { FULL = TEXTURE_WINDOW * TEXTURE_BATCH, FIRST = UINT16_MAX - FULL - 1 };
     int t = sim_tile(128, SURFACE_Y + 64);
@@ -458,11 +560,11 @@ static void wall_images(Session *s) {
     const StreamState *state = &host.streams[slot]->view.state;
     assert(state->cached.left == t % COLS && state->live.left == t % COLS + 1);
     assert(host.delivery[slot].count == TEXTURE_WINDOW);
-    assert(texture_marked(&host.sent[slot], TEXTURE_SPRAY));
+    assert(texture_marked(&host.sent[slot], spray));
     assert(texture_marked(&host.sent[slot], UINT16_MAX));
     assert(!texture_marked(&host.sent[slot], UINT16_MAX - 2));
     await_image(&host, s, &near, UINT16_MAX - 2);
-    assert(texture_get(near.textures, TEXTURE_SPRAY));
+    assert(texture_get(near.textures, spray));
     assert(texture_get(near.textures, UINT16_MAX));
     close_peer(&far);
     close_peer(&near);
@@ -474,15 +576,16 @@ static void wall_images(Session *s) {
 // produces identical decompressed bytes but is not part of the image.
 static void extra_frame(Session *s) {
     Net host, peer;
-    assert(session_init(s, ROOM_SEED));
+    demo_session(s, ROOM_SEED);
     assert(open_peer(&host, NULL, 0, INTERACTIVE));
+    TextureId arrow = texture_find(host.textures, "arrow");
     assert(open_peer(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE));
     follow(&host, s, &peer);
-    await_image(&host, s, &peer, TEXTURE_SPRAY);
+    await_image(&host, s, &peer, texture_binding(host.textures, TEXTURE_SPRAY));
     enum { ASSETS = 2, TEXTURE_DATA = 6 };
     uint8_t raw[128], packet[256] = {TEXTURE_DATA};
-    size_t n = texture_encode(texture_get(host.textures, TEXTURE_ARROW), raw, sizeof raw);
-    assert(n && !texture_get(peer.textures, TEXTURE_ARROW));
+    size_t n = texture_encode(texture_get(host.textures, arrow), raw, sizeof raw);
+    assert(n && !texture_get(peer.textures, arrow));
     size_t image = ZSTD_compress(packet + 1, sizeof packet - 1, raw, n, 1);
     assert(!ZSTD_isError(image));
     size_t extra = ZSTD_compress(packet + 1 + image, sizeof packet - 1 - image, "", 0, 1);
@@ -496,17 +599,17 @@ static void extra_frame(Session *s) {
         assert(texture_revision(peer.textures) == revision);
     assert(texture_revision(peer.textures) == revision && peer.bytes == sent);
     close_peer(&peer);
-    close_peer(&host);
     session_close(s);
+    close_peer(&host);
 }
 
 static void texture_pulls(Session *s) {
     Net host, peer;
-    assert(session_init(s, ROOM_SEED));
+    demo_session(s, ROOM_SEED);
     assert(open_peer(&host, NULL, 0, INTERACTIVE));
     assert(open_peer(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE));
     follow(&host, s, &peer);
-    await_image(&host, s, &peer, TEXTURE_SPRAY);
+    await_image(&host, s, &peer, texture_binding(host.textures, TEXTURE_SPRAY));
     TextureWindow *window = &host.delivery[peer.slot];
     enum { FIRST = UINT16_MAX - TEXTURE_PULL };
     uint64_t before = peer.bytes;
@@ -552,22 +655,27 @@ static void texture_pulls(Session *s) {
     assert(!texture_marked(&window->requested, PULL));
     assert(!texture_marked(&host.wanted[peer.slot], PUSH));
     close_peer(&peer);
-    close_peer(&host);
     session_close(s);
+    close_peer(&host);
 }
 
 // Reject incorrect list lengths, duplicate IDs and an ACK for the second
 // image instead of the first. Each fresh connection reuses the same slot.
 static void invalid_assets(Session *s) {
     Net host, peer;
-    assert(session_init(s, ROOM_SEED));
+    demo_session(s, ROOM_SEED);
     assert(open_peer(&host, NULL, 0, INTERACTIVE));
+    TextureId barrel = texture_find(host.textures, "barrel");
+    TextureId fir = texture_find(host.textures, "fir");
     enum { ASSETS = 2, TEXTURE_REQUEST = 5, TEXTURE_ACK = 7 };
     uint8_t request[1 + 2 * (TEXTURE_PULL + 1)] = {TEXTURE_REQUEST};
     for (int i = 0; i <= TEXTURE_PULL; ++i)
         frame_put(request + 1 + i * 2, i + 1, 2);
     const uint8_t duplicate[] = {TEXTURE_REQUEST, 30, 0, 30, 0};
-    const uint8_t ack[] = {TEXTURE_ACK, TEXTURE_FIR, 0};
+    uint8_t reserved[] = {TEXTURE_REQUEST, 0, 0};
+    frame_put(reserved + 1, TEXTURE_DYNAMIC_FIRST, 2);
+    uint8_t ack[] = {TEXTURE_ACK, 0, 0};
+    frame_put(ack + 1, fir > barrel ? fir : barrel, 2);
     const struct {
         const uint8_t *data;
         size_t size;
@@ -575,13 +683,14 @@ static void invalid_assets(Session *s) {
                    {request, 4},
                    {request, sizeof request},
                    {duplicate, sizeof duplicate},
+                   {reserved, sizeof reserved},
                    {ack, sizeof ack}};
     for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
         assert(open_peer(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE));
         follow(&host, s, &peer);
-        await_image(&host, s, &peer, TEXTURE_SPRAY);
-        assert(net_push_texture(&host, peer.slot, TEXTURE_BARREL));
-        assert(net_push_texture(&host, peer.slot, TEXTURE_FIR));
+        await_image(&host, s, &peer, texture_binding(host.textures, TEXTURE_SPRAY));
+        assert(net_push_texture(&host, peer.slot, barrel));
+        assert(net_push_texture(&host, peer.slot, fir));
         assert(net_pump(&host, s) && host.delivery[peer.slot].count == 1);
         ENetPacket *p =
             enet_packet_create(invalid[i].data, invalid[i].size, ENET_PACKET_FLAG_RELIABLE);
@@ -598,14 +707,15 @@ static void invalid_assets(Session *s) {
 
 static void scene_textures(Session *s) {
     Net host, peer, stalled;
-    assert(session_init(s, ROOM_SEED));
+    demo_session(s, ROOM_SEED);
     assert(open_peer(&host, NULL, 0, INTERACTIVE));
+    TextureId spray = texture_binding(host.textures, TEXTURE_SPRAY);
     assert(open_peer(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE));
     follow(&host, s, &peer);
-    await_image(&host, s, &peer, TEXTURE_SPRAY);
+    await_image(&host, s, &peer, spray);
     assert(open_peer(&stalled, "127.0.0.1", host.host->address.port, INTERACTIVE));
     follow(&host, s, &stalled);
-    await_image(&host, s, &stalled, TEXTURE_SPRAY);
+    await_image(&host, s, &stalled, spray);
 
     // Leave one viewer on the first delivery window through all scene changes.
     TextureWindow *window = &host.delivery[peer.slot];
@@ -681,17 +791,17 @@ static void scene_textures(Session *s) {
         assert(texture_marked(texture_retired(peer.textures), FIRST_TEMP + i));
     for (int i = 0; i <= IN_FLIGHT; ++i)
         assert(!texture_get(peer.textures, FIRST_TEMP + i));
-    assert(texture_get(peer.textures, TEXTURE_SPRAY));
+    assert(texture_get(peer.textures, spray));
     close_peer(&peer);
-    close_peer(&host);
     session_close(s);
+    close_peer(&host);
 }
 
 // Two nearby clients can join with different shapes and resize independently.
 // A request made while a view is in flight only affects subsequent updates.
 static void resize_views(Session *s) {
     Net host, tall, wide;
-    assert(session_init_room(s, ROOM_SEED, false, RESIDENT, true));
+    assert(demo_room(s, ROOM_SEED, false, RESIDENT, true));
     for (int i = 0; i < 3; ++i)
         s->world.players[i] = (Player){
             .spawned = true, .flying = true, .x = (1550 + 24 * i) * SUBCELL, .y = 576 * SUBCELL};
@@ -729,7 +839,7 @@ static void resize_views(Session *s) {
 
 static void stalled_viewer(Session *s) {
     Net host, observer, stalled = {0};
-    assert(session_init(s, ROOM_SEED));
+    demo_session(s, ROOM_SEED);
     assert(session_beam(s));
     assert(open_peer(&host, NULL, 0, BEAM_SCRIPT));
     uint16_t port = host.host->address.port;
@@ -767,7 +877,7 @@ static void stalled_viewer(Session *s) {
 
 static void reconnect(Session *s) {
     Net host, peer;
-    assert(session_init(s, ROOM_SEED));
+    demo_session(s, ROOM_SEED);
     assert(frontier_open(s));
     // Keep the host far enough east to give the client a separate solver.
     s->world.players[0] =
@@ -789,7 +899,7 @@ static void reconnect(Session *s) {
         follow(&host, s, &peer);
         assert(peer.slot == 1 && !peer.view->state.accepted);
         assert(!peer.view->state.players[1].spawned);
-        await_image(&host, s, &peer, TEXTURE_SPRAY);
+        await_image(&host, s, &peer, texture_binding(host.textures, TEXTURE_SPRAY));
         Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
         assert(net_input(&peer, toggle));
         while (!host.samples[1])
@@ -867,6 +977,7 @@ int main(void) {
     Session *s = malloc(sizeof *s);
     assert(s);
     remote_previews(s);
+    bound_tool(s);
     textures(s);
     texture_window(s);
     changing_view(s);

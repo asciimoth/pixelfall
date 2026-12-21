@@ -1,3 +1,4 @@
+#include "demo.h"
 #include "frontier.h"
 #include "checkpoint.h"
 #include "map.h"
@@ -25,7 +26,8 @@ static void single(MapWorker *worker, MapBatch *batch, Origin origin) {
 }
 
 static void terrain(void) {
-    MapWorker *worker = map_worker_open(seed_systems(ROOM_SEED).map, ON_DEMAND, NULL);
+    MapWorker *worker = map_worker_open(seed_systems(ROOM_SEED).map, ON_DEMAND,
+                                        &(MapStart){.source = map_source(demo_textures())});
     assert(worker);
     MapBatch batch = {0};
     single(worker, &batch, (Origin){INT32_MIN, -TILE});
@@ -97,7 +99,7 @@ static void reactions(World *w) {
 }
 
 static void catch_basin_boat(Session *s) {
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     assert(frontier_open(s));
     World *w = &s->world;
     w->players[0] = hover(264, SURFACE_Y + 260);
@@ -113,7 +115,8 @@ static void catch_basin_boat(Session *s) {
 
 static void castle_batch(void) {
     enum { LEFT = -24, TOP = 5, WIDTH = 10, HEIGHT = 5 };
-    MapWorker *worker = map_worker_open(seed_systems(ROOM_SEED).map, ON_DEMAND, NULL);
+    MapWorker *worker = map_worker_open(seed_systems(ROOM_SEED).map, ON_DEMAND,
+                                        &(MapStart){.source = map_source(demo_textures())});
     assert(worker);
     // Start in empty sky. Even that returns the gate at the opposite end.
     MapBatch expected = generate(worker, 1, (Origin){LEFT * TILE, TOP * TILE});
@@ -149,7 +152,7 @@ static void castle_batch(void) {
 // The far end of a batch outside all grids must already be installed when
 // the player moves the grid over it, even before another request can finish.
 static void castle_edge(Session *s) {
-    assert(session_init_headless(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, true, ON_DEMAND, true));
     assert(frontier_open(s));
     World *w = &s->world;
     w->players[0] = hover(300, 500);
@@ -182,7 +185,7 @@ static void start_cold(World *w) {
 // A single forecast on the east side loads both halves across a solver cut.
 // Neither player is close enough to trigger a second request or activate the ruins.
 static void split_castle(Session *s) {
-    assert(session_init_headless(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, true, ON_DEMAND, true));
     assert(frontier_open(s));
     World *west = &s->world;
     west->origin.x = -40 * TILE;
@@ -201,7 +204,8 @@ static void split_castle(Session *s) {
     map_request(east, &(TileSet){0}, forecast);
     for (int i = 0; i < LOAD_TICKS; ++i)
         step(s, 0, idle);
-    MapWorker *worker = map_worker_open(seed_systems(ROOM_SEED).map, ON_DEMAND, NULL);
+    MapWorker *worker = map_worker_open(seed_systems(ROOM_SEED).map, ON_DEMAND,
+                                        &(MapStart){.source = map_source(demo_textures())});
     assert(worker);
     MapBatch reference = generate(worker, 1, (Origin){-15 * TILE, 9 * TILE});
     assert(reference.count == 50);
@@ -243,7 +247,7 @@ static void split_castle(Session *s) {
 }
 
 static void split_boat(Session *s) {
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     assert(frontier_open(s));
     World *w = &s->world;
     w->players[0] = hover(32, 500);
@@ -281,7 +285,7 @@ static void split_boat(Session *s) {
 }
 
 static void split_map(Session *s, TestStream *link) {
-    assert(session_init_room(s, ROOM_SEED, false, SLOW_CHUNKS, false));
+    assert(demo_room(s, ROOM_SEED, false, SLOW_CHUNKS, false));
     assert(frontier_open(s));
     World *host = &s->world;
     // Three players fit on the host's map but occupy two solver grids.
@@ -347,7 +351,7 @@ static void split_map(Session *s, TestStream *link) {
 // A single drag in a tall window can start more than VIEW_H above the
 // neighboring grid and still paint both sides of the cut at y = TILE.
 static void portrait_stroke(Session *s) {
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     assert(frontier_open(s));
     World *lower = &s->world;
     lower->players[0] = hover(900, 5 * TILE + 8);
@@ -369,7 +373,7 @@ static void portrait_stroke(Session *s) {
 }
 
 static void guarded_views(Session *s, TestStream *link) {
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     assert(frontier_open(s));
     World *host = &s->world;
     host->players[0] = hover(317, 4 * TILE + 8);
@@ -384,7 +388,7 @@ static void guarded_views(Session *s, TestStream *link) {
 
     // A view reaches past a horizontal cut. No player on the other side
     // is close enough to load these chunks on their own.
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     assert(frontier_open(s));
     host->players[0] = hover(317, 6 * TILE + 8);
     host->players[1] = hover(1250, 8);
@@ -429,7 +433,7 @@ static void guarded_views(Session *s, TestStream *link) {
 }
 
 static void independent_travel(Session *s) {
-    assert(session_init_headless(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, true, ON_DEMAND, true));
     assert(frontier_open(s));
     World *host = &s->world;
     host->players[0] = hover(300, 500);
@@ -452,7 +456,7 @@ static void independent_travel(Session *s) {
 }
 
 static void player_grip_travel(Session *s) {
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     assert(frontier_open(s));
     World *w = &s->world;
     int x = (VIEW_W / (2 * TILE) + GUARD + 2) * TILE + 8, y = SURFACE_Y - 128;
@@ -490,7 +494,7 @@ static void player_grip_travel(Session *s) {
 }
 
 static void diagonal_split(Session *s) {
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     assert(frontier_open(s));
     World *host = &s->world;
     host->players[0] = hover(317, 6 * TILE + 8);
@@ -520,7 +524,7 @@ static void diagonal_split(Session *s) {
 
 static void limits(Session *s, TestStream *link, bool east) {
     memset(link, 0, sizeof *link);
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     assert(frontier_open(s));
     // Start cold in the far corner of the sky, a few steps from both limits.
     World *w = &s->world;
@@ -548,7 +552,7 @@ static void limits(Session *s, TestStream *link, bool east) {
 }
 
 static void travel(Session *s, TestStream *link) {
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     assert(frontier_open(s));
     World *w = &s->world;
     w->players[0] = hover(3, 500);
@@ -618,7 +622,7 @@ static void travel(Session *s, TestStream *link) {
 }
 
 static void sea(Session *s) {
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     assert(frontier_open(s));
     World *w = &s->world;
     w->players[0] = hover(ROOM_W - 20, 650);
@@ -644,7 +648,7 @@ static void sea(Session *s) {
 // Hold the accepted completion tick fixed across multiple ring turns. Physics
 // keeps stepping and the pending bridge pier stays closed until catch-up.
 static void backlog(Session *s) {
-    assert(session_init_headless(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, true, ON_DEMAND, true));
     assert(frontier_open(s));
     World *w = &s->world;
     int x = 840, y = SURFACE_Y + 211;
@@ -664,7 +668,7 @@ static void backlog(Session *s) {
 }
 
 static void replay(Session *s) {
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     s->poll_map = true;
     assert(frontier_open(s));
     FILE *file = tmpfile();
@@ -688,11 +692,11 @@ static void replay(Session *s) {
     Input home = {-240, -120, RETURN_TO_SPAWN, 1, 3, HIDE_CURSOR};
     assert(session_input(s, 0, home) && session_record(s, file));
     assert(frontier_world(s, 1) == w);
-    Origin spawn = sim_spawn_center(0);
+    Origin spawn = sim_spawn_center(demo_textures(), 0);
     assert(x_at(w, 0) == spawn.x - PLAYER_W / 2);
     assert(y_at(w, 0) == spawn.y - PLAYER_H / 2);
     assert(w->players[0].flying && !w->players[0].vy);
-    assert(x_at(w, 1) == sim_spawn_center(1).x - PLAYER_W / 2);
+    assert(x_at(w, 1) == sim_spawn_center(demo_textures(), 1).x - PLAYER_W / 2);
     // A retried key press carries new movement without teleporting again.
     home.controls |= MOVE_UP;
     for (int i = 0; i < LOAD_TICKS + 2; ++i) {
@@ -702,7 +706,7 @@ static void replay(Session *s) {
     assert(session_finish(file));
     uint64_t digest = w->digest;
     session_close(s);
-    assert(session_init_headless(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, true, ON_DEMAND, true));
     rewind(file);
     assert(session_header(s, file, false));
     bool done = false;

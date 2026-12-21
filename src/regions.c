@@ -185,8 +185,8 @@ static Page *allocate(Regions *r, Position tile, uint64_t seed, bool room) {
         sim_commit(w, true);
         return p;
     }
-    sim_init_station(w, seed_xy(seed, key.x, key.y));
-    w->textures = r->textures;
+    if (!sim_init_station(w, seed_xy(seed, key.x, key.y), r->textures))
+        return NULL;
     for (int x = 0; x < STATION_W; ++x)
         sim_write(w, x, WALKWAY, ROCK);
     for (int x = 260; x < 380; ++x)
@@ -312,8 +312,9 @@ bool regions_demo(Session *s) {
             // The two guards meet at x=0. Drop a new beam across the
             // join and pour across a tile corner as the players converge.
             in = (Input){.radius = 3, .controls = (i % 2 ? WALK_LEFT : WALK_RIGHT) | HIDE_CURSOR};
-            if (!i && phase == APPROACH)
-                in = (Input){320, 12, SPAWN_BEAM, 13, s->controls[i].accepted + 1, in.controls};
+            if (!i && phase == APPROACH && prop_tool(s->world.textures, TOOL_FIRST_CUSTOM))
+                in = (Input){320,        12, TOOL_FIRST_CUSTOM, 13, s->controls[i].accepted + 1,
+                             in.controls};
             else if (i == 1 && phase < APPROACH + 32)
                 in = (Input){320, 58, POUR_WATER, 4, 0, in.controls};
         }
@@ -551,6 +552,7 @@ void regions_draw(const Session *s, Snapshot *v, int slot) {
     memset(v, 0, offsetof(Snapshot, cells));
     memset((uint8_t *)v + offsetof(Snapshot, players), 0, sizeof *v - offsetof(Snapshot, players));
     art_reset(&v->overlay.texel);
+    skin_reset(&v->overlay.skins);
     for (int row = 0; row < PAGE_ROWS; ++row) {
         int t = row * COLS;
         memset(v->cells[t], 0, PAGE_COLS * sizeof v->cells[t]);
@@ -588,7 +590,8 @@ void regions_draw(const Session *s, Snapshot *v, int slot) {
                 continue;
             int dest = y * COLS + x;
             memcpy(v->cells[dest], r->scratch_cells[t], TILE * TILE);
-            art_copy(&v->overlay.texel, dest, &r->scratch_overlay.texel, t);
+            skin_copy_tile(&v->overlay.texel, dest, &r->scratch_overlay.texel, t,
+                           &r->scratch_overlay.skins);
         }
     }
     for (int i = 0; i < PLAYERS; ++i) {

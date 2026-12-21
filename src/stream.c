@@ -1,5 +1,6 @@
 #include "stream.h"
 #include "player.h"
+#include "prop.h"
 
 #include <assert.h>
 #include <string.h>
@@ -18,6 +19,150 @@ enum {
 };
 _Static_assert(TILE == 64 && sizeof(Texel) == 4, "one mask bit per row and four byte planes");
 _Static_assert(HEADER + PLAYERS * ACTOR <= 256, "stream header allowance");
+
+void stream_manifest(StreamManifest *manifest, const TextureCatalog *catalog) {
+    *manifest = (StreamManifest){.presentation = texture_presentation(catalog)};
+    for (int role = 1; role <= TEXTURE_WORLD_LAST; ++role)
+        manifest->bindings[role] = texture_binding(catalog, role);
+    for (int key = TOOL_FIRST_CUSTOM; key <= TOOL_LAST_CUSTOM; ++key) {
+        const PropTool *binding = prop_binding(catalog, key);
+        if (!binding)
+            continue;
+        StreamTool *tool = &manifest->tools[key];
+        tool->count = binding->count;
+        tool->color = binding->color;
+        tool->position = binding->position;
+        tool->alternate = binding->alternate;
+        tool->allow_background = binding->variants[0].allow_background;
+        memcpy(tool->label, binding->label, sizeof tool->label);
+        for (int i = 0; i < tool->count; ++i) {
+            const PropDef *def = &binding->variants[i];
+            tool->variants[stream_variant(tool, i + 1)] =
+                (StreamVariant){.mask = def->mask ? def->mask->id : 0,
+                                .width = def->width,
+                                .height = def->height,
+                                .bottom = def->bottom,
+                                .background = def->background};
+        }
+    }
+}
+
+PropShape stream_shape(const StreamManifest *manifest, Input input, TextureId *mask) {
+    *mask = 0;
+    if (!frame_places_prop(input.tool))
+        return (PropShape){0};
+    const StreamTool *tool = &manifest->tools[input.tool];
+    const StreamVariant *v = &tool->variants[stream_variant(tool, input.radius)];
+    PropDef def = {.width = v->width,
+                   .height = v->height,
+                   .bottom = v->bottom,
+                   .background = v->background,
+                   .allow_background = tool->allow_background};
+    PropShape shape = rigid_tool_shape(input, &def);
+    shape.masked = v->mask != 0;
+    *mask = v->mask;
+    return shape;
+}
+
+size_t stream_manifest_write(const StreamManifest *manifest, uint8_t *data) {
+    for (int role = 1; role <= TEXTURE_WORLD_LAST; ++role)
+        frame_put(data + 2 * (role - 1), manifest->bindings[role], 2);
+    const Presentation *settings = &manifest->presentation;
+    uint8_t *options = data + 2 * TEXTURE_WORLD_LAST;
+    options[0] = settings->spray_w;
+    options[1] = settings->spray_h;
+    options[2] = settings->parallax_x;
+    options[3] = settings->parallax_y;
+    options[4] = settings->flash_hold;
+    uint8_t *count = options + STREAM_PRESENTATION_BYTES;
+    *count = 0;
+    uint8_t *p = count + 1;
+    for (int key = TOOL_FIRST_CUSTOM; key <= TOOL_LAST_CUSTOM; ++key) {
+        const StreamTool *tool = &manifest->tools[key];
+        if (!tool->count)
+            continue;
+        ++*count;
+        p[0] = key;
+        p[1] = tool->count;
+        p[2] = tool->position;
+        p[3] = tool->alternate;
+        p[4] = tool->allow_background;
+        frame_put(p + 5, tool->color, 3);
+        size_t n = strlen(tool->label);
+        p[8] = n;
+        memcpy(p + STREAM_TOOL_HEADER, tool->label, n);
+        p += STREAM_TOOL_HEADER + n;
+        for (int i = 1; i <= tool->count; ++i) {
+            const StreamVariant *v = &tool->variants[stream_variant(tool, i)];
+            p[0] = v->width;
+            p[1] = v->height;
+            p[2] = v->bottom | v->background << 1;
+            frame_put(p + 3, v->mask, 2);
+            p += STREAM_VARIANT_BYTES;
+        }
+    }
+    return p - data;
+}
+
+size_t stream_manifest_read(StreamManifest *manifest, const uint8_t *data, size_t size) {
+    size_t used = 2 * TEXTURE_WORLD_LAST + STREAM_PRESENTATION_BYTES + 1;
+    if (size < used)
+        return 0;
+    const uint8_t *options = data + 2 * TEXTURE_WORLD_LAST;
+    StreamManifest next = {
+        .presentation = {options[0], options[1], options[2], options[3], options[4]}};
+    if (!texture_valid_presentation(next.presentation))
+        return 0;
+    for (int role = 1; role <= TEXTURE_WORLD_LAST; ++role) {
+        next.bindings[role] = frame_get(data + 2 * (role - 1), 2);
+        if (texture_dynamic(next.bindings[role]))
+            return 0;
+    }
+    unsigned previous = 0;
+    for (unsigned count = data[used - 1]; count; --count) {
+        if (size - used < STREAM_TOOL_HEADER)
+            return 0;
+        const uint8_t *p = data + used;
+        unsigned key = p[0], variants = p[1], n = p[8];
+        if (key <= previous || !frame_places_prop(key) || !variants || variants > MAX_RADIUS ||
+            !n || n > STREAM_LABEL || p[4] > 1 ||
+            (p[3] && (!frame_places_prop(p[3]) || p[3] == key)) ||
+            STREAM_TOOL_HEADER + n + STREAM_VARIANT_BYTES * variants > size - used)
+            return 0;
+        StreamTool *tool = &next.tools[key];
+        tool->count = variants;
+        tool->position = p[2];
+        tool->alternate = p[3];
+        tool->allow_background = p[4];
+        tool->color = frame_get(p + 5, 3);
+        for (unsigned i = 0; i < n; ++i) {
+            uint8_t c = p[STREAM_TOOL_HEADER + i];
+            if (c < ' ' || c > '~')
+                return 0;
+            tool->label[i] = c;
+        }
+        used += STREAM_TOOL_HEADER + n;
+        for (unsigned i = 1; i <= variants; ++i) {
+            p = data + used;
+            StreamVariant *v = &tool->variants[stream_variant(tool, i)];
+            v->width = p[0];
+            v->height = p[1];
+            v->bottom = p[2] & 1;
+            v->background = p[2] & 2;
+            v->mask = frame_get(p + 3, 2);
+            if (p[2] > 3 || (v->background && tool->allow_background) || texture_dynamic(v->mask) ||
+                !rigid_valid_prop(&(PropDef){.width = v->width, .height = v->height}))
+                return 0;
+            used += STREAM_VARIANT_BYTES;
+        }
+        previous = key;
+    }
+    for (int key = TOOL_FIRST_CUSTOM; key <= TOOL_LAST_CUSTOM; ++key)
+        if (next.tools[key].alternate && !next.tools[next.tools[key].alternate].count)
+            return 0;
+    *manifest = next;
+    return used;
+}
 
 static TileRect area(const StreamView *base, const Player *player, int width, int tiles) {
     if (base->station)
@@ -124,6 +269,9 @@ static void predict_cells(uint8_t *cells, uint64_t ticks) {
     }
 }
 
+enum { SKIN_UPDATES = 128 }; // High bit of the actor mask.
+_Static_assert(PLAYERS < 8, "actor mask leaves room for the skin update flag");
+
 static void release_image(StreamDemand *demand, TextureId id, unsigned count) {
     assert(demand->references[id] >= count);
     demand->references[id] -= count;
@@ -143,9 +291,12 @@ static void add_image(StreamDemand *demand, TextureId id, unsigned count) {
 
 // Tiles crossing a cache boundary often contain long spans of the same
 // image or inline ink. Move each run at once. A NULL destination evicts it.
-static void move_art(const StreamTile *tile, WorkSet rows, StreamDemand *from, StreamDemand *to) {
+static WorkSet move_art(StreamTile *tile, WorkSet rows, StreamDemand *from, StreamDemand *to,
+                        const SkinCache *freeze) {
+    WorkSet retained = 0;
     while (rows) {
-        const Texel *row = tile->texels + work_pop(&rows) * TILE;
+        unsigned y = work_pop(&rows);
+        Texel *row = tile->texels + y * TILE;
         for (int start = 0, end; start < TILE; start = end) {
             TextureId id = texture_id(row[start]);
             end = start + 1;
@@ -153,11 +304,21 @@ static void move_art(const StreamTile *tile, WorkSet rows, StreamDemand *from, S
                 ++end;
             if (id) {
                 release_image(from, id, end - start);
-                if (to)
+                if (freeze && texture_dynamic(id)) {
+                    for (int x = start; x < end; ++x) {
+                        uint8_t ink = skin_resolve(freeze, NULL, row[x]);
+                        row[x] = ink ? ink : BARE_INK;
+                    }
+                } else if (to) {
                     add_image(to, id, end - start);
+                    work_add(&retained, y);
+                }
             }
         }
     }
+    if (freeze)
+        tile->has_skin = false;
+    return retained;
 }
 
 static bool same_area(TileRect a, TileRect b) {
@@ -183,13 +344,17 @@ static void move_cache(StreamSender *sender, TileRect live, TileRect cached, boo
             WorkSet rows = sender->image_rows[index];
             if (!rows)
                 continue;
-            const StreamTile *tile = &sender->view.tiles[index];
+            StreamTile *tile = &sender->view.tiles[index];
             bool was_live = stream_contains(old->live, x, y);
             StreamDemand *from = was_live ? &sender->live : &sender->prefetch;
             if (!stream_contains(cached, x, y))
-                move_art(tile, rows, from, NULL);
-            else if (was_live != stream_contains(live, x, y))
-                move_art(tile, rows, from, was_live ? &sender->prefetch : &sender->live);
+                move_art(tile, rows, from, NULL, NULL);
+            else if (was_live != stream_contains(live, x, y)) {
+                // Both endpoints detach sleeping pixels before reusing an alias.
+                StreamDemand *to = was_live ? &sender->prefetch : &sender->live;
+                const SkinCache *freeze = was_live && tile->has_skin ? &sender->view.skins : NULL;
+                sender->image_rows[index] = move_art(tile, rows, from, to, freeze);
+            }
         }
 }
 
@@ -197,18 +362,19 @@ static void move_cache(StreamSender *sender, TileRect live, TileRect cached, boo
 // and four byte planes across the selected rows, low byte first. Compare against this
 // peer's actual baseline, including when a sleeping tile becomes live again.
 static size_t write_art(StreamTile *old, const ArtGrid *grid, int t, uint8_t *flags, uint8_t *out,
-                        StreamDemand *demand, WorkSet *image_rows) {
+                        StreamDemand *demand, WorkSet *image_rows, const Texel *frozen) {
     unsigned slot = grid->slot[t];
     if (slot <= LOADING_INK) {
         if (old->art != slot) {
             *flags |= ART_CHANGED | (slot ? ART_LOADING : ART_PLAIN);
-            move_art(old, *image_rows, demand, NULL);
+            move_art(old, *image_rows, demand, NULL, NULL);
+            old->has_skin = false;
             *image_rows = 0;
             old->art = slot;
         }
         return 0;
     }
-    const Texel *art = art_read(grid, t);
+    const Texel *art = frozen ? frozen : art_read(grid, t);
     const Texel *base = old->art == ART_MIXED ? old->texels : grid->pages[old->art];
     if (!memcmp(base, art, sizeof(ArtTile)))
         return 0;
@@ -236,8 +402,10 @@ static size_t write_art(StreamTile *old, const ArtGrid *grid, int t, uint8_t *fl
                 TextureId before = texture_id(base[start + x]), after = texture_id(art[start + x]);
                 if (before)
                     release_image(demand, before, 1);
-                if (after)
+                if (after) {
                     add_image(demand, after, 1);
+                    old->has_skin |= texture_dynamic(after);
+                }
             }
         }
         if (texture_id(combined))
@@ -255,7 +423,7 @@ static size_t write_art(StreamTile *old, const ArtGrid *grid, int t, uint8_t *fl
 // Only changed planes occupy space before compression. XOR keeps unchanged
 // pixels zero even when the underlying texture or terrain is noisy.
 static size_t write_tile(StreamTile *old, const Snapshot *v, int t, uint8_t *out, uint64_t ticks,
-                         StreamDemand *demand, WorkSet *image_rows) {
+                         StreamDemand *demand, WorkSet *image_rows, const Texel *frozen) {
     *out = 0;
     size_t n = 1;
     if (memcmp(old->cells, v->cells[t], PIXELS)) {
@@ -265,7 +433,7 @@ static size_t write_tile(StreamTile *old, const Snapshot *v, int t, uint8_t *out
             out[n++] = old->cells[j] ^ v->cells[t][j];
         memcpy(old->cells, v->cells[t], PIXELS);
     }
-    n += write_art(old, &v->overlay.texel, t, out, out + n, demand, image_rows);
+    n += write_art(old, &v->overlay.texel, t, out, out + n, demand, image_rows, frozen);
     const uint64_t *masks[] = {v->overlay.pickable, v->overlay.airborne, v->overlay.foreground,
                                v->overlay.background};
     uint64_t *prior[] = {old->pickable, old->airborne, old->foreground, old->background};
@@ -280,6 +448,44 @@ static size_t write_tile(StreamTile *old, const Snapshot *v, int t, uint8_t *out
         n += MASK;
     }
     return n;
+}
+
+// The view and its dictionary share one ordered channel and one baseline
+// tick. A version replaces its predecessor atomically. Length zero retires
+// the alias. An image outside this peer's live tiles incurs no wire cost.
+static void replace_skin(StreamView *view, unsigned i, const uint8_t *pixels, unsigned length) {
+    SkinCache *cache = &view->skins;
+    if (cache->length[i])
+        --cache->count;
+    cache->length[i] = length;
+    if (length) {
+        memcpy(cache->pixels[i], pixels, length);
+        ++cache->count;
+    }
+    ++view->versions[i];
+}
+
+static size_t write_skins(StreamSender *base, const SkinCache *next, uint8_t *out) {
+    StreamView *view = &base->view;
+    const SkinCache *old = &view->skins;
+    if (!next->count && !old->count)
+        return 0;
+    size_t used = 0;
+    for (unsigned i = 0; i < TEXTURE_DYNAMIC_COUNT; ++i) {
+        unsigned n = base->live.references[TEXTURE_DYNAMIC_FIRST + i] ? next->length[i] : 0;
+        if (n == old->length[i] && (!n || !memcmp(old->pixels[i], next->pixels[i], n)))
+            continue;
+        replace_skin(view, i, next->pixels[i], n);
+        out[used] = i;
+        frame_put(out + used + 1, view->versions[i], 4);
+        frame_put(out + used + 5, n, 2);
+        memcpy(out + used + 7, next->pixels[i], n);
+        used += 7 + n;
+    }
+    if (!used)
+        return 0;
+    frame_put(out + used, used, 4);
+    return used + 4;
 }
 
 size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t accepted,
@@ -311,6 +517,7 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
     if (moved)
         s->cached = (TileRect){0};
     s->origin = view->origin;
+    ArtTile frozen;
     for (int y = cached.top; y < cached.bottom; ++y)
         for (int x = cached.left; x < cached.right; ++x) {
             int index = stream_index(x, y);
@@ -321,10 +528,20 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
                 base->image_rows[index] = 0;
             } else if (!active)
                 continue; // Sleeping cache entries retain their exact old baseline.
-            used +=
-                write_tile(old, view, y * COLS + x, data + used, view->frame.tick - s->frame.tick,
-                           active ? &base->live : &base->prefetch, &base->image_rows[index]);
+            int t = y * COLS + x;
+            bool freeze =
+                !active && view->overlay.skins.count && view->overlay.texel.slot[t] > LOADING_INK;
+            if (freeze)
+                skin_bake(&view->overlay.skins, frozen, art_read(&view->overlay.texel, t));
+            used += write_tile(old, view, t, data + used, view->frame.tick - s->frame.tick,
+                               active ? &base->live : &base->prefetch, &base->image_rows[index],
+                               freeze ? frozen : NULL);
         }
+    size_t skin_bytes = write_skins(base, &view->overlay.skins, data + used);
+    if (skin_bytes) {
+        data[HEADER - 1] |= SKIN_UPDATES;
+        used += skin_bytes;
+    }
     s->frame.tick = view->frame.tick;
     memcpy(s->widths, widths, sizeof widths);
     s->live = live;
@@ -342,7 +559,8 @@ static uint16_t art_half(const uint8_t *data, unsigned plane) {
 
 // A new tile has a zero baseline even if its ring slot still contains art.
 // Image references may precede their downloads. Inline ink is fully known.
-static bool valid_art(const StreamTile *prior, const uint8_t *data, WorkSet rows) {
+static bool valid_art(const StreamTile *prior, const uint8_t *data, WorkSet rows,
+                      const uint16_t *length, bool *has_skin) {
     unsigned plane = work_count(rows) * TILE;
     const Texel *mixed = prior && prior->art == ART_MIXED ? prior->texels : NULL;
     Texel fill = prior ? prior->art : 0;
@@ -350,12 +568,18 @@ static bool valid_art(const StreamTile *prior, const uint8_t *data, WorkSet rows
         int start = work_pop(&rows) * TILE;
         for (int x = 0; x < TILE; ++x) {
             Texel base = mixed ? mixed[start + x] : fill;
-            // Only a zero ID after XOR denotes inline ink.
-            if (texture_id(base) != art_half(data + 2 * plane + x, plane))
-                continue;
-            Texel ink = (uint16_t)base ^ art_half(data + x, plane);
-            if (ink > ARROW_LAST_INK && !texture_is_paint(ink & ~OVERLAY_INK))
-                return false;
+            TextureId id = texture_id(base) ^ art_half(data + 2 * plane + x, plane);
+            if (!id) {
+                Texel ink = (uint16_t)base ^ art_half(data + x, plane);
+                if (ink > ARROW_LAST_INK && ink != BARE_INK && ink != BARE_ROCK_INK &&
+                    !texture_is_paint(ink & ~OVERLAY_INK))
+                    return false;
+            } else if (texture_dynamic(id)) {
+                unsigned offset = (uint16_t)base ^ art_half(data + x, plane);
+                if (!length || offset >= length[id - TEXTURE_DYNAMIC_FIRST])
+                    return false;
+                *has_skin = true;
+            }
         }
         data += TILE;
     }
@@ -371,6 +595,7 @@ static void apply_tile(StreamTile *tile, const uint8_t *data, uint64_t ticks) {
     }
     if (flags & ART_UNIFORM) {
         tile->art = (flags & ART_LOADING) ? LOADING_INK : 0;
+        tile->has_skin = false;
     } else if (flags & ART_CHANGED) {
         WorkSet rows = frame_get(data, 8);
         data += 8;
@@ -396,6 +621,50 @@ static void apply_tile(StreamTile *tile, const uint8_t *data, uint64_t ticks) {
                 masks[i][j] ^= frame_get(data, 8);
 }
 
+typedef struct {
+    uint16_t length[TEXTURE_DYNAMIC_COUNT];
+    const uint8_t *pixels[TEXTURE_DYNAMIC_COUNT];
+    bool shrank;
+} SkinChanges;
+
+// Stage pointers into the packet until every tile and record validates.
+static bool read_skins(SkinChanges *changes, const StreamView *base, const uint8_t *data,
+                       size_t n) {
+    int last = -1;
+    while (n) {
+        if (n < 7)
+            return false;
+        int i = data[0];
+        unsigned size = frame_get(data + 5, 2);
+        if (i <= last || i >= TEXTURE_DYNAMIC_COUNT || size > SKIN_PIXELS || size > n - 7 ||
+            frame_get(data + 1, 4) != base->versions[i] + 1u || (!size && !base->skins.length[i]))
+            return false;
+        for (unsigned j = 0; j < size; ++j)
+            if (data[7 + j] && !texture_is_paint(data[7 + j]))
+                return false;
+        changes->shrank |= size < changes->length[i];
+        changes->length[i] = size;
+        changes->pixels[i] = data + 7;
+        data += 7 + size;
+        n -= 7 + size;
+        last = i;
+    }
+    return last >= 0;
+}
+
+// A shorter replacement must also cover offsets in unchanged live rows.
+static bool retained_art(const StreamTile *tile, WorkSet rows, const uint16_t *length) {
+    while (rows) {
+        const Texel *row = tile->texels + work_pop(&rows) * TILE;
+        for (int i = 0; i < TILE; ++i) {
+            TextureId id = texture_id(row[i]);
+            if (texture_dynamic(id) && (uint16_t)row[i] >= length[id - TEXTURE_DYNAMIC_FIRST])
+                return false;
+        }
+    }
+    return true;
+}
+
 bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t *data,
                  size_t size) {
     StreamState *s = &base->state;
@@ -413,7 +682,21 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
     bool moved = s->origin.x != next.origin.x || s->origin.y != next.origin.y;
     if (moved)
         prior = (TileRect){0};
-    unsigned mask = data[HEADER - 1];
+    unsigned mask = data[HEADER - 1] & ~SKIN_UPDATES;
+    bool skins = data[HEADER - 1] & SKIN_UPDATES;
+    SkinChanges changes;
+    const uint16_t *length = base->skins.length;
+    if (skins) {
+        size_t bytes = frame_get(data + size - 4, 4);
+        if (size < HEADER + 4 || bytes > size - HEADER - 4)
+            return false;
+        size -= bytes + 4;
+        changes = (SkinChanges){0};
+        memcpy(changes.length, length, sizeof changes.length);
+        if (!read_skins(&changes, base, data + size, bytes))
+            return false;
+        length = changes.length;
+    }
     if (mask >= 1u << PLAYERS || !(mask & (1u << slot)) ||
         (s->cached.right && next.frame.tick <= s->frame.tick) ||
         (limits.stop && next.frame.tick > limits.stop) || next.accepted > next.sample ||
@@ -432,6 +715,7 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
     next.live = area(base, &next.players[slot], next.widths[slot], STREAM_MARGIN);
     next.cached = area(base, &next.players[slot], next.widths[slot], STREAM_MARGIN + 1);
     const uint8_t *updates[STREAM_TILES] = {0};
+    bool has_skin[STREAM_TILES] = {0};
     for (int y = next.cached.top; y < next.cached.bottom; ++y)
         for (int x = next.cached.left; x < next.cached.right; ++x) {
             bool cached = stream_contains(prior, x, y);
@@ -442,6 +726,7 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
             int index = stream_index(x, y);
             updates[index] = data + used;
             unsigned flags = data[used++];
+            WorkSet retained = UINT64_MAX;
             if (flags & 1)
                 used += PIXELS;
             if (flags & ART_UNIFORM) {
@@ -451,12 +736,17 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
                 if (used + 8 > size)
                     return false;
                 WorkSet rows = frame_get(data + used, 8);
+                retained = ~rows;
                 size_t bytes = work_count(rows) * ART_ROW;
                 if (!rows || used + 8 + bytes > size ||
-                    !valid_art(cached ? &base->tiles[index] : NULL, data + used + 8, rows))
+                    !valid_art(cached ? &base->tiles[index] : NULL, data + used + 8, rows,
+                               stream_contains(next.live, x, y) ? length : NULL, &has_skin[index]))
                     return false;
                 used += 8 + bytes;
             }
+            if (skins && changes.shrank && cached && !(flags & ART_UNIFORM) &&
+                base->tiles[index].has_skin && !retained_art(&base->tiles[index], retained, length))
+                return false;
             used += work_count((flags & 63) >> 2) * MASK;
             if (used > size)
                 return false;
@@ -466,13 +756,23 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
     for (int y = next.cached.top; y < next.cached.bottom; ++y)
         for (int x = next.cached.left; x < next.cached.right; ++x) {
             int index = stream_index(x, y);
-            if (!updates[index])
-                continue;
             StreamTile *tile = &base->tiles[index];
+            if (!updates[index]) {
+                if (tile->has_skin) {
+                    skin_bake(&base->skins, tile->texels, tile->texels);
+                    tile->has_skin = false;
+                }
+                continue;
+            }
             if (!stream_contains(prior, x, y))
                 memset(tile, 0, offsetof(StreamTile, texels));
+            tile->has_skin |= has_skin[index];
             apply_tile(tile, updates[index], next.frame.tick - s->frame.tick);
         }
+    if (skins)
+        for (unsigned i = 0; i < TEXTURE_DYNAMIC_COUNT; ++i)
+            if (changes.pixels[i])
+                replace_skin(base, i, changes.pixels[i], changes.length[i]);
     *s = next;
     return true;
 }

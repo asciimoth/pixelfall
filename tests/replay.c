@@ -1,3 +1,4 @@
+#include "demo.h"
 #include "session.h"
 #include "frontier.h"
 
@@ -18,7 +19,7 @@ static void flip_byte(FILE *file, long offset) {
 
 static void record_boundaries(Session *s) {
     FILE *file = tmpfile();
-    assert(file && session_init_headless(s, ROOM_SEED));
+    assert(file && demo_room(s, ROOM_SEED, true, ON_DEMAND, true));
     assert(session_header(s, file, true));
     long first = ftell(file);
     assert(first > 0 && session_record(s, file));
@@ -63,7 +64,7 @@ static void record_boundaries(Session *s) {
 // one of those replies to the next frame must still fail verification.
 static void completion_tick(Session *s) {
     FILE *file = tmpfile();
-    assert(file && session_init_room(s, ROOM_SEED, true, SLOW_CHUNKS, true));
+    assert(file && demo_room(s, ROOM_SEED, true, SLOW_CHUNKS, true));
     assert(frontier_open(s) && session_header(s, file, true));
     for (int i = 0; i < 3; ++i) {
         assert(session_input(s, 0, (Input){.radius = 1}));
@@ -111,7 +112,8 @@ static void completion_tick(Session *s) {
 static bool check_demo(Session *s, FILE *file) {
     uint32_t actions[PLAYERS] = {0};
     // Inspect sealed world inputs, including actions outside the host's view.
-    assert(session_init_headless(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, true, ON_DEMAND, true));
+    s->world.textures = demo_textures();
     if (!session_header(s, file, false))
         return false;
     for (;;) {
@@ -159,7 +161,7 @@ int main(int argc, char **argv) {
     assert(file && s);
     record_boundaries(s);
     completion_tick(s);
-    assert(session_init(s, 72));
+    assert(demo_room(s, 72, false, ON_DEMAND, true));
     assert(session_header(s, file, true));
     for (int i = 0; i < ticks; ++i) {
         // Include a pending oil reaction and flight in both playback schedules.
@@ -224,7 +226,7 @@ int main(int argc, char **argv) {
     assert(result != EOF);
     rewind(file);
     session_close(s);
-    assert(session_init(s, 72));
+    assert(demo_room(s, 72, false, ON_DEMAND, true));
     assert(!session_load(s, file, &done));
     // Reject an oversized frame before reading its payload into the record.
     rewind(file);

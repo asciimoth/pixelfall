@@ -35,29 +35,26 @@ typedef enum {
     DIG,
     JUMP,
     TOGGLE_FLIGHT,
-    SPAWN_BEAM,
-    SPAWN_BOX,
     GRAB,
     TOSS,
     DRAG,
-    SPAWN_BOAT,
     KICK,
-    SPAWN_BARREL,
     SPRAY,
     PAINT,
     PAINT_END,
     POUR_BLOOD,
-    SPAWN_FIR,
     RETURN_TO_SPAWN,
-    SPAWN_BOMB,
     SHOOT_ARROW,
     SHOOT_FIRE_ARROW,
-    DESPAWN // Host-only frame event. All other input fields must be zero.
+    DESPAWN, // Host-only frame event. All other input fields must be zero.
+    TOOL_FIRST_CUSTOM = 64,
+    TOOL_LAST_CUSTOM = 95
 } Tool;
 
+// A numbered placement chooses a definition published at startup.
+
 static inline bool frame_places_prop(Tool tool) {
-    return tool == SPAWN_BEAM || tool == SPAWN_BOX || tool == SPAWN_BOAT || tool == SPAWN_BARREL ||
-           tool == SPAWN_FIR || tool == SPAWN_BOMB;
+    return tool >= TOOL_FIRST_CUSTOM && tool <= TOOL_LAST_CUSTOM;
 }
 
 enum {

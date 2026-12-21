@@ -1,9 +1,10 @@
 #ifndef PIXELFALL_GAME_H
 #define PIXELFALL_GAME_H
 
-#include "texture.h"
+#include "prop.h"
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 
 enum { GAME_NAME_MAX = 255 };
 
@@ -19,9 +20,12 @@ typedef struct {
     uint64_t seed;
 
     struct lua_State *lua;
+    struct GameMap *map;
+    struct GameAssets *assets;
+    bool frozen;
     const char *directory;
     GameRole role;
-    int root;                 // Open game directory for asset reads, including during finalization.
+    int root;                 // Open through worker shutdown and Lua finalization.
     TextureCatalog *textures; // Owned until game_close. Clients receive images from the host.
     uint8_t *image_buffer;    // Reusable native RGBA scratch, allocated on first PNG read.
     TextureSet wanted;        // Client pulls. Requests can precede transport startup.
@@ -31,6 +35,14 @@ typedef struct {
     GameSetTitle set_title;
     void *window;
 } Game;
+
+// Borrow from a live asset handle on this stack. NULL for invalid or released handles.
+const Texture *game_texture_handle(struct lua_State *L, int index);
+const PropDef *game_prop_handle(struct lua_State *L, int index);
+
+// Read a regular file beneath the game root without following links.
+// Close with fclose. Failure returns NULL and sets errno.
+FILE *game_open_file(int root, const char *path);
 
 // Run a trusted directory's init.lua once, then its optional on_role callback.
 // Start with a zeroed Game. Keep it at a stable address and directory alive

@@ -1,7 +1,9 @@
+#include "../tests/demo.h"
 #include "session.h"
 #include "game.h"
 
 #include <inttypes.h>
+#include <lauxlib.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -90,7 +92,9 @@ static void run(Session *s, Session *peer, const TextureCatalog *textures, Scene
             const size_t images[] = {0, PLAYERS, 0};
             Input spawn = session_view(s, UINT64_MAX)->frame.slots[0];
             spawn.tool = SPAWN_BARREL;
-            PropRect bounds = rigid_shape(spawn).bounds;
+            PropRect bounds =
+                rigid_tool_shape(spawn, prop_tool_variant(textures, spawn.tool, spawn.radius))
+                    .bounds;
             if (rigid_texture_bytes(&s->world) != images[t % 3] * bounds.width * bounds.height)
                 exit(EXIT_FAILURE);
         }
@@ -140,7 +144,7 @@ static void flashes(Session *s, const TextureCatalog *textures) {
     for (int i = 0; i < PLAYERS; ++i)
         if (!rigid_spawn(&s->world, (Input){64 + 128 * i, 122, SPAWN_BOMB, 1, 1, 0}))
             exit(EXIT_FAILURE);
-    for (int i = 1; i < BOMB_TICKS; ++i)
+    for (int i = 1; i < prop_tool(textures, SPAWN_BOMB)->fuse; ++i)
         if (!session_seal(s))
             exit(EXIT_FAILURE);
     if (rigid_stats(&s->world).bodies != PLAYERS)
@@ -166,6 +170,33 @@ static void flashes(Session *s, const TextureCatalog *textures) {
     session_close(s);
 }
 
+// Exercise both free-list reuse and payload ownership past the 16-bit range.
+// Reuse the Lua input string so timing excludes procedural pixel generation.
+static bool churn(Game *game) {
+    enum { PAIRS = 100000 };
+    const char code[] = "local count = ...\n"
+                        "local pixels = game.random_grid('42', 0, 0, 32, 32, 'gJ\\0\\0')\n"
+                        "for i=1,count do\n"
+                        "  local image = game.image(pixels,32,32)\n"
+                        "  local prop = game.prop{image=image,mask=image}\n"
+                        "  image:release() prop:release()\n"
+                        "end";
+    size_t before = texture_count(game->textures);
+    lua_State *L = game->lua;
+    if (luaL_loadstring(L, code))
+        return false;
+    lua_pushinteger(L, PAIRS);
+    clock_t start = clock();
+    if (lua_pcall(L, 1, 0, 0)) {
+        fprintf(stderr, "Asset benchmark failed: %s\n", lua_tostring(L, -1));
+        return false;
+    }
+    double elapsed = (clock() - start) * 1e6 / CLOCKS_PER_SEC;
+    printf("%d anonymous 32x32 image and prop pairs, %.3f CPU us/pair, %zu shared images\n", PAIRS,
+           elapsed / PAIRS, texture_count(game->textures));
+    return texture_count(game->textures) == before;
+}
+
 int main(void) {
     Game game = {0};
     if (!game_load("demo", GAME_HOST, &game))
@@ -187,7 +218,9 @@ int main(void) {
     run(s, peer, game.textures, CLEARED, "after cuts");
     run(s, peer, game.textures, CYCLES, "spawn cycles");
     flashes(s, game.textures);
+    bool ok = churn(&game);
     game_close(&game);
     free(peer);
     free(s);
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

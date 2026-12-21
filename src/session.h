@@ -54,13 +54,27 @@ typedef struct {
     bool departing;
 } Control;
 
+// Explicit game-owned bytes and undelivered events. Opaque Lua VM objects
+// never cross a checkpoint boundary. Only attached games allocate this state.
+enum { SCRIPT_BYTES = 65536 };
+typedef struct {
+    RigidEvents events;
+    uint32_t size;
+    uint8_t bytes[SCRIPT_BYTES];
+} ScriptState;
+
 // Heap allocate.
 // Only verified snapshots are published, including the initial tick.
 typedef struct {
     struct Frontier *frontier;
     struct Regions *regions;
     bool headless;
+    bool beam;     // The replay fixture is independent of map-generated rigid bodies.
     bool poll_map; // Live signed worlds keep stepping if the map worker falls behind.
+    // Optional deterministic host commands, emitted once before stepping the grids.
+    bool (*script)(void *context, World *const grids[], int count, RigidStore *cold, uint64_t tick);
+    void *script_context;
+    ScriptState *script_state;
     World world;
     Snapshot views[DELAY + 1];
     TileSet pending[DELAY + 1];
@@ -77,6 +91,8 @@ void session_capture(const World *world, Snapshot *view, const Snapshot *previou
 // Release workers, solvers, grids and sleeping chunks before resetting or freeing s.
 void session_close(Session *s);
 // Initialization defaults to ON_DEMAND. False on worker startup failure.
+bool session_init_assets(Session *s, uint64_t seed, bool headless, LoadMode mode, bool hash_state,
+                         const TextureCatalog *textures);
 bool session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode, bool hash_state);
 bool session_init(Session *s, uint64_t seed);
 // Skip image publication for local simulation and replay. Only the frame is available.
@@ -150,6 +166,8 @@ Camera session_camera(const Snapshot *view, int slot);
 
 // Caller owns the stream. Pass write=true for capture, false for playback.
 // Header requires a fresh session. End a capture with session_finish.
+// Inspect a seekable replay before initializing seed-dependent game assets.
+bool session_read_seed(FILE *file, uint64_t *seed);
 bool session_header(Session *s, FILE *file, bool write);
 // Advance one live tick and write it to an open recording. Requires state hashing.
 // A write failure returns false after the live tick has been applied and published.

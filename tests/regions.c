@@ -1,3 +1,4 @@
+#include "demo.h"
 #include "stream_check.h"
 #include "regions.h"
 
@@ -9,7 +10,7 @@
 static Session *open_route(Route route) {
     Session *s = malloc(sizeof *s);
     assert(s);
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     assert(regions_open(s, route));
     return s;
 }

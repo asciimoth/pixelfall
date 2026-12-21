@@ -1,17 +1,74 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "game.h"
+#include "game_assets.h"
+#include "game_map.h"
 #include "game_helpers.h"
 #include "log.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <lauxlib.h>
 #include <lualib.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+// Walk from the pinned root without following links, including at intermediate
+// directories. Opening each component relative to its parent avoids a separate
+// path validation pass that can race with filesystem changes.
+static int open_relative(int root, const char *path) {
+    int dir = root;
+    for (;;) {
+        size_t n = strcspn(path, "/");
+        char part[NAME_MAX + 1];
+        if (!n || n > NAME_MAX || (n == 2 && !memcmp(path, "..", 2))) {
+            if (dir != root)
+                close(dir);
+            errno = EINVAL;
+            return -1;
+        }
+        memcpy(part, path, n);
+        part[n] = 0;
+        int flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (path[n] ? O_DIRECTORY : O_NONBLOCK);
+        int fd = openat(dir, part, flags);
+        int error = errno;
+        if (dir != root)
+            close(dir);
+        if (fd < 0) {
+            errno = error;
+            return -1;
+        }
+        if (!path[n])
+            return fd;
+        dir = fd;
+        path += n + 1;
+    }
+}
+
+FILE *game_open_file(int root, const char *path) {
+    int fd = open_relative(root, path);
+    if (fd < 0)
+        return NULL;
+    struct stat st;
+    int error;
+    if (fstat(fd, &st)) {
+        error = errno;
+    } else if (!S_ISREG(st.st_mode)) {
+        error = EINVAL;
+    } else {
+        FILE *file = fdopen(fd, "rb");
+        if (file)
+            return file;
+        error = errno;
+    }
+    close(fd);
+    errno = error;
+    return NULL;
+}
 
 enum { LOG_DEPTH = 8 };
 typedef struct {
@@ -174,7 +231,10 @@ static int set_setting(lua_State *L) {
         // The required name is copied only after on_role finishes.
         if (*game->name)
             return luaL_error(L, "game.%s is read-only after startup", key);
-    } else if (!strcmp(key, "on_role") || !strcmp(key, "on_world") || !strcmp(key, "on_window")) {
+    } else if (!strcmp(key, "on_role") || !strcmp(key, "on_world") || !strcmp(key, "on_window") ||
+               !strcmp(key, "on_tick") || !strcmp(key, "on_prop")) {
+        if (game->frozen && (!strcmp(key, "on_tick") || !strcmp(key, "on_prop")))
+            return luaL_error(L, "gameplay callbacks are frozen");
         if (!lua_isnil(L, 3) && !lua_isfunction(L, 3))
             return luaL_error(L, "game.%s must be a function or nil", key);
     } else {
@@ -204,6 +264,8 @@ static int run_init(lua_State *L) {
     lua_pushcfunction(L, game_log);
     lua_setfield(L, settings, "log");
     game_helpers_register(L, game);
+    game_assets_register(L, game);
+    game_map_register(L, game);
 
     lua_newtable(L);
     lua_newtable(L);
@@ -256,14 +318,21 @@ static int run_init(lua_State *L) {
     return 0;
 }
 
+typedef struct {
+    Game *game;
+    uint64_t seed;
+} WorldStart;
+
 static int run_world(lua_State *L) {
-    const uint64_t *seed = lua_touserdata(L, 1);
+    WorldStart *start = lua_touserdata(L, 1);
     lua_getglobal(L, "game");
     lua_getfield(L, -1, "on_world");
     if (!lua_isnil(L, -1)) {
-        game_helpers_push_seed(L, *seed);
+        game_helpers_push_seed(L, start->seed);
         lua_call(L, 1, 0);
     }
+    if (!game_assets_freeze(start->game))
+        return luaL_error(L, "cannot freeze world settings");
     return 0;
 }
 
@@ -275,7 +344,7 @@ static int run_window(lua_State *L) {
     return 0;
 }
 
-// Keep relative paths local to the game during each Lua call. Restore the
+// Keep relative paths local to the game during setup callbacks. Restore the
 // launch directory before the application opens a recording or replay.
 static int enter_directory(const Game *game) {
     int cwd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -345,7 +414,8 @@ bool game_load(const char *directory, GameRole role, Game *game) {
 }
 
 bool game_start_world(Game *game, uint64_t seed) {
-    return game->role == GAME_HOST && run_callback(game, run_world, &seed);
+    WorldStart start = {game, seed};
+    return game->role == GAME_HOST && !game->frozen && run_callback(game, run_world, &start);
 }
 
 bool game_bind_window(Game *game, GameSetTitle set_title, void *window) {
@@ -362,6 +432,8 @@ void game_close(Game *game) {
         lua_close(game->lua);
         if (cwd >= 0)
             restore_directory(cwd);
+        game_map_close(game);
+        game_assets_close(game);
         free(game->image_buffer);
         texture_destroy(game->textures);
         close(game->root);

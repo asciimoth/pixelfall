@@ -540,9 +540,8 @@ static void sinking_sheet(World *w) {
 }
 
 static void spray_walls(World *w, World *plain) {
-    sim_init(w, 1);
-    sim_init(plain, 1);
-    w->textures = demo_textures();
+    demo_world(w, 1);
+    demo_world(plain, 1);
     // Cover a house window, the room corner, the gate, water and air.
     Frame painted = {1,
                      {{587, SURFACE_Y + 298, SPRAY, 1, 1, 0},
@@ -574,8 +573,8 @@ static void spray_walls(World *w, World *plain) {
 }
 
 static void paint_walls(World *w, World *plain) {
-    sim_init(w, 1);
-    sim_init(plain, 1);
+    demo_world(w, 1);
+    demo_world(plain, 1);
     // Cross a tile seam, start again without an idle tick, then drag to a room corner.
     const Input points[] = {{50, ROOM_H - 44, PAINT, 2, 1, 0},
                             {80, ROOM_H - 44, PAINT, 2, 0, 0},
@@ -628,18 +627,18 @@ static void stroke_edges(World *w) {
 }
 
 static void wooden_house(World *w, World *plain) {
-    sim_init(w, 3);
-    sim_init(plain, 3);
+    demo_world(w, 3);
+    demo_world(plain, 3);
     art_reset(&plain->wall);
     for (int y = SURFACE_Y + 267; y < SURFACE_Y + 315; ++y)
         for (int x = 578; x < 578 + HOUSE_W; ++x) {
             Texel ref = art_read(&w->wall, sim_tile(x, y))[sim_index(x, y)];
-            assert(!ref || texture_id(ref) == TEXTURE_HOUSE);
+            assert(!texture_id(ref));
             uint8_t texel = texture_resolve(demo_textures(), ref);
             assert(texel ==
-                   texture_resolve(
-                       demo_textures(),
-                       texture_ref(TEXTURE_HOUSE, (y - SURFACE_Y - 267) * HOUSE_W + x - 578)));
+                   texture_resolve(demo_textures(),
+                                   texture_ref(demo_id(TEXTURE_HOUSE),
+                                               (y - SURFACE_Y - 267) * HOUSE_W + x - 578)));
             assert(CELL(w, x, y) == (texel ? WOOD : AIR));
             assert(!texel || texture_color(texel));
         }
@@ -730,6 +729,8 @@ static void wood_spread_seams(World *w, World *full) {
 }
 
 int main(void) {
+    // Validate the shared game fixture before the long full-scan comparisons.
+    assert(demo_textures());
     World *w = calloc(1, sizeof *w), *other = malloc(sizeof *other);
     assert(w && other);
     row_masks(w, other);
@@ -799,7 +800,7 @@ int main(void) {
     CELL(w, 0, 0) = 255;
     assert(!sim_restore(w, 0, 0));
 
-    sim_init(w, 1);
+    demo_world(w, 1);
     Frame edits = {1, {{64, 64, BUILD_ROCK, 2, 0, 0}, {64, 64, POUR_WATER, 2, 0, 0}}};
     edits.slots[PLAYERS - 1] = (Input){0, 0, UINT8_MAX, 1, 1, 0};
     uint64_t initial = w->digest;
@@ -816,7 +817,7 @@ int main(void) {
     int wood = total(w, WOOD);
     memcpy(other->cells, w->cells, CELLS);
     memcpy(other->players, w->players, sizeof w->players);
-    assert(sim_resume(other, w->seeds.game, w->tick, w->activity));
+    assert(sim_resume_assets(other, w->seeds.game, w->tick, w->activity, w->textures));
     size_t size = rigid_checkpoint_size(w);
     uint8_t *data = malloc(size);
     assert(data && rigid_encode(w, data, size) && rigid_decode(other, data, size));

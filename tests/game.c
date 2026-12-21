@@ -194,10 +194,10 @@ static void check_textures(const char *dir, const char *path) {
                      "  for _, file in ipairs({'', 'init.lua', 'large.png', 'missing.png',\n"
                      "    'stamp.png\\0', '../../demo/assets/fir.png', 'link/fir.png'}) do\n"
                      "    assert(not pcall(game.texture_read, file))\n"
-                     "    assert(not pcall(game.texture_load, 'a', file, 7))\n"
+                     "    assert(not pcall(game.texture_load, 'a', file))\n"
                      "  end\n"
-                     "  assert(game.texture_load('stamp', './stamp.png', 7) == 7)\n"
-                     "  assert(game.texture_get(7) == expected)\n"
+                     "  assert(game.texture_load('stamp', './stamp.png') == 1)\n"
+                     "  assert(game.texture_get(1) == expected)\n"
                      "  function game.on_window()\n"
                      "    assert(io.open('stamp.png', 'rb')):close()\n"
                      "    local p, w, h = game.texture_read('stamp.png')\n"
@@ -212,10 +212,10 @@ static void check_textures(const char *dir, const char *path) {
     assert(game_load(dir, GAME_CLIENT, &client));
     assert(!texture_count(client.textures) && !client.image_buffer);
     assert(texture_marked(&client.wanted, 7));
-    assert(texture_count(host.textures) == 1 && texture_find(host.textures, "stamp") == 7);
+    assert(texture_count(host.textures) == 1 && texture_find(host.textures, "stamp") == 1);
     // Call outside the startup directory, as a later handler might.
     assert(
-        !luaL_dostring(host.lua, "assert(game.texture_read('stamp.png') == game.texture_get(7))"));
+        !luaL_dostring(host.lua, "assert(game.texture_read('stamp.png') == game.texture_get(1))"));
     char *absolute = realpath(asset, NULL);
     assert(absolute);
     lua_pushstring(host.lua, absolute);
@@ -232,7 +232,7 @@ static void check_textures(const char *dir, const char *path) {
     result = rename(moved, dir);
     assert(!result);
     TextureId id = texture_find(host.textures, "stamp");
-    assert(id > TEXTURE_WORLD_LAST && !texture_get(host.textures, 7));
+    assert(id == 2 && !texture_get(host.textures, 1));
     assert(texture_resolve(host.textures, texture_ref(id, 0)) == '#');
     assert(texture_resolve(host.textures, texture_ref(id, 1)) == 'P');
     assert(!luaL_dostring(host.lua, "game.texture_load('second', 'stamp.png')"));
@@ -245,7 +245,7 @@ static void check_textures(const char *dir, const char *path) {
                      "game.texture_load('first', 'stamp.png')\n"
                      "game.texture_load('second', 'init.lua')");
     assert(!game_load(dir, GAME_HOST, &host) && !host.textures && !host.image_buffer);
-    write_file(path, "game.name='Test'\nassert(game.texture_load('first', 'stamp.png') == 42)");
+    write_file(path, "game.name='Test'\nassert(game.texture_load('first', 'stamp.png') == 1)");
     assert(game_load(dir, GAME_HOST, &host));
     game_close(&host);
     assert(!unlink(asset) && !unlink(link) && !unlink(large));
@@ -256,28 +256,30 @@ static void check_textures(const char *dir, const char *path) {
 static void check_world_textures(const char *dir, const char *path) {
     write_file(path, "game.name = 'Paint'\n"
                      "function game.on_window()\n"
-                     "  game.texture_add('mask', 'P\\0', 2, 1, 4)\n"
-                     "  game.texture_add('ink', 'J', 1, 1, 7)\n"
+                     "  game.texture_add('mask', 'P\\0', 2, 1)\n"
+                     "  game.bind_tool('Stencil',game.prop{mask='mask',width=11,height=11})\n"
+                     "  game.bind_texture('spray', game.texture_add('ink', 'J', 1, 1))\n"
                      "end");
     Game game = {0};
     assert(game_load(dir, GAME_HOST, &game));
     World *w = calloc(1, sizeof *w);
     assert(w && sim_restore(w, 1, 0));
     w->textures = game.textures;
-    Input bomb = {120, 30, SPAWN_BOMB, 1, 1, 0};
+    Input bomb = {120, 30, TOOL_FIRST_CUSTOM, 1, 1, 0};
     assert(rigid_spawn(w, bomb) && !w->rigid);
     assert(game_bind_window(&game, NULL, NULL));
     assert(rigid_spawn(w, bomb));
     PieceInfo piece;
-    assert(rigid_piece(w, 0, &piece) && piece.pixels == BOMB_SIZE * (BOMB_SIZE / 2));
+    assert(rigid_piece(w, 0, &piece) && piece.pixels == 11 * 5);
     int x = 40, y = 40;
     sim_write(w, x, y, ROCK);
     Input stamp = {x, y, SPRAY, 1, 1, 0};
     assert(sim_step(w, &(Frame){1, {stamp}}, false));
     assert(art_read(&w->wall, sim_tile(x, y))[sim_index(x, y)] == 'J');
-    assert(!luaL_dostring(game.lua, "assert(game.texture_remove(4) and game.texture_remove(7))"));
+    assert(!luaL_dostring(
+        game.lua, "assert(not pcall(game.texture_remove,'mask') and game.texture_remove('ink'))"));
     bomb.x += 50;
-    assert(rigid_spawn(w, bomb) && rigid_stats(w).bodies == 1);
+    assert(rigid_spawn(w, bomb) && rigid_stats(w).bodies == 2);
     sim_write(w, x + 1, y, ROCK);
     stamp.action++;
     assert(sim_step(w, &(Frame){2, {stamp}}, false));
@@ -383,6 +385,10 @@ int main(void) {
     assert(ok && strlen(game.name) == GAME_NAME_MAX && game.seeded &&
            game.seed == UINT64_C(9007199254740991) && !strcmp(game.title, game.name));
 
+    game_close(&game);
+    write_file(path, "game.name = 'Test'; function game.on_world() game = nil end");
+    assert(game_load(dir, GAME_HOST, &game));
+    assert(!game_start_world(&game, 0) && !lua_gettop(game.lua));
     game_close(&game);
     check_runtime(dir, path, module);
     check_textures(dir, path);

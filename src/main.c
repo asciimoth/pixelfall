@@ -2,6 +2,7 @@
 
 #include "net_enet.h"
 #include "game.h"
+#include "game_assets.h"
 #include "log.h"
 #include "seed.h"
 #include "view.h"
@@ -502,8 +503,16 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
 
 // Replays initialize the session from their header.
 // For a new game, wait until the viewer is ready before creating the recording.
-static bool open_recording(Session *s, FILE **file, const char *path, bool write) {
+static bool open_recording(Session *s, FILE **file, const char *path, bool write, Game *game) {
     *file = fopen(path, write ? "wb" : "rb");
+    if (*file && !write) {
+        uint64_t seed;
+        if (!session_read_seed(*file, &seed) || !game_start_world(game, seed)) {
+            log_write(LOG_ERROR, "Cannot initialize replay %s", path);
+            return false;
+        }
+        s->world.textures = game->textures;
+    }
     if (*file && session_header(s, *file, write))
         return true;
     if (!*file || ferror(*file))
@@ -638,22 +647,17 @@ int main(int argc, char **argv) {
     bool hash_state = options.record || options.beam_test;
     if (options.replay) {
         s->headless = headless;
-        if (!open_recording(s, &file, options.replay, false))
+        if (!open_recording(s, &file, options.replay, false, &game))
             goto done;
     } else {
-        if (!session_init_room(s, options.seed, headless, mode, hash_state)) {
+        if (!game_start_world(&game, options.seed) ||
+            !session_init_assets(s, options.seed, headless, mode, hash_state, game.textures)) {
             log_write(LOG_ERROR, "Cannot start map worker");
             goto done;
         }
         s->poll_map = true;
     }
-    if (!game_start_world(&game, s->world.seeds.game))
-        goto done;
-    s->world.textures = game.textures;
-    // The replay header can create the beam before Lua knows its grain seed.
-    // Refresh the initial snapshot with the tiled source offsets before display.
-    if (options.replay && s->world.rigid && !headless)
-        session_start(s);
+    game_assets_attach(&game, s);
     if (options.route && (!regions_open(s, options.route) || !(costs = calloc(1, sizeof *costs))))
         goto done;
     if (costs) {
@@ -672,7 +676,7 @@ int main(int argc, char **argv) {
             !game_bind_window(&game, view_set_title, view))
             goto done;
     }
-    if (options.record && !open_recording(s, &file, options.record, true))
+    if (options.record && !open_recording(s, &file, options.record, true, &game))
         goto done;
     if (options.port) {
         log_write(LOG_INFO, "Listening on UDP %u", options.port);

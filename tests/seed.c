@@ -1,8 +1,16 @@
+#define _XOPEN_SOURCE 700
 #include "seed.h"
 #include "map_worker.h"
+#include "demo.h"
 
 #include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <string.h>
+
+enum { CASTLE_COLS = 10, CASTLE_TILES = CASTLE_COLS * 5 };
 
 static void samples(void) {
     assert(seed_word(0, 0) == UINT64_C(0xe220a8397b1dcdaf));
@@ -20,7 +28,8 @@ static void samples(void) {
 // The two neighboring firs are generated on demand. Reverse their request
 // order and compare the placement and size of each one at its own anchor.
 static void reorder(void) {
-    MapWorker *worker = map_worker_open(seed_systems(57017).map, ON_DEMAND, NULL);
+    MapStart start = {.source = map_source(demo_textures())};
+    MapWorker *worker = map_worker_open(seed_systems(57017).map, ON_DEMAND, &start);
     assert(worker);
     MapRequest a = {.origin = {-5 * TILE, 9 * TILE}, .age = LOAD_TICKS};
     MapRequest b = {.origin = {-6 * TILE, 9 * TILE}, .age = LOAD_TICKS};
@@ -41,8 +50,9 @@ static void reorder(void) {
     map_worker_close(worker);
 }
 
-static MapBatch discover(uint64_t map_seed, Origin first) {
-    MapWorker *worker = map_worker_open(map_seed, ON_DEMAND, NULL);
+static MapBatch discover(const TextureCatalog *catalog, uint64_t map_seed, Origin first) {
+    MapStart start = {.source = map_source(catalog)};
+    MapWorker *worker = map_worker_open(map_seed, ON_DEMAND, &start);
     assert(worker);
     MapRequest request = {.origin = first, .age = LOAD_TICKS};
     assert(map_worker_submit(worker, 1, &request, 1));
@@ -56,23 +66,47 @@ static MapBatch discover(uint64_t map_seed, Origin first) {
 static void relocate(void) {
     Origin anchor = {-24 * TILE, 5 * TILE};
     uint64_t map = seed_systems(57017).map;
-    uint64_t saved = map_worker_castle_seed(map, anchor);
+    uint64_t castles = seed_word(map, 1);
+    uint64_t saved = seed_xy(castles, anchor.x, anchor.y);
     assert(saved == UINT64_C(0xaf76065fd2eb7dbd));
-    assert(saved != map_worker_castle_seed(map, (Origin){anchor.x + TILE, anchor.y}));
-    assert(saved != map_worker_castle_seed(map, (Origin){anchor.x, anchor.y + TILE}));
+    assert(saved != seed_xy(castles, anchor.x + TILE, anchor.y));
+    assert(saved != seed_xy(castles, anchor.x, anchor.y + TILE));
 
-    MapBatch original = discover(map, (Origin){-15 * TILE, 9 * TILE});
-    MapBatch other = discover(seed_systems(0).map, anchor);
+    MapBatch original = discover(demo_textures(), map, (Origin){-15 * TILE, 9 * TILE});
+    MapBatch other = discover(demo_textures(), seed_systems(0).map, anchor);
     bool different_cells = false, different_wall = false;
     for (int i = 0; i < CASTLE_TILES; ++i) {
         MapChunk *a = original.chunks[i], *b = other.chunks[i];
         different_cells |= memcmp(a->cells, b->cells, sizeof a->cells) != 0;
         different_wall |= memcmp(a->wall, b->wall, sizeof a->wall) != 0;
         assert(!b->props);
-        *b = (MapChunk){.origin = {i % CASTLE_COLS * TILE, i / CASTLE_COLS * TILE}};
     }
     assert(different_cells && different_wall);
-    map_worker_castle(other.chunks, saved);
+    map_worker_dispose(&other);
+
+    Game relocated = {0};
+    char dir[] = "build/relocate-XXXXXX";
+    assert(mkdtemp(dir));
+    char host[64], map_dir[64], entry[64], castle[64];
+    snprintf(host, sizeof host, "%s/init.lua", dir);
+    snprintf(map_dir, sizeof map_dir, "%s/map", dir);
+    snprintf(entry, sizeof entry, "%s/map/init.lua", dir);
+    snprintf(castle, sizeof castle, "%s/map/castle.lua", dir);
+    assert(!mkdir(map_dir, 0700));
+    assert(!link("tests/generator/relocate/host.lua", host));
+    assert(!link("tests/generator/relocate/init.lua", entry));
+    assert(!link("demo/map/castle.lua", castle));
+    assert(game_load(dir, GAME_HOST, &relocated));
+    // Pass the saved seed through host configuration. The worker still gets
+    // its own independent map seed for the new world.
+    assert(game_start_world(&relocated, saved));
+    other = discover(relocated.textures, seed_systems(saved).map, (Origin){0, 0});
+    assert(!unlink(castle));
+    assert(!unlink(entry));
+    assert(!unlink(host));
+    assert(!rmdir(map_dir));
+    game_close(&relocated);
+    assert(!rmdir(dir));
     for (int i = 0; i < CASTLE_TILES; ++i) {
         const MapChunk *a = original.chunks[i], *b = other.chunks[i];
         assert(a->origin.x == b->origin.x + anchor.x && a->origin.y == b->origin.y + anchor.y);

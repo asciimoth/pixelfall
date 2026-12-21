@@ -369,14 +369,15 @@ static void barrel(Session *host, TestStream *peer) {
 
     Input in = {320, 30, SPAWN_BARREL, DEFAULT_RADIUS, 2, 0};
     const Snapshot *v = step(host, peer, file, in);
-    PropShape shape = rigid_shape(in);
+    PropShape shape = demo_shape(in);
+    const Texture *mask = prop_tool_variant(w->textures, in.tool, in.radius)->mask;
     PropRect b = shape.bounds;
     assert(b.width == 9 && b.height == 11);
-    assert(!rigid_footprint(shape, NULL, 0, 0) && rigid_footprint(shape, NULL, 0, 5));
+    assert(!rigid_footprint(shape, mask, 0, 0) && rigid_footprint(shape, mask, 0, 5));
     for (int y = 0; y < b.height; ++y)
         for (int x = 0; x < b.width; ++x) {
             int col = b.x + x, row = b.y + y;
-            bool solid = rigid_footprint(shape, NULL, x, y);
+            bool solid = rigid_footprint(shape, mask, x, y);
             assert(rigid_at(w, col, row) == (solid ? WOOD : AIR));
             uint8_t texel = snapshot_ink(v, col, row);
             assert((texture_color(texel) != 0) == solid);
@@ -478,8 +479,7 @@ static void background(Session *host, TestStream *peer) {
 static void growth(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
     // Use the bare terrain so the world-wide brush cannot add map props to the ID test.
-    assert(session_init_room(host, ROOM_SEED, false, RESIDENT, true));
-    host->world.textures = demo_textures();
+    assert(session_init_assets(host, ROOM_SEED, false, RESIDENT, true, demo_textures()));
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;

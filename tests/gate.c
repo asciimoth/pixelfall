@@ -1,3 +1,4 @@
+#include "demo.h"
 #include "stream_check.h"
 #include "session.h"
 #include "player.h"
@@ -56,8 +57,8 @@ int main(void) {
     assert(link);
     FILE *file = tmpfile();
     assert(host && peer && file && trace);
-    assert(session_init(host, ROOM_SEED));
-    assert(session_init(peer, ROOM_SEED));
+    assert(demo_room(host, ROOM_SEED, false, ON_DEMAND, true));
+    assert(demo_room(peer, ROOM_SEED, false, ON_DEMAND, true));
     assert(session_header(host, file, true));
     int release = 0, peak = 0;
     for (int t = 1; t <= TICKS; ++t) {

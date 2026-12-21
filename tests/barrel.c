@@ -1,3 +1,4 @@
+#include "demo.h"
 #include "rigid.h"
 
 #include <assert.h>
@@ -6,7 +7,7 @@
 
 static World *empty(void) {
     World *w = calloc(1, sizeof *w);
-    assert(w && sim_restore(w, 0, 0));
+    assert(w && sim_resume_assets(w, 0, 0, (Activity){0}, demo_textures()));
     return w;
 }
 
@@ -152,7 +153,7 @@ static void split(void) {
     assert(data && rigid_encode(w, data, size));
     World *peer = empty();
     memcpy(peer->cells, w->cells, CELLS);
-    assert(sim_restore(peer, w->seeds.game, w->tick));
+    assert(sim_resume_assets(peer, w->seeds.game, w->tick, (Activity){0}, demo_textures()));
     // Corrupt just the hidden state in the first piece record.
     uint8_t *first =
         data + 48 + 18 * PLAYERS + TILES * (17 + 8 * TILE) + 16 * frame_get(data + 8, 4);
@@ -215,7 +216,7 @@ static void cleanup(void) {
     Input barrel = {64, 60, SPAWN_BARREL, 1, 1, 0};
     assert(rigid_spawn(w, barrel));
     PieceInfo original = piece(w, 0);
-    PropRect b = rigid_shape(barrel).bounds;
+    PropRect b = demo_shape(barrel).bounds;
     // Leave three pixels from the bottom row just before a cleanup pass.
     for (int y = 0; y < b.height; ++y)
         for (int x = 0; x < b.width; ++x)

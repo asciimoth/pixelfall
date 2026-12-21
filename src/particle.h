@@ -23,8 +23,8 @@ bool particle_bleed(World *w, Particles *p, int slot);
 bool particle_eject(World *w, Particles *p, int x, int y, Drop launch);
 // Scatter loose material around a cleared crater. A full queue leaves
 // remaining cells in place. Existing drops are redirected without copying.
-// The caller supplies a deterministic seed for this explosion.
-void particle_blast(World *w, Particles *p, int cx, int cy, uint64_t seed);
+// Supply a reach in cells up to MAX_BLAST_REACH and a deterministic seed.
+void particle_blast(World *w, Particles *p, int cx, int cy, int reach, uint64_t seed);
 // Move the connected patch of the same liquid or sand under final rigid coverage
 // at (x,y) to nearby air. A sealed cavity queues it for retry. Borrows
 // component and visited scratch. Call sim_clear_visits before the first

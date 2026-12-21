@@ -448,26 +448,40 @@ observations.
 | 225 | All 13 water particles have landed. |
 | 360 | The left side still burns, with 84 and 7 pixels in its two pieces. The right fragment retains 317 pixels. |
 
-**Interactive props.** The first active player or prop opens the solver.
-A beam measures 8r × r cells and a box measures r × r, with r from 1 to 16.
-A boat is an open hull of width 8r with a floor and two uprights. The floor thickness, wall thickness and
-height above the floor are each r/2 rounded up. Barrels range from 7 × 8 to
-14 × 16 cells. Their ends narrow by one or two cells on each side. The
-preview, placement check and wood mask share the same silhouette. Fit
-colliders to each mask and check its occupied pixels in player order before
-stamping coverage.
-A clipped or occupied placement consumes the action without adding matter. The solver
-grows an array of piece pointers for placements and splits. Each piece owns
-its original width × height material mask. Allocate all children before
-rebuilding a body. Compaction preserves ID order. Local saves copy the live
-pieces and rebind their shared images on restore.
+**Interactive props.** Lua publishes [prop definitions](../src/prop.h) with
+separate images for the material silhouette and the surface. Each tool
+selects a precompiled variant by brush size. The server and the placement
+preview sample the silhouette at local cell centers. The host checks the
+chosen layer, the occupied cells and player positions in frame order. A
+clipped or occupied placement consumes the action without adding matter.
+The map worker uses the same definitions to prepare detached pieces.
+
+The [demo definitions](../demo/props.lua) include solid beams and boxes,
+open hulls and tapered containers. All use the same solver path. A piece
+owns its original width × height mask, material, attachment rules and any
+timer or reservoir. Definitions and temporary images may expire after
+placement. The [rigid solver](../src/rigid.c) uses merged rectangles for
+arbitrary silhouettes and a continuous circular collider for rolling
+pieces. On fracture it builds each child's collider from surviving cells.
+It allocates all children before replacing the parent. Compaction preserves
+ID order. The principal fragment inherits any script identity and timer.
+
+**Timed blasts.** A fuse advances on active ticks, including placement.
+The demo's 180-tick rolling shell combines rock, a circular collider,
+initial spin and resistance to cuts and impacts. These choices are
+independent. The crater clears both layers and samples fuel for ignition
+in a four-cell rim. A wider reach governs player and body impulses,
+loose surface material and airborne drops. Defaults are 28 and 80 cells
+respectively. The host activates every tile within reach before the final
+fuse tick. Checkpoints preserve both distances and remaining ticks.
 
 Once per simulated second, the pre-solve compaction pass removes up to 16
 pieces with one to three surviving pixels, in ascending piece ID order.
-Removal clears any grips and counts the mask and any remaining barrel contents
+Removal clears any grips and counts the mask and any remaining reservoir contents
 as removed material. The pass rebuilds coverage from the surviving pieces.
 
-**Anchored firs.** The placement coordinate is the bottom center. Firs
+**Rooted props.** Pivot and rooting are separate options. The demo fir
+uses both bottom-center placement and a rooted bottom row. Firs
 range from 15 × 35 to 25 × 80 cells and always occupy the background.
 Sample the indexed fir image at local cell centers. Every opaque pixel,
 including the needles, starts as wood. Painting changes only its color.
@@ -479,7 +493,9 @@ Use a static body for each rooted component. Kicks can chip it, but it
 cannot be grabbed. Cutting or burning the last connection creates a
 dynamic body at the same pose. Landing cannot reattach a free piece.
 
-**Barrel contents.** For player-spawned barrels, the barrel rule seed, spawn
+**Containers.** Templates specify a fixed liquid or a seeded choice and
+either a fixed volume or a fill per occupied pixel. For player-spawned
+demo barrels, the barrel rule seed, spawn
 tick and piece ID select water, oil or blood. For map barrels, use the map
 seed and world anchor so contents are independent of discovery order.
 Count ten liquid units per occupied pixel at placement. The
@@ -487,7 +503,9 @@ reservoir contributes to material accounting without changing the wood
 collider or buoyancy. Divide the remaining units by surviving area in
 first-pixel order, carrying fractional remainders to the next fragment.
 Removing the last pixel removes that fragment's remaining contents.
-The digest and checkpoints include the material byte and 16-bit volume.
+The digest and checkpoints include the liquid, 16-bit volume and original
+footprint. A missing pixel can leak only if it belonged to that footprint.
+The checkpoint also stores the initial capacity to validate the volume.
 
 After the particle pass, use the low-priority cursor to visit up to 16
 damaged, nonempty pieces per tick. Each missing pixel along a cut edge
@@ -557,17 +575,19 @@ Sand with air only on the player's side launches straight up from that face.
 The viewer extends the player's boot for eight verified ticks after a kick,
 including when the kick hits air.
 
-**Arrows.** Launch shots in player-slot order from the player's center toward
-the pointer, at a speed of 12 cells per tick. Apply up to 1.5 degrees of spread
+**Projectiles.** Lua can bind separate ordinary and incendiary projectiles.
+The demo uses two 9 × 3 arrows with attachment enabled and a speed of
+12 cells per tick. Launch shots in player-slot order from the player's
+center toward the pointer. Apply up to 1.5 degrees of spread
 from a sample keyed by the arrow rule seed, tick and player slot. A Box2D body without
 fixtures advances each tip under the same gravity as props. After movement, sweep the
 tip segments against the new player poses and masks in stored order. Check
 every entered cell, advancing diagonally at exact corners. Terrain and sand
 take priority, followed by foreground props and then players in slot order.
 Each shot stops on its first hit, at the edge of the active area, or at a closed
-solver edge. Only a hit creates a background prop.
+solver edge. Only a hit creates a prop on the configured layer.
 
-An arrow lodged in a grid pixel has a static body. A write that replaces that
+An attached projectile lodged in a grid pixel has a static body. A write that replaces that
 pixel releases the arrow, even when another grain fills the same cell in the
 same tick. Burning arrows ignite flammable cells and background props along
 their path. On a foreground prop they chip the struck pixel and light the wood
@@ -618,7 +638,9 @@ The buffered view uses four bitmaps to mark grabbable pixels, airborne
 drops and visible props on each layer. The foreground bitmap distinguishes
 a prop from painted grid wood when previewing a background placement.
 A background pixel leaves the air or water in the grid so the viewer can
-tint the wood and preserve the waterline.
+tint the prop and preserve the waterline. Inline values 512 and 513
+identify bare wood and bare rock respectively. The compositor uses 513
+for transparent background rock pixels even when the image has a shared ID.
 Water allows grabbing through it. Oil hides the prop and blocks grabs.
 Grab mode skips grid wood, rooted pieces and props already held.
 Placement previews hatch occupied cells inside the proposed mask, ignoring
@@ -630,53 +652,60 @@ again when sealing the input.
 describes separate material and visual files. Its
 [physics image component](https://noita.wiki.gg/wiki/Documentation%3A_PhysicsImageShapeComponent)
 also exposes an image and a material. Pixelfall keeps a prop's physical
-kind and material mask separate from its numeric texture ID. The host
+components and material mask separate from its numeric texture ID. The host
 determines the physical silhouette when it creates the prop. Changing a
 prop's image leaves its shape and solver state intact.
 
-The [game](../src/game.c) owns an initially empty catalog of up to 4,096
-live images. Lua [loads or generates images](../LUA.md#texture-catalog) on
-the host. The [demo](../demo/assets/init.lua) loads seven fixed images in
-`game.on_role` and generates the grain, sky and explosion frames in
-`game.on_world`. Together these fill slots 1–41. Automatic ID allocation
-starts at 42 and skips live and retired IDs. A script can also select a
-specific unused ID.
-[PNG decoding](../src/game_image.c) walks
-relative to the open game directory without following symbolic links,
-bounds dimensions before decoding RGBA and converts pixels to palette
-indices in reusable native storage. Direct loading bypasses Lua strings.
+The host [asset store](../src/game_assets.c) owns 4,096 reusable slots for
+[images and prop definitions](../LUA.md#assets-and-props). Lua gets typed
+userdata containing the store, slot and 64-bit generation. The free list
+reuses a slot in constant time. A generation at its maximum retires that
+slot. An optional name owns a separate reference. Unpublishing it allows
+immediate rebinding while existing handles still denote the old version.
+Explicit release and finalization both invalidate the handle. Each
+definition owns immutable image and mask references. Refcounts change at
+ownership boundaries, outside the pixel loops.
 
-The world, viewer and transport borrow this catalog. Publish completed
-images on the application thread between network pumps. Registration copies
-the pixels. Use `texture_find(catalog, "fir")` for script lookup and
-`texture_get(catalog, id)` for direct access. A client learns the name with
-the [image](#texture-delivery). Each image holds up to 65,536 pixels and a
-case-sensitive name of 1–63 bytes.
+Use the [shared catalog](../src/texture.c) for detailed, recurring art.
+It holds up to 4,096 images of at most 65,536 indexed pixels each. The
+[demo](../demo/assets/init.lua) loads seven PNG files in `game.on_role` and
+generates grain, sky and explosion frames in `game.on_world`.
+[PNG decoding](../src/game_image.c) walks relative to the open game
+directory without following symbolic links. It bounds dimensions before
+decoding RGBA and maps colors to palette indices in native storage.
+Automatic 16-bit IDs identify immutable shared images on the wire.
+The host binds backdrop tiles, avatar, spray stencil and animation frames
+explicitly. The host publishes the presentation parameters and compiled
+[placement variants](../demo/tools.lua) to viewers. Both preview and placement
+use the same pivot, dimensions, layer policy and mask for the selected size.
+Only host physics has access to the complete definition.
+Startup removal reserves that ID for the session. Tools, roles and shared
+images freeze before generation. Binding a tool with a private preview
+mask publishes a shared copy during setup. Other private images use
+[reusable IDs within a view](#texture-delivery) or inline ink.
 
-The scene owner calls `texture_retire(catalog, id)` between draws and network
-pumps once the image is safe to delete. Account for shared props, walls,
-sleeping regions and any checkpoints that still need the art. On a network
-host, pass `net->textures`. The next pumps also retire the image on viewers.
-Retirement frees the pixels and name immediately, ends borrows of that image
-and moves the last catalog entry into the vacant enumeration slot. Other
-image pointers stay valid.
-
-Use a fresh ID even when reusing a name. The 16-bit ID space allows 65,535
-images over a session. One bit per ID records retirements so delayed
-views, old tile references and late asset packets cannot bind to new pixels.
-The catalog uses direct ID lookup for drawing and a hash table of live names
+The catalog uses direct ID lookup for drawing and a hash table of names
 for registration, lookup and removal. Each ID set has an 8 KiB bitmap and
-a 128-byte index of nonempty words. This lets the network pump skip empty
-ranges even when the only pending ID is 65,535. Each catalog derives a
-256-entry table of valid image bytes from the palette. One lookup validates
-either transparent or painted pixels, including on the receiving side.
+a 128-byte index of nonempty words. The network pump can skip empty ranges
+even when the only pending ID is 65,535. Each catalog derives a 256-entry
+table of valid bytes from the palette for incoming images.
 
-A 32-bit `Texel` holds the texture ID in the high half and a row-major source
-offset in the low half. ID zero carries inline palette ink, including paint,
-stains, flying arrows, flashes and loading stripes. Zero ink leaves a plain
-wall. The house uses a wood silhouette with a source reference per wall
-cell. Erasing a cell or burning its wood clears the reference, so rebuilding
+A 32-bit `Texel` holds the image ID in the high half and a row-major source
+offset in the low half. ID zero carries inline ink, including dynamic art,
+stains, arrows, flashes and loading stripes. Bit 9 marks bare prop material
+where coverage matters. The map worker copies the house skin onto its
+wooden cells. Erasing a cell or burning its wood clears the ink. Rebuilding
 the wall cannot bring back a window.
+
+A placed prop owns its physical mask and either a shared ID or one byte per
+cell of baked art. Copy equal-size art directly. Otherwise tile or scale at
+placement. Fragments, sleeping pieces and checkpoints retain the pixels,
+so queued and delayed views never need to resolve a recycled handle. The
+compositor samples paint first. A private image with 64–2,048 pixels can
+occupy one [skin slot](../src/skin.h) in the snapshot. The compositor
+probes up to eight slots and compares the complete byte sequence to share
+identical art across props and fragments. A smaller image or a failed
+probe uses inline ink. No lookup touches the Lua store during rendering.
 
 The [demo](../demo/assets/flash.lua) builds 15 explosion frames of 97 × 97
 pixels. All solvers share the same images in the host catalog. The host clips
@@ -686,13 +715,13 @@ the view lets clients see even the first two-tick frame without waiting for a
 separate image transfer. This effect stays outside checkpoints and hashes.
 
 Use `rigid_set_texture` to assign an image by piece ID. Prop images use
-nearest-neighbor sampling at the local cell center, except for the repeating
-wood grain. Pending IDs use one pixel per original mask cell. The
+nearest-neighbor sampling at the local cell center or repeat in tile mode. Pending IDs use one pixel per original mask cell. The
 original coordinates survive rotation and fracture. Each solver caches the
-source offsets for up to 64 combinations of image ID, width and height.
+source offsets for up to 64 combinations of source size, target size and
+sampling mode.
 Pieces and fragments with matching dimensions share the table. Further
 combinations compute offsets directly. The cache stays outside saves and
-simulation hashes. A clean prop allocates no private image.
+simulation hashes. A clean prop with shared art allocates no private image.
 Spray and Paint write inline ink to walls. The first
 paint or stain on a prop allocates one byte per pixel of its occupied
 bounds. Zero inherits the base image. When a piece splits, copy only the
@@ -730,8 +759,13 @@ verified views. Headless sessions publish only the verified frame for input
 confirmation and checkpoints.
 
 The local checkpoint includes the material and wall rows, plus each prop's
-kind, texture ID and private paint. Image bytes stay in the catalog. A
-restored host needs the same image registrations to reproduce custom art.
+instance ID, components, baked art, shared texture reference and private paint.
+The image manifest records the name, original ID and content fingerprint of
+each referenced shared image. Before committing a restored solver, check the
+gameplay rules and translate those IDs to the new catalog. Reject missing
+or changed dependencies. Session checkpoints also retain pending script
+events and up to 64 KiB of explicit [game state](../LUA.md#script-state).
+The game reconstructs any long-lived Lua objects from these bytes.
 The existing slot order decides overlapping edits. Simulation hashes exclude
 art, so replica tests also compare references and paint directly. Collision,
 heat and buoyancy use the material grid and surviving masks.
@@ -1073,7 +1107,7 @@ including when its ring slot used to hold a different tile. Camera lag is
 limited to 40 cells from confirmed center, leaving room for an 80-cell fir.
 These subscriptions never affect host simulation activity.
 
-**Transport.** The connection checks the protocol and rules fingerprint.
+**Transport.** The connection checks protocol version 38 and the rules fingerprint.
 The hello carries an eight-byte optional stop tick, a one-byte script ID and
 the two-byte initial view width, followed by the required game name. The
 remaining bytes encode the name without a terminator. The host requires an
@@ -1081,9 +1115,27 @@ exact byte match with its Lua-configured name. It disconnects a client with a
 different name or a past stop tick before sending terrain. On the reliable
 ordered control channel, send a compressed local baseline, then differences
 from the last queued view.
-The first WINDOW packet carries the eight-byte little-endian view seed
-between its tag and compressed data. The viewer uses it for local shading
-and sparks. The host supplies catalog images over the asset channel.
+
+The first WINDOW packet carries the view seed and a frozen asset manifest
+between its tag and compressed data. Multibyte values are little-endian.
+
+1. The eight-byte view seed drives local shading and sparks.
+2. Each of the 35 texture roles in [declaration order](../src/texture.h)
+   has a 16-bit image ID. Zero leaves the role unbound. Five bytes follow for
+   stencil width, height, horizontal and vertical parallax divisors and
+   ticks per animation frame.
+3. One byte counts the host's bound placement tools in strictly increasing
+   key order. Each tool carries a key, variant count, palette position,
+   alternate key and background permission (one byte each), a 24-bit
+   color, a one-byte label length and 1–12 printable ASCII bytes.
+4. Immediately after each label come 1–16 variants in brush size order.
+   Width, height and flags use one byte each. Flag bit 0 selects a bottom
+   pivot and bit 1 selects the background. A 16-bit mask ID follows.
+   Zero mask ID means a solid rectangle.
+
+The client validates the manifest and baseline before publishing either.
+The host sends shared catalog images on the asset channel. Subsequent
+WINDOW packets carry just the tag and compressed update.
 Updates carry base and target ticks, cumulative action and input sample
 acknowledgments, and nearby avatars, cursors and grips. A remote stroke
 can be visible while its owner is far away. Filter the two positions
@@ -1107,7 +1159,8 @@ network-order CRC32 with zlib across the header and payload buffers.
 Publish all layers together after checking the base, tick
 range, lengths, inline ink and acknowledgments against the samples and actions sent.
 Check ink after reconstructing each changed pixel against its old value.
-An image ID and offset remain valid even if the catalog has no such pixel.
+Shared images may still be in transit. Every dynamic offset must resolve
+against the dictionary for this update.
 A broken stream terminates the connection. Rejoin for a fresh local baseline.
 
 Normally send every second tick, sooner on a newly accepted action. After
@@ -1134,9 +1187,34 @@ can cause a visible correction.
 
 A joining client creates an empty [catalog](../src/texture.c). Only image
 packets from its current host populate it. Host, solo and replay modes
-initialize their local catalogs through the game script. The common renderer
-samples the supplied catalog in all modes. Palette colors, material shading
-and tool geometry are local drawing rules.
+initialize their local catalogs through the game script. Local viewers use
+the same manifest as remote viewers. The renderer indexes texture roles
+directly and builds the palette from the published positions, alternates
+and labels. The host rejects unbound placement keys and unauthorized layer
+changes. Simulation behavior and Lua handles stay on the host.
+
+**Private images.** IDs `0xf000` through `0xf07f` index a dictionary owned
+by the snapshot. Each viewer gets only the entries referenced in its live
+tiles. Movement usually changes just the source offsets. Replacement and
+retirement travel in the same reliable WINDOW update as the tile deltas.
+This prevents a delayed image packet from changing a reused slot.
+
+Bit 7 of the actor mask signals a dictionary update after the tile data.
+Each record holds a one-byte slot, a 32-bit version, a 16-bit length and
+that many palette bytes. The final four bytes give the total length of
+the records. Slots increase strictly. Each update advances the slot's
+version by one modulo 2³², starting at one. A zero length retires it.
+The receiver checks the preceding view tick, versions, pixels and offsets
+before changing the baseline. Shorter replacements also require checking
+unchanged rows of live tiles that may reference the slot.
+
+When a tile goes to sleep, both endpoints convert its private references
+to inline ink using the previous dictionary. Newly prefetched tiles and
+tiles copied across grids also carry inline private art. Waking a tile
+therefore uses the same XOR baseline even after repeated slot reuse. No
+dictionary, slot version or peer state enters a checkpoint.
+
+**Shared images.** IDs outside this range keep their meaning for the session.
 
 The host schedules images directly from each viewer's most recently
 queued tile cache. This covers both joining and subsequent views. The
@@ -1155,8 +1233,8 @@ uniform tiles. Clear counts when the grid origin changes. Removing the
 last reference cancels unsent automatic delivery. A queued image stays in
 flight. Image arrival leaves the view and its XOR baseline intact.
 
-A spawn handler can call `net_push_texture(net, 0, TEXTURE_BARREL)` to
-preload the barrel for all connected viewers. A nonzero slot targets one
+A spawn handler can pass a shared image ID to `net_push_texture(net, 0, id)`
+to preload it for all connected viewers. A nonzero slot targets one
 viewer. Clients can pull images outside the cache through
 `net_request_texture` or by sampling missing backdrop and preview images.
 Explicit pushes and pulls persist across view changes, even before
@@ -1168,8 +1246,9 @@ Assets have their own reliable ordered ENet channel. Each client pump
 sends at most one request. A request lists 1–64
 strictly increasing nonzero 16-bit IDs after its tag. The host intersects
 the viewer's demand with the catalog's live IDs, skipping requests that
-await registration. Among images that fit, serve pulls for slots 1–41 first,
-including the implicit request for the interactive spray stencil. Then
+await registration. Among images that fit, serve pulls for the manifest's
+bound images and preview masks first, including the implicit request for
+the interactive spray stencil. Then
 serve live tiles, other reliable pulls, the sleeping ring and finally
 speculative pushes. Break ties by ascending ID.
 
@@ -1216,7 +1295,7 @@ resolves to zero still draws an unpainted surface under any liquid.
 A late image can therefore improve the same confirmed frame without
 changing the tile cache, its XOR baseline, hit masks or the simulation.
 
-Selecting Fir or Bomb requests the image for the placement mask. Show
+Selecting a tool with a placement mask requests its image. Show
 neutral bounds and skip collision hatching until the image arrives. Sample
 the downloaded dimensions for both the outline and the occupied cells.
 The spray preview also waits for the downloaded stencil. A player can
@@ -1254,6 +1333,13 @@ loopback without added delay.
 | None | 348, 346 ms | 349, 348 ms |
 | 20 ms | 415, 415 ms | 369, 368 ms |
 | 80 ms | 991, 1,007 ms | 427, 426 ms |
+
+**Moving art.** The `make bench-assets` motion trial translates a detailed
+32 × 32 image one cell per view for 120 views. It encodes and validates the
+views, checks each displayed pixel and compresses with Zstandard level 8.
+The compressed views totaled 121,104 bytes with inline ink and 14,922
+bytes with a reusable skin, including the initial transfer. This isolates
+translation. Rotation and frequent replacement change the compression ratio.
 
 **Scene transfers.** Run `make bench-assets` for 2,000 generated images
 per scene, one host and four loopback viewers. The timer covers queuing,
@@ -1350,15 +1436,15 @@ The initial views were 3,385 and 109 bytes. The largest live 30 Hz beam
 update was 2,769 bytes. Grouping bytes within each row separately cost
 4,119 bytes for the initial beam view and 295.3 kbit/s live. Grouping
 across rows gave the rates in the table. The client cache and decode
-buffer each use about 4.75 MiB. These figures exclude ENet, the catalog,
+buffer each use about 7.93 MiB. These figures exclude ENet, the catalog,
 compression and rendering. The host holds a cache per peer plus 512 KiB
 of reference counts, two indexed sets of image IDs and one 64-bit row
-mask per tile. The full sender uses 5,523,552 bytes per peer. The
+mask per tile. The full sender uses 8,864,856 bytes per peer. The
 catalog's direct index uses 512 KiB on this 64-bit build. Pixels cost one
 byte each for live images
 only, up to 256 MiB if all 4,096 images have 65,536 pixels. The host
 caches wire sizes by ID in 256 KiB shared across
-viewers. The host `Session` reserves about 96 MiB of address
+viewers. The host `Session` reserves about 97 MiB of address
 space before separate allocations for solvers, workers and additional grids.
 Resident memory depends on the number of art pages touched. In 840-tick
 split runs with four remote viewers, the headless host peaked at 97 MiB
@@ -1509,19 +1595,33 @@ determines the automatic role. After `init.lua` returns,
 state. Pixelfall fixes the game name and seed setting at this point and restores
 the launch directory before opening recordings or replays.
 
-Once the session has its final seed, the host invokes
-[`game.on_world`](../LUA.md#world-callback) before the first tick and before
-opening a window. This also covers a replay's recorded seed. The argument
+Once the host knows the seed, it invokes
+[`game.on_world`](../LUA.md#world-callback) before creating the worker or opening a window. This also covers a replay's recorded seed. The argument
 is a decimal string so scripts can derive child seeds without losing bits.
 Joining clients skip this callback and receive generated pixels on demand.
 
-The application owns one Lua state until session cleanup. The main thread
-connects title changes to the local SDL window before calling
-[`game.on_window`](../LUA.md#window-callback). The game module can still run
-headlessly without SDL. Neither the Lua state nor the window title enters the
-simulation tick or the replay digest.
+The main thread connects title changes to the local SDL window before calling
+[`game.on_window`](../LUA.md#window-callback). The game module also runs
+headlessly without SDL. Window titles stay outside the digest.
 
-**Future gameplay scripting.** After the networked prototype, let host Lua read a snapshot of tick t and emit bounded, typed commands for t+1 or later. Every simulation, including the host, consumes those commands exactly once. Restrict direct world writes. A script choosing to ignite oil emits one command. The C rules determine which adjacent cells catch fire. Store future scheduled simulation commands in shared state. Private script state belongs in a host save, outside the replica digest. UI scripts may run locally.
+**Host commands.** [Gameplay callbacks](../LUA.md#gameplay-callbacks) run
+once per tick across the playable grids. Deliver fracture and explosion
+events for scripted pieces in simulation order, then call `game.on_tick`.
+Skip Lua dispatch when neither callback is registered. Validate up to 256
+commands and retain their inputs. After a successful callback pass, apply
+spawns and removals before player edits. Identify scripted pieces by tick
+and command order. The principal fragment inherits the instance ID, including
+across grid changes and sleeping storage. Removing the definition's name
+leaves the instance alone. Only native code touches physics and grid data.
+
+Replay requires the same engine build and exactly the same Lua code as
+the recording, including all generator modules. The recording header checks
+the declared rules revision, generator module name and configuration, map
+groups, exported inputs and placement rules.
+Lua source lives in the game directory. Frame verification includes explicit
+script state and queued events. Keep gameplay scripts independent of wall
+time, viewport and iteration order. A future world save must include persistent script state
+and any pending events.
 
 ## 5. Pixels, rigid bodies and tick order
 
@@ -1559,10 +1659,12 @@ ring gaps and smoke. The other textures use all 64 bits.
   to unsigned. Use the same anchor for every chunk of a structure.
 - Pass the resulting seed to the generator. Use local coordinates and
   stable draw indices inside it. Keep placement separate. For example,
-  `map_worker_castle_seed(world->seeds.map, anchor)` gives the number to
-  save. Pass that number to `map_worker_castle(chunks, saved)` with fresh
-  chunks at any origin to reproduce the same cells and wall art. The
-  [relocation test](../tests/seed.c) demonstrates this across two games.
+  the [demo](../demo/map/terrain.lua) computes
+  `game.seed_xy(game.seed_word(map_seed, 1), x, y)` at the western
+  castle's top-left cell. Save this decimal seed and pass it to the
+  [castle generator](../demo/map/castle.lua) at a new origin to reproduce
+  the same cells and wall art. The [relocation test](../tests/seed.c)
+  demonstrates this across two games.
 - For simulation events, use `seed_event(rule, tick, key)` with a stable
   cell, piece or player key. Use world coordinates across grid shifts.
   Include event order only when it is part of the rule. Keep discovery
@@ -1634,17 +1736,40 @@ applies the part of a brush stroke that falls on its own installed cells.
 A rigid prop must fit in one grid. A grab follows its prop across transfers
 at the tick boundary and expires if the prop goes into cold storage.
 
-**Loading the map.** One [map worker](../src/map_worker.c) per playable
-world builds the original 3,200 × 1,152 terrain and wall art before play.
-The simulation copies its starting area and all grids share the worker.
-The worker also builds detached pieces for the starting area and each
-requested chunk. A chunk owns a growable array of props anchored in that
-tile. Empty chunks allocate no prop storage. Geometric masks, dimensions and barrel
-contents are ready before delivery. The simulation thread fills image masks
-from the live catalog at installation. This keeps the worker independent of
-Lua registration and retirement. The map worker derives a prop seed
-from the map seed and anchor coordinates to fill each barrel. The pyramid east of the quarry house
-puts 15 barrels in one chunk, ordered from the bottom row up.
+**Loading the map.** Each playable world shares one
+[map worker](../src/map_worker.c) across all grids. After host setup, the
+worker requires the registered [generator module](../demo/map/terrain.lua)
+in a private Lua state. It calls the module's factory once with its own copy
+of the configuration, the map seed and the station benchmark flag.
+Registration [copies plain Lua data](../src/game_config.c) in sorted key
+order so equivalent configurations hash identically across Lua states.
+The host and worker can use the same [layout](../demo/map/layout.lua) and
+derived seeds without sharing a Lua heap or locking during generation.
+Up to 128 named image and prop exports retain their immutable payloads.
+
+The worker loads [Lua modules](../LUA.md#map-generation) on first use
+through the game's open directory descriptor. This keeps file resolution
+independent of the process working directory. Each worker has its own module cache.
+Checkpoint restore starts a fresh worker, so the game files must stay
+available and unchanged throughout the session.
+Games without a generator receive empty chunks.
+
+The starting area, later requests and bounded checkpoint restore all use
+the same callbacks. The [demo room](../demo/map/room.lua) compiles brush
+strokes into per-tile lists once per worker. The simulation copies the
+starting area and releases the batch. The worker keeps no full terrain
+copy. Resident test fixtures load the whole grid or station through the
+same interface, keep the terrain only and immediately close the worker.
+
+Each callback may define 64 local assets using the same prop parser as
+the host. The worker prepares material and wall planes and up to 256
+detached placements per tile. The [demo](../demo/map/terrain.lua) samples
+barrel contents by map seed and world anchor, including the 15 barrels
+in the quarry pyramid. Its catch basin boat has endless scope and appears
+only in the signed streaming world. Empty chunks allocate no prop storage. Local images
+expire on return. Each placement owns its mask and baked art or references
+a shared image retained through the session. Generator errors discard the
+whole batch and propagate to the host.
 
 Only the simulation thread mutates grids and solvers. It checks live
 occupancy, assigns IDs and attaches accepted pieces to Box2D. Each new
@@ -1653,17 +1778,27 @@ coverage once after the batch.
 
 Each direction uses a single-producer, single-consumer ring with 64 slots.
 A slot publishes a pointer to an owned batch with an explicit count. The
-request and result arrays can grow independently up to available memory.
+worker rejects any result batch exceeding 128 MiB. At 128 MiB queued, it
+waits for collection before starting another batch. This bounds queued
+output to less than two full batches.
 Each sender keeps a FIFO list of unpublished batches while its ring is full.
 Releasing a completion slot wakes the worker to retry. The simulation
 retries on both submission and collection. Shutdown signals the worker,
 joins it and frees all outstanding packets and staged images.
 
 Responses identify individual 64 × 64 chunks by signed cell origin. The
-worker combines due requests, including disjoint positions. A request in
-tile columns −24 through −15 and rows 5 through 9 returns the whole western
-castle, drawn once across all 50 chunks. The earliest due member satisfies
-all pending requests in that footprint. Western firs skip the ruins.
+worker combines due requests, including disjoint positions. A game can
+declare up to 64 disjoint rectangular groups of at most 1,024 tiles each.
+The earliest member due satisfies all pending requests in its footprint.
+Independent tiles keep request order. Groups follow in declaration order,
+each emitted in row-major order after one call spanning the full rectangle.
+At startup and restore, the simulation claims only the loaded members.
+
+The demo groups columns −24 through −15 and rows 5 through 9 into the
+western castle. Its masonry, arches and ivy cross all 50 chunks using
+local coordinates. The group takes the place of ordinary western terrain
+and firs there. The [generator tests](../tests/generator.c) cover
+simultaneous groups, local props, seam paint and invalid declarations.
 
 Before moving any grids, submit the previous tick's new requests for delivery
 one tick ahead. Then poll for complete batches through the current tick.
@@ -1798,6 +1933,27 @@ so a headless host can record a distant guest's journey.
 6. Use the same deterministic priority and tie-break for optional distant work on every peer. Never throttle a particular replica’s nearby fire to save its frame rate. If the mandatory union cannot fit, fail the capacity test and change the architecture or a globally negotiated setting.
 
 **Capacity arithmetic.** One 14 × 10 tile footprint is 573,440 cells. Five disjoint footprints are 700 tiles or 2,867,200 cells. A four-byte array costs 10.94 MiB, an eight-byte array 21.88 MiB. A full sweep at 60 Hz is 172 million cell visits/s. This excludes padding for resident pages, extra activity, sparse records, solver data and history. A 512² page at four bytes per cell is 1 MiB. Even two identical active arrays can understate total memory substantially. Count active cells, touched cells, loaded bytes and checkpoint bytes separately.
+
+### Future on-disk world saves
+
+The host currently keeps frozen world data in memory. A [later milestone](pixelfall-plan.md#defer-until-qualification)
+will let it flush chunks that have stayed cold for a long time to the world
+save and read them back on demand. Freezing pauses simulation. Moving a frozen
+chunk between memory and disk leaves its simulation state unchanged.
+
+Index saved chunks by signed coordinates and revision. Preserve edits, remaining
+timers, prop masks and state, pending placements and their asset dependencies.
+Use save-local references to exact asset versions. Store generated assets as
+bytes or as reproducible recipes with a pinned generator version. Runtime
+handles and render slots can then be recycled while a chunk is on disk.
+
+Write an immutable revision off the simulation thread. Release its in-memory
+copy only after the chunk and its dependencies are durably committed. If the
+chunk wakes during a write, a late completion must leave newer edits intact.
+On demand, load the latest saved revision before considering generation.
+Validate it, rebuild runtime handles and install it at the usual tick boundary.
+Keep the boundary closed while loading and record the accepted delivery tick
+for replay. Report a failed read of saved edits instead of regenerating terrain.
 
 ### Five-player trace
 

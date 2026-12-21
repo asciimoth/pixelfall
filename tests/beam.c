@@ -1,3 +1,4 @@
+#include "demo.h"
 #include "stream_check.h"
 #include "rigid.h"
 #include "session.h"
@@ -46,8 +47,8 @@ int main(void) {
     assert(link);
     FILE *file = tmpfile();
     assert(host && peer && file);
-    assert(session_init(host, ROOM_SEED));
-    assert(session_init_room(peer, ROOM_SEED, false, ON_DEMAND, false));
+    assert(demo_room(host, ROOM_SEED, false, ON_DEMAND, true));
+    assert(demo_room(peer, ROOM_SEED, false, ON_DEMAND, false));
     assert(session_beam(host) && session_beam(peer));
     for (int y = SURFACE_Y + 71; y < SURFACE_Y + 112; ++y)
         for (int x = 465; x < 600; ++x)
@@ -57,7 +58,7 @@ int main(void) {
     uint64_t digests[TICKS + 1];
     Session *reference = malloc(sizeof *reference);
     assert(reference);
-    assert(session_init(reference, ROOM_SEED));
+    assert(demo_room(reference, ROOM_SEED, false, ON_DEMAND, true));
     assert(session_beam(reference));
     int units = mass(w), first = 0, gate = 0;
     unsigned ejected = 0, landed = 0, builds = 0;

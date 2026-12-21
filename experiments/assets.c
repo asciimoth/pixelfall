@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <zstd.h>
 
 enum { VIEWERS = PLAYERS - 1, IMAGES = 2000, SIDE = 32 };
 
@@ -43,7 +44,9 @@ typedef enum { PUSH, PULL, MASKED } Scene;
 static bool scene(Net *host, Session *s, Net *peers, int first, int side, Scene scene) {
     static const uint8_t inks[] = "#BwbrRoahYGpstlmdvVgSMDWPLXCNfJKk";
     uint8_t pixels[SIDE * SIDE] = {0};
-    if (side < 1 || side > SIDE || first <= TEXTURE_WORLD_LAST || first > UINT16_MAX - IMAGES + 1)
+    if (side < 1 || side > SIDE || first <= 0 || first > UINT16_MAX - IMAGES + 1 ||
+        (first < TEXTURE_DYNAMIC_FIRST + TEXTURE_DYNAMIC_COUNT &&
+         first + IMAGES > TEXTURE_DYNAMIC_FIRST))
         return false;
     int count = side * side;
     for (int i = 0; i < IMAGES; ++i) {
@@ -106,36 +109,94 @@ static bool open_view(Net *net, Game *game, const char *address, uint16_t port) 
     return false;
 }
 
+// Isolate repeated movement of a detailed private image from world physics
+// and ENet scheduling. Both trials encode, compress and validate the same
+// visible colors and include the first transfer in their byte counts.
+static bool moving_image(bool shared) {
+    enum { FRAMES = 120 };
+    static const uint8_t inks[] = "#BwbrRoahYGpstlmdvVgSMDWPLXCNfJKk";
+    uint8_t pixels[SIDE * SIDE];
+    for (unsigned i = 0; i < sizeof pixels; ++i)
+        pixels[i] = inks[seed_xy(0, 1, i) % (sizeof inks - 1)];
+    StreamSender *sender = calloc(1, sizeof *sender);
+    StreamView *client = calloc(1, sizeof *client);
+    Snapshot *v = calloc(1, sizeof *v);
+    uint8_t *raw = malloc(STREAM_BYTES), *compressed = malloc(ZSTD_compressBound(STREAM_BYTES));
+    bool ok = false;
+    if (!sender || !client || !v || !raw || !compressed)
+        goto done;
+    sender->view.station = client->station = true;
+    art_reset(&v->overlay.texel);
+    Texel *art = art_edit(&v->overlay.texel, 0);
+    size_t bytes = 0;
+    clock_t start = clock();
+    for (int frame = 0; frame < FRAMES; ++frame) {
+        v->frame.tick = frame + 1;
+        skin_reset(&v->overlay.skins);
+        TextureId id = shared ? skin_add(&v->overlay.skins, pixels, sizeof pixels) : 0;
+        if (shared && !id)
+            goto done;
+        memset(art, 0, sizeof(ArtTile));
+        int left = abs(frame % (2 * SIDE) - SIDE);
+        for (int i = 0; i < SIDE * SIDE; ++i)
+            art[i / SIDE * TILE + left + i % SIDE] = shared ? texture_ref(id, i) : pixels[i];
+        size_t n = stream_write(sender, v, 0, 0, 0, raw, STREAM_BYTES);
+        if (!n || !stream_read(client, 0, (StreamLimits){0}, raw, n))
+            goto done;
+        size_t size =
+            ZSTD_compress(compressed, ZSTD_compressBound(STREAM_BYTES), raw, n, STREAM_COMPRESSION);
+        if (ZSTD_isError(size))
+            goto done;
+        bytes += size;
+        for (int i = 0; i < SIDE * SIDE; ++i) {
+            Texel ref = stream_texel(&client->tiles[0], i / SIDE * TILE + left + i % SIDE);
+            if (skin_resolve(&client->skins, NULL, ref) != pixels[i])
+                goto done;
+        }
+    }
+    printf("moving %s %dx%d, %d views: %.3f CPU ms, %zu compressed bytes\n",
+           shared ? "skin" : "inline", SIDE, SIDE, FRAMES,
+           (clock() - start) * 1000.0 / CLOCKS_PER_SEC, bytes);
+    ok = true;
+done:
+    free(compressed);
+    free(raw);
+    free(v);
+    free(client);
+    free(sender);
+    return ok;
+}
+
 int main(void) {
     Session *s = malloc(sizeof *s);
     Net host, peers[VIEWERS];
     Game game = {0}, clients[VIEWERS] = {0};
     int opened = 0, result = EXIT_FAILURE;
-    if (!s || !session_init(s, ROOM_SEED))
+    if (!s || !open_view(&host, &game, NULL, 0))
         goto done;
-    if (!open_view(&host, &game, NULL, 0))
-        goto close_session;
-    if (!game_start_world(&game, s->world.seeds.game))
-        goto close_net;
-    s->world.textures = game.textures;
+    if (!game_start_world(&game, ROOM_SEED) ||
+        !session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, game.textures))
+        goto close_host;
     for (; opened < VIEWERS; ++opened)
         if (!open_view(&peers[opened], &clients[opened], "127.0.0.1", host.host->address.port))
             goto close_net;
     printf("%d images per scene, %d loopback viewers\n", IMAGES, VIEWERS);
-    if (drain(&host, s, peers, TEXTURE_SPRAY, true) && scene(&host, s, peers, 50000, 1, PUSH) &&
-        scene(&host, s, peers, 52000, SIDE, PUSH) && scene(&host, s, peers, 54000, SIDE, PULL) &&
-        scene(&host, s, peers, 56000, SIDE, MASKED))
+    if (drain(&host, s, peers, texture_binding(host.textures, TEXTURE_SPRAY), true) &&
+        scene(&host, s, peers, 50000, 1, PUSH) && scene(&host, s, peers, 52000, SIDE, PUSH) &&
+        scene(&host, s, peers, 54000, SIDE, PULL) && scene(&host, s, peers, 56000, SIDE, MASKED))
         result = EXIT_SUCCESS;
 close_net:
     while (opened) {
         net_close(&peers[--opened]);
         game_close(&clients[opened]);
     }
-    net_close(&host);
-close_session:
     session_close(s);
+close_host:
+    net_close(&host);
     game_close(&game);
 done:
     free(s);
+    if (result == EXIT_SUCCESS && (!moving_image(false) || !moving_image(true)))
+        result = EXIT_FAILURE;
     return result;
 }

@@ -11,8 +11,7 @@
 
 static World *seeded(uint64_t seed) {
     World *w = calloc(1, sizeof *w);
-    assert(w && sim_restore(w, seed, 0) && rigid_open(w));
-    w->textures = demo_textures();
+    assert(w && sim_resume_assets(w, seed, 0, (Activity){0}, demo_textures()) && rigid_open(w));
     return w;
 }
 
@@ -45,24 +44,35 @@ static void prop_scales(void) {
     assert(cells && overlay);
     for (int width = 1; width <= 70; ++width) {
         assert(rigid_add(w, 20, width * 4, width, 3, 0, 0));
-        assert(rigid_set_texture(w, piece(w, width - 1).id, TEXTURE_BARREL));
+        assert(rigid_set_texture(w, piece(w, width - 1).id, demo_id(TEXTURE_BARREL)));
     }
+    assert(!rigid_set_texture(w, 1, TEXTURE_DYNAMIC_FIRST));
     for (int pass = 0; pass < 2; ++pass) {
         if (pass)
             assert(rigid_set_texture(w, piece(w, 4).id, UINT16_MAX));
         memcpy(*cells, w->cells, sizeof *cells);
         rigid_draw(w, *cells, overlay);
         for (int width = 1; width <= 70; ++width) {
-            TextureId id = pass && width == 5 ? UINT16_MAX : TEXTURE_BARREL;
+            TextureId id = pass && width == 5 ? UINT16_MAX : demo_id(TEXTURE_BARREL);
             for (int y = 0; y < 3; ++y)
                 for (int x = 0; x < width; ++x) {
                     int tile = sim_tile(20 + x, width * 4 + y);
                     int k = sim_index(20 + x, width * 4 + y);
                     assert(art_read(&overlay->texel, tile)[k] ==
-                           texture_prop(demo_textures(), id, x, y, width, 3));
+                           texture_prop_mode(demo_textures(), id, x, y, width, 3, false));
                 }
         }
     }
+    TextureId *map = calloc((size_t)UINT16_MAX + 1, sizeof *map);
+    assert(map);
+    map[demo_id(TEXTURE_BARREL)] = demo_id(TEXTURE_FIR);
+    assert(!rigid_remap_textures(w, map) && piece(w, 0).texture == demo_id(TEXTURE_BARREL));
+    map[UINT16_MAX] = TEXTURE_DYNAMIC_FIRST;
+    assert(!rigid_remap_textures(w, map));
+    map[UINT16_MAX] = demo_id(TEXTURE_BARREL);
+    assert(rigid_remap_textures(w, map) && piece(w, 0).texture == demo_id(TEXTURE_FIR));
+    assert(piece(w, 4).texture == demo_id(TEXTURE_BARREL));
+    free(map);
     free(overlay);
     free(cells);
     release(w);
@@ -1155,7 +1165,7 @@ static void firs(void) {
     World *w = empty();
     for (int r = 1; r <= MAX_RADIUS; ++r) {
         Input in = {32 * r, 100, SPAWN_FIR, r, 1, 0};
-        PropShape shape = rigid_shape(in);
+        PropShape shape = demo_shape(in);
         PropRect b = shape.bounds;
         assert(b.y + b.height - 1 == in.y && b.x + b.width / 2 == in.x);
         assert(rigid_spawn(w, in));

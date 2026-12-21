@@ -1,4 +1,5 @@
 #include "map_worker.h"
+#include "demo.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -35,12 +36,30 @@ static void burst(MapWorker *worker, uint64_t first, int count) {
     }
 }
 
+// A batch that cannot fit must fail before materializing all those chunks.
+static void oversized_batch(void) {
+    MapWorker *worker = map_worker_open(17, ON_DEMAND, NULL);
+    assert(worker);
+    size_t count = 128 * 1024 * 1024 / sizeof(MapChunk) + 1;
+    MapRequest *requests = calloc(count, sizeof *requests);
+    assert(requests);
+    for (size_t i = 0; i < count; ++i)
+        requests[i] = (MapRequest){.origin = {0, 0}, .age = LOAD_TICKS};
+    assert(map_worker_submit(worker, 1, requests, count));
+    free(requests);
+    MapBatch batch;
+    assert(!map_worker_receive(worker, true, &batch));
+    assert(!batch.count && !batch.chunks);
+    map_worker_close(worker);
+}
+
 // Interleave local idle acknowledgments with queued replies, including an
 // empty reply already in flight at the start of the idle interval.
 static void idle_intervals(void) {
     MapWorker *worker = map_worker_open(17, ON_DEMAND, NULL);
     assert(worker);
-    MapRequest request = {.origin = {0, 0}, .age = LOAD_TICKS};
+    // An unconfigured world generates empty tiles, even at the demo ruins.
+    MapRequest request = {.origin = {-24 * TILE, 5 * TILE}, .age = LOAD_TICKS};
     MapBatch batch;
     assert(map_worker_receive(worker, true, &batch) && !batch.tick);
     assert(map_worker_submit(worker, 40, NULL, 0));
@@ -68,13 +87,14 @@ static void idle_intervals(void) {
 // The response owns independent masks even for repeated requests. Exercise
 // more than 32 generated props, empty neighbors, and disposal with work queued.
 static void prop_batches(void) {
-    MapStart start = {0};
+    MapStart start = {.source = map_source(demo_textures())};
     sim_mark(&start.loaded, sim_tile(206, SURFACE_Y + 339));
     MapWorker *worker = map_worker_open(17, ON_DEMAND, &start);
     assert(worker);
-    MapProps *boat = start.props[sim_tile(206, SURFACE_Y + 339)];
+    assert(start.initial.count == 1);
+    MapProps *boat = start.initial.chunks[0]->props;
     assert(boat && boat->count == 1 && boat->items[0].bounds.x < 0);
-    map_free_props(boat);
+    map_worker_dispose(&start.initial);
     MapRequest requests[4] = {
         {.origin = {1920, 512}, .age = LOAD_TICKS},
         {.origin = {1920, 448}, .age = LOAD_TICKS},
@@ -148,10 +168,12 @@ static void aged_requests(void) {
 }
 
 int main(void) {
+    oversized_batch();
     prop_batches();
     idle_intervals();
     aged_requests();
-    MapWorker *worker = map_worker_open(17, ON_DEMAND, NULL);
+    MapStart start = {.source = map_source(demo_textures())};
+    MapWorker *worker = map_worker_open(17, ON_DEMAND, &start);
     assert(worker);
     MapBatch batch;
     assert(map_worker_receive(worker, false, &batch) && !batch.tick);

@@ -1,3 +1,4 @@
+#include "demo.h"
 #include "rigid.h"
 #include "player.h"
 
@@ -391,6 +392,7 @@ static void drop(bool background) {
     World *w = empty();
     w->players[0] =
         (Player){.spawned = true, .x = 60 * SUBCELL, .y = 140 * SUBCELL, .flying = true};
+    w->textures = demo_textures();
     Input box = {63, 40, SPAWN_BOX, 6, 1, background ? BACKGROUND_PROP : 0};
     assert(sim_step(w, &(Frame){1, {box}}, false));
     for (int i = 0; i < 50; ++i)

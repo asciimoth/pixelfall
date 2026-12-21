@@ -18,29 +18,55 @@ typedef struct {
     MapChunk **chunks;
 } MapBatch;
 
-// Optional startup exchange. The worker generates props for already loaded
-// tiles before returning. On success the caller owns each output list.
+// Each declared group is one rectangle of tiles. All members share a delay
+// deadline and arrive as one row-major array, starting at the signed origin.
+enum { MAP_GROUPS = 64, MAP_GROUP_TILES = 1024, MAP_RESULT_BYTES = 128 * 1024 * 1024 };
 typedef struct {
-    TileSet loaded;
-    MapProps *props[TILES];
-} MapStart;
+    Origin origin;
+    int columns, rows;
+} MapGroup;
 
-enum { CASTLE_COLS = 10, CASTLE_ROWS = 5, CASTLE_TILES = CASTLE_COLS * CASTLE_ROWS };
-// Use the top-left world cell, independent of which tile was requested first.
-uint64_t map_worker_castle_seed(uint64_t map_seed, Origin anchor);
-// Draw into CASTLE_TILES borrowed, empty chunks in row-major order. Origins
-// are left untouched so a saved castle seed can be reused at any placement.
-void map_worker_castle(MapChunk *chunks[CASTLE_TILES], uint64_t seed);
+// Check dimensions, signed bounds, tile alignment and pairwise disjointness.
+bool map_worker_groups(const MapGroup *groups, size_t count);
+
+// Immutable generator configuration. Its owner outlives all workers. Open,
+// generate and close run on the worker thread. Group zero is a single tile,
+// groups 1..count use the corresponding rectangle. False discards the batch.
+typedef struct MapSource {
+    size_t count;
+    MapGroup groups[MAP_GROUPS];
+    void *(*open)(const struct MapSource *source, uint64_t seed, bool station);
+    bool (*generate)(void *state, MapChunk **chunks, int group);
+    void (*close)(void *state);
+} MapSource;
+
+// Associate the borrowed configuration with a game before world creation.
+// A NULL catalog or unconfigured game generates empty chunks.
+const MapSource *map_source(const TextureCatalog *catalog);
+void texture_set_map(TextureCatalog *catalog, const MapSource *source);
+
+// Optional startup exchange. The caller owns the initial batch on success.
+// Loaded tiles can bring along extra members of a declared group.
+typedef struct {
+    const MapSource *source;
+    TileSet loaded;
+    bool station;
+    MapBatch initial;
+} MapStart;
 
 // One simulation producer per worker. Startup waits for the initial room only.
 // NULL on failure. Close joins the thread and discards all unclaimed batches.
 MapWorker *map_worker_open(uint64_t map_seed, LoadMode mode, MapStart *start);
 void map_worker_close(MapWorker *worker);
-// Copy the initial terrain before play. Resident fixtures use no worker.
-void map_worker_fill(World *world, bool station);
+// Transfer loaded anchors and optionally pristine terrain. Disposes the batch.
+void map_worker_install(World *world, MapStart *start, bool initial);
+// Build a resident terrain fixture without leaving an active worker.
+bool map_worker_resident(World *world, bool station);
 
 // Send one batch per successive delivery tick, including empty ticks for delayed loads.
-// Copies requests. Both senders retain overflow locally and retry in FIFO order.
+// Copies requests. The sender retains overflow and retries in FIFO order.
+// A result above 128 MiB fails the worker. At that many queued bytes, the
+// worker waits for receive to release capacity before starting another batch.
 // False on invalid input or worker/allocation failure. Stop and close the worker.
 bool map_worker_submit(MapWorker *worker, uint64_t tick, const MapRequest *requests, size_t count);
 // Wait only for submitted work if wait is true. Tick zero means no completion available.

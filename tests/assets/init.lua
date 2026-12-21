@@ -1,0 +1,1 @@
+game.name = "Asset tests"

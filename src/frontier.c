@@ -342,7 +342,7 @@ static bool arrange(Session *s, const Frame *frame) {
             previous[i].x += w->origin.x;
             previous[i].y += w->origin.y;
         }
-        Origin center = sim_spawn_center(i);
+        Origin center = sim_spawn_center(w->textures, i);
         if (p.spawned && frame->slots[i].tool != RETURN_TO_SPAWN)
             center = (Origin){w->origin.x + p.x / SUBCELL + PLAYER_W / 2,
                               w->origin.y + p.y / SUBCELL + PLAYER_H / 2};
@@ -488,6 +488,8 @@ bool frontier_step(Session *s, const Frame *frame, uint64_t through, bool poll) 
         worlds[i] = f->windows[i].world;
     if (!map_receive(worlds, f->count, through, poll, sleep_arrival, f))
         return false;
+    if (s->script && !s->script(s->script_context, worlds, f->count, &f->store, frame->tick))
+        return false;
     // Project the same pre-step poses into every overlapping grid. A player
     // can see across a cut even when the next player is many columns away.
     Footprint neighbors[PLAYERS] = {0};
@@ -583,7 +585,8 @@ static void share_view(Snapshot *v, TileSet *pending, const World *w, const Snap
             if (!sim_marked(&other->loaded_tiles, from))
                 continue;
             memcpy(v->cells[t], other->cells[from], TILE_BYTES);
-            art_copy(&v->overlay.texel, t, &other->overlay.texel, from);
+            skin_copy_tile(&v->overlay.texel, t, &other->overlay.texel, from,
+                           &other->overlay.skins);
             uint64_t *to[] = {v->overlay.pickable, v->overlay.airborne, v->overlay.foreground,
                               v->overlay.background};
             const uint64_t *src[] = {other->overlay.pickable, other->overlay.airborne,

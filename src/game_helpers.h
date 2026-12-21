@@ -6,6 +6,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+// Register stateless helpers in the table on top of the stack.
+void game_helpers_pure(lua_State *L);
+
 // Add helpers bound to game to the function table on top of the Lua stack.
 void game_helpers_register(lua_State *L, Game *game);
 

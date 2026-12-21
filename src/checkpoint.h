@@ -3,6 +3,9 @@
 
 #include "sim.h"
 
+// Checkpoint integrity over canonical bytes, also used for script payloads.
+uint64_t checkpoint_checksum(const uint8_t *data, size_t size);
+
 // Capture a bounded world with state hashing enabled. The caller frees the bytes.
 // On failure or if the image exceeds limit bytes, return NULL and set *size to zero.
 uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size);

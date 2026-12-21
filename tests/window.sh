@@ -421,13 +421,39 @@ fi
 # then cut it while hovering. The map should still follow the player.
 log=build/scroll.log
 mkdir -p build/scroll
-echo 'game.name = "Westward"; game.seed = 57017' >build/scroll/init.lua
+cat >build/scroll/init.lua <<'LUA'
+game.name = "Westward"
+game.seed = 57017
+game.map_generator("terrain")
+game.bind_tool("STONE COLUMN", {
+    game.prop {width=12, height=8, material="rock", anchor="bottom"},
+    game.prop {width=24, height=16, material="rock", anchor="bottom"},
+}, {background=true, color=0x131933})
+LUA
+cat >build/scroll/terrain.lua <<'LUA'
+-- Keep the suit at its spawn point until flight starts.
+return function()
+    return function(chunk, x, y)
+        if y == 576 then chunk:fill("rock", 0, 5, 64, 1) end
+    end
+end
+LUA
 "$1" build/scroll --solo >"$log" 2>&1 &
 pid=$!
 window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Westward$')
 xdotool windowfocus "$window" mousemove --window "$window" 400 420
 wait_for_frame "$pid" "$window" build/scroll-start.png 'p{636,414}.g > 0.95'
-xdotool key f key 3 keydown w keydown a sleep 4.2 keyup w keyup a
+# A two-size tool starts at its largest variant with the default radius of six.
+# One wheel step must shrink the outline. Place the small rock behind the grid.
+xdotool key shift+Tab mousemove --window "$window" 400 300
+wait_for_frame "$pid" "$window" build/column-large.png 'p{376,284}.g > 0.95'
+xdotool click 5 keydown ctrl
+wait_for_frame "$pid" "$window" build/column-small.png '
+    p{388,292}.g > 0.95 && p{376,284}.g < 0.6'
+xdotool click 1 keyup ctrl mousemove --window "$window" 400 420
+wait_for_frame "$pid" "$window" build/column-placed.png '
+    p{400,292}.r > 0.4 && p{400,292}.r < 0.45 && p{400,292}.b > 0.5'
+xdotool key f key 3 click --repeat 5 --delay 20 4 keydown w keydown a sleep 4.2 keyup w keyup a
 sleep 0.5
 wait_for_frame "$pid" "$window" build/scroll-west.png '
     p{636,414}.g > 0.95 && p{400,420}.g < 0.55 &&
@@ -448,7 +474,7 @@ xdotool key 2 mousemove --window "$window" 640 420 click 1 mousemove --window "$
 wait_for_frame "$pid" "$window" build/quenched.png 'p{640,414}.g > 0.95'
 xdotool key Escape
 wait "$pid"
-grep -q 'actions=5$' "$log"
+grep -q 'actions=6$' "$log"
 if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
     exit 1
 fi

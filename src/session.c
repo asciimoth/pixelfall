@@ -87,13 +87,22 @@ void session_close(Session *s) {
 }
 
 bool session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode, bool hash_state) {
+    return session_init_assets(s, seed, headless, mode, hash_state, NULL);
+}
+
+bool session_init_assets(Session *s, uint64_t seed, bool headless, LoadMode mode, bool hash_state,
+                         const TextureCatalog *textures) {
     for (int i = 0; i <= DELAY; ++i)
         art_reset(&s->views[i].overlay.texel);
     s->headless = headless;
     s->poll_map = false;
+    s->beam = false;
     s->frontier = NULL;
     s->regions = NULL;
-    if (!sim_init_room(&s->world, seed, mode, hash_state))
+    s->script = NULL;
+    s->script_context = NULL;
+    s->script_state = NULL;
+    if (!sim_init_assets(&s->world, seed, mode, hash_state, textures))
         return false;
     session_start(s);
     return true;
@@ -123,6 +132,7 @@ bool session_beam(Session *s) {
         rigid_close(w);
         return false;
     }
+    s->beam = true;
     session_start(s);
     return true;
 }
@@ -214,6 +224,11 @@ bool session_input(Session *s, int slot, Input input) {
     if ((unsigned)slot >= PLAYERS || !input.radius ||
         !(s->frontier ? frame_valid_slot(input) : frame_local_slot(input)))
         return false;
+    if (frame_places_prop(input.tool)) {
+        const PropDef *def = prop_tool_variant(s->world.textures, input.tool, input.radius);
+        if (!def || ((input.controls & BACKGROUND_PROP) && !def->allow_background))
+            return false;
+    }
     Control *c = &s->controls[slot];
     if (input.action) {
         if (input.action < c->accepted || input.action < c->latest.action)
@@ -253,13 +268,31 @@ static bool advance(Session *s, const Frame *frame, uint64_t map_tick, bool poll
         return regions_step(s, frame, false);
     if (s->frontier)
         return frontier_step(s, frame, map_tick, poll);
-    return sim_step(&s->world, frame, false);
+    World *world = &s->world;
+    if (s->script && !s->script(s->script_context, &world, 1, NULL, frame->tick))
+        return false;
+    return sim_step(world, frame, false);
 }
 
 enum { RECORD_BYTES = 1 + FRAME_BYTES + 8 };
 
+// Verify game decisions that have not yet produced a visible edit.
+static uint64_t record_digest(const Session *s) {
+    uint64_t hash = s->world.digest;
+    const ScriptState *state = s->script_state;
+    if (!state)
+        return hash;
+    hash = sim_mix(hash, checkpoint_checksum(state->bytes, state->size));
+    hash = sim_mix(hash, state->events.count);
+    for (size_t i = 0; i < state->events.count; ++i) {
+        RigidEvent e = state->events.items[i];
+        hash = sim_mix(sim_mix(hash, e.instance), 2 * e.fragments + e.exploded);
+    }
+    return hash;
+}
+
 static bool write_record(const Session *s, uint8_t data[RECORD_BYTES], FILE *file) {
-    frame_put(data + 1 + data[0], s->world.digest, 8);
+    frame_put(data + 1 + data[0], record_digest(s), 8);
     size_t n = data[0] + 9;
     if (fwrite(data, 1, n, file) != n)
         return false;
@@ -329,17 +362,69 @@ bool session_record(Session *s, FILE *file) {
            write_record(s, data, file);
 }
 
+// The script envelope is present only for sessions with gameplay callbacks.
+// Keep validation and staging independent from the active VM until commit.
+enum { SCRIPT_HEADER = 8 + 4 + 2, EVENT_BYTES = 8 + 1 + 2 };
+
 uint8_t *session_checkpoint(const Session *s, size_t *size) {
     if (s->regions || s->frontier || !s->world.tick || s->verified != s->world.tick) {
         *size = 0;
         return NULL;
     }
-    return checkpoint_encode(&s->world, CHECKPOINT_LIMIT, size);
+    const ScriptState *state = s->script_state;
+    if (!state)
+        return checkpoint_encode(&s->world, CHECKPOINT_LIMIT, size);
+    *size = 0;
+    size_t prefix = SCRIPT_HEADER + state->size + EVENT_BYTES * state->events.count;
+    size_t world_size;
+    uint8_t *world = checkpoint_encode(&s->world, CHECKPOINT_LIMIT - prefix, &world_size);
+    if (!world)
+        return NULL;
+    uint8_t *data = realloc(world, world_size + prefix);
+    if (!data) {
+        free(world);
+        return NULL;
+    }
+    memmove(data + prefix, data, world_size);
+    frame_put(data + 8, state->size, 4);
+    frame_put(data + 12, state->events.count, 2);
+    memcpy(data + SCRIPT_HEADER, state->bytes, state->size);
+    uint8_t *p = data + SCRIPT_HEADER + state->size;
+    for (size_t i = 0; i < state->events.count; ++i) {
+        RigidEvent e = state->events.items[i];
+        frame_put(p, e.instance, 8);
+        p[8] = e.exploded;
+        frame_put(p + 9, e.fragments, 2);
+        p += EVENT_BYTES;
+    }
+    *size = world_size + prefix;
+    frame_put(data, checkpoint_checksum(data + 8, *size - 8), 8);
+    return data;
 }
 
 bool session_join(Session *s, const uint8_t *data, size_t size) {
     if (s->regions || s->frontier || size > CHECKPOINT_LIMIT)
         return false;
+    ScriptState *state = s->script_state;
+    const uint8_t *payload = NULL;
+    size_t length = 0, count = 0;
+    if (state) {
+        if (size < SCRIPT_HEADER || frame_get(data, 8) != checkpoint_checksum(data + 8, size - 8))
+            return false;
+        length = frame_get(data + 8, 4);
+        count = frame_get(data + 12, 2);
+        size_t prefix = SCRIPT_HEADER + length + EVENT_BYTES * count;
+        if (length > SCRIPT_BYTES || count > RIGID_EVENTS || prefix > size)
+            return false;
+        payload = data + SCRIPT_HEADER;
+        for (size_t i = 0; i < count; ++i) {
+            const uint8_t *p = payload + length + i * EVENT_BYTES;
+            if (!frame_get(p, 8) || p[8] > 1 || frame_get(p + 9, 2) > 2048)
+                return false;
+        }
+        data += prefix;
+        size -= prefix;
+    }
     World *staged = checkpoint_decode(data, size, s->world.seeds.game, s->verified,
                                       s->world.rigid != NULL, s->world.textures);
     if (!staged)
@@ -349,12 +434,31 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
         free(staged);
         return false;
     }
+    if (state) {
+        state->size = length;
+        memcpy(state->bytes, payload, length);
+        state->events.count = count;
+        for (size_t i = 0; i < count; ++i) {
+            const uint8_t *p = payload + length + i * EVENT_BYTES;
+            state->events.items[i] = (RigidEvent){frame_get(p, 8), p[8], frame_get(p + 9, 2)};
+        }
+        rigid_bind_events(staged, &state->events);
+    }
     sim_close(&s->world);
     memcpy(&s->world, staged, offsetof(World, wall));
     art_clone(&s->world.wall, &staged->wall);
     free(staged);
     // Publish the completed frame without replaying its edits or inheriting held inputs.
     session_start(s);
+    return true;
+}
+
+bool session_read_seed(FILE *file, uint64_t *seed) {
+    uint8_t header[28];
+    if (fread(header, 1, sizeof header, file) != sizeof header || memcmp(header, "PFR", 3) ||
+        fseek(file, 0, SEEK_SET))
+        return false;
+    *seed = frame_get(header + 12, 8);
     return true;
 }
 
@@ -367,20 +471,21 @@ bool session_header(Session *s, FILE *file, bool write) {
             return false;
         memcpy(header, "PFR", 3);
         // Bit 7 selects signed world coordinates, bit 0 the beam, bits 1-6 the load schedule.
-        header[3] = 2 * s->world.activity.mode + (s->world.rigid != NULL) + (s->frontier ? 128 : 0);
-        frame_put(header + 4, sim_fingerprint(), 8);
+        header[3] = 2 * s->world.activity.mode + s->beam + (s->frontier ? 128 : 0);
+        frame_put(header + 4, (sim_fingerprint() ^ texture_rules(s->world.textures)), 8);
         frame_put(header + 12, s->world.seeds.game, 8);
         frame_put(header + 20, s->world.digest, 8);
         return fwrite(header, 1, sizeof header, file) == sizeof header;
     }
     if (fread(header, 1, sizeof header, file) != sizeof header || memcmp(header, "PFR", 3) ||
-        (header[3] & 127) / 2 > SLOW_CHUNKS || frame_get(header + 4, 8) != sim_fingerprint())
+        (header[3] & 127) / 2 > SLOW_CHUNKS ||
+        frame_get(header + 4, 8) != (sim_fingerprint() ^ texture_rules(s->world.textures)))
         return false;
     const TextureCatalog *textures = s->world.textures;
     session_close(s);
-    if (!session_init_room(s, frame_get(header + 12, 8), s->headless, (header[3] & 127) / 2, true))
+    if (!session_init_assets(s, frame_get(header + 12, 8), s->headless, (header[3] & 127) / 2, true,
+                             textures))
         return false;
-    s->world.textures = textures;
     if ((header[3] & 1) && !session_beam(s))
         return false;
     if ((header[3] & 128) && !frontier_open(s))
@@ -428,10 +533,10 @@ bool session_load(Session *s, FILE *file, bool *done) {
         }
     }
     uint64_t expected = frame_get(data + 1 + frame_size, 8);
-    if (expected != s->world.digest) {
+    if (expected != record_digest(s)) {
         log_write(LOG_ERROR,
                   "Digest mismatch at tick %" PRIu64 " expected %016" PRIx64 " got %016" PRIx64,
-                  frame.tick, expected, s->world.digest);
+                  frame.tick, expected, record_digest(s));
         char hex[2 * FRAME_BYTES + 1];
         for (size_t i = 0; i < frame_size; ++i)
             snprintf(hex + 2 * i, 3, "%02x", data[1 + i]);

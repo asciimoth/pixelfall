@@ -31,9 +31,9 @@ static int blast_component(int scaled) {
     return speed < -8 ? -8 : speed > 8 ? 8 : speed;
 }
 
-static void scatter(Drop *d, int dx, int dy, uint64_t sample) {
+static void scatter(Drop *d, int dx, int dy, int reach, uint64_t sample) {
     int extent = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
-    int speed = 5 + (BOMB_REACH - extent) / 24 + (int)(sample % 2);
+    int speed = 5 + (reach - extent) / 24 + (int)(sample % 2);
     if (speed > 8)
         speed = 8;
     if (!extent)
@@ -51,27 +51,27 @@ static void scatter(Drop *d, int dx, int dy, uint64_t sample) {
     d->retries = 0;
 }
 
-void particle_blast(World *w, Particles *p, int cx, int cy, uint64_t seed) {
+void particle_blast(World *w, Particles *p, int cx, int cy, int reach, uint64_t seed) {
     uint64_t drops = seed_word(seed, 1), cells = seed_word(seed, 2);
     for (int i = 0; i < p->count; ++i) {
         Drop *d = &p->items[i];
         int dx = d->x - cx, dy = d->y - cy;
-        if (dx * dx + dy * dy <= BOMB_REACH * BOMB_REACH && !sim_blocked(w, d->x, d->y))
-            scatter(d, dx, dy, seed_word(drops, d->id));
+        if (dx * dx + dy * dy <= reach * reach && !sim_blocked(w, d->x, d->y))
+            scatter(d, dx, dy, reach, seed_word(drops, d->id));
     }
     // Strip the exposed surface first. Scan bottom-up so vacating a cell
     // cannot expose the next row of a deep pool in the same blast.
-    for (int dy = BOMB_REACH; dy >= -BOMB_REACH; --dy)
-        for (int dx = -BOMB_REACH; dx <= BOMB_REACH; ++dx) {
+    for (int dy = reach; dy >= -reach; --dy)
+        for (int dx = -reach; dx <= reach; ++dx) {
             int x = cx + dx, y = cy + dy;
             if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H || sim_blocked(w, x, y) ||
-                dx * dx + dy * dy > BOMB_REACH * BOMB_REACH)
+                dx * dx + dy * dy > reach * reach)
                 continue;
             uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
             if ((c != GRAIN && !sim_is_liquid(c)) || sim_at_for(w, x, y - 1, c) != AIR)
                 continue;
             Drop drop = {.x = x, .y = y - 1};
-            scatter(&drop, dx, dy, seed_word(cells, sim_cell_key(w, x, y)));
+            scatter(&drop, dx, dy, reach, seed_word(cells, sim_cell_key(w, x, y)));
             if (!particle_eject(w, p, x, y, drop))
                 return;
         }

@@ -1,3 +1,4 @@
+#include "../tests/demo.h"
 #include "session.h"
 
 #include <inttypes.h>
@@ -17,7 +18,7 @@ static int compare(const void *a, const void *b) {
 // Impact bursts exercise displacement and retries that a steady pour misses.
 static bool pool(Session *s, uint8_t liquid, int width, int depth, int rows) {
     enum { LEFT = 200, SURFACE = 300, SIZE = 16, TICKS = 180 };
-    session_init_room(s, ROOM_SEED, false, RESIDENT, true);
+    demo_room(s, ROOM_SEED, false, RESIDENT, true);
     World *w = &s->world;
     memset(w->cells, AIR, CELLS);
     for (int y = 1; y <= SURFACE + depth; ++y)
@@ -73,7 +74,7 @@ int main(void) {
     if (!worlds || !baseline || !delta)
         return EXIT_FAILURE;
     for (int i = 0; i < 2; ++i)
-        sim_init(&worlds[i], ROOM_SEED);
+        demo_world(&worlds[i], ROOM_SEED);
     memcpy(baseline, worlds->cells, CELLS);
     size_t state = 0;
     double times[2][STEPS];

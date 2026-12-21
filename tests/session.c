@@ -1,3 +1,4 @@
+#include "demo.h"
 #include "stream_check.h"
 #include "session.h"
 
@@ -8,7 +9,7 @@
 // The caller retries a discrete action with fresh movement until it sees the
 // verified frame. Changing direction during that wait must not stall the peer.
 static void retry_movement(Session *host, TestStream *peer) {
-    assert(session_init(host, ROOM_SEED));
+    assert(demo_room(host, ROOM_SEED, false, ON_DEMAND, true));
     Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
     assert(session_input(host, 1, toggle));
     for (int t = 1; t <= 6; ++t) {
@@ -27,7 +28,7 @@ static void retry_movement(Session *host, TestStream *peer) {
 // Several packets may arrive before the next tick. Keep the first tap's
 // tool, layer and target but use movement from the newest valid sample.
 static void pending_action(Session *s) {
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     Input tap = {320, 30, SPAWN_BOX, 4, 1, BACKGROUND_PROP | WALK_LEFT};
     assert(session_input(s, 0, tap));
     assert(session_input(s, 0, (Input){400, 90, SPAWN_BOX, 8, 1, MOVE_DOWN}));
@@ -55,7 +56,7 @@ static void pending_action(Session *s) {
 }
 
 static void recording_write_failure(Session *s) {
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     FILE *file = fopen("/dev/null", "rb");
     assert(file);
     Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
@@ -72,7 +73,7 @@ static void recording_write_failure(Session *s) {
 }
 
 static void departure(Session *s, TestStream *observer) {
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     FILE *file = tmpfile();
     assert(file && session_header(s, file, true));
     Input fly = {.tool = TOGGLE_FLIGHT, .radius = 1, .action = 1};
@@ -118,7 +119,7 @@ int main(void) {
     retry_movement(host, peer);
     session_close(host);
     memset(peer, 0, sizeof *peer);
-    assert(session_init_room(host, ROOM_SEED, false, ON_DEMAND, false));
+    assert(demo_room(host, ROOM_SEED, false, ON_DEMAND, false));
     Input cut = {260, SURFACE_Y + 128, CUT, 1, 1, 0};
     assert(!session_input(host, -1, cut));
     assert(!session_input(host, PLAYERS, cut));

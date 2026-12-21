@@ -325,13 +325,11 @@ static int add_image(lua_State *L, bool from_file) {
     if (texture_count(catalog) == TEXTURE_LIMIT)
         return luaL_error(L, "texture catalog full");
     int arg = from_file ? 3 : 5;
-    TextureId id =
-        lua_isnoneornil(L, arg) ? texture_next_id(catalog) : integer(L, arg, 1, UINT16_MAX);
+    if (game->frozen || lua_gettop(L) >= arg)
+        return luaL_error(L, "shared images require automatic allocation during startup");
+    TextureId id = texture_next_id(catalog);
     if (!id)
-        return luaL_error(L, "texture IDs exhausted");
-    if (texture_get(catalog, id) || texture_marked(texture_retired(catalog), id))
-        return luaL_error(L, "texture ID %d already used", id);
-
+        return luaL_error(L, "shared image alias limit reached");
     Size size;
     const uint8_t *pixels;
     if (from_file) {
@@ -341,14 +339,6 @@ static int add_image(lua_State *L, bool from_file) {
         size = dimensions(L, 3);
         pixels = image(L, 2, size);
     }
-    if (id == TEXTURE_HOUSE && (size.width != HOUSE_W || size.height != HOUSE_H))
-        return luaL_error(L, "house texture must be %d by %d", HOUSE_W, HOUSE_H);
-    if (id >= TEXTURE_SKY && id <= TEXTURE_SKY_LAST &&
-        (size.width != SKY_TILE || size.height != SKY_TILE))
-        return luaL_error(L, "sky tiles must be %d by %d", SKY_TILE, SKY_TILE);
-    if (id >= TEXTURE_FLASH && id <= TEXTURE_WORLD_LAST &&
-        (size.width != FLASH_SIDE || size.height != FLASH_SIDE))
-        return luaL_error(L, "flash frames must be %d by %d", FLASH_SIDE, FLASH_SIDE);
     if (!texture_register(catalog, id, name, size.width, size.height, pixels,
                           size.width * size.height))
         return luaL_error(
@@ -379,7 +369,7 @@ static int request_texture(lua_State *L) {
     if (game->role != GAME_CLIENT)
         return luaL_error(L, "only clients can request textures");
     TextureId id = integer(L, 1, 1, UINT16_MAX);
-    bool available = !texture_marked(texture_retired(game->textures), id);
+    bool available = !texture_dynamic(id) && !texture_marked(texture_retired(game->textures), id);
     if (available && !texture_get(game->textures, id))
         texture_mark(&game->wanted, id);
     lua_pushboolean(L, available);
@@ -387,8 +377,19 @@ static int request_texture(lua_State *L) {
 }
 
 static int remove_texture(lua_State *L) {
-    TextureCatalog *catalog = host_game(L)->textures;
-    lua_pushboolean(L, texture_retire(catalog, lookup(L, catalog)));
+    Game *game = host_game(L);
+    if (game->frozen)
+        return luaL_error(L, "shared bindings are frozen");
+    TextureCatalog *catalog = game->textures;
+    TextureId id = lookup(L, catalog);
+    const Texture *t = texture_get(catalog, id);
+    if (t && atomic_load_explicit(&t->owners, memory_order_relaxed) != 1)
+        return luaL_error(L, "shared image retained by a definition");
+    if (t)
+        for (int role = 1; role <= TEXTURE_WORLD_LAST; ++role)
+            if (texture_binding(catalog, role) == id)
+                texture_bind(catalog, role, 0);
+    lua_pushboolean(L, texture_retire(catalog, id));
     return 1;
 }
 
@@ -438,7 +439,7 @@ static int at_texture(lua_State *L) {
     return push_info(L, texture_at(current_game(L)->textures, position - 1));
 }
 
-void game_helpers_register(lua_State *L, Game *game) {
+void game_helpers_pure(lua_State *L) {
     static const luaL_Reg helpers[] = {
         {"clamp", clamp},
         {"lerp", lerp},
@@ -458,6 +459,10 @@ void game_helpers_register(lua_State *L, Game *game) {
         {"texture_crop", crop},
         {NULL, NULL},
     };
+    luaL_register(L, NULL, helpers);
+}
+
+void game_helpers_register(lua_State *L, Game *game) {
     static const luaL_Reg textures[] = {
         {"texture_read", read_texture},    {"texture_add", add_texture},
         {"texture_load", load_texture},    {"texture_remove", remove_texture},
@@ -466,7 +471,7 @@ void game_helpers_register(lua_State *L, Game *game) {
         {"texture_count", count_textures}, {"texture_info", texture_info},
         {"texture_at", at_texture},        {NULL, NULL},
     };
-    luaL_register(L, NULL, helpers);
+    game_helpers_pure(L);
     lua_pushlightuserdata(L, game);
     luaL_setfuncs(L, textures, 1);
 }

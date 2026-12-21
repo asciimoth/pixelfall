@@ -1,3 +1,4 @@
+#include "demo.h"
 #include "sim.h"
 #include "rigid.h"
 
@@ -88,7 +89,7 @@ int main(void) {
     // Slot order permits pouring and lighting the same oil before it falls.
     rigid_close(w);
     rigid_close(other);
-    sim_init(w, 1);
+    demo_world(w, 1);
     Frame edits = {1, {{0, 0, POUR_OIL, 1, 0, 0}, {0, 0, IGNITE, 1, 0, 0}}};
     assert(sim_step(w, &edits, false) && CELL(w, 0, 0) == FUSE);
     assert(sim_step(w, &(Frame){.tick = 2}, false) && CELL(w, 0, 0) >= FIRE);

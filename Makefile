@@ -9,8 +9,8 @@ WARNINGS := -std=c17 -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -Isrc
 RIGID_FLAGS = -pthread -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
-CORE := src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_worker.c src/sim.c src/player.c src/session.c src/checkpoint.c
-GAME := src/game.c src/game_helpers.c src/game_image.c
+CORE := src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_worker.c src/sim.c src/player.c src/session.c src/checkpoint.c
+GAME := src/game.c src/game_assets.c src/game_config.c src/game_map.c src/game_helpers.c src/game_image.c
 GAME_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(GAME))
 APP := $(GAME) src/minimap.c src/main.c src/view.c src/motion.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
@@ -34,10 +34,10 @@ run: build/pixelfall ## Host or join the demo world, or pass ARGS="--solo" to pl
 build/:
 	mkdir -p $@
 
-GAME_TESTS := activity arrow bomb checkpoint game link map props regression rigid sim texture
+GAME_TESTS := map_worker seed barrel damage particle player travel session frontier beam gate regions vertical oil stream replay assets generator activity arrow bomb checkpoint game link map props regression rigid sim texture
 LUA_TESTS := $(addprefix build/test-,$(GAME_TESTS))
 LUA_COVER := $(addprefix build/coverage/test-,$(GAME_TESTS))
-LUA_TARGETS := build/pixelfall build/recovery build/assets build/textures $(LUA_TESTS) $(LUA_COVER)
+LUA_TARGETS := build/pixelfall build/recovery build/assets build/textures build/room build/stream $(LUA_TESTS) $(LUA_COVER)
 $(LUA_TARGETS) $(GAME_OBJECTS): CPPFLAGS += $(shell pkg-config --cflags luajit libpng)
 $(LUA_TARGETS): LDLIBS += $(shell pkg-config --libs luajit libpng)
 
@@ -47,7 +47,7 @@ build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
 
 build/test-motion: src/motion.c
 build/test-minimap: src/minimap.c
-$(LUA_TESTS) build/recovery build/assets build/textures: $(GAME)
+$(LUA_TESTS) build/recovery build/assets build/textures build/room build/stream: $(GAME)
 $(LUA_COVER): $(GAME_OBJECTS)
 
 build/test-link build/coverage/test-link: tests/net/link.c tests/net/link.h

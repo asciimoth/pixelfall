@@ -145,8 +145,7 @@ static void dense_paint(Session *host, Session *peer) {
         for (int y = 0; y < TILE; ++y)
             memset(w->cells[t] + y * TILE, y % 2 ? WOOD : ROCK, TILE);
     sim_close(w);
-    assert(sim_restore(w, ROOM_SEED, 0));
-    w->textures = demo_textures();
+    assert(sim_resume_assets(w, ROOM_SEED, 0, (Activity){0}, demo_textures()));
     for (int t = 0; t < TILES; ++t)
         for (int y = 0; y < TILE; ++y)
             for (int x = 0; x < TILE; ++x)
@@ -249,6 +248,8 @@ static void cropped_art(Session *host, Session *peer) {
         sim_write(w, x, 40, ROCK);
     assert(rigid_open(w) && rigid_add(w, 310, 32, 8, 8, 0, 0));
     assert(rigid_add(w, 330, 32, 8, 8, 0, 0));
+    assert(rigid_set_texture(w, 1, demo_id(TEXTURE_GRAIN)));
+    assert(rigid_set_texture(w, 2, demo_id(TEXTURE_GRAIN)));
     assert(!rigid_texture_bytes(w));
     assert(rigid_paint(w, 315, 38, BRUSH_INK));
     for (int x = 310; x < 318; ++x)
@@ -266,7 +267,8 @@ static void cropped_art(Session *host, Session *peer) {
     assert(snapshot_ink(view, 316, 38) == snapshot_ink(view, 336, 38));
     // A runtime image belongs to the original mask. It survives each split
     // and checkpoint independently of paint and solver identity.
-    assert(rigid_set_texture(w, 1, 12345));
+    TextureId replacement = demo_id(TEXTURE_BARREL);
+    assert(rigid_set_texture(w, 1, replacement));
     // Split the cropped image into two different crops. The larger child
     // keeps the original ID even though its pixels are discovered second.
     uint8_t pink = demo_spray(SPRAY_W / 2, SPRAY_H / 2);
@@ -277,9 +279,9 @@ static void cropped_art(Session *host, Session *peer) {
     join_room(host, peer);
     view = session_view(peer, UINT64_MAX);
     assert(art_read(&view->overlay.texel, sim_tile(312, 33))[sim_index(312, 33)] ==
-           texture_ref(12345, 10));
+           texture_prop_mode(w->textures, replacement, 2, 1, 8, 8, false));
     assert(art_read(&view->overlay.texel, sim_tile(316, 38))[sim_index(316, 38)] ==
-           texture_ref(12345, 54));
+           texture_prop_mode(w->textures, replacement, 6, 6, 8, 8, false));
     assert(snapshot_ink(view, 311, 33) == pink && snapshot_ink(view, 315, 38) == BRUSH_INK);
     assert(!snapshot_ink(view, 313, 38) && !snapshot_ink(view, 314, 35));
     PieceInfo piece;
@@ -334,8 +336,8 @@ static void body_mapping(const World *source) {
     assert(data && staged && rigid_encode(source, data, size));
     memcpy(staged->cells, source->cells, CELLS);
     memcpy(staged->players, source->players, sizeof staged->players);
-    assert(sim_resume(staged, source->seeds.game, source->tick, source->activity));
-    staged->textures = source->textures;
+    assert(sim_resume_assets(staged, source->seeds.game, source->tick, source->activity,
+                             source->textures));
 
     // The rigid header, grips and player body IDs precede the fixed-width tile records.
     enum {
@@ -380,12 +382,18 @@ static void body_mapping(const World *source) {
     frame_put(a + 28, area + 1, 2);
     assert(!rigid_decode(staged, data, size) && !staged->rigid);
     frame_put(a + 28, art, 2);
+    TextureId prior = frame_get(a + 49, 2);
+    frame_put(a + 49, TEXTURE_DYNAMIC_FIRST, 2);
+    assert(!rigid_decode(staged, data, size) && !staged->rigid);
+    frame_put(a + 49, prior, 2);
+    uint8_t components = a[27];
     a[27] = 255;
     assert(!rigid_decode(staged, data, size) && !staged->rigid);
-    a[27] = PROP_GRAIN;
-    a[26] = 2;
+    a[27] = components;
+    uint8_t flags = a[26];
+    a[26] |= 2;
     assert(!rigid_decode(staged, data, size) && !staged->rigid);
-    a[26] = 0;
+    a[26] = flags;
     second = frame_get(b, 8);
     memcpy(b, a, 8);
     assert(!rigid_decode(staged, data, size) && !staged->rigid);
@@ -519,8 +527,7 @@ static void burning_overlap(Session *host, Session *peer) {
     World *w = &host->world;
     memset(w->cells, AIR, CELLS);
     sim_close(w);
-    assert(sim_restore(w, 68, 0) && rigid_open(w));
-    w->textures = demo_textures();
+    assert(sim_resume_assets(w, 68, 0, (Activity){0}, demo_textures()) && rigid_open(w));
     for (int x = 30; x < 120; ++x) {
         sim_write(w, x, 80, ROCK);
         sim_write(w, x, 79, WOOD);
@@ -577,8 +584,7 @@ static void first_drop(Session *host, Session *peer) {
     World *w = &host->world;
     memset(w->cells, 0, CELLS);
     sim_close(w);
-    assert(sim_restore(w, ROOM_SEED, 0));
-    w->textures = demo_textures();
+    assert(sim_resume_assets(w, ROOM_SEED, 0, (Activity){0}, demo_textures()));
     for (int x = 140; x < 260; ++x)
         sim_write(w, x, 226, ROCK);
     w->players[0] =
@@ -612,8 +618,7 @@ static void impacts(Session *host, Session *peer) {
     World *w = &host->world;
     memset(w->cells, 0, CELLS);
     sim_close(w);
-    assert(sim_restore(w, ROOM_SEED, 0));
-    w->textures = demo_textures();
+    assert(sim_resume_assets(w, ROOM_SEED, 0, (Activity){0}, demo_textures()));
     for (int x = 40; x < 80; ++x)
         sim_write(w, x, 120, ROCK);
     w->players[0] = (Player){.spawned = true, .flying = true, .x = 60 * SUBCELL, .y = 60 * SUBCELL};
@@ -646,8 +651,7 @@ static void mixing_pool(Session *host, Session *peer) {
     World *w = &host->world;
     memset(w->cells, ROCK, CELLS);
     sim_close(w);
-    assert(sim_restore(w, ROOM_SEED, 0));
-    w->textures = demo_textures();
+    assert(sim_resume_assets(w, ROOM_SEED, 0, (Activity){0}, demo_textures()));
     sim_write(w, 63, 64, BLOOD);
     sim_write(w, 64, 64, WATER);
     assert(session_seal(host) && session_seal(host));

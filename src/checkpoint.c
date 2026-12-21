@@ -17,7 +17,7 @@ _Static_assert(TILE == 64, "one mask bit per tile row");
 
 // Check the complete byte stream before passing an opaque image to Box2D.
 // This detects accidental corruption. It does not authenticate the host.
-static uint64_t checksum(const uint8_t *data, size_t size) {
+uint64_t checkpoint_checksum(const uint8_t *data, size_t size) {
     uint64_t hash = size;
     while (size >= 8) {
         uint64_t word;
@@ -114,6 +114,85 @@ static const uint8_t *read_grid(void *grid, size_t stride, const uint8_t *masks,
     return in;
 }
 
+// Only recurring shared images need a manifest. Private art is part of the
+// piece or wall bytes. A restored game can assign different presentation IDs.
+enum { MANIFEST_HEADER = 10, IMAGE_HEADER = 11 };
+
+static uint64_t image_digest(const Texture *image) {
+    size_t n = (size_t)image->width * image->height;
+    return sim_mix(checkpoint_checksum(image->pixels, n), image->width);
+}
+
+static size_t image_manifest(const World *w, uint8_t *out) {
+    TextureSet used = {0};
+    rigid_collect_textures(w, &used);
+    for (int t = 0; t < TILES; ++t) {
+        if (!w->wall.slot[t])
+            continue;
+        const Texel *pixels = art_read(&w->wall, t);
+        for (int i = 0; i < TILE * TILE; ++i)
+            texture_mark(&used, texture_id(pixels[i]));
+    }
+    size_t size = MANIFEST_HEADER;
+    unsigned count = 0;
+    for (unsigned word = texture_next_word(&used, 0); word < TEXTURE_WORDS;
+         word = texture_next_word(&used, word + 1)) {
+        WorkSet ids = used.words[word];
+        while (ids) {
+            TextureId id = word * 64 + work_pop(&ids);
+            const Texture *image = texture_get(w->textures, id);
+            if (!image)
+                return 0;
+            if (out) {
+                frame_put(out + size, id, 2);
+                frame_put(out + size + 2, image_digest(image), 8);
+                out[size + 10] = image->name_length;
+                memcpy(out + size + IMAGE_HEADER, image->name, image->name_length);
+            }
+            size += IMAGE_HEADER + image->name_length;
+            ++count;
+        }
+    }
+    if (out) {
+        frame_put(out, texture_rules(w->textures), 8);
+        frame_put(out + 8, count, 2);
+    }
+    return size;
+}
+
+static size_t restore_manifest(const uint8_t *data, size_t size, const TextureCatalog *textures,
+                               TextureId *remap) {
+    if (size < MANIFEST_HEADER || frame_get(data, 8) != texture_rules(textures))
+        return 0;
+    unsigned previous = 0;
+    size_t used = MANIFEST_HEADER;
+    unsigned count = frame_get(data + 8, 2);
+    if (count > TEXTURE_LIMIT)
+        return 0;
+    for (unsigned i = 0; i < count; ++i) {
+        if (size - used < IMAGE_HEADER)
+            return 0;
+        const uint8_t *entry = data + used;
+        TextureId id = frame_get(entry, 2);
+        unsigned length = entry[10];
+        if (!textures || id <= previous || texture_dynamic(id) || !length ||
+            length > TEXTURE_NAME || length > size - used - IMAGE_HEADER ||
+            memchr(entry + IMAGE_HEADER, 0, length))
+            return 0;
+        char name[TEXTURE_NAME + 1];
+        memcpy(name, entry + IMAGE_HEADER, length);
+        name[length] = 0;
+        TextureId target = texture_find(textures, name);
+        const Texture *image = texture_get(textures, target);
+        if (!image || image_digest(image) != frame_get(entry + 2, 8))
+            return 0;
+        remap[id] = target;
+        previous = id;
+        used += IMAGE_HEADER + length;
+    }
+    return used;
+}
+
 uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size) {
     *size = 0;
     if (w->endless || !w->hash_state)
@@ -123,10 +202,11 @@ uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size) {
     uint8_t frame[FRAME_BYTES];
     size_t n = frame_encode(frame, sizeof frame, &completed);
     WorkSet cells[TILES], wall[TILES];
-    size_t base = ROW_DATA + 1 + n + measure_grid(&w->cells, TILE, cells) +
+    size_t manifest = image_manifest(w, NULL);
+    size_t base = ROW_DATA + 1 + n + manifest + measure_grid(&w->cells, TILE, cells) +
                   measure_grid(&w->wall, WALL_ROW, wall);
     size_t extra = rigid_checkpoint_size(w);
-    if (!n || (w->rigid && !extra) || base > limit || extra > limit - base)
+    if (!manifest || !n || (w->rigid && !extra) || base > limit || extra > limit - base)
         return NULL;
     uint8_t *data = malloc(base + extra);
     if (!data)
@@ -142,18 +222,19 @@ uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size) {
     out = write_grid(&w->wall, WALL_ROW, wall, data + ROW_MASKS + TILES * 8, out);
     *out = n;
     memcpy(out + 1, frame, n);
-    if (extra && !rigid_encode(w, data + base, extra)) {
+    if (image_manifest(w, out + 1 + n) != manifest ||
+        (extra && !rigid_encode(w, data + base, extra))) {
         free(data);
         return NULL;
     }
     *size = base + extra;
-    frame_put(data, checksum(data + 8, *size - 8), 8);
+    frame_put(data, checkpoint_checksum(data + 8, *size - 8), 8);
     return data;
 }
 
 World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64_t first_tick,
                          bool require_solver, const TextureCatalog *textures) {
-    if (size <= ROW_DATA || frame_get(data, 8) != checksum(data + 8, size - 8))
+    if (size <= ROW_DATA || frame_get(data, 8) != checkpoint_checksum(data + 8, size - 8))
         return NULL;
     size_t offset = ROW_DATA;
     for (int i = 0; i < 2 * TILES; ++i)
@@ -169,9 +250,20 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
     for (int i = 0; i < PLAYERS; ++i)
         if (!frame_local_slot(frame.slots[i]) || frame.slots[i].tool == DESPAWN)
             return NULL;
-    World *staged = calloc(1, sizeof *staged);
-    if (!staged)
+    TextureId *remap = calloc(UINT16_MAX + 1, sizeof *remap);
+    if (!remap)
         return NULL;
+    size_t manifest = restore_manifest(data + base, size - base, textures, remap);
+    base += manifest;
+    if (!manifest || (require_solver && base == size)) {
+        free(remap);
+        return NULL;
+    }
+    World *staged = calloc(1, sizeof *staged);
+    if (!staged) {
+        free(remap);
+        return NULL;
+    }
     for (int i = 0; i < PLAYERS; ++i)
         if (!player_decode(&staged->players[i], data + 16 + i * PLAYER_BYTES, PLAYER_BYTES))
             goto fail;
@@ -181,11 +273,10 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
     Activity area = {.limited = data[ACTIVITY_OFFSET], .mode = data[LOAD_OFFSET]};
     memcpy(area.wait, data + LOAD_OFFSET + 1, TILES);
     memcpy(area.remaining, data + ACTIVITY_OFFSET + 1, TILES);
-    if (!sim_resume(staged, seed, frame.tick, area))
+    if (!sim_resume_assets(staged, seed, frame.tick, area, textures))
         goto fail;
-    staged->textures = textures;
     if ((size > base && !rigid_decode(staged, data + base, size - base)) ||
-        staged->digest != frame_get(data + 8, 8))
+        !rigid_remap_textures(staged, remap) || staged->digest != frame_get(data + 8, 8))
         goto fail;
     read_grid(&staged->wall, WALL_ROW, data + ROW_MASKS + TILES * 8, wall);
     for (int i = 0; i < TILES; ++i) {
@@ -195,15 +286,22 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
             Texel texel = art_read(&staged->wall, i)[j];
             if (!texel)
                 continue;
-            // Generated image data may be unavailable when restoring a chunk.
-            if (!sim_is_solid(staged->cells[i][j]) ||
-                (!texture_id(texel) && !texture_is_paint(texel)))
+            TextureId id = texture_id(texel);
+            if (!sim_is_solid(staged->cells[i][j]) || (id ? !remap[id] : !texture_is_paint(texel)))
                 goto fail;
+            if (id) {
+                const Texture *image = texture_get(textures, remap[id]);
+                if ((uint16_t)texel >= (size_t)image->width * image->height)
+                    goto fail;
+                art_edit(&staged->wall, i)[j] = texture_ref(remap[id], (uint16_t)texel);
+            }
         }
     }
     memcpy(staged->previous, frame.slots, sizeof staged->previous);
+    free(remap);
     return staged;
 fail:
+    free(remap);
     sim_close(staged);
     free(staged);
     return NULL;

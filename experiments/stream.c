@@ -1,3 +1,4 @@
+#include "../tests/demo.h"
 #include "stream.h"
 
 #include <stdio.h>
@@ -45,7 +46,7 @@ int main(void) {
     int result = EXIT_FAILURE;
     if (!host || !links || !raw || !packet)
         goto done;
-    if (!session_init(host, ROOM_SEED) || !session_beam(host))
+    if (!demo_room(host, ROOM_SEED, false, ON_DEMAND, true) || !session_beam(host))
         goto done;
 
     // Same simulation for every encoder. One peer cuts the burning beam,

@@ -1,0 +1,287 @@
+#include "checkpoint.h"
+#include "rigid.h"
+
+#include <assert.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+
+static World *empty(void) {
+    World *w = calloc(1, sizeof *w);
+    assert(w && sim_restore(w, 42, 0));
+    return w;
+}
+
+static void close_world(World *w) {
+    sim_close(w);
+    free(w);
+}
+
+static PieceInfo piece(const World *w, int index) {
+    PieceInfo info;
+    assert(rigid_piece(w, index, &info));
+    return info;
+}
+
+static void step(World *w) {
+    assert(sim_step(w, &(Frame){.tick = w->tick + 1}, false));
+}
+
+static World *restore(const World *w) {
+    size_t size;
+    uint8_t *bytes = checkpoint_encode(w, SIZE_MAX, &size);
+    assert(bytes);
+    World *peer = checkpoint_decode(bytes, size, w->seeds.game, w->tick, true, w->textures);
+    free(bytes);
+    assert(peer && peer->digest == w->digest);
+    return peer;
+}
+
+static Texel ink(const World *w, int x, int y) {
+    RigidOverlay *overlay = malloc(sizeof *overlay);
+    Grid *grid = malloc(sizeof *grid);
+    assert(grid && overlay);
+    memcpy(*grid, w->cells, sizeof *grid);
+    rigid_draw(w, *grid, overlay);
+    Texel result = art_read(&overlay->texel, sim_tile(x, y))[sim_index(x, y)];
+    if (texture_dynamic(texture_id(result)))
+        result = skin_resolve(&overlay->skins, w->textures, result);
+    free(overlay);
+    free(grid);
+    return result;
+}
+
+static void templates(void) {
+    PropDef d = {.width = 128, .height = 16};
+    assert(rigid_valid_prop(&d));
+    ++d.height;
+    assert(!rigid_valid_prop(&d));
+    d.width = 0;
+    assert(!rigid_valid_prop(&d));
+    d.width = 3;
+    d.height = 5;
+    PropRect b;
+    assert(!rigid_make_prop(&d, INT_MIN, INT_MIN, 0, &b));
+    d.liquid = WATER;
+    assert(!rigid_valid_prop(&d));
+    d.volume = 500;
+    assert(rigid_valid_prop(&d));
+    d.fuse = 3;
+    assert(!rigid_valid_prop(&d));
+
+    Texture *mask = texture_image(2, 2, (uint8_t[]){'J', 0, 0, 0}, 4);
+    assert(mask);
+    d = (PropDef){.width = 6, .height = 8, .mask = mask, .rooted = true};
+    assert(!rigid_valid_prop(&d));
+    d.rooted = false;
+    assert(rigid_valid_prop(&d));
+    World *w = empty();
+    TextureCatalog *catalog = texture_create();
+    assert(catalog);
+    w->textures = catalog;
+    Input in = {100, 20, TOOL_FIRST_CUSTOM, 1, 0, 0};
+    assert(rigid_spawn(w, in) && !w->rigid);
+    Tool key = (Tool)in.tool;
+    assert(texture_bind_tool(catalog, key, &d, "Canopy"));
+    texture_release(mask);
+    PropShape preview = rigid_tool_shape(in, prop_tool(catalog, key));
+    assert(preview.masked && preview.bounds.x == 97 && preview.bounds.y == 16);
+    assert(rigid_spawn(w, in));
+    assert(piece(w, 0).pixels == 12);
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 6; x++)
+            assert((rigid_at(w, 97 + x, 16 + y) != AIR) == rigid_footprint(preview, d.mask, x, y));
+    close_world(w);
+    texture_destroy(catalog);
+}
+
+// A detached image and mask can disappear before map installation.
+static void detached(void) {
+    Texture *image = texture_image(2, 1, (uint8_t[]){0, 'J'}, 2);
+    Texture *mask = texture_image(2, 1, (uint8_t[]){'w', 'w'}, 2);
+    assert(image && mask);
+    PropDef d = {.width = 6,
+                 .height = 7,
+                 .image = image,
+                 .mask = mask,
+                 .bottom = true,
+                 .rooted = true,
+                 .tile = true,
+                 .background = true};
+    PropRect b;
+    struct Piece *ready = rigid_make_prop(&d, 73, 68, 0, &b);
+    assert(ready && b.x == 70 && b.y == 62);
+    texture_release(mask);
+    texture_release(image);
+    World *w = empty();
+    assert(rigid_install(w, ready, b));
+    rigid_finish_install(w);
+    assert(piece(w, 0).anchored && piece(w, 0).background && piece(w, 0).pixels == 42);
+    assert(ink(w, 70, 62) == BARE_INK && ink(w, 71, 62) == 'J');
+    assert(rigid_paint(w, 70, 62, 'P'));
+    assert(ink(w, 70, 62) == 'P' && ink(w, 71, 62) == 'J');
+    step(w);
+    World *peer = restore(w);
+    assert(ink(peer, 70, 62) == 'P' && ink(peer, 71, 62) == 'J');
+    close_world(peer);
+    close_world(w);
+}
+
+static void rock_surfaces(void) {
+    World *w = empty();
+    PropDef rock = {.width = 8, .height = 8, .rooted = true, .material = ROCK};
+    assert(rigid_spawn_prop(w, &rock, 100, 50, 1));
+    assert(rigid_paint(w, 100, 50, 'C'));
+    assert(ink(w, 100, 50) == 'C');
+    rigid_stain(w, 100, 50);
+    assert(ink(w, 100, 50) == BLOOD_INK);
+
+    // A transparent pixel must retain its material even when the skin is
+    // large enough to be cached and the underlying cell belongs to water.
+    rock.background = true;
+    rock.image = texture_image(2, 1, (uint8_t[]){0, 'J'}, 2);
+    assert(rock.image && rigid_spawn_prop(w, &rock, 120, 50, 2));
+    texture_release(rock.image);
+    sim_write(w, 116, 50, WATER);
+    assert(ink(w, 116, 50) == BARE_ROCK_INK && ink(w, 120, 50) == 'J');
+    assert(rigid_paint(w, 116, 50, 'P') && ink(w, 116, 50) == 'P');
+    step(w);
+    World *peer = restore(w);
+    assert(ink(peer, 116, 50) == 'P' && ink(peer, 117, 50) == BARE_ROCK_INK);
+    assert(ink(peer, 100, 50) == BLOOD_INK);
+    close_world(peer);
+    close_world(w);
+}
+
+static void split_and_sleep(void) {
+    World *w = empty();
+    RigidEvents *events = calloc(1, sizeof *events);
+    assert(events);
+    rigid_bind_events(w, events);
+    Texture *image = texture_image(2, 1, (uint8_t[]){'J', 'P'}, 2);
+    assert(image);
+    PropDef d = {
+        .width = 11, .height = 6, .rooted = true, .image = image, .liquid = OIL, .volume = 300};
+    const uint64_t id = UINT64_MAX - 7;
+    assert(rigid_spawn_prop(w, &d, 100, 50, id));
+    texture_release(image);
+    assert(piece(w, 0).anchored && piece(w, 0).instance == id);
+    assert(rigid_paint(w, 95, 47, 'R'));
+    for (int y = 47; y < 53; y++)
+        rigid_edit(w, 100, y, CUT);
+    step(w);
+    assert(events->count == 1 && !events->items[0].exploded && events->items[0].fragments == 2 &&
+           events->items[0].instance == id);
+    assert(piece(w, 0).instance == id && piece(w, 1).instance == 0);
+    assert(piece(w, 0).volume + piece(w, 1).volume <= 300);
+    assert(ink(w, 95, 47) == 'R' && ink(w, 96, 47) == 'J' && ink(w, 105, 47) == 'P');
+    World *peer = restore(w);
+    assert(ink(peer, 95, 47) == 'R' && ink(peer, 96, 47) == 'J' && ink(peer, 105, 47) == 'P');
+    step(w);
+    step(peer);
+    assert(w->digest == peer->digest);
+    assert(rigid_destroy_prop(peer, id) && rigid_stats(peer).bodies == 1);
+    assert(rigid_destroy_prop(peer, id) && rigid_stats(peer).bodies == 1);
+    RigidStore store = {0};
+    assert(rigid_unload(w, &store));
+    assert(rigid_reload(w, &store));
+    assert(piece(w, 0).instance == id);
+    assert(rigid_unload(w, &store));
+    rigid_destroy_frozen(&store, id);
+    assert(rigid_reload(w, &store) && rigid_stats(w).bodies == 1);
+    rigid_discard(&store);
+    free(events);
+    close_world(peer);
+    close_world(w);
+}
+
+static void components(void) {
+    PropDef d = {.width = 16, .height = 17, .fill = UINT8_MAX, .random_liquid = true};
+    assert(!rigid_valid_prop(&d)); // Reservoir would overflow a checkpoint field.
+    d.fill = 2;
+    assert(rigid_valid_prop(&d));
+    d.volume = 1;
+    assert(!rigid_valid_prop(&d));
+    d = (PropDef){.width = 7, .height = 7, .material = ROCK, .circle = true, .spin = true};
+    assert(rigid_valid_prop(&d));
+    ++d.height;
+    assert(!rigid_valid_prop(&d));
+    --d.height;
+    d.material = WATER;
+    assert(!rigid_valid_prop(&d));
+    d.material = ROCK;
+    d.rooted = true;
+    assert(!rigid_valid_prop(&d));
+    d.rooted = false;
+
+    World *w = empty();
+    TextureCatalog *c = texture_create();
+    assert(c);
+    w->textures = c;
+    PropDef second = {.width = 3, .height = 5, .resistant = true, .allow_background = true};
+    PropTool tool = {.count = 2, .variants = {d, second}, .label = "Shapes"};
+    assert(prop_bind(c, TOOL_FIRST_CUSTOM, &tool));
+    Input in = {100, 70, TOOL_FIRST_CUSTOM, 1, 1, BACKGROUND_PROP};
+    assert(rigid_spawn(w, in));
+    assert(piece(w, 0).omega && !piece(w, 0).background && rigid_at(w, 100, 70) == ROCK);
+    rigid_edit(w, 100, 70, CUT);
+    in.x = 200;
+    in.radius = MAX_RADIUS;
+    assert(rigid_spawn(w, in));
+    assert(piece(w, 1).background && rigid_at(w, 200, 70) == WOOD);
+    rigid_edit(w, 200, 70, CUT);
+    step(w);
+    assert(piece(w, 0).pixels == 48 && piece(w, 1).pixels == 15);
+    World *peer = restore(w);
+    rigid_cut(peer, 200, 70, MAX_RADIUS);
+    step(peer);
+    step(w);
+    assert(w->digest == peer->digest);
+    close_world(peer);
+    close_world(w);
+    texture_destroy(c);
+}
+
+static void seeded_fill(void) {
+    World *w = empty();
+    PropDef d = {.width = 5, .height = 6, .fill = 7, .random_liquid = true};
+    for (int i = 0; i <= OIL - WATER; ++i) {
+        PropRect b;
+        struct Piece *p = rigid_make_prop(&d, 50 + 10 * i, 100, i, &b);
+        assert(p && rigid_install(w, p, b));
+        assert(piece(w, i).liquid == WATER + i && piece(w, i).volume == 210);
+    }
+    rigid_finish_install(w);
+    close_world(w);
+}
+
+static void short_fuse(void) {
+    World *w = empty();
+    PropDef d = {.width = 4, .height = 3, .fuse = 2};
+    RigidEvents *events = calloc(1, sizeof *events);
+    assert(events);
+    rigid_bind_events(w, events);
+    assert(rigid_spawn_prop(w, &d, 100, 50, 42));
+    step(w);
+    World *peer = restore(w);
+    assert(events->count == 0);
+    step(w);
+    step(peer);
+    assert(w->digest == peer->digest && !rigid_stats(w).bodies);
+    assert(events->count == 1 && events->items[0].exploded && !events->items[0].fragments &&
+           events->items[0].instance == 42);
+    free(events);
+    close_world(peer);
+    close_world(w);
+}
+
+int main(void) {
+    templates();
+    components();
+    seeded_fill();
+    detached();
+    rock_surfaces();
+    split_and_sleep();
+    short_fuse();
+    return 0;
+}

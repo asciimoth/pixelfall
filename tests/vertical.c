@@ -1,3 +1,4 @@
+#include "demo.h"
 #include "stream_check.h"
 #include "session.h"
 
@@ -33,9 +34,9 @@ static void terrain(const World *w) {
 int main(void) {
     Session *s = malloc(sizeof *s);
     assert(s);
-    sim_init(&s->world, ROOM_SEED);
+    demo_world(&s->world, ROOM_SEED);
     terrain(&s->world);
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     TestStream *links = calloc(3, sizeof *links);
     assert(links);
     assert(session_camera(session_view(s, 0), 0).top == SURFACE_Y);

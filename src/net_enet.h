@@ -57,6 +57,7 @@ typedef struct {
     // On clients game->wanted tracks demand. sent[0] covers the stencil
     // preload, received images and reliable requests.
     TextureSet wanted[PLAYERS], sent[PLAYERS];
+    TextureSet priority; // Images used by the frozen presentation bindings.
     TextureWindow delivery[PLAYERS];
     uint32_t *wire_bytes; // Host only, keyed by stable ID.
     Snapshot *crop;
@@ -83,7 +84,7 @@ bool net_input(Net *net, Input input);
 // Cached images are sent automatically while referenced. Explicit requests
 // and pushes persist across view changes and coalesce by ID, including
 // before registration. The host can target a connected slot or all current
-// viewers (slot 0). False for an invalid role, slot, zero or known retired ID.
+// viewers (slot 0). False for an invalid role, slot, zero, dynamic or known retired ID.
 bool net_request_texture(Net *net, TextureId id);
 bool net_push_texture(Net *net, int slot, TextureId id);
 // Retire a peer and clear its controls if queuing its view fails.

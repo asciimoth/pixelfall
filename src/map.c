@@ -16,10 +16,33 @@ static Origin tile_origin(const World *w, int t) {
     return (Origin){w->origin.x + t % COLS * TILE, w->origin.y + t / COLS * TILE};
 }
 
+bool map_append_prop(MapProps **list, MapProp prop) {
+    if (!prop.piece)
+        return false;
+    if (!*list || (*list)->count == (*list)->capacity) {
+        size_t capacity = *list ? 2 * (*list)->capacity : 1;
+        _Static_assert(MAP_PROP_LIMIT <= (SIZE_MAX - sizeof(MapProps)) / sizeof(MapProp),
+                       "a bounded spawn list fits in memory");
+        MapProps *grown = capacity <= MAP_PROP_LIMIT
+                              ? realloc(*list, sizeof(MapProps) + capacity * sizeof(MapProp))
+                              : NULL;
+        if (!grown) {
+            rigid_free_piece(prop.piece);
+            return false;
+        }
+        if (capacity == 1)
+            grown->count = 0;
+        grown->capacity = capacity;
+        *list = grown;
+    }
+    (*list)->items[(*list)->count++] = prop;
+    return true;
+}
+
 void map_free_props(MapProps *props) {
     if (props)
         for (size_t i = 0; i < props->count; ++i)
-            free(props->items[i].piece);
+            rigid_free_piece(props->items[i].piece);
     free(props);
 }
 
@@ -39,6 +62,7 @@ uint64_t map_hash_pending(const World *w, uint64_t hash) {
             PropRect b = props->items[i].bounds;
             hash = sim_mix(sim_mix(hash, (uint32_t)b.x), (uint32_t)b.y);
             hash = sim_mix(sim_mix(hash, b.width), b.height);
+            hash = rigid_hash_pending(props->items[i].piece, hash);
         }
     }
     return hash;
@@ -55,34 +79,32 @@ void map_close(World *w) {
     }
 }
 
+static bool start_worker(World *w, bool initial);
+
 bool map_start(World *w, bool station) {
-    if (w->activity.mode != RESIDENT) {
-        TileSet start = {0};
-        if (w->activity.mode == SLOW_CHUNKS)
-            sim_include(&start, sim_rect(192, SURFACE_Y, 639, SURFACE_Y + 191));
-        else
-            sim_include(&start, sim_rect(0, 0, VIEW_W + (GUARD + 1) * TILE - 1,
-                                         SURFACE_Y + VIEW_H + GUARD * TILE - 1));
-        for (int t = 0; t < TILES; ++t)
-            if (!sim_marked(&start, t))
-                w->activity.wait[t] = COLD;
-    }
-    if (!map_resume(w))
-        return false;
-    map_worker_fill(w, station);
-    return true;
+    if (w->activity.mode == RESIDENT)
+        return map_worker_resident(w, station);
+    const WorldLayout *layout = texture_layout(w->textures);
+    StartArea area = {0, 0, VIEW_W + (GUARD + 1) * TILE, SURFACE_Y + VIEW_H + GUARD * TILE};
+    if (layout)
+        area = w->activity.mode == SLOW_CHUNKS ? layout->delayed : layout->initial;
+    TileSet start = {0};
+    sim_include(&start,
+                sim_rect(area.x, area.y, area.x + area.width - 1, area.y + area.height - 1));
+    for (int t = 0; t < TILES; ++t)
+        if (!sim_marked(&start, t))
+            w->activity.wait[t] = COLD;
+    return start_worker(w, true);
 }
 
 // The checkpoint stores elapsed time only. The worker reconstructs the
 // original schedule, including loads due on the very next tick. A new
 // world starts with an empty first delivery, before its first forecast.
-bool map_resume(World *w) {
-    if (w->activity.mode == RESIDENT)
-        return true;
+static bool start_worker(World *w, bool initial) {
     unsigned max_age = w->activity.mode == SLOW_CHUNKS ? SLOW_MAX : LOAD_TICKS;
     if (!w->tick)
         max_age = 1;
-    MapStart start = {0};
+    MapStart start = {.source = map_source(w->textures)};
     MapRequest requests[TILES];
     size_t count = 0;
     for (int t = 0; t < TILES; ++t) {
@@ -98,12 +120,16 @@ bool map_resume(World *w) {
     w->map = map_worker_open(w->seeds.map, w->activity.mode, &start);
     if (!w->map)
         return false;
-    memcpy(w->pending_props, start.props, sizeof start.props);
+    map_worker_install(w, &start, initial);
     w->map_tick = w->tick;
     if (w->tick == UINT64_MAX || map_worker_submit(w->map, w->tick + 1, requests, count))
         return true;
     map_close(w);
     return false;
+}
+
+bool map_resume(World *w) {
+    return w->activity.mode == RESIDENT || start_worker(w, false);
 }
 
 bool map_submit(World *const grids[], int count) {
@@ -190,7 +216,9 @@ enum Placement { WAITING, RESOLVED, READY };
 static enum Placement placement(const World *w, const TileSet *ready, PropRect b) {
     if (b.x < 0 || b.y < 0 || b.x > ROOM_W - b.width || b.y > ROOM_H - b.height)
         return WAITING;
-    bool changed = w->endless;
+    // At startup scripted anchors may already have their entire footprint.
+    // On restore they have been consumed exactly once, including conflicts.
+    bool changed = w->endless || w->tick == 1;
     TileRect r = sim_rect(b.x, b.y, b.x + b.width - 1, b.y + b.height - 1);
     for (int y = r.top; y < r.bottom; ++y)
         for (int x = r.left; x < r.right; ++x) {
@@ -335,12 +363,12 @@ bool map_complete(World *w) {
             b.y += t / COLS * TILE;
             // Clear the source before transferring ownership, including on failure.
             props->items[i].piece = NULL;
-            switch (placement(w, &ready, b)) {
+            switch (prop.endless && !w->endless ? RESOLVED : placement(w, &ready, b)) {
             case WAITING:
                 props->items[kept++] = prop;
                 break;
             case RESOLVED:
-                free(prop.piece);
+                rigid_free_piece(prop.piece);
                 break;
             case READY:
                 if (!rigid_install(w, prop.piece, b))

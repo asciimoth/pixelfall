@@ -1,12 +1,8 @@
--- These slots are shared by the simulation, previews and streamed views.
-local function load(id, name)
-  game.texture_load(name, "assets/" .. name .. ".png", id)
+local assets = {}
+for _, name in ipairs({"barrel", "fir", "bomb", "arrow", "house", "spray", "robe"}) do
+  assets[name] = game.image_load("assets/" .. name .. ".png", name, true)
 end
 
-load(2, "barrel")
-load(3, "fir")
-load(4, "bomb")
-load(5, "arrow")
-load(6, "house")
-load(7, "spray")
-load(26, "robe")
+game.bind_texture("spray", assets.spray)
+game.bind_texture("robe", assets.robe)
+return assets

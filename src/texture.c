@@ -1,5 +1,7 @@
 #include "texture.h"
 #include "seed.h"
+#include "map_worker.h"
+#include "prop.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +57,13 @@ typedef struct {
 } NameEntry;
 
 struct TextureCatalog {
+    TextureId bindings[TEXTURE_WORLD_LAST + 1];
+    PropTool tools[TOOL_LAST_CUSTOM - TOOL_FIRST_CUSTOM + 1];
+    PropDef projectile[2];
+    WorldLayout layout;
+    Presentation presentation;
+    const struct MapSource *map;
+    uint64_t rules;
     Texture *by_id[UINT16_MAX + 1];
     uint16_t by_name[TEXTURE_LIMIT];
     NameEntry entries[TEXTURE_LIMIT + 1];
@@ -64,6 +73,148 @@ struct TextureCatalog {
     bool allowed[256]; // Image ink, including transparent pixels.
 };
 
+Texture *texture_image(uint16_t width, uint16_t height, const uint8_t *pixels, size_t count) {
+    if (!pixels || !count || count > TEXTURE_PIXELS || count != (size_t)width * height)
+        return NULL;
+    // Accumulate the byte-sized texture_is_paint check. Early exit on
+    // transparent pixels makes sparse silhouettes branch unpredictably.
+    unsigned invalid = 0;
+    for (size_t i = 0; i < count; ++i) {
+        uint8_t ink = pixels[i];
+        invalid |= (ink != 0) & ((ink <= ARROW_LAST_INK) | !texture_color(ink));
+    }
+    if (invalid)
+        return NULL;
+    Texture *image = malloc(sizeof *image + count);
+    if (!image)
+        return NULL;
+    atomic_init(&image->owners, 1);
+    image->id = 0;
+    image->width = width;
+    image->height = height;
+    image->name_length = 0;
+    image->name[0] = 0;
+    memcpy(image->pixels, pixels, count);
+    return image;
+}
+
+void texture_retain(const Texture *image) {
+    if (image)
+        atomic_fetch_add_explicit(&((Texture *)image)->owners, 1, memory_order_relaxed);
+}
+
+void texture_release(const Texture *image) {
+    if (image &&
+        atomic_fetch_sub_explicit(&((Texture *)image)->owners, 1, memory_order_acq_rel) == 1)
+        free((Texture *)image);
+}
+
+bool texture_valid_presentation(Presentation v) {
+    return (v.spray_w & 1) && (v.spray_h & 1) && v.spray_w <= 2 * MAX_RADIUS + 1 &&
+           v.spray_h <= 2 * MAX_RADIUS + 1 && v.parallax_x >= 2 && v.parallax_y >= 2 &&
+           v.flash_hold && v.flash_hold <= 8;
+}
+
+void texture_set_presentation(TextureCatalog *catalog, Presentation values) {
+    catalog->presentation = values;
+}
+
+Presentation texture_presentation(const TextureCatalog *catalog) {
+    return catalog ? catalog->presentation : (Presentation){SPRAY_W, SPRAY_H, 4, 2, FLASH_HOLD};
+}
+
+const WorldLayout *texture_layout(const TextureCatalog *c) {
+    return c && c->layout.initial.width ? &c->layout : NULL;
+}
+
+void texture_set_layout(TextureCatalog *c, const WorldLayout *layout) {
+    c->layout = *layout;
+}
+
+bool texture_bind(TextureCatalog *c, TextureId role, TextureId id) {
+    if (!role || role > TEXTURE_WORLD_LAST || texture_dynamic(id))
+        return false;
+    c->bindings[role] = id;
+    return true;
+}
+
+TextureId texture_binding(const TextureCatalog *c, TextureId role) {
+    return c && role <= TEXTURE_WORLD_LAST ? c->bindings[role] : 0;
+}
+
+const PropTool *prop_binding(const TextureCatalog *c, Tool tool) {
+    if (!c || !frame_places_prop(tool))
+        return NULL;
+    const PropTool *binding = &c->tools[tool - TOOL_FIRST_CUSTOM];
+    return binding->count ? binding : NULL;
+}
+
+const PropDef *prop_tool_variant(const TextureCatalog *c, Tool tool, unsigned radius) {
+    const PropTool *binding = prop_binding(c, tool);
+    if (!binding || !radius || radius > MAX_RADIUS)
+        return NULL;
+    return &binding->variants[(radius > binding->count ? binding->count : radius) - 1];
+}
+
+const PropDef *prop_tool(const TextureCatalog *c, Tool tool) {
+    return prop_tool_variant(c, tool, 1);
+}
+
+static void retain_prop(const PropDef *def) {
+    texture_retain(def->image);
+    texture_retain(def->mask);
+}
+
+static void release_prop(const PropDef *def) {
+    texture_release(def->image);
+    texture_release(def->mask);
+}
+
+const PropDef *prop_projectile(const TextureCatalog *c, bool burning) {
+    return c && c->projectile[burning].speed ? &c->projectile[burning] : NULL;
+}
+
+bool prop_bind_projectile(TextureCatalog *c, const PropDef *def) {
+    if (!def || !def->speed || prop_projectile(c, def->burning))
+        return false;
+    c->projectile[def->burning] = *def;
+    retain_prop(def);
+    return true;
+}
+
+bool prop_bind(TextureCatalog *c, Tool tool, const PropTool *binding) {
+    if (!frame_places_prop(tool) || !binding->count || binding->count > MAX_RADIUS ||
+        !binding->label[0] || prop_binding(c, tool))
+        return false;
+    c->tools[tool - TOOL_FIRST_CUSTOM] = *binding;
+    for (unsigned i = 0; i < binding->count; ++i)
+        retain_prop(&binding->variants[i]);
+    return true;
+}
+
+bool texture_bind_tool(TextureCatalog *c, Tool tool, const PropDef *def, const char *name) {
+    if (!name || !def || strlen(name) > PROP_LABEL)
+        return false;
+    PropTool binding = {.count = 1, .variants = {*def}};
+    strcpy(binding.label, name);
+    return prop_bind(c, tool, &binding);
+}
+
+const MapSource *map_source(const TextureCatalog *c) {
+    return c ? c->map : NULL;
+}
+
+void texture_set_map(TextureCatalog *c, const MapSource *map) {
+    c->map = map;
+}
+
+uint64_t texture_rules(const TextureCatalog *c) {
+    return c ? c->rules : 0;
+}
+void texture_set_rules(TextureCatalog *c, uint64_t rules) {
+    c->rules = rules;
+}
+
 size_t texture_count(const TextureCatalog *catalog) {
     return catalog->count;
 }
@@ -71,19 +222,22 @@ size_t texture_count(const TextureCatalog *catalog) {
 TextureId texture_next_id(TextureCatalog *catalog) {
     while (catalog->next_id <= UINT16_MAX) {
         TextureId id = catalog->next_id;
-        if (!texture_get(catalog, id) && !texture_marked(&catalog->retired, id))
+        if (!texture_dynamic(id) && !texture_get(catalog, id) &&
+            !texture_marked(&catalog->retired, id))
             return id;
         ++catalog->next_id;
     }
     return 0;
 }
 
-Texel texture_prop(const TextureCatalog *catalog, TextureId id, int x, int y, int width,
-                   int height) {
+Texel texture_prop_mode(const TextureCatalog *catalog, TextureId id, int x, int y, int width,
+                        int height, bool tile) {
+    if (!id || texture_dynamic(id))
+        return 0;
     const Texture *image = texture_get(catalog, id);
     if (!image)
         return texture_ref(id, y * width + x);
-    if (id == TEXTURE_GRAIN)
+    if (tile)
         return texture_ref(id, x % image->width + y % image->height * image->width);
     return texture_ref(id, texture_offset(image->width, image->height, x, y, width, height));
 }
@@ -129,9 +283,10 @@ uint8_t texture_resolve(const TextureCatalog *catalog, Texel texel) {
 
 bool texture_register(TextureCatalog *catalog, TextureId id, const char *name, uint16_t width,
                       uint16_t height, const uint8_t *pixels, size_t count) {
-    if (!id || !name || !*name || !pixels || !count || count > TEXTURE_PIXELS ||
-        count != (size_t)width * height || catalog->count == TEXTURE_LIMIT ||
-        texture_get(catalog, id) || texture_marked(&catalog->retired, id))
+    if (!id || texture_dynamic(id) || !name || !*name || !pixels || !count ||
+        count > TEXTURE_PIXELS || count != (size_t)width * height ||
+        catalog->count == TEXTURE_LIMIT || texture_get(catalog, id) ||
+        texture_marked(&catalog->retired, id))
         return false;
     size_t length = strlen(name);
     if (length > TEXTURE_NAME)
@@ -145,6 +300,7 @@ bool texture_register(TextureCatalog *catalog, TextureId id, const char *name, u
     Texture *image = malloc(sizeof *image + count);
     if (!image)
         return false;
+    atomic_init(&image->owners, 1);
     image->id = id;
     image->width = width;
     image->height = height;
@@ -180,7 +336,7 @@ static void remove_image(TextureCatalog *catalog, TextureId id) {
     }
     --catalog->count;
     texture_unmark(&catalog->live, id);
-    free(catalog->by_id[id]);
+    texture_release(catalog->by_id[id]);
     catalog->by_id[id] = NULL;
 }
 
@@ -210,7 +366,8 @@ TextureCatalog *texture_create(void) {
     // Use one lookup per pixel even when transparent and painted pixels
     // alternate unpredictably. Derive the table from the drawing palette.
     if (catalog) {
-        catalog->next_id = TEXTURE_WORLD_LAST + 1;
+        catalog->next_id = 1;
+        catalog->presentation = texture_presentation(NULL);
         for (unsigned i = 0; i <= UINT8_MAX; ++i)
             catalog->allowed[i] = !i || texture_is_paint(i);
     }
@@ -218,9 +375,18 @@ TextureCatalog *texture_create(void) {
 }
 
 void texture_destroy(TextureCatalog *catalog) {
-    if (catalog)
-        for (size_t i = 1; i <= catalog->count; ++i)
-            free(catalog->by_id[catalog->entries[i].id]);
+    if (!catalog)
+        return;
+    for (int i = TOOL_FIRST_CUSTOM; i <= TOOL_LAST_CUSTOM; ++i) {
+        const PropTool *binding = prop_binding(catalog, i);
+        if (binding)
+            for (unsigned j = 0; j < binding->count; ++j)
+                release_prop(&binding->variants[j]);
+    }
+    release_prop(&catalog->projectile[0]);
+    release_prop(&catalog->projectile[1]);
+    for (size_t i = 1; i <= catalog->count; ++i)
+        texture_release(catalog->by_id[catalog->entries[i].id]);
     free(catalog);
 }
 

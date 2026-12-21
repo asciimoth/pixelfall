@@ -18,7 +18,7 @@ local function grain(seed)
       pixels[#pixels + 1] = ink
     end
   end
-  game.texture_add("grain", string.char(unpack(pixels)), 16, 8, 1)
+  require("assets").grain = game.image(string.char(unpack(pixels)), 16, 8, "grain", true)
 end
 
 local side, columns, rows, origin = 240, 6, 3, 288
@@ -113,6 +113,6 @@ return function(art)
     local left = tile % columns * side
     local top = floor(tile / columns) * side - origin
     local pixels = sky_tile(stars_seed, left, top, heights, branches)
-    game.texture_add("sky-" .. tile, pixels, side, side, 8 + tile)
+    game.bind_texture("sky", game.image(pixels, side, side, "sky-" .. tile, true), tile + 1)
   end
 end

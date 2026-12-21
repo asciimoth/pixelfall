@@ -1,3 +1,4 @@
+#include "demo.h"
 #include "stream_check.h"
 #include "player.h"
 #include "rigid.h"
@@ -91,6 +92,7 @@ static void placement(World *w) {
     assert(!player_occupies(w->players, 59, 55));
     advance(w, (Input){63, 55, POUR_SAND, 1, 0, 0}, 1);
     assert(!w->transfers.added);
+    w->textures = demo_textures();
     Input box = {63, 55, SPAWN_BOX, 6, 1, 0};
     advance(w, box, 1);
     assert(!rigid_stats(w).bodies && !w->transfers.added);
@@ -290,7 +292,7 @@ static void uneven_prop(World *w) {
 }
 
 static void water(World *w) {
-    sim_init(w, ROOM_SEED);
+    demo_world(w, ROOM_SEED);
     Player *p = &w->players[0];
     const int surface = (SURFACE_Y + 67 - 4) * SUBCELL;
     for (int t = 1; t <= 60; ++t) {
@@ -316,7 +318,7 @@ static void water(World *w) {
 
     rigid_close(w);
 
-    sim_init(w, ROOM_SEED);
+    demo_world(w, ROOM_SEED);
     *p = (Player){.spawned = true, .x = 303 * SUBCELL, .y = surface};
     advance(w, jump.slots[0], 1);
     assert(!p->swimming && p->vy == -PLAYER_JUMP);
@@ -351,7 +353,7 @@ static void water(World *w) {
 }
 
 static void flight(Session *s) {
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     FILE *file = tmpfile();
     TestStream *link = calloc(1, sizeof *link);
     assert(link && file && session_header(s, file, true));
@@ -394,7 +396,7 @@ static void flight(Session *s) {
 }
 
 static void interaction(Session *s) {
-    assert(session_init(s, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     Input dig = {.tool = DIG, .radius = 1, .action = 1, .controls = HIDE_CURSOR | MOVE_DOWN};
     assert(session_input(s, 0, dig) && session_seal(s));
     Player *p = &s->world.players[0];
@@ -424,6 +426,7 @@ static void kick_box(World *w, bool background, int side) {
     Player *p = &w->players[0];
     *p = (Player){.spawned = true, .x = 50 * SUBCELL, .y = (100 - PLAYER_H) * SUBCELL};
     assert(sim_restore(w, ROOM_SEED, 0));
+    w->textures = demo_textures();
     Input box = {side > 0 ? 65 : 44, 97, SPAWN_BOX,
                  DEFAULT_RADIUS,     1,  background ? BACKGROUND_PROP : 0};
     assert(sim_step(w, &(Frame){1, {box}}, false));

@@ -1,0 +1,11 @@
+game.name = "Generator"
+local east = {x=896,y=0,columns=2,rows=2}
+local west = {x=-128,y=-64,columns=2,rows=2}
+local function bad(t) assert(not pcall(game.map_generator,'map',{groups=t})) end
+bad({east,east}) bad({[2]=east}) bad({x=east})
+bad({{x=1,y=0,columns=1,rows=1}})
+bad({{x=0,y=0,columns=1,rows=1025}})
+bad({{x=2147483584,y=0,columns=2,rows=1}})
+assert(not pcall(game.map_generator,'map',{assets={im='missing'}}))
+game.texture_add('trim','wJ',2,1)
+game.map_generator("map", {assets={stripe='trim'}, groups={east,west}})

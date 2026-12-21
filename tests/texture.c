@@ -34,12 +34,13 @@ static void sparse_ids(void) {
 static void flash(void) {
     const TextureCatalog *catalog = demo_textures();
     int center = FLASH_RADIUS * FLASH_SIDE + FLASH_RADIUS;
-    assert(texture_resolve(catalog, texture_ref(TEXTURE_FLASH, center)) == FLASH_WHITE);
-    assert(texture_resolve(catalog, texture_ref(TEXTURE_FLASH + 5, center)) == FLASH_GOLD);
-    assert(texture_resolve(catalog, texture_ref(TEXTURE_FLASH + 6, center)) == FLASH_ORANGE);
-    assert(!texture_resolve(catalog, texture_ref(TEXTURE_FLASH + FLASH_CELS - 1, center)));
+    assert(texture_resolve(catalog, texture_ref(demo_id(TEXTURE_FLASH), center)) == FLASH_WHITE);
+    assert(texture_resolve(catalog, texture_ref(demo_id(TEXTURE_FLASH + 5), center)) == FLASH_GOLD);
+    assert(texture_resolve(catalog, texture_ref(demo_id(TEXTURE_FLASH + 6), center)) ==
+           FLASH_ORANGE);
+    assert(!texture_resolve(catalog, texture_ref(demo_id(TEXTURE_FLASH + FLASH_CELS - 1), center)));
     for (int i = 0; i < FLASH_CELS; ++i) {
-        const Texture *frame = texture_get(catalog, TEXTURE_FLASH + i);
+        const Texture *frame = texture_get(catalog, demo_id(TEXTURE_FLASH + i));
         assert(frame && frame->width == FLASH_SIDE && frame->height == FLASH_SIDE);
         for (int k = 0; k < FLASH_SIDE * FLASH_SIDE; ++k) {
             uint8_t ink = frame->pixels[k];
@@ -96,30 +97,30 @@ static void generated_images(void) {
     Game first = {0}, again = {0}, other = {0};
     assert(game_load("demo", GAME_HOST, &first));
     assert(texture_count(first.textures) == 7);
-    assert(!texture_get(first.textures, TEXTURE_GRAIN));
-    assert(!texture_get(first.textures, TEXTURE_SKY));
+    assert(!texture_find(first.textures, "grain"));
+    assert(!texture_binding(first.textures, TEXTURE_SKY));
     assert(game_load("demo", GAME_HOST, &again) && game_load("demo", GAME_HOST, &other));
     // These seeds differ below the precision of Lua numbers.
     assert(game_start_world(&first, UINT64_MAX));
     assert(game_start_world(&again, UINT64_MAX));
     assert(game_start_world(&other, UINT64_MAX - 1));
     for (TextureId id = 1; id <= TEXTURE_WORLD_LAST; ++id) {
-        const Texture *a = texture_get(first.textures, id);
-        const Texture *b = texture_get(again.textures, id);
-        const Texture *c = texture_get(other.textures, id);
+        const Texture *a = texture_get(first.textures, texture_binding(first.textures, id));
+        const Texture *b = texture_get(again.textures, texture_binding(again.textures, id));
+        const Texture *c = texture_get(other.textures, texture_binding(other.textures, id));
         assert(a && b && c && a->width == b->width && a->height == b->height);
         assert(a->width == c->width && a->height == c->height);
         size_t count = a->width * a->height;
         assert(!memcmp(a->pixels, b->pixels, count));
-        bool procedural = id == TEXTURE_GRAIN || (id >= TEXTURE_SKY && id <= TEXTURE_SKY_LAST) ||
-                          id >= TEXTURE_FLASH;
+        bool procedural = (id >= TEXTURE_SKY && id <= TEXTURE_SKY_LAST) || id >= TEXTURE_FLASH;
         assert((memcmp(a->pixels, c->pixels, count) != 0) == procedural);
     }
     // The top tile row contains only stars. Check the child seed and signed
     // panorama coordinates on both sides of every tile boundary.
     uint64_t stars = seed_word(seed_word(seed_word(UINT64_MAX, 4), 0), 4);
     for (int col = 0; col < SKY_COLS; ++col) {
-        const Texture *tile = texture_get(first.textures, TEXTURE_SKY + col);
+        const Texture *tile =
+            texture_get(first.textures, texture_binding(first.textures, TEXTURE_SKY + col));
         assert(tile->width == SKY_TILE && tile->height == SKY_TILE);
         for (int y = 0; y < SKY_TILE; ++y)
             for (int x = 0; x < SKY_TILE; ++x) {
@@ -133,13 +134,14 @@ static void generated_images(void) {
 }
 
 static void stencils(void) {
-    assert(!texture_resolve(demo_textures(), texture_ref(TEXTURE_HOUSE, 0)) && !demo_spray(0, 0));
-    assert(texture_resolve(demo_textures(), texture_ref(TEXTURE_HOUSE, 19)) == '#' &&
+    assert(!texture_resolve(demo_textures(), texture_ref(demo_id(TEXTURE_HOUSE), 0)) &&
+           !demo_spray(0, 0));
+    assert(texture_resolve(demo_textures(), texture_ref(demo_id(TEXTURE_HOUSE), 19)) == '#' &&
            demo_spray(1, 0) == 'P');
     for (int y = 0; y < HOUSE_H; ++y)
         for (int x = 0; x < HOUSE_W; ++x) {
-            uint8_t ink =
-                texture_resolve(demo_textures(), texture_ref(TEXTURE_HOUSE, y * HOUSE_W + x));
+            uint8_t ink = texture_resolve(demo_textures(),
+                                          texture_ref(demo_id(TEXTURE_HOUSE), y * HOUSE_W + x));
             assert(!ink || texture_color(ink));
         }
     for (int y = 0; y < SPRAY_H; ++y)
@@ -156,6 +158,9 @@ static void image_ink(void) {
         TextureId id = TEXTURE_WORLD_LAST + 1 + i;
         const uint8_t pixels[] = {0, 'J', 0, i};
         bool allowed = !i || (i > ARROW_LAST_INK && texture_color(i));
+        Texture *private_image = texture_image(2, 2, pixels, sizeof pixels);
+        assert((private_image != NULL) == allowed);
+        texture_release(private_image);
         assert(texture_register(catalog, id, "ink", 2, 2, pixels, sizeof pixels) == allowed);
         if (allowed) {
             assert(texture_resolve(catalog, texture_ref(id, 3)) == i);
@@ -174,14 +179,15 @@ static void catalog(void) {
     assert(game_start_world(&game, ROOM_SEED));
     TextureCatalog *host = game.textures, *client = texture_create();
     assert(host && client && !texture_at(client, 0));
-    assert(!texture_find(client, "fir") && texture_find(host, "fir") == TEXTURE_FIR);
+    assert(!texture_find(client, "fir") && texture_find(host, "fir") == demo_id(TEXTURE_FIR));
     assert(!texture_find(host, "Fir") && !texture_get(host, 0));
     assert(texture_resolve(client, BRUSH_INK) == BRUSH_INK);
-    assert(!texture_resolve(client, texture_ref(TEXTURE_FIR, 12)));
+    assert(!texture_resolve(client, texture_ref(demo_id(TEXTURE_FIR), 12)));
     uint8_t *data = malloc(TEXTURE_BYTES);
     assert(data);
-    for (TextureId id = 1; id <= TEXTURE_WORLD_LAST; ++id) {
-        const Texture *image = texture_get(host, id);
+    for (size_t j = 0; j < texture_count(host); ++j) {
+        const Texture *image = texture_at(host, j);
+        TextureId id = image->id;
         assert(image);
         assert(texture_find(host, image->name) == id);
         size_t n = texture_encode(image, data, TEXTURE_BYTES);
@@ -196,22 +202,22 @@ static void catalog(void) {
         }
         assert(!texture_resolve(client, texture_ref(id, UINT16_MAX)));
     }
-    assert(texture_resolve(client, texture_ref(TEXTURE_GRAIN, 0)) == GRAIN_EDGE);
-    assert(texture_resolve(client, texture_ref(TEXTURE_GRAIN, 2 * 16 + 2)) == GRAIN_LIGHT);
-    const Texture *robe = texture_get(client, TEXTURE_ROBE);
+    assert(texture_resolve(client, texture_ref(demo_id(TEXTURE_GRAIN), 0)) == GRAIN_EDGE);
+    assert(texture_resolve(client, texture_ref(demo_id(TEXTURE_GRAIN), 2 * 16 + 2)) == GRAIN_LIGHT);
+    const Texture *robe = texture_get(client, demo_id(TEXTURE_ROBE));
     assert(robe && robe->width == 11 && robe->height == 12);
     assert(!robe->pixels[0] && robe->pixels[2] == '#' && robe->pixels[13] == 'C');
     assert(robe->pixels[24] == ROBE_GOLD && robe->pixels[29] == 'S');
-    const Texture *sun = texture_get(client, TEXTURE_SKY + SKY_COLS + 1);
+    const Texture *sun = texture_get(client, demo_id(TEXTURE_SKY + SKY_COLS + 1));
     assert(sun && sun->width == SKY_TILE && sun->height == SKY_TILE);
     assert(sun->pixels[(SKY_ORIGIN + 160 - SKY_TILE) * SKY_TILE + 429 - SKY_TILE] == SKY_SUN);
     // Images other than the repeating grain scale to the original mask.
-    assert(texture_prop(demo_textures(), sun->id, 1, 1, 2, 2) ==
+    assert(texture_prop_mode(demo_textures(), sun->id, 1, 1, 2, 2, false) ==
            texture_ref(sun->id, 180 * SKY_TILE + 180));
-    assert(texture_prop(demo_textures(), TEXTURE_WORLD_LAST + 1, 1, 1, 2, 2) ==
-           texture_ref(TEXTURE_WORLD_LAST + 1, 3));
-    assert(texture_resolve(client, texture_ref(TEXTURE_FIR, 12)) == 'g');
-    assert(texture_resolve(client, texture_ref(TEXTURE_HOUSE, 19)) == '#');
+    assert(texture_prop_mode(demo_textures(), UINT16_MAX, 1, 1, 2, 2, false) ==
+           texture_ref(UINT16_MAX, 3));
+    assert(texture_resolve(client, texture_ref(demo_id(TEXTURE_FIR), 12)) == 'g');
+    assert(texture_resolve(client, texture_ref(demo_id(TEXTURE_HOUSE), 19)) == '#');
 
     // Sparse, server-assigned ID. Source storage may be reused immediately.
     TextureId id = 12345;
@@ -326,10 +332,10 @@ static void retirements(void) {
     }
     assert(texture_decode_retirements(catalog, valid, sizeof valid));
     assert(!texture_find(catalog, "first") && !texture_find(catalog, "last"));
-    assert(texture_get(catalog, TEXTURE_HOUSE));
-    const uint8_t house[] = {TEXTURE_HOUSE, 0};
+    assert(texture_get(catalog, demo_id(TEXTURE_HOUSE)));
+    const uint8_t house[] = {demo_id(TEXTURE_HOUSE), 0};
     assert(texture_decode_retirements(catalog, house, sizeof house));
-    assert(!texture_get(catalog, TEXTURE_HOUSE));
+    assert(!texture_get(catalog, demo_id(TEXTURE_HOUSE)));
     game_close(&game);
 }
 
@@ -403,16 +409,20 @@ static void scenes(void) {
     assert(game_start_world(&game, ROOM_SEED));
     TextureCatalog *catalog = game.textures;
     assert(catalog);
-    const Texture *house = texture_get(catalog, TEXTURE_HOUSE);
+    const Texture *house = texture_get(catalog, demo_id(TEXTURE_HOUSE));
     assert(house);
     assert(!texture_retire(catalog, 0) && !texture_retire(catalog, UINT16_MAX));
-    for (int id = TEXTURE_WORLD_LAST + 1; id <= UINT16_MAX; ++id) {
-        int slot = (id - TEXTURE_WORLD_LAST - 1) % ACTIVE;
+    int initial = texture_count(catalog);
+    TextureId live[ACTIVE] = {0};
+    for (int i = 0; i < UINT16_MAX - initial - TEXTURE_DYNAMIC_COUNT; ++i) {
+        int slot = i % ACTIVE;
+        TextureId id = texture_next_id(catalog);
+        assert(id && !texture_dynamic(id));
         char name[TEXTURE_NAME + 1];
         snprintf(name, sizeof name, "scene-%d", slot);
         const uint8_t ink = id % 3 ? 'J' : 'P';
-        if (id > TEXTURE_WORLD_LAST + ACTIVE) {
-            TextureId old = id - ACTIVE;
+        TextureId old = live[slot];
+        if (old) {
             assert(texture_find(catalog, name) == old);
             assert(!texture_register(catalog, id, name, 1, 1, &ink, 1));
             assert(texture_retire(catalog, old) && !texture_retire(catalog, old));
@@ -420,21 +430,22 @@ static void scenes(void) {
             assert(!texture_register(catalog, old, name, 1, 1, &ink, 1));
         }
         assert(texture_register(catalog, id, name, 1, 1, &ink, 1));
+        live[slot] = id;
         assert(texture_find(catalog, name) == id);
         assert(texture_resolve(catalog, texture_ref(id, 0)) == ink);
-        if (id > TEXTURE_WORLD_LAST + ACTIVE)
-            assert(!texture_resolve(catalog, texture_ref(id - ACTIVE, 0)));
+        if (old)
+            assert(!texture_resolve(catalog, texture_ref(old, 0)));
     }
-    for (int i = 0; i < TEXTURE_WORLD_LAST + ACTIVE; ++i) {
+    for (int i = 0; i < initial + ACTIVE; ++i) {
         const Texture *image = texture_at(catalog, i);
         assert(image && texture_get(catalog, image->id) == image);
         assert(texture_find(catalog, image->name) == image->id);
     }
-    assert(!texture_at(catalog, TEXTURE_WORLD_LAST + ACTIVE));
-    for (int id = UINT16_MAX; id > UINT16_MAX - ACTIVE; --id)
-        assert(texture_retire(catalog, id));
-    assert(!texture_at(catalog, TEXTURE_WORLD_LAST));
-    assert(texture_get(catalog, TEXTURE_HOUSE) == house);
+    assert(!texture_at(catalog, initial + ACTIVE));
+    for (int i = 0; i < ACTIVE; ++i)
+        assert(texture_retire(catalog, live[i]));
+    assert(!texture_at(catalog, initial));
+    assert(texture_get(catalog, demo_id(TEXTURE_HOUSE)) == house);
     assert(!texture_next_id(catalog));
     game_close(&game);
 }

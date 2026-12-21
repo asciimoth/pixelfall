@@ -1,7 +1,9 @@
 #ifndef PIXELFALL_RIGID_H
 #define PIXELFALL_RIGID_H
 
+#include "prop.h"
 #include "sim.h"
+#include "skin.h"
 #include "texture.h"
 
 // Diagnostics for the last tick. Timing is excluded from simulation state.
@@ -20,9 +22,10 @@ typedef struct {
     unsigned id, pixels, revision;
     float x, y, sine, vx, vy, omega; // local origin in cells, velocity in m/s and rad/s
     bool awake, background, anchored, tmp;
-    uint8_t liquid;  // AIR for non-barrels.
+    uint8_t liquid;  // AIR for props without contents.
     unsigned volume; // Liquid cells still inside this piece.
     TextureId texture;
+    uint64_t instance; // Script identity, zero for unscripted pieces.
 } PieceInfo;
 
 enum { TMP_PROP_LIMIT = 64, TMP_PROP_EVICTION_CHOICES = 5 };
@@ -31,50 +34,17 @@ typedef struct {
     int x, y, width, height;
 } PropRect;
 
-// Shape and physics are authoritative even when a viewer has no image.
-typedef enum { PROP_GRAIN, PROP_BARREL, PROP_FIR, PROP_BOMB, PROP_ARROW } PropKind;
-
-static inline TextureId rigid_texture(PropKind kind) {
-    static const TextureId ids[] = {TEXTURE_GRAIN, TEXTURE_BARREL, TEXTURE_FIR, TEXTURE_BOMB,
-                                    TEXTURE_ARROW};
-    return ids[kind];
-}
-
 typedef struct {
     PropRect bounds;
-    bool background;
-    PropKind kind;
-    int rim; // Boat floor thickness, side thickness and side height, or zero for solid props.
+    bool background, masked;
 } PropShape;
 
-// A fir grows up from the clicked bottom-center cell. Other props are centered
-// on the input. Test pixels in local coordinates within the returned bounds.
-PropShape rigid_shape(Input input);
-// Number of missing cells on each side of a barrel row.
-static inline int rigid_barrel_inset(PropShape shape, int y) {
-    int h = shape.bounds.height;
-    int end = y < h / 2 ? y : h - 1 - y;
-    return end == 0 && h >= 11 ? 2 : end < h / 3 ? 1 : 0;
-}
-
-// Image-shaped props need an explicit mask for a placement preview.
-// Zero means the dimensions alone determine the footprint.
-static inline TextureId rigid_mask_id(PropShape shape) {
-    return shape.kind == PROP_FIR || shape.kind == PROP_BOMB || shape.kind == PROP_ARROW
-               ? rigid_texture(shape.kind)
-               : 0;
-}
-
-// Test a local cell using only the supplied image or geometric dimensions.
-// Missing image masks leave the preview empty until delivery.
+// Empty for an unbound tool. Test pixels relative to the returned bounds.
+PropShape rigid_tool_shape(Input input, const PropDef *def);
+// A masked preview remains empty until the image arrives.
 static inline bool rigid_footprint(PropShape shape, const Texture *mask, int x, int y) {
-    if (rigid_mask_id(shape))
-        return mask && texture_sample(mask, x, y, shape.bounds.width, shape.bounds.height);
-    if (shape.kind == PROP_BARREL) {
-        int inset = rigid_barrel_inset(shape, y);
-        return x >= inset && x < shape.bounds.width - inset;
-    }
-    return y >= shape.rim || x < shape.rim || x >= shape.bounds.width - shape.rim;
+    return !shape.masked ||
+           (mask && texture_sample(mask, x, y, shape.bounds.width, shape.bounds.height));
 }
 
 // Placement checks use the same grid rules in the viewer and the solver.
@@ -83,10 +53,38 @@ static inline bool rigid_can_place(PropShape shape, uint8_t cell) {
     return cell == AIR || (shape.background && sim_is_liquid(cell));
 }
 
-// Prepare a detached map piece and its contents without a solver. Image-shaped
-// masks are filled from the world's current catalog during installation.
-// The caller owns it until installation and may discard it with free().
-struct Piece *rigid_make_piece(PropShape shape, uint64_t sample);
+// Optional host event queue, owned and reset by the caller. Only script
+// instances emit events. Events follow solver traversal order across grids.
+// Queue overflow stops the tick before publication.
+enum { RIGID_EVENTS = 4096 };
+typedef struct {
+    uint64_t instance;
+    bool exploded;
+    unsigned fragments; // Zero if removed. The principal child keeps the instance.
+} RigidEvent;
+typedef struct RigidEvents {
+    size_t count;
+    RigidEvent items[RIGID_EVENTS];
+} RigidEvents;
+void rigid_bind_events(World *w, RigidEvents *events);
+
+// Validate a template before publication. A silhouette must cover at least
+// one cell, and a rooted prop must include a cell on the bottom row.
+bool rigid_valid_prop(const PropDef *def);
+// Prepare a detached prop at the given pivot. Returns NULL on invalid input
+// or allocation failure. Images are borrowed for this call only. The sample
+// selects contents for templates with randomized liquid.
+struct Piece *rigid_make_prop(const PropDef *def, int x, int y, uint64_t sample, PropRect *bounds);
+void rigid_free_piece(struct Piece *piece);
+// Storage owned by a detached piece. Hash simulation fields only.
+size_t rigid_piece_bytes(const struct Piece *piece);
+uint64_t rigid_hash_pending(const struct Piece *piece, uint64_t hash);
+// Place an immutable definition at a grid-relative cell. A blocked placement
+// is a successful no-op. A nonzero script ID must be unique in the session.
+// Destroy removes its current principal fragment. Missing IDs are no-ops.
+bool rigid_spawn_prop(World *w, const PropDef *def, int x, int y, uint64_t instance);
+bool rigid_destroy_prop(World *w, uint64_t instance);
+
 // Consume a prepared piece, including on conflict or failure. Finish the
 // batch once after all installs to restore foreground-first raster order.
 bool rigid_install(World *world, struct Piece *piece, PropRect bounds);
@@ -126,14 +124,17 @@ void rigid_accumulate(const World *w, RigidProfile *profile);
 bool rigid_piece(const World *w, int index, PieceInfo *info);
 // Change only the image of a live piece. Images scale to the uncut bounds.
 // Fragments inherit the image and keep their local paint.
-// False for a missing piece or the reserved zero texture ID.
+// False for a missing piece, zero or a snapshot-local texture ID.
 bool rigid_set_texture(World *w, unsigned piece_id, TextureId texture);
+// Rebind a restored solver's shared images. Supply all 65536 source entries.
+// Missing or snapshot-local destinations return false and leave all IDs unchanged.
+bool rigid_remap_textures(World *w, const TextureId *remap);
 // Live paint override bytes. Excludes the image catalog, metadata and views.
 size_t rigid_texture_bytes(const World *w);
 
 // Grid integration requires an open solver. Cell coordinates are in bounds,
 // except a dig brush center may extend below the room. The brush radius is
-// at most BOMB_RADIUS. Coverage is never grid mass. Draw into a view copy.
+// at most MAX_BLAST_RADIUS. Coverage is never grid mass. Draw into a view copy.
 // Players and liquids see foreground only. rigid_at includes both layers.
 uint8_t rigid_foreground_at(const World *w, int x, int y);
 uint8_t rigid_at(const World *w, int x, int y);
@@ -152,6 +153,7 @@ typedef struct {
     uint64_t foreground[CELLS / 64], background[CELLS / 64];
     // Composite wall and visible prop art. Zero on plain cells and burning background pixels.
     ArtGrid texel;
+    SkinCache skins;
 } RigidOverlay;
 static inline bool rigid_marked(const uint64_t bits[CELLS / 64], int x, int y) {
     int pos = sim_tile(x, y) * TILE * TILE + sim_index(x, y);
@@ -163,7 +165,7 @@ void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay);
 // Pending contains all changed tiles since its last use (all tiles initially).
 // Return tiles with transient overlays to undo next time.
 TileSet rigid_refresh(const World *w, Grid cells, RigidOverlay *overlay, const TileSet *pending);
-// Paint a visible wooden pixel under an in-bounds room coordinate. Requires
+// Paint a visible wood or rock pixel at an in-bounds room coordinate. Requires
 // an open solver. Hidden or absent pixels are skipped. False for invalid paint
 // or if allocating the first override plane fails.
 bool rigid_paint(World *w, int x, int y, uint8_t texel);
@@ -232,6 +234,11 @@ bool rigid_unload(World *world, RigidStore *store);
 bool rigid_reload(World *world, RigidStore *store);
 // End a window move. Temporary props and flights outside the installed grids expire.
 void rigid_discard_transients(RigidStore *store);
+// Remove an instance in a sleeping region. Missing or zero IDs have no effect.
+void rigid_destroy_frozen(RigidStore *store, uint64_t instance);
 void rigid_discard(RigidStore *store);
+
+// Mark shared images referenced by live pieces for a checkpoint manifest.
+void rigid_collect_textures(const World *w, TextureSet *used);
 
 #endif

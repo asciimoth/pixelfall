@@ -5,10 +5,11 @@
 #include "work.h"
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdatomic.h>
 #include <stdint.h>
 
 // Indexed pixel art. Zero means use the material's normal color.
-enum { HOUSE_W = 56, HOUSE_H = 48, SPRAY_W = 13, SPRAY_H = 11, BOMB_SIZE = 11 };
+enum { SPRAY_W = 13, SPRAY_H = 11 };
 enum { GRAIN_EDGE = 128, GRAIN_LIGHT, GRAIN_DARK, GRAIN_GOLD };
 enum { SKY_STAR = GRAIN_GOLD + 1, SKY_SUN, SKY_HILL };
 enum { ROBE_PURPLE = SKY_HILL + 5, ROBE_GOLD, ROBE_WHITE };
@@ -99,15 +100,9 @@ static inline unsigned texture_next_word(const TextureSet *set, unsigned start) 
     return TEXTURE_WORDS;
 }
 
-// Fixed slots used by the world and viewer. Games supply the images.
+// Keys in the game binding table. Each can refer to any streamed image.
 enum {
-    TEXTURE_GRAIN = 1,
-    TEXTURE_BARREL,
-    TEXTURE_FIR,
-    TEXTURE_BOMB,
-    TEXTURE_ARROW,
-    TEXTURE_HOUSE,
-    TEXTURE_SPRAY,
+    TEXTURE_SPRAY = 1,
     TEXTURE_SKY,
     TEXTURE_SKY_LAST = TEXTURE_SKY + SKY_TILES - 1,
     TEXTURE_ROBE,
@@ -117,7 +112,7 @@ enum {
 
 // Short-lived overlay pixels travel inline with the view so the first blast
 // is visible even when an image transfer would arrive after the frame expires.
-enum { OVERLAY_INK = 1 << 8 };
+enum { OVERLAY_INK = 1 << 8, BARE_INK = 1 << 9, BARE_ROCK_INK = BARE_INK + 1 };
 
 // A snapshot stores either inline ink (optionally flagged) or an image ID and the
 // row-major source pixel. Neither depends on whether the image has arrived.
@@ -131,12 +126,19 @@ static inline TextureId texture_id(Texel texel) {
 }
 
 enum {
+    TEXTURE_DYNAMIC_FIRST = 0xf000,
+    TEXTURE_DYNAMIC_COUNT = 128,
     TEXTURE_LIMIT = 4096, // Simultaneously resident images.
     TEXTURE_NAME = 63,    // Bytes excluding the terminator.
     TEXTURE_PIXELS = 65536,
     TEXTURE_BYTES = 7 + TEXTURE_NAME + TEXTURE_PIXELS
 };
+static inline bool texture_dynamic(TextureId id) {
+    return id >= TEXTURE_DYNAMIC_FIRST && id < TEXTURE_DYNAMIC_FIRST + TEXTURE_DYNAMIC_COUNT;
+}
+
 typedef struct {
+    atomic_uint owners;
     TextureId id;
     uint16_t width, height;
     uint8_t name_length;
@@ -144,6 +146,41 @@ typedef struct {
     uint8_t pixels[];
 } Texture;
 typedef struct TextureCatalog TextureCatalog;
+
+// Stencil sizes are odd and fit inside the brush guard. Parallax values
+// divide camera displacement. Animation holds are measured in simulation ticks.
+typedef struct {
+    uint8_t spray_w, spray_h, parallax_x, parallax_y, flash_hold;
+} Presentation;
+bool texture_valid_presentation(Presentation values);
+void texture_set_presentation(TextureCatalog *catalog, Presentation values);
+Presentation texture_presentation(const TextureCatalog *catalog);
+
+// Detached immutable images have no presentation alias. The caller owns one
+// reference. Returns NULL for invalid dimensions, ink or allocation failure.
+Texture *texture_image(uint16_t width, uint16_t height, const uint8_t *pixels, size_t count);
+// Share across threads. NULL is allowed. Last release frees the image.
+void texture_retain(const Texture *image);
+void texture_release(const Texture *image);
+
+// Startup presentation bindings. Zero means unbound.
+bool texture_bind(TextureCatalog *catalog, TextureId role, TextureId id);
+TextureId texture_binding(const TextureCatalog *catalog, TextureId role);
+
+typedef struct {
+    int x, y, width, height;
+} StartArea;
+
+typedef struct {
+    Origin centers[PLAYERS];
+    StartArea initial, delayed;
+} WorldLayout;
+
+const WorldLayout *texture_layout(const TextureCatalog *catalog);
+void texture_set_layout(TextureCatalog *catalog, const WorldLayout *layout);
+// Content fingerprint for verifying host recordings.
+uint64_t texture_rules(const TextureCatalog *catalog);
+void texture_set_rules(TextureCatalog *catalog, uint64_t rules);
 
 // Create an empty catalog or return NULL on allocation failure.
 // Destroy releases all registered images.
@@ -154,11 +191,11 @@ void texture_destroy(TextureCatalog *catalog);
 // False leaves the catalog unchanged.
 bool texture_register(TextureCatalog *catalog, TextureId id, const char *name, uint16_t width,
                       uint16_t height, const uint8_t *pixels, size_t count);
-// Retire an image once its scene has released all references. Free
-// its name and pixels immediately. Stale references resolve to bare material.
+// Remove the catalog reference and release the name. Other owners retain
+// their immutable image. Stale presentation references resolve to bare material.
 // False for zero or an absent ID. Call between draws and network pumps.
 bool texture_retire(TextureCatalog *catalog, TextureId id);
-// Next unused ID outside the fixed slots, or zero when exhausted.
+// Next unused presentation ID, or zero when exhausted.
 // The ID remains available until registered.
 TextureId texture_next_id(TextureCatalog *catalog);
 size_t texture_count(const TextureCatalog *catalog);
@@ -188,10 +225,9 @@ static inline uint8_t texture_sample(const Texture *image, int x, int y, int wid
     return image->pixels[texture_offset(image->width, image->height, x, y, width, height)];
 }
 
-// Tile grain and scale other images to the uncut prop bounds. For an
-// absent image, preserve the reference with a one-to-one pixel offset.
-Texel texture_prop(const TextureCatalog *catalog, TextureId id, int x, int y, int width,
-                   int height);
+// The binding selects tiled or stretched sampling.
+Texel texture_prop_mode(const TextureCatalog *catalog, TextureId id, int x, int y, int width,
+                        int height, bool tile);
 
 // Bytes needed to encode a catalog image, including its header and name.
 static inline size_t texture_encoded_size(const Texture *image) {

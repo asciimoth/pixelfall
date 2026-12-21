@@ -6,8 +6,7 @@
 
 static World *room(int x, int y, bool limited) {
     World *w = calloc(1, sizeof *w);
-    assert(w && sim_resume(w, 1, 0, (Activity){.limited = limited}));
-    w->textures = demo_textures();
+    assert(w && sim_resume_assets(w, 1, 0, (Activity){.limited = limited}, demo_textures()));
     w->players[0] = (Player){.x = x * SUBCELL, .y = y * SUBCELL, .spawned = true, .flying = true};
     return w;
 }
@@ -382,7 +381,58 @@ static void shot_spread(void) {
     close_room(w);
 }
 
+static void custom_projectile(void) {
+    World *w = room(30, 50, false);
+    TextureCatalog *catalog = texture_create();
+    assert(catalog);
+    w->textures = catalog;
+    Texture *image = texture_image(2, 1, (uint8_t[]){'J', 'P'}, 2);
+    Texture *mask = texture_image(1, 3, (uint8_t[]){0, 'J', 0}, 3);
+    PropDef d = {.width = ARROW_W,
+                 .height = ARROW_H,
+                 .image = image,
+                 .mask = mask,
+                 .tile = true,
+                 .speed = 3,
+                 .background = true};
+    assert(image && mask && rigid_valid_prop(&d) && prop_bind_projectile(catalog, &d));
+    texture_release(image);
+    texture_release(mask);
+    for (int y = 30; y <= 90; ++y)
+        sim_write(w, 54, y, ROCK);
+    step(w, shot(100, 55, false));
+    Snapshot *view = calloc(1, sizeof *view);
+    assert(view);
+    memcpy(view->cells, w->cells, sizeof view->cells);
+    rigid_draw(w, view->cells, &view->overlay);
+    // A nearly horizontal shot can skip a pixel as it crosses a row.
+    // Both colors should repeat across a single masked stripe.
+    int green = 0, pink = 0;
+    for (int y = 50; y < 60; ++y)
+        for (int x = 20; x < 45; ++x) {
+            Texel ink = session_texel(view, x, y);
+            if (ink == (OVERLAY_INK | 'J'))
+                ++green;
+            else if (ink == (OVERLAY_INK | 'P'))
+                ++pink;
+            else
+                assert(!ink);
+        }
+    assert(green >= 3 && pink >= 3 && abs(green + pink - ARROW_W) <= 1);
+    free(view);
+    for (int i = 0; i < 3; ++i)
+        step(w, (Input){0});
+    assert(!rigid_stats(w).bodies);
+    for (int i = 0; i < 6; ++i)
+        step(w, (Input){0});
+    PieceInfo info;
+    assert(rigid_piece(w, 0, &info) && !info.anchored && info.pixels == ARROW_W);
+    close_room(w);
+    texture_destroy(catalog);
+}
+
 int main(void) {
+    custom_projectile();
     player_hit(false);
     player_hit(true);
     prop_hit(false);

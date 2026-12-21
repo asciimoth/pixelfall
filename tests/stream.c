@@ -1,8 +1,66 @@
+#include "demo.h"
 #include "stream_check.h"
 
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
+
+static void manifest(void) {
+    TextureCatalog *catalog = texture_create();
+    assert(catalog);
+    texture_set_presentation(catalog, (Presentation){7, 9, 6, 3, 4});
+    assert(texture_register(catalog, UINT16_MAX, "mask", 2, 1, (uint8_t[]){'g', 0}, 2));
+    assert(texture_bind(catalog, TEXTURE_SPRAY, UINT16_MAX));
+    assert(texture_bind(catalog, TEXTURE_SKY + 4, 170));
+    PropDef def = {.width = 16,
+                   .height = 7,
+                   .mask = texture_get(catalog, UINT16_MAX),
+                   .bottom = true,
+                   .background = true};
+    assert(texture_bind_tool(catalog, SPAWN_BOX, &def, "Stump"));
+    assert(texture_bind_tool(catalog, TOOL_LAST_CUSTOM, &def, "Another tree"));
+    StreamManifest host, peer = {0};
+    stream_manifest(&host, catalog);
+    texture_destroy(catalog);
+    uint8_t data[STREAM_MANIFEST_BYTES];
+    size_t n = stream_manifest_write(&host, data);
+    for (size_t i = 0; i < n; ++i) {
+        assert(!stream_manifest_read(&peer, data, i));
+        assert(!peer.bindings[TEXTURE_SPRAY] && !peer.tools[SPAWN_BOX].count);
+    }
+    assert(stream_manifest_read(&peer, data, n) == n);
+    assert(peer.presentation.spray_w == 7 && peer.presentation.spray_h == 9 &&
+           peer.presentation.flash_hold == 4 && peer.presentation.parallax_x == 6 &&
+           peer.presentation.parallax_y == 3);
+    assert(peer.bindings[TEXTURE_SKY + 4] == 170 && !peer.bindings[TEXTURE_SKY + 3]);
+    assert(!strcmp(peer.tools[TOOL_LAST_CUSTOM].label, "Another tree"));
+    TextureId mask;
+    Input input = {100, 42, TOOL_LAST_CUSTOM, 3, 1, 0};
+    PropShape shape = stream_shape(&peer, input, &mask);
+    assert(shape.masked && shape.background && mask == UINT16_MAX);
+    assert(shape.bounds.x == 92 && shape.bounds.y == 36 && shape.bounds.width == 16 &&
+           shape.bounds.height == 7);
+    input.tool = SPAWN_BOX;
+    assert(stream_shape(&peer, input, &mask).masked && mask == UINT16_MAX);
+    input.tool = SPAWN_FIR;
+    assert(!stream_shape(&peer, input, &mask).bounds.width && !mask);
+
+    // Corrupt the second record after a complete valid prefix.
+    uint8_t *last = data + n - STREAM_TOOL_HEADER - STREAM_VARIANT_BYTES - STREAM_LABEL;
+    const struct {
+        int position;
+        uint8_t value;
+    } bad[] = {
+        {0, SPAWN_BOX},        {0, 255}, {0, CUT},  {1, 0},  {1, 255},  {3, 4}, {4, 2}, {8, 0},
+        {8, STREAM_LABEL + 1}, {9, 0},   {9, '\n'}, {21, 0}, {22, 255}, {23, 4}};
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
+        uint8_t *p = &last[bad[i].position], saved = *p;
+        *p = bad[i].value;
+        assert(!stream_manifest_read(&peer, data, n));
+        assert(!strcmp(peer.tools[TOOL_LAST_CUSTOM].label, "Another tree"));
+        *p = saved;
+    }
+}
 
 // Recount the decoded cache independently, including stale sleeping tiles.
 static void check_demand(const StreamSender *sender, const StreamView *client) {
@@ -184,6 +242,21 @@ static void art_rows(StreamSender *base, StreamView *client, uint8_t *data) {
     check_tiles(client, v);
     assert(texture_resolve(NULL, stream_texel(&client->tiles[0], LAST)) == FLASH_GOLD);
 
+    // Bare wood in a transparent background sprite is distinct from burning wood.
+    ++v->frame.tick;
+    art_edit(grid, 0)[LAST] = BARE_INK;
+    n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
+    assert(n && stream_read(client, 0, limits, data, n));
+    assert(stream_texel(&client->tiles[0], LAST) == BARE_INK);
+    assert(!texture_resolve(NULL, BARE_INK));
+
+    ++v->frame.tick;
+    art_edit(grid, 0)[LAST] = BARE_ROCK_INK;
+    n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
+    assert(n && stream_read(client, 0, limits, data, n));
+    assert(stream_texel(&client->tiles[0], LAST) == BARE_ROCK_INK);
+    assert(!texture_resolve(NULL, BARE_ROCK_INK));
+
     ++v->frame.tick;
     art_edit(grid, 0)[LAST] = UINT32_MAX;
     n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
@@ -218,7 +291,7 @@ static void art_rows(StreamSender *base, StreamView *client, uint8_t *data) {
 static void beam(StreamSender *base, StreamView *client, uint8_t *data) {
     Session *host = calloc(1, sizeof *host);
     assert(host);
-    assert(session_init(host, ROOM_SEED));
+    assert(demo_room(host, ROOM_SEED, false, ON_DEMAND, true));
     assert(session_beam(host));
     for (int i = 0; i <= 180; ++i) {
         if (i)
@@ -536,6 +609,7 @@ static void predict_return(StreamView *client) {
 }
 
 int main(void) {
+    manifest();
     assert(STREAM_TILES < (int)TILES && sizeof(StreamView) < sizeof(Snapshot));
     StreamSender *base = calloc(1, sizeof *base);
     StreamView *client = calloc(1, sizeof *client);

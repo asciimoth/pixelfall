@@ -13,7 +13,13 @@ enum {
     VIEW_MAX_W = VIEW_W + 2 * GUARD * TILE,
     VIEW_MAX_H = VIEW_H + 2 * GUARD * TILE
 };
-enum { BOMB_TICKS = 3 * HZ, BOMB_RADIUS = 28, BOMB_REACH = 80 };
+enum {
+    DEFAULT_BLAST_RADIUS = 28,
+    DEFAULT_BLAST_REACH = 80,
+    BLAST_RIM = 4,
+    MAX_BLAST_RADIUS = 64,
+    MAX_BLAST_REACH = 128
+};
 enum { DIG_DEPTH = 4, DIG_RADIUS = 6 };
 _Static_assert(ROOM_W % TILE == 0 && ROOM_H % TILE == 0, "world must contain whole tiles");
 // Zero is installed, COLD is unrequested. Pending requests store age in ticks plus one.
@@ -166,13 +172,15 @@ typedef struct {
 // Rebuild derived caches with sim_resume after loading into a staging world.
 typedef struct {
     Grid cells;
-    Input previous[PLAYERS]; // Completed frame for brush continuity and checkpoints.
-    Rigid *rigid;            // optional, never shallow copy a world with a solver
-    TileSet prop_tiles;      // Tiles covered by either layer of the current prop map.
-    Transfers transfers;     // this tick, excluding movement and timer decrements
+    Input previous[PLAYERS];    // Completed frame for brush continuity and checkpoints.
+    struct RigidEvents *events; // Borrowed host queue during a tick.
+    Rigid *rigid;               // optional, never shallow copy a world with a solver
+    TileSet prop_tiles;         // Tiles covered by either layer of the current prop map.
+    bool edits_started;         // Host commands can precede the ordinary step.
+    Transfers transfers;        // this tick, excluding movement and timer decrements
     Player players[PLAYERS];
     GameSeeds seeds;
-    // Optional game catalog. Bind after initialization, before the first tick.
+    // Optional game catalog. Bind before starting the worker.
     // Borrow through sim_close. Only the simulation thread reads the catalog.
     const TextureCatalog *textures;
     uint64_t tick, digest;
@@ -253,9 +261,9 @@ uint8_t sim_at_for(const World *w, int x, int y, uint8_t material);
 void sim_write(World *w, int x, int y, uint8_t c);
 // Ignite grid wood or oil at an in-bounds cell.
 void sim_ignite_fuel(World *w, int x, int y);
-// Erase a bomb crater in both layers and light sampled fuel along its rim.
+// Erase a blast crater in both layers and light sampled fuel along its rim.
 // Call with an open solver before repairing the prop masks.
-void sim_crater(World *w, int x, int y);
+void sim_crater(World *w, int x, int y, int radius);
 // Best-effort mark at a blood collision. Ignore out-of-room hits and excess contacts.
 void sim_stain(World *w, int x, int y);
 // Publish dirty tiles and refresh activity counts. When hashing state, full rehashes every tile.
@@ -274,7 +282,7 @@ uint64_t sim_fingerprint(void);
 // The caller has already restored materials, art and activity, with no solver attached.
 void sim_rebuild(World *world);
 // World cell at the center of a slot's starting pose in the shared map.
-Origin sim_spawn_center(int slot);
+Origin sim_spawn_center(const TextureCatalog *textures, int slot);
 // Spawn a participating slot at its original world position.
 void sim_spawn(World *world, int slot, bool station);
 // Remove an avatar and its grips before processing this tick's inputs.
@@ -283,16 +291,24 @@ void sim_despawn(World *w, int slot);
 // without map props (RESIDENT) for isolated grid experiments.
 // Enable state hashing for recordings, checkpoints and verification.
 // False if the map worker cannot start. Release resources with sim_close before reuse.
+bool sim_init_assets(World *world, uint64_t seed, LoadMode mode, bool hash_state,
+                     const TextureCatalog *textures);
 bool sim_init_room(World *world, uint64_t seed, LoadMode mode, bool hash_state);
 void sim_close(World *world);
 void sim_init(World *world, uint64_t seed);
 // Bounded starting room for the independent region traces.
-void sim_init_station(World *world, uint64_t seed);
+bool sim_init_station(World *world, uint64_t seed, const TextureCatalog *textures);
 // Use fresh storage or call sim_close first. Initialize cells and players (zero for absent
 // slots). Clears wall textures and rebuilds caches. False for unknown material bytes.
 bool sim_restore(World *world, uint64_t seed, uint64_t tick);
 // Restore with saved player activity and load ages. False on invalid data or worker failure.
+bool sim_resume_assets(World *world, uint64_t seed, uint64_t tick, Activity activity,
+                       const TextureCatalog *textures);
 bool sim_resume(World *world, uint64_t seed, uint64_t tick, Activity activity);
+// Start accounting for the next tick before applying optional host commands.
+// A step with no commands starts accounting itself.
+void sim_begin_edits(World *w);
+
 // Reject invalid slots and out-of-sequence ticks without changing the world.
 // Spawning players or loading or placing props can attach a solver. Call sim_close
 // before freeing or resetting.

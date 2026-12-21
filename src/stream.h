@@ -15,7 +15,8 @@ enum {
 typedef struct {
     uint8_t cells[TILE * TILE];
     uint64_t pickable[TILE], airborne[TILE], foreground[TILE], background[TILE];
-    uint8_t art; // 0 or LOADING_INK is uniform. Only mixed tiles touch texels.
+    uint8_t art;   // 0 or LOADING_INK is uniform. Only mixed tiles touch texels.
+    bool has_skin; // Conservative hint reset on eviction, uniform fills and sleep.
     ArtTile texels;
 } StreamTile;
 
@@ -40,16 +41,66 @@ typedef struct {
 static inline const Texture *stream_texture(const TextureCatalog *catalog, TextureSet *wanted,
                                             TextureId id) {
     const Texture *image = texture_get(catalog, id);
-    if (!image && wanted)
+    if (!image && wanted && !texture_dynamic(id))
         texture_mark(wanted, id);
     return image;
 }
 
+// Only presentation data crosses the wire. Index zero is a fixed tool,
+// otherwise use the brush size, clamped to the number of variants.
+enum {
+    STREAM_LABEL = PROP_LABEL,
+    STREAM_TOOL_HEADER = 9,
+    STREAM_VARIANT_BYTES = 5,
+    STREAM_PRESENTATION_BYTES = 5,
+    STREAM_MANIFEST_BYTES =
+        2 * TEXTURE_WORLD_LAST + STREAM_PRESENTATION_BYTES + 1 +
+        (TOOL_LAST_CUSTOM - TOOL_FIRST_CUSTOM + 1) *
+            (STREAM_TOOL_HEADER + STREAM_LABEL + MAX_RADIUS * STREAM_VARIANT_BYTES)
+};
+typedef struct {
+    TextureId mask;
+    uint8_t width, height;
+    bool bottom, background;
+} StreamVariant;
+
+typedef struct {
+    StreamVariant variants[MAX_RADIUS + 1];
+    uint32_t color;
+    uint8_t count, position, alternate;
+    bool allow_background;
+    char label[STREAM_LABEL + 1];
+} StreamTool;
+
+static inline unsigned stream_variant(const StreamTool *tool, unsigned radius) {
+    if (tool->count == 1)
+        return 0;
+    return radius > tool->count ? tool->count : radius;
+}
+
+typedef struct {
+    TextureId bindings[TEXTURE_WORLD_LAST + 1];
+    Presentation presentation;
+    StreamTool tools[TOOL_LAST_CUSTOM + 1];
+} StreamManifest;
+
+// Build the same presentation data for local play and the joining peer.
+void stream_manifest(StreamManifest *manifest, const TextureCatalog *catalog);
+// Write a complete manifest into STREAM_MANIFEST_BYTES or more bytes. Return
+// the prefix length. Read returns zero without modifying manifest on malformed input.
+size_t stream_manifest_write(const StreamManifest *manifest, uint8_t *data);
+size_t stream_manifest_read(StreamManifest *manifest, const uint8_t *data, size_t size);
+// Return preview bounds and the required mask (zero for geometric shapes).
+PropShape stream_shape(const StreamManifest *manifest, Input input, TextureId *mask);
+
 // Zero-initialize on the heap per connection. The rectangle identifies the
 // valid slots. Leaving the rectangle evicts a tile even if its slot is unused.
 typedef struct {
-    bool station; // Set on both endpoints for pre-cropped region views.
+    bool station;            // Set on both endpoints for pre-cropped region views.
+    StreamManifest manifest; // Published with the initial view by the transport.
     StreamState state;
+    SkinCache skins; // Only live tiles retain aliases across updates.
+    uint32_t versions[TEXTURE_DYNAMIC_COUNT];
     StreamTile tiles[STREAM_TILES];
 } StreamView;
 
@@ -79,7 +130,9 @@ static inline int stream_index(int col, int row) {
 
 // Maximum uncompressed update. Use one reusable scratch buffer per transport.
 enum {
-    STREAM_BYTES = 256 + STREAM_TILES * (1 + TILE * TILE + 4 * TILE * 8 + 8 + sizeof(ArtTile)),
+    STREAM_SKIN_BYTES = 4 + TEXTURE_DYNAMIC_COUNT * (7 + SKIN_PIXELS),
+    STREAM_BYTES = 256 + STREAM_SKIN_BYTES +
+                   STREAM_TILES * (1 + TILE * TILE + 4 * TILE * 8 + 8 + sizeof(ArtTile)),
     STREAM_COMPRESSION = 8 // Zstandard level shared by the transport and benchmark.
 };
 

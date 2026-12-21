@@ -9,11 +9,17 @@ Pixelfall keeps the LuaJIT state until the session ends. Callbacks share
 globals, loaded modules and captured local variables with the startup script.
 
 Only run games you trust. Scripts have access to the LuaJIT standard libraries.
-In startup scripts and callbacks, relative paths in `io.open` and `dofile` start
-in the game directory. `require("settings")` looks for `settings.lua` and then
-`settings/init.lua` there. Pixelfall sets `package.path` to
-`./?.lua;./?/init.lua` and clears `package.cpath`. Paths passed to `--record`
-and `--replay` use the launch directory.
+In startup scripts and the role, world and window callbacks, relative paths in
+`io.open` and `dofile` start in the game directory. `require("settings")` looks
+for `settings.lua` and then `settings/init.lua` there. Pixelfall sets
+`package.path` to `./?.lua;./?/init.lua` and clears `package.cpath`. Paths
+passed to `--record` and `--replay` use the launch directory.
+
+**Replay requires exactly the same Lua code used to record the session.** This
+includes startup scripts, callbacks, the map generator and their modules. Keep
+those files in place throughout play, replay and checkpoint restore. Pixelfall
+checks the declared rules and simulation results. Matching the Lua source is the
+game author's responsibility.
 
 ## Settings
 
@@ -56,14 +62,16 @@ Pixelfall logs the error.
 
 ## Callback execution
 
-| Callback                                 | Runs on                        |
-| ---------------------------------------- | ------------------------------ |
-| [`game.on_role(role)`](#role-callback)   | Host and client, even headless |
-| [`game.on_world(seed)`](#world-callback) | Host, even headless            |
-| [`game.on_window()`](#window-callback)   | Host and client with a window  |
+| Callback                                    | Runs on                        |
+| ------------------------------------------- | ------------------------------ |
+| [`game.on_role(role)`](#role-callback)      | Host and client, even headless |
+| [`game.on_world(seed)`](#world-callback)    | Host, even headless            |
+| [`game.on_window()`](#window-callback)      | Host and client with a window  |
+| [`game.on_prop`](#gameplay-callbacks)       | Host after prop events         |
+| [`game.on_tick(tick)`](#gameplay-callbacks) | Host before each tick          |
 
-The callbacks run in the order shown. Solo games and replays use the host role
-because they run the simulation locally.
+The startup callbacks run in the order shown. Solo games and replays use the
+host role because they run the simulation locally.
 
 ## Role callback
 
@@ -246,6 +254,326 @@ local scaled = game.texture_resize(pixels, 32, 32, 64, 64)
 game.log("info", "Green pixels", game.bytes_count(scaled, string.byte("g")))
 ```
 
+## Assets and props
+
+The host can create immutable images and prop definitions throughout play. See
+[the Grove game](demo/grove/init.lua) for a working example. The
+[default demo](demo/init.lua) uses these same handles for shared PNG files,
+generated images, placement tools and map exports.
+
+### Managing texture lifetimes
+
+- `game.image(pixels, width, height [, name [, shared]])` copies indexed bytes
+  into a new image and returns a handle. Supply exactly one byte per cell in
+  row-major order, either zero or a
+  [paint color](#byte-arrays-and-indexed-textures). Each dimension is 1 to
+  65,535 and the image holds up to 65,536 pixels.
+- `game.image_load(path [, name [, shared]])` creates a handle from a PNG with
+  the same path and decoding rules as `game.texture_read`.
+- `game.publish(name, handle)` assigns a free name to a live anonymous image or
+  prop. It returns nothing. Release the name with `game.unpublish` before
+  assigning a new one.
+- `image:pixels()` returns a copy as `pixels, width, height`.
+- `game.find_image(name)` and `game.find_prop(name)` return a fresh handle or
+  `nil` if the name is absent or refers to the other type.
+- `game.unpublish(name)` drops the name and returns true if it existed. You can
+  reuse the name immediately. Existing handles keep the old version.
+- `image:release()` and `prop:release()` drop that handle. Repeated release is
+  harmless. Using a released handle raises a Lua error. Lua also releases
+  unreachable handles during garbage collection.
+
+Images and prop definitions share 4,096 reusable slots and a namespace separate
+from the shared texture catalog. Names are unique case-sensitive strings of 1 to
+63 bytes without NUL. Omit a name for an anonymous asset. A name owns a
+reference until unpublished. A slot becomes reusable when its name and last
+handle are gone. Definitions, queued commands, tools and worker exports keep
+their own copies or references. Releasing a handle leaves placed props intact.
+
+Set the optional boolean `shared` to true to also register a named image in the
+[presentation catalog](#texture-catalog) at startup. The catalog then owns a
+reference for the session. A handle and its published name can be released
+independently of that reference. Pass handles directly to props and world
+bindings. The default is a private image. For moving props with at least 64
+cells the engine can transmit private art once per viewer and reuse a versioned
+slot. Smaller images and overflow travel as inline ink. Both forms permit
+immediate handle reuse.
+
+Release temporary handles explicitly in loops. A full pool triggers a garbage
+collection before reporting an error. Invalid data, duplicate names, allocation
+failure and attempts to manage assets on clients raise Lua errors.
+
+### Defining a prop
+
+`game.prop(options)` returns a handle to a new prop definition. Pass a plain
+table with these optional fields. Unknown fields raise a Lua error.
+
+- `name` — Publish for lookup with `game.find_prop`.
+- `image` — Image handle or shared texture name. Defaults to bare material.
+- `mask` — Image handle or shared texture name. Nonzero pixels occupy cells.
+  Defaults to a rectangle.
+- `width`, `height` — Size in cells. Defaults to mask size, then image size.
+  Supply both if neither is present.
+- `sample` — `"stretch"` (default) or `"tile"` for the image. The mask always
+  scales to fit.
+- `pivot` — `"center"` (default) or `"bottom_center"` at the last row.
+- `anchor` — `"none"` (default) or `"bottom"` to fix fragments containing root
+  cells.
+- `layer` — `"foreground"` (default) or `"background"`.
+- `material` — `"wood"` (default) or `"rock"`. Both accept Paint and Spray on
+  visible surfaces. Only wood burns.
+- `collider` — `"mask"` (default) or `"circle"` for a square bounding box.
+- `spin` — Boolean, default false. Apply a seeded initial angular velocity.
+  Incompatible with a bottom anchor.
+- `resistant` — Boolean controlling damage resistance. Defaults to true with a
+  fuse and false otherwise.
+- `liquid` — `"water"`, `"blood"`, `"oil"` or `"random"` for a seeded choice.
+  Supply exactly one of `volume` (1 to 65,535 cells) and `fill` (1 to 255 cells
+  per occupied mask pixel). The bounding area times `fill` must fit in 65,535.
+- `fuse` — Set 1 to 255 active ticks for an explosive. Incompatible with
+  anchoring and liquids. `radius` controls the crater in cells (default 28,
+  maximum 64). `reach` controls the shock wave (default 80, maximum 128, at
+  least four beyond the crater). Zero selects the defaults.
+- `speed` — Launch speed from 1 to 16 cells per tick for a 9 × 3 projectile.
+  Supply an image and keep the right-center tip occupied. Set `attach` to stick
+  on impact and `burning` to ignite targets. Both are booleans defaulting to
+  false. In flight the sprite uses the same mask and sampling mode as the landed
+  prop. Burning shots display light gray (`l`) as orange flame and emit sparks
+  from those pixels. Projectiles exclude anchors, initial spin and liquid
+  storage.
+
+A prop can be up to 128 cells wide and 80 high with at most 2,048 cells in its
+bounding box. Its scaled mask must occupy at least one cell, including a
+bottom-row cell if anchored. See [the demo definitions](demo/props.lua).
+
+### Placement tools and projectiles
+
+Register tools on the host through the end of `game.on_world`. Invalid labels,
+incompatible props, duplicate bindings and late calls raise Lua errors.
+
+`game.bind_tool(label, prop [, options])` returns a placement key. Supply 1 to
+12 printable ASCII bytes for the label. Pass a single prop for fixed placement
+or an array of 1 to 16 prop handles for wheel sizes starting at 1. Larger brush
+sizes select the last variant. Scrolling down from that size selects the next
+smaller variant. Use plain arrays with consecutive keys starting at 1. A private
+mask publishes a shared copy named `preview-KEY-VARIANT` for each variant.
+Reserve catalog space and leave those names free.
+
+Pass a slot number or a plain table of options as the third argument.
+
+- `slot` — Key 64 to 95, default first available. Each key can be bound once.
+- `position` — One-based toolbar position up to 255. Zero or omission appends.
+  Ties follow key order. The first nine positions get number shortcuts.
+- `alternate` — Another placement key to select while Shift is held. It must be
+  bound by the end of setup.
+- `background` — Set true to allow Ctrl to place a foreground tool on the
+  background layer. Defaults to false.
+- `color` — Toolbar RGB integer from 0 through 0xffffff. Defaults to 0x89df91.
+
+`game.bind_projectile(prop)` binds one projectile with a positive speed to G or,
+with `burning = true`, Shift+G. It returns nothing. Each action supports one
+binding. An unbound action produces no shot. See
+[the demo tools](demo/tools.lua).
+
+### World setup
+
+The host may call these functions through the end of `game.on_world`. They
+return nothing and raise Lua errors for invalid arguments or late calls.
+
+- `game.world_layout(centers, initial [, delayed])` sets player spawn centers
+  and starting areas once. Use plain arrays with consecutive keys starting at 1.
+  Pass one `{x, y}` pair in an array for all players or five pairs in slot
+  order. Areas are `{x, y, width, height}` in cells, inside the 3,200 × 1,152
+  starting grid. Each must contain every 6 × 10 player footprint. Loading covers
+  whole intersecting chunks. `delayed` selects the starting area for
+  `--slow-chunks` and defaults to `initial`. Omission of the call uses center
+  (320, 576) and area (0, 0, 832, 896).
+- `game.presentation(options)` accepts a plain table. `spray_width` and
+  `spray_height` are odd integers from 1 to 33 (defaults 13 and 11).
+  `parallax_x` and `parallax_y` divide camera motion by integers from 2 to 255
+  (defaults 4 and 2). `flash_hold` is 1 to 8 ticks per frame (default 2).
+  Omitted values retain the current settings.
+- `game.rules_version(version)` sets a gameplay revision string of 1 to 63 bytes
+  without NUL. Change it when changing callback behavior, map generation or the
+  format of persistent script data. The recording and checkpoint rules include
+  this revision, the callback set, world layout, tool physics, projectile
+  definitions, generator module name, configuration, map groups and exported
+  assets.
+
+### Gameplay callbacks
+
+Set these optional functions by the end of `game.on_world`. The host retains the
+selected functions for the session. Later assignments raise a Lua error. The
+host calls them on the simulation thread, including during headless play and
+replay. They run in the launch directory. Keep decisions deterministic and
+independent of window state, Lua collection timing and the order of table keys.
+
+- `game.on_prop(instance, event, fragments)` receives events from the previous
+  tick for scripted instances in simulation order. The event is `"fractured"` or
+  `"exploded"`. The count gives the number of surviving fragments. The principal
+  fragment keeps the instance identifier.
+- `game.on_tick(tick)` runs once after those events, starting at tick `"1"`. The
+  tick is an unsigned decimal string.
+
+Both callbacks can issue up to 256 commands combined per tick. The host ignores
+callback return values and applies commands in order before player actions. An
+uncaught error discards the queue and stops play.
+
+- `game.spawn(prop, x, y [, image])` queues a placement at signed 32-bit world
+  cell coordinates. An optional image handle or shared texture name replaces the
+  skin. It returns a decimal instance string. A blocked or out-of-grid placement
+  has no effect, so the ID does not guarantee placement.
+- `game.destroy(instance)` queues removal, including from a sleeping region. It
+  returns nothing. Missing instances are harmless.
+
+Calling either command outside gameplay callbacks, passing invalid arguments or
+overflowing the queue raises a Lua error.
+
+### Script state
+
+In host gameplay callbacks, `game.state()` returns the current binary string,
+initially empty. `game.state(bytes)` replaces it with up to 65,536 bytes and
+returns nothing. Subsequent callbacks in the same tick can read the pending
+value. Invalid data, excess length and calls outside gameplay callbacks raise
+errors. An uncaught callback error discards the pending value with the commands.
+
+Use this string for state that must survive a bounded in-memory session
+checkpoint. For example, [Grove](demo/grove/init.lua) stores the instance ID of
+a temporary tree. Checkpoints carry these bytes and any pending prop events.
+Recreate private Lua objects from your own data as needed. The VM, arbitrary
+globals and Lua handles have process-local lifetimes. Recordings check the state
+bytes and pending events on every tick.
+
+## Map generation
+
+Register `game.map_generator(module [, options])` once on the host, through the
+end of `game.on_world`. The generator supplies the starting area and future
+chunks. Omitting registration gives an empty world. Clients receive the host's
+views and never run a generator.
+
+`module` is an ordinary Lua module name relative to the game root. Use nonempty
+dot-separated components without slashes or NUL. For example, `"map.terrain"`
+resolves to `map/terrain.lua` or `map/terrain/init.lua`, in that order. The
+worker loads regular Lua source files through the game root. Use files and
+directories without symbolic links.
+
+`options` is a plain table with three optional fields, each defaulting to an
+empty table.
+
+- `config` holds the values the host prepares once. Use booleans, finite numbers
+  or strings as keys and values. Strings can contain arbitrary bytes. Values can
+  also be nested plain tables, up to 64 levels including the root. Registration
+  copies the data and preserves repeated references within it. Each worker
+  starts with its own copy. Later edits stay local to that Lua state. Cycles,
+  metatables, functions and handles raise errors.
+- `assets` maps up to 128 names to live image or prop handles or shared texture
+  names. A name is a unique string of 1 to 63 bytes without NUL. Registration
+  retains the selected versions, even if the game releases its handles or reuses
+  the names.
+- `groups` is an array of up to 64 disjoint rectangles. Each entry gives `x` and
+  `y` in world cells, both multiples of 64, and positive `columns` and `rows` in
+  tiles. Each group covers at most 1,024 tiles and must fit within signed 32-bit
+  cell coordinates. Requesting a member generates the whole group in one call.
+  The first member due completes every pending member. Existing edits survive
+  duplicate arrivals.
+
+Registration returns no values. Wrong roles, repeated or late registration,
+malformed module names, unknown options and invalid field values raise Lua
+errors.
+
+```lua
+function game.on_world(seed)
+    local config = { moss_seed = game.seed_word(seed, 10), colors = "ggJ" }
+    local pixels = game.random_grid(config.moss_seed, 0, 0, 4, 1, config.colors)
+    local moss = game.image(pixels, 4, 1)
+    local slab = game.prop { image = moss, width = 8, height = 3 }
+    game.map_generator("terrain", {
+        config = config,
+        assets = { moss = moss, slab = slab },
+        groups = {{ x = -128, y = 640, columns = 2, rows = 1 }},
+    })
+    moss:release()
+    slab:release()
+end
+```
+
+Each worker calls `require("terrain")` in its own Lua state. The module returns
+a function that the worker calls once at startup with the configuration table,
+the decimal map seed and a boolean that is true for the station benchmark. This
+function returns the callback for each chunk or group. For example,
+`terrain.lua` can reuse the host's moss seed and palette.
+
+```lua
+return function(config, map_seed, station)
+    local moss = config.moss_seed
+    return function(chunk, x, y, seed, width, height, group)
+        if group == 1 then
+            chunk:fill("rock", 0, 52, width, 12)
+            chunk:stamp("moss", 62, 52)
+            local sample = game.seed_xy(moss, x, y)
+            local ink = game.random_grid(sample, 0, 0, 8, 3, config.colors)
+            chunk:image("variant", ink, 8, 3)
+            chunk:spawn("slab", 64, 50, "variant")
+        end
+    end
+end
+```
+
+The host and worker can both require the same modules. Each state runs and
+caches modules independently. Load dependencies at the top of the module to keep
+file reads out of chunk generation. Missing modules, invalid return types or
+uncaught errors during setup abort worker startup. See the
+[demo generator](demo/map/terrain.lua) and [Grove](demo/grove/terrain.lua).
+
+The worker provides basic Lua, string, table, math and bit operations and the
+[math and image helpers](#math-and-image-helpers). The worker also provides
+`game.seed_mod(seed, divisor [, shift])` for exact integer draws. It returns the
+remainder after shifting an unsigned seed right by 0 to 63 bits and dividing by
+a positive signed 32-bit integer. The shift defaults to zero. Invalid arguments
+raise a Lua error.
+
+Direct file access, host globals, asset registration and `math.random` are
+unavailable on the worker. Use trusted, deterministic code. A chunk may be
+requested again or in a different order during replay or checkpoint restore.
+Avoid shared counters and iteration orders that depend on table layout.
+
+The callback receives empty terrain, its signed top-left world cell coordinates,
+`game.seed_xy(map_seed, x, y)`, width and height in cells and the group's
+one-based index. Independent tiles have size 64 × 64 and group zero. The
+callback's return values are ignored. Methods take integer cell coordinates
+relative to the top left, starting at zero. The chunk and up to 64 additional
+local assets expire when the call returns. Local names follow the export rules
+and cannot shadow exports.
+
+- `chunk:fill(material, x, y, width, height)` replaces a nonempty rectangle
+  inside the chunk and clears its paint. Use `"air"`, `"rock"`, `"wood"`,
+  `"sand"`, `"water"`, `"blood"`, `"oil"`, `"ember"`, `"smoke"` or `"fire"`.
+- `chunk:material(x, y)` returns the material name of an in-bounds cell.
+- `chunk:image(name, pixels, width, height)` creates a local indexed image with
+  the same limits as `game.image`.
+- `chunk:pixels(name)` returns a copy of an image as `pixels, width, height`.
+- `chunk:stamp(image, x, y)` copies nonzero paint from the named image onto rock
+  and wood. The image may extend outside the chunk if it overlaps it.
+- `chunk:paint(pixels, x, y, width, height)` applies indexed paint bytes
+  directly in row-major order. The rectangle must be nonempty and fit inside the
+  chunk. Zero bytes and cells other than rock and wood are skipped.
+- `chunk:prop { name = "block", image = "brick", ... }` accepts the same
+  [definition fields](#defining-a-prop) as `game.prop`. A local name is
+  required. Use exported or local image names for the skin and mask.
+- `chunk:spawn(prop, x, y [, image [, sample [, scope]]])` queues a named prop
+  with an optional replacement image name. Its pivot must lie inside the chunk.
+  The optional unsigned sample controls randomized contents. By default it uses
+  the pivot tile's seed and the zero-based placement index in that tile. Leave
+  `scope` unset to place the prop in all playable worlds or use `"endless"` to
+  restrict placement to signed streaming worlds. Each tile can queue 256
+  placements. The host attempts them in order once each footprint is loaded.
+  Live edits and earlier occupied placements win.
+
+Only `material` and `pixels` return values among the chunk methods. Bad
+arguments, expired chunks and exhausted limits raise Lua errors. An uncaught
+generator error or an output batch exceeding 128 MiB stops startup or play.
+Generated walls and detached props retain the necessary paint and masks after
+local images expire.
+
 ## Texture catalog
 
 The catalog starts empty and lives as long as the Lua state. You can use the
@@ -266,14 +594,14 @@ game.name = "Paint"
 function game.on_role(role)
     if role ~= "host" then return end
 
-    game.texture_load("spray", "assets/spray.png", 7)
+    game.texture_load("spray", "assets/spray.png")
+    game.bind_texture("spray", "spray")
 
     local pixels, w, h = game.texture_read("assets/spray.png")
     local small = game.texture_resize(pixels, w, h, 6, 5)
     local id = game.texture_add("small", small, 6, 5)
 
     game.log("info", "Small stamp", game.texture_info(id))
-    game.texture_remove(id)
 end
 
 function game.on_world(seed)
@@ -303,29 +631,25 @@ These functions work locally on either role. They use the same
 
 ### Registering and removing images
 
-These functions require the host role. Names are unique, case-sensitive strings
-of 1 to 63 bytes without NUL. IDs are integers from 1 to 65,535. Omit `id` for
-the next unused ID starting at 42, or supply a specific unused ID to populate a
-[world slot](#world-texture-slots). The catalog holds up to 4,096 live images.
-Each dimension must be from 1 to 65,535 with at most 65,536 pixels in total.
+The host registers shared images during startup through the end of
+`game.on_world`. The catalog holds 4,096 live images with the same pixel and
+name limits as [dynamic assets](#managing-texture-lifetimes). Registration
+returns an automatically assigned presentation ID. Use the name for lookup and
+binding. IDs have no gameplay meaning.
 
-- `game.texture_add(name, pixels, width, height [, id])` copies an image into
-  the catalog and returns its ID. Supply exactly `width * height` bytes in
-  row-major order. Each byte must be zero or pass `game.texture_is_paint`.
-- `game.texture_load(name, path [, id])` reads a PNG using the same rules as
-  `game.texture_read`, registers it directly from native memory and returns its
-  ID. It creates no Lua pixel string.
-- `game.texture_remove(key)` removes an image by name or ID. It returns true on
-  removal or false if absent. Clients that received the image retire it over the
-  same ordered channel. A name can be reused immediately. A retired ID stays
-  unavailable for the session so delayed views cannot display the wrong image.
+- `game.texture_add(name, pixels, width, height)` copies indexed pixels.
+- `game.texture_load(name, path)` loads a PNG directly from native memory using
+  the same rules as `game.texture_read`.
+- `game.texture_remove(key)` removes a startup image by name or ID and clears
+  its role bindings. It returns false if absent and true on removal. A name can
+  be reused. A retired ID stays reserved for this session. Removal fails if a
+  live image handle, published asset, prop definition, tool or generator retains
+  the image.
 
-Invalid arguments, wrong roles, duplicate names, used IDs, exhausted capacity
-and loading or allocation failures raise Lua errors and leave the catalog
-unchanged. Images are immutable. Remove an image once its consumers, including
-sleeping regions and checkpoints, no longer need it. Replays require the same
-game assets and deterministic setup. Recordings contain inputs and references,
-so keep gameplay masks independent of local window callbacks.
+Invalid arguments, duplicate names, exhausted capacity, loading or allocation
+failures, late changes and changes on clients raise Lua errors. The shared
+catalog freezes before the worker starts. For repeated creation and removal
+during play use [image handles](#managing-texture-lifetimes).
 
 ### Inspecting images
 
@@ -353,46 +677,40 @@ explicit prefetch. Invalid arguments or use on the wrong role raise Lua errors.
   false for a missing image, a disconnected target or an unavailable transport,
   including during startup before networking begins.
 - `game.texture_request(id)` lets a client queue a numeric ID even before
-  joining. It returns false for a known retired ID and true otherwise. Duplicate
-  requests coalesce. The host can register the image later. Use
+  joining. It returns false for a retired ID or a view-local ID (0xf000 through
+  0xf07f) and true otherwise. Duplicate requests coalesce. Use
   `game.texture_info` to check arrival.
 
-### World texture slots
+### World texture bindings
 
-The engine uses the following IDs regardless of their catalog names. Other IDs
-are available to scripts. The demo assigns the slots in
-[`assets/init.lua`](demo/assets/init.lua),
-[`assets/procedural.lua`](demo/assets/procedural.lua) and
-[`assets/flash.lua`](demo/assets/flash.lua).
+`game.bind_texture(role, key [, index])` assigns a shared image by handle, name
+or ID during host startup. Use a role string below. Supply a one-based index for
+sky tiles and flash frames. The function returns nothing. Unknown roles, missing
+images and invalid sizes or indices raise a Lua error. See the
+[demo bindings](demo/assets/init.lua).
 
-| ID    | Use           | Sampling                                          |
-| ----- | ------------- | ------------------------------------------------- |
-| 1     | Wood grain    | Tiles over the original prop bounds               |
-| 2     | Barrel        | Scales to the geometric mask                      |
-| 3     | Fir           | Scales to the placement size and defines the mask |
-| 4     | Bomb          | Scales to 11 × 11 and defines the mask            |
-| 5     | Arrow         | Scales to 9 × 3 with a solid tip at (8, 1)        |
-| 6     | House         | Requires 56 × 48                                  |
-| 7     | Spray stencil | Scales to 13 × 11                                 |
-| 8–25  | Sky           | Requires 240 × 240 per tile                       |
-| 26    | Player robe   | Scales to 11 × 12, facing right                   |
-| 27–41 | Explosion     | Requires 97 × 97 per frame                        |
+| Role      | Use           | Sampling                              |
+| --------- | ------------- | ------------------------------------- |
+| `"spray"` | Spray stencil | Scales to the configured stencil size |
+| `"sky"`   | Sky           | Requires 240 × 240 per tile           |
+| `"robe"`  | Player robe   | Scales to 11 × 12, facing right       |
+| `"flash"` | Explosion     | Requires 97 × 97 per frame            |
 
-Sky tiles fill six columns by three rows, left to right from the top. Scaling
-samples the nearest source pixel at each destination cell center. Zero leaves
-the underlying material or gradient visible. Missing or empty masks skip
-placement, a missing tip disables shots and an absent stencil leaves surfaces
-unchanged. Existing pieces retain their physical masks.
+Sky tiles 1 through 18 fill six columns by three rows, left to right from the
+top. Scaling samples the nearest source pixel at each destination cell center.
+Zero leaves the underlying material or gradient visible. An absent stencil
+leaves surfaces unchanged. Prop art and masks come from the definitions exported
+to tools and generators.
 
 In flight, an arrow uses `t` for feathers, `b` for the shaft and `S` for the
-point. Other opaque pixels show the metal edge or its flame. A landed arrow uses
-the original colors. A blinking bomb keeps `#` as its outline and flashes the
-other opaque pixels.
+point. A burning arrow replaces metal edges (`l`) with flame. Other pixels keep
+their original colors, as does the landed arrow. A blinking bomb keeps `#` as
+its outline and flashes the other opaque pixels.
 
-An explosion plays slots 27 through 41 in order, holding each frame for two
-ticks. Transparent pixels and missing frames leave the scene visible. The host
-sends visible explosion pixels with each view so clients can display the effect
-immediately.
+An explosion plays flash frames 1 through 15 in order, holding each frame for
+two ticks by default. Transparent pixels and missing frames leave the scene
+visible. The host sends visible explosion pixels with each view so clients can
+display the effect immediately.
 
 The robe uses palette bytes `#` for the outline, `C` for the player's color, `d`
 for shadow and `S` for highlights. Other inks keep their palette colors. The

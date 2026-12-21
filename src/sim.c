@@ -8,7 +8,6 @@
 #include <string.h>
 
 enum {
-    SPAWN_FLOOR = 123,
     FLOW_RATE = 5,
     PRESSURE_RATE = 12,
     BLAST_RADIUS = 4,
@@ -20,7 +19,6 @@ enum {
     STAIN_ROWS = 4
 };
 
-static const int spawn_centers[PLAYERS] = {306, 334, 320, 292, 348};
 static const uint8_t paint[] = {
     [POUR_SAND] = GRAIN, [POUR_WATER] = WATER, [BUILD_ROCK] = ROCK,
     [BUILD_WOOD] = WOOD, [IGNITE] = NEW_FIRE,  [POUR_OIL] = OIL,
@@ -30,7 +28,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 73;
+    uint64_t hash = 74;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -170,13 +168,20 @@ bool sim_restore(World *w, uint64_t seed, uint64_t tick) {
 }
 
 bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
+    return sim_resume_assets(w, seed, tick, activity, NULL);
+}
+
+bool sim_resume_assets(World *w, uint64_t seed, uint64_t tick, Activity activity,
+                       const TextureCatalog *textures) {
     if (activity.mode > SLOW_CHUNKS || (!activity.limited && activity.mode != RESIDENT))
         return false;
     for (int i = 0; i < TILES; ++i)
         if (activity.remaining[i] > (activity.limited ? GRACE + 1 : 0) ||
             (activity.wait[i] && activity.mode == RESIDENT))
             return false;
-    w->textures = NULL;
+    w->textures = textures;
+    w->events = NULL;
+    w->edits_started = false;
     w->hash_state = true;
     w->endless = false;
     w->map = NULL;
@@ -324,13 +329,15 @@ void sim_close(World *w) {
     rigid_close(w);
 }
 
-static bool init(World *w, uint64_t seed, LoadMode mode, bool station, bool hash_state) {
+static bool init(World *w, uint64_t seed, LoadMode mode, bool station, bool hash_state,
+                 const TextureCatalog *textures) {
     memset(w, 0, offsetof(World, wall));
     art_reset(&w->wall);
     w->seeds = seed_systems(seed);
     w->hash_state = hash_state;
     w->activity.limited = !station;
     w->activity.mode = mode;
+    w->textures = textures;
     if (!map_start(w, station))
         return false;
     for (int t = 0; t < TILES; ++t) {
@@ -343,12 +350,17 @@ static bool init(World *w, uint64_t seed, LoadMode mode, bool station, bool hash
     return true;
 }
 
-void sim_init_station(World *w, uint64_t seed) {
-    init(w, seed, RESIDENT, true, true);
+bool sim_init_station(World *w, uint64_t seed, const TextureCatalog *textures) {
+    return init(w, seed, RESIDENT, true, true, textures);
 }
 
 bool sim_init_room(World *w, uint64_t seed, LoadMode mode, bool hash_state) {
-    return init(w, seed, mode, false, hash_state);
+    return sim_init_assets(w, seed, mode, hash_state, NULL);
+}
+
+bool sim_init_assets(World *w, uint64_t seed, LoadMode mode, bool hash_state,
+                     const TextureCatalog *textures) {
+    return init(w, seed, mode, false, hash_state, textures);
 }
 
 void sim_init(World *w, uint64_t seed) {
@@ -413,13 +425,14 @@ void sim_stain(World *w, int x, int y) {
 }
 
 static bool spray(World *w, int cx, int cy) {
-    const Texture *stencil = texture_get(w->textures, TEXTURE_SPRAY);
+    const Texture *stencil = texture_get(w->textures, texture_binding(w->textures, TEXTURE_SPRAY));
     if (!stencil)
         return true;
-    for (int j = 0; j < SPRAY_H; ++j)
-        for (int i = 0; i < SPRAY_W; ++i) {
-            uint8_t ink = texture_sample(stencil, i, j, SPRAY_W, SPRAY_H);
-            int x = cx + i - SPRAY_W / 2, y = cy + j - SPRAY_H / 2;
+    Presentation style = texture_presentation(w->textures);
+    for (int j = 0; j < style.spray_h; ++j)
+        for (int i = 0; i < style.spray_w; ++i) {
+            uint8_t ink = texture_sample(stencil, i, j, style.spray_w, style.spray_h);
+            int x = cx + i - style.spray_w / 2, y = cy + j - style.spray_h / 2;
             if (ink && inside(x, y) && !paint_span(w, x, x, y, ink))
                 return false;
         }
@@ -475,13 +488,14 @@ static bool brush(World *w, Input previous, Input in) {
     return true;
 }
 
-Origin sim_spawn_center(int slot) {
-    return (Origin){spawn_centers[slot], SURFACE_Y + SPAWN_FLOOR - PLAYER_H / 2};
+Origin sim_spawn_center(const TextureCatalog *textures, int slot) {
+    const WorldLayout *layout = texture_layout(textures);
+    return layout ? layout->centers[slot] : (Origin){VIEW_W / 2, SURFACE_Y + VIEW_H / 2};
 }
 
 void sim_spawn(World *w, int slot, bool station) {
     Player *player = &w->players[slot];
-    Origin center = sim_spawn_center(slot);
+    Origin center = sim_spawn_center(w->textures, slot);
     player->x = (center.x - PLAYER_W / 2 - w->origin.x) * SUBCELL;
     player->y = (center.y - PLAYER_H / 2 - (station ? SURFACE_Y : 0) - w->origin.y) * SUBCELL;
     player->vx = player->vy = 0;
@@ -532,17 +546,17 @@ static void stamp(World *w, Input in, bool station) {
 
 // Sample without replacement so even a small patch of fuel gets a spark.
 // Finish choosing targets before turning oil into next tick's fuses.
-void sim_crater(World *w, int cx, int cy) {
-    stamp(w, (Input){.tool = ERASE, .x = cx, .y = cy, .radius = BOMB_RADIUS}, false);
-    enum { RIM = BOMB_RADIUS + 4, SPARKS = 8 };
+void sim_crater(World *w, int cx, int cy, int radius) {
+    stamp(w, (Input){.tool = ERASE, .x = cx, .y = cy, .radius = radius}, false);
+    enum { SPARKS = 8 };
+    int rim = radius + BLAST_RIM;
     Origin targets[SPARKS];
     int count = 0;
     uint64_t seed = seed_event(w->seeds.crater, w->tick, sim_cell_key(w, cx, cy));
-    for (int dy = -RIM; dy <= RIM; ++dy)
-        for (int dx = -RIM; dx <= RIM; ++dx) {
+    for (int dy = -rim; dy <= rim; ++dy)
+        for (int dx = -rim; dx <= rim; ++dx) {
             int x = cx + dx, y = cy + dy, d2 = dx * dx + dy * dy;
-            if (d2 <= BOMB_RADIUS * BOMB_RADIUS || d2 > RIM * RIM || !inside(x, y) ||
-                sim_blocked(w, x, y))
+            if (d2 <= radius * radius || d2 > rim * rim || !inside(x, y) || sim_blocked(w, x, y))
                 continue;
             uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
             if (c != WOOD && c != OIL && rigid_at(w, x, y) != WOOD)
@@ -1205,10 +1219,14 @@ static void diffuse_liquids(World *w, bool full) {
         diffuse_tile(w, pop_tile(&jobs), phase, random);
 }
 
-int sim_view_left(const Player *p) {
-    // Keep all five spawn points in the original framing.
-    int x = p->x / SUBCELL + PLAYER_W / 2 - (VIEW_W / 2 + 32);
+static int view_left(int center) {
+    // Keep all five demo spawn points in the original framing.
+    int x = center - (VIEW_W / 2 + 32);
     return x < 0 ? 0 : x > ROOM_W - VIEW_W ? ROOM_W - VIEW_W : x;
+}
+
+int sim_view_left(const Player *p) {
+    return view_left(p->x / SUBCELL + PLAYER_W / 2);
 }
 
 TileRect sim_rect(int left, int top, int right, int bottom) {
@@ -1275,9 +1293,12 @@ static bool activate(World *w, const Frame *frame, const Footprint *neighbors, T
         if (!in.radius)
             continue;
         const Player *p = &w->players[i];
-        int left = w->endless ? p->x / SUBCELL + PLAYER_W / 2 - VIEW_W / 2 : sim_view_left(p);
-        int feet = p->spawned ? p->y / SUBCELL + PLAYER_H : SURFACE_Y + SPAWN_FLOOR;
-        int top = feet - PLAYER_H / 2 - VIEW_H / 2;
+        // New bounded players have no committed pose until the edit pass.
+        Origin center = p->spawned
+                            ? (Origin){p->x / SUBCELL + PLAYER_W / 2, p->y / SUBCELL + PLAYER_H / 2}
+                            : sim_spawn_center(w->textures, i);
+        int left = w->endless ? center.x - VIEW_W / 2 : view_left(center.x);
+        int top = center.y - VIEW_H / 2;
         if (!w->endless || p->spawned)
             sim_include_view(&area, p, in.controls, left, top);
         // Local actions use the player's position. Cosmetic brushes can
@@ -1285,8 +1306,7 @@ static bool activate(World *w, const Frame *frame, const Footprint *neighbors, T
         if (in.tool == DIG) {
             if (w->endless && !p->spawned)
                 continue;
-            int x = p->spawned ? p->x / SUBCELL + PLAYER_W / 2 : spawn_centers[i];
-            int y = feet + DIG_DEPTH;
+            int x = center.x, y = center.y + PLAYER_H / 2 + DIG_DEPTH;
             sim_include(&cuts,
                         sim_rect(x - DIG_RADIUS, y - DIG_RADIUS, x + DIG_RADIUS, y + DIG_RADIUS));
         } else if (frame_places_prop(in.tool)) {
@@ -1345,6 +1365,15 @@ bool sim_brush_reaches(Tool tool, int64_t x, int64_t y) {
     return x >= -dx && x < ROOM_W + dx && y >= -dy && y < ROOM_H + dy;
 }
 
+void sim_begin_edits(World *w) {
+    if (w->edits_started)
+        return;
+    w->edits_started = true;
+    w->transfers = (Transfers){0};
+    if (w->rigid)
+        rigid_begin(w);
+}
+
 static bool step(World *w, const Frame *frame, bool full_scan, unsigned external, bool station,
                  const Footprint *neighbors) {
     if (w->tick == UINT64_MAX || frame->tick != w->tick + 1)
@@ -1369,10 +1398,9 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     }
     ++w->tick;
     memset(&w->work, 0, sizeof w->work);
-    w->transfers = (Transfers){0};
+    sim_begin_edits(w);
+    w->edits_started = false;
     w->stains = 0;
-    if (w->rigid)
-        rigid_begin(w);
     // A station's right wall needs a collider in the adjacent tile.
     if (station)
         sim_include(&w->blocked, sim_rect(STATION_W + TILE, 0, ROOM_W - 1, ROOM_H - 1));

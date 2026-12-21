@@ -6,6 +6,23 @@
 
 #include <stdlib.h>
 
+// Keys assigned by the demo's Lua configuration.
+#define SPAWN_BEAM ((Tool)64)
+#define SPAWN_BOX ((Tool)65)
+#define SPAWN_BOAT ((Tool)66)
+#define SPAWN_BARREL ((Tool)67)
+#define SPAWN_FIR ((Tool)68)
+#define SPAWN_BOMB ((Tool)69)
+enum { BOMB_SIZE = 11, HOUSE_W = 56, HOUSE_H = 48 };
+enum {
+    TEXTURE_GRAIN = TEXTURE_WORLD_LAST + 1,
+    TEXTURE_BARREL,
+    TEXTURE_FIR,
+    TEXTURE_BOMB,
+    TEXTURE_ARROW,
+    TEXTURE_HOUSE
+};
+
 // One read-only fixture per test executable, populated through the same Lua
 // startup as the app. Tests that mutate the catalog own separate Game instances.
 static Game demo;
@@ -21,18 +38,37 @@ static inline const TextureCatalog *demo_textures(void) {
     return demo.textures;
 }
 
-static inline void demo_session(Session *s, uint64_t seed) {
-    if (!session_init(s, seed))
+static inline TextureId demo_id(TextureId role) {
+    static const char *const names[] = {"grain", "barrel", "fir", "bomb", "arrow", "house"};
+    if (role >= TEXTURE_GRAIN && role <= TEXTURE_HOUSE)
+        return texture_find(demo_textures(), names[role - TEXTURE_GRAIN]);
+    return texture_binding(demo_textures(), role);
+}
+
+static inline PropShape demo_shape(Input in) {
+    return rigid_tool_shape(in, prop_tool_variant(demo_textures(), in.tool, in.radius));
+}
+
+static inline void demo_world(World *w, uint64_t seed) {
+    if (!sim_init_assets(w, seed, RESIDENT, true, demo_textures()))
         abort();
-    s->world.textures = demo_textures();
+}
+
+static inline bool demo_room(Session *s, uint64_t seed, bool headless, LoadMode mode, bool hash) {
+    return session_init_assets(s, seed, headless, mode, hash, demo_textures());
+}
+
+static inline void demo_session(Session *s, uint64_t seed) {
+    if (!session_init_assets(s, seed, false, ON_DEMAND, true, demo_textures()))
+        abort();
 }
 
 static inline uint8_t demo_spray(int x, int y) {
-    return texture_resolve(demo_textures(), texture_ref(TEXTURE_SPRAY, y * SPRAY_W + x));
+    return texture_resolve(demo_textures(), texture_ref(demo_id(TEXTURE_SPRAY), y * SPRAY_W + x));
 }
 
 static inline uint8_t snapshot_ink(const Snapshot *s, int x, int y) {
-    return texture_resolve(demo_textures(), session_texel(s, x, y));
+    return skin_resolve(&s->overlay.skins, demo_textures(), session_texel(s, x, y));
 }
 
 #endif

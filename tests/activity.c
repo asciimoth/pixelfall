@@ -47,8 +47,8 @@ static void join(Session *s, Session *peer) {
 // A single activation even under overlapping players. Leave one at the gate,
 // move one away, and restore a peer partway through the grace period.
 static void split(Session *s, Session *peer) {
-    assert(session_init(s, ROOM_SEED));
-    assert(session_init(peer, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
+    assert(demo_room(peer, ROOM_SEED, false, ON_DEMAND, true));
     World *w = &s->world;
     sim_write(w, 160, 210, NEW_FIRE);
     advance(s, NULL, true);
@@ -92,8 +92,8 @@ static void split(Session *s, Session *peer) {
 // Freeze the entire far scene at tick zero, including a queued explosion,
 // a burning moving prop, a falling grain and a drop from a player hit.
 static void freeze(Session *s, Session *peer, bool vertical) {
-    assert(session_init_room(s, ROOM_SEED, false, RESIDENT, true));
-    assert(session_init(peer, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, RESIDENT, true));
+    assert(demo_room(peer, ROOM_SEED, false, ON_DEMAND, true));
     World *w = &s->world;
     hover(&w->players[1], 2800);
     if (vertical) {
@@ -135,7 +135,7 @@ static void freeze(Session *s, Session *peer, bool vertical) {
 // A closed edge holds the last water unit. Reopening it wakes settled
 // neighbors even if the active side had no dirty rows left.
 static void seam(World *w) {
-    sim_init(w, ROOM_SEED);
+    demo_world(w, ROOM_SEED);
     hover(&w->players[0], 306);
     int edge = VIEW_W + GUARD * TILE;
     sim_write(w, edge - 2, 30, ROCK);
@@ -158,7 +158,7 @@ static void seam(World *w) {
 // A beam spanning the edge wakes a second prop beyond the guard. After
 // the last input expires, neither prop should keep the other awake.
 static void reach(World *w) {
-    sim_init(w, ROOM_SEED);
+    demo_world(w, ROOM_SEED);
     hover(&w->players[0], 306);
     int edge = VIEW_W + GUARD * TILE;
     assert(rigid_open(w));
@@ -191,9 +191,8 @@ static void reach(World *w) {
 // A delayed cosmetic edit can arrive after its target has gone to sleep.
 // Ink persists, but a nearby fuse and the simulation digest must be unchanged.
 static void paint_asleep(World *w, World *plain) {
-    sim_init(w, ROOM_SEED);
-    sim_init(plain, ROOM_SEED);
-    w->textures = plain->textures = demo_textures();
+    demo_world(w, ROOM_SEED);
+    demo_world(plain, ROOM_SEED);
     sim_write(w, 2900, 20, FUSE);
     sim_write(plain, 2900, 20, FUSE);
     const Input marks[] = {{2900, SURFACE_Y + 350, PAINT, 2, 1, 0},
@@ -214,10 +213,9 @@ static void paint_asleep(World *w, World *plain) {
 // Tall stationary trees must not form a chain of overlapping fall zones
 // that wakes every tile. Only the cut tree needs room for its crown to fall.
 static void forest(Session *s, Session *peer) {
-    assert(session_init_room(s, ROOM_SEED, false, RESIDENT, true));
-    assert(session_init(peer, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, RESIDENT, true));
+    assert(demo_room(peer, ROOM_SEED, false, ON_DEMAND, true));
     World *w = &s->world;
-    w->textures = peer->world.textures = demo_textures();
     hover(&w->players[0], 306);
     int edge = VIEW_W + GUARD * TILE;
     int first = edge + TILE / 2;
@@ -249,8 +247,8 @@ static void forest(Session *s, Session *peer) {
 // Two players at the same x coordinate leave a sleeping band between them.
 // Restore halfway through the upper player's grace period, then return.
 static void vertical_split(Session *s, Session *peer) {
-    assert(session_init_room(s, ROOM_SEED, false, RESIDENT, true));
-    assert(session_init(peer, ROOM_SEED));
+    assert(demo_room(s, ROOM_SEED, false, RESIDENT, true));
+    assert(demo_room(peer, ROOM_SEED, false, ON_DEMAND, true));
     World *w = &s->world;
     hover(&w->players[0], 3157);
     hover(&w->players[1], 3157);
@@ -284,7 +282,7 @@ static void vertical_split(Session *s, Session *peer) {
 // Gravity must stop on a closed horizontal seam. Reopening the row wakes a
 // settled grain on the active side and resumes the smoke on the sleeping side.
 static void vertical_seam(World *w) {
-    sim_init(w, ROOM_SEED);
+    demo_world(w, ROOM_SEED);
     hover(&w->players[0], 100);
     int edge = 6 * TILE;
     sim_write(w, 100, edge - 1, GRAIN);

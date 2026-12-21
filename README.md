@@ -96,10 +96,26 @@ Load static textures in `game.on_role` when the role is `"host"`. The
 `demo/assets`. Once the world seed is known, `game.on_world(seed)`
 [generates the wood grain and sky](demo/assets/procedural.lua) and
 [explosion frames](demo/assets/flash.lua) in Lua. Joining clients fetch images
-from the host on demand. Scripts can also generate, inspect, transform and
-remove textures throughout the session. See the
-[Lua texture API](LUA.md#texture-catalog) for examples and the IDs used by the
-simulation and viewer.
+from the host on demand. Bind shared textures by
+[role](LUA.md#world-texture-bindings) at startup. Use
+[reusable handles](LUA.md#managing-texture-lifetimes) for anonymous or named
+images and props during play.
+
+The default game defines [props and projectiles](demo/props.lua),
+[toolbar positions and size variants](demo/tools.lua), and
+[the map](demo/map/terrain.lua) in Lua. The main thread compiles the definitions
+at startup and passes the [world layout](demo/map/layout.lua) to the
+[generator module](LUA.md#map-generation). The map worker loads that module in a
+private Lua state and sends complete terrain, paint and prop batches to the
+simulation. A game without a generator starts with empty terrain and provides
+its own placement tools.
+
+Run `./build/pixelfall demo/grove --solo` to try a
+[Lua-defined map](demo/grove/terrain.lua) and
+[placement tool](demo/grove/init.lua). Press **Shift+Tab** from Sand to select
+Sapling, then click to plant a tree. Its generator runs in a private worker
+state. The host can release the original handles while the generator and the
+Sapling tool keep using their definitions.
 
 ## Controls
 
@@ -449,12 +465,14 @@ reports any unconfirmed edits.
 Ordinary play steps the accepted inputs directly. Recording, playback and the
 scripted beam and region traces enable per-tick state hashes.
 
-Replay with the build that made the recording. Playback automatically selects
-the recorded scene and reproduces chunk arrival times. Playback is read-only.
-The camera follows the first active player, including in games recorded by a
-headless host. **F3** toggles the metrics and **Esc** exits. Replay stops at the
-first mismatch. Add `--headless` to check a replay at full speed without a
-display.
+**Replay requires the same engine build and exactly the same Lua code used when
+recording**, including the map generator and all required modules. Keep that
+version of the game alongside the recording. Playback loads the Lua files from
+the game directory, selects the recorded scene and reproduces chunk arrival
+times. Playback is read-only. The camera follows the first active player,
+including in games recorded by a headless host. **F3** toggles the metrics and
+**Esc** exits. Replay stops at the first mismatch. Add `--headless` to check a
+replay at full speed without a display.
 
 ```sh
 build/pixelfall demo --replay build/game.pfr
@@ -511,15 +529,16 @@ hooks, and runs these tests without a physical display or GPU.
 - `make test-regions` streams a five-player split and reunion with a delayed
   cold load on the host.
 - `make test-window` checks automatic local sharing, toolbar edits, floating,
-  flight, digging, edits after scrolling and resizing, edits at shutdown, demo
-  controls and read-only playback under Xvfb with Lavapipe and Vulkan
-  validation. It also checks a peer using Paint and Spray on a barrel and rock,
-  pouring blood, planting a fir, placing a box, blocked placements, a third
-  player joining and editing after placement, lifting a beam and placing a boat.
-  It pauses a host to check the local rock preview and the Bomb outline before
-  and after image delivery. Inspect screenshots and logs in `build/`, including
-  `room.png`, `join.png`, `resized.png`, `portrait.png`, `portrait-metrics.png`,
-  `wide.png`, `blocked.png`, `barrel.png`, `spray.png`, `paint.png`,
+  flight, digging, a two-size rock tool, edits after scrolling and resizing,
+  edits at shutdown, demo controls and read-only playback under Xvfb with
+  Lavapipe and Vulkan validation. It also checks a peer using Paint and Spray on
+  a barrel and rock, pouring blood, planting a fir, placing a box, blocked
+  placements, a third player joining and editing after placement, lifting a beam
+  and placing a boat. It pauses a host to check the local rock preview and the
+  Bomb outline before and after image delivery. Inspect screenshots and logs in
+  `build/`, including `room.png`, `join.png`, `resized.png`, `portrait.png`,
+  `portrait-metrics.png`, `wide.png`, `column-large.png`, `column-small.png`,
+  `column-placed.png`, `blocked.png`, `barrel.png`, `spray.png`, `paint.png`,
   `blood-brush.png`, `join-fir.png`, `join-box.png`, `background.png`,
   `background-water.png`, `background-grab.png`, `background-lift.png`,
   `grab-ready.png`, `grab.png`, `boat-preview.png`, `preview-pending.png`,
@@ -547,7 +566,9 @@ five-player brush strokes and 320 barrels at rest, sprayed, leaking or removed.
 It also cycles through every barrel size, checking that each batch releases its
 paint storage after removal. It compares each restored view with the host and
 reports tick time, live prop paint bytes and checkpoint sizes. A final scene
-times five simultaneous explosion flashes and hashes the visible art.
+times five simultaneous explosion flashes and hashes the visible art. It then
+measures creating and releasing 100,000 anonymous image and prop pairs in Lua
+and checks that the shared catalog stays the same size.
 
 `make bench-assets` sends 2,000 textures per scene to four loopback viewers. It
 reports combined CPU time and application bytes in both directions for host

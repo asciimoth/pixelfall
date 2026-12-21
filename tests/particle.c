@@ -1,3 +1,4 @@
+#include "demo.h"
 #include "particle.h"
 #include "rigid.h"
 #include "texture.h"
@@ -138,9 +139,11 @@ static void adjacent_wall(World *w, Particles *p, bool stationary) {
 
 static void blood_impacts(World *w, Particles *p) {
     memset(w->cells, AIR, CELLS);
-    assert(sim_restore(w, 1, 0) && rigid_open(w));
+    assert(sim_resume_assets(w, 1, 0, (Activity){0}, demo_textures()) && rigid_open(w));
     assert(rigid_add(w, 64, 64, 8, 4, 0, 0));
     assert(rigid_add(w, 80, 64, 8, 4, 0, 0));
+    assert(rigid_set_texture(w, 1, demo_id(TEXTURE_GRAIN)));
+    assert(rigid_set_texture(w, 2, demo_id(TEXTURE_GRAIN)));
     sim_write(w, 60, 63, ROCK);
     sim_write(w, 60, 62, ROCK);
     sim_write(w, 60, 64, ROCK);
@@ -173,9 +176,9 @@ static void blood_impacts(World *w, Particles *p) {
     assert(art_read(&overlay->texel, sim_tile(67, y))[sim_index(67, y)] == BLOOD_INK);
     assert(art_read(&overlay->texel, sim_tile(67, y + 2))[sim_index(67, y + 2)] == BLOOD_EDGE);
     assert(texture_id(art_read(&overlay->texel, sim_tile(66, y + 2))[sim_index(66, y + 2)]) ==
-           TEXTURE_GRAIN);
+           demo_id(TEXTURE_GRAIN));
     assert(texture_id(art_read(&overlay->texel, sim_tile(83, y))[sim_index(83, y)]) ==
-           TEXTURE_GRAIN);
+           demo_id(TEXTURE_GRAIN));
     free(view);
     free(overlay);
     rigid_close(w);
@@ -183,7 +186,7 @@ static void blood_impacts(World *w, Particles *p) {
 
 static void sand_and_players(World *w, Particles *p) {
     memset(w->cells, AIR, CELLS);
-    assert(sim_restore(w, 0, 0));
+    assert(sim_resume_assets(w, 0, 0, (Activity){0}, demo_textures()));
     w->players[0] = (Player){.spawned = true, .x = 61 * SUBCELL, .y = 64 * SUBCELL};
     // All four drops reach the hood in one tick. Only the grain lands.
     for (int i = 0; i < 4; ++i)
@@ -288,7 +291,7 @@ int main(void) {
 
     // All four particles cross the same background beam. Only sand lands on it.
     memset(w->cells, AIR, CELLS);
-    assert(sim_restore(w, 0, 0));
+    assert(sim_resume_assets(w, 0, 0, (Activity){0}, demo_textures()));
     assert(rigid_spawn(w, (Input){64, 64, SPAWN_BEAM, 2, 1, BACKGROUND_PROP}));
     for (int i = 0; i < 4; ++i)
         p->items[i] = (Drop){i + 1, 64 + i, 60, 0, 8, GRAIN + i, 0};
