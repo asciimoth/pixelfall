@@ -1048,10 +1048,12 @@ a radius byte and a 32-bit action number followed by one byte for movement,
 cursor visibility and prop layer. A host departure uses the same slot layout
 with the departure tag in the tool byte and zero in all other fields. The
 simulation removes the avatar, its body, and its grips before applying that
-tick's inputs. A record adds a one-byte frame length and
-eight-byte post-step digest. Signed world recordings also store the last
-accepted map completion tick. The primary grid's tile hashes follow for
-diagnostics. An explicit end marker closes the recording.
+tick's inputs. A recording stores a one-byte length, the frame before any
+Lua replacements and an eight-byte post-step digest. Signed worlds append
+the last accepted map completion tick. Sessions with host gameplay callbacks
+then append a one-byte lobby mask, with bit zero set for the host. The primary
+grid's tile hashes follow for diagnostics. An explicit end marker closes
+the recording.
 
 The host takes the last received held sample at cutoff and retains it for
 two missed ticks. On the third it clears the sample and cursor.
@@ -1059,8 +1061,9 @@ Moving the pointer outside the room hides the cursor and releases the brush
 while keeping keyboard input live.
 A player repeats the oldest queued stamp until the host acknowledges it in a view.
 The host accepts its number once per connection. Retries carry the latest
-movement keys so steering continues during confirmation. Queue overflow stops the
-session with a diagnostic. Escape and terminal Ctrl+C finish an active paint
+movement keys so steering continues during confirmation. If the queue fills,
+a keyboard action stops the session with a diagnostic. Lua callers receive
+an error they can catch. Escape and terminal Ctrl+C finish an active paint
 stroke. On normal exit the player waits up to 2.5 seconds for outstanding
 stamps before reporting any unconfirmed edits.
 The client then waits up to 2.5 seconds for the host to acknowledge its
@@ -1107,7 +1110,7 @@ including when its ring slot used to hold a different tile. Camera lag is
 limited to 40 cells from confirmed center, leaving room for an 80-cell fir.
 These subscriptions never affect host simulation activity.
 
-**Transport.** The connection checks protocol version 38 and the rules fingerprint.
+**Transport.** The connection checks protocol version 39 and the rules fingerprint.
 The hello carries an eight-byte optional stop tick, a one-byte script ID and
 the two-byte initial view width, followed by the required game name. The
 remaining bytes encode the name without a terminator. The host requires an
@@ -1116,8 +1119,10 @@ different name or a past stop tick before sending terrain. On the reliable
 ordered control channel, send a compressed local baseline, then differences
 from the last queued view.
 
-The first WINDOW packet carries the view seed and a frozen asset manifest
-between its tag and compressed data. Multibyte values are little-endian.
+Each WINDOW packet starts with the tag and a one-byte lobby mask including
+the host and recipient. On the first packet the view seed and a frozen asset
+manifest follow the mask, before the compressed data. Multibyte values are
+little-endian.
 
 1. The eight-byte view seed drives local shading and sparks.
 2. Each of the 35 texture roles in [declaration order](../src/texture.h)
@@ -1135,7 +1140,7 @@ between its tag and compressed data. Multibyte values are little-endian.
 
 The client validates the manifest and baseline before publishing either.
 The host sends shared catalog images on the asset channel. Subsequent
-WINDOW packets carry just the tag and compressed update.
+WINDOW packets carry the tag, lobby mask and compressed update.
 Updates carry base and target ticks, cumulative action and input sample
 acknowledgments, and nearby avatars, cursors and grips. A remote stroke
 can be visible while its owner is far away. Filter the two positions
@@ -1604,23 +1609,79 @@ The main thread connects title changes to the local SDL window before calling
 [`game.on_window`](../LUA.md#window-callback). The game module also runs
 headlessly without SDL. Window titles stay outside the digest.
 
-**Host commands.** [Gameplay callbacks](../LUA.md#gameplay-callbacks) run
-once per tick across the playable grids. Deliver fracture and explosion
-events for scripted pieces in simulation order, then call `game.on_tick`.
-Skip Lua dispatch when neither callback is registered. Validate up to 256
-commands and retain their inputs. After a successful callback pass, apply
-spawns and removals before player edits. Identify scripted pieces by tick
-and command order. The principal fragment inherits the instance ID, including
-across grid changes and sleeping storage. Removing the definition's name
-leaves the instance alone. Only native code touches physics and grid data.
+**Gameplay and views.** The [runtime plan](lua-runtime-plan.md) covers the
+boundary between [gameplay callbacks](../LUA.md#gameplay-callbacks), simulation
+and confirmed views. At the start of a host tick expose the previous completed
+state, including the installed sleeping chunks and pieces. Copy only the data
+Lua requests. Enumerating chunks returns origins so a single cell lookup never
+requires copying the whole map. On clients use the stream's live rectangle,
+loading flag, composite cells and visible prop masks. Keep prefetched tiles out
+of queries because they can be stale. Invoke client callbacks after decoding
+each view, independently of rendering and prediction.
+
+Carry lobby membership in one byte per view, separately from nearby avatars,
+and one byte per scripted recording tick. This includes spectators. Compare
+consecutive masks in slot order. A lost control sample or a change in camera
+cannot disconnect a member. Clients submit only local actions through the
+regular movement sampler and numbered tap queue.
+
+Deliver startup, membership changes, pending prop events, due timers and the
+tick callback in that order. A host input replacement changes the working
+frame before partitioning, so returning to spawn uses the right grid. Record
+the original samples and acknowledge their original action numbers. Replay
+runs the same Lua transformation once. Commit up to 256 commands in order
+after successful callbacks and before player edits. Use the existing transfer
+accounting for material edits. Apply a center force as a single impulse over
+1/60 second even if the solver needs multiple substeps. Identify scripted
+pieces by tick and command order. The principal fragment inherits the instance
+ID across grid changes and sleeping storage. References to other pieces name a
+solver and piece for one tick, before partitioning can reassign those IDs.
+
+### Lua timer cost
+
+A per-game [timing wheel](../src/timers.c) uses 1,024 buckets
+indexed by the low bits of the absolute deadline. Each has a lower bound on
+its earliest deadline. On an idle tick check one bucket, without entering Lua
+for timers. On a due tick scan only that bucket, retaining future revolutions
+and moving due entries into a FIFO queue. Cancellation unlinks in constant
+time, including from the ready queue. Cancelling the minimum can cause one
+early scan. Scheduling takes amortized constant time. Repeats reuse the entry
+and Lua registry reference. Requeue before invocation so a callback can cancel
+itself. A serial and slot index fit in a 53-bit Lua number and distinguish
+reused slots. No pointers into the growing pool survive a callback.
+
+The [C benchmark](../experiments/timers.c) compares the wheel with a binary
+deadline heap ordered by insertion for ties. Both run in the same executable
+with GCC at `-O2`. The heap omits cancellation indexing. The benchmark excludes
+setup, Lua calls and game simulation. One local `make bench-timers` run measured
+these mean costs. They are observations on this machine.
+
+| Repeating timers | Period in ticks | Wheel per tick | Heap per tick |
+|---|---:|---:|---:|
+| 0 | — | 0.95 ns | 0.22 ns |
+| 50,000 beyond the measurement window | 20,000,000 | 0.89 ns | 0.23 ns |
+| 1 | 5 | 3.43 ns | 0.27 ns |
+| 10,000 together | 5 | 16.89 µs | 61.56 µs |
+| 10,000 together | 300 | 0.30 µs | 1.03 µs |
+
+The heap wins at very low firing rates. The wheel keeps idle checks small and
+reduces the cost of periodic bursts. Long timers sharing a bucket with a due
+timer add work on that visit. Arbitrary closures remain local to the Lua VM.
+Reject checkpoint capture and restore with pending timers. When the last
+timer leaves the wheel, restart slot allocation at one and keep the serial.
+Saving this serial alongside the lobby mask, script bytes and events keeps
+future timer IDs identical after restore and prevents reuse of stale IDs.
+
+### Lua replay requirements
 
 Replay requires the same engine build and exactly the same Lua code as
 the recording, including all generator modules. The recording header checks
 the declared rules revision, generator module name and configuration, map
 groups, exported inputs and placement rules.
 Lua source lives in the game directory. Frame verification includes explicit
-script state and queued events. Keep gameplay scripts independent of wall
-time, viewport and iteration order. A future world save must include persistent script state
+script state, lobby membership, timer serial, live timer count and queued
+events. Keep gameplay scripts independent of wall time, viewport and table
+iteration order. A future world save must include persistent script state
 and any pending events.
 
 ## 5. Pixels, rigid bodies and tick order

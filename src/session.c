@@ -99,6 +99,7 @@ bool session_init_assets(Session *s, uint64_t seed, bool headless, LoadMode mode
     s->beam = false;
     s->frontier = NULL;
     s->regions = NULL;
+    s->members = 1;
     s->script = NULL;
     s->script_context = NULL;
     s->script_state = NULL;
@@ -254,22 +255,24 @@ bool session_input(Session *s, int slot, Input input) {
     } else {
         c->latest = input;
     }
+    s->members |= 1u << slot;
     c->sampled = s->world.tick;
     return true;
 }
 
 void session_depart(Session *s, int slot) {
     const World *w = s->frontier ? frontier_world(s, slot) : &s->world;
+    s->members &= ~(1u << slot);
     s->controls[slot] = (Control){.departing = w->players[slot].spawned};
 }
 
-static bool advance(Session *s, const Frame *frame, uint64_t map_tick, bool poll) {
+static bool advance(Session *s, Frame *frame, uint64_t map_tick, bool poll) {
     if (s->regions)
         return regions_step(s, frame, false);
     if (s->frontier)
         return frontier_step(s, frame, map_tick, poll);
     World *world = &s->world;
-    if (s->script && !s->script(s->script_context, &world, 1, NULL, frame->tick))
+    if (s->script && !s->script(s->script_context, s, &world, 1, NULL, frame))
         return false;
     return sim_step(world, frame, false);
 }
@@ -283,6 +286,9 @@ static uint64_t record_digest(const Session *s) {
     if (!state)
         return hash;
     hash = sim_mix(hash, checkpoint_checksum(state->bytes, state->size));
+    hash = sim_mix(hash, state->members);
+    hash = sim_mix(hash, state->timers.serial);
+    hash = sim_mix(hash, state->timers.count);
     hash = sim_mix(hash, state->events.count);
     for (size_t i = 0; i < state->events.count; ++i) {
         RigidEvent e = state->events.items[i];
@@ -302,6 +308,8 @@ static bool write_record(const Session *s, uint8_t data[RECORD_BYTES], FILE *fil
         if (fwrite(progress, 1, sizeof progress, file) != sizeof progress)
             return false;
     }
+    if (s->script_state && fputc(s->script_state->members, file) == EOF)
+        return false;
     uint8_t hashes[TILES * 8];
     for (int i = 0; i < TILES; ++i)
         frame_put(hashes + i * 8, s->world.tile_hashes[i], 8);
@@ -364,7 +372,7 @@ bool session_record(Session *s, FILE *file) {
 
 // The script envelope is present only for sessions with gameplay callbacks.
 // Keep validation and staging independent from the active VM until commit.
-enum { SCRIPT_HEADER = 8 + 4 + 2, EVENT_BYTES = 8 + 1 + 2 };
+enum { SCRIPT_HEADER = 8 + 4 + 2 + 1 + 8, EVENT_BYTES = 8 + 1 + 2 };
 
 uint8_t *session_checkpoint(const Session *s, size_t *size) {
     if (s->regions || s->frontier || !s->world.tick || s->verified != s->world.tick) {
@@ -375,6 +383,8 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
     if (!state)
         return checkpoint_encode(&s->world, CHECKPOINT_LIMIT, size);
     *size = 0;
+    if (state->timers.count)
+        return NULL;
     size_t prefix = SCRIPT_HEADER + state->size + EVENT_BYTES * state->events.count;
     size_t world_size;
     uint8_t *world = checkpoint_encode(&s->world, CHECKPOINT_LIMIT - prefix, &world_size);
@@ -388,6 +398,8 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
     memmove(data + prefix, data, world_size);
     frame_put(data + 8, state->size, 4);
     frame_put(data + 12, state->events.count, 2);
+    data[14] = state->members;
+    frame_put(data + 15, state->timers.serial, 8);
     memcpy(data + SCRIPT_HEADER, state->bytes, state->size);
     uint8_t *p = data + SCRIPT_HEADER + state->size;
     for (size_t i = 0; i < state->events.count; ++i) {
@@ -408,9 +420,15 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
     ScriptState *state = s->script_state;
     const uint8_t *payload = NULL;
     size_t length = 0, count = 0;
+    unsigned members = 0;
+    uint64_t serial = 0;
     if (state) {
-        if (size < SCRIPT_HEADER || frame_get(data, 8) != checkpoint_checksum(data + 8, size - 8))
+        if (state->timers.count || size < SCRIPT_HEADER || !session_valid_members(data[14]) ||
+            frame_get(data + 15, 8) > TIMER_SERIAL_MAX ||
+            frame_get(data, 8) != checkpoint_checksum(data + 8, size - 8))
             return false;
+        members = data[14];
+        serial = frame_get(data + 15, 8);
         length = frame_get(data + 8, 4);
         count = frame_get(data + 12, 2);
         size_t prefix = SCRIPT_HEADER + length + EVENT_BYTES * count;
@@ -435,6 +453,8 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
         return false;
     }
     if (state) {
+        s->members = state->members = members;
+        state->timers.serial = serial;
         state->size = length;
         memcpy(state->bytes, payload, length);
         state->events.count = count;
@@ -520,10 +540,25 @@ bool session_load(Session *s, FILE *file, bool *done) {
         if (map_tick < s->world.map_tick || map_tick > next)
             return false;
     }
+    int members = s->script_state ? fgetc(file) : 0;
     Frame frame;
     if (fread(hashes, 1, sizeof hashes, file) != sizeof hashes ||
-        !frame_decode(&frame, data + 1, frame_size) || frame.tick != next ||
-        !advance(s, &frame, map_tick, false))
+        !frame_decode(&frame, data + 1, frame_size) || frame.tick != next)
+        return false;
+    if (s->script_state) {
+        // Reject inconsistent samples before Lua can observe or replace them.
+        if (!session_valid_members(members))
+            return false;
+        for (int i = 0; i < PLAYERS; ++i) {
+            Input in = frame.slots[i];
+            bool present = members & (1u << i);
+            if ((!present && in.radius) || (present && in.tool == DESPAWN) ||
+                (!s->frontier && !frame_local_slot(in)))
+                return false;
+        }
+        s->members = members;
+    }
+    if (!advance(s, &frame, map_tick, false))
         return false;
     for (int i = 0; i < TILES; ++i) {
         if (s->world.tile_hashes[i] != frame_get(hashes + i * 8, 8)) {

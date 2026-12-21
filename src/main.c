@@ -2,7 +2,7 @@
 
 #include "net_enet.h"
 #include "game.h"
-#include "game_assets.h"
+#include "game_play.h"
 #include "log.h"
 #include "seed.h"
 #include "view.h"
@@ -126,22 +126,15 @@ static void interrupt(int signal_number) {
 }
 
 typedef struct {
-    Input cursor, items[QUEUE];
+    Input cursor, items[QUEUE], scripted;
     uint32_t sent, accepted;
     uint64_t demo_cycle;
     bool demo, flight_selected;
 } LocalPlayer;
 
-static bool stamp(void *context, Input in) {
-    LocalPlayer *player = context;
-    // W already drives vertical movement in flight. Follow queued toggles so
-    // pressing F then W in one poll does not interrupt a held brush.
-    if (in.tool == JUMP && player->flight_selected)
-        return true;
-    if (player->sent == UINT32_MAX || player->sent - player->accepted >= QUEUE) {
-        log_write(LOG_ERROR, "Action queue full. Stopping before losing an edit.");
+static bool queue_action(LocalPlayer *player, Input in) {
+    if (player->sent == UINT32_MAX || player->sent - player->accepted >= QUEUE)
         return false;
-    }
     if (in.tool == TOGGLE_FLIGHT)
         player->flight_selected = !player->flight_selected;
     in.action = player->sent + 1;
@@ -149,11 +142,40 @@ static bool stamp(void *context, Input in) {
     return true;
 }
 
+static bool stamp(void *context, Input in) {
+    LocalPlayer *player = context;
+    // W already drives vertical movement in flight. Only suppress a keyboard
+    // jump, never an explicit action from a Lua controller.
+    if ((in.tool == JUMP && player->flight_selected) || queue_action(player, in))
+        return true;
+    log_write(LOG_ERROR, "Action queue full. Stopping before losing an edit.");
+    return false;
+}
+
+// Each confirmed view can supply a held sample for the next send. Number
+// taps immediately, so coalesced views cannot overwrite a pending action.
+static bool client_input(void *context, Input in, uint32_t accepted) {
+    LocalPlayer *player = context;
+    // View callbacks run inside net_pump, before the main loop sees the ack.
+    player->accepted = accepted;
+    if (in.action) {
+        if (!queue_action(player, in))
+            return false;
+        in.tool = IDLE;
+        in.action = 0;
+        in.controls &= ~BACKGROUND_PROP;
+    }
+    player->scripted = in;
+    return true;
+}
+
 static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t, Prediction *pending) {
-    Input in = player->cursor;
+    Input in = player->scripted.radius ? player->scripted : player->cursor;
+    if (!in.radius && player->accepted < player->sent)
+        in.radius = DEFAULT_RADIUS;
     if (!in.radius) // Headless spectator.
         return true;
-    if (player->demo) {
+    if (player->demo && !player->scripted.radius) {
         in.controls &= ~HIDE_CURSOR;
         int slot = net->slot;
         const Player *p = pending ? &net->view->state.players[slot] : &s->world.players[slot];
@@ -172,9 +194,11 @@ static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t, Predic
         }
     }
     if (player->accepted < player->sent) {
+        unsigned movement = in.controls & MOVEMENT;
         in = player->items[player->accepted % QUEUE];
-        in.controls = (in.controls & ~MOVEMENT) | (player->cursor.controls & MOVEMENT);
+        in.controls = (in.controls & ~MOVEMENT) | movement;
     }
+    player->scripted = (Input){0};
     if (!pending)
         return session_input(s, 0, in);
     if (!net_input(net, in))
@@ -239,6 +263,10 @@ static void measure(Costs *c, uint64_t ns, RegionStats stats) {
 // publishes complete views independently of the input and render clocks.
 static bool stream_client(const Options *o, Net *net, View *view) {
     LocalPlayer player = {.cursor.radius = view || o->demo ? DEFAULT_RADIUS : 0};
+    if (!net->script) {
+        net->game->submit = client_input;
+        net->game->controller = &player;
+    }
     Prediction pending = {0};
     const StreamView *cache = net->view;
     const StreamState *state = &cache->state;
@@ -632,6 +660,8 @@ int main(int argc, char **argv) {
         log_write(LOG_INFO, "Joining %s on UDP %u", options.ip ? options.ip : "127.0.0.1",
                   options.port);
         ok = stream_client(&options, &net, view);
+        game.submit = NULL;
+        game.controller = NULL;
         if (ok)
             net_leave(&net, CLOSE_TIMEOUT_MS);
         goto done;
@@ -657,7 +687,7 @@ int main(int argc, char **argv) {
         }
         s->poll_map = true;
     }
-    game_assets_attach(&game, s);
+    game_play_attach(&game, s);
     if (options.route && (!regions_open(s, options.route) || !(costs = calloc(1, sizeof *costs))))
         goto done;
     if (costs) {
@@ -686,6 +716,8 @@ int main(int argc, char **argv) {
     }
     ok = loop(&options, s, &net, view, file, costs);
 done:
+    if (!game_play_stop(&game))
+        ok = false;
     if (file && fclose(file)) {
         log_write(LOG_ERROR, "%s: %s", options.record ? options.record : options.replay,
                   strerror(errno));

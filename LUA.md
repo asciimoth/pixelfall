@@ -67,8 +67,13 @@ Pixelfall logs the error.
 | [`game.on_role(role)`](#role-callback)      | Host and client, even headless |
 | [`game.on_world(seed)`](#world-callback)    | Host, even headless            |
 | [`game.on_window()`](#window-callback)      | Host and client with a window  |
+| [`game.on_start()`](#gameplay-callbacks)    | Host and client at start       |
+| `game.on_player_join(slot)`                 | Host and client                |
+| `game.on_player_leave(slot)`                | Host and client                |
 | [`game.on_prop`](#gameplay-callbacks)       | Host after prop events         |
 | [`game.on_tick(tick)`](#gameplay-callbacks) | Host before each tick          |
+| [`game.on_view(tick)`](#gameplay-callbacks) | Client on confirmed views      |
+| [`game.on_stop()`](#gameplay-callbacks)     | Host and client at shutdown    |
 
 The startup callbacks run in the order shown. Solo games and replays use the
 host role because they run the simulation locally.
@@ -401,32 +406,203 @@ return nothing and raise Lua errors for invalid arguments or late calls.
 
 ### Gameplay callbacks
 
-Set these optional functions by the end of `game.on_world`. The host retains the
-selected functions for the session. Later assignments raise a Lua error. The
-host calls them on the simulation thread, including during headless play and
-replay. They run in the launch directory. Keep decisions deterministic and
-independent of window state, Lua collection timing and the order of table keys.
+Assign optional functions by the end of `game.on_world` on the host and
+`game.on_role` on a client. Assigning a different type except `nil`, or changing
+a callback later, raises an error. Gameplay callbacks run in the launch
+directory. Return values are ignored. An uncaught error is logged and stops the
+session. Keep host decisions deterministic during live play and replay. Avoid
+window state, Lua collection timing and the order of table keys.
 
-- `game.on_prop(instance, event, fragments)` receives events from the previous
-  tick for scripted instances in simulation order. The event is `"fractured"` or
-  `"exploded"`. The count gives the number of surviving fragments. The principal
-  fragment keeps the instance identifier.
-- `game.on_tick(tick)` runs once after those events, starting at tick `"1"`. The
-  tick is an unsigned decimal string.
+For example, run a rain shower for 30 ticks. One tick is 1/60 second.
 
-Both callbacks can issue up to 256 commands combined per tick. The host ignores
-callback return values and applies commands in order before player actions. An
-uncaught error discards the queue and stops play.
+```lua
+game.name = "Rain"
 
-- `game.spawn(prop, x, y [, image])` queues a placement at signed 32-bit world
-  cell coordinates. An optional image handle or shared texture name replaces the
-  skin. It returns a decimal instance string. A blocked or out-of-grid placement
-  has no effect, so the ID does not guarantee placement.
-- `game.destroy(instance)` queues removal, including from a sleeping region. It
-  returns nothing. Missing instances are harmless.
+function game.on_role(role)
+    if role ~= "host" then return end
+    function game.on_start()
+        local rain = game.every(5, function()
+            game.spawn_material("water", 320, 450, 3)
+        end)
+        game.after(30, function()
+            game.cancel(rain)
+        end)
+    end
+end
+```
 
-Calling either command outside gameplay callbacks, passing invalid arguments or
-overflowing the queue raises a Lua error.
+The following callbacks run in order, including in headless processes.
+
+1. `game.on_start()` runs once before the first simulation tick on the host
+   (time zero), or on receipt of the first complete view on a joining client.
+1. `game.on_player_join(slot)` and `game.on_player_leave(slot)` report changes
+   in ascending slot order. Initially every lobby member joins, including the
+   local slot. A leave removes the slot from queries before calling Lua. Slots
+   can be reused. Hosts compare membership at tick boundaries. Clients compare
+   consecutive views, which may skip short connections. Losing sight of a
+   character or receiving no movement samples leaves membership unchanged.
+1. On the host, `game.on_prop(instance, event, fragments)` delivers the previous
+   tick's scripted prop events in simulation order. The event is `"fractured"`
+   or `"exploded"`. The count gives the number of surviving fragments. The
+   principal fragment keeps the instance identifier.
+1. On the host, due [timers](#tick-timers) run, then `game.on_tick(tick)` runs
+   before simulation, starting at `"1"`. On the client, `game.on_view(tick)`
+   runs for each confirmed view, including the first. Use it for local controls
+   or UI. Ticks are unsigned decimal strings. Predictions and redraws never
+   trigger these callbacks.
+1. `game.on_stop()` runs once at shutdown after successful start. Use it for
+   cleanup or logging. The live queries, commands, state and timers below are
+   unavailable during stop. Closing the session does not synthesize leave
+   events.
+
+The special `--regions` benchmark runs its own station simulation without host
+gameplay callbacks. The read-only benchmark clients cannot submit controls.
+
+### Tick timers
+
+Schedule timers from host gameplay callbacks, including other timers. Clients
+can skip ticks and use `on_view` for local updates. All delays and periods are
+integer tick counts from 1 through 2,147,483,647.
+
+- `game.after(delay, callback)` returns a numeric timer ID. The function runs
+  once at the scheduling tick plus `delay`.
+- `game.every(period, callback)` returns a numeric timer ID. The first call
+  happens after one period, then repeats at that interval.
+- Both call `callback(id, tick)` with the ID and a decimal tick string. Equal
+  deadlines run in scheduling order. Repeats are rescheduled just before their
+  callback. In the example above the cancellation was scheduled first for tick
+  30, so the last drop falls on tick 25.
+- `game.cancel(id)` returns true when it removes a timer. A repeating callback
+  can cancel itself. Cancellation also works on a later callback due this tick.
+  Completed one-shots, already cancelled and unknown IDs return false.
+
+Use positive, exact integer IDs below 2^53 only within the current session. Bad
+arguments, deadline overflow, allocation failure or exceeding 65,535 live timers
+raise errors. A session can allocate at most 2^37 − 1 timer IDs. Repeating a
+timer keeps its ID. A repeat ends if its next deadline would overflow the 64-bit
+clock. The engine retains callbacks until completion, cancellation or shutdown.
+Replays rebuild timers by executing the same code. In-memory checkpoints cannot
+capture Lua closures. Capture and restore fail while timers are live.
+
+### Lobby, characters and controls
+
+The following functions run in live callbacks on either role. Slots are integers
+from 0 (host, including a headless host) to 4. Arrays start at 1. Returned
+tables are copies. Invalid arguments, calls outside live callbacks and attempts
+to control unavailable slots raise errors.
+
+- `game.lobby()` returns a table with `role` (`"host"` or `"client"`), local
+  `slot`, member `count`, `capacity`, `tick`, `hz`, `chunk_size` and the
+  host-only resolved `seed` as a decimal string.
+- `game.players()` returns all members in slot order, including spectators.
+  `game.player(slot)` returns one member or `nil` for a vacant slot. Every
+  member has `slot`. A spawned character known to this process also has top-left
+  world coordinates `x`, `y` in cells, `vx`, `vy` in cells per tick, cumulative
+  `damage` and booleans `grounded`, `burning`, `flying`, `swimming`,
+  `facing_left`. Positive Y points down. Missing position means the character is
+  absent or outside the client's view.
+- A member's optional `input` table has the fields accepted by `game.input`.
+  Host reads see the current sealed sample including any Lua replacements.
+  Client reads see only the confirmed sample fields sent for this view. A hidden
+  cursor omits coordinates on clients.
+- `game.input(slot, sample)` returns nothing. On the host this replaces the
+  member's entire sample for the upcoming step. The last call wins, including
+  over human actions. Send movement each tick to sustain it. An empty sample
+  activates the character at rest. On an interactive client only the local slot
+  is allowed. The last held sample supplies the next send. Each tap enters the
+  numbered action queue in call order, with retries and host validation. An
+  unavailable controller or a full queue (32 unconfirmed taps) raises a Lua
+  error.
+
+Supply a plain table. Omitted controls are false. Coordinates are signed 32-bit
+world cells, restricted to the room in fixed-grid host sessions.
+
+- `left`, `right`, `up`, `down` and `hide_cursor` are booleans. Opposite
+  directions conflict. `x` and `y` set the pointer (default 0, 0). Integer
+  `radius` is 1 through 16 (default 6).
+- `tool` defaults to `"idle"`. Held tools are `"sand"`, `"water"`, `"rock"`,
+  `"wood"`, `"ignite"`, `"oil"`, `"erase"`, `"blood"`, `"paint"` and `"drag"`.
+  Set `tap = true` for a numbered press on any brush except drag. Idle and drag
+  reject taps.
+- One-shot tools require `tap = true` (the default for these tools). Use
+  `"cut"`, `"dig"`, `"jump"`, `"toggle_flight"`, `"grab"`, `"toss"`, `"kick"`,
+  `"spray"`, `"paint_end"`, `"return_to_spawn"`, `"shoot_arrow"`,
+  `"shoot_fire_arrow"` or a bound placement key (64 through 95). Use
+  `background = true` only with a placement that supports that layer.
+
+```lua
+function game.on_tick(tick)
+    local p = game.player(0)
+    if tick == "1" then
+        game.input(0, {tool = "toggle_flight"})
+    elseif p and p.flying then
+        game.input(0, {right = true, up = true})
+    end
+end
+```
+
+### Reading the loaded world
+
+These queries run on demand during live callbacks. Hosts read the last completed
+simulation state across all grids and installed sleeping chunks. Clients read
+the current confirmed live area, excluding loading placeholders, the stale
+prefetch ring and local predictions. Queries never request terrain or wake a
+solver. World cell coordinates must be signed 32-bit integers. Invalid inputs
+and calls outside live callbacks raise errors.
+
+- `game.chunks()` returns an array of loaded chunk origins as `{x=..., y=...}`
+  in world cells. Use the coordinates as keys if retaining a list. Order can
+  change as the grids move.
+- `game.chunk(x, y)` returns `bytes, left, top` for the chunk containing that
+  cell or `nil` if unavailable. The copied binary string has 64 × 64 material
+  bytes in row-major order. Read one with
+  `bytes:byte(1 + (y - top) * 64 + x - left)`. The host sees terrain with props
+  separate. The client sees the composite material plane, including foreground
+  props and visible airborne drops.
+- `game.cell(x, y)` returns the material name and raw byte, or `nil` if
+  unavailable. `game.material_name(byte)` decodes a raw byte locally, even
+  during setup. Values 0 through 8 mean air, rock, wood, sand, water, blood,
+  oil, fuse and ember. Values 9 through 38 are smoke and 39 through 98 are fire,
+  including their remaining lifetimes. Other values raise errors.
+- On the host `game.props()` returns an array of pieces, including generated,
+  player-placed and frozen pieces. Each has world origin `x`, `y`, original
+  `width` and `height` in cells, `pixels`, `material`, rotation `sine` and
+  `cosine`, `vx` and `vy` in meters per second, `omega` in radians per second,
+  `liquid`, remaining `volume`, `fuse` ticks and flags `awake`, `enabled`,
+  `frozen`, `anchored`, `background` and `temporary`. Scripted pieces have an
+  `instance` string. Pieces in a solver also have an opaque `ref` valid for that
+  tick's callbacks only.
+- On clients `game.props()` returns only visible prop coverage, grouped by
+  chunk. Each entry contains the origin `x`, `y` and a 4,096-byte `mask` indexed
+  like `game.chunk`. Bits 0, 1 and 2 indicate foreground, background and
+  pickable pixels. Empty chunks are omitted. The stream carries no solver
+  identities or hidden body data.
+
+### Host world commands
+
+Live host callbacks share a limit of 256 world commands per tick. The host
+applies them in order before player actions. Reads see committed world data
+throughout the callback pass. An uncaught error discards queued commands. Wrong
+roles, invalid arguments, expired references and queue overflow raise errors.
+Coordinates use signed 32-bit world cells. Placement targets loaded cells in the
+current simulation grids. It skips occupied locations, loading tiles and chunks
+in sleeping storage.
+
+- `game.spawn_material(name, x, y [, radius])` fills empty terrain in a disk.
+  Integer radius ranges from 0 (default, one cell) to 16. Use a lowercase
+  [material name](#reading-the-loaded-world). Air clears terrain while leaving
+  prop masks intact. Use the player erase tool to cut props too.
+- `game.spawn(prop, x, y [, image])` queues a placement. An optional image
+  handle or shared texture name replaces the skin. It returns a decimal instance
+  string even if placement is blocked.
+- `game.apply_force(target, fx, fy)` applies a center force for one tick as an
+  impulse of force divided by 60. Components are finite numbers in newtons from
+  -1,000,000 through 1,000,000. Pass an instance or a current piece's `ref`.
+  Missing, disabled, frozen or anchored targets are skipped.
+- `game.destroy(instance)` removes the principal piece, even in sleeping
+  storage. Missing instances are harmless.
+
+Only `game.spawn` returns a value among these commands.
 
 ### Script state
 
@@ -438,10 +614,12 @@ errors. An uncaught callback error discards the pending value with the commands.
 
 Use this string for state that must survive a bounded in-memory session
 checkpoint. For example, [Grove](demo/grove/init.lua) stores the instance ID of
-a temporary tree. Checkpoints carry these bytes and any pending prop events.
-Recreate private Lua objects from your own data as needed. The VM, arbitrary
-globals and Lua handles have process-local lifetimes. Recordings check the state
-bytes and pending events on every tick.
+a temporary tree. Checkpoints carry these bytes, lobby membership, the timer ID
+sequence and pending prop events. Restore resumes after startup. Live timers
+prevent checkpoint capture and restore. Recreate private Lua objects from your
+own data as needed. The VM, arbitrary globals and Lua handles have process-local
+lifetimes. Recordings check the state bytes, lobby membership, timer ID
+sequence, live timer count and pending events on every tick.
 
 ## Map generation
 

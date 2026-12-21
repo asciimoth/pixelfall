@@ -22,6 +22,10 @@ typedef struct {
     struct lua_State *lua;
     struct GameMap *map;
     struct GameAssets *assets;
+    struct GamePlay *play;
+    // Optional client controller, borrowed during the interactive loop.
+    bool (*submit)(void *controller, Input input, uint32_t accepted);
+    void *controller;
     bool frozen;
     const char *directory;
     GameRole role;

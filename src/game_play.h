@@ -1,0 +1,47 @@
+#ifndef PIXELFALL_GAME_PLAY_H
+#define PIXELFALL_GAME_PLAY_H
+
+#include "game.h"
+#include "stream.h"
+#include <lua.h>
+
+// The play module owns registry references and queues for the lifetime of Game.
+void game_play_register(lua_State *L, Game *game);
+bool game_play_callback(const char *name);
+// Called under protection after role setup (client) or world setup (host).
+unsigned game_play_freeze(Game *game);
+// Borrow the game through session shutdown. Attach after opening a room or replay.
+void game_play_attach(Game *game, Session *session);
+// Deliver one decoded client view. False on callback failure.
+bool game_play_view(Game *game, const StreamView *view, int slot, unsigned members);
+// Run stop once before teardown. False on callback failure.
+bool game_play_stop(Game *game);
+void game_play_close(Game *game);
+
+// Borrowed only while delivering callbacks. One of session and view is present.
+typedef struct {
+    const Session *session;
+    World *const *worlds;
+    int count;
+    const RigidStore *cold;
+    Frame *frame;
+    const StreamView *view;
+    int slot;
+    unsigned members;
+    uint64_t tick;
+} GameContext;
+
+#define GAME_PIECE "pixelfall.piece"
+typedef struct {
+    uint64_t tick;
+    unsigned grid, id;
+} GamePiece;
+
+// Require a live callback. The returned context expires when it returns.
+GameContext *game_play_context(lua_State *L);
+void game_play_queries(lua_State *L, Game *game);
+// Require an exact integer in the inclusive range or a known material name.
+int game_play_integer(lua_State *L, int index, int min, int max);
+uint8_t game_play_material(lua_State *L, int index);
+
+#endif

@@ -19,9 +19,9 @@ void game_assets_register(lua_State *L, Game *game);
 // Under a protected Lua call after on_world, retain the callbacks, freeze
 // the tool list and compute replay rules. False on invalid bindings.
 bool game_assets_freeze(Game *game);
-// Borrow game until session shutdown. Bind after opening a session or replay.
-void game_assets_attach(Game *game, Session *session);
-// Release the remaining named assets and pending commands after closing Lua.
+// Borrow a host image from a live handle or shared name. Raise on failure.
+const Texture *game_assets_source(lua_State *L, int index);
+// Release the remaining named assets after closing Lua.
 void game_assets_close(Game *game);
 
 #endif

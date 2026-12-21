@@ -509,6 +509,23 @@ void sim_despawn(World *w, int slot) {
     w->previous[slot] = (Input){0};
 }
 
+void sim_material(World *w, int x, int y, int radius, uint8_t material) {
+    for (int dy = -radius; dy <= radius; ++dy)
+        for (int dx = -radius; dx <= radius; ++dx) {
+            int a = x + dx, b = y + dy;
+            if (dx * dx + dy * dy > radius * radius || !inside(a, b) ||
+                w->activity.wait[sim_tile(a, b)] || sim_marked(&w->excluded, sim_tile(a, b)))
+                continue;
+            if (material && (w->cells[sim_tile(a, b)][sim_index(a, b)] ||
+                             (w->rigid && (sim_is_liquid(material) ? rigid_foreground_at(w, a, b)
+                                                                   : rigid_at(w, a, b))) ||
+                             ((sim_is_solid(material) || material == GRAIN) &&
+                              player_occupies(w->players, a, b))))
+                continue;
+            change(w, a, b, material);
+        }
+}
+
 static void stamp(World *w, Input in, bool station) {
     int r = in.tool == CUT ? MAX_RADIUS : in.radius;
     bool erase = in.tool == CUT || in.tool == ERASE;

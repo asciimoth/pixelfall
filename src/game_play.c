@@ -1,0 +1,447 @@
+#include "game_play.h"
+#include "game_assets.h"
+#include "game_helpers.h"
+#include "log.h"
+#include "timers.h"
+
+#include <lauxlib.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { COMMANDS = 256 };
+typedef enum { SPAWN, REMOVE, MATERIAL, FORCE } CommandKind;
+typedef struct {
+    CommandKind kind;
+    uint64_t instance;
+    int x, y, radius;
+    uint8_t material;
+    unsigned grid, piece;
+    float fx, fy;
+    PropDef def;
+} Command;
+
+enum Callback { TICK, PROP_EVENT, START, STOP, JOIN, LEAVE, VIEW, CALLBACKS };
+static const char *const callbacks[CALLBACKS] = {
+    "on_tick", "on_prop", "on_start", "on_stop", "on_player_join", "on_player_leave", "on_view"};
+
+typedef struct GamePlay {
+    int refs[CALLBACKS];
+    unsigned mask;
+    bool started, stopped;
+    GameContext *context;
+    unsigned count;
+    Command commands[COMMANDS];
+    ScriptState state;
+    bool writing;
+    size_t pending_size;
+    uint8_t pending[SCRIPT_BYTES];
+} GamePlay;
+
+bool game_play_callback(const char *name) {
+    for (int i = 0; i < CALLBACKS; ++i)
+        if (!strcmp(name, callbacks[i]))
+            return true;
+    return false;
+}
+
+static int callback_ref(lua_State *L, const char *name) {
+    lua_getfield(L, -1, name);
+    if (!lua_isnil(L, -1) && !lua_isfunction(L, -1))
+        luaL_error(L, "game.%s must be a function or nil", name);
+    return luaL_ref(L, LUA_REGISTRYINDEX);
+}
+
+unsigned game_play_freeze(Game *game) {
+    GamePlay *a = game->play;
+    lua_State *L = game->lua;
+    lua_getglobal(L, "game");
+    luaL_checktype(L, -1, LUA_TTABLE);
+    for (int i = 0; i < CALLBACKS; ++i) {
+        a->refs[i] = callback_ref(L, callbacks[i]);
+        if (a->refs[i] != LUA_REFNIL &&
+            (game->role == GAME_HOST ? i != VIEW : i != TICK && i != PROP_EVENT))
+            a->mask |= 1u << i;
+    }
+    lua_pop(L, 1);
+    return a->mask;
+}
+
+GameContext *game_play_context(lua_State *L) {
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    if (!game->play->context)
+        luaL_error(L, "expected a live gameplay callback");
+    return game->play->context;
+}
+
+static GamePlay *host_play(lua_State *L) {
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    if (!game_play_context(L)->session)
+        luaL_error(L, "expected a host gameplay callback");
+    return game->play;
+}
+
+int game_play_integer(lua_State *L, int i, int min, int max) {
+    luaL_checktype(L, i, LUA_TNUMBER);
+    double value = lua_tonumber(L, i);
+    luaL_argcheck(L, value >= min && value <= max && (int)value == value, i,
+                  "integer out of range");
+    return (int)value;
+}
+
+static GamePlay *queue(lua_State *L) {
+    GamePlay *store = host_play(L);
+    if (store->count == COMMANDS)
+        luaL_error(L, "game command buffer full");
+    return store;
+}
+
+static int spawn(lua_State *L) {
+    GamePlay *a = queue(L);
+    const PropDef *def = game_prop_handle(L, 1);
+    if (!def)
+        return luaL_error(L, "expected live prop");
+    Command cmd = {.kind = SPAWN, .def = *def};
+    cmd.x = game_play_integer(L, 2, INT32_MIN, INT32_MAX);
+    cmd.y = game_play_integer(L, 3, INT32_MIN, INT32_MAX);
+    if (!lua_isnoneornil(L, 4))
+        cmd.def.image = game_assets_source(L, 4);
+    // Tick and emission order are independent of storage and Lua collection.
+    if (a->context->frame->tick > UINT64_MAX / (COMMANDS + 1))
+        return luaL_error(L, "instance range exhausted");
+    cmd.instance = (a->context->frame->tick - 1) * (COMMANDS + 1) + a->count + 1;
+    game_helpers_push_seed(L, cmd.instance);
+    texture_retain(cmd.def.mask);
+    texture_retain(cmd.def.image);
+    a->commands[a->count++] = cmd;
+    return 1;
+}
+
+static int destroy(lua_State *L) {
+    GamePlay *a = queue(L);
+    uint64_t id;
+    if (!game_helpers_read_seed(L, 1, &id) || !id)
+        return luaL_error(L, "invalid prop instance");
+    a->commands[a->count++] = (Command){.instance = id, .kind = REMOVE};
+    return 0;
+}
+
+static void clear(GamePlay *a) {
+    for (unsigned i = 0; i < a->count; ++i) {
+        texture_release(a->commands[i].def.mask);
+        texture_release(a->commands[i].def.image);
+    }
+    a->count = 0;
+}
+
+static int script_state(lua_State *L) {
+    GamePlay *a = host_play(L);
+
+    if (!lua_gettop(L)) {
+        const uint8_t *data = a->writing ? a->pending : a->state.bytes;
+        size_t size = a->writing ? a->pending_size : a->state.size;
+        lua_pushlstring(L, (const char *)data, size);
+        return 1;
+    }
+    luaL_checktype(L, 1, LUA_TSTRING);
+    size_t n;
+    const char *data = lua_tolstring(L, 1, &n);
+    if (n > SCRIPT_BYTES)
+        return luaL_error(L, "script state too large");
+    memcpy(a->pending, data, n);
+    a->pending_size = n;
+    a->writing = true;
+    return 0;
+}
+
+static int material(lua_State *L) {
+    GamePlay *a = queue(L);
+    Command cmd = {.kind = MATERIAL, .material = game_play_material(L, 1)};
+    cmd.x = game_play_integer(L, 2, INT32_MIN, INT32_MAX);
+    cmd.y = game_play_integer(L, 3, INT32_MIN, INT32_MAX);
+    if (!lua_isnoneornil(L, 4))
+        cmd.radius = game_play_integer(L, 4, 0, MAX_RADIUS);
+    a->commands[a->count++] = cmd;
+    return 0;
+}
+
+static float component(lua_State *L, int i) {
+    luaL_checktype(L, i, LUA_TNUMBER);
+    double f = lua_tonumber(L, i);
+    luaL_argcheck(L, f >= -1000000 && f <= 1000000, i, "force out of range");
+    return (float)f;
+}
+
+static int force(lua_State *L) {
+    GamePlay *a = queue(L);
+    Command cmd = {.kind = FORCE};
+    GamePiece *p = luaL_testudata(L, 1, GAME_PIECE);
+    if (p && lua_objlen(L, 1) == sizeof *p) {
+        if (p->tick != a->context->frame->tick)
+            return luaL_error(L, "expired prop reference");
+        cmd.grid = p->grid;
+        cmd.piece = p->id;
+    } else if (!game_helpers_read_seed(L, 1, &cmd.instance) || !cmd.instance)
+        return luaL_error(L, "expected a prop reference or instance");
+    cmd.fx = component(L, 2);
+    cmd.fy = component(L, 3);
+    a->commands[a->count++] = cmd;
+    return 0;
+}
+
+static int schedule(lua_State *L, bool repeat) {
+    GamePlay *a = host_play(L);
+    unsigned delay = game_play_integer(L, 1, 1, INT32_MAX);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    if (a->context->tick > UINT64_MAX - delay)
+        return luaL_error(L, "timer deadline overflow");
+    lua_pushvalue(L, 2);
+    int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    uint64_t id = timers_add(&a->state.timers, a->context->tick + delay, repeat ? delay : 0, ref);
+    if (!id) {
+        luaL_unref(L, LUA_REGISTRYINDEX, ref);
+        return luaL_error(L, "cannot allocate timer");
+    }
+    lua_pushnumber(L, id);
+    return 1;
+}
+
+static int after(lua_State *L) {
+    return schedule(L, false);
+}
+
+static int every(lua_State *L) {
+    return schedule(L, true);
+}
+
+static int cancel(lua_State *L) {
+    GamePlay *a = host_play(L);
+    uint64_t id;
+    luaL_checktype(L, 1, LUA_TNUMBER);
+    if (!game_helpers_read_seed(L, 1, &id) || !id)
+        return luaL_error(L, "expected a timer ID");
+    int ref = timers_cancel(&a->state.timers, id);
+    if (ref)
+        luaL_unref(L, LUA_REGISTRYINDEX, ref);
+    lua_pushboolean(L, ref != 0);
+    return 1;
+}
+
+static void run_timers(lua_State *L, GamePlay *a) {
+    uint64_t id;
+    bool final;
+    int ref;
+    int tick = 0;
+    while ((ref = timers_pop(&a->state.timers, &id, &final))) {
+        if (!tick) {
+            game_helpers_push_seed(L, a->context->tick);
+            tick = lua_gettop(L);
+        }
+        lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
+        if (final)
+            luaL_unref(L, LUA_REGISTRYINDEX, ref);
+        lua_pushnumber(L, id);
+        lua_pushvalue(L, tick);
+        lua_call(L, 2, 0);
+    }
+    if (tick)
+        lua_pop(L, 1);
+}
+
+static int deliver(lua_State *L) {
+    GamePlay *a = lua_touserdata(L, 1);
+    GameContext *c = a->context;
+    if (!c) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, a->refs[STOP]);
+        lua_call(L, 0, 0);
+        return 0;
+    }
+    bool starting = !a->started;
+    if (starting && a->refs[START] != LUA_REFNIL) {
+        if (c->session)
+            c->tick = 0;
+        lua_rawgeti(L, LUA_REGISTRYINDEX, a->refs[START]);
+        lua_call(L, 0, 0);
+        if (c->session)
+            c->tick = c->frame->tick;
+    }
+    a->started = true;
+    unsigned changed = c->members ^ a->state.members;
+    for (int i = 0; i < PLAYERS; ++i) {
+        if (!(changed & (1u << i)))
+            continue;
+        int ref = a->refs[c->members & (1u << i) ? JOIN : LEAVE];
+        if (ref != LUA_REFNIL) {
+            lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
+            lua_pushinteger(L, i);
+            lua_call(L, 1, 0);
+        }
+    }
+    if (c->view) {
+        if (a->refs[VIEW] != LUA_REFNIL) {
+            lua_rawgeti(L, LUA_REGISTRYINDEX, a->refs[VIEW]);
+            game_helpers_push_seed(L, c->tick);
+            lua_call(L, 1, 0);
+        }
+        return 0;
+    }
+    if (a->refs[PROP_EVENT] != LUA_REFNIL)
+        for (size_t i = 0; i < a->state.events.count; ++i) {
+            RigidEvent e = a->state.events.items[i];
+            lua_rawgeti(L, LUA_REGISTRYINDEX, a->refs[PROP_EVENT]);
+            game_helpers_push_seed(L, e.instance);
+            lua_pushstring(L, e.exploded ? "exploded" : "fractured");
+            lua_pushinteger(L, e.fragments);
+            lua_call(L, 3, 0);
+        }
+    // Start can schedule a timer for tick one. Later callbacks can only
+    // schedule in the future, including during cancellation and rescheduling.
+    if (starting && a->state.timers.count)
+        timers_prepare(&a->state.timers, c->tick);
+    run_timers(L, a);
+    if (a->refs[TICK] != LUA_REFNIL) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, a->refs[TICK]);
+        game_helpers_push_seed(L, a->context->tick);
+        lua_call(L, 1, 0);
+    }
+    return 0;
+}
+
+static bool invoke(Game *game, GameContext *context) {
+    GamePlay *a = game->play;
+    a->context = context;
+    bool ok = lua_cpcall(game->lua, deliver, a) == 0;
+    a->context = NULL;
+    if (!ok) {
+        const char *error = lua_tostring(game->lua, -1);
+        log_write(LOG_ERROR, "game script: %s", error ? error : "callback error");
+        lua_pop(game->lua, 1);
+        clear(a);
+    }
+    return ok;
+}
+
+static bool apply_command(const Command *cmd, World *const worlds[], int count, RigidStore *cold) {
+    if (cmd->kind == REMOVE && cold)
+        rigid_destroy_frozen(cold, cmd->instance);
+    for (int i = 0; i < count; ++i) {
+        World *w = worlds[i];
+        if (cmd->kind == REMOVE) {
+            if (!rigid_destroy_prop(w, cmd->instance))
+                return false;
+            continue;
+        }
+        if (cmd->kind == FORCE) {
+            if (cmd->instance || cmd->grid == (unsigned)i)
+                rigid_force(w, cmd->instance, cmd->piece, cmd->fx, cmd->fy);
+            continue;
+        }
+        int64_t x = (int64_t)cmd->x - w->origin.x, y = (int64_t)cmd->y - w->origin.y;
+        if (cmd->kind == MATERIAL) {
+            // A disk can overlap more than one grid. Each writes only its owned cells.
+            int r = cmd->radius;
+            if (x >= -r && x < ROOM_W + r && y >= -r && y < ROOM_H + r)
+                sim_material(w, x, y, r, cmd->material);
+        } else if (x >= 0 && x < ROOM_W && y >= 0 && y < ROOM_H &&
+                   !sim_marked(&w->excluded, sim_tile(x, y)))
+            return rigid_spawn_prop(w, &cmd->def, x, y, cmd->instance);
+    }
+    return true;
+}
+
+static bool dispatch(void *context, Session *s, World *const worlds[], int count, RigidStore *cold,
+                     Frame *frame) {
+    Game *game = context;
+    GamePlay *a = game->play;
+    // A newly connected peer can share a slot with this tick's departure.
+    // Keep DESPAWN immutable and report the new member on the following tick.
+    unsigned members = s->members;
+    for (int i = 0; i < PLAYERS; ++i)
+        if (frame->slots[i].tool == DESPAWN)
+            members &= ~(1u << i);
+    GameContext c = {.session = s,
+                     .worlds = worlds,
+                     .count = count,
+                     .cold = cold,
+                     .frame = frame,
+                     .members = members,
+                     .tick = frame->tick};
+    a->writing = false;
+    // A restored checkpoint has already run startup.
+    a->started |= frame->tick > 1;
+    Timers *timers = &a->state.timers;
+    bool ready = a->started && timers->count && timers_prepare(timers, frame->tick);
+    if ((!a->started || ready || a->refs[TICK] != LUA_REFNIL || members != a->state.members ||
+         (a->state.events.count && a->refs[PROP_EVENT] != LUA_REFNIL)) &&
+        !invoke(game, &c))
+        return false;
+    a->state.members = members;
+    bool ok = true;
+    a->state.events.count = 0;
+    for (int j = 0; j < count; ++j) {
+        sim_begin_edits(worlds[j]);
+        rigid_bind_events(worlds[j], &a->state.events);
+    }
+    for (unsigned i = 0; ok && i < a->count; ++i)
+        ok = apply_command(&a->commands[i], worlds, count, cold);
+    if (ok && a->writing) {
+        memcpy(a->state.bytes, a->pending, a->pending_size);
+        a->state.size = a->pending_size;
+    }
+    clear(a);
+    return ok;
+}
+
+void game_play_attach(Game *game, Session *s) {
+    GamePlay *a = game->play;
+    if (game->role == GAME_HOST && game->frozen && a->mask) {
+        s->script = dispatch;
+        s->script_context = game;
+        s->script_state = &a->state;
+    }
+}
+
+bool game_play_view(Game *game, const StreamView *view, int slot, unsigned members) {
+    GamePlay *a = game->play;
+    if (!a || !a->mask)
+        return true;
+    GameContext c = {
+        .view = view, .slot = slot, .members = members, .tick = view->state.frame.tick};
+    if (!invoke(game, &c))
+        return false;
+    a->state.members = members;
+    return true;
+}
+
+bool game_play_stop(Game *game) {
+    GamePlay *a = game->play;
+    if (!a || !a->started || a->stopped)
+        return true;
+    a->stopped = true;
+    return a->refs[STOP] == LUA_REFNIL || invoke(game, NULL);
+}
+
+void game_play_register(lua_State *L, Game *game) {
+    static const luaL_Reg functions[] = {{"spawn", spawn},
+                                         {"destroy", destroy},
+                                         {"state", script_state},
+                                         {"spawn_material", material},
+                                         {"apply_force", force},
+                                         {"after", after},
+                                         {"every", every},
+                                         {"cancel", cancel},
+                                         {NULL, NULL}};
+    game->play = calloc(1, sizeof(GamePlay));
+    if (!game->play)
+        luaL_error(L, "cannot allocate gameplay state");
+    lua_pushlightuserdata(L, game);
+    luaL_setfuncs(L, functions, 1);
+    game_play_queries(L, game);
+}
+
+void game_play_close(Game *game) {
+    if (!game->play)
+        return;
+    clear(game->play);
+    timers_close(&game->play->state.timers);
+    free(game->play);
+}

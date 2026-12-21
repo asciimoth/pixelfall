@@ -10,7 +10,7 @@ CPPFLAGS += -Isrc
 RIGID_FLAGS = -pthread -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
 CORE := src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_worker.c src/sim.c src/player.c src/session.c src/checkpoint.c
-GAME := src/game.c src/game_assets.c src/game_config.c src/game_map.c src/game_helpers.c src/game_image.c
+GAME := src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_config.c src/game_map.c src/game_helpers.c src/game_image.c
 GAME_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(GAME))
 APP := $(GAME) src/minimap.c src/main.c src/view.c src/motion.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
@@ -19,7 +19,7 @@ SOURCES := $(wildcard src/*.c tests/*.c tests/net/*.c tests/net/*.h experiments/
 NIX_SOURCES := flake.nix
 MARKDOWN := README.md LUA.md
 
-.PHONY: bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures
+.PHONY: bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures
 .PHONY: check fmt fmt-check lint typos hooks commit clean coverage
 
 help: ## List available commands
@@ -34,7 +34,7 @@ run: build/pixelfall ## Host or join the demo world, or pass ARGS="--solo" to pl
 build/:
 	mkdir -p $@
 
-GAME_TESTS := map_worker seed barrel damage particle player travel session frontier beam gate regions vertical oil stream replay assets generator activity arrow bomb checkpoint game link map props regression rigid sim texture
+GAME_TESTS := game_play map_worker seed barrel damage particle player travel session frontier beam gate regions vertical oil stream replay assets generator activity arrow bomb checkpoint game link map props regression rigid sim texture
 LUA_TESTS := $(addprefix build/test-,$(GAME_TESTS))
 LUA_COVER := $(addprefix build/coverage/test-,$(GAME_TESTS))
 LUA_TARGETS := build/pixelfall build/recovery build/assets build/textures build/room build/stream $(LUA_TESTS) $(LUA_COVER)
@@ -45,6 +45,8 @@ build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags sdl3 vulkan libenet zlib libzstd) \
 		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 vulkan libenet zlib libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
 
+build/test-timers: src/timers.c
+build/coverage/test-timers: build/coverage/timers.o
 build/test-motion: src/motion.c
 build/test-minimap: src/minimap.c
 $(LUA_TESTS) build/recovery build/assets build/textures build/room build/stream: $(GAME)
@@ -67,6 +69,12 @@ build/test-%: tests/%.c $(CORE) $(HEADERS) Makefile | build/
 
 build/room build/textures build/stream: build/%: experiments/%.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) -lzstd $(RIGID_LIBS) $(LDLIBS) -o $@
+
+bench-timers: build/timers ## Compare timer scheduling costs without Lua
+	./$<
+
+build/timers: experiments/timers.c src/timers.c src/timers.h Makefile | build/
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(filter %.c,$^) $(LDFLAGS) -o $@
 
 bench-stream: build/stream ## Compare per-client traffic near and far from a breaking beam
 	./$<

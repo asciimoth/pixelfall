@@ -2010,6 +2010,20 @@ static bool compact_pieces(Rigid *r) {
     return removed;
 }
 
+void rigid_force(World *w, uint64_t instance, unsigned id, float x, float y) {
+    Rigid *r = w->rigid;
+    if (!r)
+        return;
+    for (int i = 0; i < r->state.count; ++i) {
+        Piece *p = r->pieces[i];
+        if (instance ? p->instance != instance : p->id != id)
+            continue;
+        if (!anchored(p) && b2Body_IsEnabled(p->body))
+            b2Body_ApplyLinearImpulseToCenter(p->body, (b2Vec2){x / HZ, y / HZ}, true);
+        return;
+    }
+}
+
 bool rigid_destroy_prop(World *w, uint64_t instance) {
     Rigid *r = w->rigid;
     if (!instance || !r)
@@ -3466,12 +3480,9 @@ static bool launch_arrows(World *w, const Frame *frame, unsigned external) {
     return true;
 }
 
-bool rigid_piece(const World *w, int index, PieceInfo *info) {
-    if (!w->rigid || index < 0 || index >= w->rigid->state.count)
-        return false;
-    const Piece *p = w->rigid->pieces[index];
-    b2WorldTransform pose = b2Body_GetTransform(p->body);
-    bool enabled = b2Body_IsEnabled(p->body);
+static void describe_piece(const Piece *p, bool frozen, PieceInfo *info) {
+    b2WorldTransform pose = frozen ? p->previous : b2Body_GetTransform(p->body);
+    bool enabled = !frozen && b2Body_IsEnabled(p->body);
     b2Vec2 v = enabled ? b2Body_GetLinearVelocity(p->body) : p->velocity;
     *info = (PieceInfo){p->id,
                         p->pixels,
@@ -3482,14 +3493,26 @@ bool rigid_piece(const World *w, int index, PieceInfo *info) {
                         v.x,
                         v.y,
                         enabled ? b2Body_GetAngularVelocity(p->body) : p->omega,
-                        b2Body_IsAwake(p->body),
+                        !frozen && b2Body_IsAwake(p->body),
                         p->background,
                         anchored(p),
                         p->tmp_since != 0,
                         p->liquid,
                         p->volume,
                         p->texture,
-                        p->instance};
+                        p->instance,
+                        p->width,
+                        p->height,
+                        p->material,
+                        p->fuse,
+                        pose.q.c,
+                        enabled};
+}
+
+bool rigid_piece(const World *w, int index, PieceInfo *info) {
+    if (!w->rigid || index < 0 || index >= w->rigid->state.count)
+        return false;
+    describe_piece(w->rigid->pieces[index], false, info);
     return true;
 }
 
@@ -4200,6 +4223,14 @@ typedef struct FrozenPiece {
     Piece *piece;
     Grip grips[PLAYERS];
 } FrozenPiece;
+
+void rigid_frozen(const RigidStore *store, RigidVisit visit, void *context) {
+    for (const FrozenPiece *item = store->pieces; item; item = item->next) {
+        PieceInfo info;
+        describe_piece(item->piece, true, &info);
+        visit(context, item->origin, &info);
+    }
+}
 
 typedef struct FrozenDrop {
     struct FrozenDrop *next;

@@ -2,6 +2,7 @@
 
 #include "game.h"
 #include "game_assets.h"
+#include "game_play.h"
 #include "game_map.h"
 #include "game_helpers.h"
 #include "log.h"
@@ -232,8 +233,8 @@ static int set_setting(lua_State *L) {
         if (*game->name)
             return luaL_error(L, "game.%s is read-only after startup", key);
     } else if (!strcmp(key, "on_role") || !strcmp(key, "on_world") || !strcmp(key, "on_window") ||
-               !strcmp(key, "on_tick") || !strcmp(key, "on_prop")) {
-        if (game->frozen && (!strcmp(key, "on_tick") || !strcmp(key, "on_prop")))
+               game_play_callback(key)) {
+        if (game->frozen && game_play_callback(key))
             return luaL_error(L, "gameplay callbacks are frozen");
         if (!lua_isnil(L, 3) && !lua_isfunction(L, 3))
             return luaL_error(L, "game.%s must be a function or nil", key);
@@ -265,6 +266,7 @@ static int run_init(lua_State *L) {
     lua_setfield(L, settings, "log");
     game_helpers_register(L, game);
     game_assets_register(L, game);
+    game_play_register(L, game);
     game_map_register(L, game);
 
     lua_newtable(L);
@@ -314,6 +316,10 @@ static int run_init(lua_State *L) {
             return luaL_error(L, "game.seed must be a nonnegative exact integer below 2^53 or an "
                                  "unsigned 64-bit decimal string");
         game->seeded = true;
+    }
+    if (game->role == GAME_CLIENT) {
+        game_play_freeze(game);
+        game->frozen = true;
     }
     return 0;
 }
@@ -426,6 +432,7 @@ bool game_bind_window(Game *game, GameSetTitle set_title, void *window) {
 
 void game_close(Game *game) {
     if (game->lua) {
+        game_play_stop(game);
         // Lua finalizers can access files and assign settings during lua_close.
         game->set_title = NULL;
         int cwd = enter_directory(game);
@@ -433,6 +440,7 @@ void game_close(Game *game) {
         if (cwd >= 0)
             restore_directory(cwd);
         game_map_close(game);
+        game_play_close(game);
         game_assets_close(game);
         free(game->image_buffer);
         texture_destroy(game->textures);

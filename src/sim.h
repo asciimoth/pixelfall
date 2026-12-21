@@ -308,6 +308,9 @@ bool sim_resume(World *world, uint64_t seed, uint64_t tick, Activity activity);
 // Start accounting for the next tick before applying optional host commands.
 // A step with no commands starts accounting itself.
 void sim_begin_edits(World *w);
+// Place material in empty, loaded cells in a disk of radius 0..MAX_RADIUS.
+// AIR clears terrain. Leave prop masks and occupied solid placements alone.
+void sim_material(World *w, int x, int y, int radius, uint8_t material);
 
 // Reject invalid slots and out-of-sequence ticks without changing the world.
 // Spawning players or loading or placing props can attach a solver. Call sim_close

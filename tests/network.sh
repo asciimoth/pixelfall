@@ -134,6 +134,58 @@ check_stream() {
     if grep -q 'unconfirmed edits' "$1"; then exit 1; fi
 }
 
+# A Lua-only client uses the ordinary action queue. Replaying the host must
+# reproduce lobby transitions even before the first input and after departure.
+cat >"$dir/custom/init.lua" <<'LUA'
+game.name = "Controllers"
+local sent, refilled, left
+local received = ""
+function game.on_player_join(slot)
+    if slot == 1 then assert(game.player(slot)) end
+end
+function game.on_player_leave(slot)
+    if slot == 1 then left = true end
+end
+function game.on_tick()
+    local p = game.player(1)
+    if p and p.input and p.input.tap then
+        received = received .. p.input.tool
+        game.input(1, {})
+        assert(game.player(1).input.tool == "idle")
+    end
+    game.state(received .. tostring(left))
+end
+function game.on_view()
+    assert(game.lobby().count == 2 and #game.chunks() > 0)
+    local slot = game.lobby().slot
+    if not sent then
+        game.input(slot, {tool="toggle_flight"})
+        game.input(slot, {tool="jump"})
+        for i = 1, 30 do game.input(slot, {tool="kick"}) end
+        assert(not pcall(game.input, slot, {tool="kick"}))
+        sent = true
+    elseif not refilled and game.player(slot).x then
+        -- The first confirmed action frees a queue slot before this callback.
+        game.input(slot, {tool="dig"})
+        refilled = true
+    end
+end
+function game.on_stop()
+    assert(refilled or (received == "toggle_flightjump" .. ("kick"):rep(30) .. "dig" and left), received)
+    game.log("info", "Controller stopped")
+end
+LUA
+"$game" "$dir/custom" --headless --host "$port" --ticks 128 --record "$dir/play.pfr" >"$dir/play.log" 2>&1 &
+pids+=("$!")
+wait_listening "$dir/play.log"
+"$game" "$dir/custom" --headless --join 127.0.0.1 "$port" --ticks 96 >"$dir/controller.log" 2>&1
+check_stream "$dir/controller.log" 96 33
+wait_players
+"$game" "$dir/custom" --headless --replay "$dir/play.pfr" >"$dir/play-replay.log"
+for log in play controller play-replay; do
+    grep -q ' INFO Controller stopped$' "$dir/$log.log"
+done
+
 # Stop before opening a window so both automatic roles can be checked headlessly.
 cat >"$dir/custom/init.lua" <<'LUA'
 game.name = "Pixelfall"

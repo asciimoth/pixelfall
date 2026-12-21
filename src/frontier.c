@@ -47,6 +47,26 @@ static Chunk **lookup(Frontier *f, int col, int row) {
     return link;
 }
 
+void frontier_chunks(const Session *s, FrontierVisit visit, void *context) {
+    if (!s->frontier)
+        return;
+    for (int i = 0; i < BUCKETS; ++i)
+        for (const Chunk *c = s->frontier->chunks[i]; c; c = c->next)
+            if (!c->wait)
+                visit(context, (Origin){c->col * TILE, c->row * TILE});
+}
+
+bool frontier_chunk(const Session *s, Origin origin, const uint8_t **cells, uint8_t *uniform) {
+    if (!s->frontier)
+        return false;
+    const Chunk *c = *lookup(s->frontier, origin.x / TILE, origin.y / TILE);
+    if (!c || c->wait)
+        return false;
+    *cells = c->has_cells ? c->data : NULL;
+    *uniform = c->uniform;
+    return true;
+}
+
 static bool sleep_arrival(void *context, MapChunk *chunk) {
     Frontier *f = context;
     int col = chunk->origin.x / TILE, row = chunk->origin.y / TILE;
@@ -474,7 +494,7 @@ void frontier_close(Session *s) {
     s->frontier = NULL;
 }
 
-bool frontier_step(Session *s, const Frame *frame, uint64_t through, bool poll) {
+bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
     Frontier *f = s->frontier;
     if (!frame->tick || frame->tick != s->world.tick + 1)
         return false;
@@ -482,14 +502,17 @@ bool frontier_step(Session *s, const Frame *frame, uint64_t through, bool poll) 
     World *worlds[PLAYERS];
     for (int i = 0; i < f->count; ++i)
         worlds[i] = f->windows[i].world;
+    if (s->script && !s->script(s->script_context, s, worlds, f->count, &f->store, frame))
+        return false;
     if (!map_submit(worlds, f->count) || !arrange(s, frame))
         return false;
     for (int i = 0; i < f->count; ++i)
         worlds[i] = f->windows[i].world;
     if (!map_receive(worlds, f->count, through, poll, sleep_arrival, f))
         return false;
-    if (s->script && !s->script(s->script_context, worlds, f->count, &f->store, frame->tick))
-        return false;
+    if (s->script_state)
+        for (int i = 0; i < f->count; ++i)
+            rigid_bind_events(worlds[i], &s->script_state->events);
     // Project the same pre-step poses into every overlapping grid. A player
     // can see across a cut even when the next player is many columns away.
     Footprint neighbors[PLAYERS] = {0};

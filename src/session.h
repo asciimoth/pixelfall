@@ -2,6 +2,7 @@
 #define PIXELFALL_SESSION_H
 
 #include "rigid.h"
+#include "timers.h"
 #include <stdio.h>
 
 enum { DELAY = 2, KICK_POSE_TICKS = 8 };
@@ -59,20 +60,24 @@ typedef struct {
 enum { SCRIPT_BYTES = 65536 };
 typedef struct {
     RigidEvents events;
+    unsigned members; // Last lobby delivered to gameplay callbacks.
+    Timers timers;    // Only the serial of an empty scheduler can cross a checkpoint.
     uint32_t size;
     uint8_t bytes[SCRIPT_BYTES];
 } ScriptState;
 
 // Heap allocate.
 // Only verified snapshots are published, including the initial tick.
-typedef struct {
+typedef struct Session {
     struct Frontier *frontier;
     struct Regions *regions;
     bool headless;
     bool beam;     // The replay fixture is independent of map-generated rigid bodies.
     bool poll_map; // Live signed worlds keep stepping if the map worker falls behind.
     // Optional deterministic host commands, emitted once before stepping the grids.
-    bool (*script)(void *context, World *const grids[], int count, RigidStore *cold, uint64_t tick);
+    bool (*script)(void *context, struct Session *session, World *const grids[], int count,
+                   RigidStore *cold, Frame *frame);
+    unsigned members; // Lobby slots, including spectators, independent of sample timeout.
     void *script_context;
     ScriptState *script_state;
     World world;
@@ -81,6 +86,11 @@ typedef struct {
     Control controls[PLAYERS];
     uint64_t verified, start;
 } Session;
+
+// The host occupies slot zero even when it never submits input.
+static inline bool session_valid_members(unsigned members) {
+    return (members & 1) && members < (1u << PLAYERS);
+}
 
 // Refresh one local image from a completed tick. Call art_reset on the
 // overlay's texel grid before first use. Previous may alias the destination.
@@ -106,8 +116,8 @@ bool session_beam(Session *s);
 bool session_beam_demo(Session *s);
 
 enum { CHECKPOINT_LIMIT = 24 * 1024 * 1024 };
-// Capture a verified tick after tick zero. Requires state hashing. Caller frees the uncompressed
-// bytes. Returns NULL and sets *size to zero on failure or size limit.
+// Capture a verified tick after tick zero. Requires state hashing and no live Lua timers. Caller
+// frees the uncompressed bytes. Returns NULL and sets *size to zero on failure or size limit.
 uint8_t *session_checkpoint(const Session *s, size_t *size);
 // Restore a local checkpoint from the same build and initial room. The
 // session takes ownership of any restored solver. False leaves s intact.

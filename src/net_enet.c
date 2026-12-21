@@ -1,6 +1,7 @@
 #include "net_enet.h"
 #include "log.h"
 #include "frontier.h"
+#include "game_play.h"
 #include "regions.h"
 
 #include <errno.h>
@@ -24,9 +25,9 @@ enum Message {
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
 enum {
-    PROTOCOL = 38,
+    PROTOCOL = 39,
     HELLO_HEADER = 20,
-    WINDOW_PREFIX = 9,
+    WINDOW_PREFIX = 10,
     FIRST_WINDOW_HEADER = WINDOW_PREFIX + STREAM_MANIFEST_BYTES
 };
 enum { PING_INTERVAL_MS = 1000, PEER_TIMEOUT_MIN_MS = 20000 };
@@ -508,9 +509,10 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     if (!size)
         return false;
     net->compressed[0] = WINDOW;
-    size_t header = 1;
+    net->compressed[1] = s->members;
+    size_t header = 2;
     if (initial) {
-        frame_put(net->compressed + 1, s->world.seeds.view, 8);
+        frame_put(net->compressed + 2, s->world.seeds.view, 8);
         StreamManifest *manifest = &base->view.manifest;
         stream_manifest(manifest, net->textures);
         header = WINDOW_PREFIX + stream_manifest_write(manifest, net->compressed + WINDOW_PREFIX);
@@ -547,8 +549,9 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
                (net->join_limit && view->state.frame.tick == net->join_limit &&
                 end_tick > net->join_limit);
     }
-    size_t header = net->slot ? 1 : WINDOW_PREFIX;
-    if (data[0] != WINDOW || n <= header)
+    size_t header = net->slot ? 2 : WINDOW_PREFIX;
+    if (data[0] != WINDOW || n <= header || !session_valid_members(data[1]) ||
+        !(data[1] & (1u << slot)))
         return false;
     StreamManifest manifest;
     if (!net->slot) {
@@ -564,7 +567,7 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
         return false;
     }
     if (!net->slot) {
-        net->view_seed = frame_get(data + 1, 8);
+        net->view_seed = frame_get(data + 2, 8);
         view->manifest = manifest;
         for (int role = 1; role <= TEXTURE_WORLD_LAST; ++role)
             texture_bind(net->textures, role, manifest.bindings[role]);
@@ -575,6 +578,8 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
                   view->state.frame.tick);
     }
     net->slot = slot;
+    if (!game_play_view(net->game, view, slot, data[1]))
+        return false;
     net->received += n;
     // Coalesce resize requests on the reliable view acknowledgments.
     uint8_t ack[3] = {WINDOW_ACK};
@@ -589,7 +594,9 @@ static void release_slot(Net *net, Session *s, int slot) {
     net->widths[slot] = 0;
     free(net->streams[slot]);
     net->streams[slot] = NULL;
-    if (!net->script)
+    if (net->script)
+        s->members &= ~(1u << slot); // Leave benchmark controls and avatars intact.
+    else
         session_depart(s, slot);
 }
 
@@ -662,6 +669,7 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
         StreamSender *base = net->streams[slot] = calloc(1, sizeof *base);
         if (base)
             base->view.station = net->crop != NULL;
+        s->members |= 1u << slot;
         if (!base || !send_window(net, s, slot, false)) {
             release_slot(net, s, slot);
             enet_peer_disconnect_now(peer, NO_VIEW);

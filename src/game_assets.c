@@ -1,6 +1,7 @@
 #include "game_assets.h"
 #include "game_helpers.h"
 #include "game_map.h"
+#include "game_play.h"
 #include "game_image.h"
 #include "log.h"
 
@@ -9,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { COMMANDS = 256, BUCKETS = 256 };
+enum { BUCKETS = 256 };
 typedef enum { IMAGE, PROP } Kind;
 typedef struct {
     uint64_t generation;
@@ -22,26 +23,10 @@ typedef struct {
     };
 } Slot;
 
-typedef struct {
-    uint64_t instance;
-    int x, y;
-    bool remove;
-    PropDef def;
-} Command;
-
 typedef struct GameAssets {
     Slot slots[TEXTURE_LIMIT + 1];
     unsigned free_slot, used, names[BUCKETS];
-    bool running;
-    uint64_t tick;
-    unsigned count;
-    Command commands[COMMANDS];
-    ScriptState state;
-    int on_tick, on_prop; // Registry references held until lua_close.
     uint64_t rules;
-    bool writing;
-    size_t pending_size;
-    uint8_t pending[SCRIPT_BYTES];
 } GameAssets;
 
 typedef struct {
@@ -289,7 +274,7 @@ static int unpublish(lua_State *L) {
     return 1;
 }
 
-static const Texture *source(lua_State *L, int i) {
+const Texture *game_assets_source(lua_State *L, int i) {
     const Texture *t = game_texture_handle(L, i);
     if (!t && lua_type(L, i) == LUA_TSTRING) {
         TextureCatalog *c = host(L)->textures;
@@ -396,7 +381,7 @@ PropDef game_parse_prop(lua_State *L, int table,
 
 static const Texture *host_source(lua_State *L, int index, void *context) {
     (void)context;
-    return source(L, index);
+    return game_assets_source(L, index);
 }
 
 static int new_prop(lua_State *L) {
@@ -618,72 +603,6 @@ static int bind_tool(lua_State *L) {
     return 1;
 }
 
-static GameAssets *queue(lua_State *L) {
-    GameAssets *store = host(L)->assets;
-    if (!store->running || store->count == COMMANDS)
-        luaL_error(L, "placement outside host tick or command buffer full");
-    return store;
-}
-
-static int spawn(lua_State *L) {
-    GameAssets *a = queue(L);
-    const PropDef *def = game_prop_handle(L, 1);
-    if (!def)
-        return luaL_error(L, "expected live prop");
-    Command cmd = {.def = *def};
-    cmd.x = number(L, 2, INT32_MIN, INT32_MAX);
-    cmd.y = number(L, 3, INT32_MIN, INT32_MAX);
-    if (!lua_isnoneornil(L, 4))
-        cmd.def.image = source(L, 4);
-    // Tick and emission order are independent of storage and Lua collection.
-    if (a->tick > UINT64_MAX / (COMMANDS + 1))
-        return luaL_error(L, "instance range exhausted");
-    cmd.instance = (a->tick - 1) * (COMMANDS + 1) + a->count + 1;
-    game_helpers_push_seed(L, cmd.instance);
-    texture_retain(cmd.def.mask);
-    texture_retain(cmd.def.image);
-    a->commands[a->count++] = cmd;
-    return 1;
-}
-
-static int destroy(lua_State *L) {
-    GameAssets *a = queue(L);
-    uint64_t id;
-    if (!game_helpers_read_seed(L, 1, &id) || !id)
-        return luaL_error(L, "invalid prop instance");
-    a->commands[a->count++] = (Command){.instance = id, .remove = true};
-    return 0;
-}
-
-static void clear(GameAssets *a) {
-    for (unsigned i = 0; i < a->count; ++i) {
-        texture_release(a->commands[i].def.mask);
-        texture_release(a->commands[i].def.image);
-    }
-    a->count = 0;
-}
-
-static int script_state(lua_State *L) {
-    GameAssets *a = host(L)->assets;
-    if (!a->running)
-        return luaL_error(L, "state is available during gameplay callbacks");
-    if (!lua_gettop(L)) {
-        const uint8_t *data = a->writing ? a->pending : a->state.bytes;
-        size_t size = a->writing ? a->pending_size : a->state.size;
-        lua_pushlstring(L, (const char *)data, size);
-        return 1;
-    }
-    luaL_checktype(L, 1, LUA_TSTRING);
-    size_t n;
-    const char *data = lua_tolstring(L, 1, &n);
-    if (n > SCRIPT_BYTES)
-        return luaL_error(L, "script state too large");
-    memcpy(a->pending, data, n);
-    a->pending_size = n;
-    a->writing = true;
-    return 0;
-}
-
 static int rules_version(lua_State *L) {
     Game *game = host(L);
     if (game->frozen)
@@ -696,84 +615,8 @@ static int rules_version(lua_State *L) {
     return 0;
 }
 
-static int callbacks(lua_State *L) {
-    GameAssets *a = lua_touserdata(L, 1);
-    if (a->on_prop != LUA_REFNIL)
-        for (size_t i = 0; i < a->state.events.count; ++i) {
-            RigidEvent e = a->state.events.items[i];
-            lua_rawgeti(L, LUA_REGISTRYINDEX, a->on_prop);
-            game_helpers_push_seed(L, e.instance);
-            lua_pushstring(L, e.exploded ? "exploded" : "fractured");
-            lua_pushinteger(L, e.fragments);
-            lua_call(L, 3, 0);
-        }
-    if (a->on_tick != LUA_REFNIL) {
-        lua_rawgeti(L, LUA_REGISTRYINDEX, a->on_tick);
-        game_helpers_push_seed(L, a->tick);
-        lua_call(L, 1, 0);
-    }
-    return 0;
-}
-
-static bool dispatch(void *context, World *const worlds[], int count, RigidStore *cold,
-                     uint64_t tick) {
-    Game *game = context;
-    GameAssets *a = game->assets;
-    a->tick = tick;
-    a->writing = false;
-    a->running = true;
-    bool ok = lua_cpcall(game->lua, callbacks, a) == 0;
-    a->running = false;
-    if (!ok) {
-        const char *error = lua_tostring(game->lua, -1);
-        log_write(LOG_ERROR, "host script: %s", error ? error : "callback error");
-        lua_pop(game->lua, 1);
-        clear(a);
-        return false;
-    }
-    a->state.events.count = 0;
-    for (int j = 0; j < count; ++j) {
-        sim_begin_edits(worlds[j]);
-        rigid_bind_events(worlds[j], &a->state.events);
-    }
-    for (unsigned i = 0; ok && i < a->count; ++i) {
-        Command *cmd = &a->commands[i];
-        if (cmd->remove && cold)
-            rigid_destroy_frozen(cold, cmd->instance);
-        for (int j = 0; ok && j < count; ++j) {
-            World *w = worlds[j];
-            if (cmd->remove) {
-                ok = rigid_destroy_prop(w, cmd->instance);
-                continue;
-            }
-            int64_t x = (int64_t)cmd->x - w->origin.x, y = (int64_t)cmd->y - w->origin.y;
-            if (x < 0 || x >= ROOM_W || y < 0 || y >= ROOM_H ||
-                sim_marked(&w->excluded, sim_tile(x, y)))
-                continue;
-            ok = rigid_spawn_prop(w, &cmd->def, x, y, cmd->instance);
-            break;
-        }
-    }
-    if (ok && a->writing) {
-        memcpy(a->state.bytes, a->pending, a->pending_size);
-        a->state.size = a->pending_size;
-    }
-    clear(a);
-    return ok;
-}
-
-void game_assets_attach(Game *game, Session *s) {
-    GameAssets *a = game->assets;
-    if (a && game->frozen && (a->on_tick != LUA_REFNIL || a->on_prop != LUA_REFNIL)) {
-        s->script = dispatch;
-        s->script_context = game;
-        s->script_state = &a->state;
-    }
-}
-
 void game_assets_register(lua_State *L, Game *game) {
-    static const luaL_Reg functions[] = {{"state", script_state},
-                                         {"rules_version", rules_version},
+    static const luaL_Reg functions[] = {{"rules_version", rules_version},
                                          {"presentation", presentation},
                                          {"world_layout", world_layout},
                                          {"image_load", image_load},
@@ -786,8 +629,6 @@ void game_assets_register(lua_State *L, Game *game) {
                                          {"unpublish", unpublish},
                                          {"bind_texture", bind_texture},
                                          {"bind_tool", bind_tool},
-                                         {"spawn", spawn},
-                                         {"destroy", destroy},
                                          {NULL, NULL}};
     if (game->role == GAME_HOST) {
         game->assets = calloc(1, sizeof(GameAssets));
@@ -834,27 +675,13 @@ uint64_t game_prop_hash(uint64_t h, const PropDef *p) {
     return mask_digest(sim_mix(h, p->volume), p->mask);
 }
 
-static int callback_ref(lua_State *L, const char *name) {
-    lua_getfield(L, -1, name);
-    if (!lua_isnil(L, -1) && !lua_isfunction(L, -1))
-        luaL_error(L, "game.%s must be a function or nil", name);
-    return luaL_ref(L, LUA_REGISTRYINDEX);
-}
-
 bool game_assets_freeze(Game *game) {
-    // Dispatch exactly the functions selected for this recording, even if
-    // a window callback subsequently changes the Lua globals.
-    lua_State *L = game->lua;
-    lua_getglobal(L, "game");
-    luaL_checktype(L, -1, LUA_TTABLE);
     GameAssets *a = game->assets;
-    a->on_tick = callback_ref(L, "on_tick");
-    a->on_prop = callback_ref(L, "on_prop");
-    lua_pop(L, 1);
+    unsigned callbacks = game_play_freeze(game);
     if (!game_map_freeze(game))
         return false;
     uint64_t hash = sim_mix(game_map_hash(game), a->rules);
-    hash = sim_mix(hash, (a->on_tick != LUA_REFNIL) + 2 * (a->on_prop != LUA_REFNIL));
+    hash = sim_mix(hash, callbacks);
     TextureCatalog *c = game->textures;
     for (int i = 0; i < 2; ++i) {
         const PropDef *p = prop_projectile(c, i);
@@ -892,7 +719,7 @@ void game_assets_close(Game *game) {
     GameAssets *store = game->assets;
     if (!store)
         return;
-    clear(store);
+
     for (unsigned i = 1; i <= store->used; ++i) {
         Slot *s = &store->slots[i];
         if (s->owners) {

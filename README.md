@@ -110,6 +110,11 @@ private Lua state and sends complete terrain, paint and prop batches to the
 simulation. A game without a generator starts with empty terrain and provides
 its own placement tools.
 
+Use [gameplay callbacks](LUA.md#gameplay-callbacks) to inspect loaded chunks,
+control players and respond to lobby changes. Hosts can schedule
+[tick timers](LUA.md#tick-timers), place materials and apply forces to props.
+Joining clients can inspect confirmed views and submit local inputs.
+
 Run `./build/pixelfall demo/grove --solo` to try a
 [Lua-defined map](demo/grove/terrain.lua) and
 [placement tool](demo/grove/init.lua). Press **Shift+Tab** from Sand to select
@@ -569,6 +574,9 @@ reports tick time, live prop paint bytes and checkpoint sizes. A final scene
 times five simultaneous explosion flashes and hashes the visible art. It then
 measures creating and releasing 100,000 anonymous image and prop pairs in Lua
 and checks that the shared catalog stays the same size.
+
+`make bench-timers` compares C scheduling costs for a timing wheel and deadline
+heap without executing Lua callbacks.
 
 `make bench-assets` sends 2,000 textures per scene to four loopback viewers. It
 reports combined CPU time and application bytes in both directions for host

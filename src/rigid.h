@@ -26,6 +26,10 @@ typedef struct {
     unsigned volume; // Liquid cells still inside this piece.
     TextureId texture;
     uint64_t instance; // Script identity, zero for unscripted pieces.
+    int width, height;
+    uint8_t material, fuse;
+    float cosine;
+    bool enabled;
 } PieceInfo;
 
 enum { TMP_PROP_LIMIT = 64, TMP_PROP_EVICTION_CHOICES = 5 };
@@ -84,6 +88,9 @@ uint64_t rigid_hash_pending(const struct Piece *piece, uint64_t hash);
 // Destroy removes its current principal fragment. Missing IDs are no-ops.
 bool rigid_spawn_prop(World *w, const PropDef *def, int x, int y, uint64_t instance);
 bool rigid_destroy_prop(World *w, uint64_t instance);
+// Apply a one-tick center force in newtons to a dynamic body by script instance
+// or, with instance zero, by current solver ID. Missing or fixed bodies are skipped.
+void rigid_force(World *w, uint64_t instance, unsigned id, float x, float y);
 
 // Consume a prepared piece, including on conflict or failure. Finish the
 // batch once after all installs to restore foreground-first raster order.
@@ -230,6 +237,9 @@ typedef struct {
         int local, x, y;
     } player_grips[PLAYERS];
 } RigidStore;
+// Iterate suspended prop poses relative to their saved origins, without waking them.
+typedef void (*RigidVisit)(void *context, Origin origin, const PieceInfo *piece);
+void rigid_frozen(const RigidStore *store, RigidVisit visit, void *context);
 bool rigid_unload(World *world, RigidStore *store);
 bool rigid_reload(World *world, RigidStore *store);
 // End a window move. Temporary props and flights outside the installed grids expire.

@@ -1,4 +1,4 @@
-#include "game_assets.h"
+#include "game_play.h"
 #include <assert.h>
 #include <lauxlib.h>
 #include <stdlib.h>
@@ -126,7 +126,7 @@ static void callbacks(void) {
     // Replacing the global after startup cannot redirect the frozen callbacks.
     run(&game, "local api=game; game=setmetatable({on_tick=function() error('late') end},"
                "{__index=api})");
-    game_assets_attach(&game, s);
+    game_play_attach(&game, s);
     ok = session_input(s, 0, (Input){.radius = 1});
     assert(ok);
     for (int i = 0; i < 3; ++i) {
@@ -175,7 +175,7 @@ static void configure(Game *game, Session *s, bool reordered, bool changed) {
               "end");
     assert(game_start_world(game, ROOM_SEED));
     assert(session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, game->textures));
-    game_assets_attach(game, s);
+    game_play_attach(game, s);
 }
 
 static void checkpoint(void) {
@@ -233,7 +233,7 @@ int main(void) {
     assert(s && f);
     bool ok = session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, host.textures);
     assert(ok);
-    game_assets_attach(&host, s);
+    game_play_attach(&host, s);
     assert(session_header(s, f, true));
     Input in = {200, 30, TOOL_LAST_CUSTOM, 1, 1, 0};
     assert(!session_input(s, 0, in));
@@ -255,7 +255,7 @@ int main(void) {
     bootstrap(&peer);
     s->world.textures = peer.textures;
     assert(session_header(s, f, false));
-    game_assets_attach(&peer, s);
+    game_play_attach(&peer, s);
     bool done = false;
     while (!done)
         assert(session_load(s, f, &done));

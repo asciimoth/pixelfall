@@ -9,7 +9,12 @@ bool frontier_open(Session *s);
 void frontier_close(Session *s);
 // Step one decoded frame. On allocation or simulation failure stop and close.
 // Poll through the current tick in live play. Replay consumes exactly the recorded batches.
-bool frontier_step(Session *s, const Frame *frame, uint64_t through, bool poll);
+bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll);
+// Visit installed sleeping chunks in deterministic storage order. Borrow cells
+// until the next step. NULL cells means the tile is filled with uniform.
+typedef void (*FrontierVisit)(void *context, Origin origin);
+void frontier_chunks(const Session *s, FrontierVisit visit, void *context);
+bool frontier_chunk(const Session *s, Origin origin, const uint8_t **cells, uint8_t *uniform);
 // Borrow the grid and latest published view for a slot until the next tick.
 World *frontier_world(const Session *s, int slot);
 const Snapshot *frontier_view(const Session *s, int slot);
