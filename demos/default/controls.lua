@@ -1,5 +1,6 @@
 local tools = require("tools")
 local palette = require("palette")
+local damage = require("damage")
 local floor, min, max = math.floor, math.min, math.max
 local keys, flying, cycle = {}, false, 0
 local state = {index=1, page=1, radius=6, x=0, y=0, show_map=true}
@@ -117,12 +118,13 @@ function game.on_event(e)
   if down and e.key == "F3" then state.metrics = not state.metrics end
   if down and e.key == "M" then state.show_map = not state.show_map end
   if kind == "key_up" then keys[e.key] = nil end
-  if (kind == "blur" or not e.editable) and next(keys) then keys = {} end
-  if not e.editable then state.button, state.held, state.moved = nil, nil, nil end
+  local playable = e.editable and not damage.respawn_seconds(e.slot)
+  if (kind == "blur" or not playable) and next(keys) then keys = {} end
+  if not playable then state.button, state.held, state.moved = nil, nil, nil end
   if e.pending == 0 then flying = e.flying end
 
   local inside, x, y = state.inside(e)
-  state.inside_world = inside and e.editable
+  state.inside_world = inside and playable
   -- Keep the last anchor until captured motion or release arrives outside.
   local dragging = state.held == tools.drag
   local captured = kind == "motion" or kind == "button_up"
@@ -139,7 +141,7 @@ function game.on_event(e)
     return true
   end
   if kind == "blur" then cancel() end
-  if not e.editable then return end
+  if not playable then return end
   if down then
     keys[e.key] = true
     key_down(e)
@@ -155,6 +157,7 @@ end
 
 function game.on_sample(e)
   if not e.window and not e.demo then return end
+  if damage.respawn_seconds(e.slot) then return {hide_cursor=true} end
   local s = sample(state.held)
   if keys.A ~= keys.D then s.left, s.right = keys.A, keys.D end
   if keys.W ~= keys.S then s.up, s.down = keys.W, keys.S end

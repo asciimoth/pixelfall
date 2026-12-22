@@ -96,6 +96,45 @@ static void demo_kick(Session *s) {
     game_close(&game);
 }
 
+static void demo_respawn(Session *s) {
+    Game game = {0};
+    assert(game_load("demos/default", GAME_HOST, &game) && game_start_world(&game, ROOM_SEED));
+    assert(session_init_assets(s, ROOM_SEED, true, RESIDENT, true, game.textures));
+    game_play_attach(&game, s);
+    World *w = &s->world;
+    Player *player = &w->players[1];
+    sim_place_player(w, 1, (Player){.flying = true, .burning = true}, (Origin){80, 60});
+    assert(session_input(s, 1, (Input){.radius = 1}));
+
+    const Replica *damage = &s->script_state->replica;
+    for (int points = 1; points <= 100; ++points) {
+        assert(session_seal(s) && player->spawned);
+        assert(damage->size == 2 * PLAYERS && damage->data[2] == points && !damage->data[3]);
+    }
+    assert(session_seal(s));
+    assert(damage->data[2] == 101 && damage->data[3] == 3 * HZ);
+
+    const int x = 331, y = SURFACE_Y + 113, top = SURFACE_Y - 64;
+    for (int row = top; row < y + PLAYER_H; ++row)
+        sim_write(w, x, row, ROCK);
+    assert(session_input(s, 1, (Input){.radius = 1, .op = CUSTOM, .action = 1}));
+    for (int ticks = 3 * HZ - 1; ticks >= 0; --ticks) {
+        assert(session_seal(s) && !player->spawned && (s->members & (1u << 1)));
+        assert(damage->data[2] == 101 && damage->data[3] == ticks && !damage->data[0]);
+    }
+    assert(session_input(s, 1, (Input){.x = 130, .y = 80, .radius = 1, .op = BUILD_ROCK}));
+    assert(session_seal(s) && !player->spawned && sim_at(w, 130, 80) == AIR);
+
+    for (int row = top; row < top + PLAYER_H; ++row)
+        sim_write(w, x, row, AIR);
+    assert(session_input(s, 1, (Input){.radius = 1, .op = TOGGLE_FLIGHT, .action = 2}));
+    assert(session_seal(s) && player->spawned && !player->burning && !player->flying);
+    assert(player->x / SUBCELL == x && player->y / SUBCELL == top);
+    assert(!damage->data[2] && !damage->data[3]);
+    session_close(s);
+    game_close(&game);
+}
+
 int main(void) {
     Game client = {0};
     assert(game_load("tests/hits", GAME_CLIENT, &client));
@@ -108,6 +147,7 @@ int main(void) {
     physics(s, 3);
     physics(s, 4);
     demo_kick(s);
+    demo_respawn(s);
     free(s);
     return 0;
 }

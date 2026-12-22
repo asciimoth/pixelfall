@@ -1140,7 +1140,8 @@ Only `game.spawn` returns a value among these commands.
 
 The host controls both what counts as a hit and what happens on a hit. All
 sources and handlers start empty. There is no engine health counter. For a
-working HUD and blood effect, see the [default demo](demos/default/damage.lua).
+damage HUD, blood effect and respawn countdown, see the
+[default demo](demos/default/damage.lua).
 
 This example uses one byte of script state per player so hit points survive
 checkpoints. It assumes a clear spawn area and rounds fractional damage up.

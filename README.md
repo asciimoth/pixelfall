@@ -276,12 +276,17 @@ Press **F** to toggle free flight. Use **WASD** to fly and release the keys to
 hover, even underwater. Rock, wood and sand still block movement.
 
 The default demo's [Lua damage rules](demos/default/damage.lua) enable hits,
-chip props and track **DMG** up to 65,535. Each player keeps their total until
-they leave the room. A kick, a regular arrow hit, a hard landing or a hit from a
-fast foreground prop adds one point. You can fall from one and a half times your
-jump height without taking damage. Water cushions harder landings if you're at
-least three cells deep. Pressing a prop against a surface is safe. A fast throw
-or a kick can chip a prop where it hits and even split it apart.
+chip props and show the damage you've taken as **DMG**. A kick, a regular arrow
+hit, a hard landing or a hit from a fast foreground prop adds one point. You can
+fall from one and a half times your jump height without taking damage. Water
+cushions harder landings if you're at least three cells deep. Pressing a prop
+against a surface is safe. A fast throw or a kick can chip a prop where it hits
+and even split it apart.
+
+When your damage exceeds 100, your character dies and your screen shows a
+three-second countdown. You respawn with **DMG 0** in the starting tank or above
+it if the way is blocked. Pressing **R** while alive returns you to the tank and
+keeps your damage total.
 
 Touch fire or embers and you'll keep burning until you touch water or blood.
 While burning, you take one point of damage per tick and have a 1-in-50 chance

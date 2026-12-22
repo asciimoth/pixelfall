@@ -281,10 +281,14 @@ overrides only for scripted instances. Chains with only native carving avoid
 Lua calls and table allocation. Each custom blast or fire response can run once
 per affected pixel. Explicit editing brushes bypass damage rules.
 
-The [default game](../demos/default/damage.lua) stores one saturating 16-bit
-counter per slot in its public replica. Lua chooses which hits launch a blood
-drop. The particle queue counts each successful launch as added mass and an
-airborne unit. Other games can omit both effects.
+The [default game](../demos/default/damage.lua) stores two bytes per slot in
+its public replica, one for damage capped at 101 and one for ticks until
+respawn. A total above 100 marks the character for removal at the next tick.
+The host spawns a fresh character at the starting tank after 180 ticks and
+clears the damage total. It waits for space if the tank is obstructed. The
+local HUD uses the replica to show the countdown. Lua also chooses which hits
+launch a blood drop. The particle queue counts each successful launch as
+added mass and an airborne unit.
 
 At the final rounded pose, contact with a flame or ember sets the player's
 burning flag. Water or blood clears it even during simultaneous heat contact.

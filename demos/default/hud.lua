@@ -62,6 +62,8 @@ local function metrics_layout(f)
 end
 
 function game.on_preview(f, fx)
+  f.respawn_seconds = damage.respawn_seconds(f.slot)
+  if f.respawn_seconds then return end
   -- Use the same bounds for previews, drawing and the next poll's hit tests.
   if f.station or (f.waiting and f.verified == 0) then
     s.map = nil
@@ -120,6 +122,18 @@ local function header(f, ui, player)
   end
 end
 
+local function death_screen(f, ui, seconds)
+  local height = f.top + f.height + f.bottom
+  local x, y = floor(f.width / 2), floor(height / 2)
+  local status = seconds > 0 and "RESPAWNING IN " .. seconds or "WAITING FOR CLEAR SPAWN"
+  ui.rect(0, 0, f.width, height, 0x10162c)
+  ui.rect(x - 108, y - 31, 216, 62, 0x201522)
+  ui.rect(x - 108, y - 31, 216, 62, 0xb05160, true)
+  ui.text(x - 32, y - 15, "YOU DIED", 0xff8264)
+  ui.text(x - #status * 4, y + 6, status, light)
+  ui.pointer(true)
+end
+
 function game.on_draw(f, ui)
   if f.connecting then
     local x, y = floor(f.width / 2), floor((f.top + f.height + f.bottom) / 2)
@@ -127,6 +141,10 @@ function game.on_draw(f, ui)
     ui.text(x - #game.name*4, y-19, game.name:upper(), 0x72ffdf)
     ui.text(x-84, y, "CONNECTING TO HOST...", light)
     ui.text(x-32, y+19, "ESC EXIT", light)
+    return
+  end
+  if f.respawn_seconds then
+    death_screen(f, ui, f.respawn_seconds)
     return
   end
   palette.layout(s, f)

@@ -31,20 +31,25 @@ function game.on_world(seed)
 
   -- Place a character on first input. R takes it back to the tank.
   local start_x = {303, 331, 317, 289, 345}
-  function game.on_tick()
-    damage.sync()
-    for _, p in ipairs(game.players()) do
-      if p.input and (not p.x or p.input.op == "custom") then
-        local x, y = start_x[p.slot + 1], layout.surface + 113
-        -- Look above any new obstruction in the tank.
-        for top = y, y - 64, -1 do
-          if game.player_fits(x, top) then
-            game.place_player(p.slot, x, top)
-            break
-          end
+  local function spawn(slot, respawning)
+    local x, y = start_x[slot + 1], layout.surface + 113
+    -- Respawning can use the open air above a blocked tank.
+    local min_y = respawning and layout.surface - 64 or y - 64
+    for top = y, min_y, -1 do
+      local fits = game.player_fits(x, top)
+      if fits then
+        game.place_player(slot, x, top)
+        return true
+      elseif fits == nil then
+        for _, left in ipairs({x, x + 5}) do
+          game.chunk_request(left, top)
+          game.chunk_request(left, top + 9)
         end
       end
     end
+  end
+  function game.on_tick()
+    damage.tick(spawn)
   end
 
   local props = require("props")
