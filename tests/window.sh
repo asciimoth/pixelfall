@@ -118,7 +118,7 @@ host_dy=$room_dy
 # Give the joining viewer only the local Lua modules. The sky, player robe
 # and all other images must come from the host.
 mkdir -p build/window-client
-cp "$demo"/{init,hud,controls,palette,cursors,tools}.lua build/window-client/
+cp "$demo"/{init,damage,hud,controls,palette,cursors,tools}.lua build/window-client/
 "$1" build/window-client >build/join.log 2>&1 &
 peer=$!
 joined=$(demo_window "$peer" client)
@@ -424,7 +424,7 @@ fi
 # then cut it while hovering. The map should still follow the player.
 log=build/scroll.log
 mkdir -p build/scroll
-cp "$demo"/{hud,controls,palette,cursors,tools}.lua build/scroll/
+cp "$demo"/{damage,hud,controls,palette,cursors,tools}.lua build/scroll/
 cat >build/scroll/init.lua <<'LUA'
 game.name = "Westward"
 game.seed = 57017

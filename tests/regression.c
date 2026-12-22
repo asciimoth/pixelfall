@@ -60,17 +60,17 @@ static void compare(const Snapshot *v, const World *w, Snapshot *scratch) {
 }
 
 int main(void) {
-    // Rules revision 75. Compare every tick so a transient change cannot disappear
+    // Rules revision 76. Compare every tick so a transient change cannot disappear
     // before the final frame, even if recording and playback change together.
     static const uint64_t expected[] = {
-        0xccf65e4a49475d5b, 0xb76b90fb5f2d40e5, 0xab8826eb343a8e16, 0xf439ea1cc7fb30ba,
-        0x41e521694aaeae00, 0x0822f906aedb2a0d, 0x3833659b09ebd86e, 0x3f7bc2c963727838,
-        0x1d38c72c69b5af28, 0x7c26a6941f791ed2, 0x1b867085040758a2, 0x14f3fd4458466564,
-        0xefc033df06757cbc, 0xbf84cd2023153402, 0x7617f1fdba5ddd42, 0x39b3d52f4b887313,
-        0xa1e935903e63615c, 0xa0403a14b12d40ec, 0x6af5f20cb0312518, 0xa739e0314f8aa3bc,
-        0x868e91da44776a9d, 0xe6e74720d5e138d8, 0xc03e499d8aaac0c0, 0xecaa9b111ed432f3,
-        0xb73b6afccbbffd3e, 0x38ab90eec1b41bdf, 0xef7ef034af68cd17, 0xbb0e9cbffddd28bc,
-        0xe4cc7be62e374c0e, 0x013e51f6b2f4cb5c, 0xb834af0da9043464, 0xf730106008c7b279,
+        0x9137d3cca7980a0e, 0x151039f7c541ff3d, 0xda937ce79591b9ad, 0x78bf57d8642d4994,
+        0x9272a050bf893a26, 0x636a8b9936d731cc, 0x8e8013ea85139a6d, 0x71c4c477128ac62e,
+        0x9ce21994922861cd, 0x5c2ec23f3915c657, 0x67473960b373f058, 0x77770e715125fe14,
+        0xba2602500950e3f7, 0x807870bd46490ac7, 0x4026884c135595ea, 0x29f521bab033c7bd,
+        0xc12173d550b1c736, 0x0efd6f5e54595272, 0x0db88df5cb66d17d, 0x82042a7aa10a9e67,
+        0x3bfbab911b10b080, 0xe417a00eb7ef09db, 0x71229ee1623934b4, 0x4057e90fabd755bf,
+        0xd75a5eaf1c2bfeb6, 0x78661a7372aaa7db, 0xdae02ffc91a12e8c, 0x32c48c0808770ffc,
+        0x4c52ced7889a0284, 0x6ca1c0ef26804938, 0x363266a23934649c, 0xcff66d622f0b3bc2,
     };
     enum { TICKS = sizeof expected / sizeof *expected };
     Session *live = malloc(sizeof *live);
@@ -99,6 +99,8 @@ int main(void) {
         }
         if (tick == 3)
             assert(rigid_stats(reference).bodies == 2);
+        if (tick == 12)
+            assert(!reference->transfers.ejected); // No bleeding policy in this fixture.
         if (tick == 8)
             assert(sim_at(reference, 2800, 20) == AIR);
         if (tick >= 10)

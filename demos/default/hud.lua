@@ -1,3 +1,4 @@
+local damage = require("damage")
 local s = require("controls")
 local cursors = require("cursors")
 local palette = require("palette")
@@ -111,7 +112,7 @@ local function header(f, ui, player)
                  player.swimming and "SWIM" or "AIR"
     ui.text(x - 72, 6, "P" .. (f.slot + 1) .. " " .. pose, player.color)
     ui.text(x, 6, label, ink or light)
-    ui.text(damage_x, 6, "DMG " .. player.damage, player.burning and 0xff8264 or muted)
+    ui.text(damage_x, 6, "DMG " .. damage.shown(player.slot), player.burning and 0xff8264 or muted)
   end
   if hints then
     ui.text(f.width - 104, 6, f.waiting and "WAITING..." or

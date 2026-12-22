@@ -60,6 +60,8 @@ static PropRect ink_bounds(const Snapshot *view, PropRect area, uint8_t ink) {
 
 static void player_hit(bool burning) {
     World *w = room(30, 50, false);
+    DemoHits events;
+    demo_track_damage(w, &events);
     w->players[1] = w->players[0];
     w->players[1].x = 72 * SUBCELL;
     Input in = shot(140, 55, burning), idle = {0};
@@ -89,10 +91,11 @@ static void player_hit(bool burning) {
         step(peer, idle);
         assert(peer->digest == w->digest);
         if (tick < 4)
-            assert(!w->players[1].damage);
+            assert(!events.players[1]);
     }
-    assert(!w->players[0].damage && w->players[1].damage == 1);
-    assert(w->players[1].burning == burning && rigid_stats(w).airborne == (burning ? 0 : 1));
+    assert(!events.players[0] && events.players[1] == (burning ? 2u : 1u));
+    assert(events.player_kinds[DAMAGE_ARROW] == 1 && events.player_kinds[DAMAGE_BURN] == burning);
+    assert(w->players[1].burning == burning && !rigid_stats(w).airborne);
     PieceInfo arrow;
     assert(rigid_piece(w, 0, &arrow) && arrow.background && !arrow.anchored && arrow.tmp);
     session_capture(w, view, NULL, &pending);
@@ -101,9 +104,8 @@ static void player_hit(bool burning) {
     assert(rigid_marked(view->overlay.background, 68, 55));
     step(w, idle);
     step(peer, idle);
-    assert(peer->digest == w->digest && w->players[1].damage == (burning ? 2 : 1));
-    if (burning)
-        assert(!rigid_stats(w).airborne);
+    assert(peer->digest == w->digest && events.players[1] == (burning ? 3u : 1u));
+    assert(!rigid_stats(w).airborne);
     free(link);
     free(view);
     close_room(peer);
@@ -112,6 +114,7 @@ static void player_hit(bool burning) {
 
 static void prop_hit(bool burning) {
     World *w = room(30, 50, false);
+    demo_damage(w);
     assert(rigid_spawn(w, (Input){45, 55, SPAWN_BOX(4), 4, 1, BACKGROUND_PROP}));
     assert(rigid_spawn(w, (Input){62, 55, SPAWN_BOX(4), 4, 2, 0}));
     step(w, shot(140, 55, burning));

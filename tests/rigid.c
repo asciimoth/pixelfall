@@ -12,6 +12,7 @@
 static World *seeded(uint64_t seed) {
     World *w = calloc(1, sizeof *w);
     assert(w && sim_resume_assets(w, seed, 0, (Activity){0}, demo_textures()) && rigid_open(w));
+    demo_damage(w);
     return w;
 }
 
@@ -1130,9 +1131,11 @@ static void continuation(void) {
     for (int pass = 0; pass < 3; ++pass) {
         if (pass == 1) {
             assert(rigid_restore(w, stack));
+            demo_damage(w);
             compare(rest, observe(w));
         } else if (pass == 2) {
             assert(saved && splash && rigid_restore(w, splash));
+            demo_damage(w);
             compare(trace[saved], observe(w));
         }
         for (int i = pass == 2 ? saved + 1 : 1; i <= CONTINUE + SPLASH; ++i) {

@@ -275,22 +275,23 @@ leave the active area.
 Press **F** to toggle free flight. Use **WASD** to fly and release the keys to
 hover, even underwater. Rock, wood and sand still block movement.
 
-**DMG** tracks damage up to 65,535. A kick, a regular arrow hit, a hard landing
-or a hit from a fast foreground prop adds one point. You can fall from one and a
-half times your jump height without taking damage. Water cushions harder
-landings if you're at least three cells deep. Pressing a prop against a surface
-is safe. A fast throw or a kick can chip a prop where it hits and even split it
-apart.
+The default demo's [Lua damage rules](demos/default/damage.lua) enable hits,
+chip props and track **DMG** up to 65,535. Each player keeps their total until
+they leave the room. A kick, a regular arrow hit, a hard landing or a hit from a
+fast foreground prop adds one point. You can fall from one and a half times your
+jump height without taking damage. Water cushions harder landings if you're at
+least three cells deep. Pressing a prop against a surface is safe. A fast throw
+or a kick can chip a prop where it hits and even split it apart.
 
 Touch fire or embers and you'll keep burning until you touch water or blood.
 While burning, you take one point of damage per tick and have a 1-in-50 chance
 each tick to ignite one pixel of wood, a foreground prop or oil you're touching.
 
-Kicks, regular arrows, hard landings and prop hits draw blood. Each point of
-impact damage sprays one drop. Blood flows and puts out fires like water. Red
-blood particles and blue water particles gradually mix by swapping places with
-their neighbors. Blood leaves red stains on rock, wood and foreground props.
-Stains move with props when you throw or cut them.
+For each point from a kick, regular arrow, hard landing or prop hit, the demo
+tries to spray a drop of blood from the hit cell. Blood flows and puts out fires
+like water. Red blood particles and blue water particles gradually mix by
+swapping places with their neighbors. Blood leaves red stains on rock, wood and
+foreground props. Stains move with props when you throw or cut them.
 
 The toolbar fits as many tools per page as the window allows. Click a tool to
 select it. Use the **\<** and **>** arrows or scroll over it to browse more

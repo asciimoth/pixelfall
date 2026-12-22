@@ -188,6 +188,8 @@ static void occupied_boat(World *w) {
 // No damage or buried collision pixels, even with a partial subcell at the edge.
 static void teleport(World *w) {
     assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, true, demo_textures()));
+    DemoHits events;
+    demo_track_damage(w, &events);
     w->players[0] = hover(2520, SURFACE_Y + 306);
     w->players[1] = hover(1650, 975);
     w->players[1].x++;
@@ -203,7 +205,7 @@ static void teleport(World *w) {
         assert(sim_step(w, &f, false));
     }
     assert(w->players[0].y == (SURFACE_Y + 306 - PLAYER_H) * SUBCELL);
-    assert(w->players[0].grounded && !w->players[0].damage);
+    assert(w->players[0].grounded && !events.players[0]);
     assert(w->players[1].x == 1650 * SUBCELL + 1 && w->players[1].y == 975 * SUBCELL);
     assert(sim_at(w, 1649, 975) == ROCK && sim_at(w, 1657, 975) == ROCK);
     for (int y = 975; y < 975 + PLAYER_H; ++y)

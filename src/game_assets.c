@@ -331,9 +331,9 @@ void game_validate_fields(lua_State *L, int table, const char *const fields[]) {
 PropDef game_parse_prop(lua_State *L, int table,
                         const Texture *(*resolve_image)(lua_State *, int, void *), void *context) {
     static const char *const fields[] = {
-        "name",     "image", "mask",      "width",  "height", "pivot",    "anchor", "sample",
-        "layer",    "fuse",  "volume",    "liquid", "fill",   "material", "radius", "reach",
-        "collider", "spin",  "resistant", "speed",  "attach", "burning",  NULL};
+        "name",     "image", "mask",      "width",        "height", "pivot",    "anchor",  "sample",
+        "layer",    "fuse",  "volume",    "liquid",       "fill",   "material", "radius",  "reach",
+        "collider", "spin",  "resistant", "damage_group", "speed",  "attach",   "burning", NULL};
     game_validate_fields(L, table, fields);
     PropDef def = {0};
     lua_getfield(L, table, "image");
@@ -357,6 +357,7 @@ PropDef game_parse_prop(lua_State *L, int table,
     def.fill = field(L, table, "fill", 0, UINT8_MAX);
     def.circle = option(L, table, "collider", "mask", "circle");
     def.spin = flag(L, table, "spin", false);
+    def.damage_group = field(L, table, "damage_group", 0, UINT8_MAX);
     def.resistant = flag(L, table, "resistant", def.fuse != 0);
     def.material = option(L, table, "material", "wood", "rock") ? ROCK : WOOD;
     def.speed = field(L, table, "speed", 0, 16);
@@ -602,10 +603,11 @@ static uint64_t mask_digest(uint64_t h, const Texture *t) {
 
 uint64_t game_prop_hash(uint64_t h, const PropDef *p) {
     h = sim_mix(sim_mix(h, p->width), p->height);
-    const uint8_t fields[] = {
-        p->bottom, p->rooted, p->background, p->allow_background, p->circle, p->spin,
-        p->radius, p->reach,  p->resistant,  p->material,         p->fuse,   p->random_liquid,
-        p->liquid, p->fill,   p->speed,      p->attach,           p->burning};
+    const uint8_t fields[] = {p->bottom,        p->rooted,       p->background, p->allow_background,
+                              p->circle,        p->spin,         p->radius,     p->reach,
+                              p->resistant,     p->damage_group, p->material,   p->fuse,
+                              p->random_liquid, p->liquid,       p->fill,       p->speed,
+                              p->attach,        p->burning};
     for (size_t i = 0; i < sizeof fields; ++i)
         h = sim_mix(h, fields[i]);
     return mask_digest(sim_mix(h, p->volume), p->mask);

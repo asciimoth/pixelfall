@@ -125,11 +125,6 @@ bool player_faces_left(const Player *p, uint8_t controls) {
     return p->facing_left;
 }
 
-void player_damage(Player *p) {
-    if (p->damage < UINT16_MAX)
-        ++p->damage;
-}
-
 static uint8_t terrain(const void *context, int x, int y) {
     const World *w = context;
     return sim_at(w, x, y);
@@ -200,8 +195,6 @@ bool player_finish(Player *p, const World *w, int incoming_vy) {
     bool hard = p->grounded && incoming_vy >= PLAYER_HARD_LANDING && !p->swimming &&
                 depth < PLAYER_FLOAT / 2;
     p->swimming = !p->flying && !p->grounded && depth >= PLAYER_FLOAT / 2;
-    if (hard)
-        player_damage(p);
     return hard;
 }
 
@@ -231,7 +224,6 @@ int player_heat(World *w, int slot) {
         }
     if (!p->burning)
         return -1;
-    player_damage(p);
     return count && roll % IGNITION_ODDS == 0 ? fuel[(roll / IGNITION_ODDS) % count] : -1;
 }
 
@@ -265,9 +257,8 @@ bool player_encode(uint8_t *dst, size_t size, const Player *p) {
     frame_put(dst + 2, p->y, 2);
     frame_put(dst + 4, p->vx + PLAYER_MAX_SPEED, 2);
     frame_put(dst + 6, p->vy + PLAYER_MAX_SPEED, 2);
-    frame_put(dst + 8, p->damage, 2);
-    dst[10] = p->spawned | (p->grounded << 1) | (p->burning << 2) | (p->flying << 3) |
-              (p->swimming << 4) | (p->facing_left << 5);
+    dst[8] = p->spawned | (p->grounded << 1) | (p->burning << 2) | (p->flying << 3) |
+             (p->swimming << 4) | (p->facing_left << 5);
     return true;
 }
 
@@ -278,17 +269,16 @@ bool player_decode(Player *p, const uint8_t *src, size_t size) {
                    .y = frame_get(src + 2, 2),
                    .vx = (int)frame_get(src + 4, 2) - PLAYER_MAX_SPEED,
                    .vy = (int)frame_get(src + 6, 2) - PLAYER_MAX_SPEED,
-                   .damage = frame_get(src + 8, 2),
-                   .spawned = src[10] & 1,
-                   .grounded = src[10] & 2,
-                   .burning = src[10] & 4,
-                   .flying = src[10] & 8,
-                   .swimming = src[10] & 16,
-                   .facing_left = src[10] & 32};
+                   .spawned = src[8] & 1,
+                   .grounded = src[8] & 2,
+                   .burning = src[8] & 4,
+                   .flying = src[8] & 8,
+                   .swimming = src[8] & 16,
+                   .facing_left = src[8] & 32};
     if (next.x > (ROOM_W - PLAYER_W) * SUBCELL || next.y > (ROOM_H - PLAYER_H) * SUBCELL ||
-        next.vx > PLAYER_MAX_SPEED || next.vy > PLAYER_MAX_SPEED || src[10] > 63 ||
+        next.vx > PLAYER_MAX_SPEED || next.vy > PLAYER_MAX_SPEED || src[8] > 63 ||
         (next.swimming && (next.grounded || next.flying)) ||
-        (!next.spawned && (next.x || next.y || next.vx || next.vy || next.damage || src[10])))
+        (!next.spawned && (next.x || next.y || next.vx || next.vy || src[8])))
         return false;
     *p = next;
     return true;
@@ -297,5 +287,5 @@ bool player_decode(Player *p, const uint8_t *src, size_t size) {
 uint64_t player_hash(uint64_t hash, const Player *p) {
     uint8_t bytes[PLAYER_BYTES];
     player_encode(bytes, sizeof bytes, p);
-    return sim_mix(sim_mix(hash, frame_get(bytes, 8)), frame_get(bytes + 8, PLAYER_BYTES - 8));
+    return sim_mix(sim_mix(hash, frame_get(bytes, 8)), bytes[8]);
 }

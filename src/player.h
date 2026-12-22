@@ -4,7 +4,7 @@
 #include "sim.h"
 
 enum {
-    PLAYER_BYTES = 11,
+    PLAYER_BYTES = 9,
     PLAYER_RADIUS = 2 * SUBCELL + SUBCELL / 4, // Rounded box corner radius in subcells
     PLAYER_SPEED = 24,                         // Subcells per tick
     PLAYER_ACCELERATION = 12,
@@ -16,8 +16,6 @@ enum {
     PLAYER_FLOAT = 6 * SUBCELL
 };
 
-// Add one point, saturating at the limit.
-void player_damage(Player *player);
 // Does the spawned player's rounded body overlap this in-bounds cell?
 bool player_covers(const Player *player, int x, int y);
 // Borrow the first player overlapping this in-bounds cell, or NULL.
@@ -40,9 +38,9 @@ typedef struct {
 } PlayerMotion;
 // support_vx is the horizontal speed underfoot in subcells per tick.
 PlayerMotion player_control(Player *player, const World *world, Input input, int support_vx);
-// After the solve, sample immersion. Return true for a damaging landing.
+// After the solve, sample immersion. Return true for a hard landing.
 bool player_finish(Player *player, const World *world, int incoming_vy);
-// Resolve burning and heat damage for an active player. Return the row-major
+// Resolve burning and fire spread for an active player. Return the row-major
 // cell to ignite after all players sample their contacts, or -1 for none.
 int player_heat(World *world, int slot);
 // Predict only the local pose. Treat confirmed terrain and foreground props as fixed.

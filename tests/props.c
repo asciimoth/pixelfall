@@ -24,6 +24,7 @@ static void verify_replay(Session *host, FILE *file) {
     assert(session_finish(file));
     rewind(file);
     assert(demo_replay(replay, file));
+    replay->world.damage = host->world.damage;
     bool done = false;
     while (!done)
         assert(session_load(replay, file, &done));
@@ -202,6 +203,7 @@ static void grab_players(Session *host, TestStream *peer) {
 static void kick_replay(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
     demo_session(host, ROOM_SEED);
+    demo_damage(&host->world);
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     step(host, peer, file,

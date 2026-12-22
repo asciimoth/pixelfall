@@ -1316,7 +1316,6 @@ static void push_players(lua_State *L, ViewDraw *d) {
         lua_createtable(L, 0, 16);
         game_local_number(L, "slot", i);
         game_local_number(L, "color", players[i]);
-        game_local_number(L, "damage", p->damage);
         game_local_flag(L, "flying", p->flying);
         game_local_flag(L, "grounded", p->grounded);
         game_local_flag(L, "swimming", p->swimming);

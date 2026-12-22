@@ -27,7 +27,7 @@ enum Message {
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
 enum {
-    PROTOCOL = 42,
+    PROTOCOL = 43,
     VIEW_WINDOW = 3,
     HELLO_HEADER = 20,
     WINDOW_PREFIX = 10,

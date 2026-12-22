@@ -77,16 +77,10 @@ void particle_blast(World *w, Particles *p, int cx, int cy, int reach, uint64_t 
         }
 }
 
-bool particle_bleed(World *w, Particles *p, int slot) {
-    const Player *player = &w->players[slot];
-    uint64_t sample = seed_event(w->seeds.bleed, w->tick, slot);
-    int side = sample >> 63 ? 1 : -1;
-    Drop drop = {.x = player->x / SUBCELL + (side > 0 ? PLAYER_W - 1 : 0),
-                 .y = player->y / SUBCELL + 2 + (int)((sample >> 56) & 3),
-                 .vx = side * (1 + (int)((sample >> 52) % 3)),
-                 .vy = -1 - (int)((sample >> 48) & 3),
-                 .material = BLOOD};
-    if (!enqueue(w, p, drop))
+bool particle_spawn(World *w, Particles *p, Drop launch) {
+    if ((unsigned)launch.x >= ROOM_W || (unsigned)launch.y >= ROOM_H || launch.vx < -8 ||
+        launch.vx > 8 || launch.vy < -8 || launch.vy > 8 ||
+        (launch.material != GRAIN && !sim_is_liquid(launch.material)) || !enqueue(w, p, launch))
         return false;
     ++w->transfers.added;
     return true;

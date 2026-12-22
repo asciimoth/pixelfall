@@ -61,6 +61,7 @@ typedef struct {
 enum { SCRIPT_BYTES = 65536, WORLD_COMMANDS = 256 };
 typedef struct {
     RigidEvents events;
+    DamageSink damage; // Borrow the host policy across grid rearrangement.
     // Client inputs live through recording. Outputs expire at the next seal.
     MessageQueue incoming[PLAYERS];
     Messages outgoing[PLAYERS], to_map;
@@ -91,6 +92,8 @@ typedef struct Session {
     // Optional deterministic host commands, emitted once before stepping the grids.
     bool (*script)(void *context, struct Session *session, World *const grids[], int count,
                    RigidStore *cold, Frame *frame, CharacterEdit edits[PLAYERS]);
+    // Commit script bytes only after all grids and their damage callbacks succeed.
+    void (*script_commit)(void *context);
     unsigned members; // Lobby slots, including spectators, independent of sample timeout.
     void *script_context;
     ScriptState *script_state;

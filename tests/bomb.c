@@ -35,6 +35,7 @@ static void step(World *w) {
 
 static void rolling(void) {
     World *w = room();
+    demo_damage(w);
     Input bomb = {120, 30, SPAWN_BOMB, DEFAULT_RADIUS, 1, 0};
     PropShape shape = demo_shape(bomb);
     const Texture *mask = texture_get(w->textures, demo_id(TEXTURE_BOMB));
@@ -58,6 +59,7 @@ static void rolling(void) {
     World *peer = checkpoint_decode(bytes, size, w->seeds.game, w->tick, true, w->textures);
     free(bytes);
     assert(peer);
+    demo_damage(peer);
     while (w->tick < BOMB_TICKS) {
         assert(piece(w, 0).pixels == start.pixels);
         step(w);
@@ -73,6 +75,7 @@ static void rolling(void) {
 // Hold the bomb against a wall so the precise crater boundary is known.
 static void blast(void) {
     World *w = room();
+    demo_damage(w);
     enum { X = 100, Y = 122 };
     for (int y = Y - 5; y <= Y + 5; ++y) {
         sim_write(w, X - 6, y, ROCK);
@@ -116,8 +119,17 @@ static void blast(void) {
     assert(w->transfers.ejected == 4 && rigid_stats(w).airborne == 4);
     uint64_t digest = w->digest;
     assert(rigid_restore(w, save));
+    DemoHits events;
+    demo_track_damage(w, &events);
     step(w);
     assert(w->digest == digest);
+    // Every occupied pixel in the box and resistant shell reports exactly once.
+    assert(events.prop_kinds[DAMAGE_BLAST] == 36 + shell);
+    assert(rigid_restore(w, save));
+    step(w);
+    // Without a damage policy the bomb still clears terrain and pushes the intact box.
+    assert(sim_at(w, X, Y - DEFAULT_BLAST_RADIUS) == AIR);
+    assert(rigid_stats(w).bodies == 4 && piece(w, 0).pixels == 36 && piece(w, 0).vy < 0);
     free(save);
     release(w);
 }
@@ -241,6 +253,8 @@ static void sink(uint8_t top, uint8_t bottom) {
 
 static void players(void) {
     World *w = room();
+    DemoHits events;
+    demo_track_damage(w, &events);
     // Pin the center and leave the other players on solid ground, in flight
     // and in a pool outside the crater.
     for (int y = 116; y < 128; ++y) {
@@ -271,7 +285,7 @@ static void players(void) {
     assert(!p[3].vx && !p[3].vy && p[3].grounded);
     assert(p[4].vx < p[0].vx && p[4].vy < p[0].vy);
     for (int i = 0; i < PLAYERS; ++i)
-        assert(!p[i].damage);
+        assert(!events.players[i]);
     release(w);
 }
 

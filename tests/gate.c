@@ -38,7 +38,7 @@ static Observation observe(const Session *s) {
         const Player *p = &view->players[i];
         assert(player_encode(o.players[i], PLAYER_BYTES, p));
         assert(p->spawned && p->grounded && !p->vy && p->y == (SURFACE_Y + 113) * SUBCELL);
-        assert(!p->burning && !p->damage);
+        assert(!p->burning);
     }
     return o;
 }
@@ -60,6 +60,8 @@ int main(void) {
     assert(demo_room(host, ROOM_SEED, false, ON_DEMAND, true));
     assert(demo_room(peer, ROOM_SEED, false, ON_DEMAND, true));
     assert(session_header(host, file, true));
+    DemoHits events;
+    demo_track_damage(&host->world, &events);
     int release = 0, peak = 0;
     for (int t = 1; t <= TICKS; ++t) {
         for (int i = 0; i < PLAYERS; ++i) {
@@ -78,6 +80,8 @@ int main(void) {
             peak = t;
         assert(cell(&host->world, 320, 123) == WOOD);
     }
+    for (int i = 0; i < PLAYERS; ++i)
+        assert(!events.players[i]);
     assert(session_finish(file));
     printf("Gate: exposed (%d,%d) tick 2, water (%d,%d) tick %d, peak %d tick %d, "
            "%d embers left at tick %d\n",
@@ -88,6 +92,7 @@ int main(void) {
     assert(peak == 161 && trace[peak].water == 5782 && trace[TICKS].embers == 168);
     rewind(file);
     assert(demo_replay(peer, file));
+    demo_damage(&peer->world);
     bool done;
     for (int t = 1; t <= TICKS; ++t) {
         assert(session_load(peer, file, &done) && !done);

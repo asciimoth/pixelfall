@@ -553,8 +553,10 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
     if (!map_receive(worlds, f->count, through, poll, sleep_arrival, f))
         return false;
     if (s->script_state)
-        for (int i = 0; i < f->count; ++i)
+        for (int i = 0; i < f->count; ++i) {
             rigid_bind_events(worlds[i], &s->script_state->events);
+            worlds[i]->damage = s->script_state->damage;
+        }
     // Project the same pre-step poses into every overlapping grid. A player
     // can see across a cut even when the next player is many columns away.
     Footprint neighbors[PLAYERS] = {0};

@@ -102,6 +102,7 @@ bool session_init_assets(Session *s, uint64_t seed, bool headless, LoadMode mode
     s->regions = NULL;
     s->members = 1;
     s->script = NULL;
+    s->script_commit = NULL;
     s->script_context = NULL;
     s->script_state = NULL;
     if (!sim_init_assets(&s->world, seed, mode, hash_state, textures))
@@ -282,7 +283,7 @@ void session_depart(Session *s, int slot) {
     }
 }
 
-static bool advance(Session *s, Frame *frame, uint64_t map_tick, bool poll) {
+static bool simulate(Session *s, Frame *frame, uint64_t map_tick, bool poll) {
     if (s->regions)
         return regions_step(s, frame, false);
     if (s->frontier)
@@ -301,6 +302,14 @@ static bool advance(Session *s, Frame *frame, uint64_t map_tick, bool poll) {
             sim_place_player(world, i, player, edit.position);
     }
     return sim_step(world, frame, false);
+}
+
+static bool advance(Session *s, Frame *frame, uint64_t map_tick, bool poll) {
+    if (!simulate(s, frame, map_tick, poll))
+        return false;
+    if (s->script_commit)
+        s->script_commit(s->script_context);
+    return true;
 }
 
 enum { RECORD_BYTES = 1 + FRAME_BYTES + 8 };

@@ -5,9 +5,11 @@
 #include <assert.h>
 #include <stdlib.h>
 
-static World *empty(void) {
+static World *empty(DemoHits *events) {
     World *w = calloc(1, sizeof *w);
     assert(w && sim_restore(w, 87, 0));
+    if (events)
+        demo_track_damage(w, events);
     return w;
 }
 
@@ -20,35 +22,114 @@ static void step(World *w) {
     assert(sim_step(w, &(Frame){.tick = w->tick + 1}, false));
 }
 
+// Mechanics run even when the corresponding sources have no subscribers.
+static void disabled(void) {
+    World *w = empty(NULL);
+    assert(!w->damage.emit && !w->damage.players && !w->damage.props);
+    w->players[0] = (Player){.spawned = true, .flying = true, .x = 50 * SUBCELL, .y = 50 * SUBCELL};
+    w->players[1] = w->players[0];
+    w->players[1].x = 65 * SUBCELL;
+    assert(rigid_open(w) && rigid_add(w, 58, 53, 6, 6, 0, 0));
+    assert(sim_step(w, &(Frame){1, {{.op = KICK, .radius = 1, .action = 1}}}, false));
+    PieceInfo box;
+    assert(rigid_piece(w, 0, &box) && box.vx > 0 && box.pixels == 36);
+    DemoHits events;
+    demo_track_damage(w, &events);
+    w->damage.props = 0;
+    w->damage.players = 1u << DAMAGE_BURN;
+    w->players[0].burning = true;
+    step(w);
+    assert(w->players[1].vx > 0 && !events.players[1]);
+    assert(events.players[0] == 1 && events.player_kinds[DAMAGE_BURN] == 1);
+    assert(rigid_piece(w, 0, &box) && box.pixels == 36 && !events.prop_kinds[DAMAGE_IMPACT]);
+    assert(!w->transfers.ejected && !w->transfers.removed);
+    release(w);
+}
+
+static void manual(void) {
+    DemoHits events;
+    World *w = empty(&events);
+    w->damage.props = 0;
+    assert(rigid_open(w) && rigid_add(w, 60, 60, 4, 4, 0, 0));
+    sim_begin_edits(w);
+    DamageEvent hit = {.kind = DAMAGE_MANUAL,
+                       .name = "chip",
+                       .tick = 1,
+                       .amount = 1,
+                       .slot = -1,
+                       .piece = 1,
+                       .source_slot = -1,
+                       .x = 60 + 1024,
+                       .y = 60};
+    // A distant point would alias the first pixel if the inverse transform overflowed.
+    assert(rigid_damage(w, hit, true));
+    assert(events.prop_kinds[DAMAGE_MANUAL] == 1 && rigid_at(w, 60, 60) == WOOD);
+    hit.x = 60;
+    assert(rigid_damage(w, hit, true));
+    assert(events.prop_kinds[DAMAGE_MANUAL] == 2 && rigid_at(w, 60, 60) == AIR);
+    step(w);
+    PieceInfo box;
+    assert(rigid_piece(w, 0, &box) && box.pixels == 15 && w->transfers.removed == 1);
+    sim_begin_edits(w);
+    PropDef prop = {.width = 4, .height = 4};
+    assert(rigid_spawn_prop(w, &prop, 100, 100, 123));
+    hit.instance = 123;
+    assert(rigid_damage(w, hit, false) && w->transfers.removed == 1);
+    assert(rigid_destroy_prop(w, 123) && w->transfers.removed == 16);
+    release(w);
+}
+
+static void fire_expiry(void) {
+    for (int enabled = 0; enabled <= 1; ++enabled) {
+        DemoHits events;
+        World *w = empty(&events);
+        if (!enabled)
+            w->damage.props = 0;
+        int y = ROOM_H - 1;
+        assert(rigid_open(w) && rigid_add(w, 40, y, 4, 1, 0, 0));
+        for (int x = 40; x < 44; ++x)
+            rigid_edit(w, x, y, IGNITE);
+        for (int i = FIRE; i <= NEW_FIRE; ++i)
+            step(w);
+        assert(events.prop_kinds[DAMAGE_BURN] == 4u * enabled);
+        assert(w->transfers.converted == (enabled ? 0u : 4u));
+        assert(rigid_at(w, 40, y) == (enabled ? AIR : WOOD));
+        release(w);
+    }
+}
+
 static void burning(uint8_t liquid) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     Player *p = &w->players[0];
     *p = (Player){.spawned = true, .x = 60 * SUBCELL, .y = 50 * SUBCELL, .flying = true};
     // A flame across a gap misses. Touching a side starts a lasting burn.
     sim_write(w, 58, 55, NEW_FIRE);
     step(w);
-    assert(!p->burning && !p->damage);
+    assert(!p->burning && !events.players[0]);
     sim_write(w, 58, 55, AIR);
     sim_write(w, 59, 55, NEW_FIRE);
     step(w);
-    assert(p->burning && p->damage == 1 && !w->transfers.ejected);
+    assert(p->burning && events.players[0] == 1 && !w->transfers.ejected);
     sim_write(w, 59, 55, AIR);
     step(w);
-    assert(p->burning && p->damage == 2 && !rigid_stats(w).airborne && !w->active);
+    assert(events.player_kinds[DAMAGE_BURN] == 2);
+    assert(p->burning && events.players[0] == 2 && !rigid_stats(w).airborne && !w->active);
 
     // Even one wet cell at the feet overrides an ember at the head.
     sim_write(w, 62, 50, EMBER);
     sim_write(w, 62, 59, liquid);
     step(w);
-    assert(sim_at(w, 62, 60) == liquid && !p->burning && p->damage == 2);
+    assert(sim_at(w, 62, 60) == liquid && !p->burning && events.players[0] == 2);
     sim_write(w, 62, 50, AIR);
     step(w);
-    assert(!p->burning && p->damage == 2);
+    assert(!p->burning && events.players[0] == 2);
     release(w);
 }
 
 static void spread(uint8_t fuel, bool prop) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     int y = ROOM_H - 1;
     if (prop)
         assert(rigid_open(w) && rigid_add(w, 60, y, PLAYER_W, 1, 0, 0));
@@ -66,11 +147,11 @@ static void spread(uint8_t fuel, bool prop) {
     p->burning = true;
     sim_write(w, 58, y - 4, WOOD);
     // With this seed the first successful roll is on tick 2.
-    const int ignition_tick = 2;
-    for (int t = 1; t <= ignition_tick; ++t) {
+    const unsigned ignition_tick = 2;
+    for (unsigned t = 1; t <= ignition_tick; ++t) {
         step(w);
-        assert(p->burning && p->damage == t && !w->transfers.ejected);
-        assert(!other->burning && !other->damage);
+        assert(p->burning && events.players[0] == t && !w->transfers.ejected);
+        assert(!other->burning && !events.players[1]);
         assert(sim_at(w, 58, y - 4) == WOOD && w->transfers.converted == (t == ignition_tick));
         if (prop)
             assert(rigid_stats(w).burning == (t == ignition_tick));
@@ -79,13 +160,14 @@ static void spread(uint8_t fuel, bool prop) {
     }
     if (fuel == WOOD) {
         step(w);
-        assert(other->burning && other->damage == 1 && !w->transfers.ejected);
+        assert(other->burning && events.players[1] == 1 && !w->transfers.ejected);
     }
     release(w);
 }
 
 static void landings(void) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     Player *p = &w->players[0];
     int floor = ROOM_H - PLAYER_H;
     *p = (Player){.spawned = true, .y = floor * SUBCELL};
@@ -97,26 +179,28 @@ static void landings(void) {
             height = floor * SUBCELL - p->y;
         step(w);
     }
-    assert(p->grounded && !p->damage);
+    assert(p->grounded && !events.players[0]);
 
     // Drop from rest at one and a half measured jumps, then two jumps.
     assert(height > 0);
     p->y = floor * SUBCELL - (3 * height + 1) / 2;
     for (int i = 0; i < 30; ++i)
         step(w);
-    assert(p->grounded && !p->damage);
+    assert(p->grounded && !events.players[0]);
     p->y = floor * SUBCELL - 2 * height;
-    for (int i = 0; i < 30 && !p->damage; ++i)
+    for (int i = 0; i < 30 && !events.players[0]; ++i)
         step(w);
-    assert(p->grounded && p->damage == 1 && w->transfers.ejected == 1);
+    assert(p->grounded && events.players[0] == 1 && !w->transfers.ejected);
+    assert(events.player_kinds[DAMAGE_FALL] == 1);
     step(w);
-    assert(p->damage == 1 && !w->transfers.ejected);
+    assert(events.players[0] == 1 && !w->transfers.ejected);
     release(w);
 }
 
 static void splashdown(void) {
     for (int depth = 2; depth <= 3; ++depth) {
-        World *w = empty();
+        DemoHits events;
+        World *w = empty(&events);
         for (int y = ROOM_H - depth; y < ROOM_H; ++y)
             for (int x = 0; x < ROOM_W; ++x)
                 sim_write(w, x, y, WATER);
@@ -125,13 +209,14 @@ static void splashdown(void) {
             .spawned = true, .y = (ROOM_H - PLAYER_H - 4) * SUBCELL, .vy = PLAYER_FALL_SPEED};
         step(w);
         step(w);
-        assert(p->grounded && p->damage == (depth == 2));
+        assert(p->grounded && events.players[0] == (depth == 2));
         release(w);
     }
 }
 
 static void land_on_prop(void) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     assert(rigid_open(w) && rigid_add(w, 40, ROOM_H - 4, 12, 4, 0, 0));
     Player *p = &w->players[0];
     int floor = ROOM_H - 4 - PLAYER_H;
@@ -139,89 +224,89 @@ static void land_on_prop(void) {
     for (int i = 0; i < 30; ++i)
         step(w);
     PieceInfo piece;
-    assert(p->grounded && !p->damage);
+    assert(p->grounded && !events.players[0]);
     assert(rigid_piece(w, 0, &piece) && piece.pixels == 48);
     p->y = (floor - 65) * SUBCELL;
     for (int i = 0; i < 45; ++i)
         step(w);
-    assert(p->damage == 1 && p->grounded);
+    assert(events.players[0] == 1 && p->grounded);
     assert(rigid_piece(w, 0, &piece) && piece.pixels == 47);
     release(w);
 
     // A hard landing destroys the only support under the rounded feet.
-    w = empty();
+    w = empty(&events);
     assert(rigid_open(w) && rigid_add(w, 80, ROOM_H - 1, 1, 1, 0, 0));
     w->players[0] = (Player){
         .spawned = true, .x = 77 * SUBCELL, .y = (ROOM_H - 11) * SUBCELL, .vy = PLAYER_FALL_SPEED};
     step(w);
     assert(!rigid_stats(w).bodies && w->transfers.removed == 1);
-    assert(!w->players[0].grounded && w->players[0].damage == 1);
+    assert(!w->players[0].grounded && events.players[0] == 1);
     release(w);
 }
 
 static void falling_together(void) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     // Both bodies are fast, but the player barely catches up with the box.
     assert(rigid_open(w) && rigid_add(w, 40, 50, 12, 4, 20, 0));
     Player *p = &w->players[0];
     *p = (Player){.spawned = true, .x = 43 * SUBCELL, .y = 40 * SUBCELL, .vy = PLAYER_FALL_SPEED};
     step(w);
-    assert(p->grounded && !p->damage && !w->transfers.removed);
+    assert(p->grounded && !events.players[0] && !w->transfers.removed);
     release(w);
 }
 
 static void kicks(void) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     Player *a = &w->players[0], *b = &w->players[1];
     *a = (Player){.spawned = true, .x = 50 * SUBCELL, .y = 60 * SUBCELL, .flying = true};
     *b = *a;
     b->x = 63 * SUBCELL;
     Input kick = {.op = KICK, .radius = 1, .action = 1};
     assert(sim_step(w, &(Frame){1, {kick}}, false));
-    assert(!a->damage && !b->damage);
+    assert(!events.players[0] && !events.players[1]);
     b->x -= SUBCELL;
     for (int y = 60; y < 70; ++y)
         sim_write(w, 58, y, ROCK);
     assert(sim_step(w, &(Frame){2, {kick}}, false));
-    assert(!a->damage && !b->damage);
+    assert(!events.players[0] && !events.players[1]);
     sim_write(w, 58, 66, AIR);
     Input left = kick;
     left.controls = WALK_LEFT;
     assert(sim_step(w, &(Frame){3, {kick, left}}, false));
-    assert(a->damage == 1 && b->damage == 1 && w->transfers.ejected == 2);
+    assert(events.players[0] == 1 && events.players[1] == 1 && !w->transfers.ejected);
     assert(a->vx < 0 && b->vx > 0 && a->vy < 0 && b->vy < 0);
     RigidSave *save = rigid_save(w);
     assert(save);
     for (int tick = 0; tick < 4; ++tick)
         step(w);
     assert(a->x < 40 * SUBCELL && b->x > 72 * SUBCELL);
-    assert(a->damage == 1 && b->damage == 1);
+    assert(events.players[0] == 1 && events.players[1] == 1);
     uint64_t digest = w->digest;
     assert(rigid_restore(w, save));
     free(save);
+    demo_damage(w);
+    w->damage.context = &events;
     for (int tick = 0; tick < 4; ++tick)
         step(w);
     assert(w->digest == digest);
 
-    // Heat and a kick in the same tick both hurt, but only the kick draws blood.
-    *a = (Player){
-        .spawned = true, .x = 50 * SUBCELL, .y = 60 * SUBCELL, .flying = true, .damage = 1};
+    // Heat and a kick in the same tick are independent events.
+    *a = (Player){.spawned = true, .x = 50 * SUBCELL, .y = 60 * SUBCELL, .flying = true};
     *b = *a;
     b->x = 62 * SUBCELL;
     sim_write(w, 72, 64, EMBER);
     assert(sim_step(w, &(Frame){8, {kick}}, false));
-    assert(a->damage == 1 && b->burning && b->damage == 3 && w->transfers.ejected == 1);
-    *b = *a;
-    b->x = 62 * SUBCELL;
-    b->damage = UINT16_MAX - 1;
-    assert(sim_step(w, &(Frame){9, {kick}}, false));
-    assert(b->damage == UINT16_MAX && w->transfers.ejected == 1);
+    assert(events.players[0] == 1 && b->burning && events.players[1] == 3 && !w->transfers.ejected);
+    assert(events.player_kinds[DAMAGE_KICK] == 3 && events.player_kinds[DAMAGE_BURN] == 1);
     release(w);
 }
 
 // The target flies through a bystander and lands safely on level ground.
 static void kick_through(int side) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     Player *p = w->players;
     for (int i = 0; i < 3; ++i)
         p[i] = (Player){.spawned = true,
@@ -240,30 +325,32 @@ static void kick_through(int side) {
         step(w);
     assert(side * (p[1].x - start) > 100 * SUBCELL);
     assert(p[2].x == bystander && !p[2].vx);
-    assert(!p[0].damage && p[1].damage == 1 && !p[2].damage);
+    assert(!events.players[0] && events.players[1] == 1 && !events.players[2]);
     assert(p[0].grounded && p[1].grounded && p[2].grounded);
     release(w);
 }
 
 static void kick_overlap(void) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     Player *a = &w->players[0], *b = &w->players[1];
     *a = (Player){.spawned = true, .x = 50 * SUBCELL, .y = 60 * SUBCELL, .flying = true};
     *b = *a;
     b->x -= 1;
     Input kick = {.op = KICK, .radius = 1, .action = 1};
     assert(sim_step(w, &(Frame){1, {kick}}, false));
-    assert(!b->damage && b->x == a->x - 1);
+    assert(!events.players[1] && b->x == a->x - 1);
     b->x = a->x;
     ++kick.action;
     assert(sim_step(w, &(Frame){2, {kick}}, false));
-    assert(!a->damage && !a->vx && b->damage == 1 && b->vx > 0);
+    assert(!events.players[0] && !a->vx && events.players[1] == 1 && b->vx > 0);
     release(w);
 }
 
 // Miss one row beyond the vertical limit, then hit at the limit while moving.
 static void kick_height(int offset) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     Player *a = &w->players[0], *b = &w->players[1];
     *a = (Player){.spawned = true, .x = 50 * SUBCELL, .y = 60 * SUBCELL, .flying = true};
     *b = *a;
@@ -271,35 +358,44 @@ static void kick_height(int offset) {
     b->y += (offset + (offset < 0 ? -1 : 1)) * SUBCELL;
     Input kick = {.op = KICK, .radius = 1, .action = 1, .controls = WALK_RIGHT};
     assert(sim_step(w, &(Frame){1, {kick}}, false));
-    assert(!b->damage);
+    assert(!events.players[1]);
     b->y = a->y + offset * SUBCELL;
     ++kick.action;
     assert(sim_step(w, &(Frame){2, {kick}}, false));
-    assert(b->damage == 1 && b->vx > 0 && b->vy < 0);
+    assert(events.players[1] == 1 && b->vx > 0 && b->vy < 0);
     release(w);
 }
 
-static void kicked_box(void) {
-    World *w = empty();
+static void kicked_box(bool player_impact, bool prop_impact) {
+    DemoHits events;
+    World *w = empty(&events);
     w->players[0] = (Player){.spawned = true, .flying = true, .x = 50 * SUBCELL, .y = 50 * SUBCELL};
     w->players[1] = w->players[0];
     w->players[1].x = 65 * SUBCELL;
     assert(rigid_open(w) && rigid_add(w, 58, 53, 6, 6, 0, 0));
     assert(sim_step(w, &(Frame){1, {{.op = KICK, .radius = 1, .action = 1}}}, false));
     PieceInfo box;
+    assert(events.prop_kinds[DAMAGE_KICK] == 1);
     // The first chip is the kick and the second is the impact beyond kick range.
     assert(rigid_piece(w, 0, &box) && box.pixels == 35 && w->transfers.removed == 1);
+    w->damage.players = player_impact ? 1u << DAMAGE_IMPACT : 0;
+    w->damage.props = prop_impact ? 1u << DAMAGE_IMPACT : 0;
     step(w);
-    assert(rigid_piece(w, 0, &box) && box.pixels == 34 && w->transfers.removed == 1);
+    assert(rigid_piece(w, 0, &box) && box.pixels == 35u - prop_impact);
+    assert(w->transfers.removed == prop_impact);
+    assert(events.prop_kinds[DAMAGE_IMPACT] == prop_impact);
+    assert(events.player_kinds[DAMAGE_IMPACT] == player_impact);
     assert(w->players[1].x > 65 * SUBCELL && w->players[1].vx > 0 && box.vx < 10);
-    assert(!w->players[0].damage && w->players[1].damage == 1 && w->transfers.ejected == 1);
+    assert(!events.players[0] && events.players[1] == player_impact && !w->transfers.ejected);
+    w->damage.players = w->damage.props = 0;
     step(w);
     assert(!w->transfers.removed && !w->transfers.ejected);
     release(w);
 }
 
 static void falling_prop(int speed) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     Player *p = &w->players[0];
     *p = (Player){.spawned = true, .x = 60 * SUBCELL, .y = 50 * SUBCELL, .flying = true};
     assert(rigid_open(w) && rigid_add(w, 60, 45, 6, 4, speed, 0));
@@ -311,16 +407,18 @@ static void falling_prop(int speed) {
     assert(rigid_piece(w, 0, &piece) && piece.vy < speed);
     assert(p->y > 50 * SUBCELL && p->vy > 0);
     unsigned hits = speed >= 12;
-    assert(p->damage == hits && w->transfers.ejected == hits);
+    assert(events.players[0] == hits && !w->transfers.ejected);
     assert(piece.pixels == 24 - hits && w->transfers.removed == hits);
     RigidSave *save = rigid_save(w);
     assert(save);
     for (int i = 0; i < 8; ++i)
         step(w);
-    assert(p->damage == hits);
+    assert(events.players[0] == hits);
     uint64_t digest = w->digest;
     assert(rigid_restore(w, save));
     free(save);
+    demo_damage(w);
+    w->damage.context = &events;
     for (int i = 0; i < 8; ++i)
         step(w);
     assert(w->digest == digest);
@@ -330,17 +428,18 @@ static void falling_prop(int speed) {
 // A rising player can cross the incoming prop's starting position within
 // one tick. A falling player can also be overtaken by the same prop.
 static void moving_target(int vy) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     Player *p = w->players;
     *p = (Player){.spawned = true, .x = 60 * SUBCELL, .y = 50 * SUBCELL, .vy = vy};
     assert(rigid_open(w) && rigid_add(w, 60, 45, 6, 4, 80, 0));
     step(w);
     PieceInfo beam;
     assert(rigid_piece(w, 0, &beam) && beam.y + 2 < (float)p->y / SUBCELL);
-    assert(p->vy > vy && p->damage == 1 && w->transfers.ejected == 1);
+    assert(p->vy > vy && events.players[0] == 1 && !w->transfers.ejected);
     assert(beam.pixels == 23 && w->transfers.removed == 1);
     step(w);
-    assert(p->damage == 1 && !w->transfers.removed);
+    assert(events.players[0] == 1 && !w->transfers.removed);
     release(w);
 }
 
@@ -348,7 +447,8 @@ static void short_sweep(void) {
     // The ledge stops the beam just after it clips the player's head.
     // Both speeds cover about two cells, but only the fast beam hurts.
     for (int speed = 5; speed <= 20; speed += 15) {
-        World *w = empty();
+        DemoHits events;
+        World *w = empty(&events);
         for (int x = 66; x < 128; ++x)
             sim_write(w, x, 51, ROCK);
         assert(rigid_open(w) && rigid_add(w, 60, 45, 16, 4, speed, 0));
@@ -356,32 +456,34 @@ static void short_sweep(void) {
             (Player){.spawned = true, .flying = true, .x = 60 * SUBCELL, .y = 50 * SUBCELL};
         step(w);
         step(w);
-        assert(w->players[0].y > 50 * SUBCELL && w->players[0].damage == (speed == 20));
+        assert(w->players[0].y > 50 * SUBCELL && events.players[0] == (speed == 20));
         release(w);
     }
 }
 
 static void rotating_tip(void) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     // The center barely moves, but the descending tip exceeds the threshold.
     assert(rigid_open(w) && rigid_add(w, 32, 40, 64, 4, 0, 10));
     w->players[0] = (Player){.spawned = true, .flying = true, .x = 88 * SUBCELL, .y = 46 * SUBCELL};
     step(w);
     step(w);
-    assert(w->players[0].damage == 1 && w->transfers.removed == 1);
+    assert(events.players[0] == 1 && w->transfers.removed == 1);
     release(w);
 }
 
 static void wide_beam(void) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     assert(rigid_open(w) && rigid_add(w, 50, 20, 32, 4, 20, 0));
     for (int i = 0; i < 2; ++i)
         w->players[i] = (Player){
             .spawned = true, .flying = true, .x = (50 + 20 * i) * SUBCELL, .y = 26 * SUBCELL};
     step(w);
     step(w);
-    assert(w->players[0].damage == 1 && w->players[1].damage == 1);
-    assert(w->transfers.removed == 2 && w->transfers.ejected == 2);
+    assert(events.players[0] == 1 && events.players[1] == 1);
+    assert(w->transfers.removed == 2 && !w->transfers.ejected);
     assert(w->players[0].vy > 0 && w->players[1].vy > 0);
     step(w);
     assert(!w->transfers.removed && !w->transfers.ejected);
@@ -389,7 +491,8 @@ static void wide_beam(void) {
 }
 
 static void drop(bool background) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     w->players[0] =
         (Player){.spawned = true, .x = 60 * SUBCELL, .y = 140 * SUBCELL, .flying = true};
     w->textures = demo_textures();
@@ -403,12 +506,13 @@ static void drop(bool background) {
         assert(p.y > 150 && w->players[0].y == 140 * SUBCELL);
     else
         assert(w->players[0].y > 140 * SUBCELL);
-    assert(w->players[0].damage == !background && p.pixels == (background ? 36u : 35u));
+    assert(events.players[0] == !background && p.pixels == (background ? 36u : 35u));
     release(w);
 }
 
 static void press_or_throw(int gap, Operation op, bool hit) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     assert(rigid_open(w) && rigid_add(w, 40, 41, 9, 9, 0, 0));
     assert(sim_step(w, &(Frame){1, {{44, 45, GRAB, 1, 1, 0}}}, false));
     assert(rigid_grip(w, 0).id);
@@ -429,7 +533,8 @@ static void press_or_throw(int gap, Operation op, bool hit) {
 }
 
 static void throw_at_player(int gap, bool hit) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     assert(rigid_open(w) && rigid_add(w, 40, 41, 9, 9, 0, 0));
     assert(sim_step(w, &(Frame){1, {{44, 45, GRAB, 1, 1, 0}}}, false));
     Player *p = &w->players[1];
@@ -438,13 +543,14 @@ static void throw_at_player(int gap, bool hit) {
     assert(sim_step(w, &(Frame){2, {{44, 110, TOSS, 1, 2, 0}}}, false));
     for (int i = 0; i < 10 && !p->vy; ++i)
         step(w);
-    assert(p->vy > 0 && p->damage == hit && w->transfers.removed == hit);
-    assert(w->transfers.ejected == hit);
+    assert(p->vy > 0 && events.players[1] == hit && w->transfers.removed == hit);
+    assert(!w->transfers.ejected);
     release(w);
 }
 
 static void collision(void) {
-    World *w = empty();
+    DemoHits events;
+    World *w = empty(&events);
     assert(rigid_open(w));
     assert(rigid_add(w, 40, ROOM_H - 6, 6, 6, 0, 0));
     assert(rigid_add(w, 40, ROOM_H - 12, 6, 6, 20, 0));
@@ -468,6 +574,9 @@ static void collision(void) {
 }
 
 int main(void) {
+    disabled();
+    manual();
+    fire_expiry();
     burning(WATER);
     burning(BLOOD);
     spread(WOOD, false);
@@ -483,7 +592,10 @@ int main(void) {
     kick_overlap();
     kick_height(1 - PLAYER_H);
     kick_height(PLAYER_H + 2);
-    kicked_box();
+    kicked_box(true, true);
+    kicked_box(true, false);
+    kicked_box(false, true);
+    kicked_box(false, false);
     falling_prop(8);
     falling_prop(12);
     falling_prop(80);

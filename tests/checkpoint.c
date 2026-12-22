@@ -35,6 +35,8 @@ static void join_room(const Session *host, Session *peer) {
            session_view(peer, UINT64_MAX)->frame.tick == peer->verified);
     assert(session_join(peer, data, size));
     free(data);
+    if (host->world.damage.emit)
+        demo_damage(&peer->world);
     assert(peer->world.digest == host->world.digest && peer->start == host->world.tick);
     const Snapshot *a = session_view(host, UINT64_MAX), *b = session_view(peer, UINT64_MAX);
     assert(!memcmp(a->cells, b->cells, CELLS));
@@ -247,7 +249,8 @@ static void cropped_art(Session *host, Session *peer) {
     World *w = &host->world;
     for (int x = 300; x < 340; ++x)
         sim_write(w, x, 40, ROCK);
-    assert(rigid_open(w) && rigid_add(w, 310, 32, 8, 8, 0, 0));
+    PropDef box = {.width = 8, .height = 8, .damage_group = UINT8_MAX};
+    assert(rigid_spawn_prop(w, &box, 314, 36, 77));
     assert(rigid_add(w, 330, 32, 8, 8, 0, 0));
     assert(rigid_set_texture(w, 1, demo_id(TEXTURE_GRAIN)));
     assert(rigid_set_texture(w, 2, demo_id(TEXTURE_GRAIN)));
@@ -287,6 +290,12 @@ static void cropped_art(Session *host, Session *peer) {
     assert(!snapshot_ink(view, 313, 38) && !snapshot_ink(view, 314, 35));
     PieceInfo piece;
     assert(rigid_piece(w, 0, &piece) && piece.id == 1 && piece.pixels == 4 * 7 - 1);
+    // All fragments retain the group across a checkpoint. Only the larger one keeps the instance.
+    assert(rigid_piece(&peer->world, 0, &piece) && piece.damage_group == UINT8_MAX &&
+           piece.instance == 77);
+    assert(rigid_piece(&peer->world, 1, &piece) && !piece.damage_group && !piece.instance);
+    assert(rigid_piece(&peer->world, 2, &piece) && piece.damage_group == UINT8_MAX &&
+           !piece.instance);
     // Removing the last painted pixels frees both override planes.
     rigid_edit(w, 311, 33, ERASE);
     rigid_edit(w, 315, 38, ERASE);
@@ -372,7 +381,7 @@ static void body_mapping(const World *source) {
 
     // After fracture there are two body records and no airborne particles.
     // A duplicated reference must not give two pieces the same solver body.
-    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 51 };
+    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 52 };
     assert(size > FIRST_PIECE + 2 * HEADER);
     assert(frame_get(data, 4) == 2 && !frame_get(data + 8, 4));
     a = data + FIRST_PIECE;
@@ -535,6 +544,7 @@ static void burning_overlap(Session *host, Session *peer) {
         sim_write(w, x, 80, ROCK);
         sim_write(w, x, 79, WOOD);
     }
+    demo_damage(w);
     assert(rigid_add(w, 50, 59, 32, 1, 0, 6));
     for (int x = 50; x < 82; ++x)
         rigid_edit(w, x, 59, IGNITE);
@@ -545,6 +555,7 @@ static void burning_overlap(Session *host, Session *peer) {
     RigidSave *save = rigid_save(w);
     assert(save && rigid_restore(w, save));
     free(save);
+    demo_damage(w);
     for (int i = 0; i < 60; ++i)
         advance(host, peer);
     session_close(host);
@@ -580,6 +591,12 @@ static void held_beam(Session *host, Session *peer) {
     session_close(host);
 }
 
+// An explicit reaction puts a particle in flight at the checkpoint boundary.
+static bool launch_drop(void *context, World *w, const DamageEvent *event, bool *carve) {
+    return demo_hit(context, w, event, carve) &&
+           (event->kind != DAMAGE_FALL || rigid_particle(w, BLOOD, 205, 220, 1, -1));
+}
+
 // Join on the first tick of player damage in a room without props.
 static void first_drop(Session *host, Session *peer) {
     demo_session(host, ROOM_SEED);
@@ -592,10 +609,14 @@ static void first_drop(Session *host, Session *peer) {
         sim_write(w, x, 226, ROCK);
     w->players[0] =
         (Player){.spawned = true, .x = 200 * SUBCELL, .y = 216 * SUBCELL, .vy = PLAYER_FALL_SPEED};
+    DemoHits events;
+    demo_track_damage(w, &events);
+    w->damage.emit = launch_drop;
     // Land in a dying flame. The landing supplies the only drop.
     sim_write(w, 202, 220, FIRE + 1);
     assert(session_seal(host));
-    assert(w->players[0].burning && w->players[0].damage == 2);
+    assert(w->players[0].burning && events.players[0] == 2);
+    assert(events.player_kinds[DAMAGE_BURN] == 1 && events.player_kinds[DAMAGE_FALL] == 1);
     assert(w->transfers.ejected == 1 && w->transfers.added == 1);
     join_room(host, peer);
     assert(peer->world.players[0].burning);
@@ -626,11 +647,13 @@ static void impacts(Session *host, Session *peer) {
         sim_write(w, x, 120, ROCK);
     w->players[0] = (Player){.spawned = true, .flying = true, .x = 60 * SUBCELL, .y = 60 * SUBCELL};
     assert(rigid_open(w) && rigid_add(w, 60, 45, 6, 6, 20, 0));
-    assert(session_seal(host) && !w->players[0].damage);
+    DemoHits events;
+    demo_track_damage(w, &events);
+    assert(session_seal(host) && !events.players[0]);
     join_room(host, peer);
     advance(host, peer);
     advance(host, peer);
-    assert(w->players[0].damage == 1 && w->transfers.ejected == 1 && w->transfers.removed == 1);
+    assert(events.players[0] == 1 && !w->transfers.ejected && w->transfers.removed == 1);
     join_room(host, peer);
     for (int i = 0; i < 60; ++i) {
         advance(host, peer);
@@ -643,7 +666,7 @@ static void impacts(Session *host, Session *peer) {
     for (int i = 0; i < 60; ++i)
         advance(host, peer);
     advance(host, peer);
-    assert(w->players[0].damage == 1 && rigid_piece(w, 0, &box) && box.pixels == 34);
+    assert(events.players[0] == 1 && rigid_piece(w, 0, &box) && box.pixels == 34);
     session_close(peer);
     session_close(host);
 }
@@ -672,6 +695,8 @@ static void breaking_beam(Session *host, Session *peer) {
     demo_session(host, ROOM_SEED);
     demo_session(peer, ROOM_SEED);
     assert(session_beam(host) && session_beam(peer));
+    demo_damage(&host->world);
+    demo_damage(&peer->world);
     for (int i = 1; i <= 12 * HZ; ++i) {
         assert(session_beam_demo(host));
         if (i == 1)

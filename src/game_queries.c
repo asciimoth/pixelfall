@@ -131,7 +131,6 @@ static void push_player(lua_State *L, const GameContext *c, int slot) {
         position(L, origin.x + p->x / (double)SUBCELL, origin.y + p->y / (double)SUBCELL);
         number(L, "vx", p->vx / (double)SUBCELL);
         number(L, "vy", p->vy / (double)SUBCELL);
-        number(L, "damage", p->damage);
         flag(L, "grounded", p->grounded);
         flag(L, "burning", p->burning);
         flag(L, "flying", p->flying);
@@ -381,6 +380,7 @@ static void add_piece(void *context, Origin o, const PieceInfo *p) {
     number(L, "cosine", p->cosine);
     number(L, "width", p->width);
     number(L, "height", p->height);
+    number(L, "damage_group", p->damage_group);
     number(L, "fuse", p->fuse);
     flag(L, "enabled", p->enabled);
     lua_pushstring(L, cell_name(p->material));

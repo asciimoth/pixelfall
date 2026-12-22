@@ -15,8 +15,9 @@ typedef struct {
     uint64_t next;
 } Particles;
 
-// Create one airborne blood unit for a damaged player slot. False leaves the queue unchanged.
-bool particle_bleed(World *w, Particles *p, int slot);
+// Create one sand or liquid unit in bounds with velocity in [-8, 8] per axis.
+// False leaves the queue unchanged.
+bool particle_spawn(World *w, Particles *p, Drop launch);
 // Transfer one in-bounds sand or liquid cell into the ordered queue.
 // Supply an in-bounds launch position and velocity in cells per tick
 // (up to 8 per axis). False leaves the cell in place.

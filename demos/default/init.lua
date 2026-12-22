@@ -1,6 +1,7 @@
 game.name = "Pixelfall"
 game.seed = 57017
 game.margins(20, 28)
+local damage = require("damage")
 require("hud")
 
 game.log("info", "Loaded")
@@ -8,12 +9,15 @@ game.log("info", "Loaded")
 function game.on_role(role)
   if role == "host" then
     require("assets")
+  else
+    game.on_view = damage.sync
   end
   game.log("info", "Role:", role)
   game.title = game.name .. " (" .. role .. ")"
 end
 
 function game.on_world(seed)
+  damage.setup(seed)
   game.presentation {
     spray_width = 13, spray_height = 11,
     parallax_x = 4, parallax_y = 2, flash_hold = 2,
@@ -28,6 +32,7 @@ function game.on_world(seed)
   -- Place a character on first input. R takes it back to the tank.
   local start_x = {303, 331, 317, 289, 345}
   function game.on_tick()
+    damage.sync()
     for _, p in ipairs(game.players()) do
       if p.input and (not p.x or p.input.op == "custom") then
         local x, y = start_x[p.slot + 1], layout.surface + 113

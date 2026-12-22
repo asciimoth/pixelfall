@@ -35,10 +35,8 @@ static void compare(const Session *host, const Session *other) {
     }
     const Snapshot *v = session_view(host, a->tick), *u = session_view(other, b->tick);
     assert(v->frame.tick == u->frame.tick && !memcmp(v->cells, u->cells, CELLS));
-    for (int i = 0; i < 2; ++i) {
-        assert(v->players[i].damage == u->players[i].damage);
+    for (int i = 0; i < 2; ++i)
         assert(v->players[i].burning == u->players[i].burning);
-    }
 }
 
 int main(void) {
@@ -62,6 +60,10 @@ int main(void) {
     assert(session_beam(reference));
     demo_place(&reference->world, 0);
     demo_place(&reference->world, 1);
+    DemoHits events;
+    demo_track_damage(w, &events);
+    demo_damage(&peer->world);
+    demo_damage(&reference->world);
     int units = mass(w), first = 0, gate = 0;
     unsigned ejected = 0, landed = 0, builds = 0;
     double build = 0, step = 0;
@@ -116,7 +118,7 @@ int main(void) {
             for (int x = 465; x < 600; ++x)
                 assert(sim_at(w, x, SURFACE_Y + 121) != WATER); // no spill through the tank floor
         assert(w->players[0].grounded && w->players[1].grounded);
-        assert(!w->players[0].damage && !w->players[1].damage);
+        assert(!events.players[0] && !events.players[1]);
         if (t == 225)
             assert(!a.airborne && m.landed == 1);
     }
@@ -135,6 +137,7 @@ int main(void) {
     assert(session_finish(file));
     rewind(file);
     assert(demo_replay(peer, file));
+    demo_damage(&peer->world);
     bool done;
     for (int t = 1; t <= TICKS; ++t) {
         assert(session_load(peer, file, &done) && !done);

@@ -105,7 +105,7 @@ static void freeze(Session *s, Session *peer, bool vertical) {
     sim_write(w, 2940, 20, FUSE);
     assert(rigid_open(w) && rigid_add(w, 2800, 30, 16, 8, 5, 1));
     rigid_edit(w, 2804, 32, IGNITE);
-    assert(rigid_bleed(w, 1));
+    assert(rigid_particle(w, BLOOD, 2800, 20, 1, -2));
     PieceInfo start, paused;
     assert(rigid_piece(w, 0, &start));
     RigidStats before = rigid_stats(w);

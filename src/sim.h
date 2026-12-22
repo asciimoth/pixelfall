@@ -135,10 +135,9 @@ typedef struct {
 enum { MIX_TILES = 6, STAIN_LIMIT = 32 };
 enum { SUBCELL = 16, PLAYER_W = 6, PLAYER_H = 10 };
 
-// Top left in sixteenths of a cell, positive down. Damage saturates at UINT16_MAX.
+// Top left in sixteenths of a cell, positive down.
 typedef struct {
     int x, y, vx, vy; // Velocity in subcells per tick.
-    uint16_t damage;
     bool spawned, grounded, burning, flying, swimming, facing_left;
 } Player;
 
@@ -173,9 +172,45 @@ typedef struct {
     unsigned added, converted, removed, ejected, landed, spills;
 } Transfers;
 
+typedef struct World World;
+typedef enum {
+    DAMAGE_KICK,
+    DAMAGE_FALL,
+    DAMAGE_ARROW,
+    DAMAGE_IMPACT,
+    DAMAGE_BURN,
+    DAMAGE_BLAST,
+    DAMAGE_MANUAL
+} DamageKind;
+
+// Borrowed for one synchronous call. Positions are grid cells relative to the
+// world origin. A slot of -1 denotes a prop. Zero piece/instance means absent.
+typedef struct {
+    DamageKind kind;
+    uint64_t tick;
+    int slot, x, y;
+    unsigned piece;
+    uint64_t instance;
+    uint8_t group;
+    int source_slot; // -1 when absent.
+    unsigned source_piece;
+    uint64_t source_instance;
+    bool burning;
+    const char *name; // Custom kind for manual events.
+    double amount;
+} DamageEvent;
+
+typedef struct {
+    unsigned players, props; // Built-in sources per target category, bit (1u << kind).
+    void *context;
+    // False stops the tick. Set carve to request removal of the hit prop pixel.
+    bool (*emit)(void *context, World *w, const DamageEvent *event, bool *carve);
+} DamageSink;
+
 // Heap allocate. Cells (including queued blasts), activity, players, seed and tick persist.
 // Rebuild derived caches with sim_resume after loading into a staging world.
-typedef struct {
+struct World {
+    DamageSink damage; // Borrowed host policy for this tick.
     Grid cells;
     Input previous[PLAYERS];    // Completed frame for brush continuity and checkpoints.
     struct RigidEvents *events; // Borrowed host queue during a tick.
@@ -216,7 +251,7 @@ typedef struct {
     ArtGrid wall; // Texture references or inline ink on solid terrain. Zero for plain cells.
     // Write before read. Initialization and checkpoint installation omit this trailing queue.
     int component[CELLS];
-} World;
+};
 
 _Static_assert(offsetof(World, wall) + sizeof(ArtGrid) == offsetof(World, component) &&
                    offsetof(World, component) + CELLS * sizeof(int) == sizeof(World),
@@ -272,7 +307,7 @@ uint8_t sim_at_for(const World *w, int x, int y, uint8_t material);
 void sim_write(World *w, int x, int y, uint8_t c);
 // Ignite grid wood or oil at an in-bounds cell.
 void sim_ignite_fuel(World *w, int x, int y);
-// Erase a blast crater in both layers and light sampled fuel along its rim.
+// Erase a terrain crater and light sampled fuel along its rim.
 // Call with an open solver before repairing the prop masks.
 void sim_crater(World *w, int x, int y, int radius);
 // Best-effort mark at a blood collision. Ignore out-of-room hits and excess contacts.

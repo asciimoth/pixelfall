@@ -25,7 +25,7 @@ static void motion(World *w) {
     Input left = {.radius = 1, .controls = WALK_LEFT};
     advance(w, left, 8);
     assert(w->rigid && !p->x && p->y == (64 - PLAYER_H) * SUBCELL && p->grounded && !p->vy);
-    assert(p->damage == 1);
+    assert(!rigid_stats(w).airborne);
     Input right = {.radius = 1, .controls = WALK_RIGHT};
     advance(w, right, 1);
     assert(p->vx > 0 && p->vx < PLAYER_SPEED);
@@ -47,15 +47,13 @@ static void motion(World *w) {
     advance(w, (Input){0}, 2);
     assert(p->y >= 45 * SUBCELL - 2 && p->vy >= 0 && !p->grounded);
 
-    *p = (Player){.spawned = true,
-                  .x = (ROOM_W - PLAYER_W) * SUBCELL,
-                  .y = (ROOM_H - PLAYER_H) * SUBCELL,
-                  .damage = UINT16_MAX - 1};
+    *p = (Player){
+        .spawned = true, .x = (ROOM_W - PLAYER_W) * SUBCELL, .y = (ROOM_H - PLAYER_H) * SUBCELL};
     sim_write(w, ROOM_W - 1, ROOM_H - 1, EMBER);
     for (int i = 0; i < 2; ++i) {
         advance(w, right, 1);
         assert(p->grounded && p->x == (ROOM_W - PLAYER_W) * SUBCELL);
-        assert(p->burning && p->damage == UINT16_MAX);
+        assert(p->burning);
         assert(!w->transfers.ejected);
     }
     rigid_close(w);
@@ -121,6 +119,8 @@ static void push(World *w) {
     assert(sim_restore(w, ROOM_SEED, 0) && rigid_open(w));
     assert(rigid_add(w, 62, 54, 10, 10, 0, 0));
     Input right = {.radius = 1, .controls = WALK_RIGHT};
+    DemoHits events;
+    demo_track_damage(w, &events);
     advance(w, right, 10);
     assert(a->x > b->x && a->x < b->x + PLAYER_W * SUBCELL && a->vx == PLAYER_SPEED);
     assert(b->x == 50 * SUBCELL && !b->vx);
@@ -129,7 +129,8 @@ static void push(World *w) {
     assert(rigid_piece(w, 0, &box) && box.x > 72 && box.x < 75);
     assert(b->x == 50 * SUBCELL && !b->vx);
     assert(a->x > 66 * SUBCELL && a->x < 69 * SUBCELL);
-    assert(a->grounded && b->grounded && !a->damage && !b->damage);
+    assert(a->grounded && b->grounded);
+    assert(!events.players[0] && !events.players[1]);
     rigid_close(w);
 }
 
@@ -206,13 +207,16 @@ static void dune(World *w) {
     *p = (Player){.spawned = true, .x = 41 * SUBCELL, .y = (76 - PLAYER_H) * SUBCELL};
     assert(sim_restore(w, ROOM_SEED, 0));
     Input right = {.radius = 1, .controls = WALK_RIGHT};
+    DemoHits events;
+    demo_track_damage(w, &events);
     advance(w, right, 20);
     assert(p->x >= 60 * SUBCELL && p->y <= (65 - PLAYER_H) * SUBCELL);
     advance(w, right, 12);
     advance(w, (Input){0}, 6);
-    assert(p->grounded && p->x >= 76 * SUBCELL && !p->damage);
+    assert(p->grounded && p->x >= 76 * SUBCELL);
     advance(w, (Input){.radius = 1, .controls = WALK_LEFT}, 36);
-    assert(p->x < 50 * SUBCELL && !p->damage);
+    assert(p->x < 50 * SUBCELL);
+    assert(!events.players[0]);
     rigid_close(w);
 }
 
@@ -256,6 +260,8 @@ static void ramp(World *w) {
     CELL(w, 89, 66) = ROCK;
     assert(sim_restore(w, ROOM_SEED, 0) && rigid_open(w));
     assert(rigid_add(w, 32, 54, 64, 4, 0, 0));
+    DemoHits events;
+    demo_track_damage(w, &events);
     advance(w, (Input){0}, 120);
     Player *p = &w->players[0];
     *p = (Player){.spawned = true, .x = 40 * SUBCELL, .y = 50 * SUBCELL};
@@ -265,7 +271,8 @@ static void ramp(World *w) {
     advance(w, (Input){.radius = 1, .controls = WALK_RIGHT}, 27);
     assert(p->x > 74 * SUBCELL && p->y <= start - 6 * SUBCELL);
     advance(w, (Input){.radius = 1, .controls = WALK_LEFT}, 27);
-    assert(p->x < 50 * SUBCELL && p->y > start - 2 * SUBCELL && !p->damage);
+    assert(p->x < 50 * SUBCELL && p->y > start - 2 * SUBCELL);
+    assert(!events.players[0]);
     rigid_close(w);
 }
 
@@ -428,6 +435,7 @@ static void kick_box(World *w, bool background, int side) {
     *p = (Player){.spawned = true, .x = 50 * SUBCELL, .y = (100 - PLAYER_H) * SUBCELL};
     assert(sim_restore(w, ROOM_SEED, 0));
     w->textures = demo_textures();
+    demo_damage(w);
     Input box = {side > 0 ? 65 : 44, 97, SPAWN_BOX(DEFAULT_RADIUS),
                  DEFAULT_RADIUS,     1,  background ? BACKGROUND_PROP : 0};
     assert(sim_step(w, &(Frame){1, {box}}, false));
@@ -533,17 +541,12 @@ static void kick_sand_slope(World *w) {
 static void snapshot(World *w) {
     Player *p = &w->players[0];
     uint8_t bytes[PLAYER_BYTES];
-    *p = (Player){.spawned = true,
-                  .x = 0x1234,
-                  .y = 0x0102,
-                  .vx = 100,
-                  .vy = -4,
-                  .damage = 513,
-                  .facing_left = true};
+    *p = (Player){
+        .spawned = true, .x = 0x1234, .y = 0x0102, .vx = 100, .vy = -4, .facing_left = true};
     assert(sim_restore(w, w->seeds.game, w->tick));
     uint64_t digest = w->digest;
     assert(player_encode(bytes, sizeof bytes, p));
-    assert(!memcmp(bytes, (uint8_t[]){52, 18, 2, 1, 186, 1, 82, 1, 1, 2, 33}, PLAYER_BYTES));
+    assert(!memcmp(bytes, (uint8_t[]){52, 18, 2, 1, 186, 1, 82, 1, 33}, PLAYER_BYTES));
     p->facing_left = false;
     assert(sim_restore(w, w->seeds.game, w->tick) && w->digest != digest);
     assert(player_decode(p, bytes, sizeof bytes) && p->facing_left);
@@ -551,14 +554,14 @@ static void snapshot(World *w) {
     assert(!player_decode(p, bytes, sizeof bytes - 1));
     p->vy = 0;
     p->flying = true;
-    assert(player_encode(bytes, sizeof bytes, p) && bytes[10] == 41);
+    assert(player_encode(bytes, sizeof bytes, p) && bytes[8] == 41);
     assert(player_decode(p, bytes, sizeof bytes) && p->flying && p->facing_left && !p->swimming);
-    bytes[10] = 17;
+    bytes[8] = 17;
     assert(player_decode(p, bytes, sizeof bytes) && !p->flying && p->swimming);
-    bytes[10] = 25; // Flight and buoyancy are mutually exclusive.
+    bytes[8] = 25; // Flight and buoyancy are mutually exclusive.
     assert(!player_decode(p, bytes, sizeof bytes));
-    bytes[10] = 1;
-    const int offsets[] = {1, 3, 5, 7, 10};
+    bytes[8] = 1;
+    const int offsets[] = {1, 3, 5, 7, 8};
     for (size_t i = 0; i < sizeof offsets / sizeof *offsets; ++i) {
         int offset = offsets[i];
         uint8_t saved = bytes[offset];
@@ -569,7 +572,7 @@ static void snapshot(World *w) {
     memset(bytes, 0, sizeof bytes);
     frame_put(bytes + 4, PLAYER_MAX_SPEED, 2);
     frame_put(bytes + 6, PLAYER_MAX_SPEED, 2);
-    bytes[10] = 32;
+    bytes[8] = 32;
     assert(!player_decode(p, bytes, sizeof bytes));
 }
 

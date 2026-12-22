@@ -227,7 +227,7 @@ static void moving_grid(World *w, Particles *expected) {
     for (int i = 0; i < 2; ++i) {
         w->players[i] =
             (Player){.spawned = true, .x = (80 + i * TILE) * SUBCELL, .y = 90 * SUBCELL};
-        assert(rigid_bleed(w, i));
+        assert(rigid_particle(w, BLOOD, 80 + i * TILE, 90, i + 1, -2));
     }
     assert(rigid_stats(w).airborne == 2 && rigid_unload(w, &store));
     assert(!w->rigid && store.drops);
@@ -238,7 +238,12 @@ static void moving_grid(World *w, Particles *expected) {
     for (int i = 0; i < 2; ++i) {
         w->players[i].x += TILE * SUBCELL;
         w->players[i].y -= TILE * SUBCELL;
-        assert(particle_bleed(w, expected, i));
+        assert(particle_spawn(w, expected,
+                              (Drop){.material = BLOOD,
+                                     .x = 80 + (i + 1) * TILE,
+                                     .y = 90 - TILE,
+                                     .vx = i + 1,
+                                     .vy = -2}));
         assert(rigid_reload(w, &store) && w->rigid);
         assert(rigid_stats(w).airborne == i + 1);
         assert(rigid_stats(w).particles == particle_digest(expected));

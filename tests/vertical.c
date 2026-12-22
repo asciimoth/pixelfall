@@ -43,6 +43,8 @@ int main(void) {
 
     // Fly from spawn while another player dives through the old floor and
     // a third descends the shaft. Replay follows the first participating slot.
+    DemoHits events;
+    demo_track_damage(&s->world, &events);
     Player *players = s->world.players;
     players[1] = (Player){.spawned = true, .x = 200 * SUBCELL, .y = (SURFACE_Y + 347) * SUBCELL};
     players[2] = (Player){
@@ -62,7 +64,7 @@ int main(void) {
             int top = session_follow(&client->state.players[i]).top;
             int y = v->players[i].y / SUBCELL;
             assert(top + VIEW_H / 2 == y + PLAYER_H / 2);
-            assert(!v->players[i].damage);
+            assert(!events.players[i]);
         }
     }
     const Snapshot *v = session_view(s, UINT64_MAX);

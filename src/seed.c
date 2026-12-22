@@ -43,7 +43,6 @@ GameSeeds seed_systems(uint64_t game) {
         .leak = seed_word(rigid, 5),
         .arrow = seed_word(rigid, 6),
         .eviction = seed_word(rigid, 7),
-        .bleed = seed_word(particles, 1),
         .splash = seed_word(particles, 2),
         .scatter = seed_word(particles, 3),
         .splatter = seed_word(art, 2),

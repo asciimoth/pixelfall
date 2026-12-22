@@ -55,6 +55,37 @@ static inline void demo_world(World *w, uint64_t seed) {
         abort();
 }
 
+// Opt in explicitly for physics fixtures which need carving or event counts.
+typedef struct {
+    unsigned players[PLAYERS];
+    unsigned player_kinds[DAMAGE_MANUAL + 1], prop_kinds[DAMAGE_MANUAL + 1];
+} DemoHits;
+
+static inline bool demo_hit(void *context, World *w, const DamageEvent *event, bool *carve) {
+    (void)w;
+    DemoHits *hits = context;
+    if (event->slot < 0) {
+        *carve = true;
+        if (hits)
+            ++hits->prop_kinds[event->kind];
+    } else if (hits) {
+        ++hits->players[event->slot];
+        ++hits->player_kinds[event->kind];
+    }
+    return true;
+}
+
+static inline void demo_damage(World *w) {
+    unsigned all = (1u << DAMAGE_MANUAL) - 1;
+    w->damage = (DamageSink){.players = all, .props = all, .emit = demo_hit};
+}
+
+static inline void demo_track_damage(World *w, DemoHits *hits) {
+    demo_damage(w);
+    *hits = (DemoHits){0};
+    w->damage.context = hits;
+}
+
 // Isolated simulation tests use fixed poses without sharing a gameplay VM
 // between the live, reference and replay sessions.
 static inline Origin demo_position(int slot) {

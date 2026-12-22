@@ -28,7 +28,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 75;
+    uint64_t hash = 76;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -181,6 +181,7 @@ bool sim_resume_assets(World *w, uint64_t seed, uint64_t tick, Activity activity
             return false;
     w->textures = textures;
     w->events = NULL;
+    w->damage = (DamageSink){0};
     w->placed = 0;
     w->edits_started = false;
     w->hash_state = true;
@@ -526,7 +527,7 @@ void sim_material(World *w, int x, int y, int radius, uint8_t material, bool cut
         rigid_cut(w, x, y, radius);
 }
 
-static void stamp(World *w, Input in, bool station) {
+static void stamp(World *w, Input in, bool station, bool edit_props) {
     int r = in.op == CUT ? MAX_RADIUS : in.radius;
     bool erase = in.op == CUT || in.op == ERASE;
     uint8_t material = paint[in.op];
@@ -538,7 +539,7 @@ static void stamp(World *w, Input in, bool station) {
             if (!inside(x, y) || sim_blocked(w, x, y) || a * a + b * b > r * r)
                 continue;
             uint8_t old = w->cells[sim_tile(x, y)][sim_index(x, y)];
-            if (w->rigid && rigid_at(w, x, y)) {
+            if (edit_props && w->rigid && rigid_at(w, x, y)) {
                 // Erase both layers. Liquid brushes pass through background wood,
                 // and an ignition in oil targets the oil in front of the prop.
                 if (erase) {
@@ -557,14 +558,14 @@ static void stamp(World *w, Input in, bool station) {
             else if (old == AIR || erase || (in.op == IGNITE && old == WOOD))
                 change(w, x, y, material);
         }
-    if (w->rigid && erase)
+    if (edit_props && w->rigid && erase)
         rigid_cut(w, in.x, in.y, r);
 }
 
 // Sample without replacement so even a small patch of fuel gets a spark.
 // Finish choosing targets before turning oil into next tick's fuses.
 void sim_crater(World *w, int cx, int cy, int radius) {
-    stamp(w, (Input){.op = ERASE, .x = cx, .y = cy, .radius = radius}, false);
+    stamp(w, (Input){.op = ERASE, .x = cx, .y = cy, .radius = radius}, false, false);
     enum { SPARKS = 8 };
     int rim = radius + BLAST_RIM;
     Origin targets[SPARKS];
@@ -612,7 +613,7 @@ static bool edit(World *w, Input in, int slot, bool external, bool station) {
         in.op = ERASE;
         in.radius = DIG_RADIUS;
     }
-    stamp(w, in, station);
+    stamp(w, in, station, true);
     return true;
 }
 
@@ -1399,11 +1400,9 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     if (!w->endless && w->activity.mode != RESIDENT &&
         (!map_submit(&w, 1, NULL, 0) || !map_receive(&w, 1, frame->tick, false, NULL, NULL)))
         return false;
-    uint16_t damage[PLAYERS];
     for (int i = 0; i < PLAYERS; ++i) {
         if (frame->slots[i].op == DESPAWN)
             sim_despawn(w, i);
-        damage[i] = w->players[i].damage;
     }
     ++w->tick;
     memset(&w->work, 0, sizeof w->work);
@@ -1470,11 +1469,19 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
         Player *player = &w->players[i];
         if (!player->spawned || sim_blocked(w, player->x / SUBCELL, player->y / SUBCELL))
             continue;
-        // Only physical hits draw blood, even if the player is also burning.
-        for (int point = damage[i]; point < player->damage; ++point)
-            if (!rigid_bleed(w, i))
-                return false;
         int pos = player_heat(w, i);
+        if (player->burning && (w->damage.players & (1u << DAMAGE_BURN))) {
+            DamageEvent event = {.kind = DAMAGE_BURN,
+                                 .tick = w->tick,
+                                 .amount = 1,
+                                 .slot = i,
+                                 .source_slot = -1,
+                                 .x = player->x / SUBCELL + PLAYER_W / 2,
+                                 .y = player->y / SUBCELL + PLAYER_H / 2};
+            bool carve = false;
+            if (!w->damage.emit(w->damage.context, w, &event, &carve))
+                return false;
+        }
         if (pos >= 0)
             ignitions[count++] = pos;
     }

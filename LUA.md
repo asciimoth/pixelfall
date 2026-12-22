@@ -82,6 +82,7 @@ Pixelfall logs the error.
 | [`game.on_client_message`][net-events]      | Host at the next tick          |
 | [`game.on_host_message`][net-events]        | Client on confirmed views      |
 | [`game.on_prop`](#gameplay-callbacks)       | Host after prop events         |
+| [Damage handlers](#damage-events)           | Host during simulation         |
 | [`game.on_tick(tick)`](#gameplay-callbacks) | Host before each tick          |
 | [`game.on_view(tick)`](#gameplay-callbacks) | Client on confirmed views      |
 | [`game.on_stop()`](#gameplay-callbacks)     | Host and client at shutdown    |
@@ -268,10 +269,10 @@ observers and connecting clients). Once connected, the frame also has the camera
 and grid geometry above and the following fields.
 
 - `players` is an array of five records indexed by slot + 1. Each has `slot`,
-  RGB `color`, `damage`, `flying`, `grounded`, `swimming` and `burning`. A
-  visible character has displayed top-left `x`, `y` and confirmed world cell
-  `world_x`, `world_y`. Optional `center_x` is the world X for position
-  indicators. Optional `grip_x`, `grip_y` locate a grip on screen.
+  RGB `color`, `flying`, `grounded`, `swimming` and `burning`. A visible
+  character has displayed top-left `x`, `y` and confirmed world cell `world_x`,
+  `world_y`. Optional `center_x` is the world X for position indicators.
+  Optional `grip_x`, `grip_y` locate a grip on screen.
 - A player's optional `input` holds the displayed frame's confirmed sample.
   Visible targets use world coordinates. `pending` is an array of local
   prediction samples. Their targets keep their original world coordinates, even
@@ -623,7 +624,9 @@ table with these optional fields. Unknown fields raise a Lua error.
 - `spin` — Boolean, default false. Apply a seeded initial angular velocity.
   Incompatible with a bottom anchor.
 - `resistant` — Boolean controlling damage resistance. Defaults to true with a
-  fuse and false otherwise.
+  fuse and false otherwise. It blocks carving and direct cuts.
+- `damage_group` — Integer from 0 (default, ungrouped) to 255 for shared
+  [damage rules](#damage-events). All fragments inherit the group.
 - `liquid` — `"water"`, `"blood"`, `"oil"` or `"random"` for a seeded choice.
   Supply exactly one of `volume` (1 to 65,535 cells) and `fill` (1 to 255 cells
   per occupied mask pixel). The bounding area times `fill` must fit in 65,535.
@@ -813,10 +816,11 @@ raise Lua errors. An uncaught error stops the session and discards the batch.
 ### Public state
 
 `game.replica()` returns the public binary string in live host and client
-callbacks. It starts empty. On the host, `game.replica(bytes)` replaces it with
-up to 4,096 bytes and returns nothing. Subsequent host callbacks see the pending
-value immediately. A failed callback discards the pending write. Invalid values,
-client writes and calls outside live callbacks raise errors.
+callbacks, including host damage handlers. It starts empty. On the host,
+`game.replica(bytes)` replaces it with up to 4,096 bytes and returns nothing.
+Subsequent host callbacks see the pending value immediately. A failed callback
+discards the pending write. Invalid values, client writes and calls outside live
+callbacks raise errors.
 
 Clients receive the latest value with the first view and on changes, before any
 callbacks for that view. Multiple writes can collapse into one update. Use this
@@ -943,10 +947,10 @@ to control unavailable slots raise errors.
 - `game.players()` returns all members in slot order, including spectators.
   `game.player(slot)` returns one member or `nil` for a vacant slot. Every
   member has `slot`. A spawned character known to this process also has top-left
-  world coordinates `x`, `y` in cells, `vx`, `vy` in cells per tick, cumulative
-  `damage` and booleans `grounded`, `burning`, `flying`, `swimming`,
-  `facing_left`. Positive Y points down. Missing position means the character is
-  absent or outside the client's view.
+  world coordinates `x`, `y` in cells, `vx`, `vy` in cells per tick and booleans
+  `grounded`, `burning`, `flying`, `swimming`, `facing_left`. Positive Y points
+  down. Missing position means the character is absent or outside the client's
+  view.
 - A member's optional `input` table has the fields accepted by `game.input`.
   Host reads see the current sealed sample including any Lua replacements.
   Client reads see only the confirmed sample fields sent for this view. A hidden
@@ -1001,11 +1005,11 @@ automatically.
 
 - `game.place_player(slot, x, y)` creates a character or moves the existing one.
   Use the top-left cell of its 6 × 10 body. Moving releases grips and clears
-  velocity, grounding and swimming. It preserves facing, flight, damage and
-  burning. The character can act and move during that tick. Placement activates
-  the area even without input. Send a sample such as `game.input(slot, {})` each
-  tick to keep the area active beyond the two-second grace period. Placement
-  does not require loaded or clear terrain.
+  velocity, grounding and swimming. It preserves facing, flight and burning. The
+  character can act and move during that tick. Placement activates the area even
+  without input. Send a sample such as `game.input(slot, {})` each tick to keep
+  the area active beyond the two-second grace period. Placement does not require
+  loaded or clear terrain.
 - `game.remove_player(slot)` removes the character and leaves the member in the
   lobby. Removing an absent character is harmless. Remove and then place to
   create a fresh character.
@@ -1072,12 +1076,12 @@ inputs and calls outside live callbacks raise errors.
   including their remaining lifetimes. Other values raise errors.
 - On the host `game.props()` returns an array of pieces, including generated,
   player-placed and frozen pieces. Each has world origin `x`, `y`, original
-  `width` and `height` in cells, `pixels`, `material`, rotation `sine` and
-  `cosine`, `vx` and `vy` in meters per second, `omega` in radians per second,
-  `liquid`, remaining `volume`, `fuse` ticks and flags `awake`, `enabled`,
-  `frozen`, `anchored`, `background` and `temporary`. Scripted pieces have an
-  `instance` string. Pieces in a solver also have an opaque `ref` valid for that
-  tick's callbacks only.
+  `width` and `height` in cells, `pixels`, `material`, `damage_group`, rotation
+  `sine` and `cosine`, `vx` and `vy` in meters per second, `omega` in radians
+  per second, `liquid`, remaining `volume`, `fuse` ticks and flags `awake`,
+  `enabled`, `frozen`, `anchored`, `background` and `temporary`. Scripted pieces
+  have an `instance` string. Pieces in a solver also have an opaque `ref` valid
+  for that tick's callbacks only.
 - On clients `game.props()` returns only visible prop coverage, grouped by
   chunk. Each entry contains the origin `x`, `y` and a 4,096-byte `mask` indexed
   like `game.chunk`. Bits 0, 1 and 2 indicate foreground, background and
@@ -1132,13 +1136,146 @@ in sleeping storage.
 
 Only `game.spawn` returns a value among these commands.
 
+### Damage events
+
+The host controls both what counts as a hit and what happens on a hit. All
+sources and handlers start empty. There is no engine health counter. For a
+working HUD and blood effect, see the [default demo](demos/default/damage.lua).
+
+This example uses one byte of script state per player so hit points survive
+checkpoints. It assumes a clear spawn area and rounds fractional damage up.
+Impacts chip props. Arrows chip props except those with `damage_group = 7`.
+
+```lua
+function game.on_world(seed)
+    local function set_hp(slot, hp)
+        local bytes = game.state()
+        if bytes == "" then bytes = string.rep("\0", 5) end
+        game.state(bytes:sub(1, slot) .. string.char(hp) .. bytes:sub(slot + 2))
+    end
+
+    function game.on_player_join(slot)
+        set_hp(slot, 10)
+        game.place_player(slot, 50 + 12 * slot, 60)
+    end
+
+    game.damage_sources("players", "fall", "kick", "impact")
+    game.damage_handlers("players", function(e)
+        local hp = game.state():byte(e.slot + 1)
+        set_hp(e.slot, math.max(0, hp - math.ceil(e.amount)))
+        game.particle("blood", e.x, e.y, 2, -3)
+    end)
+
+    game.damage_sources("props", "impact", "arrow")
+    game.damage_handlers({group=7}, function(e)
+        if e.kind == "arrow" then return false end
+    end)
+    game.damage_handlers("props", "carve")
+
+    function game.on_tick()
+        local hp = game.state()
+        for _, p in ipairs(game.players()) do
+            if p.x and hp:byte(p.slot + 1) == 0 then
+                game.remove_player(p.slot)
+            end
+        end
+    end
+end
+```
+
+Configure rules during host setup through `game.on_world` or from live host
+gameplay callbacks. Both setters return nothing. A scope is `"players"`,
+`"props"`, a numeric slot from 0 to 4, a nonzero decimal instance string from
+`game.spawn`, or a table `{group=N}` matching a prop's `damage_group` from 1 to
+255\. A slot rule lasts across connections. Clear it on leave if appropriate.
+Instance rules follow the principal fragment. Clear unused rules when removing
+instances. As with other Lua objects, rebuild runtime rules and private data
+from [script state](#script-state) when using checkpoints.
+
+- `game.damage_sources(scope, ...)` replaces the scope's built-in sources. The
+  most specific list wins. Omit the names to disable all sources at that scope.
+  Pass a single `nil` to inherit again.
+- `game.damage_handlers(scope, ...)` replaces that scope's ordered list of
+  functions and native handlers. An empty list or a single `nil` clears it. For
+  players the slot runs before `"players"`. For props the instance runs first,
+  followed by the group and then `"props"`. Each function receives the same
+  event table. Return `false` to stop the remaining chain, or `true` or nothing
+  to continue. Changes to the table are visible to later functions.
+- The native prop handler `"carve"` requests removal of one occupied pixel from
+  the target after the chain succeeds. It respects `resistant` and uses the
+  original hit, regardless of table edits or amount. Repeating it on the same
+  pixel has no extra effect. Returning `false` after it keeps the request.
+
+Choose built-in sources by what the target experiences.
+
+| Source     | Player                 | Prop                              |
+| ---------- | ---------------------- | --------------------------------- |
+| `"kick"`   | Kicked by a player     | Kicked on either layer            |
+| `"arrow"`  | Struck by an arrow     | Foreground hit                    |
+| `"impact"` | Hit by a fast prop     | Hard collision                    |
+| `"fall"`   | Hard landing           | Unavailable                       |
+| `"burn"`   | Per tick while burning | Per expiring fire pixel           |
+| `"blast"`  | Unavailable            | Per pixel center in a bomb crater |
+
+A hard landing on a prop can report a fall to the player and an impact to the
+prop. The player receives no second hit from that contact. An intact expired
+fire pixel cools to wood. For frequent pixel events a chain with only `"carve"`
+runs entirely in C.
+
+Movement, impulses, ignition, extinguishing, fuse countdowns, exploding shells,
+terrain craters and explicit edits such as Cut and Erase work independently of
+these rules. A burning arrow can produce both an arrow hit and a burn in the
+same tick. Choose how to count them in Lua.
+
+Each event has `kind`, `amount` (1 for built-ins), `manual` (boolean), `tick`
+(decimal string), and integer world cell `x`, `y`. Falls use the feet, player
+burns use the center and prop impacts use the struck pixel. Arrow events also
+have a boolean `burning`.
+
+- `target` is `"player"` with `slot`, or `"prop"` with `piece`, `group` (zero if
+  ungrouped) and optional `instance`. Piece numbers are local to the current
+  solver. Use an instance string for persistent identity.
+- `source_slot` identifies a kicker, shooter or player striking a prop.
+  `source_piece` and optional `source_instance` identify a prop striking a
+  player or an exploding shell. Unattributed contacts omit the source.
+
+In a live host gameplay callback, `game.damage(target, event)` queues a
+[world command](#host-world-commands) and returns nothing. For example,
+`game.damage(0, {kind="cold", amount=2, source=1})` dispatches to slot 0 even
+when all built-in sources are disabled. Pass a numeric slot, decimal prop
+instance string or current piece `ref`. The plain event table requires a `kind`
+string of 1 to 63 bytes without NUL. Optional fields are finite nonnegative
+`amount` (default 1), `source` (slot or instance) and a pair of signed 32-bit
+world cell coordinates `x`, `y`. By default the hit uses the player center or
+the occupied pixel nearest the prop's center of mass. An explicit cell outside
+the mask cannot carve. Missing targets, frozen props and coordinates outside the
+target grid are skipped. The command uses the rules in effect after gameplay
+callbacks and runs in command order before character removals and placements. It
+can target a prop spawned earlier in the same command pass.
+
+Damage handlers run synchronously on the host, including during replay. They can
+read and write `game.state` and `game.replica` and use pure helpers. Live
+queries, timers, rule changes, recursive hits and other world commands are
+unavailable during a handler. Save decisions for `game.on_tick` to act on.
+Invalid arguments, scopes, source names, handler return types and calls in the
+wrong phase or role raise Lua errors. Uncaught errors stop the session before
+the tick is published.
+
+Only in a damage handler, `game.particle(material, x, y, vx, vy)` creates a
+single airborne unit of `"sand"`, `"water"`, `"blood"` or `"oil"`. Use signed
+32-bit world cell coordinates and integer velocities from −8 to 8 cells per
+tick, positive down. It returns true on success or false if the target grid
+cannot accept the particle, including an unavailable cell or full queue.
+
 ### Script state
 
-In host gameplay callbacks, `game.state()` returns the current binary string,
-initially empty. `game.state(bytes)` replaces it with up to 65,536 bytes and
-returns nothing. Subsequent callbacks in the same tick can read the pending
-value. Invalid data, excess length and calls outside gameplay callbacks raise
-errors. An uncaught callback error discards the pending value with the commands.
+In host gameplay callbacks and damage handlers, `game.state()` returns the
+current binary string, initially empty. `game.state(bytes)` replaces it with up
+to 65,536 bytes and returns nothing. Subsequent callbacks in the same tick can
+read the pending value. Invalid data, excess length and calls outside these
+callbacks raise errors. The host commits the final state and replica once all
+grids complete the tick. An uncaught callback error discards both pending
+values.
 
 Use this string for state that must survive a bounded in-memory session
 checkpoint. For example, [Grove](demos/grove/init.lua) stores the instance ID of

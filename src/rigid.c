@@ -52,6 +52,7 @@ typedef struct Piece {
     } strikes[PLAYERS + 1];
     uint8_t surrounding; // A continuous bath can flow back into the wake.
     bool circle, spin, resistant;
+    uint8_t damage_group;
     uint8_t material;
     TextureId texture;
     bool painted, rooted, tile, baked;
@@ -84,7 +85,7 @@ void rigid_free_piece(Piece *piece) {
 
 uint64_t rigid_hash_pending(const Piece *p, uint64_t hash) {
     hash = sim_mix(hash, p->background | p->rooted << 1 | p->circle << 2 | p->spin << 3 |
-                             p->resistant << 4);
+                             p->resistant << 4 | p->damage_group << 5);
     hash = sim_mix(hash, p->fuse | p->liquid << 8 | (uint64_t)p->volume << 16 |
                              (uint64_t)p->radius << 32 | (uint64_t)p->blast_reach << 40);
     for (int i = 0; i < p->width * p->height; ++i)
@@ -961,11 +962,42 @@ static void carve_pixel(World *w, Piece *p, int local) {
     ++w->transfers.removed;
 }
 
-// Return true if the mask changed. Several hits can share the same point.
-static bool damage_piece(World *w, Piece *p, int local) {
-    if (p->resistant || !p->mask[local])
+static void cut_pixel(World *w, Piece *p, int local) {
+    if (!p->resistant && local >= 0 && p->mask[local])
+        carve_pixel(w, p, local);
+}
+
+static b2Vec2 local_center(const Piece *p, int local);
+
+static Origin pixel_cell(const Piece *p, int local) {
+    b2Pos at = b2Body_GetWorldPoint(p->body, local_center(p, local));
+    return (Origin){(int)floorf(at.x * SCALE), (int)floorf(at.y * SCALE)};
+}
+
+static bool emit(World *w, DamageEvent event, Piece *target, int local) {
+    if (event.kind != DAMAGE_MANUAL) {
+        unsigned sources = target ? w->damage.props : w->damage.players;
+        if (!(sources & (1u << event.kind)))
+            return true;
+        event.tick = w->tick;
+        event.amount = 1;
+    }
+    if (target) {
+        event.slot = -1;
+        event.instance = target->instance;
+        event.piece = target->id;
+        event.group = target->damage_group;
+        if (event.kind == DAMAGE_IMPACT || event.kind == DAMAGE_BURN) {
+            Origin at = pixel_cell(target, local);
+            event.x = at.x;
+            event.y = at.y;
+        }
+    }
+    bool carve = false;
+    if (!w->damage.emit(w->damage.context, w, &event, &carve))
         return false;
-    carve_pixel(w, p, local);
+    if (target && carve)
+        cut_pixel(w, target, local);
     return true;
 }
 
@@ -994,7 +1026,7 @@ void rigid_edit(World *w, int x, int y, Operation op) {
         ignite(w, c);
     else if (op == CUT || op == ERASE) {
         int code = r->map[pos] - 1;
-        damage_piece(w, r->pieces[code / PIXELS], code % PIXELS);
+        cut_pixel(w, r->pieces[code / PIXELS], code % PIXELS);
     }
 }
 
@@ -1023,11 +1055,11 @@ static PixelBounds pixel_bounds(const Piece *p, PixelTransform t) {
 // Inverse sampling can miss local pixels on a rotated mask. Also test
 // forward-mapped centers for destructive brushes. Already cleared pixels
 // cannot count twice and the old pose remains valid until fracture.
-void rigid_cut(World *w, int x, int y, int radius) {
+static bool cut_disk(World *w, int x, int y, int radius, const Piece *bomb) {
     Rigid *r = w->rigid;
     for (int i = 0; i < r->state.count; ++i) {
         Piece *p = r->pieces[i];
-        if (p->resistant)
+        if (!bomb && p->resistant)
             continue;
         b2WorldTransform pose = b2Body_GetTransform(p->body);
         PixelBounds b = pixel_bounds(p, pixel_transform(pose));
@@ -1042,10 +1074,27 @@ void rigid_cut(World *w, int x, int y, int radius) {
                 b2Vec2 center = {(col + 0.5f) / SCALE, (row + 0.5f) / SCALE};
                 b2Pos point = b2TransformWorldPoint(pose, center);
                 int dx = (int)floorf(point.x * SCALE) - x, dy = (int)floorf(point.y * SCALE) - y;
-                if (dx * dx + dy * dy <= radius * radius)
+                if (dx * dx + dy * dy > radius * radius)
+                    continue;
+                if (!bomb) {
                     carve_pixel(w, p, j);
+                    continue;
+                }
+                DamageEvent event = {.kind = DAMAGE_BLAST,
+                                     .source_slot = -1,
+                                     .source_piece = bomb->id,
+                                     .source_instance = bomb->instance,
+                                     .x = x + dx,
+                                     .y = y + dy};
+                if (!emit(w, event, p, j))
+                    return false;
             }
     }
+    return true;
+}
+
+void rigid_cut(World *w, int x, int y, int radius) {
+    cut_disk(w, x, y, radius, NULL);
 }
 
 static void clear_map(Rigid *r) {
@@ -1406,6 +1455,7 @@ Piece *rigid_make_prop(const PropDef *def, int x, int y, uint64_t sample, PropRe
                     .circle = def->circle,
                     .spin = def->spin,
                     .resistant = def->resistant,
+                    .damage_group = def->damage_group,
                     .texture = image ? image->id : 0,
                     .baked = image && !image->id,
                     .tile = def->tile,
@@ -1576,6 +1626,7 @@ static Piece *fragment(const Piece *parent, const int *locals, int count) {
                     .background = parent->background,
                     .material = parent->material,
                     .resistant = parent->resistant,
+                    .damage_group = parent->damage_group,
                     .texture = parent->texture,
                     .rooted = parent->rooted,
                     .baked = parent->baked,
@@ -1812,7 +1863,7 @@ static void spread_fire(World *w) {
 
 // Water has priority over spread and expiry. Age each local pixel once,
 // even if rotation covers two world cells.
-static void burn(World *w) {
+static bool burn(World *w) {
     Rigid *r = w->rigid;
     quench(w);
     spread_fire(w);
@@ -1821,12 +1872,18 @@ static void burn(World *w) {
         if (!b2Body_IsEnabled(p->body))
             continue;
         for (int k = 0; k < p->width * p->height; ++k) {
-            if (p->mask[k] == FIRE)
-                carve_pixel(w, p, k);
-            else if (p->mask[k] > FIRE)
+            if (p->mask[k] == FIRE) {
+                // Expiry is a single event even if the script leaves the pixel intact.
+                p->mask[k] = WOOD;
+                if (!emit(w, (DamageEvent){.kind = DAMAGE_BURN, .source_slot = -1}, p, k))
+                    return false;
+                if (p->mask[k])
+                    ++w->transfers.converted;
+            } else if (p->mask[k] > FIRE)
                 --p->mask[k];
         }
     }
+    return true;
 }
 
 static Piece *find_piece(const Rigid *r, unsigned id) {
@@ -2010,7 +2067,13 @@ static void discard_piece(World *w, int index) {
     for (int slot = 0; slot < PLAYERS; ++slot)
         if (r->state.grips[slot].id == p->id)
             r->state.grips[slot] = (Grip){0};
-    w->transfers.removed += p->pixels + p->volume;
+    // A queued carve may have debited part of this mask before repair.
+    w->transfers.removed += p->volume;
+    if (p->dirty) {
+        for (int k = 0; k < p->width * p->height; ++k)
+            w->transfers.removed += p->mask[k] != AIR;
+    } else
+        w->transfers.removed += p->pixels;
     b2DestroyBody(p->body);
     free(p);
     r->pieces[index] = NULL;
@@ -2257,8 +2320,16 @@ static bool finish_players(World *w, const b2BodyId impacts[PLAYERS]) {
         if (b2Body_GetContactCapacity(body) > CONTACTS)
             return false;
         p->grounded = B2_IS_NON_NULL(footing(r, body, p->vy, false));
-        if (player_finish(p, w, B2_IS_NON_NULL(impacts[i]) ? incoming : 0))
+        if (player_finish(p, w, B2_IS_NON_NULL(impacts[i]) ? incoming : 0)) {
             r->landings[i] = impacts[i];
+            DamageEvent event = {.kind = DAMAGE_FALL,
+                                 .slot = i,
+                                 .source_slot = -1,
+                                 .x = p->x / SUBCELL + PLAYER_W / 2,
+                                 .y = p->y / SUBCELL + PLAYER_H - 1};
+            if (!emit(w, event, NULL, -1))
+                return false;
+        }
     }
     return true;
 }
@@ -2277,7 +2348,7 @@ static b2Vec2 blast_velocity(b2Pos center, b2BodyId body, int reach) {
     return delta;
 }
 
-static void explode(World *w, Piece *bomb) {
+static bool explode(World *w, Piece *bomb) {
     Rigid *r = w->rigid;
     b2Pos center = b2Body_GetWorldCenter(bomb->body);
     int cx = (int)floorf(center.x * SCALE), cy = (int)floorf(center.y * SCALE);
@@ -2289,6 +2360,10 @@ static void explode(World *w, Piece *bomb) {
         w->transfers.removed += bomb->mask[i] != AIR;
     memset(bomb->mask, AIR, bomb->width * bomb->height);
     bomb->dirty = true;
+    // Walk each mask once. An inverse raster pass could deliver the same
+    // blast twice when a handler leaves a rotated pixel intact.
+    if ((w->damage.props & (1u << DAMAGE_BLAST)) && !cut_disk(w, cx, cy, bomb->radius, bomb))
+        return false;
     sim_crater(w, cx, cy, bomb->radius);
     uint64_t seed = seed_event(w->seeds.blast, w->tick, bomb->id);
     particle_blast(w, &r->state.drops, cx, cy, bomb->blast_reach,
@@ -2313,6 +2388,7 @@ static void explode(World *w, Piece *bomb) {
         if (B2_IS_NON_NULL(body))
             r->launches[i] = b2Add(r->launches[i], blast_velocity(center, body, bomb->blast_reach));
     }
+    return true;
 }
 
 bool rigid_prepare(World *w, const Frame *frame) {
@@ -2330,11 +2406,13 @@ bool rigid_prepare(World *w, const Frame *frame) {
         if (p->fuse && b2Body_IsEnabled(p->body) && --p->fuse == 0) {
             if (!queue_event(w, p->instance, true, 0))
                 return false;
+            if (!explode(w, p))
+                return false;
             p->instance = 0; // The repair pass must not also report a fracture.
-            explode(w, p);
         }
     }
-    burn(w);
+    if (!burn(w))
+        return false;
     // Check repaired masks once per simulated second, before restamping coverage.
     int cleanup_budget = w->tick && w->tick % HZ == 0 ? CLEANUP_PIECES : 0;
     if (!repair(w, BEFORE_STEP, cleanup_budget))
@@ -2359,7 +2437,7 @@ static void kick_piece(const World *w, const Piece *p, int slot, int side) {
     b2Body_SetAngularVelocity(p->body, b2Body_GetAngularVelocity(p->body) + spin);
 }
 
-static bool kick_player(World *w, int slot, int side, int x, int y) {
+static bool kick_player(World *w, int slot, int side, int x, int y, bool *hit) {
     for (int i = 0; i < PLAYERS; ++i) {
         Player *target = &w->players[i];
         if (i == slot || B2_IS_NULL(w->rigid->state.players[i]))
@@ -2371,11 +2449,13 @@ static bool kick_player(World *w, int slot, int side, int x, int y) {
             // Launch well beyond a jump's range while keeping a level landing safe.
             b2Vec2 velocity = {32 * side, -14};
             w->rigid->launches[i] = b2Add(w->rigid->launches[i], velocity);
-            player_damage(target);
-            return true;
+            *hit = true;
+            DamageEvent event = {
+                .kind = DAMAGE_KICK, .slot = i, .source_slot = slot, .x = x, .y = y};
+            return emit(w, event, NULL, -1);
         }
     }
-    return false;
+    return true;
 }
 
 bool rigid_kick(World *w, int slot, bool facing_left) {
@@ -2397,9 +2477,13 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
     int edge = facing_left ? p->x / SUBCELL - 1 : (p->x + SUBCELL - 1) / SUBCELL + PLAYER_W;
     int feet = (p->y + PLAYER_H * SUBCELL - 1) / SUBCELL;
     // Players can share the kicker's leading column without extending past it.
-    for (int y = feet; y >= feet - ABOVE_FEET; --y)
-        if (kick_player(w, slot, side, edge - side, y))
+    bool hit = false;
+    for (int y = feet; y >= feet - ABOVE_FEET; --y) {
+        if (!kick_player(w, slot, side, edge - side, y, &hit))
+            return false;
+        if (hit)
             return true;
+    }
 
     KickSpray loose[KICK_SPRAY_LIMIT];
     int count = 0;
@@ -2434,9 +2518,13 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
                 Piece *target = w->rigid->pieces[code / PIXELS];
                 if (!anchored(target))
                     kick_piece(w, target, slot, side);
-                return !damage_piece(w, target, code % PIXELS) || repair(w, BEFORE_STEP, 0);
+                DamageEvent event = {.kind = DAMAGE_KICK, .source_slot = slot, .x = x, .y = y};
+                return emit(w, event, target, code % PIXELS) &&
+                       (!target->dirty || repair(w, BEFORE_STEP, 0));
             }
-            if (kick_player(w, slot, side, x, y))
+            if (!kick_player(w, slot, side, x, y, &hit))
+                return false;
+            if (hit)
                 return true;
             if (count == KICK_SPRAY_LIMIT || (cell != GRAIN && !sim_is_liquid(cell)))
                 continue;
@@ -2464,8 +2552,12 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
     return true;
 }
 
-bool rigid_bleed(World *w, int slot) {
-    return particle_bleed(w, &w->rigid->state.drops, slot);
+bool rigid_particle(World *w, uint8_t material, int x, int y, int vx, int vy) {
+    if (!w->rigid || (unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H || sim_blocked(w, x, y) ||
+        w->activity.wait[sim_tile(x, y)] || sim_marked(&w->excluded, sim_tile(x, y)))
+        return false;
+    Drop drop = {.material = material, .x = x, .y = y, .vx = vx, .vy = vy};
+    return particle_spawn(w, &w->rigid->state.drops, drop);
 }
 
 static uint64_t bits(float value) {
@@ -2508,6 +2600,48 @@ static int contact_pixel(const Piece *p, b2Vec2 offset) {
     return best;
 }
 
+bool rigid_damage(World *w, DamageEvent event, bool positioned) {
+    if (event.kind != DAMAGE_MANUAL || !event.name || event.slot < -1 || event.slot >= PLAYERS ||
+        (positioned && ((unsigned)event.x >= ROOM_W || (unsigned)event.y >= ROOM_H)))
+        return false;
+    if (!w->damage.emit)
+        return true;
+    if (event.slot >= 0) {
+        const Player *p = &w->players[event.slot];
+        if (!p->spawned)
+            return true;
+        if (!positioned) {
+            event.x = p->x / SUBCELL + PLAYER_W / 2;
+            event.y = p->y / SUBCELL + PLAYER_H / 2;
+        }
+        return emit(w, event, NULL, -1);
+    }
+    Rigid *r = w->rigid;
+    for (int i = 0; r && i < r->state.count; ++i) {
+        Piece *p = r->pieces[i];
+        if (event.instance ? p->instance != event.instance : p->id != event.piece)
+            continue;
+        int local;
+        if (positioned) {
+            PixelTransform pose = pixel_transform(b2Body_GetTransform(p->body));
+            // Inverse raster arithmetic assumes a point near the rotated mask.
+            PixelBounds b = pixel_bounds(p, pose);
+            local = event.x < b.left || event.x > b.right || event.y < b.top || event.y > b.bottom
+                        ? -1
+                        : local_pixel(pose, p->width, p->height, event.x, event.y);
+        } else {
+            local = contact_pixel(p, b2Vec2_zero);
+            if (local < 0)
+                return true;
+            Origin at = pixel_cell(p, local);
+            event.x = at.x;
+            event.y = at.y;
+        }
+        return emit(w, event, p, local);
+    }
+    return true;
+}
+
 static void hash_contact(RigidStats *out, unsigned piece, const b2ContactData *contact) {
     const b2Manifold *m = &contact->manifold;
     uint64_t h = sim_mix(out->contacts, piece);
@@ -2533,6 +2667,8 @@ static void hash_contact(RigidStats *out, unsigned piece, const b2ContactData *c
 }
 
 static bool contacts(World *w, bool collect_hits) {
+    bool prop_hits = w->damage.props & (1u << DAMAGE_IMPACT);
+    collect_hits &= prop_hits || (w->damage.players & (1u << DAMAGE_IMPACT));
     Rigid *r = w->rigid;
     RigidStats *out = &r->stats;
     bool hash_state = w->hash_state;
@@ -2563,6 +2699,8 @@ static bool contacts(World *w, bool collect_hits) {
             int slot = 0;
             while (slot < PLAYERS && !B2_ID_EQUALS(other, r->state.players[slot]))
                 ++slot;
+            if (!prop_hits && slot == PLAYERS)
+                continue;
             for (int k = 0; k < m->pointCount; ++k) {
                 const b2ManifoldPoint *pt = &m->points[k];
                 // Only new contacts can strike. A drag can sustain a large
@@ -2684,13 +2822,18 @@ bool rigid_impacts(World *w) {
     bool restamp = release_arrows(r) || r->arrow_props_added;
     r->arrow_props_added = false;
     bool damaged = false;
+    bool prop_hits = w->damage.props & (1u << DAMAGE_IMPACT);
     for (int i = 0; i < r->state.count; ++i) {
         Piece *p = r->pieces[i];
         if (!b2Body_IsEnabled(p->body))
             continue;
-        for (int slot = 0; slot <= PLAYERS; ++slot)
-            if (p->strikes[slot].impulse > 0)
-                damage_piece(w, p, p->strikes[slot].pixel);
+        for (int slot = 0; prop_hits && slot <= PLAYERS; ++slot) {
+            if (p->strikes[slot].impulse <= 0)
+                continue;
+            DamageEvent event = {.kind = DAMAGE_IMPACT, .source_slot = slot < PLAYERS ? slot : -1};
+            if (!emit(w, event, p, p->strikes[slot].pixel))
+                return false;
+        }
         damaged |= p->dirty;
     }
     // Fracture destroys old contacts. Hash only the contacts that a checkpoint
@@ -3229,6 +3372,8 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
     }
     int steps = 1;
     int leaking = 0;
+    bool impacts_enabled = (w->damage.players | w->damage.props) & (1u << DAMAGE_IMPACT);
+    bool check_landings = impacts_enabled || (w->damage.players & (1u << DAMAGE_FALL));
     for (int i = 0; i < s->count; ++i) {
         Piece *p = r->pieces[i];
         if (!b2Body_IsEnabled(p->body))
@@ -3244,7 +3389,8 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
             if (fast)
                 steps = b2MaxInt(steps, contact_steps(r, p->body, p->omega));
         }
-        memset(p->strikes, 0, sizeof p->strikes);
+        if (impacts_enabled)
+            memset(p->strikes, 0, sizeof p->strikes);
     }
     b2BodyId impacts[PLAYERS] = {0};
     for (int step = 0; step < steps; ++step) {
@@ -3257,7 +3403,7 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
         b2World_Step(r->solver, 1.0f / (steps * HZ), b2MaxInt(1, SUBSTEPS / steps));
         r->stats.step_ms += b2GetMilliseconds(start);
         // A hard landing may already be a resting contact by the final solve.
-        for (int i = 0; i < PLAYERS; ++i)
+        for (int i = 0; check_landings && i < PLAYERS; ++i)
             if (B2_IS_NON_NULL(s->players[i]) && w->players[i].vy >= PLAYER_HARD_LANDING &&
                 B2_IS_NULL(impacts[i]))
                 impacts[i] = footing(r, s->players[i], w->players[i].vy, true);
@@ -3297,13 +3443,26 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
     heat_grid(w);
     if (!finish_players(w, impacts) || !contacts(w, true))
         return false;
+    if (!(w->damage.players & (1u << DAMAGE_IMPACT)))
+        return sweep_arrows(w, station);
     for (int i = 0; i < s->count; ++i) {
         Piece *p = r->pieces[i];
         if (!b2Body_IsEnabled(p->body))
             continue;
-        for (int slot = 0; slot < PLAYERS; ++slot)
-            if (p->strikes[slot].impulse > 0 && !B2_ID_EQUALS(p->body, r->landings[slot]))
-                player_damage(&w->players[slot]);
+        for (int slot = 0; slot < PLAYERS; ++slot) {
+            if (p->strikes[slot].impulse <= 0 || B2_ID_EQUALS(p->body, r->landings[slot]))
+                continue;
+            Origin hit = pixel_cell(p, p->strikes[slot].pixel);
+            DamageEvent event = {.kind = DAMAGE_IMPACT,
+                                 .slot = slot,
+                                 .source_slot = -1,
+                                 .source_piece = p->id,
+                                 .source_instance = p->instance,
+                                 .x = hit.x,
+                                 .y = hit.y};
+            if (!emit(w, event, NULL, -1))
+                return false;
+        }
     }
     return sweep_arrows(w, station);
 }
@@ -3330,14 +3489,18 @@ static bool land_arrow(World *w, b2WorldTransform pose, int x, int y, bool fixed
     return true;
 }
 
-static bool arrow_hits_prop(World *w, int pos, bool burning) {
+static bool arrow_hits_prop(World *w, DamageEvent event, bool *hit) {
     Rigid *r = w->rigid;
-    int code = r->map[pos] - 1;
+    bool burning = event.burning;
+    int code = r->map[event.y * ROOM_W + event.x] - 1;
     if (code < 0)
-        return false;
+        return true;
     Piece *p = r->pieces[code / PIXELS];
     int local = code % PIXELS;
     if (!p->mask[local])
+        return true;
+    *hit = !p->background;
+    if (*hit && !emit(w, event, p, local))
         return false;
     if (p->fuse) {
         if (burning || !p->background)
@@ -3346,9 +3509,10 @@ static bool arrow_hits_prop(World *w, int pos, bool burning) {
         if (burning)
             ignite(w, &p->mask[local]);
     } else {
-        damage_piece(w, p, local);
-        // The impact removes this pixel. Light the remaining wood at the break.
-        if (burning) {
+        // Ignite adjacent wood when the target was chipped, otherwise ignite the hit.
+        if (burning && p->mask[local])
+            ignite(w, &p->mask[local]);
+        else if (burning) {
             int near[4];
             neighbors(local, p->width, near);
             for (int d = 0; d < 4; ++d)
@@ -3356,7 +3520,7 @@ static bool arrow_hits_prop(World *w, int pos, bool burning) {
                     ignite(w, &p->mask[near[d]]);
         }
     }
-    return !p->background;
+    return true;
 }
 
 static int arrow_cell(int units) {
@@ -3390,14 +3554,19 @@ static ArrowResult sweep_arrow(World *w, Arrow a, int width, int height) {
         bool fixed = sim_is_solid(cell) || cell == GRAIN;
         if (burning && cell == OIL)
             sim_ignite_fuel(w, x, y);
-        bool hit = fixed || arrow_hits_prop(w, y * ROOM_W + x, burning);
+        DamageEvent event = {
+            .kind = DAMAGE_ARROW, .x = x, .y = y, .source_slot = owner, .burning = burning};
+        bool hit = fixed;
+        if (!fixed && !arrow_hits_prop(w, event, &hit))
+            return ARROW_FAILED;
         for (int i = 0; i < PLAYERS && !hit; ++i) {
             Player *p = &w->players[i];
             if (i != owner && player_covers(p, x, y)) {
                 if (burning)
-                    p->burning = true; // The heat pass applies damage after bleeding.
-                else
-                    player_damage(p);
+                    p->burning = true;
+                event.slot = i;
+                if (!emit(w, event, NULL, -1))
+                    return ARROW_FAILED;
                 hit = true;
             }
         }
@@ -3522,7 +3691,8 @@ static void describe_piece(const Piece *p, bool frozen, PieceInfo *info) {
                         p->material,
                         p->fuse,
                         pose.q.c,
-                        enabled};
+                        enabled,
+                        p->damage_group};
 }
 
 bool rigid_piece(const World *w, int index, PieceInfo *info) {
@@ -3596,8 +3766,8 @@ RigidStats rigid_stats(const World *w) {
         hash = sim_mix(hash, p->revision);
         hash = sim_mix(hash, p->width);
         hash = sim_mix(hash, p->height);
-        hash =
-            sim_mix(hash, p->background | (anchored(p) << 1) | (!b2Body_IsEnabled(p->body) << 2));
+        hash = sim_mix(hash, p->background | (anchored(p) << 1) |
+                                 (!b2Body_IsEnabled(p->body) << 2) | p->damage_group << 3);
         if (!b2Body_IsEnabled(p->body)) {
             hash = sim_mix(hash, bits(p->velocity.x));
             hash = sim_mix(hash, bits(p->velocity.y));
@@ -3780,7 +3950,7 @@ enum {
     TILE_BYTES = 17 + TILE * 8,
     GRIP_BYTES = 10,
     DROP_BYTES = 16,
-    PIECE_HEADER = 51,
+    PIECE_HEADER = 52,
     PIECE_BACKGROUND = 1,
     PIECE_TMP = 2,
     PIECE_BAKED = 4,
@@ -3908,6 +4078,7 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         frame_put(data + 41, paused ? bits(p->omega) : 0, 4);
         frame_put(data + 45, p->anchor, 4);
         frame_put(data + 49, p->texture, 2);
+        data[51] = p->damage_group;
         int bytes = base_size(p) + art_size(p);
         memcpy(data + PIECE_HEADER, p->mask, bytes);
         data += PIECE_HEADER + bytes;
@@ -3983,6 +4154,7 @@ static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsign
                  .resistant = data[27] & PIECE_RESISTANT,
                  .material = data[27] & PIECE_ROCK ? ROCK : WOOD,
                  .texture = frame_get(data + 49, 2),
+                 .damage_group = data[51],
                  .painted = frame_get(data + 28, 2) != 0,
                  .baked = data[26] & PIECE_BAKED,
                  .rooted = data[26] & PIECE_ROOTED,

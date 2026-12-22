@@ -221,7 +221,7 @@ Lobby slots start without a character. Host Lua can request and inspect
 terrain before placing a character, move it between grids or remove it while
 the slot stays connected. The default game chooses a position on first input
 and handles the R key through a numbered custom action. Neutral characters
-still simulate movement and contact damage. A disconnected avatar leaves on
+still simulate movement and configured contact damage. A disconnected avatar leaves on
 the next sealed tick. Each active player
 has a dynamic Box2D body with rotation locked and a single frictionless
 6 × 10 rounded box. The hood, cloak, staff and extended boot are visual details.
@@ -257,21 +257,38 @@ a buried player up through the pile.
 Read support from upward contact normals after the solve. Recheck support
 after terrain and prop edits before applying movement. A dry landing
 requires a hard contact underfoot and an incoming downward speed of at
-least 84 sixteenths per tick to cause damage. A jump rises about 32 cells.
+least 84 sixteenths per tick to qualify for a fall event. A jump rises about 32 cells.
 A drop from rest at 1.5 times that height reaches about 79 sixteenths
 per tick, leaving room for rounding and the timing of contact detection.
 Keep the solver's full precision between ticks. Publish position and both
 velocity components in sixteenths of a cell and sixteenths per tick.
 
-A hard landing, kick or prop strike adds one point each. Each increase launches
-one blood drop from the player after the particle pass. Seed, tick and slot
-determine its trajectory. Count it as both added mass and an airborne unit.
-Apply burn damage after launching these drops so only impacts draw blood.
-Total damage saturates at 65,535.
+**Damage events.** The host selects [sources and handlers](../LUA.md#damage-events)
+for each game. A grid borrows its sink for the tick, including after a split.
+The host tracks separate source masks for players and props. A category with
+no handlers has an empty mask. For player-only impacts the solver skips strikes
+against walls and other props. It reduces contacts before dispatch and keeps
+the local pixel with each strike. Dispatch
+runs synchronously so a handler can veto a cut before fracture invalidates the
+mask. Delaying hits until the next frame would lose that identity. During the
+call Lua can update its own state and launch particles. All callbacks in the
+tick see pending writes. The host commits private state and the public replica
+once all grids succeed, before computing the replay digest. The next gameplay pass
+handles structural commands without reentering the solver.
+
+Resolve slot, group and category rules by array index. Binary search the sorted
+overrides only for scripted instances. Chains with only native carving avoid
+Lua calls and table allocation. Each custom blast or fire response can run once
+per affected pixel. Explicit editing brushes bypass damage rules.
+
+The [default game](../demos/default/damage.lua) stores one saturating 16-bit
+counter per slot in its public replica. Lua chooses which hits launch a blood
+drop. The particle queue counts each successful launch as added mass and an
+airborne unit. Other games can omit both effects.
 
 At the final rounded pose, contact with a flame or ember sets the player's
 burning flag. Water or blood clears it even during simultaneous heat contact.
-While the flag stays set, add one damage point per tick. Give each burning
+While the flag stays set, report one burn per tick if enabled. Give each burning
 player one 1-in-50 chance per tick to ignite a touching wood, foreground prop
 or oil pixel. Sample by seed, tick and slot so a large area of contact cannot
 increase the odds. Collect targets before applying ignitions so slot order
@@ -396,7 +413,7 @@ depth so a player can jump as the gate drains. A jump keeps its upward
 impulse. The HUD shows SWIM for an unsupported player immersed by at least
 three cells. Diving disables buoyancy until released. Flight counters gravity
 and steers toward 24 subcells per tick on each requested axis. Contacts and
-heat damage still apply. With no direction held, the player hovers.
+configured heat events still apply. With no direction held, the player hovers.
 
 The canonical 64-bit diagnostic digest folds the rules fingerprint, seed,
 tick, tile hashes in row-major tile order and players in slot order. Each tile
@@ -473,8 +490,10 @@ ID order. The principal fragment inherits any script identity and timer.
 **Timed blasts.** A fuse advances on active ticks, including placement.
 The demo's 180-tick rolling shell combines rock, a circular collider,
 initial spin and resistance to cuts and impacts. These choices are
-independent. The crater clears both layers and samples fuel for ignition
-in a four-cell rim. A wider reach governs player and body impulses,
+independent. The crater clears terrain and samples fuel for ignition in a
+four-cell rim. For props with blast events enabled, visit overlapping pieces
+in ID order and test each occupied pixel center once in local row order.
+This avoids double hits from inverse sampling on rotated edges. A wider reach governs player and body impulses,
 loose surface material and airborne drops. Defaults are 28 and 80 cells
 respectively. The host activates every tile within reach before the final
 fuse tick. Checkpoints preserve both distances and remaining ticks.
@@ -562,15 +581,16 @@ to that side from three rows below the feet to nine rows above, nearest
 column first and bottom to top within each column. Rock and grid wood block
 their row, and reach below the feet requires a clear path down the column.
 The first prop or other player in the scan takes the hit. Props win ties
-within one cell, then players in slot order. A player takes one damage and
-receives a center impulse adding 32 m/s sideways and 14 m/s upward. Queue
+within one cell, then players in slot order. Even with kick events disabled,
+a player receives a center impulse adding 32 m/s sideways and 14 m/s upward. Queue
 these impulses until after movement forces so simultaneous kicks use the
 same starting poses. Apply a center impulse to loose props on either layer.
 Size it to add 14 m/s sideways and 6 m/s upward to the default 6 × 6 box
 and cap the speed gain for small fragments. A sample derived
 from the seed, tick, piece ID and player slot adds a small spin in either
-direction, scaled down for larger props. Remove the struck pixel and rebuild
-the mask immediately so later kicks see the cut.
+direction, scaled down for larger props. If a handler requests carving,
+remove the struck pixel and rebuild the mask immediately so later kicks
+see the cut.
 
 A kick that misses players and props can launch up to three exposed grains
 or drops of liquid at one cell per tick upward. Open surfaces also get one
@@ -594,9 +614,9 @@ solver edge. Only a hit creates a prop on the configured layer.
 An attached projectile lodged in a grid pixel has a static body. A write that replaces that
 pixel releases the arrow, even when another grain fills the same cell in the
 same tick. Burning arrows ignite flammable cells and background props along
-their path. On a foreground prop they chip the struck pixel and light the wood
-at the break. Regular arrows deal a point of impact damage and draw blood.
-Burning arrows set the burning flag and use the heat pass for damage. Sample the
+their path. On a foreground prop they ignite the struck wood or its neighbors if a handler
+carves it. Both kinds can report arrow hits. The demo counts regular hits
+and lets the heat pass handle burning arrows. Sample the
 sprite at the angle of the velocity and keep the angle at impact when creating
 the landed prop. The solver checkpoint carries flights and attachments. Views
 send flight art in the existing color plane and use the background mask for
@@ -611,11 +631,11 @@ both contact points, including their rotation. This prevents pressure
 from chipping a held prop even when rebuilding terrain creates a fresh
 contact. On each piece, keep the strongest qualifying impulse for
 each player and one for all other contacts. Break ties in solver order.
-Carve the nearest occupied local pixel, breaking distance ties in row-major
+Target the nearest occupied local pixel, breaking distance ties in row-major
 order. For a prop to hurt a player, its striking point must itself be moving
 at least 12 m/s toward the player along the normal, including spin.
 This keeps a jump into a stationary or sideways-moving beam safe.
-A hard landing also chips the supporting prop at the contact point.
+A hard landing can trigger an impact on the supporting prop.
 Use continuous collision detection for fast players and fast or spinning
 foreground props near them. Two fast bodies can cross before a sweep
 against the other body's final position. If their bounds can meet, split
@@ -623,7 +643,7 @@ the fixed tick into up to 16 shorter solver steps according to relative
 speed. Refresh contacts and forces each time, apply impulses only once
 and keep the strongest strike per target across the entire tick.
 
-Resolve all strikes after the solve. Remove each struck pixel once, rebuild
+Resolve all strikes after the solve. Apply requested cuts once per pixel, rebuild
 damaged masks, refresh the contact digest and recheck support. Restoring a
 checkpoint reads contacts without applying damage again.
 
@@ -1074,8 +1094,8 @@ particles, texture references, paint and the solver image. Check the checksum an
 rebuild caches and verify solver references in a separate world before
 publishing. Solver images require the same build.
 
-Each 11-byte player record contains 16-bit x and y, two 16-bit velocity
-components biased by 342, 16-bit damage and one byte of flags.
+Each 9-byte player record contains 16-bit x and y, two 16-bit velocity
+components biased by 342 and one byte of flags.
 Bits 0 through 5 store spawn, ground, heat, flight, swimming and left-facing
 state in that order. The rigid section stores one body handle per slot.
 Verify that each present handle maps to a distinct dynamic body with locked
@@ -1160,7 +1180,7 @@ including when its ring slot used to hold a different tile. Camera lag is
 limited to 40 cells from confirmed center, leaving room for an 80-cell fir.
 These subscriptions never affect host simulation activity.
 
-**Transport.** The connection checks protocol version 42 and the rules fingerprint.
+**Transport.** The connection checks protocol version 43 and the rules fingerprint.
 The hello carries an eight-byte optional stop tick, a one-byte script ID and
 the two-byte initial view width, followed by the required game name. The
 remaining bytes encode the name without a terminator. The host requires an

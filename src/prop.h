@@ -13,6 +13,7 @@ typedef struct PropDef {
     int width, height;
     bool tile, bottom, rooted, background, allow_background;
     bool circle, spin, resistant;
+    uint8_t damage_group;  // Optional game-defined category. Zero has no group.
     uint8_t material;      // WOOD (default) or ROCK.
     uint8_t fuse;          // Active ticks until detonation, zero to disable.
     uint8_t radius, reach; // Crater and push distances in cells, zero selects defaults.

@@ -478,7 +478,7 @@ static void reject_delta(StreamSender *base, StreamView *client, uint8_t *data) 
         {20, 3}, // Repeated tick or regressing acknowledgments.
         {32, 0},
         {32, 0x81}, // Missing local actor or unknown slot.
-        {PLAYER + 10, 0x80},
+        {PLAYER + PLAYER_BYTES - 1, 0x80},
         {INPUT + 5, 0},
         {KICK_POSE, KICK_POSE_TICKS + 1},
         {GRIP, 2},

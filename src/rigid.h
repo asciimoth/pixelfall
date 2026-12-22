@@ -30,6 +30,7 @@ typedef struct {
     uint8_t material, fuse;
     float cosine;
     bool enabled;
+    uint8_t damage_group;
 } PieceInfo;
 
 enum { TMP_PROP_LIMIT = 64, TMP_PROP_EVICTION_CHOICES = 5 };
@@ -199,8 +200,12 @@ bool rigid_prepare(World *w, const Frame *frame);
 // Kick from a spawned player slot, using the prepared prop coverage if present.
 // False on fracture or particle storage failure.
 bool rigid_kick(World *w, int slot, bool facing_left);
-// Launch one drop from a damaged player. False on particle storage failure.
-bool rigid_bleed(World *w, int slot);
+// Add one grain or liquid drop at an available grid cell. Velocities are
+// cells per tick, up to eight per axis. False on invalid input or full queue.
+bool rigid_particle(World *w, uint8_t material, int x, int y, int vx, int vy);
+// Dispatch a manual event against a live slot, instance or piece. Optional
+// position is grid relative. Missing targets are a no-op. False on handler failure.
+bool rigid_damage(World *w, DamageEvent event, bool positioned);
 // Solve movement and sweep arrows against the resulting grid and poses.
 // External slots belong to another grid. False on contact, storage or transfer failure.
 bool rigid_step(World *w, const Frame *frame, unsigned external, bool station);

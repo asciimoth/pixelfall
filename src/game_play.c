@@ -1,6 +1,7 @@
 #include "game_play.h"
 #include "frontier.h"
 #include "game_assets.h"
+#include "game_damage.h"
 #include "game_helpers.h"
 #include "game_local.h"
 #include "game_messages.h"
@@ -10,10 +11,11 @@
 #include "timers.h"
 
 #include <lauxlib.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-typedef enum { SPAWN, REMOVE, MATERIAL, CARVE, FORCE, LOAD_CHUNK } CommandKind;
+typedef enum { SPAWN, REMOVE, MATERIAL, CARVE, FORCE, LOAD_CHUNK, DAMAGE } CommandKind;
 typedef struct {
     CommandKind kind;
     uint64_t instance;
@@ -22,6 +24,9 @@ typedef struct {
     unsigned grid, piece;
     float fx, fy;
     PropDef def;
+    DamageEvent damage;
+    bool positioned;
+    char name[64];
 } Command;
 
 enum Callback {
@@ -55,6 +60,8 @@ typedef struct GamePlay {
     unsigned mask;
     bool started, stopped;
     GameContext *context;
+    GameDamage *rules;
+    World *damage_world; // Borrowed only during protected damage callbacks.
     unsigned count;
     Command commands[WORLD_COMMANDS];
     ScriptState state;
@@ -92,6 +99,8 @@ unsigned game_play_freeze(Game *game) {
             a->mask |= 1u << i;
     }
     lua_pop(L, 1);
+    if (game_damage_active(a->rules))
+        a->mask |= 1u << CALLBACKS;
     return a->mask;
 }
 
@@ -175,7 +184,10 @@ static void clear(GamePlay *a) {
 }
 
 static int script_state(lua_State *L) {
-    GamePlay *a = host_play(L);
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    GamePlay *a = game->play;
+    if (!a->damage_world)
+        host_play(L);
 
     if (!lua_gettop(L)) {
         const uint8_t *data = a->writing ? a->pending : a->state.bytes;
@@ -250,13 +262,14 @@ static int send_map(lua_State *L) {
 static int replica(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
     GamePlay *a = game->play;
-    GameContext *c = game_play_context(L);
+    if (!a->damage_world)
+        game_play_context(L);
     if (!lua_gettop(L)) {
         const Replica *value = a->replicating ? &a->pending_replica : &a->state.replica;
         lua_pushlstring(L, (const char *)value->data, value->size);
         return 1;
     }
-    if (!c->session || lua_gettop(L) != 1)
+    if (game->role != GAME_HOST || lua_gettop(L) != 1)
         return luaL_error(L, "expected a host replica string");
     luaL_checktype(L, 1, LUA_TSTRING);
     size_t size;
@@ -297,17 +310,86 @@ static float component(lua_State *L, int i) {
     return (float)f;
 }
 
-static int force(lua_State *L) {
-    GamePlay *a = queue(L);
-    Command cmd = {.kind = FORCE};
+static void prop_target(lua_State *L, const GamePlay *a, Command *cmd) {
     GamePiece *p = luaL_testudata(L, 1, GAME_PIECE);
     if (p && lua_objlen(L, 1) == sizeof *p) {
         if (p->tick != a->context->frame->tick)
-            return luaL_error(L, "expired prop reference");
-        cmd.grid = p->grid;
-        cmd.piece = p->id;
-    } else if (!game_helpers_read_seed(L, 1, &cmd.instance) || !cmd.instance)
-        return luaL_error(L, "expected a prop reference or instance");
+            luaL_error(L, "expired prop reference");
+        cmd->grid = p->grid;
+        cmd->piece = p->id;
+    } else if (!game_helpers_read_seed(L, 1, &cmd->instance) || !cmd->instance)
+        luaL_error(L, "expected a prop reference or instance");
+}
+
+static int damage(lua_State *L) {
+    static const char *const fields[] = {"kind", "amount", "x", "y", "source", NULL};
+    GamePlay *a = queue(L);
+    Command cmd = {.kind = DAMAGE};
+    DamageEvent *event = &cmd.damage;
+    *event = (DamageEvent){.kind = DAMAGE_MANUAL,
+                           .tick = a->context->frame->tick,
+                           .amount = 1,
+                           .slot = -1,
+                           .source_slot = -1};
+    if (lua_type(L, 1) == LUA_TNUMBER)
+        event->slot = game_play_integer(L, 1, 0, PLAYERS - 1);
+    else
+        prop_target(L, a, &cmd);
+    game_validate_fields(L, 2, fields);
+    lua_getfield(L, 2, "kind");
+    luaL_checktype(L, -1, LUA_TSTRING);
+    size_t size;
+    const char *name = lua_tolstring(L, -1, &size);
+    if (!size || size >= sizeof cmd.name || strlen(name) != size)
+        return luaL_error(L, "expected a damage kind of 1 to 63 bytes without NUL");
+    memcpy(cmd.name, name, size + 1);
+    lua_getfield(L, 2, "amount");
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TNUMBER);
+        event->amount = lua_tonumber(L, -1);
+        if (!isfinite(event->amount) || event->amount < 0)
+            return luaL_error(L, "expected finite nonnegative damage");
+    }
+    lua_getfield(L, 2, "source");
+    if (lua_type(L, -1) == LUA_TNUMBER)
+        event->source_slot = game_play_integer(L, -1, 0, PLAYERS - 1);
+    else if (!lua_isnil(L, -1) &&
+             (!game_helpers_read_seed(L, -1, &event->source_instance) || !event->source_instance))
+        return luaL_error(L, "expected a source slot or prop instance");
+    lua_getfield(L, 2, "x");
+    lua_getfield(L, 2, "y");
+    if (!lua_isnil(L, -2) || !lua_isnil(L, -1)) {
+        cmd.positioned = true;
+        cmd.x = game_play_integer(L, -2, INT32_MIN, INT32_MAX);
+        cmd.y = game_play_integer(L, -1, INT32_MIN, INT32_MAX);
+    }
+    // Departing characters can still be present in the pre-step grid.
+    if (event->slot < 0 || (a->context->members & (1u << event->slot)))
+        a->commands[a->count++] = cmd;
+    return 0;
+}
+
+static int particle(lua_State *L) {
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    World *w = game->play->damage_world;
+    if (!w)
+        return luaL_error(L, "expected a damage handler");
+    uint8_t material = game_play_material(L, 1);
+    if (material != GRAIN && !sim_is_liquid(material))
+        return luaL_error(L, "expected sand or liquid");
+    int64_t x = (int64_t)game_play_integer(L, 2, INT32_MIN, INT32_MAX) - w->origin.x;
+    int64_t y = (int64_t)game_play_integer(L, 3, INT32_MIN, INT32_MAX) - w->origin.y;
+    int vx = game_play_integer(L, 4, -8, 8);
+    int vy = game_play_integer(L, 5, -8, 8);
+    lua_pushboolean(L, (uint64_t)x < ROOM_W && (uint64_t)y < ROOM_H &&
+                           rigid_particle(w, material, x, y, vx, vy));
+    return 1;
+}
+
+static int force(lua_State *L) {
+    GamePlay *a = queue(L);
+    Command cmd = {.kind = FORCE};
+    prop_target(L, a, &cmd);
     cmd.fx = component(L, 2);
     cmd.fy = component(L, 3);
     a->commands[a->count++] = cmd;
@@ -477,7 +559,21 @@ static bool apply_command(const Command *cmd, Session *s, World *const worlds[],
             continue;
         }
         int64_t x = (int64_t)cmd->x - w->origin.x, y = (int64_t)cmd->y - w->origin.y;
-        if (cmd->kind == MATERIAL || cmd->kind == CARVE) {
+        if (cmd->kind == DAMAGE) {
+            if ((cmd->piece && cmd->grid != (unsigned)i) ||
+                (cmd->positioned && ((uint64_t)x >= ROOM_W || (uint64_t)y >= ROOM_H)))
+                continue;
+            DamageEvent event = cmd->damage;
+            event.name = cmd->name;
+            event.piece = cmd->piece;
+            event.instance = cmd->instance;
+            if (cmd->positioned) {
+                event.x = x;
+                event.y = y;
+            }
+            if (!rigid_damage(w, event, cmd->positioned))
+                return false;
+        } else if (cmd->kind == MATERIAL || cmd->kind == CARVE) {
             // A disk can overlap more than one grid. Each writes only its owned cells.
             int r = cmd->radius;
             if (x >= -r && x < ROOM_W + r && y >= -r && y < ROOM_H + r)
@@ -487,6 +583,27 @@ static bool apply_command(const Command *cmd, Session *s, World *const worlds[],
             return rigid_spawn_prop(w, &cmd->def, x, y, cmd->instance);
     }
     return true;
+}
+
+static void commit_state(void *context) {
+    Game *game = context;
+    GamePlay *a = game->play;
+    if (a->replicating)
+        a->state.replica = a->pending_replica;
+    if (a->writing) {
+        memcpy(a->state.bytes, a->pending, a->pending_size);
+        a->state.size = a->pending_size;
+    }
+    a->writing = a->replicating = false;
+}
+
+static bool damage_event(void *context, World *w, const DamageEvent *event, bool *carve) {
+    Game *game = context;
+    GamePlay *a = game->play;
+    a->damage_world = w;
+    bool ok = game_damage_emit(a->rules, game->lua, w, event, carve);
+    a->damage_world = NULL;
+    return ok;
 }
 
 static bool dispatch(void *context, Session *s, World *const worlds[], int count, RigidStore *cold,
@@ -528,32 +645,28 @@ static bool dispatch(void *context, Session *s, World *const worlds[], int count
     a->state.members = members;
     bool ok = true;
     a->state.events.count = 0;
+    a->state.damage = (DamageSink){.context = game, .emit = damage_event};
+    game_damage_sources(a->rules, &a->state.damage);
     for (int j = 0; j < count; ++j) {
         sim_begin_edits(worlds[j]);
         rigid_bind_events(worlds[j], &a->state.events);
+        worlds[j]->damage = a->state.damage;
     }
     for (unsigned i = 0; ok && i < a->count; ++i)
         ok = apply_command(&a->commands[i], s, worlds, count, cold);
     if (ok && a->state.to_map.size)
         ok = map_worker_send(s->world.map, &a->state.to_map);
     clear(a);
-    if (!ok) {
+    if (!ok)
         session_clear_output(&a->state);
-        return false;
-    }
-    if (a->replicating)
-        a->state.replica = a->pending_replica;
-    if (a->writing) {
-        memcpy(a->state.bytes, a->pending, a->pending_size);
-        a->state.size = a->pending_size;
-    }
-    return true;
+    return ok;
 }
 
 void game_play_attach(Game *game, Session *s) {
     GamePlay *a = game->play;
     if (game->role == GAME_HOST && game->frozen && a->mask) {
         s->script = dispatch;
+        s->script_commit = commit_state;
         s->script_context = game;
         s->script_state = &a->state;
     }
@@ -618,6 +731,8 @@ void game_play_register(lua_State *L, Game *game) {
                                          {"spawn_material", material},
                                          {"cut", cut},
                                          {"apply_force", force},
+                                         {"damage", damage},
+                                         {"particle", particle},
                                          {"after", after},
                                          {"every", every},
                                          {"cancel", cancel},
@@ -627,6 +742,7 @@ void game_play_register(lua_State *L, Game *game) {
         luaL_error(L, "cannot allocate gameplay state");
     lua_pushlightuserdata(L, game);
     luaL_setfuncs(L, functions, 1);
+    game->play->rules = game_damage_register(L, game);
     game_play_queries(L, game);
 }
 
