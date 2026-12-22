@@ -82,6 +82,11 @@ bool map_worker_pending(const MapWorker *worker);
 // worker waits for receive to release capacity before starting another batch.
 // False on invalid input or worker/allocation failure. Stop and close the worker.
 bool map_worker_submit(MapWorker *worker, uint64_t tick, const MapRequest *requests, size_t count);
+// As above, for signed worlds. Carry excess requests over to later ticks
+// in request order, keeping each structure group together.
+enum { MAP_BATCH_TILES = 5 * TILES };
+_Static_assert((int)MAP_GROUP_TILES <= MAP_BATCH_TILES, "a group must fit in one batch");
+bool map_worker_stream(MapWorker *worker, uint64_t tick, const MapRequest *requests, size_t count);
 // Wait only for submitted work if wait is true. Tick zero means no completion available.
 // On success the caller owns the result. Clear transferred pointers before disposal.
 bool map_worker_receive(MapWorker *worker, bool wait, MapBatch *batch);

@@ -28,7 +28,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 76;
+    uint64_t hash = 77;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -1253,6 +1253,16 @@ TileRect sim_rect(int left, int top, int right, int bottom) {
 }
 
 bool sim_include(TileSet *tiles, TileRect rect) {
+    if (rect.left < 0)
+        rect.left = 0;
+    if (rect.top < 0)
+        rect.top = 0;
+    if (rect.right > COLS)
+        rect.right = COLS;
+    if (rect.bottom > ROWS)
+        rect.bottom = ROWS;
+    if (rect.left >= rect.right)
+        return false;
     bool grew = false;
     for (int row = rect.top; row < rect.bottom; ++row)
         for (int col = rect.left; col < rect.right; ++col) {
@@ -1506,7 +1516,11 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
 }
 
 bool sim_step(World *w, const Frame *frame, bool full_scan) {
-    return step(w, frame, full_scan, 0, false, NULL) &&
+    return sim_step_room(w, frame, full_scan, NULL);
+}
+
+bool sim_step_room(World *w, const Frame *frame, bool full_scan, const Footprint *area) {
+    return step(w, frame, full_scan, 0, false, area) &&
            rigid_limit_tmp(&w, 1, seed_word(w->seeds.eviction, w->tick));
 }
 

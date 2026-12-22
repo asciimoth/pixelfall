@@ -59,7 +59,7 @@ typedef struct {
 
 // Convert inclusive world cell bounds to the tiles they touch.
 TileRect sim_rect(int left, int top, int right, int bottom);
-// Add all tiles in the rectangle. True if the set grew.
+// Add the portion of a local tile rectangle inside this grid. True if the set grew.
 bool sim_include(TileSet *tiles, TileRect rect);
 
 // Fire and smoke count down to the first value of their respective ranges.
@@ -366,6 +366,9 @@ bool sim_step(World *world, const Frame *frame, bool full_scan);
 typedef struct {
     TileSet active, forecast;
 } Footprint;
+
+// As sim_step, with extra activity for a fixed room.
+bool sim_step_room(World *world, const Frame *frame, bool full_scan, const Footprint *area);
 
 // Add a guarded view and its one-second forecast. The top left of the
 // viewport is in local cells and can lie outside this grid.

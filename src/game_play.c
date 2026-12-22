@@ -813,6 +813,8 @@ void game_play_close(Game *game) {
     if (!game->play)
         return;
     clear(game->play);
+    free(game->play->state.pending_zones.items);
+    free(game->play->state.zones.items);
     timers_close(&game->play->state.timers);
     replica_close(&game->play->state.replica);
     replica_close(&game->play->pending_replica);

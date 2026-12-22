@@ -299,7 +299,18 @@ static void vertical_seam(World *w) {
     assert(sim_at(w, 100, edge) == GRAIN && sim_at(w, 110, edge - 1) == NEW_SMOKE - 1);
 }
 
+static void clipped_tiles(void) {
+    TileSet tiles = {0};
+    assert(sim_include(&tiles, (TileRect){INT32_MIN, INT32_MIN, 1, 1}));
+    assert(sim_include(&tiles, (TileRect){COLS - 1, ROWS - 1, INT32_MAX, INT32_MAX}));
+    assert(!sim_include(&tiles, (TileRect){-1, -1, 1, 1}));
+    assert(!sim_include(&tiles, (TileRect){COLS, 0, COLS + 1, ROWS}));
+    assert(!sim_include(&tiles, (TileRect){0, -1, COLS, 0}));
+    assert(sim_count(&tiles) == 2 && sim_marked(&tiles, 0) && sim_marked(&tiles, TILES - 1));
+}
+
 int main(void) {
+    clipped_tiles();
     Session *s = malloc(sizeof *s), *peer = malloc(sizeof *peer);
     assert(s && peer);
     split(s, peer);

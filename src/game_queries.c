@@ -7,6 +7,7 @@
 #include "regions.h"
 
 #include <lauxlib.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char *const materials[] = {"air", "rock", "wood",  "sand",  "water", "blood",
@@ -74,16 +75,105 @@ static int input(lua_State *L) {
     return 0;
 }
 
-static Origin character_position(lua_State *L, const GameContext *c, int index) {
+static Origin rectangle_position(lua_State *L, const GameContext *c, int index, int width,
+                                 int height) {
     if (!c->session)
         luaL_error(L, "expected a host gameplay callback");
     bool endless = c->session->frontier != NULL;
     int min = endless ? INT32_MIN : 0;
-    int x =
-        game_play_integer(L, index, min, endless ? INT32_MAX - PLAYER_W + 1 : ROOM_W - PLAYER_W);
-    int y = game_play_integer(L, index + 1, min,
-                              endless ? INT32_MAX - PLAYER_H + 1 : ROOM_H - PLAYER_H);
+    int x = game_play_integer(L, index, min, endless ? INT32_MAX - width + 1 : ROOM_W - width);
+    int y =
+        game_play_integer(L, index + 1, min, endless ? INT32_MAX - height + 1 : ROOM_H - height);
     return (Origin){x, y};
+}
+
+// The complete signed cell range spans 2^32 cells. Validate the inclusive
+// endpoint before narrowing, even when the extent itself would not fit in int.
+static int zone_last(lua_State *L, int index, int start, int limit) {
+    uint64_t extent;
+    luaL_checktype(L, index, LUA_TNUMBER);
+    luaL_argcheck(L,
+                  game_helpers_read_seed(L, index, &extent) && extent &&
+                      extent <= (uint64_t)((int64_t)limit - start + 1),
+                  index, "invalid zone extent");
+    return start + (int64_t)extent - 1;
+}
+
+// Copy on the first edit. Keep the committed list until all grids and
+// their damage handlers have finished the tick.
+static ActiveZones *edit_zones(lua_State *L, ScriptState *state, size_t needed) {
+    ActiveZones *edits = &state->pending_zones;
+    if (needed <= edits->capacity)
+        return edits;
+    const ActiveZones *current = session_zones(state);
+    size_t capacity = current->count;
+    if (capacity < needed) {
+        if (capacity > SIZE_MAX / 2)
+            luaL_error(L, "active zone storage overflow");
+        capacity = capacity ? capacity * 2 : 1;
+    }
+    if (capacity > SIZE_MAX / sizeof(ActiveZone))
+        luaL_error(L, "active zone storage overflow");
+    ActiveZone *items = realloc(edits->items, capacity * sizeof *items);
+    if (!items)
+        luaL_error(L, "cannot allocate active zones");
+    if (current != edits) {
+        if (current->count)
+            memcpy(items, current->items, current->count * sizeof *items);
+        edits->serial = current->serial;
+        edits->count = current->count;
+    }
+    edits->items = items;
+    edits->capacity = capacity;
+    return edits;
+}
+
+static int add_active_zone(lua_State *L) {
+    GameContext *c = game_play_context(L);
+    Origin first = rectangle_position(L, c, 1, 1, 1);
+    bool endless = c->session->frontier != NULL;
+    int x = zone_last(L, 3, first.x, endless ? INT32_MAX : ROOM_W - 1);
+    int y = zone_last(L, 4, first.y, endless ? INT32_MAX : ROOM_H - 1);
+    Position lo = regions_tile(first.x, first.y), hi = regions_tile(x, y);
+    ScriptState *state = c->session->script_state;
+    const ActiveZones *zones = session_zones(state);
+    if (zones->serial == ZONE_ID_MAX)
+        return luaL_error(L, "active zone IDs exhausted");
+    if (zones->count == SIZE_MAX)
+        return luaL_error(L, "active zone storage overflow");
+    ActiveZones *edits = edit_zones(L, state, zones->count + 1);
+    uint64_t id = ++edits->serial;
+    edits->items[edits->count++] = (ActiveZone){id, {lo.x, lo.y, hi.x + 1, hi.y + 1}};
+    lua_pushnumber(L, id);
+    return 1;
+}
+
+static int remove_active_zone(lua_State *L) {
+    GameContext *c = game_play_context(L);
+    if (!c->session)
+        return luaL_error(L, "expected a host gameplay callback");
+    uint64_t id;
+    luaL_checktype(L, 1, LUA_TNUMBER);
+    if (!game_helpers_read_seed(L, 1, &id) || !id)
+        return luaL_error(L, "expected an active zone ID");
+    ScriptState *state = c->session->script_state;
+    const ActiveZones *zones = session_zones(state);
+    size_t lo = 0, hi = zones->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (zones->items[mid].id < id)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    bool found = lo < zones->count && zones->items[lo].id == id;
+    if (found) {
+        ActiveZones *edits = edit_zones(L, state, zones->count);
+        --edits->count;
+        memmove(&edits->items[lo], &edits->items[lo + 1], (edits->count - lo) * sizeof(ActiveZone));
+    }
+    lua_pushboolean(L, found);
+    return 1;
 }
 
 static CharacterEdit *character_edit(lua_State *L, GameContext *c) {
@@ -96,7 +186,7 @@ static CharacterEdit *character_edit(lua_State *L, GameContext *c) {
 static int place_player(lua_State *L) {
     GameContext *c = game_play_context(L);
     CharacterEdit *edit = character_edit(L, c);
-    edit->position = character_position(L, c, 2);
+    edit->position = rectangle_position(L, c, 2, PLAYER_W, PLAYER_H);
     edit->place = true;
     return 0;
 }
@@ -285,7 +375,7 @@ static bool props_block(const GameContext *c, Origin position, Position first, P
 
 static int player_fits(lua_State *L) {
     const GameContext *c = game_play_context(L);
-    Origin position = character_position(L, c, 1);
+    Origin position = rectangle_position(L, c, 1, PLAYER_W, PLAYER_H);
     Position first = regions_tile(position.x, position.y);
     Position last = regions_tile(position.x + (PLAYER_W - 1), position.y + (PLAYER_H - 1));
     bool clear = true;
@@ -468,6 +558,8 @@ void game_play_queries(lua_State *L, Game *game) {
                                          {"input", input},
                                          {"place_player", place_player},
                                          {"remove_player", remove_player},
+                                         {"add_active_zone", add_active_zone},
+                                         {"remove_active_zone", remove_active_zone},
                                          {"player_fits", player_fits},
                                          {"cell", cell},
                                          {"chunk", chunk},

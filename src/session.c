@@ -283,6 +283,19 @@ void session_depart(Session *s, int slot) {
     }
 }
 
+TileSet session_zone_tiles(const Session *s, const World *w) {
+    TileSet tiles = {0};
+    if (!s->script_state)
+        return tiles;
+    const ActiveZones *zones = session_zones(s->script_state);
+    int col = w->origin.x / TILE, row = w->origin.y / TILE;
+    for (size_t i = 0; i < zones->count; ++i) {
+        TileRect b = zones->items[i].bounds;
+        sim_include(&tiles, (TileRect){b.left - col, b.top - row, b.right - col, b.bottom - row});
+    }
+    return tiles;
+}
+
 static bool simulate(Session *s, Frame *frame, uint64_t map_tick, bool poll) {
     if (s->regions)
         return regions_step(s, frame, false);
@@ -301,15 +314,26 @@ static bool simulate(Session *s, Frame *frame, uint64_t map_tick, bool poll) {
         if (edit.place)
             sim_place_player(world, i, player, edit.position);
     }
-    return sim_step(world, frame, false);
+    Footprint area = {.active = session_zone_tiles(s, world)};
+    return sim_step_room(world, frame, false, &area);
 }
 
 static bool advance(Session *s, Frame *frame, uint64_t map_tick, bool poll) {
-    if (!simulate(s, frame, map_tick, poll))
-        return false;
-    if (s->script_commit)
+    bool ok = simulate(s, frame, map_tick, poll);
+    ScriptState *state = s->script_state;
+    if (state && state->pending_zones.items) {
+        ActiveZones edits = state->pending_zones;
+        state->pending_zones = (ActiveZones){0};
+        if (ok) {
+            free(state->zones.items);
+            state->zones = edits.count ? edits : (ActiveZones){.serial = edits.serial};
+        }
+        if (!ok || !edits.count)
+            free(edits.items);
+    }
+    if (ok && s->script_commit)
         s->script_commit(s->script_context);
-    return true;
+    return ok;
 }
 
 enum { RECORD_BYTES = 1 + FRAME_BYTES + 8 };
@@ -341,6 +365,16 @@ static uint64_t record_digest(const Session *s) {
     hash = sim_mix(hash, state->members);
     hash = sim_mix(hash, state->timers.serial);
     hash = sim_mix(hash, state->timers.count);
+    hash = sim_mix(hash, state->zones.serial);
+    hash = sim_mix(hash, state->zones.count);
+    for (size_t i = 0; i < state->zones.count; ++i) {
+        ActiveZone z = state->zones.items[i];
+        hash = sim_mix(hash, z.id);
+        hash = sim_mix(hash, z.bounds.left);
+        hash = sim_mix(hash, z.bounds.top);
+        hash = sim_mix(hash, z.bounds.right);
+        hash = sim_mix(hash, z.bounds.bottom);
+    }
     hash = sim_mix(hash, state->events.count);
     for (size_t i = 0; i < state->events.count; ++i) {
         RigidEvent e = state->events.items[i];
@@ -486,7 +520,38 @@ bool session_record(Session *s, FILE *file) {
 
 // The script envelope is present only for sessions with gameplay callbacks.
 // Keep validation and staging independent from the active VM until commit.
-enum { SCRIPT_HEADER = 8 + 4 + 2 + 1 + 8 + 4, EVENT_BYTES = 8 + 1 + 2 };
+enum {
+    SCRIPT_HEADER = 8 + 4 + 2 + 1 + 8 + 4 + 8 + 4,
+    EVENT_BYTES = 8 + 1 + 2,
+    ZONE_BYTES = 8 + 2 * 4
+};
+
+// Only fixed rooms support checkpoints. Validate before replacing the live list.
+static bool read_zones(ActiveZones *zones, const uint8_t *p) {
+    if (!zones->count)
+        return true;
+    if (zones->count > SIZE_MAX / sizeof *zones->items)
+        return false;
+    ActiveZone *items = malloc(zones->count * sizeof *items);
+    if (!items)
+        return false;
+    uint64_t previous = 0;
+    for (size_t i = 0; i < zones->count; ++i, p += ZONE_BYTES) {
+        uint64_t id = frame_get(p, 8);
+        TileRect b = {frame_get(p + 8, 2), frame_get(p + 10, 2), frame_get(p + 12, 2),
+                      frame_get(p + 14, 2)};
+        if (id <= previous || id > zones->serial || b.left >= b.right || b.right > COLS ||
+            b.top >= b.bottom || b.bottom > ROWS) {
+            free(items);
+            return false;
+        }
+        items[i] = (ActiveZone){id, b};
+        previous = id;
+    }
+    zones->items = items;
+    zones->capacity = zones->count;
+    return true;
+}
 
 static bool script_busy(const Session *s) {
     if (s->script_state->timers.count || (s->world.tick && map_worker_pending(s->world.map)))
@@ -510,8 +575,9 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
         return NULL;
     size_t prefix =
         SCRIPT_HEADER + state->size + state->replica.size + EVENT_BYTES * state->events.count;
-    if (prefix >= CHECKPOINT_LIMIT)
+    if (prefix >= CHECKPOINT_LIMIT || state->zones.count > (CHECKPOINT_LIMIT - prefix) / ZONE_BYTES)
         return NULL;
+    prefix += ZONE_BYTES * state->zones.count;
     size_t world_size;
     uint8_t *world = checkpoint_encode(&s->world, CHECKPOINT_LIMIT - prefix, &world_size);
     if (!world)
@@ -527,6 +593,8 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
     data[14] = state->members;
     frame_put(data + 15, state->timers.serial, 8);
     frame_put(data + 23, state->replica.size, 4);
+    frame_put(data + 27, state->zones.serial, 8);
+    frame_put(data + 35, state->zones.count, 4);
     memcpy(data + SCRIPT_HEADER, state->bytes, state->size);
     uint8_t *p = data + SCRIPT_HEADER + state->size;
     if (replica_write(&state->replica, NULL, p, state->replica.size) != state->replica.size) {
@@ -541,6 +609,15 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
         frame_put(p + 9, e.fragments, 2);
         p += EVENT_BYTES;
     }
+    for (size_t i = 0; i < state->zones.count; ++i) {
+        ActiveZone z = state->zones.items[i];
+        frame_put(p, z.id, 8);
+        frame_put(p + 8, z.bounds.left, 2);
+        frame_put(p + 10, z.bounds.top, 2);
+        frame_put(p + 12, z.bounds.right, 2);
+        frame_put(p + 14, z.bounds.bottom, 2);
+        p += ZONE_BYTES;
+    }
     *size = world_size + prefix;
     frame_put(data, checkpoint_checksum(data + 8, *size - 8), 8);
     return data;
@@ -554,6 +631,7 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
     size_t length = 0, replica = 0, count = 0;
     unsigned members = 0;
     uint64_t serial = 0;
+    ActiveZones zones = {0};
     if (state) {
         if (script_busy(s) || size < SCRIPT_HEADER || !session_valid_members(data[14]) ||
             frame_get(data + 15, 8) > TIMER_SERIAL_MAX ||
@@ -564,11 +642,15 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
         length = frame_get(data + 8, 4);
         count = frame_get(data + 12, 2);
         replica = frame_get(data + 23, 4);
-        if (replica > REPLICA_BYTES || length > SCRIPT_BYTES || count > RIGID_EVENTS)
+        zones.serial = frame_get(data + 27, 8);
+        zones.count = frame_get(data + 35, 4);
+        if (replica > REPLICA_BYTES || length > SCRIPT_BYTES || count > RIGID_EVENTS ||
+            zones.serial > ZONE_ID_MAX || zones.count > zones.serial)
             return false;
-        size_t prefix = SCRIPT_HEADER + length + replica + EVENT_BYTES * count;
-        if (prefix > size)
+        size_t offset = SCRIPT_HEADER + length + replica + EVENT_BYTES * count;
+        if (offset > size || zones.count > (size - offset) / ZONE_BYTES)
             return false;
+        size_t prefix = offset + zones.count * ZONE_BYTES;
         payload = data + SCRIPT_HEADER;
         for (size_t i = 0; i < count; ++i) {
             const uint8_t *p = payload + length + replica + i * EVENT_BYTES;
@@ -584,7 +666,9 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
         return false;
     Replica restored = {0};
     if (staged->tick == UINT64_MAX ||
-        (state && !replica_read(&restored, NULL, (MessageSpan){payload + length, replica}))) {
+        (state && (!replica_read(&restored, NULL, (MessageSpan){payload + length, replica}) ||
+                   !read_zones(&zones, payload + length + replica + EVENT_BYTES * count)))) {
+        replica_close(&restored);
         sim_close(staged);
         free(staged);
         return false;
@@ -593,6 +677,8 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
         session_clear_output(state);
         s->members = state->members = members;
         state->timers.serial = serial;
+        free(state->zones.items);
+        state->zones = zones;
         state->size = length;
         memcpy(state->bytes, payload, length);
         replica_close(&state->replica);

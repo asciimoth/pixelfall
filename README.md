@@ -227,11 +227,14 @@ Yours follow the camera and appear on top. The strip under the top bar shows
 your horizontal view in pale blue.
 
 Each player keeps a 640 × 384 area active with a 128-cell margin on all four
-sides, rounded out to whole 64 × 64 tiles. Overlapping areas share tiles. After
-the last player leaves a tile, it runs for two more seconds. Water, fire,
-particles and props then pause until someone returns. Queued physical edits can
-wake their targets. Paint and Spray only change color. Moving props keep enough
-space active to finish each step.
+sides, rounded out to whole 64 × 64 tiles. A host script can keep a farm running
+without any characters by
+[adding an active zone](LUA.md#keeping-world-zones-active). Overlapping areas
+share tiles. When a tile loses its last player or zone, it runs for two more
+seconds unless the entire grid goes to sleep. Water, fire, particles and props
+then pause until the tile wakes up. Queued physical edits can wake their
+targets. Paint and Spray only change color. Moving props keep enough space
+active to finish each step.
 
 When players spread out, the host splits the simulation between them. You can
 still see and edit across the boundary, including painting and grabbing props.

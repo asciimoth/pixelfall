@@ -1084,6 +1084,53 @@ function game.on_tick()
 end
 ```
 
+### Keeping world zones active
+
+Use a zone to keep a farm or machine running even when every character leaves.
+Call these functions from live host gameplay callbacks.
+
+- `game.add_active_zone(x, y, width, height)` returns a positive integer ID.
+  Supply the integer coordinates of the top-left cell and positive integer
+  dimensions in cells. In a signed world, every cell must fit in signed 32-bit
+  coordinates. In a fixed room, the rectangle must stay inside the room.
+- `game.remove_active_zone(id)` returns true if it removed that zone and false
+  for an unknown or already removed ID. IDs are positive integers below 2^53 and
+  are never reused within a session.
+
+The host rounds the rectangle out to whole 64 × 64 chunks without adding a view
+margin. Each loaded chunk advances once per tick, even where zones and player
+views overlap. Zone edits do not count toward the 256 world commands per tick.
+The host requests missing terrain automatically. Large areas can load over
+multiple ticks. Wait until a later tick and check `game.chunk` before placing
+anything there.
+
+Large or distant zones can require additional simulation grids, increasing host
+memory and CPU use. As with separated players, liquids and moving props stop at
+boundaries between grids. Removing a zone lets uncovered chunks pause after the
+usual two-second grace period. An unneeded grid can go into sleeping storage
+immediately.
+
+Invalid arguments, calls outside live host callbacks, exhausted IDs and failure
+to allocate zone storage raise Lua errors. Failure to allocate a simulation grid
+stops the session. The upcoming step uses all zone edits made during the
+callback pass. If a callback fails, the host discards those edits and the IDs
+they issued. Zones and their IDs survive fixed-room checkpoints. Save the IDs
+you need in `game.state` when using checkpoints.
+
+For example, keep a farm active for one minute of simulation time.
+
+```lua
+function game.on_role(role)
+    if role ~= "host" then return end
+    function game.on_start()
+        local farm = game.add_active_zone(128, 448, 192, 128)
+        game.after(60 * game.lobby().hz, function()
+            game.remove_active_zone(farm)
+        end)
+    end
+end
+```
+
 ### Reading the loaded world
 
 These queries run on demand during live callbacks. Hosts read the last completed
@@ -1314,13 +1361,13 @@ values.
 Use this string for state that must survive a bounded in-memory session
 checkpoint. For example, [Grove](demos/grove/init.lua) stores the instance ID of
 a temporary tree. Checkpoints carry these bytes, the public replica, lobby
-membership, the timer ID sequence and pending prop events. Restore resumes after
-startup. It discards the previous tick's outgoing events. Live timers, queued
-client requests and pending map messages prevent checkpoint capture and restore.
-Recreate private Lua objects from your own data as needed. The VM, arbitrary
-globals and Lua handles have process-local lifetimes. Recordings check the state
-bytes, replica, messages, lobby membership, timer ID sequence, live timer count
-and pending events on every tick.
+membership, active zones, the zone and timer ID sequences and pending prop
+events. Restore resumes after startup. It discards the previous tick's outgoing
+events. Live timers, queued client requests and pending map messages prevent
+checkpoint capture and restore. Recreate private Lua objects from your own data
+as needed. The VM, arbitrary globals and Lua handles have process-local
+lifetimes. Recordings check the checkpointed script state, messages and live
+timer count on every tick.
 
 ## Map generation
 
@@ -1448,6 +1495,10 @@ and cannot shadow exports.
   restrict placement to signed streaming worlds. Each tile can queue 256
   placements. The host attempts them in order once each footprint is loaded.
   Live edits and earlier occupied placements win.
+
+After startup, a signed world generates up to 4,500 chunks per batch. If a group
+would exceed that limit, it waits for the next batch along with later requests.
+The generator always receives the entire group in one call.
 
 Only `material` and `pixels` return values among the chunk methods. Bad
 arguments, expired chunks and exhausted limits raise Lua errors. An uncaught

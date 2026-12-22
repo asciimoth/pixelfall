@@ -146,12 +146,13 @@ bool map_request_chunk(World *const grids[], int count, Origin origin) {
 }
 
 bool map_submit(World *const grids[], int count, const Origin *outside, size_t outside_count) {
-    if (count < 1 || count > PLAYERS)
+    if (count < 1)
         return false;
     World *root = grids[0];
     if (root->tick >= UINT64_MAX - 1)
         return true;
-    if (outside_count > SIZE_MAX / sizeof(MapRequest) - PLAYERS * TILES)
+    if (outside_count > SIZE_MAX / sizeof(MapRequest) ||
+        (size_t)count > (SIZE_MAX / sizeof(MapRequest) - outside_count) / TILES)
         return false;
     size_t needed = outside_count;
     for (int i = 0; i < count; ++i)
@@ -175,7 +176,8 @@ bool map_submit(World *const grids[], int count, const Origin *outside, size_t o
     }
     for (size_t i = 0; i < outside_count; ++i)
         requests[n++] = (MapRequest){outside[i], sim_world_key(outside[i]), LOAD_TICKS};
-    bool ok = map_worker_submit(root->map, root->tick + 2, requests, n);
+    bool ok = root->endless ? map_worker_stream(root->map, root->tick + 2, requests, n)
+                            : map_worker_submit(root->map, root->tick + 2, requests, n);
     free(requests);
     return ok;
 }
@@ -201,7 +203,7 @@ static bool route(World *const grids[], int count, MapChunk *chunk, MapSink outs
 
 bool map_receive(World *const grids[], int count, uint64_t through, bool poll, MapSink outside,
                  void *context) {
-    if (count < 1 || count > PLAYERS)
+    if (count < 1)
         return false;
     World *root = grids[0];
     if (!root->map || through < root->map_tick || through > root->tick + 1)

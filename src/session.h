@@ -56,6 +56,20 @@ typedef struct {
     bool departing;
 } Control;
 
+// Half-open signed world tile rectangles in increasing, Lua-exact ID order.
+#define ZONE_ID_MAX ((UINT64_C(1) << 53) - 1)
+typedef struct {
+    uint64_t id;
+    TileRect bounds;
+} ActiveZone;
+
+// Owned by the host game. The next edit or checkpoint restore can move items.
+typedef struct {
+    uint64_t serial;
+    size_t count, capacity;
+    ActiveZone *items;
+} ActiveZones;
+
 // Explicit game-owned bytes and undelivered events. Opaque Lua VM objects
 // never cross a checkpoint boundary. Only attached games allocate this state.
 enum { SCRIPT_BYTES = 65536, WORLD_COMMANDS = 256 };
@@ -68,6 +82,8 @@ typedef struct {
     Replica replica;  // Public bytes, independent of the private checkpoint string.
     unsigned members; // Last lobby delivered to gameplay callbacks.
     Timers timers;    // Only the serial of an empty scheduler can cross a checkpoint.
+    ActiveZones zones;
+    ActiveZones pending_zones; // An owned copy only on ticks that edit zones.
     uint32_t size;
     uint8_t bytes[SCRIPT_BYTES];
 } ScriptState;
@@ -103,6 +119,14 @@ typedef struct Session {
     Control controls[PLAYERS];
     uint64_t verified, start;
 } Session;
+
+// Use staged edits for this step, including removal of the last zone.
+static inline const ActiveZones *session_zones(const ScriptState *state) {
+    return state->pending_zones.items ? &state->pending_zones : &state->zones;
+}
+
+// Project script zones onto a grid, including portions across ownership cuts.
+TileSet session_zone_tiles(const Session *s, const World *world);
 
 // The host occupies slot zero even when it never submits input.
 static inline bool session_valid_members(unsigned members) {

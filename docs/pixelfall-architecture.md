@@ -791,8 +791,9 @@ instance ID, components, baked art, shared texture reference and private paint.
 The image manifest records the name, original ID and content fingerprint of
 each referenced shared image. Before committing a restored solver, check the
 gameplay rules and translate those IDs to the new catalog. Reject missing
-or changed dependencies. Session checkpoints also retain pending script
-events, all public topics and up to 64 KiB of explicit
+or changed dependencies. Session checkpoints also retain lobby membership,
+active zones, the last zone and timer IDs, pending script events, all public
+topics and up to 64 KiB of explicit
 [game state](../LUA.md#script-state). Capture and restore require drained
 client inputs, map messages and Lua timers. A fresh restore replaces the
 startup terrain and its events.
@@ -1768,9 +1769,10 @@ consecutive masks in slot order. A lost control sample or a change in camera
 cannot disconnect a member. Clients submit only local actions through the
 regular movement sampler and numbered tap queue.
 
-Deliver startup, membership changes, pending prop events, due timers and the
-tick callback in that order. Lua edits the working frame and queues one final character
-change per slot. Partition the grids using the requested positions. Record
+Deliver startup, membership changes, map and client messages, pending prop
+events, due timers and the tick callback in that order. Lua edits the working
+frame, stages zone edits and queues one final character change per slot.
+Partition the grids using the requested positions and active zones. Record
 the original samples and acknowledge their original action numbers. Replay
 runs the same Lua transformation once. Commit up to 256 commands in order
 after successful callbacks and before player edits. Use the existing transfer
@@ -1822,10 +1824,10 @@ the recording, including all generator modules. The recording header checks
 the declared rules revision, generator module name and configuration, map
 groups, exported inputs and placement rules.
 Lua source lives in the game directory. Frame verification includes explicit
-script state, the public replica, lobby membership, timer serial, live timer
-count, pending prop events and [Lua messages](#lua-messages). Keep gameplay
-scripts independent of wall time, viewport and table
-iteration order. A future world save must include persistent script state
+script state, the public replica, lobby membership, active zones, zone and
+timer serials, live timer count, pending prop events and
+[Lua messages](#lua-messages). Keep gameplay scripts independent of wall time,
+viewport and table iteration order. A future world save must include persistent script state
 and any pending events.
 
 ## 5. Pixels, rigid bodies and tick order
@@ -1933,7 +1935,17 @@ between players. Each chunk belongs to one grid. A cut applies only where
 another grid covers the chunk. At a corner outside every partition's clipped
 bounds, the first covering grid in partition order takes ownership. A distant
 cut or a new player joining an unchanged grid leaves its solver intact.
-Separate solvers have closed edges at the partition until the players reunite.
+
+After placing the player grids, cover [scripted zones](../LUA.md#keeping-world-zones-active)
+in creation order. Scan each rectangle in tile row order. Reuse coverage
+from earlier grids and allocate a grid at the first uncovered tile of each
+run. Earlier grids keep ownership wherever the new grid overlaps them.
+This lets one zone span several grids and many zones share a single grid.
+Only additional grids with players need streamed snapshots. A player can
+enter an existing zone without moving its grid. Capture a complete image on
+arrival and release the snapshot when the last player leaves that grid.
+
+Separate solvers have closed edges at the partition until the grids reunite.
 When a viewport crosses the cut, the host copies the neighboring grid's visible
 pixels, poses and grip anchors for that tick. Project the guarded view and
 forecast into each overlapping grid before stepping any solver. Each grid
@@ -1983,9 +1995,13 @@ coverage once after the batch.
 
 Each direction uses a single-producer, single-consumer ring with 64 slots.
 A slot publishes a pointer to an owned batch with an explicit count. The
-worker rejects any result batch exceeding 128 MiB. At 128 MiB queued, it
-waits for collection before starting another batch. This bounds queued
-output to less than two full batches.
+worker paces signed worlds at five grids' worth of tiles per batch, leaving
+room for prop masks. It carries excess requests forward in order and keeps
+each structure group together. Startup loads the full initial area at once.
+Fixed rooms retain the original deadlines so checkpoints can reconstruct the
+schedule from request ages. The worker rejects any result batch exceeding
+128 MiB. Once queued output reaches 128 MiB, the worker waits for collection
+before starting another batch. This keeps queued output below 256 MiB.
 Each sender keeps a FIFO list of unpublished batches while its ring is full.
 Releasing a completion slot wakes the worker to retry. The simulation
 retries on both submission and collection. Shutdown signals the worker,
@@ -2079,13 +2095,20 @@ including a stopped body resuming after the boundary opens.
 Before each tick, build a 640 × 384 simulation area from each participating
 player's committed position. Add 128 cells on all four sides, round outward
 to 64 × 64 tiles and combine the rectangles with physical tool targets.
-Overlapping tiles advance once. Delayed cosmetic strokes can recolor paused
-surfaces without advancing timers or waking the solver. Retain off-grid paint
-endpoints up to the full guarded width or height plus the brush radius so a
-single drag across the widest or tallest crop can paint through a grid cut.
+Project each scripted rectangle into every intersecting grid, rounding outward
+to tiles without a view margin. Overlapping tiles advance once. Delayed
+cosmetic strokes can recolor paused surfaces without advancing timers or
+waking the solver. Retain off-grid paint endpoints up to the full guarded
+width or height plus the brush radius so a single drag across the widest
+or tallest crop can paint through a grid cut.
 
-Each tile stays active for 120 ticks after the last player leaves. The digest
-and checkpoint include one countdown byte per tile in row-major order.
+A resident tile stays active for 120 ticks after its last player or zone leaves.
+Grids no longer needed for coverage can freeze immediately. The digest and
+checkpoint include one countdown byte per tile in row-major order. The script
+state also records zone IDs, bounds and the last issued ID for replay verification
+and fixed-room checkpoints. The first edit in a tick copies the committed list.
+Use the edited list for grid selection and activation, then commit it only after
+all grids and their damage handlers succeed.
 The [activity test](../tests/activity.c) checks horizontal and vertical splits,
 a join during the countdown and a second join with a moving prop already paused.
 

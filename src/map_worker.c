@@ -19,6 +19,7 @@ typedef struct Packet {
     size_t bytes;
     bool sent;    // This submission carried messages to the generator.
     bool delayed; // Further ticks are needed to deliver pending requests.
+    bool stream;  // Large signed worlds can spread generation over several ticks.
     size_t count;
     MapRequest requests[];
 } Packet;
@@ -185,21 +186,29 @@ static bool charge_props(const MapProps *props, size_t *bytes) {
     return *bytes <= MAP_RESULT_BYTES;
 }
 
-static bool generate(MapWorker *worker, MapBatch *batch, size_t *bytes) {
+static bool generate(MapWorker *worker, MapBatch *batch, size_t *bytes, bool stream) {
     Messages *replies = worker->start && worker->start->restoring ? NULL : &worker->replies;
     bool due[MAP_GROUPS + 1] = {0};
-    size_t count = 0;
+    size_t count = 0, cutoff = worker->count;
+    // Stop at the first ready request that won't fit, even if a later
+    // single tile could use the space. Never split a structure group.
+    // Startup and fixed-room checkpoints rely on the original deadlines.
     for (size_t i = 0; i < worker->count; ++i) {
-        Pending item = worker->pending[i];
-        if (item.remaining)
+        const Pending *item = &worker->pending[i];
+        if (item->remaining || due[item->group])
             continue;
-        if (!item.group)
-            ++count;
-        else if (!due[item.group]) {
-            due[item.group] = true;
-            const MapGroup *g = &worker->source->groups[item.group - 1];
-            count += g->columns * g->rows;
+        size_t tiles = 1;
+        if (item->group) {
+            const MapGroup *g = &worker->source->groups[item->group - 1];
+            tiles = g->columns * g->rows;
         }
+        if (stream && count + tiles > MAP_BATCH_TILES) {
+            cutoff = i;
+            break;
+        }
+        count += tiles;
+        if (item->group)
+            due[item->group] = true;
     }
     size_t stride = sizeof *batch->chunks + sizeof(MapChunk);
     if (count > MAP_RESULT_BYTES / stride)
@@ -224,8 +233,9 @@ static bool generate(MapWorker *worker, MapBatch *batch, size_t *bytes) {
         // The earliest member supersedes every overlapping request.
         if (due[item.group])
             continue;
-        if (item.remaining) {
-            --item.remaining;
+        if (item.remaining || i >= cutoff) {
+            if (item.remaining)
+                --item.remaining;
             worker->pending[kept++] = item;
             continue;
         }
@@ -286,7 +296,7 @@ static bool prepare(MapWorker *worker) {
             worker->pending[worker->count++] = pending(worker, origin, 0);
         }
     size_t bytes;
-    return generate(worker, &start->initial, &bytes);
+    return generate(worker, &start->initial, &bytes, false);
 }
 
 static bool process(MapWorker *worker, Packet *packet) {
@@ -295,7 +305,8 @@ static bool process(MapWorker *worker, Packet *packet) {
         if (!worker->source->receive(worker->generator, requests, &worker->replies))
             return false;
     }
-    if (!schedule(worker, packet) || !generate(worker, &packet->result, &packet->bytes))
+    if (!schedule(worker, packet) ||
+        !generate(worker, &packet->result, &packet->bytes, packet->stream))
         return false;
     Messages *replies = &worker->replies;
     if (replies->size && !packet->mail) {
@@ -434,7 +445,8 @@ bool map_worker_pending(const MapWorker *worker) {
     return worker && (worker->staged || worker->inbox.size || worker->in_flight);
 }
 
-bool map_worker_submit(MapWorker *worker, uint64_t tick, const MapRequest *requests, size_t count) {
+static bool submit(MapWorker *worker, uint64_t tick, const MapRequest *requests, size_t count,
+                   bool stream) {
     if (!tick || (worker->last_submission && tick != worker->last_submission + 1) ||
         (count && !requests) || count > (SIZE_MAX - sizeof(Packet)) / sizeof *requests ||
         atomic_load(&worker->failed))
@@ -460,7 +472,7 @@ bool map_worker_submit(MapWorker *worker, uint64_t tick, const MapRequest *reque
     Packet *packet = malloc(sizeof *packet + count * sizeof *requests);
     if (!packet)
         return false;
-    *packet = (Packet){.count = count, .result.tick = tick};
+    *packet = (Packet){.count = count, .result.tick = tick, .stream = stream};
     if (count)
         memcpy(packet->requests, requests, count * sizeof *requests);
     if (worker->staged) {
@@ -475,6 +487,14 @@ bool map_worker_submit(MapWorker *worker, uint64_t tick, const MapRequest *reque
     enqueue(&worker->submissions, packet);
     flush(&worker->submissions, &worker->wake);
     return true;
+}
+
+bool map_worker_submit(MapWorker *worker, uint64_t tick, const MapRequest *requests, size_t count) {
+    return submit(worker, tick, requests, count, false);
+}
+
+bool map_worker_stream(MapWorker *worker, uint64_t tick, const MapRequest *requests, size_t count) {
+    return submit(worker, tick, requests, count, true);
 }
 
 bool map_worker_receive(MapWorker *worker, bool wait, MapBatch *batch) {

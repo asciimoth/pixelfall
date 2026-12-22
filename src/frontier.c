@@ -25,14 +25,19 @@ typedef struct {
 } Layout;
 
 typedef struct {
-    Layout layout;
+    Layout layout, next;
+    TileSet excluded;
+    Footprint neighbors;
+    bool move;
     World *world;
-    Snapshot *view; // Additional grids need only their latest streamed image.
+    Snapshot *view; // Only additional player grids need a streamed image.
     TileSet pending;
 } GridWindow;
 
 typedef struct Frontier {
-    GridWindow windows[PLAYERS];
+    GridWindow *windows;
+    World **worlds; // Scratch for calls that borrow all live grids.
+    size_t capacity;
     int count;
     Chunk *chunks[BUCKETS];
     Origin requests[WORLD_COMMANDS];
@@ -307,9 +312,91 @@ static void partition(const Frontier *f, const Position positions[], unsigned sl
     }
 }
 
+// Grid descriptors can move, but solvers and snapshots have stable addresses.
+static bool reserve(Frontier *f, size_t needed) {
+    if (needed <= f->capacity)
+        return true;
+    if (f->capacity > SIZE_MAX / 2)
+        return false;
+    size_t capacity = f->capacity ? 2 * f->capacity : PLAYERS;
+    if (capacity < needed)
+        capacity = needed;
+    if (capacity > SIZE_MAX / sizeof *f->windows || capacity > SIZE_MAX / sizeof *f->worlds)
+        return false;
+    GridWindow *windows = calloc(capacity, sizeof *windows);
+    World **worlds = malloc(capacity * sizeof *worlds);
+    if (!windows || !worlds) {
+        free(worlds);
+        free(windows);
+        return false;
+    }
+    if (f->capacity)
+        memcpy(windows, f->windows, f->capacity * sizeof *windows);
+    free(f->windows);
+    free(f->worlds);
+    f->windows = windows;
+    f->worlds = worlds;
+    f->capacity = capacity;
+    return true;
+}
+
+// Player grids keep their existing cuts. Each extra grid yields every
+// overlapping tile to earlier grids, including those added for other zones.
+static TileSet zone_exclusions(const Frontier *f, int index) {
+    TileSet excluded = {0};
+    Origin origin = f->windows[index].next.origin;
+    for (int i = 0; i < index; ++i) {
+        Origin other = f->windows[i].next.origin;
+        int x = other.x / TILE - origin.x / TILE, y = other.y / TILE - origin.y / TILE;
+        sim_include(&excluded, (TileRect){x, y, x + COLS, y + ROWS});
+    }
+    return excluded;
+}
+
+// Sweep uncovered runs in world tile order. A run stays covered until
+// the bottom of its grid, so skip rows up to the first such boundary.
+static bool cover_zone(Frontier *f, TileRect b, int *count) {
+    // Batch interfaces take an int grid count. Reject unrepresentable
+    // layouts before starting a sweep of the entire signed coordinate range.
+    int64_t tiles = (int64_t)(b.right - b.left) * (b.bottom - b.top);
+    if (tiles > (int64_t)INT32_MAX * TILES)
+        return false;
+    for (int row = b.top; row < b.bottom;) {
+        int bottom = b.bottom;
+        for (int col = b.left; col < b.right;) {
+            int i = 0;
+            for (; i < *count; ++i) {
+                Origin o = f->windows[i].next.origin;
+                if ((unsigned)(col - o.x / TILE) < COLS && (unsigned)(row - o.y / TILE) < ROWS)
+                    break;
+            }
+            if (i == *count) {
+                if (i == INT32_MAX || !reserve(f, (size_t)i + 1))
+                    return false;
+                // Cover a full grid where possible. Center smaller remainders
+                // unless the previous origin already covers the entire run.
+                Origin old = f->windows[i].layout.origin;
+                int right = b.right - col > COLS ? col + COLS : b.right;
+                int end = b.bottom - row > ROWS ? row + ROWS : b.bottom;
+                Origin origin = {axis_origin(col, right - 1, COLS, 0, old.x),
+                                 axis_origin(row, end - 1, ROWS, 0, old.y)};
+                f->windows[i].next = (Layout){.origin = origin};
+                f->windows[i].excluded = zone_exclusions(f, i);
+                ++*count;
+            }
+            Origin o = f->windows[i].next.origin;
+            col = o.x / TILE + COLS;
+            if (bottom > o.y / TILE + ROWS)
+                bottom = o.y / TILE + ROWS;
+        }
+        row = bottom;
+    }
+    return true;
+}
+
 static GridWindow *window(const Session *s, int slot) {
     Frontier *f = s->frontier;
-    for (int i = 0; i < f->count; ++i)
+    for (int i = 0; i < f->count && f->windows[i].layout.slots; ++i)
         if (f->windows[i].layout.slots & (1u << slot))
             return &f->windows[i];
     return &f->windows[0];
@@ -413,48 +500,53 @@ static bool arrange(Session *s, const Frame *frame, const CharacterEdit edits[PL
         for (int j = 0; j < f->count; ++j)
             sim_despawn(f->windows[j].world, slot);
     }
-    Layout layout[PLAYERS];
     int count = 0;
-    TileRect all = {INT32_MIN / TILE, INT32_MIN / TILE, INT32_MAX / TILE + 1, INT32_MAX / TILE + 1};
     if (slots) {
-        partition(f, positions, slots, all, layout, &count);
-    } else {
-        // Keep the primary grid even when the last avatar leaves.
-        layout[count++] = (Layout){.origin = s->world.origin, .bounds = all};
-    }
-    bool move[PLAYERS] = {0}, changed = false;
-    TileSet excluded[PLAYERS];
-    for (int i = 0; i < count || i < f->count; ++i) {
-        if (i < count)
-            excluded[i] = exclusions(layout, count, i);
-        if (i >= count || i >= f->count) {
-            move[i] = true;
-        } else {
-            Layout old = f->windows[i].layout, next = layout[i];
-            // Joining or leaving can keep the solver when grid ownership stays put.
-            move[i] = old.origin.x != next.origin.x || old.origin.y != next.origin.y ||
-                      (old.slots & ~departed) != (next.slots & spawned) ||
-                      memcmp(&f->windows[i].world->excluded, &excluded[i], sizeof excluded[i]);
+        TileRect all = {INT32_MIN / TILE, INT32_MIN / TILE, INT32_MAX / TILE + 1,
+                        INT32_MAX / TILE + 1};
+        Layout players[PLAYERS];
+        partition(f, positions, slots, all, players, &count);
+        for (int i = 0; i < count; ++i) {
+            f->windows[i].next = players[i];
+            f->windows[i].excluded = exclusions(players, count, i);
         }
-        changed |= move[i];
+    }
+    if (s->script_state) {
+        const ActiveZones *zones = session_zones(s->script_state);
+        for (size_t i = 0; i < zones->count; ++i)
+            if (!cover_zone(f, zones->items[i].bounds, &count))
+                return false;
+    }
+    if (!count) {
+        // Keep the primary grid even when the last avatar or zone leaves.
+        f->windows[0].next = (Layout){.origin = s->world.origin};
+        f->windows[0].excluded = (TileSet){0};
+        count = 1;
+    }
+    bool changed = false;
+    for (int i = 0; i < count || i < f->count; ++i) {
+        GridWindow *grid = &f->windows[i];
+        Layout old = grid->layout, next = grid->next;
+        // Joining or leaving can keep the solver when grid ownership stays put.
+        grid->move = i >= count || i >= f->count || old.origin.x != next.origin.x ||
+                     old.origin.y != next.origin.y ||
+                     (old.slots & ~departed) != (next.slots & spawned) ||
+                     memcmp(&grid->world->excluded, &grid->excluded, sizeof grid->excluded);
+        changed |= grid->move;
     }
     if (changed) {
         if (s->world.hash_state)
             f->history = sim_mix(f->history, s->world.digest);
         for (int i = 0; i < f->count; ++i)
-            if (move[i] && !freeze(f, f->windows[i].world))
+            if (f->windows[i].move && !freeze(f, f->windows[i].world))
                 return false;
         for (int i = count; i < f->count; ++i)
             release(&f->windows[i]);
         for (int i = f->count; i < count; ++i) {
             GridWindow *grid = &f->windows[i];
             grid->world = calloc(1, sizeof *grid->world);
-            if (!s->headless)
-                grid->view = calloc(1, sizeof *grid->view);
-            if (!grid->world || (!s->headless && !grid->view))
+            if (!grid->world)
                 return false;
-            if (grid->view)
-                art_reset(&grid->view->overlay.texel);
             grid->world->seeds = s->world.seeds;
             grid->world->textures = s->world.textures;
             grid->world->tick = s->world.tick;
@@ -466,10 +558,22 @@ static bool arrange(Session *s, const Frame *frame, const CharacterEdit edits[PL
     }
     for (int j = 0; j < count; ++j) {
         GridWindow *grid = &f->windows[j];
-        grid->layout = layout[j];
+        grid->layout = grid->next;
+        // A visitor can enter or leave an existing zone without moving
+        // the solver. Capture a complete first image on each visit.
+        if (j && !s->headless && grid->layout.slots && !grid->view) {
+            grid->view = calloc(1, sizeof *grid->view);
+            if (!grid->view)
+                return false;
+            art_reset(&grid->view->overlay.texel);
+            sim_include(&grid->pending, (TileRect){0, 0, COLS, ROWS});
+        } else if (!grid->layout.slots && grid->view) {
+            free(grid->view);
+            grid->view = NULL;
+        }
         World *w = grid->world;
-        if (move[j]) {
-            restore(f, w, layout[j].origin, excluded[j]);
+        if (grid->move) {
+            restore(f, w, grid->layout.origin, grid->excluded);
             memset(w->players, 0, sizeof w->players);
             memset(w->previous, 0, sizeof w->previous);
         }
@@ -478,21 +582,21 @@ static bool arrange(Session *s, const Frame *frame, const CharacterEdit edits[PL
                 continue;
             // The previous point of a paint stroke belongs to every grid
             // the next segment can touch, even after a cut changes hands.
-            bool owner = layout[j].slots & (1u << i);
-            if (move[j] && previous[i].op == PAINT)
+            bool owner = grid->layout.slots & (1u << i);
+            if (grid->move && previous[i].op == PAINT)
                 w->previous[i] = local_input(previous[i], w->origin, !owner);
             if (!owner)
                 continue;
             if (edits[i].place) {
                 sim_place_player(w, i, players[i], edits[i].position);
-            } else if (move[j]) {
+            } else if (grid->move) {
                 Player p = players[i];
                 p.x += (origins[i].x - w->origin.x) * SUBCELL;
                 p.y += (origins[i].y - w->origin.y) * SUBCELL;
                 w->players[i] = p;
             }
         }
-        if (move[j] && !rigid_reload(w, &f->store))
+        if (grid->move && !rigid_reload(w, &f->store))
             return false;
     }
     if (changed)
@@ -506,6 +610,10 @@ bool frontier_open(Session *s) {
     Frontier *f = calloc(1, sizeof *f);
     if (!f)
         return false;
+    if (!reserve(f, PLAYERS)) {
+        free(f);
+        return false;
+    }
     s->frontier = f;
     f->count = 1;
     f->windows[0].world = &s->world;
@@ -517,8 +625,10 @@ void frontier_close(Session *s) {
     Frontier *f = s->frontier;
     if (!f)
         return;
-    for (int i = 1; i < PLAYERS; ++i)
+    for (size_t i = 1; i < f->capacity; ++i)
         release(&f->windows[i]);
+    free(f->worlds);
+    free(f->windows);
     for (int i = 0; i < BUCKETS; ++i)
         while (f->chunks[i]) {
             Chunk *c = f->chunks[i];
@@ -537,7 +647,7 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
     if (!frame->tick || frame->tick != s->world.tick + 1)
         return false;
     // Capture requests using the old origins, then deliver to the new owners.
-    World *worlds[PLAYERS];
+    World **worlds = f->worlds;
     for (int i = 0; i < f->count; ++i)
         worlds[i] = f->windows[i].world;
     CharacterEdit edits[PLAYERS] = {0};
@@ -548,6 +658,7 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
     f->request_count = 0;
     if (!arrange(s, frame, edits))
         return false;
+    worlds = f->worlds;
     for (int i = 0; i < f->count; ++i)
         worlds[i] = f->windows[i].world;
     if (!map_receive(worlds, f->count, through, poll, sleep_arrival, f))
@@ -559,7 +670,8 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
         }
     // Project the same pre-step poses into every overlapping grid. A player
     // can see across a cut even when the next player is many columns away.
-    Footprint neighbors[PLAYERS] = {0};
+    for (int j = 0; j < f->count; ++j)
+        f->windows[j].neighbors = (Footprint){.active = session_zone_tiles(s, worlds[j])};
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
         if (!in.radius && !edits[i].place)
@@ -578,7 +690,7 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
                 continue;
             int left = dx + p->x / SUBCELL + PLAYER_W / 2 - VIEW_W / 2;
             int top = dy + p->y / SUBCELL + PLAYER_H / 2 - VIEW_H / 2;
-            sim_include_view(&neighbors[j], p, in.controls, left, top);
+            sim_include_view(&f->windows[j].neighbors, p, in.controls, left, top);
         }
     }
     for (int j = 0; j < f->count; ++j) {
@@ -593,7 +705,7 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
             if (in.radius && (in.op != IDLE || window(s, i) == grid))
                 local.slots[i] = in;
         }
-        if (!sim_step_window(w, &local, grid->layout.slots, &neighbors[j]))
+        if (!sim_step_window(w, &local, grid->layout.slots, &grid->neighbors))
             return false;
     }
     if (!rigid_limit_tmp(worlds, f->count, seed_word(s->world.seeds.eviction, frame->tick)))
@@ -671,8 +783,11 @@ static void share_view(Snapshot *v, TileSet *pending, const World *w, const Snap
 
 void frontier_publish(Session *s, Snapshot *host) {
     Frontier *f = s->frontier;
-    for (int i = 1; i < f->count; ++i) {
-        GridWindow *grid = &f->windows[i];
+    // Player grids come first and own every tile in their combined
+    // footprint. The remaining grids supply no pixels to these views.
+    int count = 1;
+    for (; count < f->count && f->windows[count].view; ++count) {
+        GridWindow *grid = &f->windows[count];
         World *w = grid->world;
         for (int j = 0; j < TILE_WORDS; ++j)
             grid->pending.words[j] |= w->redraw.words[j];
@@ -680,11 +795,11 @@ void frontier_publish(Session *s, Snapshot *host) {
         session_capture(w, grid->view, grid->view, &grid->pending);
         session_add_neighbor(host, grid->view);
     }
-    for (int i = 0; i < f->count; ++i) {
+    for (int i = 0; i < count; ++i) {
         GridWindow *grid = &f->windows[i];
         Snapshot *v = i ? grid->view : host;
         TileSet *pending = i ? &grid->pending : &s->pending[host->frame.tick % (DELAY + 1)];
-        for (int j = 0; j < f->count; ++j)
+        for (int j = 0; j < count; ++j)
             if (i != j)
                 share_view(v, pending, grid->world, j ? f->windows[j].view : host,
                            f->windows[j].layout.slots);

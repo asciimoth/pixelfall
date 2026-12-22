@@ -1,4 +1,5 @@
 #include "game_play.h"
+#include "checkpoint.h"
 #include "frontier.h"
 #include <assert.h>
 #include <lauxlib.h>
@@ -248,6 +249,226 @@ static void close_game(Game *game, Session *s) {
     free(s);
 }
 
+// The farm stays in a separate solver when the player travels. A second,
+// initially cold zone loads without a character and survives the last despawn.
+static void zone_travel(void) {
+    FILE *file = tmpfile();
+    assert(file);
+    for (int replay = 0; replay < 2; ++replay) {
+        Game game = {0};
+        assert(game_load("tests/assets", GAME_HOST, &game));
+        check(&game, "local farm, remote\n"
+                     "function game.on_start()\n"
+                     " game.place_player(0,300,450)\n"
+                     " farm=game.add_active_zone(200,450,64,40)\n"
+                     " remote=game.add_active_zone(-10001,-10001,2,2)\n"
+                     " game.spawn_material('sand',200,450)\n"
+                     "end\n"
+                     "function game.on_tick(t)\n"
+                     " if t=='2' then game.place_player(0,10000,450) end\n"
+                     " if t=='4' then\n"
+                     "  assert(game.player(0).x==10000 and game.cell(200,453)=='sand')\n"
+                     "  assert(game.cell(-10001,-10001)=='air')\n"
+                     "  game.spawn_material('sand',-10001,-10001)\n"
+                     "  assert(game.remove_active_zone(farm))\n"
+                     " elseif t=='5' then\n"
+                     "  assert(game.cell(200,453)=='sand')\n"
+                     "  game.remove_player(0)\n"
+                     " elseif t=='7' then\n"
+                     "  assert(not game.player(0).x and game.cell(-10001,-9998)=='sand')\n"
+                     "  assert(game.cell(200,453)=='sand')\n"
+                     "  assert(game.remove_active_zone(remote))\n"
+                     " end\n"
+                     "end");
+        Session *s = open_game(&game, true, replay);
+        assert(session_header(s, file, !replay));
+        if (replay)
+            game_play_attach(&game, s);
+        bool done;
+        for (int i = 0; i < 7; ++i) {
+            if (replay)
+                assert(session_load(s, file, &done) && !done);
+            else {
+                assert(session_record(s, file));
+                assert(!session_view(s, UINT64_MAX)->neighbor_count);
+            }
+        }
+        if (replay)
+            assert(session_load(s, file, &done) && done);
+        else {
+            assert(session_finish(file));
+            rewind(file);
+        }
+        close_game(&game, s);
+    }
+    fclose(file);
+}
+
+// A remote farm becomes a streamed player view on each visit, even if its
+// grid never moves and the rock was placed while the farm was unattended.
+static void visit_zone(void) {
+    Game game = {0};
+    assert(game_load("tests/assets", GAME_HOST, &game));
+    check(&game, "function game.on_start()\n"
+                 " game.place_player(0,300,450)\n"
+                 " game.add_active_zone(10000,450,64,64)\n"
+                 "end\n"
+                 "function game.on_tick(t)\n"
+                 " if t=='4' then game.spawn_material('rock',10000,450) end\n"
+                 " if t=='5' or t=='8' then game.place_player(1,10040,450) end\n"
+                 " if t=='6' then game.remove_player(1) end\n"
+                 "end");
+    Session *s = open_game(&game, true, false);
+    s->members |= 1u << 1;
+    for (int tick = 1; tick <= 8; ++tick) {
+        assert(session_seal(s));
+        bool visiting = tick == 5 || tick == 8;
+        assert(session_view(s, UINT64_MAX)->neighbor_count == visiting);
+        if (visiting) {
+            const Snapshot *v = frontier_view(s, 1);
+            int x = 10000 - v->origin.x, y = 450 - v->origin.y;
+            assert(v->frame.tick == (uint64_t)tick && v->players[1].spawned);
+            assert((unsigned)x < ROOM_W && (unsigned)y < ROOM_H);
+            assert(v->cells[sim_tile(x, y)][sim_index(x, y)] == ROCK);
+        }
+    }
+    close_game(&game, s);
+}
+
+// Overlapping zones cover four tiles once. Restore more than one byte
+// of zone IDs and remove them before checking the grace countdown.
+static Session *zone_room(Game *game) {
+    assert(game_load("tests/assets", GAME_HOST, game));
+    check(game, "assert(not pcall(game.add_active_zone,0,0,1,1))\n"
+                "local a\n"
+                "function game.on_start()\n"
+                " local add,remove=game.add_active_zone,game.remove_active_zone\n"
+                " assert(not pcall(add,-1,0,1,1) and not pcall(add,3199,0,2,1))\n"
+                " assert(not pcall(add,0,0,0,1) and not pcall(add,0,0,1,1.5))\n"
+                " assert(not pcall(add,0,0,3201,1) and not pcall(add,0,0,1,1153))\n"
+                " assert(not pcall(remove,0) and not remove(1))\n"
+                " assert(not pcall(remove,'1') and not pcall(remove,2^53))\n"
+                " assert(not pcall(add,0,0,'1',1) and not pcall(add,0,0,1,0/0))\n"
+                " a=add(63,63,2,2)\n"
+                " game.state(tostring(add(64,64,1,1)))\n"
+                " for i=3,300 do assert(add(64,64,1,1)==i) end\n"
+                " assert(remove(add(0,0,3200,1152)))\n"
+                " game.spawn_material('sand',70,70)\n"
+                " game.spawn_material('sand',128,70)\n"
+                "end\n"
+                "function game.on_tick(t)\n"
+                " local remove=game.remove_active_zone\n"
+                " if t=='2' then assert(remove(a) and not remove(a)) end\n"
+                " if t=='124' then\n"
+                "  assert(remove(tonumber(game.state())))\n"
+                "  for i=3,300 do assert(remove(i)) end\n"
+                "  local id=game.add_active_zone(0,0,1,1)\n"
+                "  assert(id==302 and remove(id))\n"
+                " end\n"
+                "end");
+    return open_game(game, false, true);
+}
+
+static void zone_checkpoint(void) {
+    Game first = {0}, restored = {0};
+    Session *s = zone_room(&first);
+    assert(session_seal(s));
+    TileSet active = sim_active_tiles(&s->world);
+    assert(sim_count(&active) == 4 && sim_at(&s->world, 70, 71) == GRAIN &&
+           sim_at(&s->world, 128, 70) == GRAIN);
+    assert(session_seal(s));
+    size_t size;
+    uint8_t *data = session_checkpoint(s, &size);
+    Session *peer = zone_room(&restored);
+    assert(data && session_seal(peer));
+    // This fixture has a one-byte script string, no replica or pending events.
+    // A duplicate ID must fail even with a valid checksum, leaving the peer intact.
+    enum { FIRST = 39 + 1, SECOND = FIRST + 16 };
+    assert(frame_get(data + FIRST, 8) == 2 && frame_get(data + SECOND, 8) == 3);
+    frame_put(data + SECOND, 2, 8);
+    frame_put(data, checkpoint_checksum(data + 8, size - 8), 8);
+    assert(!session_join(peer, data, size) && peer->verified == 1);
+    assert(peer->script_state->zones.count == 300 && peer->script_state->zones.items[0].id == 1);
+    frame_put(data + SECOND, 3, 8);
+    frame_put(data, checkpoint_checksum(data + 8, size - 8), 8);
+    assert(session_join(peer, data, size));
+    free(data);
+    for (int i = 3; i <= 124 + GRACE; ++i) {
+        assert(session_seal(s) && session_seal(peer));
+        assert(s->world.digest == peer->world.digest);
+        if (i == 123) {
+            active = sim_active_tiles(&s->world);
+            assert(sim_count(&active) == 1 && sim_marked(&active, sim_tile(64, 64)));
+        }
+    }
+    active = sim_active_tiles(&s->world);
+    assert(!sim_count(&active));
+    close_game(&first, s);
+    close_game(&restored, peer);
+}
+
+// More independent grids than lobby slots, with no avatars at either
+// extreme of the signed map. Each zone must get its own map completions.
+static void distant_zones(void) {
+    Game game = {0};
+    assert(game_load("tests/assets", GAME_HOST, &game));
+    check(&game, "local low,high=-2147483648,2147483647\n"
+                 "function game.on_start()\n"
+                 " assert(not pcall(game.add_active_zone,high,0,2,1))\n"
+                 " assert(not pcall(game.add_active_zone,0,high,1,2))\n"
+                 " assert(not pcall(game.add_active_zone,low,0,4294967297,1))\n"
+                 " assert(game.remove_active_zone(game.add_active_zone(low,0,4294967296,1)))\n"
+                 " game.add_active_zone(low,low,1,1)\n"
+                 " game.add_active_zone(high,high,1,1)\n"
+                 " for i=1,12 do game.add_active_zone(i*5000,0,1,1) end\n"
+                 "end\n"
+                 "function game.on_tick(t)\n"
+                 " if t=='4' then\n"
+                 "  assert(game.cell(low,low)=='air' and game.cell(high,high)=='air')\n"
+                 "  for i=1,12 do assert(game.cell(i*5000,0)=='air') end\n"
+                 " end\n"
+                 "end");
+    Session *s = open_game(&game, true, false);
+    for (int i = 0; i < 4; ++i) {
+        assert(session_seal(s));
+        assert(!session_view(s, UINT64_MAX)->neighbor_count);
+    }
+    close_game(&game, s);
+}
+
+// A 149 by 36 tile zone takes six overlapping grids and two deliveries.
+// Every tile must have one owner. Check movement at all four corners.
+static void large_zone(void) {
+    Game game = {0};
+    assert(game_load("tests/assets", GAME_HOST, &game));
+    check(&game, "local farm\n"
+                 "function game.on_start()\n"
+                 " farm=game.add_active_zone(-1,-1,9410,2179)\n"
+                 "end\n"
+                 "function game.on_tick(t)\n"
+                 " if t=='4' then\n"
+                 "  assert(game.cell(-1,-1)=='air' and not game.cell(9408,2177))\n"
+                 " elseif t=='5' then\n"
+                 "  assert(#game.chunks()==149*36)\n"
+                 "  for x=-1,147 do for y=-1,34 do\n"
+                 "   assert(game.cell(x*64,y*64)=='air')\n"
+                 "  end end\n"
+                 "  for _,x in ipairs({-1,9408}) do for _,y in ipairs({-2,2176}) do\n"
+                 "   game.spawn_material('sand',x,y)\n"
+                 "  end end\n"
+                 " elseif t=='6' then\n"
+                 "  for _,x in ipairs({-1,9408}) do for _,y in ipairs({-1,2177}) do\n"
+                 "   assert(game.cell(x,y)=='sand')\n"
+                 "  end end\n"
+                 "  assert(game.remove_active_zone(farm))\n"
+                 " end\n"
+                 "end");
+    Session *s = open_game(&game, true, true);
+    for (int i = 0; i < 6; ++i)
+        assert(session_seal(s));
+    close_game(&game, s);
+}
+
 // The destination can be at either end of the signed map even when the
 // previous grid is at the opposite end and neither area has loaded yet.
 static void limits(void) {
@@ -440,12 +661,39 @@ static void checkpoint(void) {
     free(s);
 }
 
+// A damage handler runs after the new zone layout is already in use.
+static void zone_rollback(void) {
+    Game game = {0};
+    assert(game_load("tests/assets", GAME_HOST, &game));
+    check(&game, "local farm\n"
+                 "function game.on_start()\n"
+                 " farm=game.add_active_zone(0,0,1,1)\n"
+                 " game.damage_sources('players','burn')\n"
+                 " game.damage_handlers('players',function() error('burn') end)\n"
+                 "end\n"
+                 "function game.on_tick(t)\n"
+                 " if t=='2' then\n"
+                 "  assert(game.remove_active_zone(farm))\n"
+                 "  game.add_active_zone(256,256,1,1)\n"
+                 " end\n"
+                 "end");
+    Session *s = open_game(&game, false, true);
+    assert(session_seal(s));
+    sim_place_player(&s->world, 0, (Player){.burning = true}, (Origin){50, 60});
+    assert(!session_seal(s) && s->verified == 1 && s->world.tick == 2);
+    const ActiveZones *zones = &s->script_state->zones;
+    assert(zones->count == 1 && zones->serial == 1 && zones->items[0].id == 1);
+    close_game(&game, s);
+}
+
 static void timers(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
     check(&game, "assert(not pcall(game.after,1,error)); function game.on_start() "
+                 "local farm=game.add_active_zone(0,0,1,1) "
                  "game.every(5,function(id,tick) game.state(game.state()..tick) end) "
                  "game.after(30,function() game.place_player(0,90,110); "
+                 "assert(game.remove_active_zone(farm)); game.add_active_zone(100,100,1,1); "
                  "game.spawn_material('rock',100,100); "
                  "assert(game.chunk_request(1600,100)); error('test') end) end");
     assert(game_start_world(&game, ROOM_SEED));
@@ -457,6 +705,9 @@ static void timers(void) {
     assert(!session_seal(s) && s->verified == 29 && !s->world.players[0].spawned &&
            s->world.cells[sim_tile(100, 100)][sim_index(100, 100)] == AIR &&
            s->world.activity.wait[sim_tile(1600, 100)] == COLD);
+    const ActiveZones *zones = &s->script_state->zones;
+    assert(zones->count == 1 && zones->serial == 1 && zones->items[0].id == 1 &&
+           zones->items[0].bounds.left == 0);
     assert(s->script_state->size == 9 && !memcmp(s->script_state->bytes, "510152025", 9));
     session_close(s);
     game_close(&game);
@@ -464,6 +715,12 @@ static void timers(void) {
 }
 
 int main(void) {
+    large_zone();
+    distant_zones();
+    zone_travel();
+    visit_zone();
+    zone_checkpoint();
+    zone_rollback();
     checkpoint();
     timers();
     limits();

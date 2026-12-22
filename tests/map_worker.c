@@ -36,20 +36,72 @@ static void burst(MapWorker *worker, uint64_t first, int count) {
     }
 }
 
-// A batch that cannot fit must fail before materializing all those chunks.
+// An oversized fixed-room batch fails before materializing all the chunks.
+// A signed world drains the same requests in order across empty ticks.
 static void oversized_batch(void) {
     MapWorker *worker = map_worker_open(17, ON_DEMAND, NULL);
     assert(worker);
-    size_t count = 128 * 1024 * 1024 / sizeof(MapChunk) + 1;
+    size_t count = MAP_RESULT_BYTES / sizeof(MapChunk) + 1;
     MapRequest *requests = calloc(count, sizeof *requests);
     assert(requests);
     for (size_t i = 0; i < count; ++i)
-        requests[i] = (MapRequest){.origin = {0, 0}, .age = LOAD_TICKS};
+        requests[i] = (MapRequest){.origin = {(int)i * TILE, 0}, .age = LOAD_TICKS};
     assert(map_worker_submit(worker, 1, requests, count));
+    MapBatch rejected;
+    assert(!map_worker_receive(worker, true, &rejected) && !rejected.count && !rejected.chunks);
+    map_worker_close(worker);
+
+    worker = map_worker_open(17, ON_DEMAND, NULL);
+    assert(worker);
+    assert(map_worker_stream(worker, 1, requests, count));
     free(requests);
+    size_t received = 0;
+    for (int tick = 1; received < count; ++tick) {
+        if (tick > 1)
+            assert(map_worker_stream(worker, tick, NULL, 0));
+        MapBatch batch;
+        assert(map_worker_receive(worker, true, &batch) && batch.tick == (uint64_t)tick);
+        assert(batch.count && batch.count <= MAP_RESULT_BYTES / sizeof(MapChunk));
+        for (size_t i = 0; i < batch.count; ++i)
+            assert(batch.chunks[i]->origin.x == (int)(received + i) * TILE);
+        received += batch.count;
+        map_worker_dispose(&batch);
+    }
+    assert(received == count);
+    map_worker_close(worker);
+}
+
+// Leave just one space before a whole structure. A later single tile must
+// wait too, and two requests for the structure must generate it only once.
+static void deferred_group(void) {
+    MapStart start = {.source = map_source(demo_textures())};
+    MapWorker *worker = map_worker_open(17, ON_DEMAND, &start);
+    enum { SINGLES = MAP_BATCH_TILES - 1, COUNT = SINGLES + 3 };
+    MapRequest *requests = calloc(COUNT, sizeof *requests);
+    assert(worker && requests);
+    for (int i = 0; i < SINGLES; ++i)
+        requests[i] = (MapRequest){.origin = {i * TILE, -TILE}, .age = LOAD_TICKS};
+    requests[SINGLES] = (MapRequest){.origin = {-24 * TILE, 5 * TILE}, .age = LOAD_TICKS};
+    requests[SINGLES + 1] = (MapRequest){.origin = {-15 * TILE, 9 * TILE}};
+    requests[SINGLES + 2] = (MapRequest){.origin = {-TILE, -TILE}, .age = LOAD_TICKS};
+    // Fixed-room checkpoints reconstruct deadlines from request ages.
+    // Even an expanded group must finish on its original delivery tick.
     MapBatch batch;
-    assert(!map_worker_receive(worker, true, &batch));
-    assert(!batch.count && !batch.chunks);
+    assert(map_worker_submit(worker, 1, requests, COUNT));
+    assert(map_worker_receive(worker, true, &batch) && batch.count == SINGLES + 51);
+    map_worker_dispose(&batch);
+    assert(map_worker_stream(worker, 2, requests, COUNT));
+    free(requests);
+    assert(map_worker_receive(worker, true, &batch) && batch.count == SINGLES);
+    map_worker_dispose(&batch);
+    assert(map_worker_stream(worker, 3, NULL, 0));
+    assert(map_worker_receive(worker, true, &batch) && batch.count == 51);
+    assert(batch.chunks[0]->origin.x == -TILE && batch.chunks[1]->origin.x == -24 * TILE &&
+           batch.chunks[50]->origin.x == -15 * TILE);
+    map_worker_dispose(&batch);
+    assert(map_worker_stream(worker, 4, NULL, 0));
+    assert(map_worker_receive(worker, true, &batch) && !batch.count);
+    map_worker_dispose(&batch);
     map_worker_close(worker);
 }
 
@@ -169,6 +221,7 @@ static void aged_requests(void) {
 
 int main(void) {
     oversized_batch();
+    deferred_group();
     prop_batches();
     idle_intervals();
     aged_requests();
