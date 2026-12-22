@@ -1,32 +1,77 @@
 #include "game_messages.h"
+#include "game_data.h"
 
 #include <lauxlib.h>
 
-MessageEvent game_messages_event(lua_State *L, int index) {
+MessageSpan game_messages_topic(lua_State *L, int index) {
+    luaL_checktype(L, index, LUA_TSTRING);
+    MessageSpan topic;
+    topic.data = (const uint8_t *)lua_tolstring(L, index, &topic.size);
+    if (!messages_topic(topic))
+        luaL_error(L, "invalid topic");
+    return topic;
+}
+
+MessageEvent game_messages_event(lua_State *L, int index, MessageFormat format) {
     if (lua_gettop(L) != index + 1)
         luaL_error(L, "expected a message topic and payload");
-    luaL_checktype(L, index, LUA_TSTRING);
-    luaL_checktype(L, index + 1, LUA_TSTRING);
-    MessageEvent event;
-    event.topic.data = (const uint8_t *)lua_tolstring(L, index, &event.topic.size);
-    event.payload.data = (const uint8_t *)lua_tolstring(L, index + 1, &event.payload.size);
-    if (!messages_valid(event))
-        luaL_error(L, "invalid message topic or payload size");
+    MessageEvent event = {.topic = game_messages_topic(L, index)};
+    if (format == MESSAGE_CBOR)
+        event.payload = game_data_encode(L, index + 1, MESSAGE_PAYLOAD);
+    else {
+        luaL_checktype(L, index + 1, LUA_TSTRING);
+        event.payload.data = (const uint8_t *)lua_tolstring(L, index + 1, &event.payload.size);
+        if (event.payload.size > MESSAGE_PAYLOAD)
+            luaL_error(L, "message too large");
+    }
     return event;
 }
 
-void game_messages_deliver(lua_State *L, int ref, int slot, MessageSpan input) {
+static MessageEvent next_event(lua_State *L, MessageSpan *input) {
+    MessageEvent event;
+    if (!messages_next(input, &event))
+        luaL_error(L, "invalid message batch");
+    return event;
+}
+
+void game_messages_deliver_map(lua_State *L, int ref, MessageSpan input) {
     if (ref == LUA_REFNIL)
         return;
     while (input.size) {
-        MessageEvent event;
-        if (!messages_next(&input, &event))
-            luaL_error(L, "invalid message batch");
+        MessageEvent event = next_event(L, &input);
         lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
-        if (slot)
-            lua_pushinteger(L, slot);
         lua_pushlstring(L, (const char *)event.topic.data, event.topic.size);
         lua_pushlstring(L, (const char *)event.payload.data, event.payload.size);
-        lua_call(L, slot ? 3 : 2, 0);
+        lua_call(L, 2, 0);
+    }
+}
+
+void game_messages_deliver(lua_State *L, int fallback, int handlers, int slot, MessageSpan input) {
+    if (fallback == LUA_REFNIL && handlers == LUA_REFNIL)
+        return;
+    while (input.size) {
+        MessageEvent event = next_event(L, &input);
+        const char *topic = (const char *)event.topic.data;
+        bool routed = false;
+        if (handlers != LUA_REFNIL) {
+            lua_rawgeti(L, LUA_REGISTRYINDEX, handlers);
+            lua_pushlstring(L, topic, event.topic.size);
+            lua_rawget(L, -2);
+            lua_remove(L, -2);
+            routed = !lua_isnil(L, -1);
+            if (!routed)
+                lua_pop(L, 1);
+        }
+        if (!routed) {
+            if (fallback == LUA_REFNIL)
+                continue;
+            lua_rawgeti(L, LUA_REGISTRYINDEX, fallback);
+        }
+        if (slot)
+            lua_pushinteger(L, slot);
+        if (!routed)
+            lua_pushlstring(L, topic, event.topic.size);
+        game_data_decode(L, event.payload);
+        lua_call(L, 1 + !!slot + !routed, 0);
     }
 }

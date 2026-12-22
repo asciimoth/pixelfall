@@ -20,6 +20,9 @@ typedef struct {
     size_t size;
 } MessageSpan;
 
+// Map workers exchange arbitrary bytes. Peer messages carry one encoded value.
+typedef enum { MESSAGE_RAW, MESSAGE_CBOR } MessageFormat;
+
 typedef struct {
     MessageSpan topic, payload;
 } MessageEvent;
@@ -36,12 +39,11 @@ typedef struct {
     uint8_t data[MESSAGE_BACKLOG_BYTES];
 } MessageQueue;
 
-typedef struct {
-    size_t size;
-    uint8_t data[MESSAGE_PAYLOAD];
-} Replica;
-
-// Validate topic and payload lengths and contents.
+// Lexicographic byte order for two valid spans.
+int messages_compare(MessageSpan a, MessageSpan b);
+// A nonempty name of at most MESSAGE_TOPIC bytes without NUL.
+bool messages_topic(MessageSpan name);
+// Check event framing, without interpreting the payload.
 bool messages_valid(MessageEvent event);
 // Check arguments and remaining capacity. Push copies the event or leaves out intact.
 bool messages_fits(const Messages *out, MessageEvent event);
@@ -49,10 +51,10 @@ bool messages_push(Messages *out, MessageEvent event);
 // Consume one complete event. False on empty or malformed input.
 bool messages_next(MessageSpan *input, MessageEvent *event);
 // Validate a whole backlog. Return the event count, or -1 for invalid data.
-int messages_count(MessageSpan input);
+int messages_count(MessageSpan input, MessageFormat format);
 // Apply one sender's stricter byte and event limits. Return the count or -1.
-int messages_batch_count(MessageSpan batch);
+int messages_batch_count(MessageSpan batch, MessageFormat format);
 // Validate and append a single sender batch. False leaves the queue intact.
-bool messages_append(MessageQueue *queue, MessageSpan batch);
+bool messages_append(MessageQueue *queue, MessageSpan batch, MessageFormat format);
 
 #endif

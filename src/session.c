@@ -330,7 +330,7 @@ static uint64_t record_digest(const Session *s) {
     if (!state)
         return hash;
     hash = sim_mix(hash, checkpoint_checksum(state->bytes, state->size));
-    hash = sim_mix(hash, checkpoint_checksum(state->replica.data, state->replica.size));
+    hash = sim_mix(hash, replica_digest(&state->replica));
     for (int slot = 1; slot < PLAYERS; ++slot) {
         const MessageQueue *in = &state->incoming[slot];
         hash = sim_mix(hash, checkpoint_checksum(in->data, in->size));
@@ -396,7 +396,7 @@ static bool read_requests(ScriptState *state, unsigned members, FILE *file) {
         size_t n = frame_get(size, 2);
         if (!n || n > sizeof queue->data || fread(queue->data, 1, n, file) != n)
             return false;
-        int count = messages_count((MessageSpan){queue->data, n});
+        int count = messages_count((MessageSpan){queue->data, n}, MESSAGE_CBOR);
         if (count < 0)
             return false;
         queue->size = n;
@@ -486,7 +486,7 @@ bool session_record(Session *s, FILE *file) {
 
 // The script envelope is present only for sessions with gameplay callbacks.
 // Keep validation and staging independent from the active VM until commit.
-enum { SCRIPT_HEADER = 8 + 4 + 2 + 1 + 8 + 2, EVENT_BYTES = 8 + 1 + 2 };
+enum { SCRIPT_HEADER = 8 + 4 + 2 + 1 + 8 + 4, EVENT_BYTES = 8 + 1 + 2 };
 
 static bool script_busy(const Session *s) {
     if (s->script_state->timers.count || (s->world.tick && map_worker_pending(s->world.map)))
@@ -510,6 +510,8 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
         return NULL;
     size_t prefix =
         SCRIPT_HEADER + state->size + state->replica.size + EVENT_BYTES * state->events.count;
+    if (prefix >= CHECKPOINT_LIMIT)
+        return NULL;
     size_t world_size;
     uint8_t *world = checkpoint_encode(&s->world, CHECKPOINT_LIMIT - prefix, &world_size);
     if (!world)
@@ -524,10 +526,13 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
     frame_put(data + 12, state->events.count, 2);
     data[14] = state->members;
     frame_put(data + 15, state->timers.serial, 8);
-    frame_put(data + 23, state->replica.size, 2);
+    frame_put(data + 23, state->replica.size, 4);
     memcpy(data + SCRIPT_HEADER, state->bytes, state->size);
     uint8_t *p = data + SCRIPT_HEADER + state->size;
-    memcpy(p, state->replica.data, state->replica.size);
+    if (replica_write(&state->replica, NULL, p, state->replica.size) != state->replica.size) {
+        free(data);
+        return NULL;
+    }
     p += state->replica.size;
     for (size_t i = 0; i < state->events.count; ++i) {
         RigidEvent e = state->events.items[i];
@@ -558,11 +563,11 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
         serial = frame_get(data + 15, 8);
         length = frame_get(data + 8, 4);
         count = frame_get(data + 12, 2);
-        replica = frame_get(data + 23, 2);
-        if (replica > MESSAGE_PAYLOAD)
+        replica = frame_get(data + 23, 4);
+        if (replica > REPLICA_BYTES || length > SCRIPT_BYTES || count > RIGID_EVENTS)
             return false;
         size_t prefix = SCRIPT_HEADER + length + replica + EVENT_BYTES * count;
-        if (length > SCRIPT_BYTES || count > RIGID_EVENTS || prefix > size)
+        if (prefix > size)
             return false;
         payload = data + SCRIPT_HEADER;
         for (size_t i = 0; i < count; ++i) {
@@ -577,7 +582,9 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
                                       s->world.rigid != NULL, s->world.textures);
     if (!staged)
         return false;
-    if (staged->tick == UINT64_MAX) {
+    Replica restored = {0};
+    if (staged->tick == UINT64_MAX ||
+        (state && !replica_read(&restored, NULL, (MessageSpan){payload + length, replica}))) {
         sim_close(staged);
         free(staged);
         return false;
@@ -588,8 +595,8 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
         state->timers.serial = serial;
         state->size = length;
         memcpy(state->bytes, payload, length);
-        state->replica.size = replica;
-        memcpy(state->replica.data, payload + length, replica);
+        replica_close(&state->replica);
+        state->replica = restored;
         state->events.count = count;
         for (size_t i = 0; i < count; ++i) {
             const uint8_t *p = payload + length + replica + i * EVENT_BYTES;

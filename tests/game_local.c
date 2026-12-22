@@ -144,14 +144,20 @@ static void requests(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_CLIENT, &game));
     StreamView *view = calloc(1, sizeof *view);
-    GameUpdate update = {0};
+    Replica snapshot = {0};
+    uint8_t number = 17;
+    assert(replica_set(&snapshot, (MessageSpan){(const uint8_t *)"test", 4},
+                       (MessageSpan){&number, 1}));
+    GameUpdate update = {.replica = &snapshot};
     assert(view && game_play_view(&game, view, 1, 3, &update));
+    assert(!update.replica && !snapshot.items);
     GameLocal local = {.game = &game, .press = record, .slot = 1};
     GameEvent event = {.kind = "key_down", .key = "Space"};
     bool quit = false;
     Input held;
     run(&game, "assert(not pcall(game.send_host, 'outside', ''))\n"
                "function game.on_event(e)\n"
+               "  assert(game.replica('test') == 17 and not pcall(game.replica, 'test', 18))\n"
                "  assert(not pcall(game.send_host, '', ''))\n"
                "  assert(not pcall(game.send_host, 'k', string.rep('x', 4097)))\n"
                "  game.send_host('k', e.key)\n"
@@ -162,7 +168,8 @@ static void requests(void) {
     assert(!local.pending && !quit);
     view->state.frame.tick += 10;
     assert(game_play_view(&game, view, 1, 3, &update));
-    const uint8_t expected[] = {1, 5, 0, 'k', 'S', 'p', 'a', 'c', 'e', 1, 3, 0, 's', 'a', 0, 'b'};
+    const uint8_t expected[] = {1,   6, 0, 'k', 0x45, 'S',  'p', 'a', 'c',
+                                'e', 1, 4, 0,   's',  0x43, 'a', 0,   'b'};
     assert(update.reply.count == 2 && update.reply.size == sizeof expected);
     assert(!memcmp(update.reply.data, expected, sizeof expected));
 
@@ -174,9 +181,9 @@ static void requests(void) {
     assert(game_local_event(&local, &event, &quit));
     assert(game_play_view(&game, view, 1, 3, &update) && update.reply.count == MESSAGE_COUNT);
     run(&game, "function game.on_event()\n"
-               "  game.send_host('k', string.rep('a', 4096))\n"
-               "  assert(not pcall(game.send_host, 'k', string.rep('b', 4089)))\n"
-               "  game.send_host('k', string.rep('b', 4088))\n"
+               "  game.send_host('k', string.rep('a', 4093))\n"
+               "  assert(not pcall(game.send_host, 'k', string.rep('b', 4086)))\n"
+               "  game.send_host('k', string.rep('b', 4085))\n"
                "end");
     assert(game_local_event(&local, &event, &quit));
     assert(game_play_view(&game, view, 1, 3, &update) && update.reply.size == MESSAGE_BYTES);

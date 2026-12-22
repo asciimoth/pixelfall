@@ -28,28 +28,35 @@ function game.on_role(role)
       monitor.received("WORKER", topic, bytes)
     end
 
-    function game.on_client_message(slot, topic, bytes)
+    game.on_message("hello", function(slot, request)
+      if type(request) ~= "table" or request.ready ~= true then return end
       local player = "P" .. (slot + 1)
-      if topic == "hello" and bytes == "" then
-        monitor.received(player, topic, bytes)
-        game.send_client(slot, "welcome", player)
-        monitor.sent(player, "welcome", player)
-      elseif topic == "pong" and bytes:match("^%d+$") and #bytes <= 20 then
-        monitor.received(player, topic, bytes)
+      monitor.received(player, "hello", request)
+      local reply = {player=player}
+      game.send_client(slot, "welcome", reply)
+      monitor.sent(player, "welcome", reply)
+    end)
+
+    game.on_message("pong", function(slot, tick)
+      if type(tick) == "string" and #tick <= 20 and tick:match("^%d+$") then
+        monitor.received("P" .. (slot + 1), "pong", tick)
       end
-    end
+    end)
   else
     function game.on_start()
-      game.send_host("hello", "")
-      monitor.sent("HOST", "hello", "")
+      local request = {ready=true}
+      game.send_host("hello", request)
+      monitor.sent("HOST", "hello", request)
     end
 
-    function game.on_host_message(topic, bytes)
-      monitor.received("HOST", topic, bytes)
-      if topic == "ping" then
-        game.send_host("pong", bytes)
-        monitor.sent("HOST", "pong", bytes)
-      end
-    end
+    game.on_message("welcome", function(reply)
+      monitor.received("HOST", "welcome", reply)
+    end)
+
+    game.on_message("ping", function(tick)
+      monitor.received("HOST", "ping", tick)
+      game.send_host("pong", tick)
+      monitor.sent("HOST", "pong", tick)
+    end)
   end
 end

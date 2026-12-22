@@ -1,0 +1,32 @@
+#ifndef PIXELFALL_REPLICA_H
+#define PIXELFALL_REPLICA_H
+
+#include "messages.h"
+
+// One bounded view can carry every topic. Allocate storage only as values arrive.
+enum { REPLICA_BYTES = 24 * 1024 * 1024 };
+
+// Zero-initialize. A snapshot owns its sorted index and shares immutable
+// entries with pending writes and per-connection baselines on the main thread.
+typedef struct {
+    struct ReplicaEntry **items;
+    size_t count, capacity, size;
+} Replica;
+
+void replica_close(Replica *store);
+// Replace dst with a snapshot of src. False leaves dst intact.
+bool replica_copy(Replica *dst, const Replica *src);
+// Borrow until mutation. A missing topic returns an empty span.
+MessageSpan replica_get(const Replica *store, MessageSpan topic);
+// Copy an encoded value, or delete with an empty span. False leaves values intact.
+bool replica_set(Replica *store, MessageSpan topic, MessageSpan value);
+// Hash the canonical records in topic order.
+uint64_t replica_digest(const Replica *store);
+// Write changes since base, or the whole store for NULL. Return SIZE_MAX
+// if capacity is insufficient. A full snapshot occupies exactly store->size.
+size_t replica_write(const Replica *store, const Replica *base, uint8_t *data, size_t capacity);
+// Validate and merge a delta or full snapshot (NULL base) into an empty
+// destination. On failure dst stays empty and the baseline stays intact.
+bool replica_read(Replica *dst, const Replica *base, MessageSpan input);
+
+#endif

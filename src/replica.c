@@ -1,0 +1,242 @@
+#include "replica.h"
+#include "cbor.h"
+#include "checkpoint.h"
+#include "frame.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+enum { HEADER = 5 };
+
+typedef struct ReplicaEntry {
+    size_t references;
+    uint64_t checksum;
+    bool hashed;
+    MessageSpan topic, value;
+    uint8_t record[];
+} Entry;
+
+static size_t length(const Entry *entry) {
+    return HEADER + entry->topic.size + entry->value.size;
+}
+
+static void release(Entry *entry) {
+    if (!--entry->references)
+        free(entry);
+}
+
+void replica_close(Replica *store) {
+    for (size_t i = 0; i < store->count; ++i)
+        release(store->items[i]);
+    free(store->items);
+    *store = (Replica){0};
+}
+
+static bool reserve(Replica *store, size_t count) {
+    if (count <= store->capacity)
+        return true;
+    size_t capacity = store->capacity ? store->capacity * 2 : 8;
+    if (capacity < count)
+        capacity = count;
+    if (capacity > SIZE_MAX / sizeof *store->items)
+        return false;
+    Entry **items = realloc(store->items, capacity * sizeof *items);
+    if (!items)
+        return false;
+    store->items = items;
+    store->capacity = capacity;
+    return true;
+}
+
+bool replica_copy(Replica *dst, const Replica *src) {
+    if (dst == src)
+        return true;
+    if (!reserve(dst, src->count))
+        return false;
+    for (size_t i = 0; i < dst->count; ++i)
+        release(dst->items[i]);
+    for (size_t i = 0; i < src->count; ++i) {
+        dst->items[i] = src->items[i];
+        ++dst->items[i]->references;
+    }
+    dst->count = src->count;
+    dst->size = src->size;
+    return true;
+}
+
+static size_t find(const Replica *store, MessageSpan topic) {
+    size_t lo = 0, hi = store->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (messages_compare(store->items[mid]->topic, topic) < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
+static Entry *match(const Replica *store, size_t i, MessageSpan topic) {
+    if (i == store->count || messages_compare(store->items[i]->topic, topic))
+        return NULL;
+    return store->items[i];
+}
+
+MessageSpan replica_get(const Replica *store, MessageSpan topic) {
+    Entry *item = match(store, find(store, topic), topic);
+    return item ? item->value : (MessageSpan){0};
+}
+
+static void write_name(uint8_t *p, MessageSpan topic, size_t size) {
+    p[0] = topic.size;
+    frame_put(p + 1, size, 4);
+    memcpy(p + HEADER, topic.data, topic.size);
+}
+
+static Entry *create(MessageSpan topic, MessageSpan value) {
+    Entry *item = malloc(sizeof *item + HEADER + topic.size + value.size);
+    if (!item)
+        return NULL;
+    item->references = 1;
+    item->hashed = false;
+    write_name(item->record, topic, value.size);
+    memcpy(item->record + HEADER + topic.size, value.data, value.size);
+    item->topic = (MessageSpan){item->record + HEADER, topic.size};
+    item->value = (MessageSpan){item->topic.data + topic.size, value.size};
+    return item;
+}
+
+bool replica_set(Replica *store, MessageSpan topic, MessageSpan value) {
+    if (!messages_topic(topic) || value.size > REPLICA_BYTES || (value.size && !value.data))
+        return false;
+    size_t i = find(store, topic);
+    Entry *old = match(store, i, topic);
+    size_t remaining = store->size - (old ? length(old) : 0);
+    if (!value.size) {
+        if (old) {
+            release(old);
+            --store->count;
+            memmove(store->items + i, store->items + i + 1,
+                    (store->count - i) * sizeof *store->items);
+            store->size = remaining;
+        }
+        return true;
+    }
+    if (old && !messages_compare(old->value, value))
+        return true;
+    if (HEADER + topic.size + value.size > REPLICA_BYTES - remaining ||
+        (!old && !reserve(store, store->count + 1)))
+        return false;
+    Entry *item = create(topic, value);
+    if (!item)
+        return false;
+    if (old)
+        release(old);
+    else {
+        memmove(store->items + i + 1, store->items + i, (store->count - i) * sizeof *store->items);
+        ++store->count;
+    }
+    store->items[i] = item;
+    store->size = remaining + length(item);
+    return true;
+}
+
+uint64_t replica_digest(const Replica *store) {
+    uint64_t hash = store->count;
+    for (size_t i = 0; i < store->count; ++i) {
+        // A recording checks every tick, even for large, rarely changed topics.
+        Entry *item = store->items[i];
+        if (!item->hashed) {
+            item->checksum = checkpoint_checksum(item->record, length(item));
+            item->hashed = true;
+        }
+        hash = sim_mix(hash, item->checksum);
+    }
+    return hash;
+}
+
+size_t replica_write(const Replica *store, const Replica *base, uint8_t *data, size_t capacity) {
+    size_t i = 0, j = 0, used = 0;
+    while (i < store->count || (base && j < base->count)) {
+        const Entry *item = i < store->count ? store->items[i] : NULL;
+        const Entry *old = base && j < base->count ? base->items[j] : NULL;
+        if (old && (!item || messages_compare(old->topic, item->topic) < 0)) {
+            size_t size = HEADER + old->topic.size;
+            if (size > capacity - used)
+                return SIZE_MAX;
+            write_name(data + used, old->topic, 0);
+            used += size;
+            ++j;
+            continue;
+        }
+        ++i;
+        if (old && !messages_compare(old->topic, item->topic)) {
+            ++j;
+            if (item == old || !messages_compare(item->value, old->value))
+                continue;
+        }
+        if (length(item) > capacity - used)
+            return SIZE_MAX;
+        memcpy(data + used, item->record, length(item));
+        used += length(item);
+    }
+    return used;
+}
+
+static bool append(Replica *dst, Entry *item) {
+    if (length(item) > REPLICA_BYTES - dst->size || !reserve(dst, dst->count + 1))
+        return false;
+    dst->items[dst->count++] = item;
+    dst->size += length(item);
+    ++item->references;
+    return true;
+}
+
+// Merge in order so replacing a full store can add a topic before the
+// deletion that makes room for it. Reject duplicate keys and stale deletes.
+bool replica_read(Replica *dst, const Replica *base, MessageSpan input) {
+    size_t i = 0;
+    MessageSpan last = {0};
+    if (input.size > REPLICA_BYTES)
+        return false;
+    while (input.size) {
+        if (input.size < HEADER)
+            goto fail;
+        size_t name = input.data[0], size = frame_get(input.data + 1, 4);
+        if (HEADER + name > input.size || size > input.size - HEADER - name)
+            goto fail;
+        MessageSpan topic = {input.data + HEADER, name};
+        MessageSpan value = {topic.data + name, size};
+        if (!messages_topic(topic) || messages_compare(last, topic) >= 0)
+            goto fail;
+        last = topic;
+        while (base && i < base->count && messages_compare(base->items[i]->topic, topic) < 0)
+            if (!append(dst, base->items[i++]))
+                goto fail;
+        if (base && match(base, i, topic))
+            ++i;
+        else if (!size)
+            goto fail;
+        if (size) {
+            if (!cbor_valid(value))
+                goto fail;
+            Entry *item = create(topic, value);
+            if (!item)
+                goto fail;
+            bool ok = append(dst, item);
+            release(item);
+            if (!ok)
+                goto fail;
+        }
+        size_t used = HEADER + name + size;
+        input.data += used;
+        input.size -= used;
+    }
+    while (base && i < base->count)
+        if (!append(dst, base->items[i++]))
+            goto fail;
+    return true;
+fail:
+    replica_close(dst);
+    return false;
+}

@@ -2,6 +2,7 @@
 #include "frontier.h"
 #include "game_assets.h"
 #include "game_damage.h"
+#include "game_data.h"
 #include "game_helpers.h"
 #include "game_local.h"
 #include "game_messages.h"
@@ -56,7 +57,7 @@ static const char *const callbacks[CALLBACKS] = {
 };
 
 typedef struct GamePlay {
-    int refs[CALLBACKS];
+    int refs[CALLBACKS], handlers;
     unsigned mask;
     bool started, stopped;
     GameContext *context;
@@ -65,7 +66,7 @@ typedef struct GamePlay {
     unsigned count;
     Command commands[WORLD_COMMANDS];
     ScriptState state;
-    bool writing, replicating;
+    bool writing, replicating, decoding;
     Replica pending_replica;
     size_t pending_size;
     uint8_t pending[SCRIPT_BYTES];
@@ -99,6 +100,8 @@ unsigned game_play_freeze(Game *game) {
             a->mask |= 1u << i;
     }
     lua_pop(L, 1);
+    if (a->handlers != LUA_REFNIL)
+        a->mask |= 1u << (game->role == GAME_HOST ? CLIENT_MESSAGE : HOST_MESSAGE);
     if (game_damage_active(a->rules))
         a->mask |= 1u << CALLBACKS;
     return a->mask;
@@ -206,6 +209,29 @@ static int script_state(lua_State *L) {
     return 0;
 }
 
+static int on_message(lua_State *L) {
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    GamePlay *a = game->play;
+    if (game->frozen || lua_gettop(L) != 2)
+        return luaL_error(L, "register a topic and handler during setup");
+    game_messages_topic(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    if (a->handlers == LUA_REFNIL) {
+        lua_newtable(L);
+        a->handlers = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    lua_rawgeti(L, LUA_REGISTRYINDEX, a->handlers);
+    lua_pushvalue(L, 1);
+    lua_rawget(L, -2);
+    if (!lua_isnil(L, -1))
+        return luaL_error(L, "duplicate message handler");
+    lua_pop(L, 1);
+    lua_pushvalue(L, 1);
+    lua_pushvalue(L, 2);
+    lua_rawset(L, -3);
+    return 0;
+}
+
 static int send_host(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
     GameContext *c = game->play->context;
@@ -216,7 +242,7 @@ static int send_host(lua_State *L) {
         batch = &game->play->state.outgoing[0]; // Destination zero is the host.
     else
         return luaL_error(L, "expected a playable client view or editable client input");
-    if (!messages_push(batch, game_messages_event(L, 1)))
+    if (!messages_push(batch, game_messages_event(L, 1, MESSAGE_CBOR)))
         return luaL_error(L, "host message buffer full");
     return 0;
 }
@@ -230,7 +256,7 @@ static int send_clients(lua_State *L, bool all) {
             return luaL_error(L, "expected a remote lobby member");
         recipients = 1u << slot;
     }
-    MessageEvent event = game_messages_event(L, all ? 1 : 2);
+    MessageEvent event = game_messages_event(L, all ? 1 : 2, MESSAGE_CBOR);
     // A caught broadcast error must leave every destination unchanged.
     for (int i = 1; i < PLAYERS; ++i)
         if ((recipients & (1u << i)) && !messages_fits(&a->state.outgoing[i], event))
@@ -254,30 +280,55 @@ static int send_map(lua_State *L) {
     const World *w = &a->context->session->world;
     if (!w->map || !map_source(w->textures))
         return luaL_error(L, "expected a live map generator");
-    if (!messages_push(&a->state.to_map, game_messages_event(L, 1)))
+    if (!messages_push(&a->state.to_map, game_messages_event(L, 1, MESSAGE_RAW)))
         return luaL_error(L, "map message buffer full");
     return 0;
+}
+
+static int read_topic(lua_State *L) {
+    const Replica *store = lua_touserdata(L, 2);
+    MessageSpan value = replica_get(store, game_messages_topic(L, 1));
+    if (value.size)
+        game_data_decode(L, value);
+    else
+        lua_pushnil(L);
+    return 1;
 }
 
 static int replica(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
     GamePlay *a = game->play;
-    if (!a->damage_world)
-        game_play_context(L);
-    if (!lua_gettop(L)) {
-        const Replica *value = a->replicating ? &a->pending_replica : &a->state.replica;
-        lua_pushlstring(L, (const char *)value->data, value->size);
-        return 1;
+    bool live = a->context || a->damage_world;
+    if (lua_gettop(L) == 1) {
+        if (!live && !game->local && !game->draw)
+            return luaL_error(L, "expected a gameplay, input or drawing callback");
+        if (!live || !a->replicating) {
+            lua_pushlightuserdata(L, &a->state.replica);
+            return read_topic(L);
+        }
+        // A finalizer can run while decoding a table. Keep the borrowed
+        // pending entry alive, including across nested reads and Lua errors.
+        lua_pushcfunction(L, read_topic);
+        lua_insert(L, 1);
+        lua_pushlightuserdata(L, &a->pending_replica);
+        bool previous = a->decoding;
+        a->decoding = true;
+        int status = lua_pcall(L, 2, 1, 0);
+        a->decoding = previous;
+        return status ? lua_error(L) : 1;
     }
-    if (game->role != GAME_HOST || lua_gettop(L) != 1)
-        return luaL_error(L, "expected a host replica string");
-    luaL_checktype(L, 1, LUA_TSTRING);
-    size_t size;
-    const char *data = lua_tolstring(L, 1, &size);
-    if (size > MESSAGE_PAYLOAD)
-        return luaL_error(L, "replica too large");
-    memcpy(a->pending_replica.data, data, size);
-    a->pending_replica.size = size;
+    if (!live || game->role != GAME_HOST || lua_gettop(L) != 2)
+        return luaL_error(L, "expected a host replica topic and value");
+    if (a->decoding)
+        return luaL_error(L, "cannot write while decoding a replica");
+    MessageSpan topic = game_messages_topic(L, 1);
+    MessageSpan value = {0};
+    if (!lua_isnil(L, 2))
+        value = game_data_encode(L, 2, REPLICA_BYTES);
+    if (!a->replicating && !replica_copy(&a->pending_replica, &a->state.replica))
+        return luaL_error(L, "cannot stage replica");
+    if (!replica_set(&a->pending_replica, topic, value))
+        return luaL_error(L, "replica too large or out of memory");
     a->replicating = true;
     return 0;
 }
@@ -485,7 +536,7 @@ static int deliver(lua_State *L) {
         }
     }
     if (c->view) {
-        game_messages_deliver(L, a->refs[HOST_MESSAGE], 0, c->update->events);
+        game_messages_deliver(L, a->refs[HOST_MESSAGE], a->handlers, 0, c->update->events);
         if (a->refs[VIEW] != LUA_REFNIL) {
             lua_rawgeti(L, LUA_REGISTRYINDEX, a->refs[VIEW]);
             game_helpers_push_seed(L, c->tick);
@@ -495,10 +546,10 @@ static int deliver(lua_State *L) {
     }
     const MessageQueue *inbox = map_worker_inbox(c->session->world.map);
     if (inbox)
-        game_messages_deliver(L, a->refs[MAP_MESSAGE], 0, (MessageSpan){inbox->data, inbox->size});
+        game_messages_deliver_map(L, a->refs[MAP_MESSAGE], (MessageSpan){inbox->data, inbox->size});
     for (int slot = 1; slot < PLAYERS; ++slot) {
         const MessageQueue *requests = &a->state.incoming[slot];
-        game_messages_deliver(L, a->refs[CLIENT_MESSAGE], slot,
+        game_messages_deliver(L, a->refs[CLIENT_MESSAGE], a->handlers, slot,
                               (MessageSpan){requests->data, requests->size});
     }
     if (a->refs[PROP_EVENT] != LUA_REFNIL)
@@ -588,8 +639,11 @@ static bool apply_command(const Command *cmd, Session *s, World *const worlds[],
 static void commit_state(void *context) {
     Game *game = context;
     GamePlay *a = game->play;
-    if (a->replicating)
+    if (a->replicating) {
+        replica_close(&a->state.replica);
         a->state.replica = a->pending_replica;
+        a->pending_replica = (Replica){0};
+    }
     if (a->writing) {
         memcpy(a->state.bytes, a->pending, a->pending_size);
         a->state.size = a->pending_size;
@@ -628,7 +682,7 @@ static bool dispatch(void *context, Session *s, World *const worlds[], int count
     a->writing = a->replicating = false;
     const MessageQueue *inbox = map_worker_inbox(s->world.map);
     bool messages = a->refs[MAP_MESSAGE] != LUA_REFNIL && inbox && inbox->size;
-    if (a->refs[CLIENT_MESSAGE] != LUA_REFNIL)
+    if (a->mask & (1u << CLIENT_MESSAGE))
         for (int i = 1; i < PLAYERS; ++i)
             messages |= a->state.incoming[i].size != 0;
     // A restored checkpoint has already run startup.
@@ -672,6 +726,10 @@ void game_play_attach(Game *game, Session *s) {
     }
 }
 
+const Replica *game_play_replica(const Game *game) {
+    return game->play ? &game->play->state.replica : NULL;
+}
+
 bool game_play_pending(const Game *game) {
     return game->play && game->play->state.outgoing[0].count;
 }
@@ -680,8 +738,17 @@ bool game_play_view(Game *game, const StreamView *view, int slot, unsigned membe
                     GameUpdate *update) {
     update->reply.size = update->reply.count = 0;
     GamePlay *a = game->play;
-    if (!a)
+    if (!a) {
+        if (update->replica)
+            replica_close(update->replica);
         return true;
+    }
+    if (update->replica) {
+        replica_close(&a->state.replica);
+        a->state.replica = *update->replica;
+        *update->replica = (Replica){0};
+        update->replica = NULL;
+    }
     // Input can run many times between views. Start the acknowledgment with
     // those events even if the client has no gameplay callbacks. View handlers
     // append to the same bounded batch in call order.
@@ -694,12 +761,6 @@ bool game_play_view(Game *game, const StreamView *view, int slot, unsigned membe
     }
     if (!a->mask)
         return true;
-    if (update->replica.data) {
-        if (update->replica.size > MESSAGE_PAYLOAD)
-            return false;
-        memcpy(a->state.replica.data, update->replica.data, update->replica.size);
-        a->state.replica.size = update->replica.size;
-    }
     GameContext c = {.update = update,
                      .view = view,
                      .slot = slot,
@@ -724,6 +785,7 @@ void game_play_register(lua_State *L, Game *game) {
                                          {"destroy", destroy},
                                          {"state", script_state},
                                          {"send_host", send_host},
+                                         {"on_message", on_message},
                                          {"send_client", send_client},
                                          {"broadcast", broadcast},
                                          {"send_map", send_map},
@@ -740,6 +802,7 @@ void game_play_register(lua_State *L, Game *game) {
     game->play = calloc(1, sizeof(GamePlay));
     if (!game->play)
         luaL_error(L, "cannot allocate gameplay state");
+    game->play->handlers = LUA_REFNIL;
     lua_pushlightuserdata(L, game);
     luaL_setfuncs(L, functions, 1);
     game->play->rules = game_damage_register(L, game);
@@ -751,5 +814,7 @@ void game_play_close(Game *game) {
         return;
     clear(game->play);
     timers_close(&game->play->state.timers);
+    replica_close(&game->play->state.replica);
+    replica_close(&game->play->pending_replica);
     free(game->play);
 }

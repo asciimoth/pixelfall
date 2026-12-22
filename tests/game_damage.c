@@ -1,5 +1,6 @@
 #include "game_play.h"
 #include "frontier.h"
+#include "game_data.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,7 +55,6 @@ static void physics(Session *s, unsigned seed) {
         assert(!s->verified && !state->size && !state->replica.size);
     } else if (seed == 2) {
         assert(state->size == 1 && state->bytes[0] == 'B');
-        assert(state->replica.size == 1 && state->replica.data[0] == 'B');
         assert(rigid_stats(&s->world).airborne == 1 && s->world.transfers.added == 1);
     } else {
         size_t size;
@@ -71,10 +71,33 @@ static void physics(Session *s, unsigned seed) {
         state = s->script_state;
         assert(s->world.digest == digest);
         assert(state->size == 4 && !memcmp(state->bytes, "BBBB", 4));
-        assert(state->replica.size == 4 && !memcmp(state->replica.data, "BBBB", 4));
+    }
+    if (seed != 3) {
+        MessageSpan hit = replica_get(&state->replica, (MessageSpan){(const uint8_t *)"hits", 4});
+        game_data_decode(game.lua, hit);
+        assert(lua_type(game.lua, -1) == LUA_TSTRING && lua_objlen(game.lua, -1) == state->size);
+        assert(!memcmp(lua_tostring(game.lua, -1), state->bytes, state->size));
+        lua_pop(game.lua, 1);
     }
     session_close(s);
     game_close(&game);
+}
+
+static void check_damage(Game *game, int points, int ticks) {
+    const Replica *store = game_play_replica(game);
+    assert(store->count == (points ? 1u : 0u));
+    MessageSpan value = replica_get(store, (MessageSpan){(const uint8_t *)"damage.1", 8});
+    if (!points) {
+        assert(!value.size);
+        return;
+    }
+    lua_State *L = game->lua;
+    game_data_decode(L, value);
+    lua_getfield(L, -1, "points");
+    lua_getfield(L, -2, "ticks");
+    assert(lua_isnumber(L, -2) && lua_tointeger(L, -2) == points);
+    assert(lua_isnumber(L, -1) && lua_tointeger(L, -1) == ticks);
+    lua_pop(L, 3);
 }
 
 static void demo_kick(Session *s) {
@@ -87,11 +110,11 @@ static void demo_kick(Session *s) {
     assert(session_input(s, 1, (Input){.radius = 1}));
     assert(session_input(s, 0, (Input){.radius = 1, .op = KICK, .action = 1}));
     assert(session_seal(s));
-    const Replica *score = &s->script_state->replica;
-    assert(score->size == 2 * PLAYERS && score->data[2] == 1 && score->data[0] == 0);
+    check_damage(&game, 1, 0);
     assert(s->world.transfers.ejected == 1);
     session_depart(s, 1);
-    assert(session_seal(s) && !score->data[2]);
+    assert(session_seal(s));
+    check_damage(&game, 0, 0);
     session_close(s);
     game_close(&game);
 }
@@ -106,13 +129,12 @@ static void demo_respawn(Session *s) {
     sim_place_player(w, 1, (Player){.flying = true, .burning = true}, (Origin){80, 60});
     assert(session_input(s, 1, (Input){.radius = 1}));
 
-    const Replica *damage = &s->script_state->replica;
     for (int points = 1; points <= 100; ++points) {
         assert(session_seal(s) && player->spawned);
-        assert(damage->size == 2 * PLAYERS && damage->data[2] == points && !damage->data[3]);
+        check_damage(&game, points, 0);
     }
     assert(session_seal(s));
-    assert(damage->data[2] == 101 && damage->data[3] == 3 * HZ);
+    check_damage(&game, 101, 3 * HZ);
 
     const int x = 331, y = SURFACE_Y + 113, top = SURFACE_Y - 64;
     for (int row = top; row < y + PLAYER_H; ++row)
@@ -120,7 +142,7 @@ static void demo_respawn(Session *s) {
     assert(session_input(s, 1, (Input){.radius = 1, .op = CUSTOM, .action = 1}));
     for (int ticks = 3 * HZ - 1; ticks >= 0; --ticks) {
         assert(session_seal(s) && !player->spawned && (s->members & (1u << 1)));
-        assert(damage->data[2] == 101 && damage->data[3] == ticks && !damage->data[0]);
+        check_damage(&game, 101, ticks);
     }
     assert(session_input(s, 1, (Input){.x = 130, .y = 80, .radius = 1, .op = BUILD_ROCK}));
     assert(session_seal(s) && !player->spawned && sim_at(w, 130, 80) == AIR);
@@ -130,7 +152,7 @@ static void demo_respawn(Session *s) {
     assert(session_input(s, 1, (Input){.radius = 1, .op = TOGGLE_FLIGHT, .action = 2}));
     assert(session_seal(s) && player->spawned && !player->burning && !player->flying);
     assert(player->x / SUBCELL == x && player->y / SUBCELL == top);
-    assert(!damage->data[2] && !damage->data[3]);
+    check_damage(&game, 0, 0);
     session_close(s);
     game_close(&game);
 }

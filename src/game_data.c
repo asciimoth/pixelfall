@@ -1,4 +1,5 @@
 #include "game_data.h"
+#include "cbor.h"
 
 #include <lauxlib.h>
 #include <math.h>
@@ -8,8 +9,7 @@
 #include <string.h>
 #include <yyjson.h>
 
-enum { MAX_DEPTH = 64, MAX_BYTES = 1024 * 1024 };
-#define INTEGER_LIMIT (UINT64_C(1) << 53)
+enum { MAX_BYTES = 1024 * 1024 };
 #define ARRAY_SET "pixelfall.arrays"
 
 // A Lua nil would silently remove an object field or leave a hole in an array.
@@ -34,7 +34,7 @@ static int new_array(lua_State *L) {
 }
 
 static void push_table(lua_State *L, bool array, size_t count, int depth) {
-    if (depth >= MAX_DEPTH)
+    if (depth >= CBOR_DEPTH)
         luaL_error(L, "data nested too deeply");
     luaL_checkstack(L, 4, "decoding data");
     if (array)
@@ -66,8 +66,8 @@ typedef struct {
 
 static int compare_keys(const void *left, const void *right) {
     const Key *a = left, *b = right;
-    int order = memcmp(a->bytes, b->bytes, a->length < b->length ? a->length : b->length);
-    return order ? order : (a->length > b->length) - (a->length < b->length);
+    return messages_compare((MessageSpan){(const uint8_t *)a->bytes, a->length},
+                            (MessageSpan){(const uint8_t *)b->bytes, b->length});
 }
 
 // Hash order varies across VMs. Copy the keys into the same Lua-owned buffer
@@ -99,8 +99,9 @@ static Key *sorted_keys(lua_State *L, int index, size_t count, size_t bytes) {
 }
 
 typedef struct {
-    int parents[MAX_DEPTH];
-    size_t remaining;
+    int parents[CBOR_DEPTH];
+    size_t remaining, limit;
+    int buffer;
     yyjson_mut_doc *json;
     uint8_t *bytes;
     size_t size, capacity;
@@ -121,7 +122,7 @@ typedef struct {
 } Table;
 
 static Table describe(lua_State *L, Encoder *e, int index, int depth) {
-    if (depth >= MAX_DEPTH)
+    if (depth >= CBOR_DEPTH)
         luaL_error(L, "data nested too deeply");
     for (int i = 0; i < depth; ++i)
         if (lua_rawequal(L, index, e->parents[i]))
@@ -145,7 +146,7 @@ static Table describe(lua_State *L, Encoder *e, int index, int depth) {
             key_bytes += length;
         } else if (lua_type(L, -2) == LUA_TNUMBER) {
             double key = lua_tonumber(L, -2);
-            if (!(key >= 1 && key <= MAX_BYTES && (int)key == key))
+            if (!(key >= 1 && key <= e->limit && (int)key == key))
                 luaL_error(L, "invalid array index");
             if (key > last)
                 last = (int)key;
@@ -169,23 +170,23 @@ static Table describe(lua_State *L, Encoder *e, int index, int depth) {
     return t;
 }
 
-// Keep the growing CBOR buffer in stack slot 2 so Lua owns it on every error.
+// Keep the growing CBOR buffer on the stack so Lua owns it on every error.
 static void append(lua_State *L, Encoder *e, const void *bytes, size_t size) {
-    if (size > MAX_BYTES - e->size)
+    if (size > e->limit - e->size)
         luaL_error(L, "encoded data too large");
     if (e->size + size > e->capacity) {
         while (e->size + size > e->capacity)
             e->capacity *= 2;
+        if (e->capacity > e->limit)
+            e->capacity = e->limit;
         uint8_t *grown = lua_newuserdata(L, e->capacity);
         memcpy(grown, e->bytes, e->size);
-        lua_replace(L, 2);
+        lua_replace(L, e->buffer);
         e->bytes = grown;
     }
     memcpy(e->bytes + e->size, bytes, size);
     e->size += size;
 }
-
-enum { CBOR_UINT = 0, CBOR_NEG = 1, CBOR_BYTES = 2, CBOR_ARRAY = 4, CBOR_MAP = 5, CBOR_SIMPLE = 7 };
 
 // CBOR stores small arguments in the initial byte and larger ones big-endian.
 // The only simple value written here is a double, always eight bytes.
@@ -280,7 +281,7 @@ static yyjson_mut_val *encode(lua_State *L, Encoder *e, int index, int depth) {
         double n = lua_tonumber(L, index);
         if (!isfinite(n))
             luaL_error(L, "expected a finite number");
-        if (fabs(n) <= INTEGER_LIMIT && trunc(n) == n && !(n == 0 && signbit(n))) {
+        if (fabs(n) <= CBOR_INTEGER_LIMIT && trunc(n) == n && !(n == 0 && signbit(n))) {
             if (doc)
                 return yyjson_mut_sint(doc, (int64_t)n);
             cbor_head(L, e, n < 0 ? CBOR_NEG : CBOR_UINT, (uint64_t)(n < 0 ? -1 - n : n));
@@ -306,114 +307,91 @@ static yyjson_mut_val *encode(lua_State *L, Encoder *e, int index, int depth) {
     return NULL;
 }
 
-static int cbor_encode(lua_State *L) {
-    luaL_checkany(L, 1);
-    lua_settop(L, 1);
+MessageSpan game_data_encode(lua_State *L, int index, size_t limit) {
+    luaL_checkany(L, index);
     lua_pushnil(L);
     uint8_t local[256];
-    Encoder e = {.remaining = MAX_BYTES, .bytes = local, .capacity = sizeof local};
-    encode(L, &e, 1, 0);
-    lua_pushlstring(L, (const char *)e.bytes, e.size);
+    Encoder e = {.remaining = limit,
+                 .limit = limit,
+                 .buffer = lua_gettop(L),
+                 .bytes = local,
+                 .capacity = sizeof local};
+    encode(L, &e, index, 0);
+    // Small results need to outlive the stack buffer. Larger ones are already
+    // rooted in userdata, so peer sends and replica writes can copy them directly.
+    if (e.bytes == local) {
+        lua_pushlstring(L, (const char *)local, e.size);
+        lua_replace(L, e.buffer);
+        return (MessageSpan){(const uint8_t *)lua_tostring(L, -1), e.size};
+    }
+    return (MessageSpan){e.bytes, e.size};
+}
+
+static int cbor_encode(lua_State *L) {
+    MessageSpan encoded = game_data_encode(L, 1, MAX_BYTES);
+    if (lua_type(L, -1) != LUA_TSTRING)
+        lua_pushlstring(L, (const char *)encoded.data, encoded.size);
     return 1;
 }
 
-typedef struct {
-    const uint8_t *next;
-    size_t left, slots;
-} Reader;
-
-static const uint8_t *take(lua_State *L, Reader *r, size_t size) {
-    if (size > r->left)
-        luaL_error(L, "truncated CBOR");
-    const uint8_t *p = r->next;
-    r->next += size;
-    r->left -= size;
-    return p;
-}
-
-static uint64_t argument(lua_State *L, Reader *r, int extra) {
-    if (extra < 24)
-        return extra;
-    if (extra > 27)
-        luaL_error(L, "invalid or indefinite CBOR length");
-    int width = 1 << (extra - 24);
-    const uint8_t *p = take(L, r, width);
-    uint64_t n = 0;
-    for (int i = 0; i < width; ++i)
-        n = (n << 8) | p[i];
-    return n;
-}
-
-static void read_cbor(lua_State *L, Reader *r, int depth) {
-    uint8_t head = *take(L, r, 1);
-    uint64_t n = argument(L, r, head & 31);
-    int type = head >> 5;
-    switch (type) {
+static void read_cbor(lua_State *L, MessageSpan *input, size_t *slots, int depth) {
+    CborToken token;
+    if (!cbor_next(input, &token))
+        luaL_error(L, "invalid CBOR value");
+    switch (token.type) {
     case CBOR_UINT:
     case CBOR_NEG:
-        // Negative integers carry the argument -1 - value.
-        if (n > INTEGER_LIMIT - (type == CBOR_NEG))
-            luaL_error(L, "CBOR integer out of range");
-        lua_pushnumber(L, type == CBOR_UINT ? (double)n : -1 - (double)n);
-        return;
+        lua_pushnumber(L, token.number);
+        break;
     case CBOR_BYTES:
-        if (n > r->left)
-            luaL_error(L, "truncated CBOR string");
-        lua_pushlstring(L, (const char *)take(L, r, n), n);
-        return;
+        lua_pushlstring(L, (const char *)token.bytes.data, token.bytes.size);
+        break;
     case CBOR_ARRAY:
     case CBOR_MAP: {
-        bool array = type == CBOR_ARRAY;
-        // Each item needs a header byte. Nested tables cannot all claim the
-        // same remaining bytes when reserving space for their children.
+        bool array = token.type == CBOR_ARRAY;
+        // Nested tables cannot all reserve the same remaining bytes.
         size_t width = array ? 1 : 2;
-        if (n > r->left / width || n > r->slots / width)
+        if (token.argument > *slots / width)
             luaL_error(L, "truncated CBOR table");
-        r->slots -= n * width;
-        push_table(L, array, n, depth);
-        for (int i = 1; i <= (int)n; ++i) {
+        *slots -= token.argument * width;
+        push_table(L, array, token.argument, depth);
+        for (int i = 1; i <= (int)token.argument; ++i) {
             if (!array) {
-                if (!r->left || *r->next >> 5 != CBOR_BYTES)
+                if (!input->size || *input->data >> 5 != CBOR_BYTES)
                     luaL_error(L, "expected CBOR byte string key");
-                read_cbor(L, r, depth + 1);
+                read_cbor(L, input, slots, depth + 1);
                 check_key(L);
             }
-            read_cbor(L, r, depth + 1);
+            read_cbor(L, input, slots, depth + 1);
             if (array)
                 lua_rawseti(L, -2, i);
             else
                 lua_rawset(L, -3);
         }
-        return;
+        break;
     }
     case CBOR_SIMPLE:
-        if (head == 0xf4 || head == 0xf5) {
-            lua_pushboolean(L, head == 0xf5);
-            return;
-        }
-        if (head == 0xf6) {
+        if (token.argument == 27)
+            lua_pushnumber(L, token.number);
+        else if (token.argument == 22)
             lua_pushlightuserdata(L, &null_token);
-            return;
-        }
-        if (head == 0xfb) {
-            double value;
-            memcpy(&value, &n, sizeof value);
-            if (!isfinite(value))
-                luaL_error(L, "expected a finite number");
-            lua_pushnumber(L, value);
-            return;
-        }
+        else
+            lua_pushboolean(L, token.argument == 21);
+        break;
     }
-    luaL_error(L, "unsupported CBOR value");
+}
+
+void game_data_decode(lua_State *L, MessageSpan bytes) {
+    size_t slots = bytes.size;
+    read_cbor(L, &bytes, &slots, 0);
+    if (bytes.size)
+        luaL_error(L, "trailing CBOR data");
 }
 
 static int cbor_decode(lua_State *L) {
-    Reader r;
-    r.next = (const uint8_t *)input(L, &r.left);
-    r.slots = r.left;
-    read_cbor(L, &r, 0);
-    if (r.left)
-        return luaL_error(L, "trailing CBOR data");
+    size_t size;
+    const char *data = input(L, &size);
+    game_data_decode(L, (MessageSpan){(const uint8_t *)data, size});
     return 1;
 }
 
@@ -463,7 +441,7 @@ static int write_json(lua_State *L) {
     j->output = yyjson_mut_doc_new(NULL);
     if (!j->output)
         return luaL_error(L, "cannot allocate JSON document");
-    Encoder e = {.remaining = MAX_BYTES, .json = j->output};
+    Encoder e = {.limit = MAX_BYTES, .remaining = MAX_BYTES, .json = j->output};
     yyjson_mut_val *root = encode(L, &e, 1, 0);
     if (!root)
         return luaL_error(L, "cannot allocate JSON value");

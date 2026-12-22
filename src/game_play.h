@@ -12,13 +12,16 @@ bool game_play_callback(const char *name);
 unsigned game_play_freeze(Game *game);
 // Borrow the game through session shutdown. Attach after opening a room or replay.
 void game_play_attach(Game *game, Session *session);
-// Borrow validated events and an optional new replica through one client view.
-// A NULL replica pointer keeps the previous value. Send reply only on success.
+// Borrow validated events and take ownership of any staged snapshot on delivery.
+// Send reply only on success.
 typedef struct {
-    MessageSpan events, replica;
+    MessageSpan events;
+    Replica *replica;
     Messages reply;
 } GameUpdate;
 
+// Borrow the client baseline until the next view or shutdown.
+const Replica *game_play_replica(const Game *game);
 // True if local input has queued requests for the next view acknowledgment.
 bool game_play_pending(const Game *game);
 // Deliver one decoded client view. False on callback failure.

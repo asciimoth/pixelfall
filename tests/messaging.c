@@ -32,9 +32,11 @@ static void close_game(Session *s, Game *game) {
 }
 
 static void request(Session *s, int slot) {
-    uint8_t data[] = {3, 3, 0, 'a', 's', 'k', 'x', 0, '0' + slot, 5, 0, 0, 'e', 'm', 'p', 't', 'y'};
+    uint8_t data[] = {3,   4,   0,   'a', 's', 'k',  0x43, 'x', 0,   '0' + slot, 5,   7,   0,
+                      'e', 'm', 'p', 't', 'y', 0xa1, 0x44, 'f', 'l', 'a',        'g', 0xf4};
     s->members |= 1u << slot;
-    assert(messages_append(&s->script_state->incoming[slot], (MessageSpan){data, sizeof data}));
+    assert(messages_append(&s->script_state->incoming[slot], (MessageSpan){data, sizeof data},
+                           MESSAGE_CBOR));
 }
 
 static void seek(FILE *file, long offset) {
@@ -78,10 +80,11 @@ static void replay(bool signed_world) {
             request(s, 1);
         } else {
             long mask = ftell(file) + 1 + 9 + 8 + (signed_world ? 8 : 0) + 1;
-            corrupt(&game, s, file, mask, 1);      // Host cannot submit a client request.
-            corrupt(&game, s, file, mask, 8);      // Absent slot.
-            corrupt(&game, s, file, mask + 1, 16); // Truncated final event.
-            corrupt(&game, s, file, mask + 3, 0);  // Empty topic.
+            corrupt(&game, s, file, mask, 1);        // Host cannot submit a client request.
+            corrupt(&game, s, file, mask, 8);        // Absent slot.
+            corrupt(&game, s, file, mask + 1, 16);   // Truncated final event.
+            corrupt(&game, s, file, mask + 3, 0);    // Empty topic.
+            corrupt(&game, s, file, mask + 9, 0xff); // Invalid CBOR.
         }
         bool done;
         for (int tick = 1; tick <= 6; ++tick) {
@@ -146,8 +149,8 @@ static void checkpoint(void) {
     assert(session_seal(s));
     uint8_t *data = session_checkpoint(s, &size);
     assert(data && size);
-    Session *peer =
-        start(&restored, "function game.on_tick() assert(game.replica()=='round\\0one') end");
+    Session *peer = start(
+        &restored, "function game.on_tick() assert(game.replica('round')=='round\\0one') end");
     assert(session_join(peer, data, size) && session_seal(peer));
     check(&restored, "assert(history=='', history)");
     close_game(peer, &restored);
@@ -215,6 +218,64 @@ static void worker_batches(void) {
     close_game(s, &game);
 }
 
+static void only_handler(void) {
+    Game game = {0};
+    Session *s = start(
+        &game, "game.on_start=nil; game.on_tick=nil; game.on_map_message=nil; "
+               "game.on_player_join=nil; game.on_player_leave=nil; game.on_client_message=nil; "
+               "assert(not pcall(game.on_message,'',error)); "
+               "assert(not pcall(game.on_message,'ask',false)); "
+               "game.on_message('ask',function(slot,data) "
+               "assert(slot==1 and data=='x\\0'..'1'); history=history..'!' end)");
+    // No startup, tick or membership callback can wake the host on tick two.
+    s->members = 3;
+    assert(s->script_state && session_seal(s));
+    request(s, 1);
+    assert(session_seal(s) && session_seal(s));
+    check(&game, "assert(history=='!')");
+    close_game(s, &game);
+}
+
+static void topics(void) {
+    Game game = {0};
+    Session *s = start(
+        &game,
+        "game.on_start=nil; game.on_map_message=nil; game.on_client_message=nil; "
+        "game.on_message('ask',function(slot, data) "
+        "assert(slot==1 and data=='x\\0'..'1'); game.replica('asked',true) end); "
+        "function game.on_tick(t) "
+        "if t=='1' then "
+        "assert(game.replica('asked')); "
+        "local data={values={true, 2.25, game.null}, text=string.rep('x', 1100000)}; "
+        "game.replica('inventory',data); data.values[1]=false; "
+        "game.replica('round',false); game.replica('nullable',game.null); "
+        "local copy=game.replica('inventory'); assert(copy.values[1]); copy.values[2]=0; "
+        "assert(not pcall(game.replica,'inventory',function() end)); "
+        "assert(game.replica('inventory').values[2]==2.25); "
+        "assert(game.replica('round')==false and game.replica('nullable')==game.null); "
+        "else game.replica('round',nil); game.replica('inventory',{}); error('rollback') end end");
+    request(s, 1);
+    assert(session_seal(s));
+    const Replica *store = &s->script_state->replica;
+    assert(store->size > 1100000 && store->count == 4);
+    uint64_t digest = replica_digest(store);
+    size_t size;
+    uint8_t *data = session_checkpoint(s, &size);
+    assert(data);
+    assert(!session_seal(s) && replica_digest(store) == digest);
+    close_game(s, &game);
+    s = start(&game, "game.on_start=nil; game.on_client_message=nil; game.on_map_message=nil; "
+                     "game.on_message('ask',error); "
+                     "function game.on_tick() local d=game.replica('inventory'); "
+                     "assert(#d.text==1100000 and d.values[3]==game.null); "
+                     "assert(game.replica('round')==false); game.replica('round',nil); "
+                     "assert(game.replica('round')==nil and game.replica('asked')) end");
+    assert(session_join(s, data, size) && replica_digest(&s->script_state->replica) == digest);
+    assert(session_seal(s) && s->script_state->replica.count == 3);
+    free(data);
+    close_game(s, &game);
+}
+
 static void limits(void) {
     Game game = {0};
     Session *s = start(&game, "function game.on_tick() "
@@ -244,5 +305,7 @@ int main(void) {
     replay(true);
     checkpoint();
     worker_batches();
+    only_handler();
+    topics();
     limits();
 }

@@ -6,6 +6,8 @@ local floor = math.floor
 -- Each entry records a real callback. Pausing only holds the displayed copy.
 local function record(direction, peer, topic, payload, color)
   local tick = game.lobby().tick
+  if topic == "hello" then payload = "ready=" .. tostring(payload.ready) end
+  if topic == "welcome" then payload = "player=" .. payload.player end
   table.insert(history, 1, {tick=tick, direction=direction, peer=peer,
                            topic=topic, payload=payload, color=color})
   history[25] = nil

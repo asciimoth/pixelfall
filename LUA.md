@@ -79,6 +79,7 @@ Pixelfall logs the error.
 | `game.on_player_leave(slot)`                | Host and client                |
 | [`game.on_map_message`][map-events]         | Host after map completion      |
 | [`game.on_main_message`][map-events]        | Map worker before generation   |
+| [`game.on_message` handlers][net-events]    | Host or client on delivery     |
 | [`game.on_client_message`][net-events]      | Host at the next tick          |
 | [`game.on_host_message`][net-events]        | Client on confirmed views      |
 | [`game.on_prop`](#gameplay-callbacks)       | Host after prop events         |
@@ -249,7 +250,7 @@ slot 0.
   sample, a full queue (32 presses) or a call outside these callbacks raises an
   error.
 - On a joining client, call
-  [`game.send_host(topic, bytes)`](#client-and-host-messages) directly in an
+  [`game.send_host(topic, value)`](#client-and-host-messages) directly in an
   editable `game.on_event` or `game.on_sample` callback for a custom action. The
   engine queues it for the next confirmed view.
 
@@ -392,9 +393,11 @@ bytes end with `...` at a UTF-8 character boundary.
 ## Data serialization
 
 These helpers run locally on the host, client and map worker, including during
-startup. Use them with [messages](#client-and-host-messages), the
-[public replica](#public-state) or [script state](#script-state). Each of those
-APIs still applies its own byte limit.
+startup. Use them for [map worker messages](#map-worker-messages) and
+[private script state](#script-state).
+[Peer messages](#client-and-host-messages) and [public topics](#public-state)
+encode and decode Lua values automatically using the CBOR rules below. Each API
+applies its own byte limit.
 
 - `game.json_encode(value)` returns compact JSON text. `game.json_decode(text)`
   reads one JSON value from a string. Strings and object keys must be valid
@@ -429,12 +432,10 @@ assert(game.cbor_decode(bytes).scores[1] == 3)
 assert(game.json_decode(text).winner == game.null)
 ```
 
-Each encoded string can be at most 1 MiB, with at most 64 nested tables. Invalid
-arguments, unsupported values, cycles, custom metatables, sparse or mixed tables
-and exceeded limits raise Lua errors. Decoders reject malformed input, duplicate
-keys and trailing data. For messages from clients, use
-`local ok, value = pcall(game.cbor_decode, bytes)` and check both `ok` and the
-contents of `value` before acting.
+The explicit JSON and CBOR helpers accept up to 1 MiB of encoded data. All
+codecs allow up to 64 nested tables. Invalid arguments, unsupported values,
+cycles, custom metatables, sparse or mixed tables and exceeded limits raise Lua
+errors. Decoders reject malformed input, duplicate keys and trailing data.
 
 ## Math and image helpers
 
@@ -754,16 +755,28 @@ replies. With one window the host exchanges messages with its
 [map worker](demos/messages/worker.lua).
 
 Send named events from live gameplay callbacks, including start, membership,
-messages and host timers. Each send copies a string `topic` of 1 to 63 bytes
-without NUL and a string `bytes` of 0 to 4,096 arbitrary bytes. You choose the
-encoding. Sends return nothing. Missing handlers ignore events, and handlers'
-return values are ignored.
+messages and host timers. A topic is a string of 1 to 63 bytes without NUL. Each
+send immediately copies one [CBOR-compatible Lua value](#data-serialization) and
+returns nothing. A payload may use up to 4,096 bytes including CBOR headers. For
+example, a binary string can contain up to 4,093 bytes. An explicit `nil`
+arrives as `game.null`.
 
-- A client calls `game.send_host(topic, bytes)`. The host receives
-  `game.on_client_message(slot, topic, bytes)`.
-- The host calls `game.send_client(slot, topic, bytes)` to reach one client, or
-  `game.broadcast(topic, bytes)` to reach all current remote members. Each
-  recipient receives `game.on_host_message(topic, bytes)`.
+- A client calls `game.send_host(topic, value)`.
+- The host calls `game.send_client(slot, topic, value)` to reach one client, or
+  `game.broadcast(topic, value)` to reach all current remote members.
+
+Register a handler with `game.on_message(topic, handler)` during setup, through
+`game.on_world` on the host or `game.on_role` on a client. Each module can
+register its own topics. The host calls `handler(slot, value)` and a client
+calls `handler(value)`. Registration returns nothing. Each Lua state allows one
+handler per topic. Duplicate registrations, late calls, invalid topics and
+non-function handlers raise errors.
+
+For topics without a registered handler, the host calls
+`game.on_client_message(slot, topic, value)` and clients call
+`game.on_host_message(topic, value)` if defined. Missing handlers ignore events.
+All handlers receive decoded values and run in delivery order. Return values are
+ignored. See the [team color example](#public-state).
 
 The connection supplies the sender slot. Validate the topic, payload and the
 player's permissions on the host before acting. A target must be a current
@@ -805,64 +818,84 @@ pending requests on leave. Host callbacks run again on replay with the recorded
 client requests.
 
 Each destination allows 32 messages and 8,192 encoded bytes per host tick or
-client view. Count three extra bytes per event plus its topic and payload.
-Broadcasts share the targeted budget for each recipient. If any destination is
-full, the broadcast fails for all. Several acknowledgments from one client can
-arrive before the same host tick. In either direction, a backlog exceeding 256
-events or 65,535 encoded bytes disconnects that client. Wrong roles, calls
-outside the supported callbacks, invalid arguments and exceeding a send budget
-raise Lua errors. An uncaught error stops the session and discards the batch.
+client view. Count three extra bytes per event plus its topic and encoded
+payload. Broadcasts share the targeted budget for each recipient. If any
+destination is full, the broadcast fails for all. Several acknowledgments from
+one client can arrive before the same host tick. In either direction, a backlog
+exceeding 256 events or 65,535 encoded bytes disconnects that client. Wrong
+roles, calls outside the supported callbacks, invalid arguments and exceeding a
+send budget raise Lua errors. An uncaught error stops the session and discards
+the batch.
 
 ### Public state
 
-`game.replica()` returns the public binary string in live host and client
-callbacks, including host damage handlers. It starts empty. On the host,
-`game.replica(bytes)` replaces it with up to 4,096 bytes and returns nothing.
-Subsequent host callbacks see the pending value immediately. A failed callback
-discards the pending write. Invalid values, client writes and calls outside live
-callbacks raise errors.
+Each topic holds one public value for the session. Use a string of 1 to 63 bytes
+without NUL. Modules can choose names such as `"round.score"` or `"damage.2"`
+independently. Publishing a value never calls a message handler, even when the
+message and replica topics have the same name.
 
-Clients receive the latest value with the first view and on changes, before any
-callbacks for that view. Multiple writes can collapse into one update. Use this
-for shared state that late joiners need, such as the current round or a
-scoreboard. Keep private data in [script state](#script-state).
+- `game.replica(topic)` returns a fresh copy of the current value, or `nil` for
+  an absent topic. The store starts empty. Read from live gameplay callbacks,
+  host damage handlers, `on_event`, `on_sample`, `on_preview` or `on_draw`.
+  Input and drawing see the latest committed state on the host and the latest
+  confirmed view on a client.
+- `game.replica(topic, value)` replaces a topic in host gameplay callbacks and
+  damage handlers. Use any [CBOR-compatible value](#data-serialization). The
+  engine copies it immediately. To publish edits to a table, write the updated
+  table back to its topic.
+- `game.replica(topic, nil)` deletes the topic. Use `game.null` for a stored
+  null. Both writes and deletions return nothing.
 
-For example, a client can request a team color and display the current color in
-its window title. A late joiner sees the current choice even before making a
-request.
+A topic can use the available space in the **24 MiB** public store. Count five
+header bytes per topic plus the name and encoded value. The
+[session checkpoint](#script-state) also has a 24 MiB total limit including the
+world and private state. Invalid arguments, unsupported values, excess size,
+client writes, writes from finalizers during a pending read and calls in the
+wrong phase raise Lua errors.
+
+Later host callbacks in the same tick see pending writes immediately. The host
+commits all topics together after a successful tick. Each client gets every
+topic with its first view, including late joiners. Subsequent views deliver
+changed topics and deletions before any callbacks for that view. Several writes
+may collapse into one update. Use [messages](#client-and-host-messages) for
+individual events and [script state](#script-state) for private data.
+
+For example, a team module can handle votes and publish the selected color for
+the HUD. Other modules can use their own topics.
 
 ```lua
 game.name = "Team colors"
 
 function game.on_role(role)
     if role == "host" then
-        function game.on_client_message(slot, topic, color)
-            if topic ~= "vote" then return end
-            if color ~= "blue" and color ~= "gold" then return end
-            game.replica(color)
-            game.send_client(slot, "accepted", color)
-        end
+        game.on_message("team.vote", function(slot, vote)
+            if type(vote) ~= "table" then return end
+            if vote.color ~= "blue" and vote.color ~= "gold" then return end
+            game.replica("team", {color = vote.color, chosen_by = slot})
+        end)
     else
         function game.on_start()
-            game.send_host("vote", "blue")
-        end
-        function game.on_host_message(topic, value)
-            if topic == "accepted" then game.log("info", "Accepted", value) end
-        end
-        function game.on_view()
-            local color = game.replica()
-            if color ~= "" then game.title = "Team " .. color end
+            game.send_host("team.vote", {color = "blue"})
         end
     end
 end
+
+function game.on_draw(f, ui)
+    local team = game.replica("team")
+    if team then ui.text(8, 8, "Team " .. team.color, 0xffffff) end
+end
 ```
+
+The [default damage module](demos/default/damage.lua) stores damage and respawn
+time by player slot. The HUD reads these values directly.
 
 ### Map worker messages
 
 The host and its [map generator](#map-generation) have separate Lua states. Use
-the same topic and binary string rules as client and host messages. Each
-direction allows 32 events and 8,192 encoded bytes per host tick or worker
-batch, including all generated chunks in that batch.
+a topic of 1 to 63 bytes without NUL and a raw binary string of 0 to 4,096
+bytes. Choose the encoding in the script. Each direction allows 32 events and
+8,192 encoded bytes per host tick or worker batch, including all generated
+chunks in that batch.
 
 - In a host gameplay callback, `game.send_map(topic, bytes)` queues a message
   for the persistent generator. It works even when no tiles are requested. A

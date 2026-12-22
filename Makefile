@@ -10,7 +10,7 @@ WARNINGS := -std=c17 -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -Isrc
 RIGID_FLAGS = -pthread -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
-CORE := src/messages.c src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_worker.c src/sim.c src/player.c src/session.c src/checkpoint.c
+CORE := src/cbor.c src/replica.c src/messages.c src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_worker.c src/sim.c src/player.c src/session.c src/checkpoint.c
 GAME := src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_config.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
 GAME_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(GAME))
 APP := $(GAME) src/minimap.c src/main.c src/view.c src/motion.c src/net_enet.c

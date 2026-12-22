@@ -9,8 +9,6 @@ game.log("info", "Loaded")
 function game.on_role(role)
   if role == "host" then
     require("assets")
-  else
-    game.on_view = damage.sync
   end
   game.log("info", "Role:", role)
   game.title = game.name .. " (" .. role .. ")"

@@ -4,10 +4,15 @@
 #include "messages.h"
 #include <lua.h>
 
-// Read exactly a topic and binary payload starting at index. Borrow until Lua returns.
-MessageEvent game_messages_event(lua_State *L, int index);
-// Deliver validated events under the caller's protected call. Only client requests
-// have a positive source slot. A nil registry reference ignores the batch.
-void game_messages_deliver(lua_State *L, int ref, int slot, MessageSpan input);
+// Require a nonempty, bounded topic string. Borrow until Lua returns.
+MessageSpan game_messages_topic(lua_State *L, int index);
+// Encode peer messages or borrow raw map bytes. The payload stays rooted on the stack.
+MessageEvent game_messages_event(lua_State *L, int index, MessageFormat format);
+// Deliver validated events under the caller's protected call. Map handlers
+// receive the raw topic and payload. LUA_REFNIL ignores the batch.
+void game_messages_deliver_map(lua_State *L, int ref, MessageSpan input);
+// Decode peer values for the registered topic handler or the fallback callback.
+// Either registry reference can be LUA_REFNIL. Only client requests have a positive slot.
+void game_messages_deliver(lua_State *L, int fallback, int handlers, int slot, MessageSpan input);
 
 #endif

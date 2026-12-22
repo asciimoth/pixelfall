@@ -27,14 +27,14 @@ enum Message {
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
 enum {
-    PROTOCOL = 43,
+    PROTOCOL = 44,
     VIEW_WINDOW = 3,
     HELLO_HEADER = 20,
     WINDOW_PREFIX = 10,
-    GAME_HEADER = 4,
+    GAME_HEADER = 7,
     ACK_COMPRESSION_MIN = 256,
     FIRST_WINDOW_HEADER = WINDOW_PREFIX + STREAM_MANIFEST_BYTES,
-    WINDOW_BYTES = GAME_HEADER + MESSAGE_BACKLOG_BYTES + MESSAGE_PAYLOAD + STREAM_BYTES
+    WINDOW_BYTES = GAME_HEADER + MESSAGE_BACKLOG_BYTES + REPLICA_BYTES + STREAM_BYTES
 };
 enum { PING_INTERVAL_MS = 1000, PEER_TIMEOUT_MIN_MS = 20000 };
 _Static_assert(STREAM_BYTES >= (size_t)TEXTURE_BYTES, "reuse the stream scratch buffers");
@@ -149,13 +149,20 @@ bool net_start(Net *net, Game *game, bool loss_test, NetScript script) {
     return true;
 }
 
+static void close_stream(StreamSender *stream) {
+    if (stream) {
+        replica_close(&stream->replica);
+        free(stream);
+    }
+}
+
 void net_close(Net *net) {
     if (net->game && net->game->transport == net) {
         net->game->push_texture = NULL;
         net->game->transport = NULL;
     }
     for (int i = 0; i < PLAYERS; ++i)
-        free(net->streams[i]);
+        close_stream(net->streams[i]);
     free(net->view);
     free(net->compressed);
     free(net->wire_bytes);
@@ -478,48 +485,46 @@ static bool deliver_textures(Net *net, int slot, BatchCache *cache) {
     return true;
 }
 
-// The sentinel distinguishes an unchanged snapshot from a change to empty.
+// A mass replacement can cost more than a full snapshot once deletions
+// are included. Fall back to a fresh baseline to keep one bounded frame.
 static size_t write_game(uint8_t *data, StreamSender *base, const ScriptState *state,
                          bool initial) {
     const MessageQueue *events = &base->messages;
-    const Replica *value = state ? &state->replica : &base->replica;
-    bool changed = initial || value->size != base->replica.size ||
-                   memcmp(value->data, base->replica.data, value->size);
-    if (!changed && !events->size)
+    const Replica empty = {0};
+    const Replica *current = state ? &state->replica : &empty;
+    uint8_t *records = data + GAME_HEADER + events->size;
+    size_t size = replica_write(current, initial ? NULL : &base->replica, records, REPLICA_BYTES);
+    bool full = initial || size == SIZE_MAX;
+    if (size == SIZE_MAX)
+        size = replica_write(current, NULL, records, REPLICA_BYTES);
+    if (!full && !size && !events->size)
         return 0;
+    if (size == SIZE_MAX || ((size || full) && !replica_copy(&base->replica, current)))
+        return SIZE_MAX;
     frame_put(data, events->size, 2);
+    frame_put(data + 2, size, 4);
+    data[6] = full;
     memcpy(data + GAME_HEADER, events->data, events->size);
-    size_t n = GAME_HEADER + events->size;
-    if (!changed) {
-        frame_put(data + 2, UINT16_MAX, 2);
-    } else {
-        frame_put(data + 2, value->size, 2);
-        memcpy(data + n, value->data, value->size);
-        n += value->size;
-        if (state) {
-            base->replica.size = value->size;
-            memcpy(base->replica.data, value->data, value->size);
-        }
-    }
-    return n;
+    return GAME_HEADER + events->size + size;
 }
 
-static size_t read_game(GameUpdate *update, const uint8_t *data, size_t size, bool initial) {
-    if (size < GAME_HEADER)
+static size_t read_game(GameUpdate *update, Replica *staged, const Replica *base,
+                        const uint8_t *data, size_t size, bool initial) {
+    if (size < GAME_HEADER || data[6] > 1 || (initial && !data[6]))
         return 0;
-    size_t events = frame_get(data, 2), replica = frame_get(data + 2, 2);
-    if (events > size - GAME_HEADER)
+    size_t events = frame_get(data, 2), bytes = frame_get(data + 2, 4);
+    if (events > size - GAME_HEADER || bytes > size - GAME_HEADER - events)
         return 0;
     update->events = (MessageSpan){data + GAME_HEADER, events};
-    if (messages_count(update->events) < 0)
+    if (messages_count(update->events, MESSAGE_CBOR) < 0)
         return 0;
     size_t n = GAME_HEADER + events;
-    if (replica == UINT16_MAX)
-        return initial ? 0 : n;
-    if (replica > MESSAGE_PAYLOAD || replica > size - n)
-        return 0;
-    update->replica = (MessageSpan){data + n, replica};
-    return n + replica;
+    if (data[6] || bytes) {
+        if (!replica_read(staged, data[6] ? NULL : base, (MessageSpan){data + n, bytes}))
+            return 0;
+        update->replica = staged;
+    }
+    return n + bytes;
 }
 
 // WINDOW and END share one reliable ordered channel. The preceding queued
@@ -556,6 +561,8 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     memcpy(base->widths, net->widths, sizeof base->widths);
     // Prefix the delta in scratch so game data shares its compression frame.
     size_t game = write_game(net->raw, base, s->script_state, initial);
+    if (game == SIZE_MAX)
+        return false;
     size_t size =
         stream_write(base, view, slot, accepted, net->samples[slot], net->raw + game, STREAM_BYTES);
     if (!size)
@@ -631,11 +638,15 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
     if (ZSTD_isError(size))
         return false;
     GameUpdate update = {0};
-    size_t used = game ? read_game(&update, net->raw, size, !net->slot) : 0;
+    Replica staged = {0};
+    size_t used =
+        game ? read_game(&update, &staged, game_play_replica(net->game), net->raw, size, !net->slot)
+             : 0;
     if (game && !used)
         return false;
     StreamLimits limits = {net->join_limit, net->samples[slot], net->sent_action};
     if (!stream_read(view, slot, limits, net->raw + used, size - used)) {
+        replica_close(&staged);
         log_write(LOG_ERROR, "Invalid streamed view after tick %" PRIu64, view->state.frame.tick);
         return false;
     }
@@ -668,7 +679,7 @@ static void release_slot(Net *net, Session *s, int slot) {
     net->delivery[slot] = (TextureWindow){0};
     net->limits[slot] = net->samples[slot] = net->outstanding[slot] = 0;
     net->widths[slot] = 0;
-    free(net->streams[slot]);
+    close_stream(net->streams[slot]);
     net->streams[slot] = NULL;
     if (net->script) {
         s->members &= ~(1u << slot); // Leave benchmark controls and avatars intact.
@@ -688,7 +699,7 @@ static bool collect_messages(Net *net, Session *s, int slot) {
         (net->limits[slot] && s->verified > net->limits[slot]))
         return true;
     const Messages *batch = &s->script_state->outgoing[slot];
-    if (!messages_append(&base->messages, (MessageSpan){batch->data, batch->size})) {
+    if (!messages_append(&base->messages, (MessageSpan){batch->data, batch->size}, MESSAGE_CBOR)) {
         log_write(LOG_WARN, "Message backlog full for player %d", slot + 1);
         release_slot(net, s, slot);
         enet_peer_disconnect_now(&net->host->peers[slot - 1], NO_VIEW);
@@ -750,9 +761,9 @@ static bool accept_messages(Net *net, Session *s, int slot, MessageSpan batch, b
     if (s->regions || s->controls[slot].departing || !(s->members & (1u << slot)))
         return false;
     if (s->script_state)
-        return messages_append(&s->script_state->incoming[slot], batch);
+        return messages_append(&s->script_state->incoming[slot], batch, MESSAGE_CBOR);
     // An absent host handler still requires a well-formed acknowledgment.
-    return messages_batch_count(batch) >= 0;
+    return messages_batch_count(batch, MESSAGE_CBOR) >= 0;
 }
 
 static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, size_t n,

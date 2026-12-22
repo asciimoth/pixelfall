@@ -1,14 +1,24 @@
 #include "messages.h"
+#include "cbor.h"
 #include "frame.h"
 
 #include <string.h>
 
 enum { HEADER = 3 };
 
+int messages_compare(MessageSpan a, MessageSpan b) {
+    size_t size = a.size < b.size ? a.size : b.size;
+    int order = size ? memcmp(a.data, b.data, size) : 0;
+    return order ? order : (a.size > b.size) - (a.size < b.size);
+}
+
+bool messages_topic(MessageSpan name) {
+    return name.size && name.size <= MESSAGE_TOPIC && name.data && !memchr(name.data, 0, name.size);
+}
+
 bool messages_valid(MessageEvent event) {
-    return event.topic.size && event.topic.size <= MESSAGE_TOPIC && event.topic.data &&
-           !memchr(event.topic.data, 0, event.topic.size) &&
-           event.payload.size <= MESSAGE_PAYLOAD && (!event.payload.size || event.payload.data);
+    return messages_topic(event.topic) && event.payload.size <= MESSAGE_PAYLOAD &&
+           (!event.payload.size || event.payload.data);
 }
 
 bool messages_fits(const Messages *out, MessageEvent event) {
@@ -47,26 +57,27 @@ bool messages_next(MessageSpan *input, MessageEvent *event) {
     return true;
 }
 
-int messages_count(MessageSpan input) {
+int messages_count(MessageSpan input, MessageFormat format) {
     if (input.size > MESSAGE_BACKLOG_BYTES)
         return -1;
     int count = 0;
     MessageEvent event;
     while (input.size)
-        if (++count > MESSAGE_BACKLOG || !messages_next(&input, &event))
+        if (++count > MESSAGE_BACKLOG || !messages_next(&input, &event) ||
+            (format == MESSAGE_CBOR && !cbor_valid(event.payload)))
             return -1;
     return count;
 }
 
-int messages_batch_count(MessageSpan batch) {
+int messages_batch_count(MessageSpan batch, MessageFormat format) {
     if (batch.size > MESSAGE_BYTES)
         return -1;
-    int count = messages_count(batch);
+    int count = messages_count(batch, format);
     return count > MESSAGE_COUNT ? -1 : count;
 }
 
-bool messages_append(MessageQueue *queue, MessageSpan batch) {
-    int count = messages_batch_count(batch);
+bool messages_append(MessageQueue *queue, MessageSpan batch, MessageFormat format) {
+    int count = messages_batch_count(batch, format);
     if (count < 0 || queue->count > (size_t)(MESSAGE_BACKLOG - count) ||
         queue->size > MESSAGE_BACKLOG_BYTES - batch.size)
         return false;

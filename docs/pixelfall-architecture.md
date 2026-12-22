@@ -281,8 +281,8 @@ overrides only for scripted instances. Chains with only native carving avoid
 Lua calls and table allocation. Each custom blast or fire response can run once
 per affected pixel. Explicit editing brushes bypass damage rules.
 
-The [default game](../demos/default/damage.lua) stores two bytes per slot in
-its public replica, one for damage capped at 101 and one for ticks until
+The [default game](../demos/default/damage.lua) stores a table per slot in
+a public topic such as `damage.2`. It holds damage capped at 101 and ticks until
 respawn. A total above 100 marks the character for removal at the next tick.
 The host spawns a fresh character at the starting tank after 180 ticks and
 clears the damage total. It waits for space if the tank is obstructed. The
@@ -792,7 +792,7 @@ The image manifest records the name, original ID and content fingerprint of
 each referenced shared image. Before committing a restored solver, check the
 gameplay rules and translate those IDs to the new catalog. Reject missing
 or changed dependencies. Session checkpoints also retain pending script
-events, the 4 KiB public replica and up to 64 KiB of explicit
+events, all public topics and up to 64 KiB of explicit
 [game state](../LUA.md#script-state). Capture and restore require drained
 client inputs, map messages and Lua timers. A fresh restore replaces the
 startup terrain and its events.
@@ -1184,7 +1184,7 @@ including when its ring slot used to hold a different tile. Camera lag is
 limited to 40 cells from confirmed center, leaving room for an 80-cell fir.
 These subscriptions never affect host simulation activity.
 
-**Transport.** The connection checks protocol version 43 and the rules fingerprint.
+**Transport.** The connection checks protocol version 44 and the rules fingerprint.
 The hello carries an eight-byte optional stop tick, a one-byte script ID and
 the two-byte initial view width, followed by the required game name. The
 remaining bytes encode the name without a terminator. The host requires an
@@ -1265,22 +1265,22 @@ can cause a visible correction.
 
 #### Lua messages
 
-The [Lua API](../LUA.md#client-and-host-messages) separates ordered events
-from one coalesced public snapshot. A late join needs the current score but
-should never replay prior score notifications. The [codec](../src/messages.c)
-uses an 8-bit topic length, a little-endian 16-bit payload length and the two
-byte strings in order. The sender supplies 1–63 nonzero topic bytes and
-0–4,096 payload bytes. Each sender has 32 events and 8 KiB per destination
-per tick or view. A combined backlog holds up to 256 events and 65,535 bytes.
+The [Lua API](../LUA.md#client-and-host-messages) delivers ordered events and
+[public topics](../LUA.md#public-state) with each confirmed view. A late join
+needs the current score but should never replay prior score notifications.
+An event uses an 8-bit topic length, a little-endian 16-bit payload length
+and the two byte strings in order. Each topic has 1–63 nonzero bytes. Each
+peer payload holds one CBOR value of up to 4,096 bytes. Each sender has
+32 events and 8 KiB per destination per tick or view. A combined backlog
+holds up to 256 events and 65,535 bytes.
 
-Scripts can use the [serialization helpers](../LUA.md#data-serialization)
-for payloads and saved state. The [implementation](../src/game_data.c) uses
-yyjson for UTF-8 text. Its CBOR path writes Lua strings directly as byte
-strings, so binary data needs no escaping or intermediate JSON document.
-Both encoders sort object keys because replay checks the exact bytes and Lua
-hash iteration order can differ across states. The
-[messaging fixture](../tests/messaging/init.lua) sends JSON to the worker
-and forwards its CBOR reply to a client.
+The [Lua codec](../src/game_data.c) automatically encodes peer messages and
+public values. Both use the same data model as the explicit
+[serialization helpers](../LUA.md#data-serialization). Object keys are sorted
+by byte value for replay. The [CBOR reader](../src/cbor.c) checks wire
+values, including key order, before admitting a request or publishing a
+view. The recipient decodes a fresh value for the registered topic handler
+or the general callback. Map worker messages carry raw bytes.
 
 Each client stages requests from editable input callbacks in the outgoing
 batch for slot zero. The next confirmed view takes these requests before
@@ -1305,12 +1305,28 @@ spectator also gets a leave boundary before the host reports a reused slot.
 Host Lua stages events using the sealed membership, independent of networking.
 Each connection collects its output on every broadcast tick, even if the view
 will be skipped. The final view uses the same collection rule. Overflow
-retires just that connection, including during shutdown. Two little-endian
-16-bit lengths precede the queued events and replica bytes in each WINDOW_GAME.
-The replica length 65,535 retains the previous value after the initial view.
-Zero explicitly clears it. The client applies the replica before callbacks and
-handles events after lobby changes. The [loopback test](../tests/net/recovery.c)
-checks two clients, private replies, skipped views, reuse and a final odd tick.
+retires just that connection, including during shutdown. Each WINDOW_GAME
+starts its compressed contents with a 16-bit event byte count, a 32-bit
+replica byte count and a one-byte full snapshot flag, followed by ordered
+events, replica records and the world view. Each record carries an 8-bit
+topic length and 32-bit value length, the topic and its CBOR value. Zero
+value length deletes a topic in a delta.
+
+The [replica store](../src/replica.c) keeps a sorted index of immutable
+records. The committed state, tentative host writes and last queued view
+for each peer share unchanged records. The host compares each peer's index
+with the current state to send only changed topics and deletions. The first
+view sends all topics. If deletions would push a delta past the 24 MiB
+store limit, a full snapshot always fits. This bound also limits the
+transport's scratch space. A local checkpoint must fit both the full
+snapshot and the rest of the session in 24 MiB. Checkpoints and replay
+digests use topic order independent of insertion order.
+
+The client stages the update against its previous view and installs it
+before callbacks, including startup. Input and drawing callbacks can read
+the installed state directly. The [loopback test](../tests/net/recovery.c)
+checks two clients, large values, private replies, skipped views, reuse and
+a final odd tick.
 
 #### Texture delivery
 

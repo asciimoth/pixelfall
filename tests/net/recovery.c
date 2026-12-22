@@ -1007,7 +1007,7 @@ static void messaging(Session *s) {
         net_broadcast(&host, s);
         if (tick == 2) {
             follow(&host, s, &peer);
-            check_script(&peer, "assert(initial=='' and latest=='round\\0one') "
+            check_script(&peer, "assert(initial==nil and latest=='round\\0one') "
                                 "assert(history=='/0,private1,t1,t2,/2,',history)");
             assert(open_game(&late, "127.0.0.1", port, INTERACTIVE, dir));
             follow(&host, s, &late);
@@ -1034,8 +1034,8 @@ static void messaging(Session *s) {
     net_broadcast(&host, s);
     follow(&host, s, &late);
     follow(&host, s, &peer);
-    check_script(&late, "assert(initial=='' and history=='/6,',history)");
-    check_script(&peer, "assert(latest=='' and history:sub(-9)=='t5,t6,/6,')");
+    check_script(&late, "assert(initial==nil and history=='/6,',history)");
+    check_script(&peer, "assert(latest==nil and history:sub(-9)=='t5,t6,/6,')");
     assert(s->script_state->incoming[2].count == 2);
     close_peer(&late);
     while (host.streams[2])
@@ -1077,7 +1077,7 @@ static bool reject_press(void *context, Input input) {
 }
 
 // Exercise both compression directions at the per-destination byte limit.
-// Two ticks share a view. The replica changes once, then clears to empty.
+// Two ticks share a view. Deleting a large topic preserves its neighbor.
 static void large_messages(Session *s) {
     Net host, peer;
     const char *dir = "tests/messaging";
@@ -1085,16 +1085,22 @@ static void large_messages(Session *s) {
     check_script(&host,
                  "game.on_start=nil; game.on_client_message=nil; "
                  "function game.on_tick(t) "
-                 "if t=='1' then game.replica(('r'):rep(4096)) end "
-                 "if t=='3' then game.replica('') end "
-                 "if tonumber(t)<=2 then for i=1,2 do game.broadcast('b',t:rep(4092)) end end end");
+                 "if t=='1' then game.replica('round',{name=('r'):rep(1100000)}); "
+                 "game.replica('other',42) end "
+                 "if t=='3' then game.replica('round',nil) end "
+                 "if t=='5' then "
+                 "game.replica('other',nil); "
+                 "game.replica('round',('z'):rep(24*1024*1024-15)); "
+                 "assert(not pcall(game.replica,'other',false)) end "
+                 "if t=='7' then game.replica('round',false); game.broadcast('null',nil) end "
+                 "if tonumber(t)<=2 then for i=1,2 do game.broadcast('b',t:rep(4089)) end end end");
     assert(game_start_world(host.game, ROOM_SEED));
     assert(session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, host.textures));
     game_play_attach(host.game, s);
     assert(open_game(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE, dir));
     follow(&host, s, &peer);
     check_script(
-        &peer, "function game.on_event() for i=1,2 do game.send_host('x',('y'):rep(4092)) end end");
+        &peer, "function game.on_event() for i=1,2 do game.send_host('x',('y'):rep(4089)) end end");
     GameLocal local = {.game = peer.game, .slot = peer.slot, .press = reject_press};
     bool quit = false;
     uint64_t sent = host.bytes, replies = peer.bytes;
@@ -1106,9 +1112,11 @@ static void large_messages(Session *s) {
         } else if (tick == 2) {
             follow(&host, s, &peer);
             assert(host.bytes - sent < MESSAGE_BYTES && peer.bytes - replies < MESSAGE_BYTES);
-            check_script(&peer, "assert(latest==('r'):rep(4096)); local function events(t) "
-                                "return ('b'..t:rep(4092)..','):rep(2) end "
-                                "assert(history=='/0,'..events('1')..events('2')..'/2,')");
+            check_script(
+                &peer,
+                "assert(latest.name==('r'):rep(1100000) and other==42); local function events(t) "
+                "return ('b'..t:rep(4089)..','):rep(2) end "
+                "assert(history=='/0,'..events('1')..events('2')..'/2,')");
             MessageQueue *in = &s->script_state->incoming[peer.slot];
             assert(in->count == 2 && in->size == MESSAGE_BYTES);
             MessageSpan input = {in->data, in->size};
@@ -1116,13 +1124,34 @@ static void large_messages(Session *s) {
                 MessageEvent e;
                 assert(messages_next(&input, &e) && e.topic.data[0] == 'x' &&
                        e.payload.size == 4092);
-                for (size_t j = 0; j < e.payload.size; ++j)
+                assert(e.payload.data[0] == 0x59);
+                for (size_t j = 3; j < e.payload.size; ++j)
                     assert(e.payload.data[j] == 'y');
             }
         }
     }
     follow(&host, s, &peer);
-    check_script(&peer, "assert(latest=='' and history:sub(-3)=='/4,')");
+    check_script(&peer, "assert(latest==nil and other==42 and history:sub(-3)=='/4,')");
+
+    // The five-byte topic, record header and CBOR header use 15 bytes.
+    // The deletion would overflow a delta, so the peer needs a full snapshot.
+    for (int tick = 5; tick <= 8; ++tick) {
+        assert(session_seal(s));
+        net_broadcast(&host, s);
+        if (tick == 6) {
+            follow(&host, s, &peer);
+            assert(game_play_replica(peer.game)->size == REPLICA_BYTES);
+            check_script(&peer, "assert(other==nil and latest==('z'):rep(24*1024*1024-15))");
+            size_t size;
+            assert(!session_checkpoint(s, &size) && !size);
+        }
+    }
+    follow(&host, s, &peer);
+    check_script(&peer, "assert(latest==false and other==nil and received_null)");
+    size_t size;
+    uint8_t *snapshot = session_checkpoint(s, &size);
+    assert(snapshot && size);
+    free(snapshot);
     close_peer(&peer);
     session_close(s);
     close_peer(&host);
@@ -1167,7 +1196,7 @@ static void message_pressure(Session *s, bool final) {
     net_broadcast(&host, s);
     assert(!host.streams[1] && host.outstanding[2] == 1);
     enum { CONTROL = 0, WINDOW_ACK = 4 };
-    uint8_t ack[] = {WINDOW_ACK, 0, 0, 1, 0, 0, 't', 1};
+    uint8_t ack[] = {WINDOW_ACK, 0, 0, 1, 1, 0, 't', 0xff};
     frame_put(ack + 1, VIEW_W, 2);
     ENetPacket *packet = enet_packet_create(ack, sizeof ack, ENET_PACKET_FLAG_RELIABLE);
     assert(packet && !enet_peer_send(peer.server, CONTROL, packet));

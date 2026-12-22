@@ -1,7 +1,7 @@
 #ifndef PIXELFALL_SESSION_H
 #define PIXELFALL_SESSION_H
 
-#include "messages.h"
+#include "replica.h"
 #include "rigid.h"
 #include "timers.h"
 #include <stdio.h>
@@ -132,7 +132,7 @@ bool session_beam(Session *s);
 // Submit both players' scripted controls for the next frame at the host.
 bool session_beam_demo(Session *s);
 
-enum { CHECKPOINT_LIMIT = 24 * 1024 * 1024 };
+enum { CHECKPOINT_LIMIT = REPLICA_BYTES };
 // Capture a verified tick after tick zero. Requires state hashing, no live Lua
 // timers and no pending requests or map replies. Caller frees the uncompressed
 // bytes. Returns NULL and sets *size to zero on failure or size limit.

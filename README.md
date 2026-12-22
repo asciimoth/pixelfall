@@ -175,9 +175,10 @@ schedule [tick timers](LUA.md#tick-timers), place and cut materials and props,
 and apply forces to props. Joining clients can inspect confirmed views, submit
 local inputs and
 [exchange events with the host](LUA.md#client-and-host-messages). Use
-[public state](LUA.md#public-state) for values that late joiners need. Scripts
-can [encode and decode data](LUA.md#data-serialization) as JSON or compact
-binary CBOR on the host, client and map worker.
+[public topics](LUA.md#public-state) for values that late joiners need. Both
+peer messages and public topics carry Lua values with automatic CBOR
+serialization. Scripts can [encode and decode data](LUA.md#data-serialization)
+as JSON or compact binary CBOR on the host, client and map worker.
 
 [Grove](demos/grove/init.lua) pairs a [map generator](demos/grove/terrain.lua)
 with a [placement tool](demos/grove/controls.lua). Use **A** and **D** to walk,

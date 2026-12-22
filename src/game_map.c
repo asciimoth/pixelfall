@@ -507,7 +507,7 @@ static int send_main(lua_State *L) {
     Generator *g = lua_touserdata(L, lua_upvalueindex(1));
     if (!g->chunks && !g->requests.size)
         return luaL_error(L, "expected a map callback");
-    MessageEvent event = game_messages_event(L, 1);
+    MessageEvent event = game_messages_event(L, 1, MESSAGE_RAW);
     if (g->replies && !messages_push(g->replies, event))
         return luaL_error(L, "main thread message buffer full");
     return 0;
@@ -611,7 +611,7 @@ static void *startup(const MapSource *source, uint64_t seed, bool station) {
 
 static int deliver(lua_State *L) {
     Generator *g = lua_touserdata(L, 1);
-    game_messages_deliver(L, g->on_message, 0, g->requests);
+    game_messages_deliver_map(L, g->on_message, g->requests);
     return 0;
 }
 

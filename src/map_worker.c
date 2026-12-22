@@ -318,7 +318,7 @@ static void *run(void *context) {
     // Startup transfers the initial terrain events before handing the inbox
     // exclusively to the simulation thread.
     Messages *initial = &worker->replies;
-    if (!messages_append(&worker->inbox, (MessageSpan){initial->data, initial->size}))
+    if (!messages_append(&worker->inbox, (MessageSpan){initial->data, initial->size}, MESSAGE_RAW))
         goto failed;
     initial->size = initial->count = 0;
     worker->start = NULL;
@@ -416,7 +416,7 @@ void map_worker_close(MapWorker *worker) {
 bool map_worker_send(MapWorker *worker, const Messages *messages) {
     if (!worker || !worker->source || !worker->source->receive || worker->staged || !messages)
         return false;
-    int count = messages_batch_count((MessageSpan){messages->data, messages->size});
+    int count = messages_batch_count((MessageSpan){messages->data, messages->size}, MESSAGE_RAW);
     if (count <= 0 || (size_t)count != messages->count)
         return false;
     worker->staged = malloc(sizeof *messages);
@@ -500,7 +500,7 @@ bool map_worker_receive(MapWorker *worker, bool wait, MapBatch *batch) {
     atomic_fetch_sub(&worker->queued_bytes, packet->bytes);
     if (packet->mail) {
         MessageSpan reply = {packet->mail->data, packet->mail->size};
-        if (!messages_append(&worker->inbox, reply)) {
+        if (!messages_append(&worker->inbox, reply, MESSAGE_RAW)) {
             free_packet(packet);
             return false;
         }
