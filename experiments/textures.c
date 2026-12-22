@@ -198,7 +198,7 @@ static bool churn(Game *game) {
 
 int main(void) {
     Game game = {0};
-    if (!game_load("demo", GAME_HOST, &game))
+    if (!game_load("demos/default", GAME_HOST, &game))
         return EXIT_FAILURE;
     if (!game_start_world(&game, ROOM_SEED)) {
         game_close(&game);

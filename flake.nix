@@ -51,7 +51,7 @@
               root = ./.;
               fileset = pkgs.lib.fileset.unions [
                 ./Makefile
-                ./demo
+                ./demos
                 ./src
                 ./tests
                 ./docs/pixelfall-probe.c

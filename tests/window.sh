@@ -2,6 +2,7 @@
 set -euo pipefail
 
 export PIXELFALL_LOG_LEVEL=info
+demo=demos/default
 
 export SDL_VIDEO_DRIVER=x11
 export VK_DRIVER_FILES="${LAVAPIPE_ICD:?Enter nix develop first}"
@@ -82,7 +83,7 @@ demo_window() {
 log=build/room.log
 # Keep the test independent of a running local game.
 export PIXELFALL_PORT=$((20000 + RANDOM))
-"$1" demo --seed 57017 >"$log" 2>&1 &
+"$1" "$demo" --seed 57017 >"$log" 2>&1 &
 pid=$!
 trap cleanup EXIT
 window=$(demo_window "$pid" host)
@@ -117,7 +118,7 @@ host_dy=$room_dy
 # Give the joining viewer only the local Lua modules. The sky, player robe
 # and all other images must come from the host.
 mkdir -p build/window-client
-cp demo/{init,hud,controls,palette,cursors,tools}.lua build/window-client/
+cp "$demo"/{init,hud,controls,palette,cursors,tools}.lua build/window-client/
 "$1" build/window-client >build/join.log 2>&1 &
 peer=$!
 joined=$(demo_window "$peer" client)
@@ -274,7 +275,7 @@ xdotool mousemove --window "$joined" 1240 820 click 1 key 1
 
 # A third player joins after the box exists, makes a cut and stays through
 # the final edits. Its first confirmed action must come from live play.
-"$1" demo --headless --demo --join 127.0.0.1 "$PIXELFALL_PORT" >build/late-prop.log 2>&1 &
+"$1" "$demo" --headless --demo --join 127.0.0.1 "$PIXELFALL_PORT" >build/late-prop.log 2>&1 &
 late=$!
 for _ in {1..50}; do
     kill -0 "$late"
@@ -344,7 +345,7 @@ log=build/demo.log
 # Allow the boat to settle after the software renderer has captured the
 # intermediate frames. Five seconds still includes exactly two demo cuts.
 demo_ticks=300
-"$1" demo --seed 57017 --solo --beam --demo --ticks "$demo_ticks" --record build/window.pfr >"$log" 2>&1 &
+"$1" "$demo" --seed 57017 --solo --beam --demo --ticks "$demo_ticks" --record build/window.pfr >"$log" 2>&1 &
 pid=$!
 window=$(demo_window "$pid" host)
 room_dx=28
@@ -408,7 +409,7 @@ fi
 
 # Replay must ignore edits, even more than the live action queue can hold.
 log=build/replay-window.log
-"$1" demo --replay build/window.pfr >"$log" 2>&1 &
+"$1" "$demo" --replay build/window.pfr >"$log" 2>&1 &
 pid=$!
 window=$(demo_window "$pid" host)
 xdotool windowfocus "$window" mousemove --window "$window" 640 420
@@ -423,7 +424,7 @@ fi
 # then cut it while hovering. The map should still follow the player.
 log=build/scroll.log
 mkdir -p build/scroll
-cp demo/{hud,controls,palette,cursors,tools}.lua build/scroll/
+cp "$demo"/{hud,controls,palette,cursors,tools}.lua build/scroll/
 cat >build/scroll/init.lua <<'LUA'
 game.name = "Westward"
 game.seed = 57017
@@ -493,9 +494,9 @@ fi
 # A remote player sees a local preview while the stream host is paused.
 # Once the host resumes, the same rock has its confirmed, shaded top edge.
 log=build/stream-client.log
-"$1" demo --seed 57017 --headless --host "$PIXELFALL_PORT" --beam --ticks 180 >build/stream-host.log 2>&1 &
+"$1" "$demo" --seed 57017 --headless --host "$PIXELFALL_PORT" --beam --ticks 180 >build/stream-host.log 2>&1 &
 stream_host=$!
-"$1" demo --join 127.0.0.1 "$PIXELFALL_PORT" >"$log" 2>&1 &
+"$1" "$demo" --join 127.0.0.1 "$PIXELFALL_PORT" >"$log" 2>&1 &
 pid=$!
 window=$(demo_window "$pid" client)
 xdotool windowfocus "$window"
@@ -534,13 +535,13 @@ fi
 # over the hopper floor should appear only after the real rock arrives.
 log=build/slow-room.log
 peer_log=build/slow-join.log
-"$1" demo --seed 57017 --slow-chunks >"$log" 2>&1 &
+"$1" "$demo" --seed 57017 --slow-chunks >"$log" 2>&1 &
 pid=$!
 window=$(demo_window "$pid" host)
 # Pending chunks and the distant world both stay unexplored.
 wait_for_frame "$pid" "$window" build/slow-map-loading.png '
     p{1046,166}.g < 0.15 && p{1090,162}.b > 0.9 && p{1210,156}.g < 0.15'
-"$1" demo >"$peer_log" 2>&1 &
+"$1" "$demo" >"$peer_log" 2>&1 &
 peer=$!
 joined=$(demo_window "$peer" client)
 xdotool windowfocus "$joined" key 1 keydown Shift_L key Tab Tab Tab Tab keyup Shift_L \
@@ -572,7 +573,7 @@ grep -q ' INFO Player 2 disconnected' "$log"
 
 peer_log=build/slow-rejoin.log
 # Changing the log level alone still joins the local room.
-"$1" demo --log-level debug >"$peer_log" 2>&1 &
+"$1" "$demo" --log-level debug >"$peer_log" 2>&1 &
 peer=$!
 for _ in {1..50}; do
     if grep -q ' INFO Joined as player 2 ' "$peer_log"; then break; fi
@@ -632,3 +633,71 @@ kill -INT "$pid"
 wait "$pid"
 wait "$late"
 late=
+
+start_demo() {
+    log=build/$2.log
+    "$1" "demos/$2" --solo >"$log" 2>&1 &
+    pid=$!
+    window=$(timeout 10s xdotool search --sync --onlyvisible --pid "$pid")
+    xdotool windowfocus "$window"
+}
+
+# A solo host can exchange messages with the map worker before anyone joins.
+start_demo "$1" messages
+wait_for_frame "$pid" "$window" build/messages.png '
+    p{1070,108}.g > 0.85 && p{210,156}.r > 0.95'
+xdotool key Escape
+wait "$pid"
+
+# The drawing stays on the canvas after the pointer moves, until undo.
+start_demo "$1" drawing
+wait_for_frame "$pid" "$window" build/sketchpad.png 'p{280,400}.g > 0.85'
+xdotool key c
+wait_for_frame "$pid" "$window" build/cleared.png 'p{280,400}.g < 0.5'
+xdotool key 2 mousemove --window "$window" 400 300 mousedown 1 \
+    mousemove --window "$window" 600 500 mouseup 1 mousemove --window "$window" 720 500
+wait_for_frame "$pid" "$window" build/drawing.png '
+    p{500,300}.g > 0.85 && p{400,400}.g > 0.85 && p{500,400}.g < 0.5'
+xdotool key z
+wait_for_frame "$pid" "$window" build/undo.png 'p{500,300}.g < 0.5 && p{400,400}.g < 0.5'
+xdotool key Escape
+wait "$pid"
+
+# A tinted world cursor and a separate minimap overlay share one frame.
+start_demo "$1" hud
+xdotool mousemove --window "$window" 810 450
+wait_for_frame "$pid" "$window" build/hud.png '
+    p{818,458}.r > 0.5 && p{1100,180}.r > 0.45'
+xdotool key m
+wait_for_frame "$pid" "$window" build/hud-hidden.png 'p{1100,180}.r < 0.45'
+
+# Choose a blue box, restore the map by checkbox, and drag beyond the slider.
+xdotool mousemove --window "$window" 200 252 click 1 mousemove --window "$window" 268 308 click 1 \
+    mousemove --window "$window" 64 404 click 1 mousemove --window "$window" 264 184 mousedown 1 \
+    mousemove --window "$window" 810 450 mouseup 1
+wait_for_frame "$pid" "$window" build/hud-box.png '
+    p{50,134}.b > 0.95 && p{50,134}.r < 0.5 && p{1100,180}.r > 0.45 &&
+    p{776,416}.b > 0.95 && p{776,416}.r < 0.5'
+
+# Dragging off Reset cancels the click. Shift+Tab wraps to it from no focus.
+xdotool mousemove --window "$window" 180 464 mousedown 1 mousemove --window "$window" 810 450 \
+    mouseup 1 key shift+Tab
+wait_for_frame "$pid" "$window" build/hud-focus.png '
+    p{32,440}.r > 0.8 && p{50,134}.b > 0.95'
+xdotool key Return
+wait_for_frame "$pid" "$window" build/hud-reset.png '
+    p{50,134}.b < 0.5 && p{818,458}.r > 0.5 && p{776,416}.b < 0.6'
+xdotool key Escape
+wait "$pid"
+
+# Over rock the box is blocked. Paint previews on that same surface.
+start_demo "$1" previews
+xdotool mousemove --window "$window" 720 460
+wait_for_frame "$pid" "$window" build/previews.png '
+    max(p{720,460}.r,p{724,460}.r) > 0.7 && p{720,460}.g < 0.5'
+xdotool key Tab
+wait_for_frame "$pid" "$window" build/paint-preview.png 'p{720,460}.g > 0.6'
+xdotool click 1 mousemove --window "$window" 800 100
+wait_for_frame "$pid" "$window" build/paint-applied.png 'p{720,460}.g > 0.9'
+xdotool key Escape
+wait "$pid"

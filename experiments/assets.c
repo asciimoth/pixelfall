@@ -98,7 +98,7 @@ static bool scene(Net *host, Session *s, Net *peers, int first, int side, Scene 
 }
 
 static bool open_view(Net *net, Game *game, const char *address, uint16_t port) {
-    if (!game_load("demo", address ? GAME_CLIENT : GAME_HOST, game))
+    if (!game_load("demos/default", address ? GAME_CLIENT : GAME_HOST, game))
         return false;
     if (net_open(net, address, port, false)) {
         if (net_start(net, game, false, INTERACTIVE))

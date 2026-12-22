@@ -36,20 +36,21 @@ make help
 make run
 ```
 
-`make run` launches `build/pixelfall demo`. The required argument is a game
-directory containing [init.lua](demo/init.lua). To start another game, run
-`build/pixelfall path/to/game`.
+`make run` launches `build/pixelfall demos/default`. Run `make demos` to list
+the [examples](#demos), then choose one with
+`make run DEMO=grove ARGS="--solo"`. To start your own game, run
+`build/pixelfall path/to/game`. The directory must contain an `init.lua` file.
 
 Run `make run` again in another terminal to join the same world. The first
 window hosts on `127.0.0.1:24680`. Up to four more windows can join. Closing the
 host ends the session for everyone. Set `PIXELFALL_PORT` in each terminal to use
 a different local port.
 
-The demo uses seed 57017 for reproducible development runs. To override the
-game's seed, run `make run ARGS="--solo --seed 42"`. The `--seed` option accepts
-decimal integers from 0 through 18446744073709551615. If neither the game nor
-the command line supplies a seed, Pixelfall picks a random one. Look for
-`Game seed=N` in the startup log to reproduce the starting world.
+The default demo uses seed 57017 for reproducible development runs. To override
+the game's seed, run `make run ARGS="--solo --seed 42"`. The `--seed` option
+accepts decimal integers from 0 through 18446744073709551615. If neither the
+game nor the command line supplies a seed, Pixelfall picks a random one. Look
+for `Game seed=N` in the startup log to reproduce the starting world.
 
 A joining viewer uses the host's world, and a replay uses the seed stored in the
 recording. To reproduce player actions and map delivery timing too,
@@ -76,6 +77,51 @@ Use `off` to silence logs. Set `PIXELFALL_LOG_LEVEL` for a default across runs.
 `--log-level` takes precedence. Session totals and replay digests appear at
 `info`.
 
+## Demos
+
+Each directory in [demos](demos) is a complete game. Copy one anywhere to
+experiment with its scripts and assets. For a new game, start with
+`demos/minimal`. Its entire script is `game.name = "Minimal"`.
+
+- [default](demos/default/init.lua) includes the [full controls](#controls) for
+  exploring and editing the world.
+- [grove](demos/grove/init.lua) lets you plant trees. Press **Tab** to switch
+  from Sand to Sapling. Click just above the ground to plant and right-click to
+  cut.
+- [minimal](demos/minimal/init.lua) opens an empty world with no controls or
+  character.
+- [movement](demos/movement/init.lua) samples held keys and handles single
+  presses. Hold **A** or **D** to walk, press **Space** to jump and **R** to
+  respawn.
+- [water](demos/water/init.lua) uses `game.press` to pour water. Left-click
+  above the ledge.
+- [hud](demos/hud/init.lua) lets you customize the cursor with
+  [Lua widgets](demos/hud/widgets.lua). Pick a shape and color, drag the radius
+  slider and toggle tint or the minimap. Click **Reset defaults** to start over.
+  Press **H** to collapse the panel or **M** to toggle the minimap. Use **Tab**
+  and **Shift+Tab** to move focus, **Enter** or **Space** to activate a control
+  and **Left** or **Right** to adjust the slider.
+- [drawing](demos/drawing/init.lua) is a local sketchpad. Edit the
+  [opening sketch](demos/drawing/example.lua) or press **C** for a blank canvas.
+  Choose a line, box or ring with **1**, **2** or **3**. Press **Tab** for the
+  next color and drag to draw. Press **Z** to undo.
+- [previews](demos/previews/init.lua) shows blocked placements with red stripes.
+  Click to drop a box. Press **Tab** to preview paint on a surface, then click
+  to apply it.
+- [timers](demos/timers/init.lua) drops sand on a repeating timer. A second
+  timer stops the stream after five seconds.
+- [terrain](demos/terrain/terrain.lua) generates cliffs from a seed. Try
+  `make run DEMO=terrain ARGS="--solo --seed 7"` to change their heights.
+- [messages](demos/messages/init.lua) shows requests and replies in a
+  [live log](demos/messages/monitor.lua). The host pings its map worker every
+  two seconds. Run `make run DEMO=messages` again to see a client greet the
+  host, get a private reply and respond to broadcasts. Press **Space** to pause
+  or resume the display while messages keep flowing.
+
+Close the window to exit any demo. Use the same demo in each window of a shared
+session. Pass `ARGS="--solo"` to try a different game while a host is running.
+The `--demo` flag requests automatic controls in games that implement them.
+
 ## Configure a game
 
 Each launch runs the game's `init.lua` once with LuaJIT. Only run games you
@@ -92,30 +138,32 @@ game.seed = 42
 ```
 
 Load static textures in `game.on_role` when the role is `"host"`. The
-[demo catalog](demo/assets/init.lua) registers seven PNG files from
-`demo/assets`. Once the world seed is known, `game.on_world(seed)`
-[generates the wood grain and sky](demo/assets/procedural.lua) and
-[explosion frames](demo/assets/flash.lua) in Lua. Joining clients fetch images
-from the host on demand. Bind shared textures by
+[demo catalog](demos/default/assets/init.lua) registers seven PNG files from
+`demos/default/assets`. Once the world seed is known, `game.on_world(seed)`
+[generates the wood grain and sky](demos/default/assets/procedural.lua) and
+[explosion frames](demos/default/assets/flash.lua) in Lua. Joining clients fetch
+images from the host on demand. Bind shared textures by
 [role](LUA.md#world-texture-bindings) at startup. Use
 [reusable handles](LUA.md#managing-texture-lifetimes) for anonymous or named
 images and props during play.
 
-The default game defines [props and projectiles](demo/props.lua),
-[toolbar positions and size variants](demo/tools.lua), and
-[the map](demo/map/terrain.lua) in Lua. The main thread compiles the definitions
-at startup and passes the [world layout](demo/map/layout.lua) to the
+The default game defines [props and projectiles](demos/default/props.lua),
+[toolbar positions and size variants](demos/default/tools.lua), and
+[the map](demos/default/map/terrain.lua) in Lua. The main thread compiles the
+definitions at startup and passes the
+[world layout](demos/default/map/layout.lua) to the
 [generator module](LUA.md#map-generation). The map worker loads that module in a
 private Lua state and sends complete terrain, paint and prop batches to the
 simulation. A game without a generator starts with empty terrain.
 
 Each game owns its [controls and drawing](LUA.md#local-controls-and-drawing).
-The demo handles [keys, mouse gestures and automatic play](demo/controls.lua)
-locally. Its [HUD](demo/hud.lua) places the minimap, lays out the
-[toolbar](demo/palette.lua) and draws [cursors](demo/cursors.lua). Omit these
-modules for a bare world. A game can run without tools, a player character or
-even an Escape binding. The [cursor test](tests/ui/init.lua) uses Escape to
-switch to a team view.
+The demo handles
+[keys, mouse gestures and automatic play](demos/default/controls.lua) locally.
+Its [HUD](demos/default/hud.lua) places the minimap, lays out the
+[toolbar](demos/default/palette.lua) and draws
+[cursors](demos/default/cursors.lua). Omit these modules for a bare world. A
+game can run without tools, a player character or even an Escape binding. The
+[cursor test](tests/ui/init.lua) uses Escape to switch to a team view.
 
 Use [gameplay callbacks](LUA.md#gameplay-callbacks) to inspect loaded chunks,
 control players and respond to lobby changes. Hosts can
@@ -128,23 +176,20 @@ inputs and [exchange events with the host](LUA.md#client-and-host-messages). Use
 can [encode and decode data](LUA.md#data-serialization) as JSON or compact
 binary CBOR on the host, client and map worker.
 
-Run `./build/pixelfall demo/grove --solo` to try a
-[Lua-defined map](demo/grove/terrain.lua) and
-[placement tool](demo/grove/init.lua). Press **Shift+Tab** from Sand to select
-Sapling, then click to plant a tree. Grove loads the interface from the parent
-demo directory. Its generator runs in a private worker state. The host can
-release the original handles while the generator and the Sapling tool keep using
-their definitions.
+[Grove](demos/grove/init.lua) pairs a [map generator](demos/grove/terrain.lua)
+with a [placement tool](demos/grove/controls.lua). Use **A** and **D** to walk,
+**W** to jump and **R** to respawn. The host can release the original handles
+while the generator and the Sapling tool keep using their definitions.
 
 ## Controls
 
-These controls apply to the demo. The arrow marks your player. You start on the
-wooden gate and float up to the surface. Use **A** and **D** to accelerate,
-**W** to jump from land or water, and **E** to dig under your feet. Hold **S**
-to dive back to the gate. Release it to float up again. Release the movement
-keys to brake. You can walk up sand slopes and tilted props. A moving beam or
-boat carries you along while you stand on it. Use **A** and **D** to walk across
-it.
+These controls apply to the default demo. The arrow marks your player. You start
+on the wooden gate and float up to the surface. Use **A** and **D** to
+accelerate, **W** to jump from land or water, and **E** to dig under your feet.
+Hold **S** to dive back to the gate. Release it to float up again. Release the
+movement keys to brake. You can walk up sand slopes and tilted props. A moving
+beam or boat carries you along while you stand on it. Use **A** and **D** to
+walk across it.
 
 Your character stays upright and can move through other players. Walk into a
 loose prop to push it. Moving props can push you back, even while you fly.
@@ -350,7 +395,7 @@ random and removed.
 Run `make build` on each machine from the same checkout revision. The host runs
 
 ```sh
-build/pixelfall demo --host 24680 --record build/game.pfr
+build/pixelfall demos/default --host 24680 --record build/game.pfr
 ```
 
 Each friend runs the following with the host's IPv4 address. Use 127.0.0.1 for a
@@ -358,7 +403,7 @@ second window on the same computer. The chosen UDP port must be reachable. The
 protocol has no authentication or encryption.
 
 ```sh
-build/pixelfall demo --join 192.168.1.20 24680
+build/pixelfall demos/default --join 192.168.1.20 24680
 ```
 
 You can join or reconnect mid-game, including after a prop breaks. The host
@@ -419,14 +464,14 @@ host first. It waits for the first peer at tick zero. Later peers load a local
 view at the current tick.
 
 ```sh
-build/pixelfall demo --host 24680 --beam-test --ticks 108000 --record build/beam.pfr
+build/pixelfall demos/default --host 24680 --beam-test --ticks 108000 --record build/beam.pfr
 ```
 
 On the peer, substitute the host's IPv4 address. Use `127.0.0.1` on one
 computer.
 
 ```sh
-build/pixelfall demo --join 192.168.1.20 24680 --beam-test
+build/pixelfall demos/default --join 192.168.1.20 24680 --beam-test
 ```
 
 The host runs both scripted players even if a viewer leaves. For interactive
@@ -439,9 +484,10 @@ confirmed actions. Only the host and replay compute a full-world digest, rolling
 Collider and solver times will vary by machine.
 
 Replay the capture with
-`build/pixelfall demo --headless --replay build/beam.pfr`. The recording selects
-the scene. See the [beam trace](docs/pixelfall-architecture.md#beam-trace) for
-expected events and the local restore test.
+`build/pixelfall demos/default --headless --replay build/beam.pfr`. The
+recording selects the scene. See the
+[beam trace](docs/pixelfall-architecture.md#beam-trace) for expected events and
+the local restore test.
 
 ## Split and reunite five players
 
@@ -466,8 +512,8 @@ four peers with the host's address. Use the same build and route on all five.
 Omit `--headless` to watch each local view.
 
 ```sh
-build/pixelfall demo --host 24680 --headless --regions split --ticks 840
-build/pixelfall demo --join 192.168.1.20 24680 --headless --regions split
+build/pixelfall demos/default --host 24680 --headless --regions split --ticks 840
+build/pixelfall demos/default --join 192.168.1.20 24680 --headless --regions split
 ```
 
 The host waits for all four peers. Check the final tick on each client and
@@ -496,8 +542,8 @@ including in games recorded by a headless host. **F3** toggles the metrics and
 replay at full speed without a display.
 
 ```sh
-build/pixelfall demo --replay build/game.pfr
-build/pixelfall demo --headless --replay build/game.pfr
+build/pixelfall demos/default --replay build/game.pfr
+build/pixelfall demos/default --headless --replay build/game.pfr
 ```
 
 For automatic painting, add `--demo` to any player. The **AUTO** cursor shows
@@ -513,11 +559,11 @@ Add `--loss-test` to the host to skip individual views and bursts of views.
 ## Development
 
 Outside the shell, `nix build` produces `result/bin/pixelfall` and
-`nix run . -- demo` launches the demo. For direnv, put `use flake` in a local
-`.envrc` and run `direnv allow`. The shell supplies GCC, LuaJIT, yyjson, libpng,
-SDL3, Vulkan headers, the loader and validation layers, ENet, zlib, Zstandard
-and the pinned scalar Box2D 3.2.0 build. Entering it installs Git hooks. Use
-`make commit` for the Commitizen prompt.
+`nix run . -- demos/default` launches the demo. For direnv, put `use flake` in a
+local `.envrc` and run `direnv allow`. The shell supplies GCC, LuaJIT, yyjson,
+libpng, SDL3, Vulkan headers, the loader and validation layers, ENet, zlib,
+Zstandard and the pinned scalar Box2D 3.2.0 build. Entering it installs Git
+hooks. Use `make commit` for the Commitizen prompt.
 
 Run `make fmt` to format sources and `make check` before committing. The full
 check builds the viewer, checks formatting and spelling, runs linters and Git
@@ -536,6 +582,7 @@ hooks, and runs these tests without a physical display or GPU.
   malformed updates. Local checkpoint tests cover sleeping, held and burning
   props. The solver tests compare 5,000 ticks after restoring a sleeping stack
   and a breaking beam.
+- `make test-demos` launches an isolated copy of each demo headlessly.
 - `make test-network` checks spectators, reconnects, late joins during a burn, a
   stalled viewer, bounded queues and final view delivery. It also checks texture
   delivery by area, push and pull priorities, limits on outstanding batches and
@@ -558,15 +605,16 @@ hooks, and runs these tests without a physical display or GPU.
   and placing a boat. It pauses a host to check the local rock preview and the
   Bomb outline before and after image delivery. A three-player game with no
   toolbar tests Lua-defined shortcuts, mouse and keyboard targeting, and team,
-  personal and hidden cursors. Inspect screenshots and logs in `build/`,
-  including `room.png`, `join.png`, `resized.png`, `portrait.png`,
-  `portrait-metrics.png`, `wide.png`, `column-large.png`, `column-small.png`,
-  `column-placed.png`, `blocked.png`, `barrel.png`, `spray.png`, `paint.png`,
-  `blood-brush.png`, `join-fir.png`, `join-box.png`, `background.png`,
-  `background-water.png`, `background-grab.png`, `background-lift.png`,
-  `grab-ready.png`, `grab.png`, `boat-preview.png`, `preview-pending.png`,
-  `preview-delivered.png`, `burning.png`, `quenched.png` and
-  `replay-window.log`.
+  personal and hidden cursors. It also checks the message monitor, drawing and
+  undo, the HUD controls, blocked placements and paint previews. Inspect
+  screenshots and logs in `build/`, including `room.png`, `join.png`,
+  `resized.png`, `portrait.png`, `portrait-metrics.png`, `wide.png`,
+  `column-large.png`, `column-small.png`, `column-placed.png`, `blocked.png`,
+  `barrel.png`, `spray.png`, `paint.png`, `blood-brush.png`, `join-fir.png`,
+  `join-box.png`, `background.png`, `background-water.png`,
+  `background-grab.png`, `background-lift.png`, `grab-ready.png`, `grab.png`,
+  `boat-preview.png`, `preview-pending.png`, `preview-delivered.png`,
+  `burning.png`, `quenched.png` and `replay-window.log`.
 - `make test-probe` compares the standalone
   [replication probe](docs/pixelfall-probe.c) with its expected digests.
 
@@ -628,7 +676,7 @@ build/relay 24680 20 5 10
 The arguments are the host port, base round trip in milliseconds, maximum added
 one-way jitter in milliseconds and loss per thousand packets. Append `--disrupt`
 for the fourth link's scripted faults. Join with
-`build/pixelfall demo --join 127.0.0.1 PORT`, replacing `PORT` with the port
-printed by the relay. Use one relay per client and press Ctrl+C to stop it.
+`build/pixelfall demos/default --join 127.0.0.1 PORT`, replacing `PORT` with the
+port printed by the relay. Use one relay per client and press Ctrl+C to stop it.
 Fixed seeds repeat the impairment choices by packet number. Timing and packet
 counts can vary between runs.

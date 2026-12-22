@@ -95,11 +95,12 @@ static void shifted_splatter(void) {
 
 static void generated_images(void) {
     Game first = {0}, again = {0}, other = {0};
-    assert(game_load("demo", GAME_HOST, &first));
+    assert(game_load("demos/default", GAME_HOST, &first));
     assert(texture_count(first.textures) == 7);
     assert(!texture_find(first.textures, "grain"));
     assert(!texture_binding(first.textures, TEXTURE_SKY));
-    assert(game_load("demo", GAME_HOST, &again) && game_load("demo", GAME_HOST, &other));
+    assert(game_load("demos/default", GAME_HOST, &again) &&
+           game_load("demos/default", GAME_HOST, &other));
     // These seeds differ below the precision of Lua numbers.
     assert(game_start_world(&first, UINT64_MAX));
     assert(game_start_world(&again, UINT64_MAX));
@@ -175,7 +176,7 @@ static void image_ink(void) {
 static void catalog(void) {
     TextureId decoded;
     Game game = {0};
-    assert(game_load("demo", GAME_HOST, &game));
+    assert(game_load("demos/default", GAME_HOST, &game));
     assert(game_start_world(&game, ROOM_SEED));
     TextureCatalog *host = game.textures, *client = texture_create();
     assert(host && client && !texture_at(client, 0));
@@ -313,7 +314,7 @@ static void batches(void) {
 
 static void retirements(void) {
     Game game = {0};
-    assert(game_load("demo", GAME_HOST, &game));
+    assert(game_load("demos/default", GAME_HOST, &game));
     TextureCatalog *catalog = game.textures;
     assert(catalog);
     const uint8_t ink = 'J';
@@ -405,7 +406,7 @@ static void collisions(void) {
 static void scenes(void) {
     enum { ACTIVE = 2000 };
     Game game = {0};
-    assert(game_load("demo", GAME_HOST, &game));
+    assert(game_load("demos/default", GAME_HOST, &game));
     assert(game_start_world(&game, ROOM_SEED));
     TextureCatalog *catalog = game.textures;
     assert(catalog);

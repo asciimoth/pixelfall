@@ -456,7 +456,7 @@ chosen layer, the occupied cells and player positions in frame order. A
 clipped or occupied placement consumes the action without adding matter.
 The map worker uses the same definitions to prepare detached pieces.
 
-The [demo definitions](../demo/props.lua) include solid beams and boxes,
+The [demo definitions](../demos/default/props.lua) include solid beams and boxes,
 open hulls and tapered containers. All use the same solver path. A piece
 owns its original width × height mask, material, attachment rules and any
 timer or reservoir. Definitions and temporary images may expire after
@@ -668,7 +668,7 @@ ownership boundaries, outside the pixel loops.
 
 Use the [shared catalog](../src/texture.c) for detailed, recurring art.
 It holds up to 4,096 images of at most 65,536 indexed pixels each. The
-[demo](../demo/assets/init.lua) loads seven PNG files in `game.on_role` and
+[demo](../demos/default/assets/init.lua) loads seven PNG files in `game.on_role` and
 generates grain, sky and explosion frames in `game.on_world`.
 [PNG decoding](../src/game_image.c) walks relative to the open game
 directory without following symbolic links. It bounds dimensions before
@@ -676,7 +676,7 @@ decoding RGBA and maps colors to palette indices in native storage.
 Automatic 16-bit IDs identify immutable shared images on the wire.
 The host binds backdrop tiles, avatar, spray stencil and animation frames
 explicitly. The host publishes the presentation parameters and compiled
-[placements](../demo/tools.lua) to viewers. Both preview and placement
+[placements](../demos/default/tools.lua) to viewers. Both preview and placement
 use the same pivot, dimensions, layer policy and mask for the selected ID.
 Only host physics has access to the complete definition.
 Startup removal reserves the image ID for the session. Placements, roles and
@@ -707,7 +707,7 @@ probes up to eight slots and compares the complete byte sequence to share
 identical art across props and fragments. A smaller image or a failed
 probe uses inline ink. No lookup touches the Lua store during rendering.
 
-The [demo](../demo/assets/flash.lua) builds 15 explosion frames of 97 × 97
+The [demo](../demos/default/assets/flash.lua) builds 15 explosion frames of 97 × 97
 pixels. All solvers share the same images in the host catalog. The host clips
 each frame to the view, holding it for two ticks. Bit 8 of an inline texel
 marks ordinary paint drawn over any material. Sending the final pixels with
@@ -1032,7 +1032,7 @@ omit all three of controls, drawing and placement definitions. A replay
 can draw and respond to local events while the recording supplies every
 player sample.
 
-[The demo](../demo/hud.lua) uses immediate drawing with SDL primitives.
+[The demo](../demos/default/hud.lua) uses immediate drawing with SDL primitives.
 This lets the same Lua modules lay out, hit test and render the palette
 without maintaining a second widget tree in C. On each draw, Lua receives
 a copy of the displayed poses, confirmed targets, pending local predictions
@@ -1402,7 +1402,7 @@ still place the prop while its preview is pending.
 The viewer also requests the player robe, recolors it for each slot and
 animates it locally. A solid marker keeps the player visible during transfer.
 
-The [demo generator](../demo/assets/procedural.lua) computes the ridges
+The [demo generator](../demos/default/assets/procedural.lua) computes the ridges
 and forest in panorama coordinates to keep branches and slopes continuous
 across tile edges. It interpolates the last ridge segment back to the first
 peak. It then registers one tile at a time. The backdrop occupies 18 images
@@ -1678,7 +1678,7 @@ void pf_extract_view(const PfWorld *, PfRect view, PfView *out);
 **Compute.** Start on the CPU to keep collision data, command execution, hashing and debugging in one place. A GPU [block cellular automaton](https://github.com/GelamiSalami/GPU-Falling-Sand-CA) can be an interesting later experiment. A different update order changes results. Compare identical rules or explicitly version the new rules, and include transfers, body interaction, checkpointing and verification in any speed comparison. Lighting and purely visual embers are lower-risk compute work.
 
 **Game startup.** [game_load](../src/game.c) runs the local game's
-[init.lua](../demo/init.lua) in a fresh LuaJIT state. It temporarily enters the
+[init.lua](../demos/default/init.lua) in a fresh LuaJIT state. It temporarily enters the
 game directory so Lua modules and ordinary file reads share one resource root.
 The global [`game` table](../LUA.md#settings) exposes settings,
 [`game.log`](../LUA.md#logging) and the [math and image helpers](../LUA.md#math-and-image-helpers)
@@ -1802,7 +1802,7 @@ integer operations, including for a large index. There is no shared cursor
 to synchronize or save. A single advancing generator would make later draws
 depend on which jobs finished first.
 
-The [demo script](../demo/init.lua) derives its texture seed from child 0
+The [demo script](../demos/default/init.lua) derives its texture seed from child 0
 of the world's visual art seed (child 4). Its children 1 through 5 drive
 grain, peaks, surface detail, stars and trees respectively. Child 1 of the
 visual art seed drives the explosion frames. Lua supplies the colors and
@@ -1818,10 +1818,10 @@ ring gaps and smoke. The other textures use all 64 bits.
   to unsigned. Use the same anchor for every chunk of a structure.
 - Pass the resulting seed to the generator. Use local coordinates and
   stable draw indices inside it. Keep placement separate. For example,
-  the [demo](../demo/map/terrain.lua) computes
+  the [demo](../demos/default/map/terrain.lua) computes
   `game.seed_xy(game.seed_word(map_seed, 1), x, y)` at the western
   castle's top-left cell. Save this decimal seed and pass it to the
-  [castle generator](../demo/map/castle.lua) at a new origin to reproduce
+  [castle generator](../demos/default/map/castle.lua) at a new origin to reproduce
   the same cells and wall art. The [relocation test](../tests/seed.c)
   demonstrates this across two games.
 - For simulation events, use `seed_event(rule, tick, key)` with a stable
@@ -1897,12 +1897,12 @@ at the tick boundary and expires if the prop goes into cold storage.
 
 **Loading the map.** Each playable world shares one
 [map worker](../src/map_worker.c) across all grids. After host setup, the
-worker requires the registered [generator module](../demo/map/terrain.lua)
+worker requires the registered [generator module](../demos/default/map/terrain.lua)
 in a private Lua state. It calls the module's factory once with its own copy
 of the configuration, the map seed and the station benchmark flag.
 Registration [copies plain Lua data](../src/game_config.c) in sorted key
 order so equivalent configurations hash identically across Lua states.
-The host and worker can use the same [layout](../demo/map/layout.lua) and
+The host and worker can use the same [layout](../demos/default/map/layout.lua) and
 derived seeds without sharing a Lua heap or locking during generation.
 Up to 128 named image and prop exports retain their immutable payloads.
 
@@ -1914,7 +1914,7 @@ available and unchanged throughout the session.
 Games without a generator receive empty chunks.
 
 The starting area, later requests and bounded checkpoint restore all use
-the same callbacks. The [demo room](../demo/map/room.lua) compiles brush
+the same callbacks. The [demo room](../demos/default/map/room.lua) compiles brush
 strokes into per-tile lists once per worker. The simulation copies the
 starting area and releases the batch. The worker keeps no full terrain
 copy. Resident test fixtures load the whole grid or station through the
@@ -1922,7 +1922,7 @@ same interface, keep the terrain only and immediately close the worker.
 
 Each callback may define 64 local assets using the same prop parser as
 the host. The worker prepares material and wall planes and up to 256
-detached placements per tile. The [demo](../demo/map/terrain.lua) samples
+detached placements per tile. The [demo](../demos/default/map/terrain.lua) samples
 barrel contents by map seed and world anchor, including the 15 barrels
 in the quarry pyramid. Its catch basin boat has endless scope and appears
 only in the signed streaming world. Empty chunks allocate no prop storage. Local images

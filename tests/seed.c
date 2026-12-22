@@ -95,7 +95,7 @@ static void relocate(void) {
     assert(!mkdir(map_dir, 0700));
     assert(!link("tests/generator/relocate/host.lua", host));
     assert(!link("tests/generator/relocate/init.lua", entry));
-    assert(!link("demo/map/castle.lua", castle));
+    assert(!link("demos/default/map/castle.lua", castle));
     assert(game_load(dir, GAME_HOST, &relocated));
     // Pass the saved seed through host configuration. The worker still gets
     // its own independent map seed for the new world.

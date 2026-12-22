@@ -3,10 +3,12 @@
 ## Startup
 
 Each process runs the game directory's `init.lua` once before starting a
-session. This includes hosts, joining clients, solo games, replays and headless
-runs. Joining clients read the game name and their local window settings.
-Pixelfall keeps the LuaJIT state until the session ends. Callbacks share
-globals, loaded modules and captured local variables with the startup script.
+session. See the [minimal game](demos/minimal/init.lua) and the
+[runnable examples](README.md#demos). Startup runs on hosts, joining clients,
+solo games, replays and headless runs. Joining clients read the game name and
+their local window settings. Pixelfall keeps the LuaJIT state until the session
+ends. Callbacks share globals, loaded modules and captured local variables with
+the startup script.
 
 Only run games you trust. Scripts have access to the LuaJIT standard libraries.
 In startup scripts and the role, world and window callbacks, relative paths in
@@ -24,7 +26,8 @@ game author's responsibility.
 ## Settings
 
 The global `game` table provides settings and engine functions in `init.lua`,
-its modules and callbacks. Assign settings as in the [demo](demo/init.lua).
+its modules and callbacks. Assign settings as in the
+[demo](demos/default/init.lua).
 
 ```lua
 game.name = "Pixelfall"
@@ -292,6 +295,10 @@ selected players through [targeted messages](#client-and-host-messages).
 
 ### Drawing functions
 
+Try the [sketchpad](demos/drawing/init.lua) for local shapes and clipping, the
+[HUD](demos/hud/init.lua) for interactive controls, and the
+[preview tools](demos/previews/init.lua) for effects on world pixels.
+
 Call these functions with dot syntax during the corresponding callback.
 Coordinates are integers from −32,768 to 32,767, sizes from 0 to 32,767 and
 colors from 0 to `0xffffff` in RGB order. Functions return nothing unless
@@ -325,6 +332,39 @@ raise errors. A saved function cannot access an expired frame.
   16 at half strength. Set `empty_only` to true to tint only air.
 - `fx.pickable(x, y, slot, color)` highlights grabbable props and characters for
   slot 0 through 4 and returns whether the target can be grabbed.
+
+### Building buttons in Lua
+
+The [HUD demo](demos/hud/init.lua) builds its controls from input events and
+drawing functions. Its [widgets module](demos/hud/widgets.lua) is ordinary Lua
+in the game directory. For example, put this script beside a copy of
+`widgets.lua` to make a button that counts clicks in the current window.
+
+```lua
+game.name = "Button"
+local widgets = require("widgets")
+local clicks = 0
+local controls = {
+    widgets.button(12, 12, 88, "Count", "Add one", function()
+        clicks = clicks + 1
+    end),
+}
+
+function game.on_event(e)
+    widgets.event(controls, e)
+end
+
+function game.on_draw(f, ui)
+    widgets.draw(controls, f, ui)
+    ui.text(112, 18, tostring(clicks), 0xffffff)
+end
+```
+
+Create the controls once. The module remembers which control received the press
+and runs its callback only on release over that same control. A slider keeps
+receiving drag motion beyond its bounds. Pass the same visible controls to both
+functions so the drawn rectangles, hit tests and Tab order agree. The HUD also
+checks for pointer capture before tinting the world.
 
 ## Logging
 
@@ -514,9 +554,9 @@ game.log("info", "Green pixels", game.bytes_count(scaled, string.byte("g")))
 ## Assets and props
 
 The host can create immutable images and prop definitions throughout play. See
-[the Grove game](demo/grove/init.lua) for a working example. The
-[default demo](demo/init.lua) uses these same handles for shared PNG files,
-generated images, placements and map exports.
+[the Grove game](demos/grove/init.lua) for a working example. The
+[default demo](demos/default/init.lua) uses these same handles for shared PNG
+files, generated images, placements and map exports.
 
 ### Managing texture lifetimes
 
@@ -601,7 +641,8 @@ table with these optional fields. Unknown fields raise a Lua error.
 
 A prop can be up to 128 cells wide and 80 high with at most 2,048 cells in its
 bounding box. Its scaled mask must occupy at least one cell, including a
-bottom-row cell if anchored. See [the demo definitions](demo/props.lua).
+bottom-row cell if anchored. See
+[the demo definitions](demos/default/props.lua).
 
 ### Placement and projectiles
 
@@ -616,7 +657,7 @@ Lua errors. Bindings retain their images.
   shared copy named `preview-ID`. Leave this name and catalog space free. Both
   roles use the same IDs in player samples and previews. Lua chooses how to
   group sizes, label buttons and assign shortcuts. See
-  [the demo definitions](demo/tools.lua).
+  [the demo definitions](demos/default/tools.lua).
 - `game.bind_projectile(prop)` binds a projectile with a positive speed to
   `"shoot_arrow"` or, with `burning = true`, `"shoot_fire_arrow"`. It returns
   nothing. Each operation supports one binding. An unbound operation produces no
@@ -706,6 +747,11 @@ gameplay callbacks. The read-only benchmark clients cannot submit controls or
 send messages.
 
 ### Client and host messages
+
+Run `make run DEMO=messages` in two terminals to see the
+[host and client](demos/messages/init.lua) exchange greetings, broadcasts and
+replies. With one window the host exchanges messages with its
+[map worker](demos/messages/worker.lua).
 
 Send named events from live gameplay callbacks, including start, membership,
 messages and host timers. Each send copies a string `topic` of 1 to 63 bytes
@@ -1040,7 +1086,7 @@ value. Invalid data, excess length and calls outside gameplay callbacks raise
 errors. An uncaught callback error discards the pending value with the commands.
 
 Use this string for state that must survive a bounded in-memory session
-checkpoint. For example, [Grove](demo/grove/init.lua) stores the instance ID of
+checkpoint. For example, [Grove](demos/grove/init.lua) stores the instance ID of
 a temporary tree. Checkpoints carry these bytes, the public replica, lobby
 membership, the timer ID sequence and pending prop events. Restore resumes after
 startup. It discards the previous tick's outgoing events. Live timers, queued
@@ -1129,7 +1175,8 @@ The host and worker can both require the same modules. Each state runs and
 caches modules independently. Load dependencies at the top of the module to keep
 file reads out of chunk generation. Missing modules, invalid return types or
 uncaught errors during setup abort worker startup. See the
-[demo generator](demo/map/terrain.lua) and [Grove](demo/grove/terrain.lua).
+[demo generator](demos/default/map/terrain.lua) and
+[Grove](demos/grove/terrain.lua).
 
 The worker provides basic Lua, string, table, math and bit operations,
 [data serialization](#data-serialization) and the
@@ -1191,10 +1238,10 @@ headless servers and replays also take this branch. Joining clients receive
 images on demand from the host. They can inspect their local cache while
 transfers are in progress.
 
-The demo [loads fixed images](demo/assets/init.lua) in `game.on_role` and
-[generates grain and sky tiles](demo/assets/procedural.lua) and
-[explosion frames](demo/assets/flash.lua) in `game.on_world`. This example also
-creates a variant from a file.
+The demo [loads fixed images](demos/default/assets/init.lua) in `game.on_role`
+and [generates grain and sky tiles](demos/default/assets/procedural.lua) and
+[explosion frames](demos/default/assets/flash.lua) in `game.on_world`. This
+example also creates a variant from a file.
 
 ```lua
 game.name = "Paint"
@@ -1295,7 +1342,7 @@ explicit prefetch. Invalid arguments or use on the wrong role raise Lua errors.
 or ID during host startup. Use a role string below. Supply a one-based index for
 sky tiles and flash frames. The function returns nothing. Unknown roles, missing
 images and invalid sizes or indices raise a Lua error. See the
-[demo bindings](demo/assets/init.lua).
+[demo bindings](demos/default/assets/init.lua).
 
 | Role      | Use           | Sampling                              |
 | --------- | ------------- | ------------------------------------- |

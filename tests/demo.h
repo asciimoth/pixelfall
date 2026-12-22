@@ -32,8 +32,8 @@ static inline void demo_close(void) {
 }
 
 static inline const TextureCatalog *demo_textures(void) {
-    if (!demo.lua && (!game_load("demo", GAME_HOST, &demo) || !game_start_world(&demo, ROOM_SEED) ||
-                      atexit(demo_close)))
+    if (!demo.lua && (!game_load("demos/default", GAME_HOST, &demo) ||
+                      !game_start_world(&demo, ROOM_SEED) || atexit(demo_close)))
         abort();
     return demo.textures;
 }

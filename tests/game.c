@@ -178,7 +178,7 @@ static void check_textures(const char *dir, const char *path) {
     uint8_t *pixels = calloc(image.width, image.height);
     assert(pixels && png_image_write_to_file(&image, large, 0, pixels, 0, NULL));
     free(pixels);
-    assert(!symlink("../../demo/assets", link));
+    assert(!symlink("../../demos/default/assets", link));
     write_file(path, "game.name = 'Test'\n"
                      "local expected = 'C\\0#P'\n"
                      "function game.on_role(role)\n"
@@ -192,7 +192,8 @@ static void check_textures(const char *dir, const char *path) {
                      "    return\n"
                      "  end\n"
                      "  for _, file in ipairs({'', 'init.lua', 'large.png', 'missing.png',\n"
-                     "    'stamp.png\\0', '../../demo/assets/fir.png', 'link/fir.png'}) do\n"
+                     "    'stamp.png\\0', 'link/fir.png',\n"
+                     "    '../../demos/default/assets/fir.png'}) do\n"
                      "    assert(not pcall(game.texture_read, file))\n"
                      "    assert(not pcall(game.texture_load, 'a', file))\n"
                      "  end\n"

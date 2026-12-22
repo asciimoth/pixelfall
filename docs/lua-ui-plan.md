@@ -76,10 +76,10 @@ Retain the existing host spawn, force, movement and query capabilities.
 
 ## Implementation review
 
-The demo defines [controls](../demo/controls.lua), [placements and other
-actions](../demo/tools.lua), [toolbar layout](../demo/palette.lua),
-[cursors and previews](../demo/cursors.lua) and [the window
-overlay](../demo/hud.lua). The engine has no tool list, palette positions,
+The demo defines [controls](../demos/default/controls.lua), [placements and other
+actions](../demos/default/tools.lua), [toolbar layout](../demos/default/palette.lua),
+[cursors and previews](../demos/default/cursors.lua) and [the window
+overlay](../demos/default/hud.lua). The engine has no tool list, palette positions,
 shortcuts or team rules. It still owns the fixed-step effects of an input,
 the world and avatar rendering, pixel operations requested by Lua and the
 minimap raster. The [Lua API](../LUA.md#local-controls-and-drawing) documents

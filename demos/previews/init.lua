@@ -1,0 +1,65 @@
+game.name = "Previews"
+game.margins(24, 0)
+local box, radius = 64, 9
+local painting = false
+
+function game.on_world()
+  local block = game.prop {width=32, height=24}
+  game.bind_placement(box, block)
+  function game.on_start()
+    for x = 160, 480, 16 do game.spawn_material("rock", x, 610, 12) end
+    game.spawn(block, 220, 560)
+    game.spawn(block, 420, 560)
+  end
+end
+
+function game.on_sample()
+  return {}
+end
+
+local function inside(f)
+  return f.x >= 0 and f.x < f.width and f.y >= f.top and f.y < f.top + f.height
+end
+
+function game.on_event(e)
+  if e.kind == "key_down" and not e.repeated then
+    if e.key == "Escape" then return true end
+    if e.key == "Tab" then painting = not painting end
+  end
+  if not e.editable or e.kind ~= "button_down" or e.button ~= 1 or not inside(e) then return end
+  local x, y = e.left + math.floor(e.x), e.world_top + math.floor(e.y) - e.top
+  if painting then
+    game.press {op="paint", radius=radius, x=x, y=y}
+  else
+    game.press {op="place", prop=box, x=x, y=y}
+  end
+end
+
+-- Preview only affects the displayed pixels. Pass the result to the overlay.
+function game.on_preview(f, fx)
+  if not inside(f) or f.slot < 0 then return end
+  local x, y = math.floor(f.x), math.floor(f.y)
+  if painting then
+    fx.paint(x, y, radius)
+  else
+    f.blocked = fx.placement(x, y, box, false, 0xff7658, 0x832d42)
+  end
+end
+
+function game.on_draw(f, ui)
+  if f.connecting then return end
+  local w, h = ui.size(box)
+  local label = painting and "PAINT" or f.blocked and "BLOCKED" or "BOX " .. w .. "x" .. h
+  local color = f.blocked and 0xff7658 or 0x58edc6
+  ui.rect(0, 0, f.width, f.top, 0x10162c)
+  ui.text(8, 8, label, color)
+  ui.text(112, 8, "TAB Switch  Click Apply  ESC Exit", 0xc4d2e8)
+  if not inside(f) or f.slot < 0 then return end
+  local x, y = math.floor(f.x), math.floor(f.y)
+  ui.clip(0, f.top, f.width, f.height)
+  if painting then
+    ui.ring(x, y, radius, color)
+  else
+    ui.outline(x, y, box, false, color, 0x10162c)
+  end
+end

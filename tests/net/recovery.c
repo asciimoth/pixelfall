@@ -27,7 +27,7 @@ static bool open_game(Net *net, const char *address, uint16_t port, NetScript sc
 }
 
 static bool open_peer(Net *net, const char *address, uint16_t port, NetScript script) {
-    return open_game(net, address, port, script, "demo");
+    return open_game(net, address, port, script, "demos/default");
 }
 
 static void close_peer(Net *net) {

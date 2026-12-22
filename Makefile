@@ -1,6 +1,7 @@
 .DEFAULT_GOAL := build
 .DELETE_ON_ERROR:
 
+DEMO ?= default
 CFLAGS ?= -O2 -g
 # Each executable uses a different subset of the shared simulation modules.
 CFLAGS += -ffunction-sections -fdata-sections
@@ -20,7 +21,7 @@ NIX_SOURCES := flake.nix
 MARKDOWN := README.md LUA.md
 
 .PHONY: bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures
-.PHONY: check fmt fmt-check lint typos hooks commit clean coverage
+.PHONY: demos test-demos check fmt fmt-check lint typos hooks commit clean coverage
 
 help: ## List available commands
 	@grep -hE '^[[:alnum:]_-]+:[^#]*## ' $(MAKEFILE_LIST) | \
@@ -28,8 +29,11 @@ help: ## List available commands
 
 build: build/pixelfall ## Build the C17 viewer
 
-run: build/pixelfall ## Host or join the demo world, or pass ARGS="--solo" to play independently
-	./$< demo $(ARGS)
+demos: ## List games available with make run DEMO=name
+	@printf '%s\n' $(patsubst demos/%/init.lua,%,$(wildcard demos/*/init.lua))
+
+run: build/pixelfall ## Host or join a demo (DEMO=default), or pass ARGS="--solo" to play independently
+	./$< demos/$(DEMO) $(ARGS)
 
 build/:
 	mkdir -p $@
@@ -100,6 +104,15 @@ bench: build/probe ## Measure one and five rooms in the CPU probe
 test-unit: $(TESTS) ## Run C unit tests without a display
 	@set -e; for test in $(TESTS); do ./$$test; done
 
+test-demos: build/pixelfall ## Launch each demo from an isolated copy
+	@set -e; dir=$$(mktemp -d build/demos.XXXXXX); trap 'rm -rf "$$dir"' EXIT; \
+	for demo in demos/*/; do \
+		echo "Testing $$demo"; \
+		cp -R "$$demo" "$$dir/game"; \
+		./$< "$$dir/game" --headless --ticks 10; \
+		rm -r "$$dir/game"; \
+	done
+
 # Share instrumented objects so gcov combines counts from all test programs.
 COVER_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(CORE) src/motion.c src/minimap.c)
 COVER_TESTS := $(patsubst build/%,build/coverage/%,$(TESTS))
@@ -126,8 +139,8 @@ test-network: build/pixelfall build/relay build/test-replay build/recovery ## Te
 	timeout 40s bash tests/network.sh ./$< ./build/relay ./build/test-replay
 
 bench-regions: build/pixelfall ## Compare five players together and apart, then run five ENet processes
-	./$< demo --seed 57017 --regions shared --headless --ticks 840
-	./$< demo --seed 57017 --regions split --headless --ticks 840
+	./$< demos/default --seed 57017 --regions shared --headless --ticks 840
+	./$< demos/default --seed 57017 --regions split --headless --ticks 840
 	timeout 45s bash tests/regions.sh ./$< split 840
 
 test-regions: build/pixelfall ## Split and reunite five players over streaming ENet with a delayed cold load
@@ -140,7 +153,7 @@ test-probe: build/probe ## Compare all three replay digests with the documented 
 	./$< > build/probe.log
 	grep '^final digest ' build/probe.log | diff -u tests/probe.expected -
 
-test: test-unit test-network test-regions test-window test-probe ## Run all tests
+test: test-unit test-demos test-network test-regions test-window test-probe ## Run all tests
 
 fmt: ## Format C, Nix, the README and the Lua API reference
 	clang-format -i $(SOURCES)

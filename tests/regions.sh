@@ -18,7 +18,7 @@ cleanup() {
     cat "$dir"/*.log
 }
 trap cleanup EXIT
-args=(demo --headless --regions "$route")
+args=(demos/default --headless --regions "$route")
 host_args=(--seed 57017)
 if [[ $route == travel ]]; then host_args+=(--delay-load); fi
 "$game" "${args[@]}" "${host_args[@]}" --host "$port" --ticks "$ticks" >"$dir/host.log" 2>&1 &

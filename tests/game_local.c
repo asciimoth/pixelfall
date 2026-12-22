@@ -188,7 +188,7 @@ static void requests(void) {
 // Exercise the demo's gestures without relying on SDL event timing.
 static void demo_controls(void) {
     Game game = {0};
-    assert(game_load("demo", GAME_CLIENT, &game));
+    assert(game_load("demos/default", GAME_CLIENT, &game));
     Input last = {0}, held;
     GameLocal local = {.game = &game, .queue = &last, .press = record, .slot = 1};
     GameEvent e = {.kind = "wheel",
@@ -236,6 +236,32 @@ static void demo_controls(void) {
     game_close(&game);
 }
 
+static void grove_controls(void) {
+    Game game = {0};
+    assert(game_load("demos/grove", GAME_HOST, &game));
+    assert(game_start_world(&game, 42));
+    Input last = {0};
+    GameLocal local = {.game = &game, .queue = &last, .press = record};
+    GameEvent e = {.kind = "key_down",
+                   .key = "Tab",
+                   .shift = true,
+                   .size = {VIEW_W, VIEW_H},
+                   .camera = {0, 310}};
+    bool quit = false;
+    assert(game_local_event(&local, &e, &quit) && !quit);
+
+    // The header takes no clicks. The world starts immediately below it.
+    e.kind = "button_down";
+    e.button = 1;
+    e.x = 284.5;
+    e.y = game.top - 1;
+    assert(game_local_event(&local, &e, &quit) && !last.radius);
+    e.y = game.top + 196;
+    assert(game_local_event(&local, &e, &quit) && !quit);
+    assert(last.op == 64 && last.action && last.x == 284 && last.y == 506);
+    game_close(&game);
+}
+
 static void cut(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
@@ -274,6 +300,7 @@ int main(void) {
     controller(GAME_CLIENT);
     requests();
     demo_controls();
+    grove_controls();
     cut();
     return 0;
 }
