@@ -28,7 +28,8 @@ up to four independent streams.
 7. [Wire protocol, playout and recovery](#7-wire-protocol-playout-and-recovery)
 8. [Failure modes and alternatives](#8-failure-modes-and-alternatives)
 
-The companion **pixelfall-plan.md** is an ordered build checklist. **pixelfall-probe.c** reproduces the synthetic experiments in §3.
+The [implementation plan](pixelfall-plan.md) tracks open milestones.
+**pixelfall-probe.c** reproduces the synthetic experiments in §3.
 
 ## 1. What the references establish
 
@@ -1052,7 +1053,10 @@ The host validates operations and placement IDs independently of the UI.
 A local visibility rule can filter nearby cursor targets by player or
 team. Hidden inputs omit the target from streamed views. Use a targeted
 host message for positions that should only reach certain clients.
-The [design and review](lua-ui-plan.md) cover these boundaries and tests.
+The [local callback tests](../tests/game_local.c) check input validation and
+verify that local callbacks stay outside simulation. The
+[window fixture](../tests/ui/init.lua) exercises custom controls and cursor
+visibility across three players.
 
 #### Current wire contract
 
@@ -1705,12 +1709,11 @@ The main thread connects title changes to the local SDL window before calling
 [`game.on_window`](../LUA.md#window-callback). The game module also runs
 headlessly without SDL. Window titles stay outside the digest.
 
-**Gameplay and views.** The [runtime plan](lua-runtime-plan.md) covers the
-boundary between [gameplay callbacks](../LUA.md#gameplay-callbacks), simulation
-and confirmed views. At the start of a host tick expose the previous completed
-state, including completed chunks and pieces in sleeping storage. Copy only the data
-Lua requests. Enumerating chunks returns origins so a single cell lookup never
-requires copying the whole map. On clients use the stream's live rectangle,
+**Gameplay and views.** At the start of a host tick,
+[gameplay callbacks](../LUA.md#gameplay-callbacks) see the previous completed
+state, including completed chunks and pieces in sleeping storage. Copy only
+the data Lua requests. Enumerating chunks returns origins so a single cell
+lookup never requires copying the whole map. On clients use the stream's live rectangle,
 loading flag, composite cells and visible prop masks. Keep prefetched tiles out
 of queries because they can be stale. Invoke client callbacks after decoding
 each view, independently of rendering and prediction.
@@ -2111,7 +2114,7 @@ input, replay follows the first character in slot order.
 
 ### Future on-disk world saves
 
-The host currently keeps frozen world data in memory. A [later milestone](pixelfall-plan.md#defer-until-qualification)
+The host currently keeps frozen world data in memory. A [later milestone](pixelfall-plan.md#persist-cold-chunks-on-disk)
 will let it flush chunks that have stayed cold for a long time to the world
 save and read them back on demand. Freezing pauses simulation. Moving a frozen
 chunk between memory and disk leaves its simulation state unchanged.
