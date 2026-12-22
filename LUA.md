@@ -1019,6 +1019,42 @@ clock. The engine retains callbacks until completion, cancellation or shutdown.
 Replays rebuild timers by executing the same code. In-memory checkpoints cannot
 capture Lua closures. Capture and restore fail while timers are live.
 
+### Low-priority work
+
+Use `game.work_slice(ready, limit [, round])` in a live host gameplay callback
+to spread recurring work across ticks. Pass a dense array of integer job IDs
+from 0 through 63 and an integer limit from 0 through 64. Repeated IDs count
+once. The function returns a new array of up to `limit` distinct IDs in
+ascending order. An empty array or a zero limit gives an empty result. Invalid
+arguments and calls outside live host gameplay raise Lua errors.
+
+For example, run two of three water outlets each tick. Give each outlet a stable
+ID and keep its position in Lua.
+
+```lua
+local outlets = {[0] = 300, [1] = 320, [2] = 340}
+local ready = {0, 1, 2}
+
+function game.on_tick()
+    for _, id in ipairs(game.work_slice(ready, 2)) do
+        game.spawn_material("water", outlets[id], 450)
+    end
+end
+```
+
+The round defaults to the current tick (zero during `game.on_start`). To use
+your own cadence, pass a round using the same numbers or decimal strings as
+[`game.seed`](#settings). Selection starts at zero-based position
+`(round * limit) % count` in the sorted distinct IDs and wraps at the end. For
+the outlets above, ticks 1, 2 and 3 return `{0, 2}`, `{1, 2}` and `{0, 1}`.
+Consecutive rounds give each job equal service over a full cycle when the set
+and limit stay fixed.
+
+Each call has its own limit. The script owns the ready array and runs the jobs.
+Calling again with the same inputs in the same tick gives the same selection.
+For one-shot work, remove completed jobs from your array and keep pending IDs in
+[script state](#script-state) if they need to survive a checkpoint.
+
 ### Lobby, characters and controls
 
 The following functions run in live callbacks on either role. Slots are integers

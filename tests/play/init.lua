@@ -25,7 +25,29 @@ end
 function game.on_stop()
     assert(not pcall(game.lobby) and not pcall(game.state))
     assert(not pcall(game.after, 1, error))
+    assert(not pcall(game.work_slice, {0}, 1))
     event("stop")
+end
+
+local ready = {63, 23, 0, 23}
+
+local function check_work()
+    local slice = game.work_slice
+    assert(#slice({}, 64) == 0 and #slice(ready, 0) == 0)
+    assert(table.concat(slice(ready, 2), ",") == "0,23")
+    assert(table.concat(slice(ready, 64), ",") == "0,23,63")
+    assert(table.concat(ready, ",") == "63,23,0,23")
+    local all = {}
+    for id = 0, 63 do all[id + 1] = id end
+    assert(#slice(all, 64) == 64)
+    assert(slice(all, 1, "18446744073709551615")[1] == 63)
+    for _, invalid in ipairs({{64}, {-1}, {1.5}, {"1"}, {[2]=1}, {0, extra=1}}) do
+        assert(not pcall(slice, invalid, 1))
+    end
+    assert(not pcall(slice, false, 1))
+    assert(not pcall(slice, ready, -1) and not pcall(slice, ready, 65))
+    assert(not pcall(slice, ready, 1.5) and not pcall(slice, ready, 1, -1))
+    assert(not pcall(slice, ready, 1, "18446744073709551616"))
 end
 
 function game.on_role(role)
@@ -48,6 +70,7 @@ function game.on_role(role)
             assert(not pcall(game.player_fits, 10, 20))
             assert(not pcall(game.spawn_material, "rock", 0, 0))
             assert(not pcall(game.after, 1, function() end))
+            assert(not pcall(game.work_slice, ready, 1))
             assert(not game.chunk(0, 0) and not game.cell(-65, 0))
             assert(not game.cell(-2147483648, 2147483647))
             assert(game.chunk_request(-1, 0))
@@ -71,6 +94,7 @@ function game.on_role(role)
     local id = game.bind_placement(64, block)
     local instance, old, saved
     function game.on_start()
+        check_work()
         local lobby = game.lobby()
         assert(lobby.role == "host" and lobby.slot == 0 and lobby.tick == "0")
         assert(lobby.seed == "57017" and lobby.hz == 60 and lobby.capacity == 5)
@@ -133,6 +157,10 @@ function game.on_role(role)
     end
 
     function game.on_tick(tick)
+        local expected = {"0,23", "0,63", "23,63"}
+        local jobs = game.work_slice(ready, 2)
+        assert(table.concat(jobs, ",") == expected[tonumber(tick) % 3 + 1])
+        assert(table.concat(game.work_slice(ready, 2, tick), ",") == table.concat(jobs, ","))
         local p = game.player(0)
         assert(game.lobby().tick == tick and #game.players() == game.lobby().count)
         if tick == "1" then

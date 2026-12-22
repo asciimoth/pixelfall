@@ -10,6 +10,7 @@
 #include "map.h"
 #include "map_worker.h"
 #include "timers.h"
+#include "work.h"
 
 #include <lauxlib.h>
 #include <math.h>
@@ -447,6 +448,38 @@ static int force(lua_State *L) {
     return 0;
 }
 
+static int select_work(lua_State *L) {
+    uint64_t round = host_play(L)->context->tick;
+    luaL_checktype(L, 1, LUA_TTABLE);
+    unsigned limit = game_play_integer(L, 2, 0, 64);
+    if (!lua_isnoneornil(L, 3) && !game_helpers_read_seed(L, 3, &round))
+        return luaL_argerror(L, 3, "expected an unsigned round number or decimal string");
+
+    // Check the entire array, including keys beyond a hole. Only the ID bits
+    // affect selection, so Lua table traversal order cannot affect the result.
+    WorkSet ready = 0;
+    int count = 0, last = 0;
+    lua_pushnil(L);
+    while (lua_next(L, 1)) {
+        int index = game_play_integer(L, -2, 1, INT32_MAX);
+        if (index > last)
+            last = index;
+        ++count;
+        work_add(&ready, game_play_integer(L, -1, 0, 63));
+        lua_pop(L, 1);
+    }
+    luaL_argcheck(L, count == last, 1, "expected a dense array of job IDs");
+
+    WorkSet jobs = work_slice(ready, round, limit);
+    lua_createtable(L, work_count(jobs), 0);
+    int index = 0;
+    while (jobs) {
+        lua_pushinteger(L, work_pop(&jobs));
+        lua_rawseti(L, -2, ++index);
+    }
+    return 1;
+}
+
 static int schedule(lua_State *L, bool repeat) {
     GamePlay *a = host_play(L);
     unsigned delay = game_play_integer(L, 1, 1, INT32_MAX);
@@ -795,6 +828,7 @@ void game_play_register(lua_State *L, Game *game) {
                                          {"apply_force", force},
                                          {"damage", damage},
                                          {"particle", particle},
+                                         {"work_slice", select_work},
                                          {"after", after},
                                          {"every", every},
                                          {"cancel", cancel},

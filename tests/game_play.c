@@ -624,6 +624,9 @@ static Session *checkpoint_game(Game *game) {
                 "function game.on_tick(t)\n"
                 " if t=='3' then\n"
                 "  assert(game.player(2) and game.lobby().count==2)\n"
+                "  for _,job in ipairs(game.work_slice({0,1,2,3},1)) do\n"
+                "   game.spawn_material('rock',100+job,400)\n"
+                "  end\n"
                 "  local id=game.after(1,function() game.state('fired') end)\n"
                 "  assert(not game.cancel(tonumber(game.state())))\n"
                 "  game.state(tostring(id))\n"
@@ -651,6 +654,9 @@ static void checkpoint(void) {
     peer = checkpoint_game(&again);
     assert(session_join(peer, bytes, size));
     assert(session_seal(s) && session_seal(peer));
+    // The restored tick selects the same job without a saved cursor.
+    int tile = sim_tile(103, 400), cell = sim_index(103, 400);
+    assert(s->world.cells[tile][cell] == ROCK && peer->world.cells[tile][cell] == ROCK);
     assert(s->script_state->size == peer->script_state->size &&
            !memcmp(s->script_state->bytes, peer->script_state->bytes, s->script_state->size));
     assert(session_seal(peer));
