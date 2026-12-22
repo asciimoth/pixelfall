@@ -35,6 +35,7 @@ typedef struct {
     int count;
     const RigidStore *cold;
     Frame *frame;
+    CharacterEdit *characters;
     const StreamView *view;
     GameUpdate *update;
     int slot;

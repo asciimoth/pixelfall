@@ -216,9 +216,12 @@ mean CPU time from about 1.03 to 0.96 ms per tick. A 12-tile propagation
 budget slowed the same run to about 1.13 ms per tick and kept wood active
 for longer.
 
-Each slot spawns on its first input. Neutral slots still simulate movement
-and contact damage. A disconnected avatar leaves on the next sealed tick,
-and the next connection starts at spawn. Each active player
+Lobby slots start without a character. Host Lua can request and inspect
+terrain before placing a character, move it between grids or remove it while
+the slot stays connected. The default game chooses a position on first input
+and handles the R key through a numbered custom action. Neutral characters
+still simulate movement and contact damage. A disconnected avatar leaves on
+the next sealed tick. Each active player
 has a dynamic Box2D body with rotation locked and a single frictionless
 6 × 10 rounded box. The hood, cloak, staff and extended boot are visual details.
 The rounded feet help the player ride over steps. The sides slide along walls
@@ -536,20 +539,20 @@ the full 32 m/s target limit, keeps the momentum and includes any final
 pointer motion. The grab and release are numbered actions so a quick
 flick survives even between two display frames. The
 intermediate drag target uses ordinary held samples and expires on silence.
-Jump, flight, dig, cut and kick can interrupt a drag for one tick. If the anchor
+Jump, flight, dig, cut, kick and custom taps can interrupt a drag for one tick. If the anchor
 survives, the host resumes dragging toward the last drag target while it
 waits for the next sample. A cut elsewhere cannot redirect the grip.
 Retries update movement without reapplying the action.
 Players in the same solver use the same drag and toss controls. Each player can
 have one holder, and a player cannot grab their own holder. Slot order resolves
 simultaneous grabs. The drag impulse runs after motor forces are calculated so
-the held player's movement controls do not cancel it. A character grip ends on
-respawn or when the two players move into separate solvers.
+the held player's movement controls do not cancel it. A character grip ends when Lua moves or removes either character or when
+the two players move into separate solvers.
 The digest and local solver save include active grips. [Prop tests](../tests/props.c)
 exercise the same commands through host, peer, restore and replay.
 
 After repairing prop masks, apply kicks in player-slot order from each
-player's position at the start of the tick. Players face right on spawn and
+player's position at the start of the tick. Fresh characters face right and
 keep their facing until the next horizontal input. A kick uses that tick's
 horizontal input if present, or the stored facing otherwise. First check the
 kicker's leading column for overlapping players whose centers are level with
@@ -1723,8 +1726,8 @@ cannot disconnect a member. Clients submit only local actions through the
 regular movement sampler and numbered tap queue.
 
 Deliver startup, membership changes, pending prop events, due timers and the
-tick callback in that order. A host input replacement changes the working
-frame before partitioning, so returning to spawn uses the right grid. Record
+tick callback in that order. Lua edits the working frame and queues one final character
+change per slot. Partition the grids using the requested positions. Record
 the original samples and acknowledge their original action numbers. Replay
 runs the same Lua transformation once. Commit up to 256 commands in order
 after successful callbacks and before player edits. Use the existing transfer
@@ -2091,8 +2094,9 @@ Resolve input against the last presented view before queuing a stamp.
 A stationary held brush follows the scrolling terrain. The frame contains
 world coordinates, so retries, late joins and replays need no camera state.
 The [travel test](../tests/travel.c) walks the entire route in both directions
-while a second player stays at spawn. Replay follows the first participating slot
-so a headless host can record a distant guest's journey.
+while a second player stays at the tank. Replay follows the first character
+with input so a headless host can record a distant guest's journey. Without
+input, replay follows the first character in slot order.
 
 **Simulation activity and camera visibility are separate.** The host derives activity from the same committed player positions and scheduled effects. Camera shake, monitor resolution, zoom, packet arrival and how fast the local disk loads are irrelevant to physics.
 

@@ -29,7 +29,7 @@ static void record_boundaries(Session *s) {
     assert(position == end);
 
     rewind(file);
-    assert(session_header(s, file, false));
+    assert(demo_replay(s, file));
     bool done;
     assert(session_load(s, file, &done) && !done);
     uint64_t digest = s->world.digest;
@@ -76,7 +76,7 @@ static void completion_tick(Session *s) {
     // Progress outside [last completion, next tick] must fail before stepping.
     // Retry the same record after each failure, without rebuilding the world.
     rewind(file);
-    assert(session_header(s, file, false));
+    assert(demo_replay(s, file));
     bool done;
     for (int i = 0; i < 2; ++i)
         assert(session_load(s, file, &done) && !done);
@@ -98,7 +98,7 @@ static void completion_tick(Session *s) {
     assert(s->verified == 3);
 
     flip_byte(file, progress); // 3 becomes 2, still in the valid range.
-    assert(session_header(s, file, false));
+    assert(demo_replay(s, file));
     assert(session_load(s, file, &done) && !done);
     assert(session_load(s, file, &done) && !done);
     assert(!session_load(s, file, &done) && !done);
@@ -116,6 +116,7 @@ static bool check_demo(Session *s, FILE *file) {
     s->world.textures = demo_textures();
     if (!session_header(s, file, false))
         return false;
+    game_play_attach(&demo, s);
     for (;;) {
         bool done;
         if (!session_load(s, file, &done))
@@ -185,7 +186,7 @@ int main(int argc, char **argv) {
     uint64_t digest = s->world.digest;
     for (int draw_period = 1; draw_period <= 4; draw_period += 3) {
         rewind(file);
-        assert(session_header(s, file, false));
+        assert(demo_replay(s, file));
         bool done = false;
         for (int i = 1; i <= ticks; ++i) {
             assert(session_load(s, file, &done) && !done);
@@ -199,26 +200,26 @@ int main(int argc, char **argv) {
     }
     // A corrupt tile hash must not publish the frame, even if its digest matches.
     rewind(file);
-    assert(session_header(s, file, false));
+    assert(demo_replay(s, file));
     bool done = false;
     assert(session_load(s, file, &done) && !done);
     long end = ftell(file);
     flip_byte(file, end - 1);
-    assert(session_header(s, file, false));
+    assert(demo_replay(s, file));
     assert(!session_load(s, file, &done) && !done);
     assert(session_view(s, UINT64_MAX)->frame.tick == 0);
 
     // Corrupt just the frame digest. A failed step cannot be published or saved.
     flip_byte(file, end - 1);
     flip_byte(file, end - TILES * 8 - 1);
-    assert(session_header(s, file, false));
+    assert(demo_replay(s, file));
     assert(!session_load(s, file, &done) && !done);
     assert(!session_view(s, UINT64_MAX)->frame.tick && !session_seal(s));
     assert(!session_record(s, file));
 
     // Alter the rules fingerprint, then try a truncated record.
     flip_byte(file, 4);
-    assert(!session_header(s, file, false));
+    assert(!demo_replay(s, file));
     fclose(file);
     file = tmpfile();
     assert(file);

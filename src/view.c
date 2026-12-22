@@ -254,7 +254,7 @@ static bool event(View *v, GameLocal *local, GameEvent e, bool *quit) {
 bool view_poll(View *v, GameLocal local, bool *quit) {
     // A stream can arrive while the connecting screen is still visible.
     // Wait for a displayed camera before accepting edits from window events.
-    // Sampling runs independently and can spawn the player on the first tick.
+    // Sampling can begin before the first presentation.
     if (!v->motion.ready)
         local.press = NULL;
     bool editable = local.press != NULL;
@@ -910,8 +910,7 @@ static MapPlayers positions(const View *v, const Picture *s, Camera *camera) {
                     (v->map.center.y - MAP_H / 2) * (int64_t)MAP_SCALE - v->origin.y};
     camera->left -= chart.left;
     camera->top -= chart.top;
-    return s->full ? session_map_players(s->full, chart)
-                   : session_local_players(&s->frame, s->players, chart);
+    return s->full ? session_map_players(s->full, chart) : session_local_players(s->players, chart);
 }
 
 typedef struct {
@@ -1309,7 +1308,7 @@ static void push_players(lua_State *L, ViewDraw *d) {
     const View *v = d->view;
     const Picture *s = d->picture;
     MapPlayers map = s->full ? session_map_players(s->full, (Camera){0})
-                             : session_local_players(&s->frame, s->players, (Camera){0});
+                             : session_local_players(s->players, (Camera){0});
     lua_createtable(L, PLAYERS, 0);
     for (int i = 0; i < PLAYERS; ++i) {
         const Player *p = &s->players[i];

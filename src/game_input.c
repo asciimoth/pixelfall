@@ -23,7 +23,7 @@ static const char *const operations[DESPAWN] = {
     [SPRAY] = "spray",
     [PAINT] = "paint",
     [PAINT_END] = "paint_end",
-    [RETURN_TO_SPAWN] = "return_to_spawn",
+    [CUSTOM] = "custom",
     [SHOOT_ARROW] = "shoot_arrow",
     [SHOOT_FIRE_ARROW] = "shoot_fire_arrow",
 };

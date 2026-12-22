@@ -97,7 +97,7 @@ static void departure(Session *s, TestStream *observer) {
     assert(session_finish(file));
     uint64_t digest = s->world.digest;
     rewind(file);
-    assert(session_header(s, file, false));
+    assert(demo_replay(s, file));
     bool done;
     for (int tick = 1; tick <= 4; ++tick) {
         assert(session_load(s, file, &done) && !done);

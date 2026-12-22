@@ -2,6 +2,7 @@
 #define PIXELFALL_TEST_DEMO_H
 
 #include "game.h"
+#include "game_play.h"
 #include "session.h"
 
 #include <stdlib.h>
@@ -54,12 +55,52 @@ static inline void demo_world(World *w, uint64_t seed) {
         abort();
 }
 
+// Isolated simulation tests use fixed poses without sharing a gameplay VM
+// between the live, reference and replay sessions.
+static inline Origin demo_position(int slot) {
+    const int x[] = {303, 331, 317, 289, 345};
+    return (Origin){x[slot], SURFACE_Y + 113};
+}
+
+static inline void demo_place(World *w, int slot) {
+    sim_place_player(w, slot, (Player){0}, demo_position(slot));
+}
+
+static inline bool demo_characters(void *context, Session *s, World *const grids[], int count,
+                                   RigidStore *cold, Frame *frame, CharacterEdit edits[PLAYERS]) {
+    (void)context;
+    (void)s;
+    (void)cold;
+    for (int i = 0; i < PLAYERS; ++i) {
+        bool present = false;
+        for (int j = 0; j < count; ++j)
+            present |= grids[j]->players[i].spawned;
+        if (frame->slots[i].radius && (!present || frame->slots[i].op == CUSTOM))
+            edits[i] = (CharacterEdit){.place = true, .position = demo_position(i)};
+    }
+    return true;
+}
+
+static inline void demo_bind(Session *s) {
+    s->script = demo_characters;
+}
+
+static inline bool demo_replay(Session *s, FILE *file) {
+    if (!session_header(s, file, false))
+        return false;
+    demo_bind(s);
+    return true;
+}
+
 static inline bool demo_room(Session *s, uint64_t seed, bool headless, LoadMode mode, bool hash) {
-    return session_init_assets(s, seed, headless, mode, hash, demo_textures());
+    if (!session_init_assets(s, seed, headless, mode, hash, demo_textures()))
+        return false;
+    demo_bind(s);
+    return true;
 }
 
 static inline void demo_session(Session *s, uint64_t seed) {
-    if (!session_init_assets(s, seed, false, ON_DEMAND, true, demo_textures()))
+    if (!demo_room(s, seed, false, ON_DEMAND, true))
         abort();
 }
 

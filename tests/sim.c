@@ -553,7 +553,7 @@ static void spray_walls(World *w, World *plain) {
     for (int i = 0; i < PLAYERS; ++i)
         idle.slots[i].radius = 1;
     assert(sim_step(w, &painted, false) && sim_step(plain, &idle, false));
-    assert(!rigid_stats(w).bodies && w->digest == plain->digest &&
+    assert(!w->rigid && !plain->rigid && w->digest == plain->digest &&
            !memcmp(w->cells, plain->cells, CELLS));
     for (int slot = 0; slot < PLAYERS; ++slot)
         for (int j = 0; j < SPRAY_H; ++j)
@@ -594,7 +594,7 @@ static void paint_walls(World *w, World *plain) {
     for (int x = 0; x <= 20; ++x)
         assert(art_read(&w->wall, sim_tile(x, ROOM_H - 1 - x))[sim_index(x, ROOM_H - 1 - x)] ==
                BRUSH_INK);
-    assert(!rigid_stats(w).bodies);
+    assert(!w->rigid && !plain->rigid);
 }
 
 // Compare the clipped row spans against an independent full-room distance test.
@@ -629,6 +629,8 @@ static void stroke_edges(World *w) {
 static void wooden_house(World *w, World *plain) {
     demo_world(w, 3);
     demo_world(plain, 3);
+    demo_place(w, 0);
+    demo_place(plain, 0);
     art_reset(&plain->wall);
     for (int y = SURFACE_Y + 267; y < SURFACE_Y + 315; ++y)
         for (int x = 578; x < 578 + HOUSE_W; ++x) {
@@ -801,6 +803,8 @@ int main(void) {
     assert(!sim_restore(w, 0, 0));
 
     demo_world(w, 1);
+    demo_place(w, 0);
+    demo_place(w, 1);
     Frame edits = {1, {{64, 64, BUILD_ROCK, 2, 0, 0}, {64, 64, POUR_WATER, 2, 0, 0}}};
     edits.slots[PLAYERS - 1] = (Input){0, 0, UINT8_MAX, 1, 1, 0};
     uint64_t initial = w->digest;

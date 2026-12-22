@@ -21,6 +21,8 @@ void frontier_chunks(const Session *s, FrontierVisit visit, void *context);
 typedef enum { CHUNK_MISSING, CHUNK_PENDING, CHUNK_READY } ChunkStatus;
 ChunkStatus frontier_chunk(const Session *s, Origin origin, const uint8_t **cells,
                            uint8_t *uniform);
+// Generated props still awaiting installation in a sleeping tile.
+const MapProps *frontier_pending_props(const Session *s, int col, int row);
 // Borrow the grid and latest published view for a slot until the next tick.
 World *frontier_world(const Session *s, int slot);
 const Snapshot *frontier_view(const Session *s, int slot);

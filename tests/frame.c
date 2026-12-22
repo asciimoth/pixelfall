@@ -114,8 +114,8 @@ int main(void) {
             sizeof prop);
     assert(!frame_valid_slot((Input){.radius = 1, .op = SPAWN_FIR(1)}));
     prop[13] = 20;
-    fixture((Frame){2, {{64, 32, RETURN_TO_SPAWN, MAX_RADIUS, 4, MOVE_DOWN}}}, prop, sizeof prop);
-    assert(!frame_valid_slot((Input){.radius = 1, .op = RETURN_TO_SPAWN}));
+    fixture((Frame){2, {{64, 32, CUSTOM, MAX_RADIUS, 4, MOVE_DOWN}}}, prop, sizeof prop);
+    assert(!frame_valid_slot((Input){.radius = 1, .op = CUSTOM}));
     prop[13] = 144;
     fixture((Frame){2, {{64, 32, SPAWN_BOMB, MAX_RADIUS, 4, MOVE_DOWN}}}, prop, sizeof prop);
     assert(!frame_valid_slot((Input){.radius = 1, .op = SPAWN_BOMB}));

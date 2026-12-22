@@ -139,8 +139,7 @@ static void background_contacts(void) {
     // Loose sand rests on the beam while a player falls to the rock below it.
     sim_write(w, 44, 80, GRAIN);
     Player *player = &w->players[0];
-    player->x = 64 * SUBCELL;
-    player->y = 64 * SUBCELL;
+    *player = (Player){.spawned = true, .x = 64 * SUBCELL, .y = 64 * SUBCELL};
     for (int i = 0; i < 40; ++i)
         step(w, (Input){0});
     assert(player->grounded && player->y == (100 - PLAYER_H) * SUBCELL);

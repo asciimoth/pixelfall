@@ -594,13 +594,13 @@ static void prediction(StreamView *client) {
     assert(other->x == 39 * SUBCELL + 5 && other->vx == 60);
 }
 
-static void predict_return(StreamView *client) {
+static void predict_custom(StreamView *client) {
     StreamState *s = &client->state;
     s->live = (TileRect){.right = 2, .bottom = 2};
     Prediction pending = {
         .sent = 3,
         .inputs = {[1] = {.radius = 1, .controls = WALK_RIGHT},
-                   [2] = {.radius = 1, .op = RETURN_TO_SPAWN, .action = 1, .controls = WALK_RIGHT},
+                   [2] = {.radius = 1, .op = CUSTOM, .action = 1, .controls = WALK_RIGHT},
                    [3] = {.radius = 1, .controls = WALK_RIGHT}},
     };
     StreamPreview preview = stream_predict(client, 0, &pending);
@@ -613,7 +613,7 @@ static void predict_return(StreamView *client) {
     assert(preview.unconfirmed == 3 && preview.count == 1);
     assert(preview.player.x == p->x + PLAYER_SPEED);
 
-    // The return arrived in the confirmed pose, but its retry still carries movement.
+    // The host confirmed the custom action, but its retry still carries movement.
     s->accepted = 1;
     s->sample = 1;
     p->x = 50 * SUBCELL;
@@ -631,7 +631,7 @@ int main(void) {
     assert(base && client && data);
     prediction(client);
     memset(client, 0, sizeof *client);
-    predict_return(client);
+    predict_custom(client);
     memset(client, 0, sizeof *client);
     art_rows(base, client, data);
     memset(base, 0, sizeof *base);

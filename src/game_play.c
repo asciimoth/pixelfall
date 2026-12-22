@@ -490,7 +490,7 @@ static bool apply_command(const Command *cmd, Session *s, World *const worlds[],
 }
 
 static bool dispatch(void *context, Session *s, World *const worlds[], int count, RigidStore *cold,
-                     Frame *frame) {
+                     Frame *frame, CharacterEdit edits[PLAYERS]) {
     Game *game = context;
     GamePlay *a = game->play;
     // A newly connected peer can share a slot with this tick's departure.
@@ -504,6 +504,7 @@ static bool dispatch(void *context, Session *s, World *const worlds[], int count
                      .count = count,
                      .cold = cold,
                      .frame = frame,
+                     .characters = edits,
                      .members = members,
                      .tick = frame->tick};
     session_clear_output(&a->state);

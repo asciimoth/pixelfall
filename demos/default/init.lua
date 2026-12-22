@@ -23,10 +23,25 @@ function game.on_world(seed)
   require("assets.flash")(game.seed_word(art, 1))
 
   local layout = require("map.layout")
-  local spawn_y = layout.surface + 118
-  game.world_layout({
-    {306, spawn_y}, {334, spawn_y}, {320, spawn_y}, {292, spawn_y}, {348, spawn_y},
-  }, {0, 0, 832, 896}, {192, layout.surface, 448, 192})
+  game.world_layout({0, 0, 832, 896}, {192, layout.surface, 448, 192})
+
+  -- Place a character on first input. R takes it back to the tank.
+  local start_x = {303, 331, 317, 289, 345}
+  function game.on_tick()
+    for _, p in ipairs(game.players()) do
+      if p.input and (not p.x or p.input.op == "custom") then
+        local x, y = start_x[p.slot + 1], layout.surface + 113
+        -- Look above any new obstruction in the tank.
+        for top = y, y - 64, -1 do
+          if game.player_fits(x, top) then
+            game.place_player(p.slot, x, top)
+            break
+          end
+        end
+      end
+    end
+  end
+
   local props = require("props")
   require("tools").bind(props)
 

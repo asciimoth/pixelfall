@@ -3,6 +3,8 @@
 
 #include "texture.h"
 
+enum { PROP_MAX_WIDTH = 128, PROP_MAX_HEIGHT = 80 };
+
 // Immutable, validated at publication. Dimensions and pivot are in simulation
 // cells. The owner holds both source images through the last placement call.
 // A missing mask means a filled rectangle. A missing image means plain material.

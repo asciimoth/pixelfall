@@ -223,6 +223,7 @@ static void teleport(World *w) {
 // arrival, even if that tile doesn't import a single material pixel.
 static void seam(World *w) {
     assert(sim_init_assets(w, ROOM_SEED, SLOW_CHUNKS, true, demo_textures()));
+    demo_place(w, 0);
     int x = 300, y = SURFACE_Y + 192, t = sim_tile(x, y);
     sim_write(w, x, y - 1, GRAIN);
     assert(rigid_open(w) && rigid_add(w, 270, y - 10, 8, 8, 2, 0));
@@ -290,7 +291,7 @@ static void slow(Session *s, Session *peer) {
     assert(!w->activity.wait[t] && w->cells[t][k] == GRAIN);
     assert(session_finish(file));
     rewind(file);
-    assert(session_header(peer, file, false));
+    assert(demo_replay(peer, file));
     bool done = false;
     while (!done)
         assert(session_load(peer, file, &done));

@@ -447,28 +447,9 @@ static int world_layout(lua_State *L) {
     Game *game = host(L);
     if (game->frozen || texture_layout(game->textures))
         return luaL_error(L, "world layout already set or frozen");
-    int centers = array_length(L, 1, PLAYERS);
-    if (centers != 1 && centers != PLAYERS)
-        return luaL_error(L, "expected one spawn center or one per player");
     WorldLayout layout;
-    layout.initial = start_area(L, 2);
-    layout.delayed = lua_isnoneornil(L, 3) ? layout.initial : start_area(L, 3);
-    for (int i = 0; i < PLAYERS; ++i) {
-        lua_rawgeti(L, 1, centers == 1 ? 1 : i + 1);
-        if (array_length(L, -1, 2) != 2)
-            return luaL_error(L, "expected spawn center {x, y}");
-        Origin center;
-        center.x = array_integer(L, 1, PLAYER_W / 2, ROOM_W - PLAYER_W / 2);
-        center.y = array_integer(L, 2, PLAYER_H / 2, ROOM_H - PLAYER_H / 2);
-        lua_pop(L, 1);
-        for (int j = 0; j < 2; ++j) {
-            StartArea a = j ? layout.delayed : layout.initial;
-            if (center.x - PLAYER_W / 2 < a.x || center.x + PLAYER_W / 2 > a.x + a.width ||
-                center.y - PLAYER_H / 2 < a.y || center.y + PLAYER_H / 2 > a.y + a.height)
-                return luaL_error(L, "spawn outside initial area");
-        }
-        layout.centers[i] = center;
-    }
+    layout.initial = start_area(L, 1);
+    layout.delayed = lua_isnoneornil(L, 2) ? layout.initial : start_area(L, 2);
     texture_set_layout(game->textures, &layout);
     return 0;
 }
@@ -650,8 +631,6 @@ bool game_assets_freeze(Game *game) {
     }
     const WorldLayout *layout = texture_layout(c);
     if (layout) {
-        for (int i = 0; i < PLAYERS; ++i)
-            hash = sim_mix(sim_mix(hash, layout->centers[i].x), layout->centers[i].y);
         for (int i = 0; i < 2; ++i) {
             StartArea a = i ? layout->delayed : layout->initial;
             hash = sim_mix(sim_mix(hash, a.x), a.y);

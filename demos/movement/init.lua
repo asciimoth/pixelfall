@@ -17,10 +17,18 @@ function game.on_event(e)
 
   keys[e.key] = true
   if e.key == "Space" then game.press {op = "jump"} end
-  if e.key == "R" then game.press {op = "return_to_spawn"} end
+  if e.key == "R" then game.press {op = "custom"} end
 end
 
--- Send held directions every tick. An empty sample spawns an idle player.
+function game.on_tick()
+  for _, p in ipairs(game.players()) do
+    if p.input and (not p.x or p.input.op == "custom") then
+      game.place_player(p.slot, 317, 571)
+    end
+  end
+end
+
+-- Send held directions every tick.
 function game.on_sample()
   if keys.A == keys.D then return {} end
   return {left = keys.A, right = keys.D}

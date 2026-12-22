@@ -73,8 +73,11 @@ int main(void) {
     uint8_t *baseline = malloc(CELLS), *delta = malloc(CELLS);
     if (!worlds || !baseline || !delta)
         return EXIT_FAILURE;
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < 2; ++i) {
         demo_world(&worlds[i], ROOM_SEED);
+        for (int slot = 0; slot < PLAYERS; ++slot)
+            demo_place(&worlds[i], slot);
+    }
     memcpy(baseline, worlds->cells, CELLS);
     size_t state = 0;
     double times[2][STEPS];

@@ -23,7 +23,7 @@ static void verify_replay(Session *host, FILE *file) {
     World *w = &host->world;
     assert(session_finish(file));
     rewind(file);
-    assert(session_header(replay, file, false));
+    assert(demo_replay(replay, file));
     bool done = false;
     while (!done)
         assert(session_load(replay, file, &done));
@@ -194,7 +194,7 @@ static void grab_players(Session *host, TestStream *peer) {
     v = step(host, peer, file, (Input){drag.x + 80, drag.y, TOSS, 1, 3, 0});
     assert(!rigid_holding(v->grips[0]) && v->grips[1].player == 1);
     assert(v->players[1].vx > speed);
-    v = step(host, peer, file, (Input){.op = RETURN_TO_SPAWN, .radius = 1, .action = 4});
+    v = step(host, peer, file, (Input){.op = CUSTOM, .radius = 1, .action = 4});
     assert(!rigid_holding(v->grips[1]));
     verify_replay(host, file);
 }
@@ -480,7 +480,7 @@ static void background(Session *host, TestStream *peer) {
 static void growth(Session *host, TestStream *peer) {
     FILE *file = tmpfile();
     // Use the bare terrain so the world-wide brush cannot add map props to the ID test.
-    assert(session_init_assets(host, ROOM_SEED, false, RESIDENT, true, demo_textures()));
+    assert(demo_room(host, ROOM_SEED, false, RESIDENT, true));
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;

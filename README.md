@@ -167,11 +167,14 @@ game can run without tools, a player character or even an Escape binding. The
 
 Use [gameplay callbacks](LUA.md#gameplay-callbacks) to inspect loaded chunks,
 control players and respond to lobby changes. Hosts can
-[request terrain](LUA.md#requesting-chunks), exchange
-[messages with the generator](LUA.md#map-worker-messages), schedule
-[tick timers](LUA.md#tick-timers), place and cut materials and props, and apply
-forces to props. Joining clients can inspect confirmed views, submit local
-inputs and [exchange events with the host](LUA.md#client-and-host-messages). Use
+[request terrain](LUA.md#requesting-chunks) before anyone enters the world,
+check for obstacles and
+[place, move or remove characters](LUA.md#placing-and-removing-characters). They
+can also exchange [messages with the generator](LUA.md#map-worker-messages),
+schedule [tick timers](LUA.md#tick-timers), place and cut materials and props,
+and apply forces to props. Joining clients can inspect confirmed views, submit
+local inputs and
+[exchange events with the host](LUA.md#client-and-host-messages). Use
 [public state](LUA.md#public-state) for values that late joiners need. Scripts
 can [encode and decode data](LUA.md#data-serialization) as JSON or compact
 binary CBOR on the host, client and map worker.
@@ -194,7 +197,9 @@ walk across it.
 Your character stays upright and can move through other players. Walk into a
 loose prop to push it. Moving props can push you back, even while you fly.
 
-Press **R** to return to your starting spot in the western tank.
+Press **R** to return to the western tank. The
+[demo script](demos/default/init.lua) looks up to 64 cells above your starting
+spot for room if it is blocked.
 
 To travel east, jump out of the starting tank onto its right rim. Jump across
 the stone ledge to the next tank and follow the descending steps to the bridge.
@@ -536,10 +541,10 @@ scripted beam and region traces enable per-tick state hashes.
 recording**, including the map generator and all required modules. Keep that
 version of the game alongside the recording. Playback loads the Lua files from
 the game directory, selects the recorded scene and reproduces chunk arrival
-times. Playback is read-only. The camera follows the first active player,
-including in games recorded by a headless host. **F3** toggles the metrics and
-**Esc** exits. Replay stops at the first mismatch. Add `--headless` to check a
-replay at full speed without a display.
+times. Playback is read-only. The camera follows the first character with input.
+If nobody sends input, it follows the first character in slot order. **F3**
+toggles the metrics and **Esc** exits. Replay stops at the first mismatch. Add
+`--headless` to check a replay at full speed without a display.
 
 ```sh
 build/pixelfall demos/default --replay build/game.pfr

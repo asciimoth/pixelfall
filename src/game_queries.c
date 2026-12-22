@@ -3,6 +3,7 @@
 #include "game_assets.h"
 #include "game_helpers.h"
 #include "game_input.h"
+#include "map.h"
 #include "regions.h"
 
 #include <lauxlib.h>
@@ -70,6 +71,39 @@ static int input(lua_State *L) {
             return luaL_error(L, "client controls unavailable or queue full");
     } else
         c->frame->slots[slot] = in;
+    return 0;
+}
+
+static Origin character_position(lua_State *L, const GameContext *c, int index) {
+    if (!c->session)
+        luaL_error(L, "expected a host gameplay callback");
+    bool endless = c->session->frontier != NULL;
+    int min = endless ? INT32_MIN : 0;
+    int x =
+        game_play_integer(L, index, min, endless ? INT32_MAX - PLAYER_W + 1 : ROOM_W - PLAYER_W);
+    int y = game_play_integer(L, index + 1, min,
+                              endless ? INT32_MAX - PLAYER_H + 1 : ROOM_H - PLAYER_H);
+    return (Origin){x, y};
+}
+
+static CharacterEdit *character_edit(lua_State *L, GameContext *c) {
+    int slot = game_play_integer(L, 1, 0, PLAYERS - 1);
+    if (!c->session || !(c->members & (1u << slot)))
+        luaL_error(L, "expected an available host player slot");
+    return &c->characters[slot];
+}
+
+static int place_player(lua_State *L) {
+    GameContext *c = game_play_context(L);
+    CharacterEdit *edit = character_edit(L, c);
+    edit->position = character_position(L, c, 2);
+    edit->place = true;
+    return 0;
+}
+
+static int remove_player(lua_State *L) {
+    GameContext *c = game_play_context(L);
+    *character_edit(L, c) = (CharacterEdit){.remove = true};
     return 0;
 }
 
@@ -191,11 +225,8 @@ static ChunkStatus read_chunk(const GameContext *c, Origin o, const uint8_t **ce
     }
     for (int i = 0; i < c->count; ++i) {
         const World *w = c->worlds[i];
-        int x = o.x / TILE - w->origin.x / TILE, y = o.y / TILE - w->origin.y / TILE;
-        if ((unsigned)x >= COLS || (unsigned)y >= ROWS)
-            continue;
-        int t = y * COLS + x;
-        if (sim_marked(&w->excluded, t))
+        int t = map_local_tile(w, o.x / TILE, o.y / TILE);
+        if (t < 0)
             continue;
         if (w->activity.wait[t])
             return w->activity.wait[t] == COLD ? CHUNK_MISSING : CHUNK_PENDING;
@@ -208,6 +239,76 @@ static ChunkStatus read_chunk(const GameContext *c, Origin o, const uint8_t **ce
 static Origin chunk_origin(int x, int y) {
     Position tile = regions_tile(x, y);
     return (Origin){tile.x * TILE, tile.y * TILE};
+}
+
+static const MapProps *pending_props(const GameContext *c, int col, int row) {
+    for (int i = 0; i < c->count; ++i) {
+        const World *w = c->worlds[i];
+        int t = map_local_tile(w, col, row);
+        if (t >= 0)
+            return w->pending_props[t];
+    }
+    return frontier_pending_props(c->session, col, row);
+}
+
+static bool props_block(const GameContext *c, Origin position, Position first, Position last) {
+    for (int i = 0; i < c->count; ++i) {
+        const World *w = c->worlds[i];
+        if (!w->rigid)
+            continue;
+        int64_t left = (int64_t)position.x - w->origin.x;
+        int64_t top = (int64_t)position.y - w->origin.y;
+        for (int y = 0; y < PLAYER_H; ++y)
+            for (int x = 0; x < PLAYER_W; ++x)
+                if ((uint64_t)(left + x) < ROOM_W && (uint64_t)(top + y) < ROOM_H &&
+                    rigid_foreground_at(w, left + x, top + y))
+                    return true;
+    }
+    if (c->cold && rigid_frozen_blocks(c->cold, position))
+        return true;
+
+    // A spanning prop lives in its pivot tile. The pivot is centered
+    // horizontally and can be as low as the last row of the prop.
+    enum {
+        SIDE = (PROP_MAX_WIDTH / 2 + TILE - 1) / TILE,
+        ABOVE = (PROP_MAX_HEIGHT / 2 + TILE - 1) / TILE,
+        BELOW = (PROP_MAX_HEIGHT - 1 + TILE - 1) / TILE
+    };
+    for (int row = first.y - ABOVE; row <= last.y + BELOW; ++row)
+        for (int col = first.x - SIDE; col <= last.x + SIDE; ++col) {
+            const MapProps *props = pending_props(c, col, row);
+            if (props && rigid_pending_blocks(props, position.x - (int64_t)col * TILE,
+                                              position.y - (int64_t)row * TILE, c->cold != NULL))
+                return true;
+        }
+    return false;
+}
+
+static int player_fits(lua_State *L) {
+    const GameContext *c = game_play_context(L);
+    Origin position = character_position(L, c, 1);
+    Position first = regions_tile(position.x, position.y);
+    Position last = regions_tile(position.x + (PLAYER_W - 1), position.y + (PLAYER_H - 1));
+    bool clear = true;
+    for (int row = first.y; row <= last.y; ++row)
+        for (int col = first.x; col <= last.x; ++col) {
+            Origin o = {col * TILE, row * TILE};
+            const uint8_t *cells;
+            uint8_t uniform = 0;
+            if (read_chunk(c, o, &cells, &uniform) != CHUNK_READY) {
+                lua_pushnil(L);
+                return 1;
+            }
+            int left = position.x - o.x, top = position.y - o.y;
+            for (int y = top < 0 ? 0 : top; y < top + PLAYER_H && y < TILE; ++y)
+                for (int x = left < 0 ? 0 : left; x < left + PLAYER_W && x < TILE; ++x) {
+                    uint8_t cell = cells ? cells[sim_index(x, y)] : uniform;
+                    if (sim_blocks_player(cell))
+                        clear = false;
+                }
+        }
+    lua_pushboolean(L, clear && !props_block(c, position, first, last));
+    return 1;
 }
 
 static int terrain(lua_State *L, bool single) {
@@ -365,6 +466,9 @@ void game_play_queries(lua_State *L, Game *game) {
                                          {"player", player},
                                          {"players", players},
                                          {"input", input},
+                                         {"place_player", place_player},
+                                         {"remove_player", remove_player},
+                                         {"player_fits", player_fits},
                                          {"cell", cell},
                                          {"chunk", chunk},
                                          {"chunks", chunks},

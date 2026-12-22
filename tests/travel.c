@@ -108,7 +108,7 @@ int main(void) {
     assert(!stream_contains(v->state.cached, 3060 / TILE, (SURFACE_Y + 350) / TILE));
     assert(session_finish(file));
     rewind(file);
-    assert(session_header(peer, file, false));
+    assert(demo_replay(peer, file));
     bool done = false;
     while (!done)
         assert(session_load(peer, file, &done));

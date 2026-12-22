@@ -44,7 +44,7 @@ typedef enum {
     PAINT,
     PAINT_END,
     POUR_BLOOD,
-    RETURN_TO_SPAWN,
+    CUSTOM, // A numbered press interpreted by the host script.
     SHOOT_ARROW,
     SHOOT_FIRE_ARROW,
     DESPAWN, // Host-only frame event. All other input fields must be zero.

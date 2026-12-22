@@ -441,6 +441,7 @@ for i=1,2 do
     game.bind_placement(199+i, p, true)
 end
 require("hud")
+function game.on_start() game.place_player(0, 317, 571) end
 LUA
 cat >build/scroll/terrain.lua <<'LUA'
 -- Keep the suit at its spawn point until flight starts.

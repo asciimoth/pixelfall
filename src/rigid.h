@@ -237,8 +237,13 @@ typedef struct {
         int local, x, y;
     } player_grips[PLAYERS];
 } RigidStore;
-// Iterate suspended prop poses relative to their saved origins, without waking them.
 typedef void (*RigidVisit)(void *context, Origin origin, const PieceInfo *piece);
+// Check foreground masks against the character rectangle in world cells.
+bool rigid_frozen_blocks(const RigidStore *store, Origin position);
+// Pending foreground props reserve their full bounds. x and y are relative
+// to the anchor tile and may lie just outside it.
+bool rigid_pending_blocks(const MapProps *props, int x, int y, bool endless);
+// Iterate suspended prop poses relative to their saved origins, without waking them.
 void rigid_frozen(const RigidStore *store, RigidVisit visit, void *context);
 bool rigid_unload(World *world, RigidStore *store);
 bool rigid_reload(World *world, RigidStore *store);

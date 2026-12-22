@@ -60,6 +60,8 @@ int main(void) {
     assert(reference);
     assert(demo_room(reference, ROOM_SEED, false, ON_DEMAND, true));
     assert(session_beam(reference));
+    demo_place(&reference->world, 0);
+    demo_place(&reference->world, 1);
     int units = mass(w), first = 0, gate = 0;
     unsigned ejected = 0, landed = 0, builds = 0;
     double build = 0, step = 0;
@@ -132,7 +134,7 @@ int main(void) {
     compare(host, peer);
     assert(session_finish(file));
     rewind(file);
-    assert(session_header(peer, file, false));
+    assert(demo_replay(peer, file));
     bool done;
     for (int t = 1; t <= TICKS; ++t) {
         assert(session_load(peer, file, &done) && !done);

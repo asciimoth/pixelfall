@@ -8,6 +8,10 @@ function game.on_start()
   end
 end
 
+function game.on_player_join(slot)
+  if game.lobby().role == "host" then game.place_player(slot, 317, 571) end
+end
+
 function game.on_sample()
   return {}
 end

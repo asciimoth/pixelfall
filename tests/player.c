@@ -294,6 +294,7 @@ static void uneven_prop(World *w) {
 static void water(World *w) {
     demo_world(w, ROOM_SEED);
     Player *p = &w->players[0];
+    demo_place(w, 0);
     const int surface = (SURFACE_Y + 67 - 4) * SUBCELL;
     for (int t = 1; t <= 60; ++t) {
         Frame f = {t, {{.radius = 1}}};
@@ -385,7 +386,7 @@ static void flight(Session *s) {
     free(link);
     assert(session_finish(file));
     rewind(file);
-    assert(session_header(s, file, false));
+    assert(demo_replay(s, file));
     bool done;
     for (int t = 1; t <= 90; ++t) {
         assert(session_load(s, file, &done) && !done);

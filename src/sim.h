@@ -90,6 +90,11 @@ static inline bool sim_is_solid(uint8_t c) {
     return c == ROCK || c == WOOD;
 }
 
+// Terrain that obstructs a character, including loose sand.
+static inline bool sim_blocks_player(uint8_t c) {
+    return sim_is_solid(c) || c == GRAIN;
+}
+
 static inline bool sim_is_water(uint8_t c) {
     return sim_physics(c) == WATER;
 }
@@ -179,6 +184,7 @@ typedef struct {
     bool edits_started;         // Host commands can precede the ordinary step.
     Transfers transfers;        // this tick, excluding movement and timer decrements
     Player players[PLAYERS];
+    unsigned placed; // Activate newly placed characters even without a control sample.
     GameSeeds seeds;
     // Optional game catalog. Bind before starting the worker.
     // Borrow through sim_close. Only the simulation thread reads the catalog.
@@ -286,10 +292,9 @@ uint64_t sim_fingerprint(void);
 // Rebuild derived grid state after moving a tile-aligned simulation window.
 // The caller has already restored materials, art and activity, with no solver attached.
 void sim_rebuild(World *world);
-// World cell at the center of a slot's starting pose in the shared map.
-Origin sim_spawn_center(const TextureCatalog *textures, int slot);
-// Spawn a participating slot at its original world position.
-void sim_spawn(World *world, int slot, bool station);
+// Install a new or relocated character after removing its old solver body.
+// The entire footprint at this world-space top left must fit the owning grid.
+void sim_place_player(World *w, int slot, Player player, Origin position);
 // Remove an avatar and its grips before processing this tick's inputs.
 void sim_despawn(World *w, int slot);
 // Load a guarded starting area from the separate room map, or the full terrain
@@ -334,12 +339,12 @@ void sim_include_view(Footprint *area, const Player *player, uint8_t controls, i
 // from the given local cell? Direct picking always requires an in-bounds cell.
 bool sim_brush_reaches(Operation op, int64_t x, int64_t y);
 // Step one endless grid. Neighboring views can wake tiles and send edits
-// across a cut, but only owning slots spawn avatars.
+// across a cut. Only the owning grid handles character actions.
 // The caller enforces the shared temporary prop limit after all grids step.
 bool sim_step_window(World *world, const Frame *frame, unsigned slots, const Footprint *neighbors);
 
 // Step the first STATION_W cells of each row. Each external bit identifies an edit
-// from outside this page. Do not spawn a second avatar for that slot.
+// from outside this page.
 // The caller enforces the shared temporary prop limit after all stations step.
 bool sim_step_station(World *w, const Frame *frame, bool full_scan, unsigned external);
 

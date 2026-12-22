@@ -34,6 +34,8 @@ struct MapChunk {
 bool map_start(World *world, bool station);
 bool map_resume(World *world);
 void map_close(World *world);
+// Local index for a signed world tile, or -1 outside this grid's ownership.
+int map_local_tile(const World *w, int col, int row);
 // Queue cold tiles without repeating outstanding requests or activating the halo.
 void map_request(World *world, const TileSet *active, TileSet forecast);
 // Queue an aligned chunk if a grid owns it. True includes loaded or pending chunks.

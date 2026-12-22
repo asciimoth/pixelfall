@@ -167,12 +167,20 @@ const Snapshot *session_view(const Session *s, uint64_t estimate) {
 }
 
 int session_focus(const Snapshot *view, int slot) {
-    // A recording from a headless host can have only remote players.
-    if (slot == -1)
-        for (slot = 0; slot < PLAYERS; ++slot)
-            if (view->frame.slots[slot].radius && view->players[slot].spawned)
-                break;
-    return slot;
+    if (slot != -1)
+        return slot;
+    // Prefer a player with live controls. Lua can also place characters
+    // in a recording without any input samples.
+    int first = PLAYERS;
+    for (int i = 0; i < PLAYERS; ++i) {
+        if (!view->players[i].spawned)
+            continue;
+        if (view->frame.slots[i].radius)
+            return i;
+        if (first == PLAYERS)
+            first = i;
+    }
+    return first;
 }
 
 Camera session_camera(const Snapshot *view, int slot) {
@@ -187,10 +195,10 @@ Camera session_follow(const Player *p) {
                     p->y / SUBCELL + PLAYER_H / 2 - VIEW_H / 2};
 }
 
-MapPlayers session_local_players(const Frame *frame, const Player players[PLAYERS], Camera chart) {
+MapPlayers session_local_players(const Player players[PLAYERS], Camera chart) {
     MapPlayers map = {0};
     for (int i = 0; i < PLAYERS; ++i) {
-        if (!frame->slots[i].radius || !players[i].spawned)
+        if (!players[i].spawned)
             continue;
         map.slots |= 1u << i;
         map.centers[i] = (Origin){players[i].x / SUBCELL + PLAYER_W / 2 - chart.left,
@@ -200,12 +208,12 @@ MapPlayers session_local_players(const Frame *frame, const Player players[PLAYER
 }
 
 void session_add_neighbor(Snapshot *host, const Snapshot *v) {
-    MapPlayers map = session_local_players(&v->frame, v->players, (Camera){0});
+    MapPlayers map = session_local_players(v->players, (Camera){0});
     host->neighbors[host->neighbor_count++] = (MapLayer){v->origin, map};
 }
 
 MapPlayers session_map_players(const Snapshot *v, Camera chart) {
-    MapPlayers map = session_local_players(&v->frame, v->players, chart);
+    MapPlayers map = session_local_players(v->players, chart);
     for (int i = 0; i < v->neighbor_count; ++i) {
         const MapLayer *layer = &v->neighbors[i];
         int64_t dx = (int64_t)layer->origin.x - v->origin.x - chart.left;
@@ -280,8 +288,18 @@ static bool advance(Session *s, Frame *frame, uint64_t map_tick, bool poll) {
     if (s->frontier)
         return frontier_step(s, frame, map_tick, poll);
     World *world = &s->world;
-    if (s->script && !s->script(s->script_context, s, &world, 1, NULL, frame))
+    CharacterEdit edits[PLAYERS] = {0};
+    if (s->script && !s->script(s->script_context, s, &world, 1, NULL, frame, edits))
         return false;
+    for (int i = 0; i < PLAYERS; ++i) {
+        CharacterEdit edit = edits[i];
+        if (!edit.place && (!edit.remove || !world->players[i].spawned))
+            continue;
+        Player player = edit.remove ? (Player){0} : world->players[i];
+        sim_despawn(world, i);
+        if (edit.place)
+            sim_place_player(world, i, player, edit.position);
+    }
     return sim_step(world, frame, false);
 }
 

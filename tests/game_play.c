@@ -106,6 +106,9 @@ static void host(bool signed_world) {
             rewind(file);
         } else
             assert(session_load(s, file, &done) && done);
+        assert(s->world.players[0].spawned && !s->world.players[0].flying);
+        assert(s->world.players[0].x == (310 - s->world.origin.x) * SUBCELL);
+        assert(!s->world.players[1].spawned);
         assert(!s->script_state->timers.count);
         assert(game_play_stop(&game) && game_play_stop(&game));
         check(&game, "assert(history()=='start,+0,+1,one,1,repeat2,two,2,3,repeat4,4,-1,five,5,+1,"
@@ -164,6 +167,10 @@ static void prefetch(bool signed_world) {
                      "function game.on_start()\n"
                      " assert(not pcall(game.chunk_request, 2147483648, 0))\n"
                      " assert(not pcall(game.chunk_request, 0, -0.5))\n"
+                     " assert(game.player_fits(958,63) == nil)\n"
+                     " assert(pcall(game.player_fits,-65,-1) == signed_world)\n"
+                     " assert(pcall(game.place_player,0,-65,-1) == signed_world)\n"
+                     " game.remove_player(0)\n"
                      " assert(game.chunk_request(0, 0) and not game.chunk(959, 63))\n"
                      " for i=1,257 do assert(game.chunk_request(959, 63)) end\n"
                      " assert(game.chunk_request(-65, -1) == signed_world)\n"
@@ -179,11 +186,17 @@ static void prefetch(bool signed_world) {
                      "  end\n"
                      "  assert(game.chunk_request(958, 63))\n"
                      " elseif t=='3' then\n"
+                     "  assert(game.player_fits(958,63) == false and game.player_fits(958,50))\n"
                      "  assert(game.cell(959, 63)=='wood' and game.cell(960, 64)=='wood')\n"
+                     "  assert(game.player_fits(960,90)) -- background prop\n"
                      "  if signed_world then\n"
                      "   local b,x,y=game.chunk(-65, -1)\n"
                      "   assert(b:byte(4096)==2 and x==-128 and y==-64)\n"
                      "   assert(game.cell(-64, 0)=='wood' and game.chunk_request(-64, 0))\n"
+                     "   assert(game.player_fits(-66,-2)==false and game.player_fits(-66,-20))\n"
+                     "   assert(game.player_fits(-64,25)) -- sleeping background prop\n"
+                     "   assert(game.player_fits(2147483642,-2147483648))\n"
+                     "   game.place_player(0,-66,-20)\n"
                      "   assert(game.cell(2147483647, -2147483648)=='air')\n"
                      "   local n=0; for _,o in ipairs(game.chunks()) do\n"
                      "    if o.x==-128 and o.y==-64 then n=n+1 end end; assert(n==1)\n"
@@ -203,6 +216,9 @@ static void prefetch(bool signed_world) {
             else
                 assert(session_record(s, file));
         }
+        assert(s->world.players[0].spawned == signed_world);
+        if (signed_world)
+            assert(s->world.origin.x + s->world.players[0].x / SUBCELL == -66);
         if (replay)
             assert(session_load(s, file, &done) && done);
         else {
@@ -216,71 +232,160 @@ static void prefetch(bool signed_world) {
     free(s);
 }
 
+static Session *open_game(Game *game, bool signed_world, bool headless) {
+    assert(game_start_world(game, ROOM_SEED));
+    Session *s = calloc(1, sizeof *s);
+    assert(s && session_init_assets(s, ROOM_SEED, headless, ON_DEMAND, true, game->textures));
+    if (signed_world)
+        assert(frontier_open(s));
+    game_play_attach(game, s);
+    return s;
+}
+
+static void close_game(Game *game, Session *s) {
+    session_close(s);
+    game_close(game);
+    free(s);
+}
+
+// The destination can be at either end of the signed map even when the
+// previous grid is at the opposite end and neither area has loaded yet.
+static void limits(void) {
+    Game game = {0};
+    assert(game_load("tests/assets", GAME_HOST, &game));
+    check(&game, "local low,high = -2147483648,2147483647\n"
+                 "function game.on_tick(t)\n"
+                 "  local p = game.player(0)\n"
+                 "  if t=='1' then\n"
+                 "    game.place_player(0,low,low)\n"
+                 "  elseif t=='2' then\n"
+                 "    assert(p.x==low and p.y==low)\n"
+                 "    game.place_player(0,high-5,high-9)\n"
+                 "    assert(not pcall(game.place_player,0,high-4,high-9))\n"
+                 "  elseif t=='3' then\n"
+                 "    assert(p.x==high-5 and p.y==high-9)\n"
+                 "    game.remove_player(0)\n"
+                 "  end\n"
+                 "end");
+    Session *s = open_game(&game, true, false);
+    for (int i = 0; i < 3; ++i)
+        assert(session_seal(s));
+    assert(!s->world.players[0].spawned);
+    close_game(&game, s);
+}
+
+// A cursor can manipulate props before a character exists. Removing an absent
+// character and sending a custom tap must both leave a live drag intact.
+static void cursor_only(bool signed_world) {
+    Game game = {0};
+    assert(game_load("tests/assets", GAME_HOST, &game));
+    check(&game, "local block = game.prop{width=8,height=8}\n"
+                 "function game.on_tick(t)\n"
+                 "  local p = game.player(0)\n"
+                 "  assert(not p.x)\n"
+                 "  if t=='1' then game.spawn(block,150,450)\n"
+                 "  elseif t=='3' then game.remove_player(0)\n"
+                 "  elseif t=='4' then assert(p.input.op=='custom' and p.input.tap)\n"
+                 "  elseif t=='5' then assert(p.input.op=='drag') end\n"
+                 "end");
+    Session *s = open_game(&game, signed_world, false);
+    assert(session_input(s, 0, (Input){150, 450, IDLE, 1, 0, 0}) && session_seal(s));
+    const Snapshot *v = session_view(s, UINT64_MAX);
+    assert(!v->players[0].spawned && v->frame.slots[0].radius);
+    assert(v->frame.slots[0].x == 150 && v->frame.slots[0].y == 450);
+    assert(session_input(s, 0, (Input){150, 450, GRAB, 1, 1, 0}) && session_seal(s));
+    assert(rigid_grip(&s->world, 0).id);
+    assert(session_input(s, 0, (Input){160, 450, DRAG, 1, 0, 0}) && session_seal(s));
+    assert(rigid_grip(&s->world, 0).id);
+    Input tap = {.op = CUSTOM, .radius = 1, .action = 2};
+    if (signed_world)
+        tap.x = -10000; // A custom action is independent of the cursor's grid.
+    assert(session_input(s, 0, tap));
+    assert(session_seal(s) && session_seal(s));
+    assert(!s->world.players[0].spawned && rigid_grip(&s->world, 0).id);
+    close_game(&game, s);
+}
+
+// A generated piece reserves space before the solver installs its pixels.
+static void pending(void) {
+    Game game = {0};
+    assert(game_load("tests/generator/assets", GAME_HOST, &game));
+    check(&game, "function game.on_start()\n"
+                 "  assert(game.cell(8,20)=='air' and game.player_fits(8,20)==false)\n"
+                 "  assert(game.player_fits(12,20))\n"
+                 "  assert(game.chunk_request(896,0) and game.chunk_request(960,0))\n"
+                 "  game.place_player(0,5000,500)\n"
+                 "end\n"
+                 "function game.on_tick(t)\n"
+                 "  if t=='2' then game.remove_player(0) end\n"
+                 "  if t=='3' then\n"
+                 "    assert(not game.player(0).x and game.cell(960,16)=='air')\n"
+                 "    assert(game.player_fits(960,16)==false and game.player_fits(961,16))\n"
+                 "  end\n"
+                 "end");
+    Session *s = open_game(&game, true, true);
+    assert(s->world.pending_props[0] && session_seal(s));
+    // The icicle is anchored in the neighboring tile at x=959. Both
+    // tiles arrive in sleeping storage after the character has left.
+    assert(s->world.origin.x > 960 && session_seal(s) && session_seal(s));
+    close_game(&game, s);
+}
+
 // Move a loaded grid far enough that its starting columns and a prop sleep.
 static void sleeping(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
     check(&game, "local block=game.prop{width=6,height=6}; local id; function game.on_tick(t) "
                  "if t=='1' then id=game.spawn(block,110,400);game.spawn_material('rock',100,400); "
-                 "assert(game.chunk_request(4000,400)) "
+                 "assert(game.chunk_request(4000,400)) game.place_player(0,317,571) "
+                 "elseif t=='2' then game.place_player(0,3180,500) "
                  "elseif t=='3' then "
                  "local p=game.props()[1];assert(p.frozen and not p.ref and p.instance==id); "
+                 "assert(game.player_fits(110,400)==false and game.player_fits(120,400)) "
                  "assert(game.cell(100,400)=='rock' and game.cell(10,10)=='air'); "
                  "local found=0; for _,o in ipairs(game.chunks()) do "
                  "if o.x==64 and o.y==384 then found=found+1 end end;assert(found==1); "
                  "assert(#game.chunk(10,10)==4096 and game.cell(4000,400)=='air');game.destroy(id) "
                  "elseif t=='4' then assert(#game.props()==0) end end");
-    assert(game_start_world(&game, ROOM_SEED));
-    Session *s = calloc(1, sizeof *s);
-    assert(s && session_init_assets(s, ROOM_SEED, true, ON_DEMAND, true, game.textures));
-    assert(frontier_open(s));
-    game_play_attach(&game, s);
+    Session *s = open_game(&game, true, true);
     assert(session_input(s, 0, (Input){.radius = 1}) && session_seal(s));
-    s->world.players[0] =
-        (Player){.spawned = true, .flying = true, .x = (ROOM_W - 20) * SUBCELL, .y = 500 * SUBCELL};
     assert(session_seal(s) && s->world.origin.x > 128);
     assert(session_seal(s) && session_seal(s));
-    session_close(s);
-    game_close(&game);
-    free(s);
+    close_game(&game, s);
 }
 
 // Both slots start in one world, then their spawn coordinates split the solvers.
 static void split(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
-    check(&game, "local a={300,500};game.world_layout({a,{3000,500},a,a,a},{0,384,3200,256})\n"
-                 "local block=game.prop{width=6,height=6}\n"
-                 "function game.on_start() game.input(0,{});game.input(1,{}) end\n"
-                 "function game.on_tick(t)\n"
-                 " if t=='2' then\n"
-                 "  assert(game.player(0).x==297 and game.player(1).x==2997)\n"
-                 "  game.spawn_material('rock',200,450);game.spawn_material('wood',2900,450)\n"
-                 "  game.spawn(block,220,450);game.spawn(block,2920,450)\n"
-                 " elseif t=='3' then\n"
-                 "  assert(game.cell(200,450)=='rock' and game.cell(2900,450)=='wood')\n"
-                 "  local seen={}; for _,o in ipairs(game.chunks()) do\n"
-                 "   local k=o.x..','..o.y;assert(not seen[k]);seen[k]=true\n"
-                 "  end\n"
-                 "  local p=game.props(); assert(#p==2 and p[1].x<300 and p[2].x>2900)\n"
-                 "  game.apply_force(p[2].ref,10,0)\n"
-                 " elseif t=='4' then\n"
-                 "  local p=game.props(); assert(p[1].vx==0 and p[2].vx>0)\n"
-                 " end\n"
-                 "end");
-    assert(game_start_world(&game, ROOM_SEED));
-    Session *s = calloc(1, sizeof *s);
-    assert(s && session_init_assets(s, ROOM_SEED, true, ON_DEMAND, true, game.textures));
-    assert(frontier_open(s));
-    game_play_attach(&game, s);
+    check(
+        &game,
+        "game.world_layout({0,384,3200,256})\n"
+        "local block=game.prop{width=6,height=6}\n"
+        "function game.on_start() game.place_player(0,297,495);game.place_player(1,2997,495) end\n"
+        "function game.on_tick(t)\n"
+        " if t=='2' then\n"
+        "  assert(game.player(0).x==297 and game.player(1).x==2997)\n"
+        "  game.spawn_material('rock',200,450);game.spawn_material('wood',2900,450)\n"
+        "  game.spawn(block,220,450);game.spawn(block,2920,450)\n"
+        " elseif t=='3' then\n"
+        "  assert(game.cell(200,450)=='rock' and game.cell(2900,450)=='wood')\n"
+        "  local seen={}; for _,o in ipairs(game.chunks()) do\n"
+        "   local k=o.x..','..o.y;assert(not seen[k]);seen[k]=true\n"
+        "  end\n"
+        "  local p=game.props(); assert(#p==2 and p[1].x<300 and p[2].x>2900)\n"
+        "  game.apply_force(p[2].ref,10,0)\n"
+        " elseif t=='4' then\n"
+        "  local p=game.props(); assert(p[1].vx==0 and p[2].vx>0)\n"
+        " end\n"
+        "end");
+    Session *s = open_game(&game, true, true);
     assert(session_input(s, 1, (Input){.radius = 1}));
     for (int i = 0; i < 4; ++i) {
         assert(session_seal(s));
         assert(frontier_world(s, 0) != frontier_world(s, 1));
     }
-    session_close(s);
-    game_close(&game);
-    free(s);
+    close_game(&game, s);
 }
 
 // A drained scheduler can be restored without closures. Old IDs must stay
@@ -340,7 +445,8 @@ static void timers(void) {
     assert(game_load("tests/assets", GAME_HOST, &game));
     check(&game, "assert(not pcall(game.after,1,error)); function game.on_start() "
                  "game.every(5,function(id,tick) game.state(game.state()..tick) end) "
-                 "game.after(30,function() game.spawn_material('rock',100,100); "
+                 "game.after(30,function() game.place_player(0,90,110); "
+                 "game.spawn_material('rock',100,100); "
                  "assert(game.chunk_request(1600,100)); error('test') end) end");
     assert(game_start_world(&game, ROOM_SEED));
     Session *s = calloc(1, sizeof *s);
@@ -348,7 +454,7 @@ static void timers(void) {
     game_play_attach(&game, s);
     for (int i = 1; i < 30; ++i)
         assert(session_seal(s));
-    assert(!session_seal(s) && s->verified == 29 &&
+    assert(!session_seal(s) && s->verified == 29 && !s->world.players[0].spawned &&
            s->world.cells[sim_tile(100, 100)][sim_index(100, 100)] == AIR &&
            s->world.activity.wait[sim_tile(1600, 100)] == COLD);
     assert(s->script_state->size == 9 && !memcmp(s->script_state->bytes, "510152025", 9));
@@ -360,6 +466,10 @@ static void timers(void) {
 int main(void) {
     checkpoint();
     timers();
+    limits();
+    cursor_only(false);
+    cursor_only(true);
+    pending();
     sleeping();
     split();
     client();

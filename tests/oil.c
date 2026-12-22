@@ -65,6 +65,7 @@ int main(void) {
     CELL(w, 72, 64) = ROCK;
     CELL(w, 59, 64) = EMBER;
     assert(sim_restore(w, 1, 0));
+    assert(rigid_open(w));
     Frame light = {1, {{62, 63, IGNITE, 1, 0, 0}}};
     assert(sim_step(w, &light, false));
     assert(CELL(w, 60, 64) == FUSE && CELL(w, 62, 64) == FUSE);

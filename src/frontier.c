@@ -91,6 +91,15 @@ ChunkStatus frontier_chunk(const Session *s, Origin origin, const uint8_t **cell
     return CHUNK_READY;
 }
 
+const MapProps *frontier_pending_props(const Session *s, int col, int row) {
+    if (!s->frontier)
+        return NULL;
+    const Chunk *c = *lookup(s->frontier, col, row);
+    if (!c)
+        return NULL;
+    return c->arrival ? c->arrival->props : c->pending_props;
+}
+
 static bool sleep_arrival(void *context, MapChunk *chunk) {
     Frontier *f = context;
     int col = chunk->origin.x / TILE, row = chunk->origin.y / TILE;
@@ -343,7 +352,7 @@ static Input local_input(Input in, Origin origin, bool external) {
     in.x = in.y = 0;
     in.controls = (in.controls & MOVEMENT) | HIDE_CURSOR;
     if (in.op != TOGGLE_FLIGHT && in.op != KICK && in.op != DIG && in.op != JUMP &&
-        in.op != RETURN_TO_SPAWN) {
+        in.op != CUSTOM) {
         in.op = IDLE;
         in.action = 0;
     }
@@ -358,7 +367,7 @@ static void release(GridWindow *grid) {
     *grid = (GridWindow){0};
 }
 
-static bool arrange(Session *s, const Frame *frame) {
+static bool arrange(Session *s, const Frame *frame, const CharacterEdit edits[PLAYERS]) {
     Frontier *f = s->frontier;
     Position positions[PLAYERS];
     Player players[PLAYERS];
@@ -374,27 +383,33 @@ static bool arrange(Session *s, const Frame *frame) {
         }
         World *w = frontier_world(s, i);
         Player p = w->players[i];
-        if (!p.spawned && !frame->slots[i].radius)
-            continue;
+        if (!edits[i].place) {
+            if (!p.spawned)
+                continue;
+            if (edits[i].remove) {
+                departed |= 1u << i;
+                continue;
+            }
+        }
         slots |= 1u << i;
         if (p.spawned)
             spawned |= 1u << i;
-        players[i] = p;
+        players[i] = edits[i].remove ? (Player){0} : p;
         origins[i] = w->origin;
-        previous[i] = w->previous[i];
+        previous[i] = edits[i].place ? (Input){0} : w->previous[i];
         if (previous[i].radius) {
             previous[i].x += w->origin.x;
             previous[i].y += w->origin.y;
         }
-        Origin center = sim_spawn_center(w->textures, i);
-        if (p.spawned && frame->slots[i].op != RETURN_TO_SPAWN)
-            center = (Origin){w->origin.x + p.x / SUBCELL + PLAYER_W / 2,
-                              w->origin.y + p.y / SUBCELL + PLAYER_H / 2};
-        positions[i] = regions_tile(center.x, center.y);
+        Origin pos = edits[i].place
+                         ? edits[i].position
+                         : (Origin){w->origin.x + p.x / SUBCELL, w->origin.y + p.y / SUBCELL};
+        positions[i] = regions_tile(pos.x + PLAYER_W / 2, pos.y + PLAYER_H / 2);
     }
     // Clear grips throughout the frontier before freezing any grids.
-    for (WorkSet leaving = departed; leaving;) {
-        int slot = work_pop(&leaving);
+    for (int slot = 0; slot < PLAYERS; ++slot) {
+        if (!(departed & (1u << slot)) && !edits[slot].place)
+            continue;
         for (int j = 0; j < f->count; ++j)
             sim_despawn(f->windows[j].world, slot);
     }
@@ -468,9 +483,8 @@ static bool arrange(Session *s, const Frame *frame) {
                 w->previous[i] = local_input(previous[i], w->origin, !owner);
             if (!owner)
                 continue;
-            if (!players[i].spawned || frame->slots[i].op == RETURN_TO_SPAWN) {
-                w->players[i] = players[i];
-                sim_spawn(w, i, false);
+            if (edits[i].place) {
+                sim_place_player(w, i, players[i], edits[i].position);
             } else if (move[j]) {
                 Player p = players[i];
                 p.x += (origins[i].x - w->origin.x) * SUBCELL;
@@ -526,12 +540,13 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
     World *worlds[PLAYERS];
     for (int i = 0; i < f->count; ++i)
         worlds[i] = f->windows[i].world;
-    if (s->script && !s->script(s->script_context, s, worlds, f->count, &f->store, frame))
+    CharacterEdit edits[PLAYERS] = {0};
+    if (s->script && !s->script(s->script_context, s, worlds, f->count, &f->store, frame, edits))
         return false;
     if (!map_submit(worlds, f->count, f->requests, f->request_count))
         return false;
     f->request_count = 0;
-    if (!arrange(s, frame))
+    if (!arrange(s, frame, edits))
         return false;
     for (int i = 0; i < f->count; ++i)
         worlds[i] = f->windows[i].world;
@@ -545,10 +560,12 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
     Footprint neighbors[PLAYERS] = {0};
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
-        if (!in.radius)
+        if (!in.radius && !edits[i].place)
             continue;
         const World *owner = frontier_world(s, i);
         const Player *p = &owner->players[i];
+        if (!p->spawned)
+            continue;
         for (int j = 0; j < f->count; ++j) {
             const World *w = f->windows[j].world;
             if (owner == w)
@@ -569,9 +586,9 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
         for (int i = 0; i < PLAYERS; ++i) {
             bool owner = grid->layout.slots & (1u << i);
             Input in = local_input(frame->slots[i], w->origin, !owner);
-            // A prop under the pointer can belong to a neighboring grid.
-            // Its solver also needs hotkeys that interrupt a drag for one tick.
-            if (in.op != DESPAWN && (owner || in.op != IDLE))
+            // Route actions to neighboring solvers too. An idle cursor needs
+            // only the slot's view, even when the slot has no character.
+            if (in.radius && (in.op != IDLE || window(s, i) == grid))
                 local.slots[i] = in;
         }
         if (!sim_step_window(w, &local, grid->layout.slots, &neighbors[j]))
@@ -611,15 +628,17 @@ static void share_view(Snapshot *v, TileSet *pending, const World *w, const Snap
         }
         Player p = other->players[i];
         Input in = other->frame.slots[i];
-        if (!(slots & (1u << i)) || !p.spawned || !in.radius)
+        if (!(slots & (1u << i)) || !p.spawned)
             continue;
         p.x += dx * SUBCELL;
         p.y += dy * SUBCELL;
         if (p.x < 0 || p.y < 0 || p.x > (ROOM_W - PLAYER_W) * SUBCELL ||
             p.y > (ROOM_H - PLAYER_H) * SUBCELL)
             continue;
-        in.x += other->origin.x;
-        in.y += other->origin.y;
+        if (in.radius) {
+            in.x += other->origin.x;
+            in.y += other->origin.y;
+        }
         v->players[i] = p;
         v->frame.slots[i] = local_input(in, v->origin, false);
         v->kicks[i] = other->kicks[i];

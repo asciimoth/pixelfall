@@ -28,7 +28,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 74;
+    uint64_t hash = 75;
     const unsigned config[] = {ROOM_W,         ROOM_H,
                                TILE,           HZ,
                                PLAYERS,        MAX_RADIUS,
@@ -181,6 +181,7 @@ bool sim_resume_assets(World *w, uint64_t seed, uint64_t tick, Activity activity
             return false;
     w->textures = textures;
     w->events = NULL;
+    w->placed = 0;
     w->edits_started = false;
     w->hash_state = true;
     w->endless = false;
@@ -488,23 +489,19 @@ static bool brush(World *w, Input previous, Input in) {
     return true;
 }
 
-Origin sim_spawn_center(const TextureCatalog *textures, int slot) {
-    const WorldLayout *layout = texture_layout(textures);
-    return layout ? layout->centers[slot] : (Origin){VIEW_W / 2, SURFACE_Y + VIEW_H / 2};
-}
-
-void sim_spawn(World *w, int slot, bool station) {
-    Player *player = &w->players[slot];
-    Origin center = sim_spawn_center(w->textures, slot);
-    player->x = (center.x - PLAYER_W / 2 - w->origin.x) * SUBCELL;
-    player->y = (center.y - PLAYER_H / 2 - (station ? SURFACE_Y : 0) - w->origin.y) * SUBCELL;
-    player->vx = player->vy = 0;
-    player->grounded = false;
-    player->spawned = true;
+void sim_place_player(World *w, int slot, Player player, Origin position) {
+    player.x = (position.x - w->origin.x) * SUBCELL;
+    player.y = (position.y - w->origin.y) * SUBCELL;
+    player.vx = player.vy = 0;
+    player.grounded = player.swimming = false;
+    player.spawned = true;
+    w->players[slot] = player;
+    w->placed |= 1u << slot;
 }
 
 void sim_despawn(World *w, int slot) {
     rigid_remove_player(w, slot);
+    w->placed &= ~(1u << slot);
     w->players[slot] = (Player){0};
     w->previous[slot] = (Input){0};
 }
@@ -519,8 +516,7 @@ void sim_material(World *w, int x, int y, int radius, uint8_t material, bool cut
             if (material && (w->cells[sim_tile(a, b)][sim_index(a, b)] ||
                              (w->rigid && (sim_is_liquid(material) ? rigid_foreground_at(w, a, b)
                                                                    : rigid_at(w, a, b))) ||
-                             ((sim_is_solid(material) || material == GRAIN) &&
-                              player_occupies(w->players, a, b))))
+                             (sim_blocks_player(material) && player_occupies(w->players, a, b))))
                 continue;
             if (cut_props && w->rigid)
                 rigid_edit(w, a, b, ERASE);
@@ -554,7 +550,7 @@ static void stamp(World *w, Input in, bool station) {
                     continue;
                 }
             }
-            if ((sim_is_solid(material) || material == GRAIN) && player_occupies(w->players, x, y))
+            if (sim_blocks_player(material) && player_occupies(w->players, x, y))
                 continue;
             if (old == OIL && in.op == IGNITE)
                 change(w, x, y, FUSE);
@@ -602,8 +598,6 @@ static bool edit(World *w, Input in, int slot, bool external, bool station) {
     Player *player = &w->players[slot];
     if (!in.radius)
         return true;
-    if (!player->spawned && !external)
-        sim_spawn(w, slot, station);
     if (in.op == PAINT || in.op == PAINT_END)
         return brush(w, w->previous[slot], in);
     if (in.op == SPRAY)
@@ -611,7 +605,7 @@ static bool edit(World *w, Input in, int slot, bool external, bool station) {
     if (in.op == IDLE || (in.op >= JUMP && in.op != POUR_BLOOD))
         return true;
     if (in.op == DIG) {
-        if (external)
+        if (external || !player->spawned)
             return true;
         in.x = player->x / SUBCELL + PLAYER_W / 2;
         in.y = player->y / SUBCELL + PLAYER_H + DIG_DEPTH;
@@ -1241,7 +1235,6 @@ static void diffuse_liquids(World *w, bool full) {
 }
 
 static int view_left(int center) {
-    // Keep all five demo spawn points in the original framing.
     int x = center - (VIEW_W / 2 + 32);
     return x < 0 ? 0 : x > ROOM_W - VIEW_W ? ROOM_W - VIEW_W : x;
 }
@@ -1311,21 +1304,16 @@ static bool activate(World *w, const Frame *frame, const Footprint *neighbors, T
     TileSet cuts = {0};
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
-        if (!in.radius)
+        if (!in.radius && !(w->placed & (1u << i)))
             continue;
         const Player *p = &w->players[i];
-        // New bounded players have no committed pose until the edit pass.
-        Origin center = p->spawned
-                            ? (Origin){p->x / SUBCELL + PLAYER_W / 2, p->y / SUBCELL + PLAYER_H / 2}
-                            : sim_spawn_center(w->textures, i);
-        int left = w->endless ? center.x - VIEW_W / 2 : view_left(center.x);
-        int top = center.y - VIEW_H / 2;
-        if (!w->endless || p->spawned)
-            sim_include_view(&area, p, in.controls, left, top);
-        // Local actions use the player's position. Cosmetic brushes can
-        // change a paused surface without advancing any timers or bodies.
+        Origin center = {p->x / SUBCELL + PLAYER_W / 2, p->y / SUBCELL + PLAYER_H / 2};
+        if (p->spawned) {
+            int left = w->endless ? center.x - VIEW_W / 2 : view_left(center.x);
+            sim_include_view(&area, p, in.controls, left, center.y - VIEW_H / 2);
+        }
         if (in.op == DIG) {
-            if (w->endless && !p->spawned)
+            if (!p->spawned)
                 continue;
             int x = center.x, y = center.y + PLAYER_H / 2 + DIG_DEPTH;
             sim_include(&cuts,
@@ -1425,14 +1413,10 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     // A station's right wall needs a collider in the adjacent tile.
     if (station)
         sim_include(&w->blocked, sim_rect(STATION_W + TILE, 0, ROOM_W - 1, ROOM_H - 1));
-    // Frontier windows already placed returning players during partitioning.
-    if (!w->endless)
-        for (int i = 0; i < PLAYERS; ++i)
-            if (frame->slots[i].op == RETURN_TO_SPAWN && !(external & (1u << i)))
-                sim_spawn(w, i, station);
     TileSet prop_area = {0};
     if (w->activity.limited && !activate(w, frame, neighbors, &prop_area))
         return false;
+    w->placed = 0;
     detonate(w, full_scan);
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
@@ -1445,7 +1429,7 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
         return false;
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
-        if (in.op == KICK && !(external & (1u << i)) &&
+        if (in.op == KICK && w->players[i].spawned && !(external & (1u << i)) &&
             !rigid_kick(w, i, player_faces_left(&w->players[i], in.controls)))
             return false;
     }

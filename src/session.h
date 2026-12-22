@@ -74,6 +74,12 @@ typedef struct {
 // Discard this tick's events without clearing the last public snapshot.
 void session_clear_output(ScriptState *state);
 
+// Per-slot decisions for this tick. Removing before placement resets the character.
+typedef struct {
+    bool remove, place;
+    Origin position;
+} CharacterEdit;
+
 // Heap allocate.
 // Only verified snapshots are published, including the initial tick.
 typedef struct Session {
@@ -84,7 +90,7 @@ typedef struct Session {
     bool poll_map; // Live signed worlds keep stepping if the map worker falls behind.
     // Optional deterministic host commands, emitted once before stepping the grids.
     bool (*script)(void *context, struct Session *session, World *const grids[], int count,
-                   RigidStore *cold, Frame *frame);
+                   RigidStore *cold, Frame *frame, CharacterEdit edits[PLAYERS]);
     unsigned members; // Lobby slots, including spectators, independent of sample timeout.
     void *script_context;
     ScriptState *script_state;
@@ -171,15 +177,15 @@ static inline Camera session_reframe(Camera camera, Viewport size) {
 // Project suit centers relative to a chart origin in local grid cells.
 MapPlayers session_map_players(const Snapshot *view, Camera chart);
 // Project a single client cache with its local predicted pose.
-MapPlayers session_local_players(const Frame *frame, const Player players[PLAYERS], Camera chart);
+MapPlayers session_local_players(const Player players[PLAYERS], Camera chart);
 // Add the neighboring grid's map metadata to a host snapshot at the same tick.
 void session_add_neighbor(Snapshot *host, const Snapshot *neighbor);
 
 // Camera target in world cells. The centered view can extend past the map.
 // A NULL or unspawned avatar starts at the original western surface view.
 Camera session_follow(const Player *player);
-// Pass -1 to follow the first participating player in a replay.
-// Return PLAYERS if no one participates.
+// Pass -1 to follow the first active character, or the first present if none has input.
+// Return PLAYERS if there are no characters.
 int session_focus(const Snapshot *view, int slot);
 Camera session_camera(const Snapshot *view, int slot);
 

@@ -87,7 +87,7 @@ int main(void) {
     assert(release == 11 && trace[release].released == 275);
     assert(peak == 161 && trace[peak].water == 5782 && trace[TICKS].embers == 168);
     rewind(file);
-    assert(session_header(peer, file, false));
+    assert(demo_replay(peer, file));
     bool done;
     for (int t = 1; t <= TICKS; ++t) {
         assert(session_load(peer, file, &done) && !done);

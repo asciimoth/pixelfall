@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int local_tile(const World *w, int col, int row) {
+int map_local_tile(const World *w, int col, int row) {
     int x = col - w->origin.x / TILE, y = row - w->origin.y / TILE;
     if ((unsigned)x >= COLS || (unsigned)y >= ROWS)
         return -1;
@@ -135,7 +135,7 @@ bool map_resume(World *w) {
 bool map_request_chunk(World *const grids[], int count, Origin origin) {
     for (int i = 0; i < count; ++i) {
         World *w = grids[i];
-        int t = local_tile(w, origin.x / TILE, origin.y / TILE);
+        int t = map_local_tile(w, origin.x / TILE, origin.y / TILE);
         if (t >= 0) {
             if (w->activity.wait[t] == COLD)
                 w->activity.wait[t] = 1;
@@ -184,7 +184,7 @@ static bool route(World *const grids[], int count, MapChunk *chunk, MapSink outs
                   void *context) {
     for (int i = 0; i < count; ++i) {
         World *w = grids[i];
-        int t = local_tile(w, chunk->origin.x / TILE, chunk->origin.y / TILE);
+        int t = map_local_tile(w, chunk->origin.x / TILE, chunk->origin.y / TILE);
         if (t < 0)
             continue;
         if (w->activity.wait[t] && !w->incoming[t])
@@ -277,15 +277,12 @@ static void install(World *w, int t, const MapChunk *chunk) {
     sim_mark(&w->redraw, t);
 }
 
-static bool obstructed(uint8_t cell) {
-    return sim_is_solid(cell) || cell == GRAIN;
-}
-
 // Installation is the first writer of the tick. The write mask distinguishes
 // newly imported terrain from live pixels, even when both are the same material.
 static bool imported(const World *w, int x, int y) {
     WorkSet row = w->work.written[y * COLS + x / TILE];
-    return ((row >> (x % TILE)) & 1) && obstructed(w->cells[sim_tile(x, y)][sim_index(x, y)]);
+    return ((row >> (x % TILE)) & 1) &&
+           sim_blocks_player(w->cells[sim_tile(x, y)][sim_index(x, y)]);
 }
 
 static bool fits(const World *w, int left, int top, bool allow_imported) {
@@ -293,7 +290,7 @@ static bool fits(const World *w, int left, int top, bool allow_imported) {
         return false;
     for (int y = top; y < top + PLAYER_H; ++y)
         for (int x = left; x < left + PLAYER_W; ++x)
-            if (obstructed(sim_at(w, x, y)) && !(allow_imported && imported(w, x, y)))
+            if (sim_blocks_player(sim_at(w, x, y)) && !(allow_imported && imported(w, x, y)))
                 return false;
     return true;
 }
@@ -329,7 +326,7 @@ static void rescue(World *w, Player *p) {
         for (int x = left; x < right; ++x) {
             if (imported(w, x, y))
                 trapped = true;
-            else if (obstructed(sim_at(w, x, y)))
+            else if (sim_blocks_player(sim_at(w, x, y)))
                 live = true;
         }
     if (!trapped)

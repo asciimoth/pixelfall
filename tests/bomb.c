@@ -35,9 +35,6 @@ static void step(World *w) {
 
 static void rolling(void) {
     World *w = room();
-    Origin spawn = sim_spawn_center(w->textures, 0);
-    for (int x = spawn.x - PLAYER_W; x <= spawn.x + PLAYER_W; ++x)
-        sim_write(w, x, spawn.y + PLAYER_H / 2, ROCK);
     Input bomb = {120, 30, SPAWN_BOMB, DEFAULT_RADIUS, 1, 0};
     PropShape shape = demo_shape(bomb);
     const Texture *mask = texture_get(w->textures, demo_id(TEXTURE_BOMB));

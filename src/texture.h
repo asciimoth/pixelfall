@@ -172,7 +172,6 @@ typedef struct {
 } StartArea;
 
 typedef struct {
-    Origin centers[PLAYERS];
     StartArea initial, delayed;
 } WorldLayout;
 

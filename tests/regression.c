@@ -60,17 +60,17 @@ static void compare(const Snapshot *v, const World *w, Snapshot *scratch) {
 }
 
 int main(void) {
-    // Rules revision 74. Compare every tick so a transient change cannot disappear
+    // Rules revision 75. Compare every tick so a transient change cannot disappear
     // before the final frame, even if recording and playback change together.
     static const uint64_t expected[] = {
-        0xee1ed8134f3664e7, 0x9090a675ed4d29c1, 0xcc8a7c6da2e8cf71, 0x0dadaed06b64c5ff,
-        0xba44b258f10cd032, 0x1adb9a709f874a81, 0x733e9c2b81fba492, 0xa9a8930736beeee7,
-        0xc51be1a8968011cb, 0x389bc26c47cc049c, 0xaf960c06ea158655, 0x7271f420748a43a7,
-        0xa3fd11fe66a47f15, 0x246d8109c3aa108c, 0xac7abccc067daee4, 0x7d4ea01534a9c897,
-        0xdf07edb297a7cfd5, 0xe5dbb810246468a4, 0x7957f5ba9bc6bc93, 0x667773d2a5f8f600,
-        0x9a20d04bf78ee6e5, 0x2d8597bc24e49262, 0xb4bdb22d63ddcdf6, 0xca98ebe6176f1c50,
-        0xaa09be458592a53a, 0x8b12a4d493d0bfe5, 0x4e16f70c93b7b652, 0x6926424929eb6ee3,
-        0xa17fc7bc0720d1cd, 0x19e8a294be35b0f0, 0x230ba8a30e182008, 0xbf8b347024e1de9d,
+        0xccf65e4a49475d5b, 0xb76b90fb5f2d40e5, 0xab8826eb343a8e16, 0xf439ea1cc7fb30ba,
+        0x41e521694aaeae00, 0x0822f906aedb2a0d, 0x3833659b09ebd86e, 0x3f7bc2c963727838,
+        0x1d38c72c69b5af28, 0x7c26a6941f791ed2, 0x1b867085040758a2, 0x14f3fd4458466564,
+        0xefc033df06757cbc, 0xbf84cd2023153402, 0x7617f1fdba5ddd42, 0x39b3d52f4b887313,
+        0xa1e935903e63615c, 0xa0403a14b12d40ec, 0x6af5f20cb0312518, 0xa739e0314f8aa3bc,
+        0x868e91da44776a9d, 0xe6e74720d5e138d8, 0xc03e499d8aaac0c0, 0xecaa9b111ed432f3,
+        0xb73b6afccbbffd3e, 0x38ab90eec1b41bdf, 0xef7ef034af68cd17, 0xbb0e9cbffddd28bc,
+        0xe4cc7be62e374c0e, 0x013e51f6b2f4cb5c, 0xb834af0da9043464, 0xf730106008c7b279,
     };
     enum { TICKS = sizeof expected / sizeof *expected };
     Session *live = malloc(sizeof *live);
@@ -79,6 +79,8 @@ int main(void) {
     assert(live && reference && scratch);
     assert(demo_room(live, ROOM_SEED, false, ON_DEMAND, false));
     assert(sim_init_assets(reference, ROOM_SEED, ON_DEMAND, true, demo_textures()));
+    for (int i = 0; i < PLAYERS; ++i)
+        demo_place(reference, i);
     for (int now = 1; now <= TICKS + DELAY; ++now) {
         if (now <= TICKS) {
             sample(live, now);

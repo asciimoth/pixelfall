@@ -667,12 +667,27 @@ static void backlog(Session *s) {
     session_close(s);
 }
 
+// The demo checks the entire body before placing the suit. A blocked
+// bottom corner moves it up exactly one cell.
+static void obstructed_start(Session *s) {
+    assert(demo_room(s, ROOM_SEED, true, ON_DEMAND, true));
+    assert(frontier_open(s));
+    game_play_attach(&demo, s);
+    Origin start = demo_position(0);
+    sim_write(&s->world, start.x + PLAYER_W - 1, start.y + PLAYER_H - 1, ROCK);
+    assert(session_input(s, 0, (Input){.op = TOGGLE_FLIGHT, .radius = 1, .action = 1}));
+    assert(session_seal(s));
+    assert(x_at(&s->world, 0) == start.x && y_at(&s->world, 0) == start.y - 1);
+    session_close(s);
+}
+
 static void replay(Session *s) {
     assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     s->poll_map = true;
     assert(frontier_open(s));
     FILE *file = tmpfile();
     assert(file && session_header(s, file, true));
+    game_play_attach(&demo, s);
     for (int i = 0; i < 420; ++i) {
         Input fly = {.radius = 1, .controls = MOVE_UP | WALK_LEFT};
         if (!i) {
@@ -689,26 +704,27 @@ static void replay(Session *s) {
     assert(x_at(w, 0) < 0 && y_at(w, 0) < 0);
     assert(sim_at(w, -240 - w->origin.x, -120 - w->origin.y) == ROCK);
     assert(session_input(s, 1, (Input){.radius = 1}));
-    Input home = {-240, -120, RETURN_TO_SPAWN, 1, 3, HIDE_CURSOR};
+    Input home = {-240, -120, CUSTOM, 1, 3, HIDE_CURSOR};
     assert(session_input(s, 0, home) && session_record(s, file));
     assert(frontier_world(s, 1) == w);
-    Origin spawn = sim_spawn_center(demo_textures(), 0);
-    assert(x_at(w, 0) == spawn.x - PLAYER_W / 2);
-    assert(y_at(w, 0) == spawn.y - PLAYER_H / 2);
+    Origin spawn = demo_position(0);
+    assert(x_at(w, 0) == spawn.x);
+    assert(y_at(w, 0) == spawn.y);
     assert(w->players[0].flying && !w->players[0].vy);
-    assert(x_at(w, 1) == sim_spawn_center(demo_textures(), 1).x - PLAYER_W / 2);
+    assert(x_at(w, 1) == demo_position(1).x);
     // A retried key press carries new movement without teleporting again.
     home.controls |= MOVE_UP;
     for (int i = 0; i < LOAD_TICKS + 2; ++i) {
         assert(session_input(s, 0, home) && session_record(s, file));
     }
-    assert(y_at(w, 0) < spawn.y - PLAYER_H / 2);
+    assert(y_at(w, 0) < spawn.y);
     assert(session_finish(file));
     uint64_t digest = w->digest;
     session_close(s);
     assert(demo_room(s, ROOM_SEED, true, ON_DEMAND, true));
     rewind(file);
     assert(session_header(s, file, false));
+    game_play_attach(&demo, s);
     bool done = false;
     while (!done)
         assert(session_load(s, file, &done));
@@ -740,6 +756,7 @@ int main(void) {
     limits(s, link, true);
     sea(s);
     backlog(s);
+    obstructed_start(s);
     replay(s);
     free(link);
     free(s);

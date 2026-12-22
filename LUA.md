@@ -227,15 +227,15 @@ the geometry above, modifier flags `shift`, `ctrl`, `alt`, `gui` and a string
 Events and samples include `slot` (zero-based local slot), `editable` (can
 submit input), `pending` (number of unconfirmed presses at entry) and `flying`
 (last confirmed flight state). Check `editable` before submitting. Window events
-stay read-only until the first world frame appears. Sampling can start earlier
-to spawn the player. A read-only host can have slot −1 and a connecting client
-has slot 0.
+stay read-only until the first world frame appears. Sampling can start before
+the first view. A read-only host can have slot −1 and a connecting client has
+slot 0.
 
 - `game.on_sample(s)` supplies held controls once per local input opportunity,
   including headless play. Return a
   [player sample](#lobby-characters-and-controls) without a tap. An empty table
-  activates the character. Returning `nil` sends only queued presses. `s.step`
-  is a positive local schedule index at `s.hz` (60 per second) and can skip on
+  sends a neutral sample. Returning `nil` sends only queued presses. `s.step` is
+  a positive local schedule index at `s.hz` (60 per second) and can skip on
   clients. `s.window` and `s.demo` indicate an open window and the `--demo`
   request. `s.left` is the world X of the player's reference 640-cell view, or
   zero before spawning. Replay and built-in benchmark scripts skip sampling. A
@@ -668,14 +668,11 @@ Lua errors. Bindings retain their images.
 The host may call these functions through the end of `game.on_world`. They
 return nothing and raise Lua errors for invalid arguments or late calls.
 
-- `game.world_layout(centers, initial [, delayed])` sets player spawn centers
-  and starting areas once. Use plain arrays with consecutive keys starting at 1.
-  Pass one `{x, y}` pair in an array for all players or five pairs in slot
-  order. Areas are `{x, y, width, height}` in cells, inside the 3,200 × 1,152
-  starting grid. Each must contain every 6 × 10 player footprint. Loading covers
-  whole intersecting chunks. `delayed` selects the starting area for
-  `--slow-chunks` and defaults to `initial`. Omission of the call uses center
-  (320, 576) and area (0, 0, 832, 896).
+- `game.world_layout(initial [, delayed])` sets the starting area once. Each
+  area is a plain array `{x, y, width, height}` in cells inside the 3,200 ×
+  1,152 starting grid. Loading covers whole intersecting chunks. The default is
+  `{0, 0, 832, 896}`. The optional second area applies with `--slow-chunks` and
+  defaults to the first. Neither area requires a character.
 - `game.presentation(options)` accepts a plain table. `spray_width` and
   `spray_height` are odd integers from 1 to 33 (defaults 13 and 11).
   `parallax_x` and `parallax_y` divide camera motion by integers from 2 to 255
@@ -956,12 +953,11 @@ to control unavailable slots raise errors.
   cursor omits coordinates on clients.
 - `game.input(slot, sample)` returns nothing. On the host this replaces the
   member's entire sample for the upcoming step. The last call wins, including
-  over human actions. Send movement each tick to sustain it. An empty sample
-  activates the character at rest. On an interactive client only the local slot
-  is allowed. The last held sample supplies the next send. Each tap enters the
-  numbered action queue in call order, with retries and host validation. An
-  unavailable controller or a full queue (32 unconfirmed taps) raises a Lua
-  error.
+  over human actions. Send movement each tick to sustain it. Input alone never
+  creates a character. On an interactive client only the local slot is allowed.
+  The last held sample supplies the next send. Each tap enters the numbered
+  action queue in call order, with retries and host validation. An unavailable
+  controller or a full queue (32 unconfirmed taps) raises a Lua error.
 
 Supply a plain table. Omitted controls are false. Coordinates are signed 32-bit
 world cells, restricted to the room in fixed-grid host sessions.
@@ -975,19 +971,78 @@ world cells, restricted to the room in fixed-grid host sessions.
   application. Idle and drag reject taps.
 - Discrete operations require `tap = true` (the default for these operations).
   Use `"cut"` (radius 16), `"dig"` (underfoot), `"jump"`, `"toggle_flight"`,
-  `"grab"`, `"toss"`, `"kick"`, `"spray"`, `"paint_end"`, `"return_to_spawn"`,
+  `"grab"`, `"toss"`, `"kick"`, `"spray"`, `"paint_end"`, `"custom"`,
   `"shoot_arrow"`, `"shoot_fire_arrow"` or `"place"`. Placement requires `prop`
   set to a bound ID. Set `background = true` only if the binding permits it.
   Radius does not select the prop. Supply `material` only for fills and `prop`
-  only for placements.
+  only for placements. A `"custom"` tap carries no built-in action. Read
+  `p.input.op` in the host script to handle it. It uses the same numbering,
+  retries and recording as other taps. Clients pause movement prediction at the
+  tap until the host confirms it.
 
 ```lua
 function game.on_tick(tick)
     local p = game.player(0)
     if tick == "1" then
+        game.place_player(0, 317, 571)
         game.input(0, {op = "toggle_flight"})
     elseif p and p.flying then
         game.input(0, {right = true, up = true})
+    end
+end
+```
+
+### Placing and removing characters
+
+Lobby members start without characters. Live host callbacks can load and inspect
+the world before placing any characters. The host script decides when and where
+to place each character. Disconnecting clears the departing character
+automatically.
+
+- `game.place_player(slot, x, y)` creates a character or moves the existing one.
+  Use the top-left cell of its 6 × 10 body. Moving releases grips and clears
+  velocity, grounding and swimming. It preserves facing, flight, damage and
+  burning. The character can act and move during that tick. Placement activates
+  the area even without input. Send a sample such as `game.input(slot, {})` each
+  tick to keep the area active beyond the two-second grace period. Placement
+  does not require loaded or clear terrain.
+- `game.remove_player(slot)` removes the character and leaves the member in the
+  lobby. Removing an absent character is harmless. Remove and then place to
+  create a fresh character.
+- `game.player_fits(x, y)` checks the whole rectangle. It returns `nil` if any
+  covered chunk is unavailable, `false` for rock, wood, sand or foreground prop
+  coverage, and `true` otherwise. It checks live and sleeping props. Generated
+  foreground props awaiting installation reserve their full bounds. Players,
+  background props, liquids and fire do not block this test. Use `game.cell` for
+  additional checks such as avoiding fire.
+
+All three functions require a live host callback. Coordinates must be integers
+and the whole rectangle must fit within signed 32-bit cells or the fixed room.
+Invalid arguments and vacant slots raise errors. Placement and removal return
+nothing. The last request for each slot takes effect after successful callbacks
+and before the simulation chooses grids and applies input. Reads during the
+callbacks still see the previous state, including for terrain and props.
+
+For example, try a seeded starting column for the host and search upward for
+space. Request the chunks at the four corners of the body and retry on a later
+tick if the map worker is still loading them.
+
+```lua
+function game.on_tick()
+    if game.player(0).x then return end
+    local x = 900 + game.random_int(game.lobby().seed, 0, 64)
+    for y = 512, 448, -1 do
+        local fits = game.player_fits(x, y)
+        if fits == nil then
+            for _, left in ipairs({x, x + 5}) do
+                game.chunk_request(left, y)
+                game.chunk_request(left, y + 9)
+            end
+            return
+        elseif fits then
+            game.place_player(0, x, y)
+            return
+        end
     end
 end
 ```

@@ -17,7 +17,7 @@ return function(sapling)
       keys[e.key] = true
       if e.key == "Tab" then planting = not planting end
       if e.key == "W" then game.press {op = "jump"} end
-      if e.key == "R" then game.press {op = "return_to_spawn"} end
+      if e.key == "R" then game.press {op = "custom"} end
     elseif e.kind == "button_down" and inside(e) then
       local x = e.left + math.floor(e.x)
       local y = e.world_top + math.floor(e.y) - e.top

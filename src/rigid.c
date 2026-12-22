@@ -18,10 +18,8 @@ enum {
     MAX_SPEED = 80,
     HIT_SPEED = 12, // m/s, roughly a 48-cell drop under gravity
     SUBSTEPS = 4,
-    WIDTH = 128,
     HEIGHT = 16,
-    PIXELS = WIDTH * HEIGHT,
-    MAX_PROP_HEIGHT = 80,
+    PIXELS = PROP_MAX_WIDTH * HEIGHT,
     LEAK_PIECES = 16,
     LEAK_LIMIT = 3,
     LEAK_INTERVAL = 6,
@@ -1229,7 +1227,7 @@ static void stamp(World *w, enum RasterPass pass) {
 
 // Wide beams and tall silhouettes share one bounded mask and flood queue.
 static bool valid_dimensions(int width, int height) {
-    return width > 0 && width <= WIDTH && height > 0 && height <= MAX_PROP_HEIGHT &&
+    return width > 0 && width <= PROP_MAX_WIDTH && height > 0 && height <= PROP_MAX_HEIGHT &&
            width * height <= PIXELS;
 }
 
@@ -1349,7 +1347,7 @@ static void sample_image(uint8_t *dst, const Texture *image, int width, int heig
         memcpy(dst, image->pixels, width * height);
         return;
     }
-    uint16_t column[WIDTH];
+    uint16_t column[PROP_MAX_WIDTH];
     for (int x = 0; x < width; ++x)
         column[x] = tile ? x % image->width : texture_offset(image->width, 1, x, 0, width, 1);
     for (int y = 0; y < height; ++y) {
@@ -1961,11 +1959,10 @@ static void manipulate(World *w, const Frame *frame) {
         Input in = frame->slots[i];
         Grip *g = &s->grips[i];
         int player = grip_player(*g);
-        if (player >= 0 && (B2_IS_NULL(s->players[i]) || B2_IS_NULL(s->players[player]) ||
-                            frame->slots[player].op == RETURN_TO_SPAWN))
+        if (player >= 0 && (B2_IS_NULL(s->players[i]) || B2_IS_NULL(s->players[player])))
             *g = (Grip){0};
         if ((!g->id && !g->local) || in.op == JUMP || in.op == TOGGLE_FLIGHT || in.op == CUT ||
-            in.op == DIG || in.op == KICK)
+            in.op == DIG || in.op == KICK || in.op == CUSTOM)
             continue;
         if (in.op == DRAG || (in.op == TOSS && (in.x != g->x || in.y != g->y))) {
             g->x = in.x;
@@ -2753,7 +2750,7 @@ typedef struct {
 // narrow tank. Estimate the available width beside the waterline.
 static int clearance(const World *w, int x, int y, int step) {
     int n = 0;
-    for (; n < WIDTH; ++n) {
+    for (; n < PROP_MAX_WIDTH; ++n) {
         uint8_t c = support_at(w, x + n * step, y);
         if (c == ROCK || c == WOOD)
             break;
@@ -4242,6 +4239,38 @@ typedef struct FrozenPiece {
     Piece *piece;
     Grip grips[PLAYERS];
 } FrozenPiece;
+
+bool rigid_pending_blocks(const MapProps *props, int x, int y, bool endless) {
+    for (size_t i = 0; i < props->count; ++i) {
+        const MapProp *prop = &props->items[i];
+        PropRect b = prop->bounds;
+        if ((!prop->endless || endless) && !prop->piece->background && x < b.x + b.width &&
+            x + PLAYER_W > b.x && y < b.y + b.height && y + PLAYER_H > b.y)
+            return true;
+    }
+    return false;
+}
+
+bool rigid_frozen_blocks(const RigidStore *store, Origin position) {
+    for (const FrozenPiece *item = store->pieces; item; item = item->next) {
+        const Piece *p = item->piece;
+        if (p->background)
+            continue;
+        int64_t x = (int64_t)position.x - item->origin.x;
+        int64_t y = (int64_t)position.y - item->origin.y;
+        PixelTransform pose = pixel_transform(p->previous);
+        PixelBounds b = pixel_bounds(p, pose);
+        if (x > b.right || x + PLAYER_W <= b.left || y > b.bottom || y + PLAYER_H <= b.top)
+            continue;
+        for (int row = y; row < y + PLAYER_H; ++row)
+            for (int col = x; col < x + PLAYER_W; ++col) {
+                int local = local_pixel(pose, p->width, p->height, col, row);
+                if (local >= 0 && p->mask[local])
+                    return true;
+            }
+    }
+    return false;
+}
 
 void rigid_frozen(const RigidStore *store, RigidVisit visit, void *context) {
     for (const FrozenPiece *item = store->pieces; item; item = item->next) {

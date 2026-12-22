@@ -10,7 +10,7 @@
 
 ## Design review before implementation
 
-- Returning to spawn changes frontier partitioning. Dispatch before partitioning, with the previous grids still intact. Use a one-tick impulse for a force so it survives solver substeps. Bind the event queue on newly created grids too. Keep departure slots immutable and acknowledge the original network action.
+- Character placement and removal change frontier partitioning. Dispatch before partitioning, with the previous grids still intact. Use a one-tick impulse for a force so it survives solver substeps. Bind the event queue on newly created grids too. Keep departure slots immutable and acknowledge the original network action.
 - A player stays in the lobby through input timeouts. Seal a separate lobby mask, including spectators, and record it when scripts run. Stream the mask independently of nearby actor data. Coalesced views report net changes. Keep timers on the host because client views may skip ticks.
 - Use tick-scoped references for generated bodies whose solver IDs can change during a grid move. Retain the existing durable IDs for scripted props. Do not expose stale prefetch tiles or loading placeholders.
 - Dispatch timers before the regular tick callback. Unlink or reschedule before calling Lua so cancellation, new timers and storage relocation are safe. Treat start as time zero. Never silently lose closures on checkpoint restore. Reject checkpoints with live timers and persist the observed lobby for other checkpoints.

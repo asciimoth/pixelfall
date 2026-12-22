@@ -55,7 +55,7 @@ local function select_index(index)
   state.index, state.page = index, tools[index].page
 end
 
-local actions = {W="jump", E="dig", F="toggle_flight", Q="kick", R="return_to_spawn"}
+local actions = {W="jump", E="dig", F="toggle_flight", Q="kick", R="custom"}
 local function key_down(e)
   local key = e.key
   local shortcut = tonumber(e.symbol)

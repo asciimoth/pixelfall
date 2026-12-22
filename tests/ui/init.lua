@@ -55,7 +55,10 @@ end
 
 function game.on_tick()
   for _, p in ipairs(game.players()) do
-    if not p.x and p.input then game.input(p.slot, {op="toggle_flight"}) end
+    if not p.x and p.input then
+      game.place_player(p.slot, 317, 571)
+      game.input(p.slot, {op="toggle_flight"})
+    end
   end
 end
 

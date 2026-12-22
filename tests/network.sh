@@ -150,6 +150,7 @@ end
 function game.on_tick()
     local p = game.player(1)
     if p and p.input and p.input.tap then
+        if not p.x then game.place_player(1, 317, 571) end
         received = received .. p.input.op
         game.input(1, {})
         assert(game.player(1).input.op == "idle")
@@ -200,8 +201,8 @@ check_role() {
 }
 check_role host
 
-# A spectator has no brush. Its presence must leave even the recorded slot mask
-# unchanged. Once it reaches tick 12, a new join cannot go back to tick 1.
+# The recording includes the spectator's membership changes. Its presence
+# must leave the world unchanged. A later join cannot go back to tick 1.
 start_host watch 48 --record "$dir/watch.pfr"
 "$game" "$demo" --headless --join 127.0.0.1 "$port" --ticks 12 >"$dir/watch-peer.log" 2>&1
 check_stream "$dir/watch-peer.log" 12 0
@@ -211,7 +212,11 @@ fi
 check_past_tick "$dir/late.log"
 wait_players
 "$game" "$demo" --seed 57017 --headless --ticks 48 --record "$dir/solo.pfr" >"$dir/solo.log"
-cmp "$dir/watch.pfr" "$dir/solo.pfr"
+"$game" "$demo" --headless --replay "$dir/watch.pfr" >"$dir/watch-replay.log"
+result=$(awk '/ INFO tick=48 / {print $3, $4}' "$dir/solo.log")
+test -n "$result"
+grep -Fq "$result " "$dir/watch.log"
+grep -Fq "$result " "$dir/watch-replay.log"
 
 # Ctrl+C leaves a joined client on the normal shutdown path, releases its
 # slot, and finishes the host's recording when the host is interrupted.

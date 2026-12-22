@@ -769,8 +769,8 @@ StreamPreview stream_predict(const StreamView *view, int slot, const Prediction 
         Input in = pending->inputs[seq % STREAM_HISTORY];
         if (in.action && in.action <= action)
             in = frame_idle(in);
-        else if (in.op == RETURN_TO_SPAWN)
-            break; // The destination can be outside the streamed collision field.
+        else if (in.op == CUSTOM)
+            break; // Only host Lua knows the effect of a custom press.
         else if (in.action)
             action = in.action;
         // Movement prediction only reads controls and operations. Leave the

@@ -56,16 +56,22 @@ static void bootstrap(Game *game) {
 static void layout(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
-    run(&game, "local center,area={3000,100},{2900,0,300,256}\n"
-               "assert(not pcall(game.world_layout,{center,[10]=center},area))\n"
-               "assert(not pcall(game.world_layout,{{3000,100,2}},area))\n"
-               "assert(not pcall(game.world_layout,{center},{2900,0,300,256,0}))\n"
-               "game.world_layout({center},area)");
+    run(&game, "local area={2900,0,300,256}\n"
+               "assert(not pcall(game.world_layout,{0,0,100,[10]=20}))\n"
+               "assert(not pcall(game.world_layout,{3000,100,2}))\n"
+               "assert(not pcall(game.world_layout,area,{2900,0,300,256,0}))\n"
+               "game.world_layout(area)\n"
+               "function game.on_start() game.place_player(0,2997,95) end");
     assert(game_start_world(&game, ROOM_SEED));
     Session *s = calloc(1, sizeof *s);
-    assert(s && session_init_assets(s, ROOM_SEED, true, ON_DEMAND, true, game.textures));
-    assert(session_input(s, 0, (Input){.radius = 1}));
+    assert(s && session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, game.textures));
+    assert(!s->world.activity.wait[sim_tile(3000, 100)]);
+    assert(s->world.activity.wait[sim_tile(320, 100)] == COLD);
+    game_play_attach(&game, s);
     assert(session_seal(s));
+    const Snapshot *view = session_view(s, UINT64_MAX);
+    assert(!view->frame.slots[0].radius && session_focus(view, -1) == 0);
+    assert(session_map_players(view, (Camera){0}).slots == 1);
     TileSet active = sim_active_tiles(&s->world);
     assert(sim_marked(&active, sim_tile(3000, 100)));
     assert(!sim_marked(&active, sim_tile(320, 100)));
@@ -111,7 +117,7 @@ static void callbacks(void) {
                " tree=game.spawn(plant,200,40)\n"
                "end\n"
                "function game.on_tick(tick)\n"
-               " if tick=='1' then fuse=game.spawn(charge,100,400)\n"
+               " if tick=='1' then game.place_player(0,317,571); fuse=game.spawn(charge,100,400)\n"
                " elseif tick=='3' then assert(tree) game.destroy(tree)\n"
                " elseif tick=='4' then\n"
                "   game.spawn(plant,300,40)\n"
@@ -152,7 +158,7 @@ static void configure(Game *game, Session *s, bool reordered, bool changed) {
         run(game, "game.image('L',1,1,'extra',true)");
     run(game, changed ? "ink='C'" : "ink='J'");
     run(game, "game.rules_version('state-1')\n"
-              "game.world_layout({{100,100}},{0,0,640,384})\n"
+              "game.world_layout({0,0,640,384})\n"
               "local shared=game.image(ink,1,1,'skin',true)\n"
               "local post=game.prop{image=shared,width=6,height=7,anchor='bottom'}\n"
               "local tall=game.prop{image=shared,width=6,height=10,anchor='bottom'}\n"
@@ -168,7 +174,7 @@ static void configure(Game *game, Session *s, bool reordered, bool changed) {
               "function game.on_tick(tick)\n"
               " if tick=='1' then\n"
               "  assert(game.state()=='' and not pcall(game.state,('X'):rep(65537)))\n"
-              "  game.state(game.spawn(fuse,300,40)..'\\0state')\n"
+              "  game.place_player(0,97,95); game.state(game.spawn(fuse,300,40)..'\\0state')\n"
               " elseif tick=='3' then\n"
               "  assert(game.state()=='handled')\n"
               "  game.spawn(game.find_prop('post'),250,60)\n"
