@@ -4,6 +4,7 @@
 #include "log.h"
 
 #include <lauxlib.h>
+#include <string.h>
 
 void game_local_number(lua_State *L, const char *key, double value) {
     lua_pushnumber(L, value);
@@ -43,8 +44,30 @@ static int margins(lua_State *L) {
     return 0;
 }
 
+static int set_camera(lua_State *L) {
+    static const char *const modes[] = {"default", "follow", "fixed", NULL};
+    enum { DEFAULT, FOLLOW, FIXED };
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    luaL_checktype(L, 1, LUA_TSTRING);
+    luaL_argcheck(L, strlen(lua_tostring(L, 1)) == lua_objlen(L, 1), 1, "invalid camera mode");
+    int mode = luaL_checkoption(L, 1, NULL, modes);
+    CameraRequest request = {0};
+    if (mode == FOLLOW) {
+        request.mode = 1 + game_play_integer(L, 2, 0, PLAYERS - 1);
+    } else if (mode == FIXED) {
+        request.mode = CAMERA_FREE;
+        request.center.x = game_play_integer(L, 2, INT32_MIN, INT32_MAX);
+        request.center.y = game_play_integer(L, 3, INT32_MIN, INT32_MAX);
+    }
+    if (lua_gettop(L) != (mode == DEFAULT ? 1 : mode == FOLLOW ? 2 : 3))
+        return luaL_error(L, "unexpected arguments to game.camera");
+    game->camera = request;
+    return 0;
+}
+
 void game_local_register(lua_State *L, Game *game) {
-    static const luaL_Reg functions[] = {{"press", press}, {"margins", margins}, {NULL, NULL}};
+    static const luaL_Reg functions[] = {
+        {"camera", set_camera}, {"press", press}, {"margins", margins}, {NULL, NULL}};
     lua_pushlightuserdata(L, game);
     luaL_setfuncs(L, functions, 1);
 }
@@ -67,6 +90,32 @@ typedef struct {
     int64_t left;
     Input *held;
 } Delivery;
+
+static int characters(lua_State *L) {
+    Game *game = lua_touserdata(L, 1);
+    lua_getglobal(L, "game");
+    lua_getfield(L, -1, "on_characters");
+    lua_pushinteger(L, game->viewer_slot);
+    lua_createtable(L, PLAYERS, 0);
+    for (int i = 0; i < PLAYERS; ++i) {
+        lua_pushboolean(L, game->spawned & (1u << i));
+        lua_rawseti(L, -2, i + 1);
+    }
+    lua_call(L, 2, 0);
+    return 0;
+}
+
+bool game_local_characters(Game *game, int slot, unsigned spawned) {
+    if (!game->watch_characters || (game->viewer_slot == slot && game->spawned == spawned))
+        return true;
+    game->viewer_slot = slot;
+    game->spawned = spawned;
+    GameLocal local = {.game = game, .slot = slot};
+    game->local = &local;
+    bool ok = game_local_call(game, characters, game);
+    game->local = NULL;
+    return ok;
+}
 
 static int deliver(lua_State *L) {
     Delivery *d = lua_touserdata(L, 1);

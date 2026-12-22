@@ -288,9 +288,10 @@ against a surface is safe. A fast throw or a kick can chip a prop where it hits
 and even split it apart.
 
 When your damage exceeds 100, your character dies and your screen shows a
-three-second countdown. You respawn with **DMG 0** in the starting tank or above
-it if the way is blocked. Pressing **R** while alive returns you to the tank and
-keeps your damage total.
+three-second countdown. You watch another living player until you respawn. If
+nobody else is alive, the camera stays where you died. You respawn with **DMG
+0** in the starting tank or above it if the way is blocked. Pressing **R** while
+alive returns you to the tank and keeps your damage total.
 
 Touch fire or embers and you'll keep burning until you touch water or blood.
 While burning, you take one point of damage per tick and have a 1-in-50 chance

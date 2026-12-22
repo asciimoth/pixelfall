@@ -235,11 +235,16 @@ static int set_setting(lua_State *L) {
             return luaL_error(L, "game.%s is read-only after startup", key);
     } else if (!strcmp(key, "on_role") || !strcmp(key, "on_world") || !strcmp(key, "on_window") ||
                !strcmp(key, "on_event") || !strcmp(key, "on_sample") ||
-               !strcmp(key, "on_preview") || !strcmp(key, "on_draw") || game_play_callback(key)) {
+               !strcmp(key, "on_characters") || !strcmp(key, "on_preview") ||
+               !strcmp(key, "on_draw") || game_play_callback(key)) {
         if (game->frozen && game_play_callback(key))
             return luaL_error(L, "gameplay callbacks are frozen");
         if (!lua_isnil(L, 3) && !lua_isfunction(L, 3))
             return luaL_error(L, "game.%s must be a function or nil", key);
+        if (!strcmp(key, "on_characters")) {
+            game->watch_characters = !lua_isnil(L, 3);
+            game->viewer_slot = PLAYERS;
+        }
     } else {
         lua_pushvalue(L, 2);
         lua_rawget(L, lua_upvalueindex(2));

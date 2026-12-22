@@ -205,8 +205,13 @@ static void push_player(lua_State *L, const GameContext *c, int slot) {
     Input in;
     if (c->view) {
         const StreamState *s = &c->view->state;
-        origin = s->origin;
-        p = &s->players[slot];
+        if (slot == c->slot && s->remote.player.spawned) {
+            origin = s->remote.origin;
+            p = &s->remote.player;
+        } else {
+            origin = s->origin;
+            p = &s->players[slot];
+        }
         in = s->frame.slots[slot];
     } else {
         in = c->frame->slots[slot];
@@ -228,7 +233,7 @@ static void push_player(lua_State *L, const GameContext *c, int slot) {
         flag(L, "facing_left", p->facing_left);
     }
     if (in.radius) {
-        game_input_push(L, in, c->view ? origin : (Origin){0}, !c->view);
+        game_input_push(L, in, c->view ? c->view->state.origin : (Origin){0}, !c->view);
         lua_setfield(L, -2, "input");
     }
 }

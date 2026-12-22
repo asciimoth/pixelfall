@@ -998,7 +998,7 @@ static bool map_players(const View *v, const MapPlayers *m, Camera camera, const
         }
         markers[index] = (MapMarker){i, map.x + x / MAP_SCALE, map.y + y / MAP_SCALE};
     }
-    if ((unsigned)slot < PLAYERS && (m->slots & (1u << slot)))
+    if ((unsigned)slot < PLAYERS && (stats->camera.mode || (m->slots & (1u << slot))))
         map_outline(r, map, camera, v->size, slot);
     if (!SDL_SetRenderClipRect(r, clipped ? &previous : NULL))
         return false;
@@ -1037,10 +1037,17 @@ static void follow(View *v, const Stats *stats, const Picture *s) {
     const StreamView *local = s->local;
     Origin origin = local ? local->state.origin : s->full->origin;
     v->origin = origin;
-    const Player *confirmed = local && stats->slot >= 0 ? &local->state.players[stats->slot] : NULL;
-    uint64_t tick = s->frame.tick + (s->preview ? s->preview->count : 0);
-    v->camera = motion_update(&v->motion, origin, stats->focus, tick, &s->frame, s->players,
-                              confirmed, v->size);
+    int focus = stats->focus;
+    if (stats->camera.mode == CAMERA_FREE) {
+        focus = MOTION_FREE;
+        v->motion.free_crop = session_free_camera(origin, stats->camera.center);
+    } else if (stats->camera.mode && s->players[stats->camera.mode - 1].spawned)
+        focus = stats->camera.mode - 1;
+    const Player *confirmed =
+        local && (unsigned)focus < PLAYERS ? &local->state.players[focus] : NULL;
+    uint64_t tick = s->frame.tick + (s->preview && focus == stats->slot ? s->preview->count : 0);
+    v->camera =
+        motion_update(&v->motion, origin, focus, tick, &s->frame, s->players, confirmed, v->size);
     prepare_sky(v, stats->footprint || (local && local->station));
 }
 
@@ -1557,6 +1564,13 @@ bool view_stream(View *v, const StreamView *stream, const Prediction *pending, c
         v->received_manifest = true;
     }
     const StreamState *s = &stream->state;
+    // When a character vanishes, the host can send the empty starting crop
+    // before it receives the new target. Hold the last picture across that gap.
+    unsigned requested = v->game->camera.mode;
+    if (v->motion.ready && !stats->waiting && stats->slot > 0 && !s->camera.mode &&
+        !s->players[stats->slot].spawned && requested &&
+        (requested == CAMERA_FREE || (s->spawned & (1u << (requested - 1)))))
+        return true;
     StreamPreview preview = {0};
 
     Picture picture = {.seeds = view_seeds(stats->view_seed, s->frame.tick),

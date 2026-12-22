@@ -22,6 +22,7 @@ KickPose session_kick(KickPose previous, Input input, bool facing_left) {
 void session_capture(const World *w, Snapshot *v, const Snapshot *previous, TileSet *pending) {
     v->origin = w->origin;
     v->neighbor_count = 0;
+    memset(v->remote, 0, sizeof v->remote);
     v->active_tiles = sim_active_tiles(w);
     v->loaded_tiles = (TileSet){0};
     for (int t = 0; t < TILES; ++t)
@@ -165,6 +166,33 @@ const Snapshot *session_view(const Session *s, uint64_t estimate) {
     if (target > s->verified)
         target = s->verified;
     return &s->views[target % (DELAY + 1)];
+}
+
+Player session_project_player(PlayerLocation location, Origin origin) {
+    Player p = location.player;
+    int64_t x = ((int64_t)location.origin.x - origin.x) * SUBCELL + p.x;
+    int64_t y = ((int64_t)location.origin.y - origin.y) * SUBCELL + p.y;
+    if (!p.spawned || x < 0 || y < 0 || x > (ROOM_W - PLAYER_W) * SUBCELL ||
+        y > (ROOM_H - PLAYER_H) * SUBCELL)
+        return (Player){0};
+    p.x = (int)x;
+    p.y = (int)y;
+    return p;
+}
+
+unsigned session_spawned(const Snapshot *view) {
+    unsigned slots = 0;
+    for (int i = 0; i < PLAYERS; ++i)
+        if (view->players[i].spawned || view->remote[i].player.spawned)
+            slots |= 1u << i;
+    return slots;
+}
+
+Camera session_free_camera(Origin origin, Origin center) {
+    int64_t x = (int64_t)center.x - origin.x, y = (int64_t)center.y - origin.y;
+    int col = x < 0 ? 0 : x >= ROOM_W ? ROOM_W - 1 : (int)x;
+    int row = y < 0 ? 0 : y >= ROOM_H ? ROOM_H - 1 : (int)y;
+    return (Camera){col - VIEW_W / 2, row - VIEW_H / 2};
 }
 
 int session_focus(const Snapshot *view, int slot) {

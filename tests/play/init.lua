@@ -39,6 +39,7 @@ function game.on_role(role)
             assert(lobby.role == "client" and not lobby.seed and lobby.tick == tick)
             assert(lobby.count == #game.players() and not game.player(0).x)
             assert(game.player(2).x == -63.5)
+            if tick == "80" then assert(game.player(2).input.x == -54) end
             assert(not pcall(game.input, 0, {}))
             assert(not pcall(game.place_player, 2, 10, 20))
             assert(not pcall(game.remove_player, 2))

@@ -5,7 +5,7 @@
 #include "stream.h"
 #include <lua.h>
 
-// Borrowed only while handling events or sampling controls. A NULL press
+// Borrowed only during local callbacks. A NULL press
 // disables edits. A NULL manifest selects the host catalog.
 typedef struct GameLocal {
     Game *game;
@@ -34,6 +34,9 @@ void game_local_register(lua_State *L, Game *game);
 bool game_local_event(GameLocal *local, const GameEvent *event, bool *quit);
 bool game_local_sample(GameLocal *local, uint64_t step, int64_t left, bool demo, bool window,
                        Input *held);
+// Notify the window on the first view and when the viewer slot or set of
+// spawned characters across all grids changes. False on a script error.
+bool game_local_characters(Game *game, int slot, unsigned spawned);
 // Run a Lua adapter with borrowed context, logging and popping any error.
 bool game_local_call(Game *game, lua_CFunction call, void *context);
 // Set named fields on the table on top of the stack.

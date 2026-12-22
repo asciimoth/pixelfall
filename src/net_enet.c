@@ -2,6 +2,7 @@
 #include "log.h"
 #include "frontier.h"
 #include "game_play.h"
+#include "game_local.h"
 #include "regions.h"
 
 #include <errno.h>
@@ -27,9 +28,10 @@ enum Message {
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
 enum {
-    PROTOCOL = 44,
+    PROTOCOL = 45,
+    ACK_HEADER = 3 + STREAM_CAMERA_BYTES,
     VIEW_WINDOW = 3,
-    HELLO_HEADER = 20,
+    HELLO_HEADER = 20 + STREAM_CAMERA_BYTES,
     WINDOW_PREFIX = 10,
     GAME_HEADER = 7,
     ACK_COMPRESSION_MIN = 256,
@@ -558,6 +560,7 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
             return false;
         view = s->frontier ? frontier_view(s, slot) : session_view(s, UINT64_MAX);
     }
+    view = frontier_camera(s, view, base->camera);
     memcpy(base->widths, net->widths, sizeof base->widths);
     // Prefix the delta in scratch so game data shares its compression frame.
     size_t game = write_game(net->raw, base, s->script_state, initial);
@@ -597,17 +600,18 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
 static bool send_ack(Net *net, const Messages *reply) {
     // The view and its borrowed Lua spans have been consumed. Reuse their buffer.
     frame_put(net->raw + 1, net->widths[0], 2);
+    stream_camera_write(net->raw + 3, net->game->camera);
     if (reply->size >= ACK_COMPRESSION_MIN) {
-        size_t n = ZSTD_compress(net->raw + 3, ZSTD_compressBound(reply->size), reply->data,
-                                 reply->size, 1);
+        size_t n = ZSTD_compress(net->raw + ACK_HEADER, ZSTD_compressBound(reply->size),
+                                 reply->data, reply->size, 1);
         if (!ZSTD_isError(n) && n < reply->size) {
             net->raw[0] = COMPRESSED_ACK;
-            return send_packet(net, net->server, CONTROL, net->raw, 3 + n);
+            return send_packet(net, net->server, CONTROL, net->raw, ACK_HEADER + n);
         }
     }
     net->raw[0] = WINDOW_ACK;
-    memcpy(net->raw + 3, reply->data, reply->size);
-    return send_packet(net, net->server, CONTROL, net->raw, 3 + reply->size);
+    memcpy(net->raw + ACK_HEADER, reply->data, reply->size);
+    return send_packet(net, net->server, CONTROL, net->raw, ACK_HEADER + reply->size);
 }
 
 static bool receive_window(Net *net, const uint8_t *data, size_t n) {
@@ -669,6 +673,9 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
     else if (net->request_views)
         --net->request_views;
     if (!game_play_view(net->game, view, slot, data[1], &update))
+        return false;
+    if (net->game->window && !view->station &&
+        !game_local_characters(net->game, net->script ? -1 : slot, view->state.spawned))
         return false;
     net->received += n;
     return send_ack(net, &update.reply);
@@ -791,7 +798,8 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
             return;
         }
         int width = frame_get(data + 18, 2);
-        if (!session_valid_width(width)) {
+        CameraRequest camera;
+        if (!session_valid_width(width) || !stream_camera_read(data + 20, &camera)) {
             enet_peer_disconnect_now(peer, BAD_PACKET);
             return;
         }
@@ -799,6 +807,7 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
         net->limits[slot] = stop;
         StreamSender *base = net->streams[slot] = calloc(1, sizeof *base);
         if (base) {
+            base->camera = camera;
             base->message_tick = s->verified;
             base->view.station = net->crop != NULL;
         }
@@ -829,9 +838,12 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
             return;
         }
     }
-    if (channel == CONTROL && n >= 3 && (data[0] == WINDOW_ACK || data[0] == COMPRESSED_ACK) &&
-        net->outstanding[slot] && session_valid_width(frame_get(data + 1, 2)) &&
-        accept_messages(net, s, slot, (MessageSpan){data + 3, n - 3}, data[0] == COMPRESSED_ACK)) {
+    if (channel == CONTROL && n >= ACK_HEADER &&
+        (data[0] == WINDOW_ACK || data[0] == COMPRESSED_ACK) && net->outstanding[slot] &&
+        session_valid_width(frame_get(data + 1, 2)) && net->streams[slot] &&
+        stream_camera_read(data + 3, &net->streams[slot]->camera) &&
+        accept_messages(net, s, slot, (MessageSpan){data + ACK_HEADER, n - ACK_HEADER},
+                        data[0] == COMPRESSED_ACK)) {
         net->widths[slot] = frame_get(data + 1, 2);
         --net->outstanding[slot];
         return;
@@ -876,6 +888,7 @@ bool net_pump(Net *net, Session *s) {
                 frame_put(data + 9, net->join_limit, 8);
                 data[17] = net->script;
                 frame_put(data + 18, net->widths[0], 2);
+                stream_camera_write(data + 20, net->game->camera);
                 size_t name_size = strlen(net->game->name);
                 memcpy(data + HELLO_HEADER, net->game->name, name_size);
                 if (!send_packet(net, net->server, CONTROL, data, HELLO_HEADER + name_size))

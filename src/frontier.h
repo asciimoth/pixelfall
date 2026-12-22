@@ -26,6 +26,9 @@ const MapProps *frontier_pending_props(const Session *s, int col, int row);
 // Borrow the grid and latest published view for a slot until the next tick.
 World *frontier_world(const Session *s, int slot);
 const Snapshot *frontier_view(const Session *s, int slot);
+// Select a published player grid for follow or free flight. Fall back to
+// the supplied view when the requested target is unavailable.
+const Snapshot *frontier_camera(const Session *s, const Snapshot *fallback, CameraRequest request);
 // Resume a surviving grip in world coordinates, including across a partition.
 bool frontier_resume_drag(const Session *s, int slot, Input *input);
 // Publish the extra grids after verification, alongside the main view ring.

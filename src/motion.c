@@ -64,8 +64,10 @@ static void project(AvatarPose *pose, const Player *player, uint8_t controls, do
 
 Camera motion_update(Motion *m, Origin origin, int focus, uint64_t tick, const Frame *frame,
                      const Player players[PLAYERS], const Player *confirmed, Viewport size) {
-    const Player *p = (unsigned)focus < PLAYERS ? &players[focus] : NULL;
-    Camera target = focus < 0 ? (Camera){0} : session_follow(p);
+    const Player *p = focus >= 0 && focus < PLAYERS ? &players[focus] : NULL;
+    Camera target = focus == MOTION_FREE ? m->free_crop
+                    : focus < 0          ? (Camera){0}
+                                         : session_follow(p);
     double left = (double)origin.x + target.left, top = (double)origin.y + target.top;
     if (p && p->spawned) {
         left += (p->x % SUBCELL) / (double)SUBCELL;
@@ -74,12 +76,18 @@ Camera motion_update(Motion *m, Origin origin, int focus, uint64_t tick, const F
     bool reset = !m->ready || m->focus != focus || tick < m->tick ||
                  fabs(left - m->x.eased) > VIEW_W || fabs(top - m->y.eased) > VIEW_H;
     uint64_t ticks = reset ? 0 : tick - m->tick;
-    // 65 ms exponential follow, evaluated on the displayed tick clock.
-    const double lag = HZ * 0.065;
-    double decay = exp(-(double)ticks / lag);
-    double travel = ticks ? lag * (1 - decay) / ticks : 0;
-    follow(&m->x, left, decay, travel, reset);
-    follow(&m->y, top, decay, travel, reset);
+    if (focus == MOTION_FREE) {
+        // Apply direct moves even between ticks without resetting avatar movement.
+        m->x.eased = left;
+        m->y.eased = top;
+    } else {
+        // 65 ms exponential follow, evaluated on the displayed tick clock.
+        const double lag = HZ * 0.065;
+        double decay = exp(-(double)ticks / lag);
+        double travel = ticks ? lag * (1 - decay) / ticks : 0;
+        follow(&m->x, left, decay, travel, reset);
+        follow(&m->y, top, decay, travel, reset);
+    }
     if (confirmed) {
         // Keep the tallest placement preview inside the live stream margin.
         Camera limit = session_follow(confirmed);

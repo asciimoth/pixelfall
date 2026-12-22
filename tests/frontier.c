@@ -309,6 +309,8 @@ static void split_map(Session *s, TestStream *link) {
             assert(map.centers[i].x == x_at(w, i) + PLAYER_W / 2 + 20 * TILE);
             assert(map.centers[i].y == y_at(w, i) + PLAYER_H / 2 + 3 * TILE);
             const Snapshot *owner = frontier_view(s, i);
+            assert(session_spawned(owner) == 7);
+            assert(frontier_camera(s, v, (CameraRequest){.mode = i + 1}) == owner);
             int t = sim_tile(x_at(w, i) - owner->origin.x, y_at(w, i) - owner->origin.y);
             // Only the starting tank is installed while both other players wait.
             assert(sim_marked(&owner->loaded_tiles, t) == (i == 0 || tick == SLOW_MAX));
@@ -399,6 +401,8 @@ static void guarded_views(Session *s, TestStream *link) {
     }
     assert(frontier_world(s, 1) != host);
     int x = 1250 - host->origin.x, y = 3 * TILE - host->origin.y;
+    CameraRequest fixed = {CAMERA_FREE, {1250, 3 * TILE}};
+    assert(frontier_camera(s, frontier_view(s, 1), fixed) == frontier_view(s, 0));
     assert(!host->activity.wait[sim_tile(x, y)]);
     assert(host->activity.remaining[sim_tile(x, y)] == GRACE + 1);
     const Snapshot *v = frontier_view(s, 1);
@@ -429,6 +433,45 @@ static void guarded_views(Session *s, TestStream *link) {
     }
     step(s, 1, (Input){1270, target, TOSS, 1, 4, 0});
     assert(!frontier_view(s, 1)->grips[1].id);
+    session_close(s);
+}
+
+// Changing the crop must not move the viewer's controls to the target's grid.
+static void camera_travel(Session *s, TestStream *link) {
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, false));
+    assert(frontier_open(s));
+    s->world.players[0] = hover(300, 500);
+    s->world.players[1] = hover(8500, 500);
+    Input idle = {.radius = 1};
+    assert(session_input(s, 1, idle));
+    step(s, 0, idle);
+
+    memset(link, 0, sizeof *link);
+    link->base.camera = (CameraRequest){.mode = 2};
+    const Snapshot *host = frontier_view(s, 0);
+    const Snapshot *target = frontier_camera(s, host, link->base.camera);
+    assert(target != host && target == frontier_view(s, 1));
+    const StreamView *peer = stream_update(link, target, 0, 0);
+    assert(peer->state.camera.mode == 2 && peer->state.spawned == 3);
+    assert(!peer->state.players[0].spawned && peer->state.players[1].spawned);
+    PlayerLocation viewer = stream_viewer(&peer->state, 0);
+    assert(viewer.player.spawned && viewer.player.flying);
+    assert(viewer.origin.x + viewer.player.x / SUBCELL == 300);
+
+    session_depart(s, 1);
+    step(s, 0, idle);
+    host = frontier_view(s, 0);
+    assert(frontier_camera(s, host, link->base.camera) == host);
+    peer = stream_update(link, host, 0, 0);
+    assert(!peer->state.camera.mode && peer->state.spawned == 1);
+    assert(!peer->state.remote.player.spawned && peer->state.players[0].spawned);
+
+    // A new occupant of the same slot resumes the original request.
+    assert(session_input(s, 1, idle));
+    step(s, 0, idle);
+    target = frontier_camera(s, frontier_view(s, 0), link->base.camera);
+    peer = stream_update(link, target, 0, 0);
+    assert(peer->state.camera.mode == 2 && peer->state.spawned == 3);
     session_close(s);
 }
 
@@ -746,6 +789,7 @@ int main(void) {
     split_boat(s);
     split_map(s, link);
     portrait_stroke(s);
+    camera_travel(s, link);
     guarded_views(s, link);
     diagonal_split(s);
     memset(link, 0, sizeof *link);

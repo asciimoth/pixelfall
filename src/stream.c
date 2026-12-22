@@ -6,7 +6,12 @@
 #include <string.h>
 
 enum {
-    HEADER = 8 + 8 + 4 + 4 + 8 + 1,
+    HEADER = STREAM_HEADER,
+    ACTORS = 32,
+    SPAWNED = 33,
+    CAMERA = 34,
+    REMOTE_VIEWER = 64, // Viewer pose is relative to a separate grid origin.
+    ORIGIN_BYTES = 8,
     ACTOR = PLAYER_BYTES + INPUT_BYTES + 1 + 1 + 2 + 2 + 2,
     PIXELS = TILE * TILE,
     ART_ROW = TILE * sizeof(Texel),
@@ -18,7 +23,8 @@ enum {
     MASK = TILE * 8
 };
 _Static_assert(TILE == 64 && sizeof(Texel) == 4, "one mask bit per row and four byte planes");
-_Static_assert(HEADER + PLAYERS * ACTOR <= 256, "stream header allowance");
+_Static_assert(HEADER + PLAYERS * ACTOR + ORIGIN_BYTES <= 256, "stream header allowance");
+_Static_assert((1u << PLAYERS) <= REMOTE_VIEWER, "actor bits must fit below stream flags");
 
 void stream_manifest(StreamManifest *manifest, const TextureCatalog *catalog) {
     *manifest = (StreamManifest){.presentation = texture_presentation(catalog)};
@@ -128,11 +134,32 @@ size_t stream_manifest_read(StreamManifest *manifest, const uint8_t *data, size_
     return used;
 }
 
-static TileRect area(const StreamView *base, const Player *player, int width, int tiles) {
+void stream_camera_write(uint8_t data[STREAM_CAMERA_BYTES], CameraRequest request) {
+    data[0] = request.mode;
+    frame_put(data + 1, request.center.x, 4);
+    frame_put(data + 5, request.center.y, 4);
+}
+
+bool stream_camera_read(const uint8_t data[STREAM_CAMERA_BYTES], CameraRequest *request) {
+    if (data[0] > CAMERA_FREE)
+        return false;
+    *request = (CameraRequest){data[0], {frame_coord(data + 1), frame_coord(data + 5)}};
+    return true;
+}
+
+static Camera crop(CameraRequest request, Origin origin, const Player players[PLAYERS], int slot) {
+    if (request.mode == CAMERA_FREE)
+        return session_free_camera(origin, request.center);
+    if (request.mode)
+        slot = request.mode - 1;
+    return session_follow(&players[slot]);
+}
+
+static TileRect area(const StreamView *base, Camera camera, int width, int tiles) {
     if (base->station)
         return (TileRect){0, 0, VIEW_W / TILE, VIEW_H / TILE};
     Viewport size = session_viewport(width);
-    Camera c = session_reframe(session_follow(player), size);
+    Camera c = session_reframe(camera, size);
     int margin = tiles * TILE;
     return sim_rect(c.left - margin, c.top - margin, c.left + size.width + margin - 1,
                     c.top + size.height + margin - 1);
@@ -151,9 +178,16 @@ static bool nearby(TileRect rect, int x, int y) {
 static size_t actors(const Snapshot *v, int slot, TileRect live, const int widths[PLAYERS],
                      uint8_t *data) {
     size_t used = HEADER;
-    data[HEADER - 1] = 0;
+    data[ACTORS] = 0;
+    const PlayerLocation *remote = &v->remote[slot];
+    if (remote->player.spawned) {
+        data[ACTORS] |= REMOTE_VIEWER;
+        frame_put(data + used, remote->origin.x, 4);
+        frame_put(data + used + 4, remote->origin.y, 4);
+        used += ORIGIN_BYTES;
+    }
     for (int i = 0; i < PLAYERS; ++i) {
-        const Player *p = &v->players[i];
+        const Player *p = i == slot && remote->player.spawned ? &remote->player : &v->players[i];
         Input in = v->frame.slots[i];
         // A neutral slot still has a solid body that can be pushed or kicked.
         bool avatar = i == slot || (p->spawned && p->x >= 0 && p->y >= 0 &&
@@ -169,7 +203,7 @@ static size_t actors(const Snapshot *v, int slot, TileRect live, const int width
                          .controls = (in.controls & MOVEMENT) | HIDE_CURSOR};
         if (!avatar)
             in.controls &= ~MOVEMENT;
-        data[HEADER - 1] |= 1u << i;
+        data[ACTORS] |= 1u << i;
         uint8_t *out = data + used;
         if (!player_encode(out, PLAYER_BYTES, avatar ? p : &(Player){0}))
             return 0;
@@ -465,14 +499,23 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
         if (!session_valid_width(widths[i]))
             return 0;
     }
-    TileRect live = area(&base->view, &view->players[slot], widths[slot], STREAM_MARGIN);
-    TileRect cached = area(&base->view, &view->players[slot], widths[slot], STREAM_MARGIN + 1);
+    CameraRequest request = base->camera;
+    if (request.mode > CAMERA_FREE)
+        return 0;
+    if (base->view.station ||
+        (request.mode && request.mode != CAMERA_FREE && !view->players[request.mode - 1].spawned))
+        request = (CameraRequest){0};
+    Camera camera = crop(request, view->origin, view->players, slot);
+    TileRect live = area(&base->view, camera, widths[slot], STREAM_MARGIN);
+    TileRect cached = area(&base->view, camera, widths[slot], STREAM_MARGIN + 1);
     frame_put(data, baseline(s), 8);
     frame_put(data + 8, view->frame.tick, 8);
     frame_put(data + 16, accepted, 4);
     frame_put(data + 20, sample, 4);
     frame_put(data + 24, view->origin.x, 4);
     frame_put(data + 28, view->origin.y, 4);
+    data[SPAWNED] = session_spawned(view);
+    stream_camera_write(data + CAMERA, request);
     size_t used = actors(view, slot, live, widths, data);
     if (!used)
         return 0;
@@ -503,11 +546,13 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
         }
     size_t skin_bytes = write_skins(base, &view->overlay.skins, data + used);
     if (skin_bytes) {
-        data[HEADER - 1] |= SKIN_UPDATES;
+        data[ACTORS] |= SKIN_UPDATES;
         used += skin_bytes;
     }
     s->frame.tick = view->frame.tick;
     memcpy(s->widths, widths, sizeof widths);
+    s->camera = request;
+    s->spawned = data[SPAWNED];
     s->live = live;
     s->cached = cached;
     s->accepted = accepted;
@@ -629,6 +674,12 @@ static bool retained_art(const StreamTile *tile, WorkSet rows, const uint16_t *l
     return true;
 }
 
+static bool read_origin(Origin *origin, const uint8_t *data) {
+    *origin = (Origin){frame_coord(data), frame_coord(data + 4)};
+    return !(origin->x % TILE) && !(origin->y % TILE) && origin->x <= INT32_MAX - (ROOM_W - 1) &&
+           origin->y <= INT32_MAX - (ROOM_H - 1);
+}
+
 bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t *data,
                  size_t size) {
     StreamState *s = &base->state;
@@ -638,16 +689,14 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
     StreamState next = {.frame.tick = frame_get(data + 8, 8),
                         .accepted = frame_get(data + 16, 4),
                         .sample = frame_get(data + 20, 4)};
-    next.origin = (Origin){frame_coord(data + 24), frame_coord(data + 28)};
-    if (next.origin.x % TILE || next.origin.y % TILE || next.origin.x > INT32_MAX - (ROOM_W - 1) ||
-        next.origin.y > INT32_MAX - (ROOM_H - 1))
+    if (!read_origin(&next.origin, data + 24))
         return false;
     TileRect prior = s->cached;
     bool moved = s->origin.x != next.origin.x || s->origin.y != next.origin.y;
     if (moved)
         prior = (TileRect){0};
-    unsigned mask = data[HEADER - 1] & ~SKIN_UPDATES;
-    bool skins = data[HEADER - 1] & SKIN_UPDATES;
+    unsigned mask = data[ACTORS] & ~(SKIN_UPDATES | REMOTE_VIEWER);
+    bool skins = data[ACTORS] & SKIN_UPDATES;
     SkinChanges changes;
     const uint16_t *length = base->skins.length;
     if (skins) {
@@ -667,17 +716,40 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
         next.accepted < s->accepted || next.accepted > limits.action || next.sample < s->sample ||
         next.sample > limits.sample)
         return false;
+    next.spawned = data[SPAWNED];
+    if (next.spawned >= 1u << PLAYERS || !stream_camera_read(data + CAMERA, &next.camera))
+        return false;
     size_t used = HEADER;
+    bool remote = data[ACTORS] & REMOTE_VIEWER;
+    if (remote) {
+        if (size - used < ORIGIN_BYTES || !read_origin(&next.remote.origin, data + used))
+            return false;
+        used += ORIGIN_BYTES;
+    }
     for (int i = 0; i < PLAYERS; ++i)
         if (mask & (1u << i)) {
             if (size - used < ACTOR || !read_actor(&next, i, data + used))
                 return false;
+            if (next.players[i].spawned && !(next.spawned & (1u << i)))
+                return false;
             used += ACTOR;
         }
+    if (next.players[slot].spawned != !!(next.spawned & (1u << slot)))
+        return false;
+    if (remote) {
+        if (!next.players[slot].spawned)
+            return false;
+        next.remote.player = next.players[slot];
+        next.players[slot] = session_project_player(next.remote, next.origin);
+    }
+    unsigned mode = next.camera.mode;
+    if (mode && (base->station || (mode != CAMERA_FREE && !next.players[mode - 1].spawned)))
+        return false;
+    Camera camera = crop(next.camera, next.origin, next.players, slot);
 
     // Validate plane lengths and ink before changing even the first cache slot.
-    next.live = area(base, &next.players[slot], next.widths[slot], STREAM_MARGIN);
-    next.cached = area(base, &next.players[slot], next.widths[slot], STREAM_MARGIN + 1);
+    next.live = area(base, camera, next.widths[slot], STREAM_MARGIN);
+    next.cached = area(base, camera, next.widths[slot], STREAM_MARGIN + 1);
     const uint8_t *updates[STREAM_TILES] = {0};
     bool has_skin[STREAM_TILES] = {0};
     for (int y = next.cached.top; y < next.cached.bottom; ++y)
@@ -760,7 +832,8 @@ StreamPreview stream_predict(const StreamView *view, int slot, const Prediction 
     if (pending->sent <= s->sample)
         return preview;
     preview.unconfirmed = pending->sent - s->sample;
-    if (!preview.player.spawned || preview.unconfirmed > STREAM_HISTORY)
+    if (!preview.player.spawned || preview.unconfirmed > STREAM_HISTORY ||
+        !nearby(s->live, preview.player.x / SUBCELL, preview.player.y / SUBCELL))
         return preview;
     PlayerField field = {view, collision};
     uint32_t action = s->accepted;

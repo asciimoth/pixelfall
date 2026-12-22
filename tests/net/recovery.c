@@ -9,7 +9,7 @@
 #include <lauxlib.h>
 #include <zstd.h>
 
-enum { VIEW_ACK_BYTES = 3 }; // Tag and requested width in cells.
+enum { VIEW_ACK_BYTES = 3 + STREAM_CAMERA_BYTES }; // Tag, width and camera.
 
 static bool open_game(Net *net, const char *address, uint16_t port, NetScript script,
                       const char *directory) {
@@ -818,11 +818,13 @@ static void resize_views(Session *s) {
     uint16_t port = host.host->address.port;
     assert(open_peer(&tall, "127.0.0.1", port, INTERACTIVE));
     tall.widths[0] = VIEW_MIN_W;
+    assert(!luaL_dostring(tall.game->lua, "game.camera('follow', 0)"));
     follow(&host, s, &tall);
     assert(open_peer(&wide, "127.0.0.1", port, INTERACTIVE));
     wide.widths[0] = VIEW_MAX_W;
     follow(&host, s, &wide);
     const StreamState *a = &tall.view->state, *b = &wide.view->state;
+    assert(a->camera.mode == 1 && !b->camera.mode);
     assert(a->widths[tall.slot] == VIEW_MIN_W && b->widths[wide.slot] == VIEW_MAX_W);
     assert(b->widths[0] == 512 && b->widths[tall.slot] == VIEW_MIN_W);
     assert(a->live.bottom - a->live.top > b->live.bottom - b->live.top);
@@ -838,6 +840,18 @@ static void resize_views(Session *s) {
         assert(a->widths[wide.slot] == VIEW_MAX_W && b->widths[wide.slot] == VIEW_MAX_W);
         assert(b->widths[tall.slot] == a->widths[tall.slot]);
     }
+    // Each acknowledgment changes only its own next crop.
+    assert(!luaL_dostring(tall.game->lua, "game.camera('fixed', -40, 128)"));
+    assert(!luaL_dostring(wide.game->lua, "game.camera('follow', 1)"));
+    for (int i = 0; i < 2; ++i) {
+        assert(session_seal(s) && session_seal(s));
+        net_broadcast(&host, s);
+        follow(&host, s, &tall);
+        follow(&host, s, &wide);
+        assert(a->camera.mode == (i ? CAMERA_FREE : 1));
+        assert(b->camera.mode == (i ? 2 : 0));
+    }
+    assert(a->camera.center.x == -40 && !a->live.left && b->live.left > 0);
     close_peer(&wide);
     close_peer(&tall);
     close_peer(&host);

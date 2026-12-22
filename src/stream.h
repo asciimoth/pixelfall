@@ -26,6 +26,9 @@ static inline Texel stream_texel(const StreamTile *tile, int index) {
 
 typedef struct {
     Origin origin;
+    CameraRequest camera;  // Confirmed crop selection for this update.
+    unsigned spawned;      // All slots, independent of actor visibility.
+    PlayerLocation remote; // Viewer only, when the camera is in another grid.
     Frame frame;         // Only nearby avatars and cursor samples. Never used as simulation input.
     int widths[PLAYERS]; // Confirmed view widths of nearby players, in cells.
     Player players[PLAYERS];
@@ -35,6 +38,13 @@ typedef struct {
     TileRect cached;
     uint32_t accepted, sample; // Cumulative action and movement acknowledgments for this slot.
 } StreamState;
+
+// Pass the receiving slot. Rendering and prediction use the camera grid instead.
+static inline PlayerLocation stream_viewer(const StreamState *state, int slot) {
+    if (state->remote.player.spawned)
+        return state->remote;
+    return (PlayerLocation){state->origin, state->players[slot]};
+}
 
 // Avatars, placement previews and the backdrop can need images outside the tile stream.
 // Collect missing IDs for the next pump. Local viewers pass NULL for wanted.
@@ -98,6 +108,7 @@ typedef struct {
 // Only the host schedules images for cached tiles. Zero-initialize per peer.
 typedef struct {
     int widths[PLAYERS]; // Requested widths. Zero selects the reference view.
+    CameraRequest camera;
     StreamView view;
     uint64_t message_tick; // Last tick accumulated, even if no view was sent.
     MessageQueue messages;
@@ -122,6 +133,12 @@ enum {
                    STREAM_TILES * (1 + TILE * TILE + 4 * TILE * 8 + 8 + sizeof(ArtTile)),
     STREAM_COMPRESSION = 8 // Zstandard level shared by the transport and benchmark.
 };
+
+// Camera fields shared by acknowledgments and confirmed views.
+enum { STREAM_CAMERA_BYTES = 9, STREAM_HEADER = 34 + STREAM_CAMERA_BYTES };
+void stream_camera_write(uint8_t data[STREAM_CAMERA_BYTES], CameraRequest request);
+// False for an unknown camera mode.
+bool stream_camera_read(const uint8_t data[STREAM_CAMERA_BYTES], CameraRequest *request);
 
 // Encode the first view or the difference from the preceding reliable update.
 // On success advance the sender's baseline and return the byte count. A send

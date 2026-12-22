@@ -147,6 +147,9 @@ static void client(void) {
     GameUpdate update = {0};
     assert(game_play_view(&game, v, 2, 7, &update));
     v->state.frame.tick = 80;
+    v->state.remote = (PlayerLocation){{-64, 0}, {.spawned = true, .x = SUBCELL / 2}};
+    v->state.players[2] = (Player){0};
+    v->state.frame.slots[2] = (Input){.x = 74, .radius = 1};
     v->state.accepted = 1;
     assert(game_play_view(&game, v, 2, 5, &update));
     assert(game_play_stop(&game) && count == 2);

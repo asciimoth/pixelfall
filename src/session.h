@@ -29,10 +29,21 @@ typedef struct {
     MapPlayers map;
 } MapLayer;
 
+// Keep input samples tied to the character's own grid even when the viewer
+// watches another grid. Positions are in subcells relative to origin.
+typedef struct {
+    Origin origin;
+    Player player;
+} PlayerLocation;
+
+// Project into a different grid. Return an absent player if the body does not fit.
+Player session_project_player(PlayerLocation location, Origin origin);
+
 typedef struct {
     Origin origin;
     TileSet active_tiles;
-    TileSet loaded_tiles; // Chunks installed at this snapshot's tick.
+    TileSet loaded_tiles;           // Chunks installed at this snapshot's tick.
+    PlayerLocation remote[PLAYERS]; // Only characters owned by other grids.
     int neighbor_count;
     MapLayer neighbors[PLAYERS - 1];
     int active_cells;
@@ -177,6 +188,18 @@ const Snapshot *session_view(const Session *s, uint64_t estimate);
 typedef struct {
     int left, top;
 } Camera;
+
+// Zero selects the normal camera. Slots are encoded as slot + 1.
+enum { CAMERA_FREE = PLAYERS + 1 };
+typedef struct {
+    unsigned mode;
+    Origin center; // Signed world cells for free flight.
+} CameraRequest;
+
+// All spawned slots, including characters outside this grid.
+unsigned session_spawned(const Snapshot *view);
+// Clamp a free camera center to this grid and return its reference crop.
+Camera session_free_camera(Origin origin, Origin center);
 
 // Keep every centered render crop within the deterministic activity guard.
 // Width alone identifies a shape on the wire. Round height to the nearest cell.

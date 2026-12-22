@@ -63,6 +63,8 @@ static void presentation_only(void) {
     run(&window, "game.margins(20,28)\n"
                  "function game.on_event() return true end\n"
                  "function game.on_sample() return {} end\n"
+                 "game.camera('fixed', 0, 0)\n"
+                 "function game.on_characters() end\n"
                  "function game.on_preview() end\n"
                  "function game.on_draw() end");
     assert(game_start_world(&bare, 1) && game_start_world(&window, 1));
@@ -74,6 +76,42 @@ static void presentation_only(void) {
     free(s);
     game_close(&window);
     game_close(&bare);
+}
+
+static void camera(GameRole role) {
+    Game game = {0};
+    assert(game_load("tests/assets", role, &game));
+    if (role == GAME_HOST)
+        assert(game_start_world(&game, 1));
+    assert(!game.camera.mode);
+    run(&game, "calls = 0\n"
+               "function game.on_characters(slot, spawned)\n"
+               "  calls = calls + 1\n"
+               "  if slot == -1 and spawned[5] then game.camera('follow', 4) end\n"
+               "end");
+    assert(game_local_characters(&game, -1, 16) && game.camera.mode == 5);
+    for (int i = 0; i < 100; ++i)
+        assert(game_local_characters(&game, -1, 16));
+    run(&game, "assert(calls == 1)\n"
+               "game.camera('fixed', -2147483648, 2147483647)\n"
+               "assert(not pcall(game.camera, 'fixed', 1, 1.5))\n"
+               "assert(not pcall(game.camera, 'fixed', -2147483649, 0))\n"
+               "assert(not pcall(game.camera, 'follow', 5))\n"
+               "assert(not pcall(game.camera, 'follow', -1))\n"
+               "assert(not pcall(game.camera, 'default', 0))\n"
+               "assert(not pcall(game.camera, 'fixed\\0extra', 2, 3))\n"
+               "assert(not pcall(game.camera, 'unknown'))");
+    for (int i = 0; i < 100; ++i)
+        assert(game_local_characters(&game, -1, 16));
+    assert(game.camera.mode == CAMERA_FREE && game.camera.center.x == INT32_MIN &&
+           game.camera.center.y == INT32_MAX);
+    assert(game_local_characters(&game, 2, 16));
+    assert(game_local_characters(&game, 2, 0));
+    run(&game, "assert(calls == 3) game.on_characters = nil game.camera('follow', 0)");
+    assert(game_local_characters(&game, -1, 16) && game.camera.mode == 1);
+    run(&game, "game.camera('default')");
+    assert(!game.camera.mode);
+    game_close(&game);
 }
 
 static void controller(GameRole role) {
@@ -303,6 +341,8 @@ static void cut(void) {
 int main(void) {
     samples();
     presentation_only();
+    camera(GAME_HOST);
+    camera(GAME_CLIENT);
     controller(GAME_HOST);
     controller(GAME_CLIENT);
     requests();

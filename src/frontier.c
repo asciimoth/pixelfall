@@ -411,6 +411,34 @@ const Snapshot *frontier_view(const Session *s, int slot) {
     return grid->view ? grid->view : session_view(s, UINT64_MAX);
 }
 
+const Snapshot *frontier_camera(const Session *s, const Snapshot *fallback, CameraRequest request) {
+    if (!s->frontier || !request.mode || request.mode > CAMERA_FREE)
+        return fallback;
+    if (request.mode != CAMERA_FREE) {
+        int slot = request.mode - 1;
+        // Preserve the host's delayed snapshot when following within its grid.
+        if (!fallback->remote[slot].player.spawned)
+            return fallback;
+        const Snapshot *target = frontier_view(s, slot);
+        return target->players[slot].spawned ? target : fallback;
+    }
+    Position tile = regions_tile(request.center.x, request.center.y);
+    const Frontier *f = s->frontier;
+    for (int i = 0; i < f->count && f->windows[i].layout.slots; ++i) {
+        const GridWindow *grid = &f->windows[i];
+        int col = tile.x - grid->layout.origin.x / TILE;
+        int row = tile.y - grid->layout.origin.y / TILE;
+        // Overlapping grids only copy an active strip from their neighbor.
+        if ((unsigned)col >= COLS || (unsigned)row >= ROWS ||
+            sim_marked(&grid->excluded, row * COLS + col))
+            continue;
+        if (i)
+            return grid->view ? grid->view : fallback;
+        return fallback->frame.tick < s->verified ? fallback : session_view(s, UINT64_MAX);
+    }
+    return fallback;
+}
+
 bool frontier_resume_drag(const Session *s, int slot, Input *input) {
     const Frontier *f = s->frontier;
     for (int i = 0; i < f->count; ++i) {
@@ -728,6 +756,10 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
 // collision fields separate, and undo these overlays on the next refresh.
 static void share_view(Snapshot *v, TileSet *pending, const World *w, const Snapshot *other,
                        unsigned slots) {
+    // Keep the original owner coordinates even for non-overlapping grids.
+    for (int i = 0; i < PLAYERS; ++i)
+        if (slots & (1u << i))
+            v->remote[i] = (PlayerLocation){other->origin, other->players[i]};
     int64_t dx = (int64_t)other->origin.x - v->origin.x;
     int64_t dy = (int64_t)other->origin.y - v->origin.y;
     if (dx <= -ROOM_W || dx >= ROOM_W || dy <= -ROOM_H || dy >= ROOM_H)
@@ -740,15 +772,12 @@ static void share_view(Snapshot *v, TileSet *pending, const World *w, const Snap
             if ((unsigned)grip.x < ROOM_W && (unsigned)grip.y < ROOM_H)
                 v->grips[i] = grip;
         }
-        Player p = other->players[i];
+        if (!(slots & (1u << i)))
+            continue;
+        Player p = session_project_player(v->remote[i], v->origin);
+        if (!p.spawned)
+            continue;
         Input in = other->frame.slots[i];
-        if (!(slots & (1u << i)) || !p.spawned)
-            continue;
-        p.x += dx * SUBCELL;
-        p.y += dy * SUBCELL;
-        if (p.x < 0 || p.y < 0 || p.x > (ROOM_W - PLAYER_W) * SUBCELL ||
-            p.y > (ROOM_H - PLAYER_H) * SUBCELL)
-            continue;
         if (in.radius) {
             in.x += other->origin.x;
             in.y += other->origin.y;

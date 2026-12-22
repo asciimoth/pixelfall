@@ -2,6 +2,7 @@
 #define PIXELFALL_GAME_H
 
 #include "prop.h"
+#include "session.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -23,9 +24,13 @@ typedef struct {
     struct GameMap *map;
     struct GameAssets *assets;
     struct GamePlay *play;
-    struct GameLocal *local; // Borrowed during local input callbacks.
+    struct GameLocal *local; // Borrowed during local input and character notifications.
     struct ViewDraw *draw;   // Borrowed during presentation callbacks.
     int top, bottom;         // Logical window margins in pixels.
+    CameraRequest camera;    // Persistent local setting, independent of simulation and input.
+    bool watch_characters;
+    int viewer_slot;  // PLAYERS until the first character notification.
+    unsigned spawned; // Last set delivered to on_characters.
     // Optional client controller, borrowed during the interactive loop.
     bool (*submit)(void *controller, Input input, uint32_t accepted);
     void *controller;

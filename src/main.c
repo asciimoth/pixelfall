@@ -159,11 +159,12 @@ static bool sample(Session *s, Net *net, GameLocal *local, uint64_t t, Predictio
     LocalPlayer *player = local->queue;
     Input in = player->scripted;
     if (!in.radius && local->press) {
-        const Player *p = pending ? &net->view->state.players[local->slot] : &s->world.players[0];
-        Origin origin = pending ? net->view->state.origin : s->world.origin;
-        int64_t left = p->spawned ? (int64_t)origin.x + sim_view_left(p) : 0;
+        PlayerLocation viewer = pending ? stream_viewer(&net->view->state, local->slot)
+                                        : (PlayerLocation){s->world.origin, s->world.players[0]};
+        int64_t left =
+            viewer.player.spawned ? (int64_t)viewer.origin.x + sim_view_left(&viewer.player) : 0;
         local->pending = player->sent - player->accepted;
-        local->flying = p->flying;
+        local->flying = viewer.player.flying;
         if (!game_local_sample(local, t, left, demo, local->game->window != NULL, &in))
             return false;
     }
@@ -278,7 +279,7 @@ static bool stream_client(const Options *o, Net *net, View *view) {
                            .press = can_edit ? queue_action : NULL,
                            .pending = player.sent - player.accepted,
                            .slot = net->slot,
-                           .flying = state->players[net->slot].flying};
+                           .flying = stream_viewer(state, net->slot).player.flying};
         if (view && !view_poll(view, local, &quit))
             return false;
         bool requests = game_play_pending(net->game) || net->request_views;
@@ -314,6 +315,7 @@ static bool stream_client(const Options *o, Net *net, View *view) {
             stats.waiting = closing || now - arrival > SDL_NS_PER_SECOND / 5;
             if (finished)
                 pending.sent = state->sample;
+            stats.camera = state->camera;
             if (!view_stream(view, cache, &pending, &stats))
                 return false;
             draw = target + 1;
@@ -459,6 +461,12 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
             stats.waiting = waiting || closing;
             const Snapshot *displayed = session_view(s, finished ? UINT64_MAX : s->verified);
             stats.focus = s->regions ? -1 : session_focus(displayed, stats.slot);
+            if (!s->regions) {
+                if (!game_local_characters(game, stats.slot, session_spawned(displayed)))
+                    return false;
+                stats.camera = game->camera;
+                displayed = frontier_camera(s, displayed, stats.camera);
+            }
             if (!view_draw(view, displayed, &stats))
                 return false;
             draw = target + 1;

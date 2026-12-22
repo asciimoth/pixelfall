@@ -3,7 +3,7 @@ local limit, hz = 100, 60
 
 local function status(slot)
   local hit = game.replica("damage." .. slot)
-  if hit then return hit.points, hit.ticks end
+  if hit then return hit.points, hit.ticks, hit.x, hit.y end
   return 0, 0
 end
 
@@ -18,8 +18,29 @@ function damage.respawn_seconds(slot)
   if points > limit then return math.ceil(ticks / hz) end
 end
 
-local function update(slot, points, ticks)
-  game.replica("damage." .. slot, {points=points, ticks=ticks})
+local spectating = false
+function game.on_characters(viewer, spawned)
+  if viewer < 0 then return end
+  local points, _, x, y = status(viewer)
+  if points <= limit then
+    if spectating then game.camera("default") end
+    spectating = false
+    return
+  end
+
+  spectating = true
+  for i, present in ipairs(spawned) do
+    local slot = i - 1
+    if present and slot ~= viewer and not damage.respawn_seconds(slot) then
+      game.camera("follow", slot)
+      return
+    end
+  end
+  game.camera("fixed", x, y)
+end
+
+local function update(slot, points, ticks, x, y)
+  game.replica("damage." .. slot, {points=points, ticks=ticks, x=x, y=y})
 end
 
 local function reset(slot)
@@ -28,17 +49,17 @@ end
 
 function damage.tick(spawn)
   for _, p in ipairs(game.players()) do
-    local points, ticks = status(p.slot)
+    local points, ticks, x, y = status(p.slot)
     if points > limit then
       if p.x then game.remove_player(p.slot) end
-      -- Consume controls queued before the death screen reached this player.
+      -- Consume controls queued before this player saw the countdown.
       game.input(p.slot, {hide_cursor=true})
       if ticks > 1 then
-        update(p.slot, points, ticks - 1)
+        update(p.slot, points, ticks - 1, x, y)
       elseif spawn(p.slot, true) then
         reset(p.slot)
       elseif ticks == 1 then
-        update(p.slot, points, 0)
+        update(p.slot, points, 0, x, y)
       end
     elseif p.input and (not p.x or p.input.op == "custom") then
       spawn(p.slot)
@@ -58,7 +79,11 @@ function damage.setup(seed)
     local points = status(e.slot)
     if points > limit then return end
     points = math.min(points + math.ceil(e.amount), limit + 1)
-    update(e.slot, points, points > limit and 3 * hz or 0)
+    if points > limit then
+      update(e.slot, points, 3 * hz, e.x, e.y)
+    else
+      update(e.slot, points, 0)
+    end
     if e.kind ~= "burn" then
       local sample = game.random_int(game.seed_word(blood, e.tick), e.slot, 24)
       local side = sample < 12 and -1 or 1

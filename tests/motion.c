@@ -131,6 +131,18 @@ static void corrections(void) {
     assert(c.left == session_follow(&confirmed).left + 40);
     c = motion_update(&m, (Origin){0}, -1, 62, &frame, players, NULL, session_viewport(VIEW_W));
     assert(!c.left && !c.top);
+    Origin origin = {-512, -128};
+    players[0].grounded = true;
+    m.free_crop = session_free_camera(origin, (Origin){-70, 90});
+    c = motion_update(&m, origin, MOTION_FREE, 62, &frame, players, NULL, session_viewport(VIEW_W));
+    assert(c.left + VIEW_W / 2 == 442 && c.top + VIEW_H / 2 == 218);
+    players[0].grounded = false;
+    ++m.free_crop.left;
+    c = motion_update(&m, origin, MOTION_FREE, 62, &frame, players, NULL, session_viewport(VIEW_W));
+    assert(c.left + VIEW_W / 2 == 443 && m.poses[0].grounded);
+    m.free_crop = session_free_camera(origin, (Origin){INT32_MIN, INT32_MAX});
+    c = motion_update(&m, origin, MOTION_FREE, 62, &frame, players, NULL, session_viewport(VIEW_W));
+    assert(c.left == -VIEW_W / 2 && c.top == ROOM_H - 1 - VIEW_H / 2);
 }
 
 int main(void) {

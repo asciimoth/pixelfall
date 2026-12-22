@@ -1,4 +1,5 @@
 #include "game_play.h"
+#include "game_local.h"
 #include "frontier.h"
 #include "game_data.h"
 #include <assert.h>
@@ -135,6 +136,12 @@ static void demo_respawn(Session *s) {
     }
     assert(session_seal(s));
     check_damage(&game, 101, 3 * HZ);
+    // Losing the local character starts spectating. Switch to the next
+    // living slot, then stay at the fatal hit until someone respawns.
+    assert(game_local_characters(&game, 1, 5) && game.camera.mode == 1);
+    assert(game_local_characters(&game, 1, 4) && game.camera.mode == 3);
+    assert(game_local_characters(&game, 1, 0) && game.camera.mode == CAMERA_FREE);
+    assert(game.camera.center.x == 80 + PLAYER_W / 2 && game.camera.center.y == 60 + PLAYER_H / 2);
 
     const int x = 331, y = SURFACE_Y + 113, top = SURFACE_Y - 64;
     for (int row = top; row < y + PLAYER_H; ++row)
@@ -143,7 +150,11 @@ static void demo_respawn(Session *s) {
     for (int ticks = 3 * HZ - 1; ticks >= 0; --ticks) {
         assert(session_seal(s) && !player->spawned && (s->members & (1u << 1)));
         check_damage(&game, 101, ticks);
+        assert(game_local_characters(&game, 1, 0) && game.camera.mode == CAMERA_FREE);
+        assert(game.camera.center.x == 80 + PLAYER_W / 2 &&
+               game.camera.center.y == 60 + PLAYER_H / 2);
     }
+    assert(game_local_characters(&game, 1, 4) && game.camera.mode == 3);
     assert(session_input(s, 1, (Input){.x = 130, .y = 80, .radius = 1, .op = BUILD_ROCK}));
     assert(session_seal(s) && !player->spawned && sim_at(w, 130, 80) == AIR);
 
@@ -152,6 +163,7 @@ static void demo_respawn(Session *s) {
     assert(session_input(s, 1, (Input){.radius = 1, .op = TOGGLE_FLIGHT, .action = 2}));
     assert(session_seal(s) && player->spawned && !player->burning && !player->flying);
     assert(player->x / SUBCELL == x && player->y / SUBCELL == top);
+    assert(game_local_characters(&game, 1, 7) && !game.camera.mode);
     check_damage(&game, 0, 0);
     session_close(s);
     game_close(&game);

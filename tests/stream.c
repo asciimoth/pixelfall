@@ -112,7 +112,7 @@ static void full_cache(StreamSender *base, StreamView *client, uint8_t *data) {
     size_t n = stream_write(base, v, slot, 0, 0, data, STREAM_BYTES);
     TileRect r = base->view.state.cached;
     int count = (r.right - r.left) * (r.bottom - r.top);
-    assert(n == 33 + PLAYERS * (PLAYER_BYTES + INPUT_BYTES + 8) +
+    assert(n == STREAM_HEADER + PLAYERS * (PLAYER_BYTES + INPUT_BYTES + 8) +
                     count * (1 + TILE * TILE + 4 * TILE * 8 + 8 + sizeof(ArtTile)));
     assert(!stream_read(client, slot, (StreamLimits){0}, data, n - 1));
     assert(!client->state.cached.right);
@@ -196,7 +196,7 @@ static void art_rows(StreamSender *base, StreamView *client, uint8_t *data) {
     assert(empty && stream_read(client, 0, limits, data, empty));
 
     // Changing the final pixel alone needs one row, even with all ID and offset bits set.
-    enum { FLAGS = 33 + PLAYER_BYTES + INPUT_BYTES + 8, LAST = TILE * TILE - 1 };
+    enum { FLAGS = STREAM_HEADER + PLAYER_BYTES + INPUT_BYTES + 8, LAST = TILE * TILE - 1 };
     ++v->frame.tick;
     art_edit(grid, 0)[LAST] = texture_ref(UINT16_MAX, UINT16_MAX);
     size_t n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
@@ -433,6 +433,20 @@ static void travel(StreamSender *base, StreamView *client, uint8_t *data) {
     }
     assert(sleeping->cells[0] == OIL);
 
+    // Follow a distant character, fly independently, then restore local control.
+    assert(client->state.spawned == 3 && !client->state.players[0].spawned);
+    CameraRequest requests[] = {{.mode = 1}, {CAMERA_FREE, {1600, 576}}, {0}};
+    int centers[] = {3180, 1600, 318};
+    for (int i = 0; i < 3; ++i) {
+        base->camera = requests[i];
+        ++v->frame.tick;
+        n = stream_write(base, v, 1, 2, 3, data, STREAM_BYTES);
+        assert(n && stream_read(client, 1, limits, data, n));
+        assert(client->state.camera.mode == requests[i].mode);
+        assert(client->state.players[1].spawned && client->state.players[0].spawned == (i == 0));
+        assert(stream_contains(client->state.live, centers[i] / TILE, (i ? 576 : 1120) / TILE));
+        check_tiles(client, v);
+    }
     free(copy);
     free(v);
 }
@@ -461,8 +475,11 @@ static void reject_delta(StreamSender *base, StreamView *client, uint8_t *data) 
     assert(!stream_write(base, v, 0, 6, 5, data, STREAM_BYTES));
     n = stream_write(base, v, 0, 2, 5, data, STREAM_BYTES);
     assert(n && !stream_write(base, v, 0, 2, 5, data, STREAM_BYTES));
+    data[32] |= 64;
+    assert(!stream_read(client, 0, limits, data, STREAM_HEADER + 7));
+    data[32] &= ~64;
     enum {
-        PLAYER = 33,
+        PLAYER = STREAM_HEADER,
         INPUT = PLAYER + PLAYER_BYTES,
         KICK_POSE = INPUT + INPUT_BYTES,
         GRIP = KICK_POSE + 1,
@@ -476,6 +493,10 @@ static void reject_delta(StreamSender *base, StreamView *client, uint8_t *data) 
         {8, 10},
         {16, 0},
         {20, 3}, // Repeated tick or regressing acknowledgments.
+        {33, 0}, // A visible player must be in the spawned set.
+        {33, 128},
+        {34, 2}, // An effective follow target must be present.
+        {34, CAMERA_FREE + 1},
         {32, 0},
         {32, 0x81}, // Missing local actor or unknown slot.
         {PLAYER + PLAYER_BYTES - 1, 0x80},

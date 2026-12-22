@@ -123,14 +123,12 @@ local function header(f, ui, player)
 end
 
 local function death_screen(f, ui, seconds)
-  local height = f.top + f.height + f.bottom
-  local x, y = floor(f.width / 2), floor(height / 2)
   local status = seconds > 0 and "RESPAWNING IN " .. seconds or "WAITING FOR CLEAR SPAWN"
-  ui.rect(0, 0, f.width, height, 0x10162c)
-  ui.rect(x - 108, y - 31, 216, 62, 0x201522)
-  ui.rect(x - 108, y - 31, 216, 62, 0xb05160, true)
-  ui.text(x - 32, y - 15, "YOU DIED", 0xff8264)
-  ui.text(x - #status * 4, y + 6, status, light)
+  local bar = f.top + f.height
+  ui.rect(0, 0, f.width, f.top, 0x201522)
+  ui.rect(0, bar, f.width, f.bottom, 0x201522)
+  ui.text(floor(f.width / 2) - 32, 6, "YOU DIED", 0xff8264)
+  ui.text(floor(f.width / 2) - #status * 4, bar + 10, status, light)
   ui.pointer(true)
 end
 

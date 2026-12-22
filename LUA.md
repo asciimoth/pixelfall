@@ -72,6 +72,7 @@ Pixelfall logs the error.
 | [`game.on_window()`](#window-callback)      | Host and client with a window  |
 | [`game.on_event(e)`][events]                | Each window                    |
 | [`game.on_sample(s)`][sample]               | Local player, even headless    |
+| [`game.on_characters`](#camera)             | Each window with a world       |
 | [`game.on_preview(f, fx)`][frame]           | Each window with a world       |
 | [`game.on_draw(f, ui)`][frame]              | Each window                    |
 | [`game.on_start()`](#gameplay-callbacks)    | Host and client at start       |
@@ -240,8 +241,9 @@ slot 0.
   a positive local schedule index at `s.hz` (60 per second) and can skip on
   clients. `s.window` and `s.demo` indicate an open window and the `--demo`
   request. `s.left` is the world X of the player's reference 640-cell view, or
-  zero before spawning. Replay and built-in benchmark scripts skip sampling. A
-  client sample already supplied by `game.input` in a gameplay callback takes
+  zero before spawning. It stays tied to your character when the camera moves
+  elsewhere. Replay and built-in benchmark scripts skip sampling. A client
+  sample already supplied by `game.input` in a gameplay callback takes
   precedence for the next send.
 - `game.press(sample)` queues one action in an editable event or sample
   callback. It defaults `tap` to true and returns nothing. The oldest press
@@ -253,6 +255,56 @@ slot 0.
   [`game.send_host(topic, value)`](#client-and-host-messages) directly in an
   editable `game.on_event` or `game.on_sample` callback for a custom action. The
   engine queues it for the next confirmed view.
+
+### Camera
+
+Use `game.camera` to set the local view while playing, spectating or watching a
+replay. Call it once at setup or whenever the mode or target changes. C keeps
+the setting until the next call. Following a character and holding a fixed
+position need no Lua updates.
+
+- `game.camera("follow", slot)` tracks a character by integer slot (0 through
+  4), including a player outside your view. While that slot is empty the default
+  view applies. Tracking resumes when a character spawns in the same slot, even
+  if a different player has joined.
+- `game.camera("fixed", x, y)` centers the view at signed 32-bit integer world
+  cell coordinates. For free flight, change the center from an input handler.
+- `game.camera("default")` restores the initial behavior. The camera follows
+  your character or uses the starting view before spawn. Observers follow an
+  available character.
+
+Each call returns nothing. An unknown mode, wrong argument count or invalid slot
+or coordinate raises a Lua error and leaves the setting unchanged. The camera is
+local to the window and does not change who receives input. Headless sessions
+have no display and scripted region stations keep their fixed crop. The center
+is limited to available grids. Moving the camera does not activate simulation or
+generate terrain. A joining client displays the confirmed crop until the new one
+arrives.
+
+The optional window callback `game.on_characters(slot, spawned)` runs on the
+first available world view and when the viewer slot or set of spawned characters
+changes. It skips fixed region stations. The viewer's `slot` is −1 for
+observers. `spawned` contains five booleans indexed by slot + 1, including
+distant characters. The callback can read `game.replica` to choose a target. Its
+return values are ignored.
+
+For example, press F to follow slot 2, use the arrow keys to pan, or press Home
+to return to your character.
+
+```lua
+local x, y = 320, 500
+function game.on_event(e)
+  if e.kind ~= "key_down" then return end
+  if e.key == "F" then return game.camera("follow", 2) end
+  if e.key == "Home" then return game.camera("default") end
+  if e.key == "Left" then x = x - 8
+  elseif e.key == "Right" then x = x + 8
+  elseif e.key == "Up" then y = y - 8
+  elseif e.key == "Down" then y = y + 8
+  else return end
+  game.camera("fixed", x, y)
+end
+```
 
 ### Displayed frame
 
@@ -836,9 +888,9 @@ message and replica topics have the same name.
 
 - `game.replica(topic)` returns a fresh copy of the current value, or `nil` for
   an absent topic. The store starts empty. Read from live gameplay callbacks,
-  host damage handlers, `on_event`, `on_sample`, `on_preview` or `on_draw`.
-  Input and drawing see the latest committed state on the host and the latest
-  confirmed view on a client.
+  host damage handlers, `on_event`, `on_sample`, `on_characters`, `on_preview`
+  or `on_draw`. Input and drawing see the latest committed state on the host and
+  the latest confirmed view on a client.
 - `game.replica(topic, value)` replaces a topic in host gameplay callbacks and
   damage handlers. Use any [CBOR-compatible value](#data-serialization). The
   engine copies it immediately. To publish edits to a table, write the updated
@@ -982,8 +1034,9 @@ to control unavailable slots raise errors.
   member has `slot`. A spawned character known to this process also has top-left
   world coordinates `x`, `y` in cells, `vx`, `vy` in cells per tick and booleans
   `grounded`, `burning`, `flying`, `swimming`, `facing_left`. Positive Y points
-  down. Missing position means the character is absent or outside the client's
-  view.
+  down. A client always receives its own spawned character's position, even when
+  the camera is elsewhere. Other members may lack a position if their character
+  is absent or outside the view.
 - A member's optional `input` table has the fields accepted by `game.input`.
   Host reads see the current sealed sample including any Lua replacements.
   Client reads see only the confirmed sample fields sent for this view. A hidden

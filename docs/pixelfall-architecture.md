@@ -1167,12 +1167,22 @@ compares a local view to the global digest. Screen-space culling of commands
 would break the simulation. A pressure pass can follow a connected pool out
 of view and back in one tick. A cut can affect a distant part of a rigid body.
 
-**Interest and lifetime.** The host uses each slot's confirmed player position
-to center that client's viewport. Each reliable view acknowledgment includes
-the requested width in cells. The host checks the range and sends the selected
-width with each nearby actor for the minimap. Both endpoints derive the crop
-from the width in the update, so a resize in flight cannot change how a delta
-is decoded. The client presents the confirmed crop until the next one arrives.
+**Interest and lifetime.** The initial handshake and each reliable view
+acknowledgment include the requested width and camera. The host selects an
+existing grid for the requested character or world center. The default follows
+the client's own slot. Camera requests never change simulation activity. A bit
+mask identifies spawned slots across grids so Lua can select a distant
+character without streaming every pose. When the viewer and camera occupy
+different grids, the viewer's pose includes its source origin. Input sampling
+and Lua queries use that position. The renderer projects the character into
+the camera grid and predicts movement only inside the live crop.
+Each window keeps its camera setting
+in C. Lua receives a notification when the viewer slot or spawned set changes,
+so holding a position or following a character requires no per-frame camera
+callback. The host sends the confirmed camera and each nearby actor's width.
+Both endpoints derive the crop from the update so a pending resize or camera
+change cannot affect delta decoding. The client presents the confirmed crop
+until the next one arrives.
 
 Add two live tiles per side for camera easing, shading and tool previews, then
 one prefetched ring. Round out and clip to the grid. The default view covers
@@ -2129,8 +2139,10 @@ without changing simulation or terrain generation based on display state.
 Use uniform scaling with letterboxing beyond these limits. Scripted region
 stations have a fixed source crop and keep the reference shape.
 
-Each window eases its camera toward the local player in the
-displayed verified snapshot or the stream client's predicted pose. The
+Each window can hold a fixed world center or follow a character by slot.
+A fixed center moves immediately when Lua changes it. Following uses the
+displayed verified pose, with prediction for the stream client's own character.
+An empty target slot temporarily restores the default view. The
 [viewer](../src/motion.c) advances its 65 ms camera easing by displayed
 ticks, assuming linear motion between samples when a draw skips ticks.
 It keeps the camera in world coordinates across grid changes and subtracts
