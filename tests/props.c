@@ -50,13 +50,13 @@ static void play(Session *host, TestStream *peer) {
     assert(file && session_header(host, file, true));
     World *w = &host->world;
     // A clipped placement, occupied cells and grabbing grid wood are no-ops.
-    step(host, peer, file, (Input){0, 0, SPAWN_BEAM, 6, 1, 0});
-    step(host, peer, file, (Input){300, SURFACE_Y + 126, SPAWN_BEAM, 6, 2, 0});
+    step(host, peer, file, (Input){0, 0, SPAWN_BEAM(6), 6, 1, 0});
+    step(host, peer, file, (Input){300, SURFACE_Y + 126, SPAWN_BEAM(6), 6, 2, 0});
     step(host, peer, file, (Input){300, SURFACE_Y + 126, GRAB, 6, 3, 0});
     assert(!rigid_stats(w).bodies && sim_at(w, 300, SURFACE_Y + 126) == WOOD);
 
-    Input spawn = {320, 30, SPAWN_BEAM, 8, 4, 0};
-    assert(session_input(host, 1, (Input){320, 30, SPAWN_BEAM, 8, 1, 0}));
+    Input spawn = {320, 30, SPAWN_BEAM(8), 8, 4, 0};
+    assert(session_input(host, 1, (Input){320, 30, SPAWN_BEAM(8), 8, 1, 0}));
     step(host, peer, file, spawn);
     PieceInfo p;
     assert(w->transfers.added >= 512 && rigid_piece(w, 0, &p) && p.pixels == 512);
@@ -80,7 +80,7 @@ static void play(Session *host, TestStream *peer) {
     assert(!rigid_marked(v->overlay.pickable, 320, 30));
     assert(rigid_marked(session_view(host, w->tick)->overlay.pickable, 320, 30));
     v = step(host, peer, file, grab);
-    assert(v->frame.slots[0].tool == DRAG && v->grips[0].id == 1);
+    assert(v->frame.slots[0].op == DRAG && v->grips[0].id == 1);
     // Split off the shorter right end. The held pixel must follow the child.
     assert(session_input(host, 1, (Input){324, 30, CUT, 6, 3, 0}));
     v = step(host, peer, file, (Input){346, 30, DRAG, 6, 0, 0});
@@ -102,7 +102,7 @@ static void play(Session *host, TestStream *peer) {
     for (int i = 0; i < 6; ++i)
         step(host, peer, file, (Input){.radius = 6});
     assert(rigid_piece(w, 1, &p) && p.x > x + 10);
-    step(host, peer, file, (Input){125, 30, SPAWN_BOX, MAX_RADIUS, 7, 0});
+    step(host, peer, file, (Input){125, 30, SPAWN_BOX(MAX_RADIUS), MAX_RADIUS, 7, 0});
     assert(rigid_piece(w, 2, &p) && p.pixels == 256 && p.x == 117);
     // A fast flick can arrive with no intermediate drag samples.
     step(host, peer, file, (Input){125, 30, GRAB, 6, 8, 0});
@@ -118,19 +118,19 @@ static void retry_while_holding(Session *host, TestStream *peer) {
     demo_session(host, ROOM_SEED);
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
-    step(host, peer, file, (Input){320, 30, SPAWN_BEAM, 8, 1, 0});
+    step(host, peer, file, (Input){320, 30, SPAWN_BEAM(8), 8, 1, 0});
     const Snapshot *v = step(host, peer, file, (Input){320, 30, GRAB, 6, 2, 0});
     assert(v->grips[0].id == 1);
-    const Tool keys[] = {TOGGLE_FLIGHT, DIG, JUMP, CUT, KICK};
+    const Operation keys[] = {TOGGLE_FLIGHT, DIG, JUMP, CUT, KICK};
     for (unsigned i = 0; i < sizeof keys / sizeof *keys; ++i) {
         Input key = {320, 30, keys[i], 6, i + 3, 0};
-        if (key.tool == CUT)
+        if (key.op == CUT)
             key.x = 350; // Remove the far end, leaving the anchor intact.
         v = step(host, peer, file, key);
         assert(v->grips[0].id == 1 && v->frame.slots[0].action == key.action);
         key.controls = WALK_RIGHT;
         v = step(host, peer, file, key);
-        assert(v->grips[0].id == 1 && v->frame.slots[0].tool == DRAG);
+        assert(v->grips[0].id == 1 && v->frame.slots[0].op == DRAG);
         assert(!v->frame.slots[0].action && v->frame.slots[0].controls == WALK_RIGHT);
         // The cut at the far end isn't a drag sample. Keep pulling toward
         // the original target until a new pointer sample arrives.
@@ -152,7 +152,7 @@ static void grab_players(Session *host, TestStream *peer) {
     demo_session(host, ROOM_SEED);
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
-    assert(session_input(host, 1, (Input){.tool = TOGGLE_FLIGHT, .radius = 1, .action = 1}));
+    assert(session_input(host, 1, (Input){.op = TOGGLE_FLIGHT, .radius = 1, .action = 1}));
     assert(session_input(host, 2, (Input){.radius = 1}));
     const Snapshot *v = step(host, peer, file, (Input){.radius = 1});
     v = step(host, peer, file, player_grab(v, 0, 1));
@@ -194,7 +194,7 @@ static void grab_players(Session *host, TestStream *peer) {
     v = step(host, peer, file, (Input){drag.x + 80, drag.y, TOSS, 1, 3, 0});
     assert(!rigid_holding(v->grips[0]) && v->grips[1].player == 1);
     assert(v->players[1].vx > speed);
-    v = step(host, peer, file, (Input){.tool = RETURN_TO_SPAWN, .radius = 1, .action = 4});
+    v = step(host, peer, file, (Input){.op = RETURN_TO_SPAWN, .radius = 1, .action = 4});
     assert(!rigid_holding(v->grips[1]));
     verify_replay(host, file);
 }
@@ -205,16 +205,16 @@ static void kick_replay(Session *host, TestStream *peer) {
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     step(host, peer, file,
-         (Input){.tool = TOGGLE_FLIGHT, .radius = 1, .action = 1, .controls = WALK_LEFT});
-    const Snapshot *v =
-        step(host, peer, file,
-             (Input){296, SURFACE_Y + 120, SPAWN_BOX, DEFAULT_RADIUS, 2, BACKGROUND_PROP});
+         (Input){.op = TOGGLE_FLIGHT, .radius = 1, .action = 1, .controls = WALK_LEFT});
+    const Snapshot *v = step(host, peer, file,
+                             (Input){296, SURFACE_Y + 120, SPAWN_BOX(DEFAULT_RADIUS),
+                                     DEFAULT_RADIUS, 2, BACKGROUND_PROP});
     assert(v->players[0].facing_left);
     PieceInfo p;
     assert(rigid_piece(&host->world, 0, &p) && p.background);
     Input kick = {400, SURFACE_Y + 120, KICK, 1, 3, 0};
     v = step(host, peer, file, kick);
-    assert(v->frame.slots[0].tool == KICK && rigid_piece(&host->world, 0, &p) && p.vx < -10);
+    assert(v->frame.slots[0].op == KICK && rigid_piece(&host->world, 0, &p) && p.vx < -10);
     assert(p.omega != 0 && p.pixels == DEFAULT_RADIUS * DEFAULT_RADIUS - 1);
     assert(v->kicks[0].ticks_left == KICK_POSE_TICKS && v->kicks[0].facing_left);
     KickPose remote = peer->client.state.kicks[0];
@@ -222,7 +222,7 @@ static void kick_replay(Session *host, TestStream *peer) {
     float speed = p.vx, spin = p.omega;
     kick.controls = WALK_RIGHT;
     v = step(host, peer, file, kick);
-    assert(v->frame.slots[0].tool == IDLE && rigid_piece(&host->world, 0, &p));
+    assert(v->frame.slots[0].op == IDLE && rigid_piece(&host->world, 0, &p));
     assert(p.vx == speed && p.omega == spin && p.pixels == DEFAULT_RADIUS * DEFAULT_RADIUS - 1);
     assert(v->kicks[0].ticks_left == KICK_POSE_TICKS - 1 && v->kicks[0].facing_left);
     assert(!v->players[0].facing_left);
@@ -230,14 +230,14 @@ static void kick_replay(Session *host, TestStream *peer) {
         v = step(host, peer, file, (Input){.radius = 1});
         assert(v->kicks[0].ticks_left == i);
     }
-    v = step(host, peer, file, (Input){.tool = KICK, .radius = 1, .action = 4});
+    v = step(host, peer, file, (Input){.op = KICK, .radius = 1, .action = 4});
     assert(v->kicks[0].ticks_left == KICK_POSE_TICKS && !v->kicks[0].facing_left);
 
     // A kick that destroys the last pixel also releases the other player's grip.
     assert(session_input(host, 1, (Input){311, SURFACE_Y + 120, GRAB, 1, 1, 0}));
-    v = step(host, peer, file, (Input){311, SURFACE_Y + 120, SPAWN_BOX, 1, 5, BACKGROUND_PROP});
+    v = step(host, peer, file, (Input){311, SURFACE_Y + 120, SPAWN_BOX(1), 1, 5, BACKGROUND_PROP});
     assert(v->grips[1].id == 2);
-    v = step(host, peer, file, (Input){.tool = KICK, .radius = 1, .action = 6});
+    v = step(host, peer, file, (Input){.op = KICK, .radius = 1, .action = 6});
     assert(!v->grips[1].id && rigid_stats(&host->world).bodies == 1);
     verify_replay(host, file);
 }
@@ -269,7 +269,7 @@ static void spray(Session *host, TestStream *peer) {
     assert(file && session_header(host, file, true));
     World *w = &host->world;
     // The bottom of the stencil crosses from a resting beam onto its stone shelf.
-    step(host, peer, file, (Input){430, SURFACE_Y + 222, SPAWN_BEAM, 8, 1, 0});
+    step(host, peer, file, (Input){430, SURFACE_Y + 222, SPAWN_BEAM(8), 8, 1, 0});
     const Snapshot *v = step(host, peer, file, (Input){454, SURFACE_Y + 222, SPRAY, 1, 2, 0});
     uint8_t center = demo_spray(SPRAY_W / 2, SPRAY_H / 2);
     assert(snapshot_ink(v, 454, SURFACE_Y + 222) == center);
@@ -292,7 +292,7 @@ static void paint_stroke(Session *host, TestStream *peer) {
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
-    step(host, peer, file, (Input){430, SURFACE_Y + 222, SPAWN_BEAM, 8, 1, 0});
+    step(host, peer, file, (Input){430, SURFACE_Y + 222, SPAWN_BEAM(8), 8, 1, 0});
     Input press = {404, SURFACE_Y + 222, PAINT, 1, 2, 0};
     step(host, peer, file, press);
     step(host, peer, file, press); // A retry must not break the stroke.
@@ -322,11 +322,11 @@ static void fell_fir(Session *host, TestStream *peer) {
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
-    step(host, peer, file, (Input){430, 78, SPAWN_FIR, MAX_RADIUS, 1, 0});
-    step(host, peer, file, (Input){430, SURFACE_Y + 226, SPAWN_FIR, MAX_RADIUS, 2, 0});
+    step(host, peer, file, (Input){430, 78, SPAWN_FIR(MAX_RADIUS), MAX_RADIUS, 1, 0});
+    step(host, peer, file, (Input){430, SURFACE_Y + 226, SPAWN_FIR(MAX_RADIUS), MAX_RADIUS, 2, 0});
     assert(!rigid_stats(w).bodies); // Clipped tip and buried roots.
-    const Snapshot *v =
-        step(host, peer, file, (Input){430, SURFACE_Y + 210, SPAWN_FIR, MAX_RADIUS, 3, 0});
+    const Snapshot *v = step(
+        host, peer, file, (Input){430, SURFACE_Y + 210, SPAWN_FIR(MAX_RADIUS), MAX_RADIUS, 3, 0});
     PieceInfo fir;
     assert(rigid_piece(w, 0, &fir) && fir.anchored && fir.background && !fir.tmp);
     assert(rigid_marked(v->overlay.background, 430, SURFACE_Y + 210));
@@ -364,13 +364,14 @@ static void barrel(Session *host, TestStream *peer) {
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
-    step(host, peer, file, (Input){600, SURFACE_Y + 300, SPAWN_BARREL, MAX_RADIUS, 1, 0});
+    step(host, peer, file,
+         (Input){600, SURFACE_Y + 300, SPAWN_BARREL(MAX_RADIUS), MAX_RADIUS, 1, 0});
     assert(!rigid_stats(w).bodies); // Blocked by the wooden house.
 
-    Input in = {320, 30, SPAWN_BARREL, DEFAULT_RADIUS, 2, 0};
+    Input in = {320, 30, SPAWN_BARREL(DEFAULT_RADIUS), DEFAULT_RADIUS, 2, 0};
     const Snapshot *v = step(host, peer, file, in);
     PropShape shape = demo_shape(in);
-    const Texture *mask = prop_tool_variant(w->textures, in.tool, in.radius)->mask;
+    const Texture *mask = prop_placement(w->textures, in.op)->mask;
     PropRect b = shape.bounds;
     assert(b.width == 9 && b.height == 11);
     assert(!rigid_footprint(shape, mask, 0, 0) && rigid_footprint(shape, mask, 0, 5));
@@ -401,17 +402,17 @@ static void boat(Session *host, TestStream *peer) {
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
-    step(host, peer, file, (Input){1, 30, SPAWN_BOAT, 1, 1, 0});
+    step(host, peer, file, (Input){1, 30, SPAWN_BOAT(1), 1, 1, 0});
     assert(!rigid_stats(w).bodies);
 
     // Only the floor and short walls are solid, even at maximum size.
-    step(host, peer, file, (Input){200, 30, SPAWN_BOAT, MAX_RADIUS, 2, 0});
+    step(host, peer, file, (Input){200, 30, SPAWN_BOAT(MAX_RADIUS), MAX_RADIUS, 2, 0});
     PieceInfo p;
     assert(rigid_stats(w).bodies == 1 && rigid_piece(w, 0, &p));
     assert(p.pixels == 128 * 8 + 2 * 8 * 8);
     assert(rigid_at(w, 136, 22) == WOOD && rigid_at(w, 263, 22) == WOOD);
     assert(rigid_at(w, 200, 22) == AIR && rigid_at(w, 200, 30) == WOOD);
-    step(host, peer, file, (Input){200, 30, SPAWN_BOAT, MAX_RADIUS, 3, 0});
+    step(host, peer, file, (Input){200, 30, SPAWN_BOAT(MAX_RADIUS), MAX_RADIUS, 3, 0});
     assert(rigid_stats(w).bodies == 1);
 
     const Snapshot *s = step(host, peer, file, (Input){200, 25, GRAB, 1, 4, 0});
@@ -431,7 +432,7 @@ static void background(Session *host, TestStream *peer) {
     memset(peer, 0, sizeof *peer);
     assert(file && session_header(host, file, true));
     World *w = &host->world;
-    Input beam = {320, 30, SPAWN_BEAM, 8, 1, BACKGROUND_PROP};
+    Input beam = {320, 30, SPAWN_BEAM(8), 8, 1, BACKGROUND_PROP};
     assert(session_input(host, 0, beam));
     // Updating movement before sealing cannot change the layer of a queued tap.
     const Snapshot *v = step(host, peer, file, (Input){.radius = 1, .controls = WALK_RIGHT});
@@ -448,14 +449,14 @@ static void background(Session *host, TestStream *peer) {
     v = step(host, peer, file, (Input){344, 30, GRAB, 1, 3, 0});
     assert(v->grips[0].id == p.id);
     // A newer foreground box wins both drawing and picking.
-    v = step(host, peer, file, (Input){344, 30, SPAWN_BOX, 8, 4, 0});
+    v = step(host, peer, file, (Input){344, 30, SPAWN_BOX(8), 8, 4, 0});
     assert(rigid_piece(w, 2, &p) && !p.background);
     assert(!rigid_marked(v->overlay.background, 344, 30));
     v = step(host, peer, file, (Input){344, 30, GRAB, 1, 5, 0});
     assert(v->grips[0].id == p.id);
     // Background placement is also legal inside an existing foreground prop or water.
-    step(host, peer, file, (Input){344, 30, SPAWN_BOX, 4, 6, BACKGROUND_PROP});
-    v = step(host, peer, file, (Input){530, SURFACE_Y + 98, SPAWN_BOAT, 6, 7, BACKGROUND_PROP});
+    step(host, peer, file, (Input){344, 30, SPAWN_BOX(4), 4, 6, BACKGROUND_PROP});
+    v = step(host, peer, file, (Input){530, SURFACE_Y + 98, SPAWN_BOAT(6), 6, 7, BACKGROUND_PROP});
     assert(rigid_stats(w).bodies == 5 && rigid_at(w, 530, SURFACE_Y + 99));
     assert(v->cells[sim_tile(530, SURFACE_Y + 99)][sim_index(530, SURFACE_Y + 99)] == WATER);
     assert(rigid_marked(v->overlay.background, 530, SURFACE_Y + 99));
@@ -468,7 +469,7 @@ static void background(Session *host, TestStream *peer) {
     assert(v->grips[0].id == p.id && v->grips[0].y < SURFACE_Y + 99);
 
     // Burning background pixels lose their grain but stay behind the grid.
-    step(host, peer, file, (Input){125, 30, SPAWN_BOX, 8, 9, BACKGROUND_PROP});
+    step(host, peer, file, (Input){125, 30, SPAWN_BOX(8), 8, 9, BACKGROUND_PROP});
     v = step(host, peer, file, (Input){125, 30, IGNITE, 1, 0, 0});
     assert(rigid_at(w, 125, 30) >= FIRE && rigid_marked(v->overlay.background, 125, 30));
     assert(v->cells[sim_tile(125, 30)][sim_index(125, 30)] == AIR);
@@ -489,7 +490,7 @@ static void growth(Session *host, TestStream *peer) {
     for (int i = 0; i < 64; ++i) {
         if (i == 63)
             assert(session_input(host, 1, (Input){574, 5, GRAB, 1, 1, 0}));
-        step(host, peer, file, (Input){5 + i * 9, 5, SPAWN_BEAM, 1, i + 1, 0});
+        step(host, peer, file, (Input){5 + i * 9, 5, SPAWN_BEAM(1), 1, i + 1, 0});
         assert(rigid_stats(w).bodies == i + 1);
     }
     assert(session_view(host, UINT64_MAX)->grips[1].id == 64);
@@ -511,7 +512,7 @@ static void growth(Session *host, TestStream *peer) {
     assert(!v->grips[1].id && rigid_stats(w).bodies == 63);
     // Cross the old limit again, then force another growth by placement.
     for (int i = 0; i < 70; ++i) {
-        step(host, peer, file, (Input){5 + i * 9, 5, SPAWN_BEAM, 1, i + 65, 0});
+        step(host, peer, file, (Input){5 + i * 9, 5, SPAWN_BEAM(1), 1, i + 65, 0});
         assert(rigid_stats(w).bodies == 64 + i);
     }
     verify_replay(host, file);

@@ -107,16 +107,23 @@ The default game defines [props and projectiles](demo/props.lua),
 at startup and passes the [world layout](demo/map/layout.lua) to the
 [generator module](LUA.md#map-generation). The map worker loads that module in a
 private Lua state and sends complete terrain, paint and prop batches to the
-simulation. A game without a generator starts with empty terrain and provides
-its own placement tools.
+simulation. A game without a generator starts with empty terrain.
+
+Each game owns its [controls and drawing](LUA.md#local-controls-and-drawing).
+The demo handles [keys, mouse gestures and automatic play](demo/controls.lua)
+locally. Its [HUD](demo/hud.lua) places the minimap, lays out the
+[toolbar](demo/palette.lua) and draws [cursors](demo/cursors.lua). Omit these
+modules for a bare world. A game can run without tools, a player character or
+even an Escape binding. The [cursor test](tests/ui/init.lua) uses Escape to
+switch to a team view.
 
 Use [gameplay callbacks](LUA.md#gameplay-callbacks) to inspect loaded chunks,
 control players and respond to lobby changes. Hosts can
 [request terrain](LUA.md#requesting-chunks), exchange
 [messages with the generator](LUA.md#map-worker-messages), schedule
-[tick timers](LUA.md#tick-timers), place materials and apply forces to props.
-Joining clients can inspect confirmed views, submit local inputs and
-[exchange events with the host](LUA.md#client-and-host-messages). Use
+[tick timers](LUA.md#tick-timers), place and cut materials and props, and apply
+forces to props. Joining clients can inspect confirmed views, submit local
+inputs and [exchange events with the host](LUA.md#client-and-host-messages). Use
 [public state](LUA.md#public-state) for values that late joiners need. Scripts
 can [encode and decode data](LUA.md#data-serialization) as JSON or compact
 binary CBOR on the host, client and map worker.
@@ -124,18 +131,20 @@ binary CBOR on the host, client and map worker.
 Run `./build/pixelfall demo/grove --solo` to try a
 [Lua-defined map](demo/grove/terrain.lua) and
 [placement tool](demo/grove/init.lua). Press **Shift+Tab** from Sand to select
-Sapling, then click to plant a tree. Its generator runs in a private worker
-state. The host can release the original handles while the generator and the
-Sapling tool keep using their definitions.
+Sapling, then click to plant a tree. Grove loads the interface from the parent
+demo directory. Its generator runs in a private worker state. The host can
+release the original handles while the generator and the Sapling tool keep using
+their definitions.
 
 ## Controls
 
-The arrow marks your player. You start on the wooden gate and float up to the
-surface. Use **A** and **D** to accelerate, **W** to jump from land or water,
-and **E** to dig under your feet. Hold **S** to dive back to the gate. Release
-it to float up again. Release the movement keys to brake. You can walk up sand
-slopes and tilted props. A moving beam or boat carries you along while you stand
-on it. Use **A** and **D** to walk across it.
+These controls apply to the demo. The arrow marks your player. You start on the
+wooden gate and float up to the surface. Use **A** and **D** to accelerate,
+**W** to jump from land or water, and **E** to dig under your feet. Hold **S**
+to dive back to the gate. Release it to float up again. Release the movement
+keys to brake. You can walk up sand slopes and tilted props. A moving beam or
+boat carries you along while you stand on it. Use **A** and **D** to walk across
+it.
 
 Your character stays upright and can move through other players. Walk into a
 loose prop to push it. Moving props can push you back, even while you fly.
@@ -158,7 +167,8 @@ the upper right covers 20 × 12 chunks around the camera. Bright colors show
 terrain and liquids in the chunks you can see. Explored chunks fade to their
 last known state when you leave and update when you return. Stripes mark
 unexplored areas. The map remembers your travels for this session, even while
-hidden. Press **M** to hide or show it.
+hidden. Press **M** to hide or show it. The minimap and **F3** metrics panel
+block clicks and cuts over the terrain they cover.
 
 Diamonds mark nearby players in their suit colors. They spread apart slightly
 when players stand together. Matching corner brackets show each player's view.
@@ -546,8 +556,10 @@ hooks, and runs these tests without a physical display or GPU.
   a barrel and rock, pouring blood, planting a fir, placing a box, blocked
   placements, a third player joining and editing after placement, lifting a beam
   and placing a boat. It pauses a host to check the local rock preview and the
-  Bomb outline before and after image delivery. Inspect screenshots and logs in
-  `build/`, including `room.png`, `join.png`, `resized.png`, `portrait.png`,
+  Bomb outline before and after image delivery. A three-player game with no
+  toolbar tests Lua-defined shortcuts, mouse and keyboard targeting, and team,
+  personal and hidden cursors. Inspect screenshots and logs in `build/`,
+  including `room.png`, `join.png`, `resized.png`, `portrait.png`,
   `portrait-metrics.png`, `wide.png`, `column-large.png`, `column-small.png`,
   `column-placed.png`, `blocked.png`, `barrel.png`, `spray.png`, `paint.png`,
   `blood-brush.png`, `join-fir.png`, `join-box.png`, `background.png`,

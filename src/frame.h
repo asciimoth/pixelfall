@@ -22,6 +22,7 @@ enum {
     FRAME_BYTES = 9 + PLAYERS * WORLD_INPUT_BYTES
 };
 
+// Simulation operations. A placement ID occupies one opcode on the wire.
 typedef enum {
     IDLE,
     POUR_SAND,
@@ -47,14 +48,18 @@ typedef enum {
     SHOOT_ARROW,
     SHOOT_FIRE_ARROW,
     DESPAWN, // Host-only frame event. All other input fields must be zero.
-    TOOL_FIRST_CUSTOM = 64,
-    TOOL_LAST_CUSTOM = 95
-} Tool;
+    PLACEMENT_FIRST = 64,
+    PLACEMENT_LAST = 254
+} Operation;
 
 // A numbered placement chooses a definition published at startup.
+static inline bool frame_places_prop(int op) {
+    return op >= PLACEMENT_FIRST && op <= PLACEMENT_LAST;
+}
 
-static inline bool frame_places_prop(Tool tool) {
-    return tool >= TOOL_FIRST_CUSTOM && tool <= TOOL_LAST_CUSTOM;
+// True when a player operation requires a numbered press.
+static inline bool frame_requires_tap(int op) {
+    return op >= CUT && op != DRAG && op != PAINT && op != POUR_BLOOD;
 }
 
 enum {
@@ -75,10 +80,18 @@ typedef struct {
 // a tile-aligned origin so even very distant bodies keep subcell precision.
 typedef struct {
     int32_t x, y;
-    uint8_t tool, radius; // radius zero means absent unless tool is DESPAWN
-    uint32_t action;      // nonzero for a single stamp, zero for held input
-    uint8_t controls;     // movement, cursor visibility and placement layer
+    uint8_t op, radius; // radius zero means absent unless op is DESPAWN
+    uint32_t action;    // nonzero for a single stamp, zero for held input
+    uint8_t controls;   // movement, cursor visibility and placement layer
 } Input;
+
+// Retain the pointer and movement when a numbered action has already run.
+static inline Input frame_idle(Input in) {
+    in.op = IDLE;
+    in.action = 0;
+    in.controls &= ~BACKGROUND_PROP;
+    return in;
+}
 
 typedef struct {
     uint64_t tick;

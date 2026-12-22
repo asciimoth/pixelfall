@@ -50,7 +50,7 @@ int main(void) {
     for (int t = 1; t <= 340; ++t) {
         Input up = {.radius = 1, .controls = MOVE_UP};
         if (t == 1) {
-            up.tool = TOGGLE_FLIGHT;
+            up.op = TOGGLE_FLIGHT;
             up.action = 1;
         }
         Input down = {.radius = 1, .controls = MOVE_DOWN};

@@ -12,7 +12,14 @@ static void check(Game *game, const char *code) {
     assert(!status);
 }
 
-static void invalid_lobby(Game *game, Session *s, FILE *file, long mask) {
+static void reject_first_frame(Game *game, Session *s, FILE *file) {
+    bool done;
+    assert(!session_load(s, file, &done) && !done);
+    assert(!s->world.tick && s->members == 1);
+    check(game, "assert(history()=='')");
+}
+
+static void invalid_replay(Game *game, Session *s, FILE *file, long mask) {
     long start = ftell(file);
     assert(start >= 0 && mask > start);
     int result = fseek(file, mask, SEEK_SET);
@@ -30,10 +37,29 @@ static void invalid_lobby(Game *game, Session *s, FILE *file, long mask) {
         assert(!result);
         if (members == saved)
             break;
-        bool done;
-        assert(!session_load(s, file, &done) && !done);
-        assert(!s->world.tick && s->members == 1);
-        check(game, "assert(history()=='')");
+        reject_first_frame(game, s, file);
+    }
+
+    // These samples fit the wire format but could never enter the host queue.
+    // Reject both before on_start, then restore the original frame for replay.
+    const Input samples[] = {
+        {.op = PLACEMENT_LAST, .radius = 1, .action = 1},
+        {.op = PLACEMENT_FIRST, .radius = 1, .action = 1, .controls = BACKGROUND_PROP},
+        {.radius = 1}};
+    int length = fgetc(file);
+    for (size_t i = 0; i < sizeof samples / sizeof *samples; ++i) {
+        Frame frame = {.tick = 1, .slots = {[1] = samples[i]}};
+        uint8_t data[FRAME_BYTES];
+        size_t n = frame_encode(data, sizeof data, &frame);
+        assert(n && length == (int)n);
+        result = fseek(file, start + 1, SEEK_SET);
+        assert(!result);
+        size_t written = fwrite(data, 1, n, file);
+        assert(written == n);
+        result = fseek(file, start, SEEK_SET);
+        assert(!result);
+        if (samples[i].action)
+            reject_first_frame(game, s, file);
     }
 }
 
@@ -52,7 +78,7 @@ static void host(bool signed_world) {
         assert(session_header(s, file, !replay));
         game_play_attach(&game, s);
         if (replay)
-            invalid_lobby(&game, s, file, mask);
+            invalid_replay(&game, s, file, mask);
         bool done = false;
         for (int i = 1; i <= 6; ++i) {
             if (!replay) {
@@ -61,7 +87,7 @@ static void host(bool signed_world) {
                 if (i == 5) {
                     // A replacement can submit before the old avatar departs.
                     session_depart(s, 1);
-                    assert(session_input(s, 1, (Input){.tool = KICK, .radius = 1, .action = 1}));
+                    assert(session_input(s, 1, (Input){.op = KICK, .radius = 1, .action = 1}));
                 }
                 assert(session_record(s, file));
                 if (i == 1)
@@ -94,7 +120,7 @@ static void host(bool signed_world) {
 static bool submit(void *context, Input input, uint32_t accepted) {
     int *count = context;
     ++*count;
-    return accepted == (uint32_t)*count - 1 && input.tool == KICK && input.action &&
+    return accepted == (uint32_t)*count - 1 && input.op == KICK && input.action &&
            input.controls == WALK_LEFT;
 }
 

@@ -21,16 +21,20 @@ enum Message {
     TEXTURE_REQUEST,
     TEXTURE_DATA,
     TEXTURE_ACK,
-    TEXTURE_RETIRE
+    TEXTURE_RETIRE,
+    WINDOW_GAME,
+    COMPRESSED_ACK
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
 enum {
-    PROTOCOL = 40,
+    PROTOCOL = 42,
+    VIEW_WINDOW = 3,
     HELLO_HEADER = 20,
     WINDOW_PREFIX = 10,
     GAME_HEADER = 4,
-    FIRST_WINDOW_HEADER = WINDOW_PREFIX + STREAM_MANIFEST_BYTES + GAME_HEADER +
-                          MESSAGE_BACKLOG_BYTES + MESSAGE_PAYLOAD
+    ACK_COMPRESSION_MIN = 256,
+    FIRST_WINDOW_HEADER = WINDOW_PREFIX + STREAM_MANIFEST_BYTES,
+    WINDOW_BYTES = GAME_HEADER + MESSAGE_BACKLOG_BYTES + MESSAGE_PAYLOAD + STREAM_BYTES
 };
 enum { PING_INTERVAL_MS = 1000, PEER_TIMEOUT_MIN_MS = 20000 };
 _Static_assert(STREAM_BYTES >= (size_t)TEXTURE_BYTES, "reuse the stream scratch buffers");
@@ -93,7 +97,7 @@ bool net_open(Net *net, const char *address, uint16_t port, bool local) {
     if (!net->host)
         goto fail;
     net->host->checksum = packet_crc;
-    net->host->maximumPacketSize = FIRST_WINDOW_HEADER + ZSTD_compressBound(STREAM_BYTES);
+    net->host->maximumPacketSize = FIRST_WINDOW_HEADER + ZSTD_compressBound(WINDOW_BYTES);
     net->host->maximumWaitingData = 4 * net->host->maximumPacketSize + TEXTURE_WINDOW_BYTES;
     if (join) {
         net->server = enet_host_connect(net->host, &endpoint, CHANNELS, PROTOCOL);
@@ -120,14 +124,14 @@ bool net_start(Net *net, Game *game, bool loss_test, NetScript script) {
     net->widths[0] = VIEW_W;
     bool join = net->server != NULL;
     net->textures = game->textures;
-    net->raw = malloc(STREAM_BYTES);
+    net->raw = malloc(WINDOW_BYTES);
     if (join)
         net->view = calloc(1, sizeof(StreamView));
     else {
         net->wire_bytes = calloc(UINT16_MAX + 1, sizeof *net->wire_bytes);
         if (!net->wire_bytes)
             return false;
-        net->compressed = malloc(FIRST_WINDOW_HEADER + ZSTD_compressBound(STREAM_BYTES));
+        net->compressed = malloc(net->host->maximumPacketSize);
         if (script >= SHARED_SCRIPT) {
             net->crop = malloc(sizeof *net->crop);
             if (!net->crop)
@@ -329,7 +333,7 @@ static bool next_batch(const Net *net, int slot, size_t available, Batch *batch)
     // Read the queued baseline directly. A new image can leave with the
     // view that needs it. Eviction drops only implicit, unsent demand.
     const StreamSender *current = net->streams[slot];
-    // The avatar, tool previews and sky are visible outside the tile cache.
+    // The avatar, placement previews and sky are visible outside the tile cache.
     if (gather(net, slot, available, &net->priority, pulls, batch, &waiting) ||
         gather(net, slot, available, &current->live.textures, NULL, batch, &waiting) ||
         gather(net, slot, available, pulls, NULL, batch, &waiting) ||
@@ -478,18 +482,24 @@ static bool deliver_textures(Net *net, int slot, BatchCache *cache) {
 static size_t write_game(uint8_t *data, StreamSender *base, const ScriptState *state,
                          bool initial) {
     const MessageQueue *events = &base->messages;
+    const Replica *value = state ? &state->replica : &base->replica;
+    bool changed = initial || value->size != base->replica.size ||
+                   memcmp(value->data, base->replica.data, value->size);
+    if (!changed && !events->size)
+        return 0;
     frame_put(data, events->size, 2);
     memcpy(data + GAME_HEADER, events->data, events->size);
     size_t n = GAME_HEADER + events->size;
-    const Replica *value = state ? &state->replica : &base->replica;
-    if (!initial && value->size == base->replica.size &&
-        !memcmp(value->data, base->replica.data, value->size)) {
+    if (!changed) {
         frame_put(data + 2, UINT16_MAX, 2);
     } else {
         frame_put(data + 2, value->size, 2);
         memcpy(data + n, value->data, value->size);
         n += value->size;
-        base->replica = *value;
+        if (state) {
+            base->replica.size = value->size;
+            memcpy(base->replica.data, value->data, value->size);
+        }
     }
     return n;
 }
@@ -528,7 +538,7 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
         if (tick == last || (net->limits[slot] && last >= net->limits[slot]))
             return true;
         if (!final && tick != net->limits[slot] &&
-            (net->outstanding[slot] >= 3 ||
+            (net->outstanding[slot] >= VIEW_WINDOW ||
              (tick - last < 2 && accepted == base->view.state.accepted)))
             return true;
     }
@@ -544,11 +554,13 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
         view = s->frontier ? frontier_view(s, slot) : session_view(s, UINT64_MAX);
     }
     memcpy(base->widths, net->widths, sizeof base->widths);
+    // Prefix the delta in scratch so game data shares its compression frame.
+    size_t game = write_game(net->raw, base, s->script_state, initial);
     size_t size =
-        stream_write(base, view, slot, accepted, net->samples[slot], net->raw, STREAM_BYTES);
+        stream_write(base, view, slot, accepted, net->samples[slot], net->raw + game, STREAM_BYTES);
     if (!size)
         return false;
-    net->compressed[0] = WINDOW;
+    net->compressed[0] = game ? WINDOW_GAME : WINDOW;
     net->compressed[1] = s->members;
     size_t header = 2;
     if (initial) {
@@ -558,15 +570,11 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
         header = WINDOW_PREFIX + stream_manifest_write(manifest, net->compressed + WINDOW_PREFIX);
         for (int role = 1; role <= TEXTURE_WORLD_LAST; ++role)
             texture_mark(&net->priority, manifest->bindings[role]);
-        for (int key = TOOL_FIRST_CUSTOM; key <= TOOL_LAST_CUSTOM; ++key) {
-            const StreamTool *tool = &manifest->tools[key];
-            for (unsigned i = 0; i <= tool->count; ++i)
-                texture_mark(&net->priority, tool->variants[i].mask);
-        }
+        for (int id = PLACEMENT_FIRST; id <= PLACEMENT_LAST; ++id)
+            texture_mark(&net->priority, manifest->placements[id].mask);
     }
-    header += write_game(net->compressed + header, base, s->script_state, initial);
-    size_t n = ZSTD_compress(net->compressed + header, ZSTD_compressBound(STREAM_BYTES), net->raw,
-                             size, STREAM_COMPRESSION);
+    size_t n = ZSTD_compress(net->compressed + header, ZSTD_compressBound(WINDOW_BYTES), net->raw,
+                             game + size, STREAM_COMPRESSION);
     if (ZSTD_isError(n) ||
         !send_packet(net, &net->host->peers[slot - 1], CONTROL, net->compressed, n + header))
         return false;
@@ -577,6 +585,22 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     if (initial)
         log_write(LOG_INFO, "Player %d joined (stream)", slot + 1);
     return true;
+}
+
+static bool send_ack(Net *net, const Messages *reply) {
+    // The view and its borrowed Lua spans have been consumed. Reuse their buffer.
+    frame_put(net->raw + 1, net->widths[0], 2);
+    if (reply->size >= ACK_COMPRESSION_MIN) {
+        size_t n = ZSTD_compress(net->raw + 3, ZSTD_compressBound(reply->size), reply->data,
+                                 reply->size, 1);
+        if (!ZSTD_isError(n) && n < reply->size) {
+            net->raw[0] = COMPRESSED_ACK;
+            return send_packet(net, net->server, CONTROL, net->raw, 3 + n);
+        }
+    }
+    net->raw[0] = WINDOW_ACK;
+    memcpy(net->raw + 3, reply->data, reply->size);
+    return send_packet(net, net->server, CONTROL, net->raw, 3 + reply->size);
 }
 
 static bool receive_window(Net *net, const uint8_t *data, size_t n) {
@@ -592,8 +616,9 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
                 end_tick > net->join_limit);
     }
     size_t header = net->slot ? 2 : WINDOW_PREFIX;
-    if (data[0] != WINDOW || n <= header || !session_valid_members(data[1]) ||
-        !(data[1] & (1u << slot)))
+    bool game = data[0] == WINDOW_GAME;
+    if ((!game && (!net->slot || data[0] != WINDOW)) || n <= header ||
+        !session_valid_members(data[1]) || !(data[1] & (1u << slot)))
         return false;
     StreamManifest manifest;
     if (!net->slot) {
@@ -602,14 +627,15 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
             return false;
         header += used;
     }
-    GameUpdate update = {0};
-    size_t used = read_game(&update, data + header, n - header, !net->slot);
-    if (!used || used >= n - header)
+    size_t size = ZSTD_decompress(net->raw, WINDOW_BYTES, data + header, n - header);
+    if (ZSTD_isError(size))
         return false;
-    header += used;
-    size_t size = ZSTD_decompress(net->raw, STREAM_BYTES, data + header, n - header);
+    GameUpdate update = {0};
+    size_t used = game ? read_game(&update, net->raw, size, !net->slot) : 0;
+    if (game && !used)
+        return false;
     StreamLimits limits = {net->join_limit, net->samples[slot], net->sent_action};
-    if (ZSTD_isError(size) || !stream_read(view, slot, limits, net->raw, size)) {
+    if (!stream_read(view, slot, limits, net->raw + used, size - used)) {
         log_write(LOG_ERROR, "Invalid streamed view after tick %" PRIu64, view->state.frame.tick);
         return false;
     }
@@ -625,14 +651,16 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
                   view->state.frame.tick);
     }
     net->slot = slot;
+    // The host can have at most VIEW_WINDOW - 1 later views already in flight.
+    // Sending the next one requires this ACK and a subsequent sealed tick.
+    if (game_play_pending(net->game))
+        net->request_views = VIEW_WINDOW;
+    else if (net->request_views)
+        --net->request_views;
     if (!game_play_view(net->game, view, slot, data[1], &update))
         return false;
     net->received += n;
-    // Coalesce resize requests on the reliable view acknowledgments.
-    net->raw[0] = WINDOW_ACK;
-    frame_put(net->raw + 1, net->widths[0], 2);
-    memcpy(net->raw + 3, update.reply.data, update.reply.size);
-    return send_packet(net, net->server, CONTROL, net->raw, 3 + update.reply.size);
+    return send_ack(net, &update.reply);
 }
 
 static void release_slot(Net *net, Session *s, int slot) {
@@ -707,7 +735,16 @@ bool net_input(Net *net, Input input) {
     return true;
 }
 
-static bool accept_messages(Session *s, int slot, MessageSpan batch) {
+static bool accept_messages(Net *net, Session *s, int slot, MessageSpan batch, bool compressed) {
+    if (compressed) {
+        if (!batch.size || batch.size >= MESSAGE_BYTES ||
+            ZSTD_findFrameCompressedSize(batch.data, batch.size) != batch.size)
+            return false;
+        size_t size = ZSTD_decompress(net->raw, MESSAGE_BYTES, batch.data, batch.size);
+        if (ZSTD_isError(size) || size < ACK_COMPRESSION_MIN || size <= batch.size)
+            return false;
+        batch = (MessageSpan){net->raw, size};
+    }
     if (!batch.size)
         return true;
     if (s->regions || s->controls[slot].departing || !(s->members & (1u << slot)))
@@ -761,7 +798,7 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
             return;
         }
         // The interactive viewer counts the stencil as already requested.
-        // Give it the same priority as a tool pull even on a crowded join.
+        // Give it the same priority as a preview pull even on a crowded join.
         if (!net->script)
             texture_mark(&net->delivery[slot].requested,
                          texture_binding(net->textures, TEXTURE_SPRAY));
@@ -781,9 +818,9 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
             return;
         }
     }
-    if (channel == CONTROL && n >= 3 && data[0] == WINDOW_ACK && net->outstanding[slot] &&
-        session_valid_width(frame_get(data + 1, 2)) &&
-        accept_messages(s, slot, (MessageSpan){data + 3, n - 3})) {
+    if (channel == CONTROL && n >= 3 && (data[0] == WINDOW_ACK || data[0] == COMPRESSED_ACK) &&
+        net->outstanding[slot] && session_valid_width(frame_get(data + 1, 2)) &&
+        accept_messages(net, s, slot, (MessageSpan){data + 3, n - 3}, data[0] == COMPRESSED_ACK)) {
         net->widths[slot] = frame_get(data + 1, 2);
         --net->outstanding[slot];
         return;
@@ -793,13 +830,9 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
         uint32_t sample = frame_get(data + 1, 4);
         if (sample <= net->samples[slot])
             return;
-        // A syntactically valid custom key is usable only if this connection
-        // has received the host's definition for it.
-        const StreamTool *tool = frame_places_prop(input.tool)
-                                     ? &net->streams[slot]->view.manifest.tools[input.tool]
-                                     : NULL;
-        if ((!tool ||
-             (tool->count && (!(input.controls & BACKGROUND_PROP) || tool->allow_background))) &&
+        // Check the peer's published placements before consulting the host catalog.
+        const StreamManifest *manifest = &net->streams[slot]->view.manifest;
+        if ((!frame_places_prop(input.op) || stream_placement(manifest, input)) &&
             session_input(s, slot, input)) {
             net->samples[slot] = sample;
             return;

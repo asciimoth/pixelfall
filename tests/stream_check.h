@@ -63,7 +63,7 @@ static inline void check_view(const StreamView *client, const Snapshot *view, in
             stream_contains(s->live, in.x / TILE, in.y / TILE)) {
             Input got = s->frame.slots[i];
             assert(got.x == in.x && got.y == in.y && got.radius == in.radius);
-            assert(got.tool == in.tool && got.action == in.action);
+            assert(got.op == in.op && got.action == in.action);
         }
     }
 }

@@ -1,15 +1,43 @@
-return function(props)
-  local wood = 0xffbd76
-  local function bind(label, variants, slot, position, color, background, alternate)
-    game.bind_tool(label, variants, {
-      slot = slot, position = position, color = color,
-      background = background, alternate = alternate,
-    })
-  end
-  bind("BEAM", props.beam, 64, 7, wood, true, 65)
-  bind("BOX", props.box, 65, 10, wood, true)
-  bind("BOAT", props.boat, 66, 9, wood, true)
-  bind("BARREL", props.barrel, 67, 11, wood, true)
-  bind("FIR", props.fir, 68, 15, 0x89df91, false)
-  bind("BOMB", props.bomb, 69, 16, 0xff9155, true)
+-- Placement IDs are shared by both roles. Only the host constructs the props.
+local wood = 0xffbd76
+local box = {name="BOX", source="box", color=wood, first=80, count=16, background=true}
+local grab = {name="GRAB", color=0x7ce7d6, op="grab"}
+local tools = {
+  {name="SAND", color=0xffcc72, material="sand"},
+  {name="WATER", color=0x61d4ff, material="water"},
+  {name="ROCK", color=0xc0cce0, material="rock"},
+  {name="WOOD", color=0xeea16a, material="wood"},
+  {name="FIRE", color=0xff8264, op="ignite"},
+  {name="OIL", color=0xd6cf69, material="oil"},
+  {name="BEAM", source="beam", color=wood, first=64, count=16, background=true, alternate=box},
+  grab,
+  {name="BOAT", source="boat", color=wood, first=96, count=16, background=true},
+  box,
+  {name="BARREL", source="barrel", color=wood, first=112, count=16, background=true},
+  {name="SPRAY", color=0xff83c5, op="spray"},
+  {name="PAINT", color=0x38f5eb, op="paint"},
+  {name="BLOOD", color=0xf34a61, material="blood"},
+  {name="FIR", source="fir", color=0x89df91, first=128, count=16, bottom=true},
+  {name="BOMB", source="bomb", color=0xff9155, first=144, count=1, background=true},
+}
+tools.grab = grab
+tools.erase = {name="ERASE", op="erase"}
+tools.drag = {name="GRAB", op="drag"}
+
+function tools.entry(t, shift)
+  return shift and t.alternate or t
 end
+
+function tools.bind(props)
+  for _, t in ipairs(tools) do
+    if t.first then
+      local variants = props[t.source]
+      for size = 1, t.count do
+        local prop = t.count == 1 and variants or variants[size]
+        game.bind_placement(t.first + size - 1, prop, t.background)
+      end
+    end
+  end
+end
+
+return tools

@@ -69,7 +69,7 @@ static void join_boundaries(Session *host, Session *peer) {
     assert(session_init_room(host, ROOM_SEED, true, RESIDENT, true));
     demo_session(peer, ROOM_SEED);
     assert(session_seal(peer));
-    Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
+    Input toggle = {.radius = 1, .op = TOGGLE_FLIGHT, .action = 1};
     assert(session_input(peer, 0, toggle));
     uint64_t prior = peer->world.digest;
     World *w = &host->world;
@@ -88,7 +88,7 @@ static void join_boundaries(Session *host, Session *peer) {
     free(data);
     assert(peer->verified == 1 && peer->world.digest == prior);
     assert(session_seal(peer) && peer->world.players[0].flying);
-    assert(session_input(peer, 0, (Input){.radius = 1, .tool = KICK, .action = 2}));
+    assert(session_input(peer, 0, (Input){.radius = 1, .op = KICK, .action = 2}));
 
     // The peer now has a solver. Restore a later image with a solver too.
     session_close(host);
@@ -171,7 +171,8 @@ static void dense_paint(Session *host, Session *peer) {
 static void rooted_fir(Session *host, Session *peer) {
     demo_session(host, ROOM_SEED);
     demo_session(peer, ROOM_SEED);
-    assert(session_input(host, 0, (Input){430, SURFACE_Y + 210, SPAWN_FIR, DEFAULT_RADIUS, 1, 0}));
+    assert(session_input(
+        host, 0, (Input){430, SURFACE_Y + 210, SPAWN_FIR(DEFAULT_RADIUS), DEFAULT_RADIUS, 1, 0}));
     assert(session_seal(host));
     join_room(host, peer);
     assert(session_input(host, 0, (Input){430, SURFACE_Y + 180, PAINT, 2, 2, 0}));
@@ -195,7 +196,7 @@ static void shared_barrels(Session *host, Session *peer) {
     World *w = &host->world;
     for (int slot = 0; slot < 3; ++slot)
         assert(session_input(host, slot,
-                             (Input){400 + 40 * slot, SURFACE_Y + 220, SPAWN_BARREL, 8, 1, 0}));
+                             (Input){400 + 40 * slot, SURFACE_Y + 220, SPAWN_BARREL(8), 8, 1, 0}));
     advance(host, peer);
     enum { BYTES = 10 * 12 };
     assert(!rigid_texture_bytes(w));
@@ -301,7 +302,8 @@ static void hidden_art(Session *host, Session *peer) {
     demo_session(host, ROOM_SEED);
     demo_session(peer, ROOM_SEED);
     World *w = &host->world;
-    assert(session_input(host, 0, (Input){430, SURFACE_Y + 222, SPAWN_BOX, 8, 1, BACKGROUND_PROP}));
+    assert(
+        session_input(host, 0, (Input){430, SURFACE_Y + 222, SPAWN_BOX(8), 8, 1, BACKGROUND_PROP}));
     assert(session_seal(host));
     uint8_t pink = demo_spray(SPRAY_W / 2, SPRAY_H / 2);
     assert(rigid_paint(w, 430, SURFACE_Y + 222, pink));
@@ -430,7 +432,7 @@ static void sleeping_box(Session *host, Session *peer) {
     for (int x = 300; x <= 340; ++x)
         sim_write(&host->world, x, 40, ROCK);
     sim_write(&host->world, 320, 31, GRAIN);
-    assert(session_input(host, 0, (Input){320, 36, SPAWN_BOX, 8, 1, 0}));
+    assert(session_input(host, 0, (Input){320, 36, SPAWN_BOX(8), 8, 1, 0}));
     for (int i = 0; i < 120; ++i)
         assert(session_seal(host));
     RigidStats rest = rigid_stats(&host->world);
@@ -446,17 +448,18 @@ static void sleeping_box(Session *host, Session *peer) {
     advance(host, peer);
     assert(!rigid_stats(&host->world).bodies);
     join_room(host, peer);
-    assert(session_input(host, 0, (Input){320, 30, SPAWN_BOX, 8, 3, 0}));
+    assert(session_input(host, 0, (Input){320, 30, SPAWN_BOX(8), 8, 3, 0}));
     advance(host, peer);
     PieceInfo info;
-    assert(session_input(host, 0, (Input){320, 30, SPAWN_BOX, 8, 4, BACKGROUND_PROP}));
+    assert(session_input(host, 0, (Input){320, 30, SPAWN_BOX(8), 8, 4, BACKGROUND_PROP}));
     advance(host, peer);
     join_room(host, peer);
     advance(host, peer);
     assert(rigid_piece(&peer->world, 1, &info) && info.background);
     assert(rigid_piece(&peer->world, 0, &info) && info.id == 2);
     assert(session_input(
-        host, 0, (Input){530, SURFACE_Y + 98, SPAWN_BARREL, MAX_RADIUS, 5, BACKGROUND_PROP}));
+        host, 0,
+        (Input){530, SURFACE_Y + 98, SPAWN_BARREL(MAX_RADIUS), MAX_RADIUS, 5, BACKGROUND_PROP}));
     assert(session_input(host, 1, (Input){600, SURFACE_Y + 300, ERASE, 5, 1, 0}));
     advance(host, peer);
     assert(session_input(host, 0, (Input){530, SURFACE_Y + 98, SPRAY, 1, 6, 0}));
@@ -506,7 +509,7 @@ static void burning_box(Session *host, Session *peer) {
     // Shield both fuels from the brush, leaving the box exposed from above.
     sim_write(w, 318, 38, ROCK);
     sim_write(w, 320, 38, ROCK);
-    assert(session_input(host, 0, (Input){319, 39, SPAWN_BOX, 1, 1, 0}));
+    assert(session_input(host, 0, (Input){319, 39, SPAWN_BOX(1), 1, 1, 0}));
     assert(session_seal(host));
     assert(session_input(host, 0, (Input){319, 38, IGNITE, 1, 2, 0}));
     assert(session_seal(host) && session_seal(host));
@@ -555,7 +558,7 @@ static void held_beam(Session *host, Session *peer) {
     assert(!session_checkpoint(host, &size) && !size);
     assert(session_seal(host));
     join_room(host, peer);
-    assert(session_input(host, 0, (Input){320, 30, SPAWN_BEAM, 8, 1, 0}));
+    assert(session_input(host, 0, (Input){320, 30, SPAWN_BEAM(8), 8, 1, 0}));
     assert(session_seal(host));
     join_room(host, peer);
     assert(session_input(host, 0, (Input){346, 30, GRAB, 6, 2, 0}));

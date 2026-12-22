@@ -26,7 +26,7 @@ static unsigned cross_world(Session *s, FILE *file) {
         Input in = {.radius = 1, .controls = i < 40 ? 0 : WALK_RIGHT};
         if (next < sizeof jumps / sizeof jumps[0] && p->x / SUBCELL >= jumps[next] &&
             (p->swimming || p->grounded)) {
-            in.tool = JUMP;
+            in.op = JUMP;
             in.action = ++next;
         }
         step(s, file, in);
@@ -54,7 +54,7 @@ static void return_home(Session *s, FILE *file, unsigned action, TestStream *lin
         Input in = {.radius = 1, .controls = WALK_LEFT};
         if (next < sizeof jumps / sizeof *jumps && p->x / SUBCELL <= jumps[next] &&
             (p->swimming || p->grounded)) {
-            in.tool = JUMP;
+            in.op = JUMP;
             in.action = ++action;
             ++next;
         }
@@ -86,7 +86,7 @@ int main(void) {
 
     // The painted tile and moving box both live beyond the first 128 tiles.
     step(host, file, (Input){3060, SURFACE_Y + 350, PAINT, 3, ++action, 0});
-    step(host, file, (Input){3140, SURFACE_Y + 262, SPAWN_BOX, 6, ++action, 0});
+    step(host, file, (Input){3140, SURFACE_Y + 262, SPAWN_BOX(6), 6, ++action, 0});
     assert(sim_marked(&host->world.prop_tiles, sim_tile(3140, SURFACE_Y + 262)));
     const StreamView *v = stream_check(link, host, 0);
     const StreamTile *paint = &v->tiles[stream_index(3060 / TILE, (SURFACE_Y + 350) / TILE)];

@@ -17,8 +17,8 @@ static void manifest(void) {
                    .mask = texture_get(catalog, UINT16_MAX),
                    .bottom = true,
                    .background = true};
-    assert(texture_bind_tool(catalog, SPAWN_BOX, &def, "Stump"));
-    assert(texture_bind_tool(catalog, TOOL_LAST_CUSTOM, &def, "Another tree"));
+    assert(prop_bind(catalog, SPAWN_BOX(1), &def));
+    assert(prop_bind(catalog, PLACEMENT_LAST, &def));
     StreamManifest host, peer = {0};
     stream_manifest(&host, catalog);
     texture_destroy(catalog);
@@ -26,38 +26,40 @@ static void manifest(void) {
     size_t n = stream_manifest_write(&host, data);
     for (size_t i = 0; i < n; ++i) {
         assert(!stream_manifest_read(&peer, data, i));
-        assert(!peer.bindings[TEXTURE_SPRAY] && !peer.tools[SPAWN_BOX].count);
+        assert(!peer.bindings[TEXTURE_SPRAY] && !peer.placements[SPAWN_BOX(1)].width);
     }
     assert(stream_manifest_read(&peer, data, n) == n);
     assert(peer.presentation.spray_w == 7 && peer.presentation.spray_h == 9 &&
            peer.presentation.flash_hold == 4 && peer.presentation.parallax_x == 6 &&
            peer.presentation.parallax_y == 3);
     assert(peer.bindings[TEXTURE_SKY + 4] == 170 && !peer.bindings[TEXTURE_SKY + 3]);
-    assert(!strcmp(peer.tools[TOOL_LAST_CUSTOM].label, "Another tree"));
+    assert(peer.placements[PLACEMENT_LAST].width == 16);
     TextureId mask;
-    Input input = {100, 42, TOOL_LAST_CUSTOM, 3, 1, 0};
+    Input input = {100, 42, PLACEMENT_LAST, 3, 1, 0};
     PropShape shape = stream_shape(&peer, input, &mask);
     assert(shape.masked && shape.background && mask == UINT16_MAX);
     assert(shape.bounds.x == 92 && shape.bounds.y == 36 && shape.bounds.width == 16 &&
            shape.bounds.height == 7);
-    input.tool = SPAWN_BOX;
+    input.controls = BACKGROUND_PROP;
+    assert(!stream_shape(&peer, input, &mask).bounds.width && !mask);
+    input.controls = 0;
+    input.op = SPAWN_BOX(1);
     assert(stream_shape(&peer, input, &mask).masked && mask == UINT16_MAX);
-    input.tool = SPAWN_FIR;
+    input.op = SPAWN_FIR(1);
     assert(!stream_shape(&peer, input, &mask).bounds.width && !mask);
 
     // Corrupt the second record after a complete valid prefix.
-    uint8_t *last = data + n - STREAM_TOOL_HEADER - STREAM_VARIANT_BYTES - STREAM_LABEL;
+    uint8_t *last = data + n - STREAM_PLACEMENT_BYTES;
     const struct {
         int position;
         uint8_t value;
-    } bad[] = {
-        {0, SPAWN_BOX},        {0, 255}, {0, CUT},  {1, 0},  {1, 255},  {3, 4}, {4, 2}, {8, 0},
-        {8, STREAM_LABEL + 1}, {9, 0},   {9, '\n'}, {21, 0}, {22, 255}, {23, 4}};
+    } bad[] = {{0, SPAWN_BOX(1)}, {0, 255}, {0, CUT}, {1, 0}, {1, 255}, {2, 0},
+               {2, 255},          {3, 6},   {3, 8}};
     for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
         uint8_t *p = &last[bad[i].position], saved = *p;
         *p = bad[i].value;
         assert(!stream_manifest_read(&peer, data, n));
-        assert(!strcmp(peer.tools[TOOL_LAST_CUSTOM].label, "Another tree"));
+        assert(peer.placements[PLACEMENT_LAST].width == 16);
         *p = saved;
     }
 }
@@ -355,7 +357,7 @@ static void travel(StreamSender *base, StreamView *client, uint8_t *data) {
     v->cells[t][TILE * TILE - 1] = NEW_SMOKE;
     art_edit(&v->overlay.texel, t)[0] = BRUSH_INK;
     v->cells[TILES - 1][0] = NEW_FIRE;
-    v->frame.slots[0].tool = ERASE;
+    v->frame.slots[0].op = ERASE;
     assert(n == stream_write(base, v, 1, 0, 0, data, STREAM_BYTES));
     assert(!memcmp(data, other, n));
     assert(stream_read(client, 1, limits, data, n));
@@ -518,13 +520,26 @@ static void prediction(StreamView *client) {
         inputs.inputs[i] = (Input){5, 5, TOGGLE_FLIGHT, 1, 1, WALK_RIGHT};
     StreamPreview preview = stream_predict(client, 1, &inputs);
     assert(preview.player.flying && preview.player.x == p->x + 28 && !p->flying);
-    assert(preview.count == 2 && preview.inputs[1].tool == IDLE);
+    assert(preview.count == 2 && preview.inputs[1].op == IDLE);
+    assert(frame_valid_slot(preview.inputs[1]) && !preview.inputs[1].action);
+    // A placement retry is movement only, including in Lua's pending samples.
+    Prediction placement = inputs;
+    placement.inputs[0] = placement.inputs[1] =
+        (Input){5, 5, SPAWN_BOX(1), 1, 1, WALK_RIGHT | BACKGROUND_PROP};
+    preview = stream_predict(client, 1, &placement);
+    assert(preview.inputs[0].action && preview.inputs[0].op == SPAWN_BOX(1));
+    assert(frame_valid_slot(preview.inputs[1]) && preview.inputs[1].op == IDLE &&
+           preview.inputs[1].controls == WALK_RIGHT);
     s->origin = (Origin){-2 * TILE, -3 * TILE};
     inputs.inputs[0].x = -TILE;
     inputs.inputs[0].y = -2 * TILE;
+    // Lua can aim beyond the loaded grid. Keep exact world targets across a rebase.
+    inputs.inputs[1].x = INT32_MIN;
+    inputs.inputs[1].y = INT32_MAX;
     preview = stream_predict(client, 1, &inputs);
-    assert(preview.inputs[0].x == TILE && preview.inputs[0].y == TILE);
-    assert(inputs.inputs[0].x == -TILE && inputs.inputs[0].y == -2 * TILE);
+    assert(preview.inputs[0].x == -TILE && preview.inputs[0].y == -2 * TILE);
+    assert(preview.inputs[1].x == INT32_MIN && preview.inputs[1].y == INT32_MAX);
+    assert(inputs.inputs[1].op == TOGGLE_FLIGHT && preview.inputs[1].op == IDLE);
     s->origin = (Origin){0};
 
     // A quarter-second stall holds the short preview. Rebase on confirmation
@@ -557,9 +572,9 @@ static void prediction(StreamView *client) {
 
     p->flying = false;
     client->tiles[stream_index(0, 1)].cells[PLAYER_H * TILE + TILE - 1] = ROCK;
-    inputs.inputs[1] = (Input){.tool = JUMP, .action = 2};
+    inputs.inputs[1] = (Input){.op = JUMP, .action = 2};
     assert(stream_predict(client, 1, &inputs).player.y < p->y);
-    inputs.inputs[1] = inputs.inputs[2] = (Input){.tool = KICK, .action = 2, .controls = WALK_LEFT};
+    inputs.inputs[1] = inputs.inputs[2] = (Input){.op = KICK, .action = 2, .controls = WALK_LEFT};
     ++inputs.sent;
     preview = stream_predict(client, 1, &inputs);
     assert(preview.kick.facing_left && preview.kick.ticks_left == KICK_POSE_TICKS - 1);
@@ -584,10 +599,9 @@ static void predict_return(StreamView *client) {
     s->live = (TileRect){.right = 2, .bottom = 2};
     Prediction pending = {
         .sent = 3,
-        .inputs =
-            {[1] = {.radius = 1, .controls = WALK_RIGHT},
-             [2] = {.radius = 1, .tool = RETURN_TO_SPAWN, .action = 1, .controls = WALK_RIGHT},
-             [3] = {.radius = 1, .controls = WALK_RIGHT}},
+        .inputs = {[1] = {.radius = 1, .controls = WALK_RIGHT},
+                   [2] = {.radius = 1, .op = RETURN_TO_SPAWN, .action = 1, .controls = WALK_RIGHT},
+                   [3] = {.radius = 1, .controls = WALK_RIGHT}},
     };
     StreamPreview preview = stream_predict(client, 0, &pending);
     assert(!preview.player.spawned && preview.unconfirmed == 3 && !preview.count);
@@ -604,7 +618,7 @@ static void predict_return(StreamView *client) {
     s->sample = 1;
     p->x = 50 * SUBCELL;
     preview = stream_predict(client, 0, &pending);
-    assert(preview.unconfirmed == 2 && preview.count == 2 && preview.inputs[0].tool == IDLE);
+    assert(preview.unconfirmed == 2 && preview.count == 2 && preview.inputs[0].op == IDLE);
     assert(preview.player.x == p->x + 2 * PLAYER_SPEED);
 }
 

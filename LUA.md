@@ -67,6 +67,10 @@ Pixelfall logs the error.
 | [`game.on_role(role)`](#role-callback)      | Host and client, even headless |
 | [`game.on_world(seed)`](#world-callback)    | Host, even headless            |
 | [`game.on_window()`](#window-callback)      | Host and client with a window  |
+| [`game.on_event(e)`][events]                | Each window                    |
+| [`game.on_sample(s)`][sample]               | Local player, even headless    |
+| [`game.on_preview(f, fx)`][frame]           | Each window with a world       |
+| [`game.on_draw(f, ui)`][frame]              | Each window                    |
 | [`game.on_start()`](#gameplay-callbacks)    | Host and client at start       |
 | `game.on_player_join(slot)`                 | Host and client                |
 | `game.on_player_leave(slot)`                | Host and client                |
@@ -79,8 +83,9 @@ Pixelfall logs the error.
 | [`game.on_view(tick)`](#gameplay-callbacks) | Client on confirmed views      |
 | [`game.on_stop()`](#gameplay-callbacks)     | Host and client at shutdown    |
 
-The startup callbacks run in the order shown. Solo games and replays use the
-host role because they run the simulation locally.
+Startup runs role, world and window callbacks in that order when applicable.
+Solo games and replays use the host role because they run the simulation
+locally.
 
 ## Role callback
 
@@ -141,6 +146,185 @@ end
 The callback takes no arguments. Pixelfall ignores return values. Omit it or
 assign `nil` to skip it. Assigning a non-function value other than `nil` raises
 a Lua error. An uncaught error in the callback is logged and stops the session.
+
+## Local controls and drawing
+
+Each process owns its interface. The same callbacks run on the host and on
+joining clients so the player can interact while waiting for a network update.
+The window starts with a world view and no bindings, including Escape. A game
+can omit every callback below. Assign a function or `nil`, even after startup.
+Other values raise a Lua error. Uncaught errors are logged and end the session.
+
+These callbacks run in the launch directory. Load game modules during startup.
+Keep UI state local. Use samples to carry decisions into the recorded frame.
+Reading local key state directly in `game.on_tick` can break replay. Queries and
+world commands that require gameplay callbacks are unavailable here.
+
+For example, this entire game binds Escape and moves a yellow target with the
+mouse. A click pours water once. The target is private to this window.
+
+```lua
+game.name = "Water"
+local x, y
+function game.on_event(e)
+    if e.kind == "key_down" and e.key == "Escape" then return true end
+    x, y = math.floor(e.x), math.floor(e.y)
+    if e.editable and e.kind == "button_down" and e.button == 1 then
+        game.press {op="fill", material="water", hide_cursor=true,
+                    x=x + e.left, y=y - e.top + e.world_top}
+    end
+end
+
+function game.on_draw(f, ui)
+    if x then ui.rect(x-2, y-2, 5, 5, 0xffdd33, true) end
+end
+```
+
+### Geometry and events
+
+Call `game.margins(top, bottom)` by the end of `game.on_world` on the host or
+`game.on_role` on a client. Each argument reserves 0 to 384 logical pixels
+(default 0) outside the world. It returns nothing. Late calls and invalid
+arguments raise errors.
+
+Events and draw frames use logical pixels from the upper left, with Y increasing
+downwards. One world cell fills one logical pixel. `width` and `height` describe
+the visible world. The whole canvas is `width` by `top + height + bottom`. The
+pointer `x`, `y` can be fractional or outside this area. Leaving the window
+resets it to (−1, −1). With a world present, `left` and `world_top` locate the
+first visible cell. Convert to world cells with `left + math.floor(x)` and
+`world_top + math.floor(y) - top`. The current grid starts at signed world
+coordinates `origin_x`, `origin_y` and spans `grid_width` by `grid_height`.
+During resize, events use the displayed crop until the new view arrives.
+
+`game.on_event(e)` handles window events in order, even in replay. Return `true`
+to request exit, or `false` or `nil` to keep playing. Any other result raises an
+error. The engine still exits on a system shutdown request. Each event carries
+the geometry above, modifier flags `shift`, `ctrl`, `alt`, `gui` and a string
+`kind`.
+
+- `"refresh"` runs before the first poll and after each presentation so Lua can
+  update a stationary pointer after camera motion. It also runs when the slot,
+  edit permission, pending count or flight state changes between polls.
+- `"key_down"` and `"key_up"` supply the physical SDL scancode name `key` (such
+  as `"A"` or `"Escape"`), numeric scancode `code`, layout-dependent key name
+  `symbol` and boolean `repeated`.
+- `"motion"` supplies relative motion `dx`, `dy`. `"button_down"` and
+  `"button_up"` supply `button` (1 left, 2 middle, 3 right) and `clicks`.
+  `"wheel"` supplies scroll deltas `dx`, `dy`, with positive Y for up.
+- `"resize"`, `"enter"`, `"leave"`, `"focus"` and `"blur"` report window,
+  pointer and keyboard focus changes. Clear held keys on blur.
+- `"shutdown"` gives Lua a chance to finish a stroke before a window close or
+  interrupt. On normal exit, including a `true` return from an event, the engine
+  allows up to 2.5 seconds for queued presses and client input messages to reach
+  the host. Another exit request skips the wait.
+
+### Sampling player controls
+
+Events and samples include `slot` (zero-based local slot), `editable` (can
+submit input), `pending` (number of unconfirmed presses at entry) and `flying`
+(last confirmed flight state). Check `editable` before submitting. Window events
+stay read-only until the first world frame appears. Sampling can start earlier
+to spawn the player. A read-only host can have slot −1 and a connecting client
+has slot 0.
+
+- `game.on_sample(s)` supplies held controls once per local input opportunity,
+  including headless play. Return a
+  [player sample](#lobby-characters-and-controls) without a tap. An empty table
+  activates the character. Returning `nil` sends only queued presses. `s.step`
+  is a positive local schedule index at `s.hz` (60 per second) and can skip on
+  clients. `s.window` and `s.demo` indicate an open window and the `--demo`
+  request. `s.left` is the world X of the player's reference 640-cell view, or
+  zero before spawning. Replay and built-in benchmark scripts skip sampling. A
+  client sample already supplied by `game.input` in a gameplay callback takes
+  precedence for the next send.
+- `game.press(sample)` queues one action in an editable event or sample
+  callback. It defaults `tap` to true and returns nothing. The oldest press
+  supplies the operation and target until acknowledged. A held sample supplies
+  current movement during retries. Multiple presses keep their order. An invalid
+  sample, a full queue (32 presses) or a call outside these callbacks raises an
+  error.
+- On a joining client, call
+  [`game.send_host(topic, bytes)`](#client-and-host-messages) directly in an
+  editable `game.on_event` or `game.on_sample` callback for a custom action. The
+  engine queues it for the next confirmed view.
+
+### Displayed frame
+
+`game.on_preview(f, fx)` runs over world pixels before texture upload.
+`game.on_draw(f, ui)` runs after the world and players, before presentation.
+Both receive the same copied table `f`. Use it to pass preview results to the
+overlay. Each frame gets a fresh copy. The `fx` and `ui` function tables are
+shared across frames, so keep your own state elsewhere. Return values are
+ignored. Drawing can repeat or skip ticks and is independent of the client's
+confirmed-view callback `game.on_view`.
+
+While `f.connecting` is true, only `on_draw` runs. It has `width`, `height`,
+`top`, `bottom`, pointer `x`, `y`, the session label `mode` and `slot` (−1 for
+observers and connecting clients). Once connected, the frame also has the camera
+and grid geometry above and the following fields.
+
+- `players` is an array of five records indexed by slot + 1. Each has `slot`,
+  RGB `color`, `damage`, `flying`, `grounded`, `swimming` and `burning`. A
+  visible character has displayed top-left `x`, `y` and confirmed world cell
+  `world_x`, `world_y`. Optional `center_x` is the world X for position
+  indicators. Optional `grip_x`, `grip_y` locate a grip on screen.
+- A player's optional `input` holds the displayed frame's confirmed sample.
+  Visible targets use world coordinates. `pending` is an array of local
+  prediction samples. Their targets keep their original world coordinates, even
+  outside the current grid. The array is empty on the host.
+- `map_width`, `map_height` include minimap padding. `map_scale` is cells per
+  map pixel. `spray_width`, `spray_height` describe the stencil.
+- `tick` and `verified` are numeric displayed and confirmed ticks. `waiting`,
+  `demo` and `station` flag a waiting host, automatic controls and a fixed view.
+  `rtt` is in milliseconds, `step_us` in microseconds, and `bytes_sec` is host
+  transmission or client reception. `footprint` and `frozen` count region tiles
+  and frozen pages. With hashing enabled, `digest` contains 16 hex digits.
+- Hosts supply active tile and cell counts `active`, `active_cells`. Clients
+  supply tile counts `live`, `cached` (extra prefetched tiles) and the count
+  `unconfirmed` of samples awaiting confirmation.
+
+Draw any cursors you want from the mouse, Lua state or player inputs.
+[The cursor test](tests/ui/init.lua) uses keyboard and mouse modes and filters
+players by team. Local filtering controls display only. To keep targets out of
+shared views, set `hide_cursor = true`. A host can distribute positions to
+selected players through [targeted messages](#client-and-host-messages).
+
+### Drawing functions
+
+Call these functions with dot syntax during the corresponding callback.
+Coordinates are integers from −32,768 to 32,767, sizes from 0 to 32,767 and
+colors from 0 to `0xffffff` in RGB order. Functions return nothing unless
+specified. Invalid arguments and calls outside the corresponding drawing phase
+raise errors. A saved function cannot access an expired frame.
+
+- `ui.rect(x, y, width, height, color [, outline])` fills a rectangle. Set
+  `outline` to true for just its border.
+- `ui.line(x1, y1, x2, y2, color)` and `ui.point(x, y, color)` draw a line or
+  pixel. `ui.text(x, y, text, color)` uses SDL's 8 × 8 debug font. Text must be
+  a string without embedded NUL.
+- `ui.ring(x, y, radius, color)` draws a one-pixel circular outline centered at
+  `x, y` in native batches. The integer radius ranges from 0 (one point) through
+  32,767. The current clip applies.
+- `ui.clip(x, y, width, height)` limits subsequent drawing. `ui.clip()` restores
+  the full canvas. Each frame starts unclipped.
+- `ui.pointer(visible)` sets system pointer visibility to a boolean.
+- `ui.minimap(x, y)` updates the local chart and draws it at the given upper
+  left. `ui.minimap()` updates exploration while hidden. Both require a world.
+- `ui.size(id)` and `fx.size(id)` return placement width and height, or no
+  values for an unbound ID. Use a [placement ID](#placement-and-projectiles) for
+  every placement function. Pass a boolean `background` for the optional layer
+  override. Setting it to true requires a binding with `allow_background`.
+- `ui.outline(x, y, id, background, color, shadow)` draws the anchored
+  silhouette or its bounding box while the mask loads.
+- `fx.placement(x, y, id, background, color1, color2)` stripes obstructed cells
+  and returns two booleans, blocked and mask pending.
+- `fx.paint(x, y [, radius])` previews surface paint in a disk of radius 1
+  through 16. Omit the radius for the spray stencil.
+- `fx.tint(x, y, radius, color, empty_only)` blends a disk of radius 0 through
+  16 at half strength. Set `empty_only` to true to tint only air.
+- `fx.pickable(x, y, slot, color)` highlights grabbable props and characters for
+  slot 0 through 4 and returns whether the target can be grabbed.
 
 ## Logging
 
@@ -332,7 +516,7 @@ game.log("info", "Green pixels", game.bytes_count(scaled, string.byte("g")))
 The host can create immutable images and prop definitions throughout play. See
 [the Grove game](demo/grove/init.lua) for a working example. The
 [default demo](demo/init.lua) uses these same handles for shared PNG files,
-generated images, placement tools and map exports.
+generated images, placements and map exports.
 
 ### Managing texture lifetimes
 
@@ -359,8 +543,9 @@ Images and prop definitions share 4,096 reusable slots and a namespace separate
 from the shared texture catalog. Names are unique case-sensitive strings of 1 to
 63 bytes without NUL. Omit a name for an anonymous asset. A name owns a
 reference until unpublished. A slot becomes reusable when its name and last
-handle are gone. Definitions, queued commands, tools and worker exports keep
-their own copies or references. Releasing a handle leaves placed props intact.
+handle are gone. Definitions, queued commands, placements and worker exports
+keep their own copies or references. Releasing a handle leaves placed props
+intact.
 
 Set the optional boolean `shared` to true to also register a named image in the
 [presentation catalog](#texture-catalog) at startup. The catalog then owns a
@@ -418,34 +603,24 @@ A prop can be up to 128 cells wide and 80 high with at most 2,048 cells in its
 bounding box. Its scaled mask must occupy at least one cell, including a
 bottom-row cell if anchored. See [the demo definitions](demo/props.lua).
 
-### Placement tools and projectiles
+### Placement and projectiles
 
-Register tools on the host through the end of `game.on_world`. Invalid labels,
-incompatible props, duplicate bindings and late calls raise Lua errors.
+The host registers these bindings through the end of `game.on_world`. Late
+calls, duplicate IDs, incompatible or released props and invalid arguments raise
+Lua errors. Bindings retain their images.
 
-`game.bind_tool(label, prop [, options])` returns a placement key. Supply 1 to
-12 printable ASCII bytes for the label. Pass a single prop for fixed placement
-or an array of 1 to 16 prop handles for wheel sizes starting at 1. Larger brush
-sizes select the last variant. Scrolling down from that size selects the next
-smaller variant. Use plain arrays with consecutive keys starting at 1. A private
-mask publishes a shared copy named `preview-KEY-VARIANT` for each variant.
-Reserve catalog space and leave those names free.
-
-Pass a slot number or a plain table of options as the third argument.
-
-- `slot` — Key 64 to 95, default first available. Each key can be bound once.
-- `position` — One-based toolbar position up to 255. Zero or omission appends.
-  Ties follow key order. The first nine positions get number shortcuts.
-- `alternate` — Another placement key to select while Shift is held. It must be
-  bound by the end of setup.
-- `background` — Set true to allow Ctrl to place a foreground tool on the
-  background layer. Defaults to false.
-- `color` — Toolbar RGB integer from 0 through 0xffffff. Defaults to 0x89df91.
-
-`game.bind_projectile(prop)` binds one projectile with a positive speed to G or,
-with `burning = true`, Shift+G. It returns nothing. Each action supports one
-binding. An unbound action produces no shot. See
-[the demo tools](demo/tools.lua).
+- `game.bind_placement(id, prop [, allow_background])` returns the supplied
+  integer ID (64 through 254). Bind one non-projectile definition per ID. Set
+  `allow_background` to true to allow a foreground prop to be placed on the
+  background layer as well. It defaults to false. A private mask publishes a
+  shared copy named `preview-ID`. Leave this name and catalog space free. Both
+  roles use the same IDs in player samples and previews. Lua chooses how to
+  group sizes, label buttons and assign shortcuts. See
+  [the demo definitions](demo/tools.lua).
+- `game.bind_projectile(prop)` binds a projectile with a positive speed to
+  `"shoot_arrow"` or, with `burning = true`, `"shoot_fire_arrow"`. It returns
+  nothing. Each operation supports one binding. An unbound operation produces no
+  shot.
 
 ### World setup
 
@@ -468,7 +643,7 @@ return nothing and raise Lua errors for invalid arguments or late calls.
 - `game.rules_version(version)` sets a gameplay revision string of 1 to 63 bytes
   without NUL. Change it when changing callback behavior, map generation or the
   format of persistent script data. The recording and checkpoint rules include
-  this revision, the callback set, world layout, tool physics, projectile
+  this revision, the callback set, world layout, placement physics, projectile
   definitions, generator module name, configuration, map groups and exported
   assets.
 
@@ -549,12 +724,32 @@ player's permissions on the host before acting. A target must be a current
 remote lobby member (1 through 4), including spectators. Slot zero runs the host
 script directly. Broadcasting to an empty lobby succeeds.
 
-A client attaches requests to the acknowledgment for the current confirmed view.
-The host handles them at the next tick after receipt. The client handles replies
-with the next delivered view, before `game.on_view`, so local UI and controls
-can react to confirmed host decisions. Skipping views preserves the order and
-contents of queued events. Several host ticks can contribute to a single view.
-Include a tick or request ID in your payload when you need one.
+Joining clients can also call `game.send_host` directly from `game.on_event` and
+`game.on_sample` when `editable` is true. For example, request a team view on a
+key press as in the [cursor test](tests/ui/init.lua).
+
+```lua
+function game.on_event(e)
+    if e.editable and e.slot > 0 and e.kind == "key_down"
+       and not e.repeated and e.key == "T" then
+        game.send_host("select", "team")
+    end
+end
+```
+
+The engine copies the message immediately and sends it with the next confirmed
+view acknowledgment, even if the game has no `game.on_view` callback. Requests
+from input arrive first, followed by requests made during that view's gameplay
+callbacks. Both share the same per-view limits. A stalled connection can fill
+the batch. Invalid messages and overflow raise errors at the call that failed
+and leave earlier messages queued. Host input, read-only input and drawing
+callbacks cannot call `game.send_host`.
+
+The host handles requests at the next tick after receipt. The client handles
+replies with the next delivered view, before `game.on_view`, so local UI and
+controls can react to confirmed host decisions. Skipping views preserves the
+order and contents of queued events. Several host ticks can contribute to a
+single view. Include a tick or request ID in your payload when you need one.
 
 A successful send queues an event. Delivery requires the connection to stay open
 and the receiver to keep advancing. Disconnecting clears unprocessed requests
@@ -569,8 +764,8 @@ Broadcasts share the targeted budget for each recipient. If any destination is
 full, the broadcast fails for all. Several acknowledgments from one client can
 arrive before the same host tick. In either direction, a backlog exceeding 256
 events or 65,535 encoded bytes disconnects that client. Wrong roles, calls
-outside live callbacks, invalid arguments and exceeding a send budget raise Lua
-errors. An uncaught error stops the session and discards the batch.
+outside the supported callbacks, invalid arguments and exceeding a send budget
+raise Lua errors. An uncaught error stops the session and discards the batch.
 
 ### Public state
 
@@ -728,21 +923,23 @@ world cells, restricted to the room in fixed-grid host sessions.
 - `left`, `right`, `up`, `down` and `hide_cursor` are booleans. Opposite
   directions conflict. `x` and `y` set the pointer (default 0, 0). Integer
   `radius` is 1 through 16 (default 6).
-- `tool` defaults to `"idle"`. Held tools are `"sand"`, `"water"`, `"rock"`,
-  `"wood"`, `"ignite"`, `"oil"`, `"erase"`, `"blood"`, `"paint"` and `"drag"`.
-  Set `tap = true` for a numbered press on any brush except drag. Idle and drag
-  reject taps.
-- One-shot tools require `tap = true` (the default for these tools). Use
-  `"cut"`, `"dig"`, `"jump"`, `"toggle_flight"`, `"grab"`, `"toss"`, `"kick"`,
-  `"spray"`, `"paint_end"`, `"return_to_spawn"`, `"shoot_arrow"`,
-  `"shoot_fire_arrow"` or a bound placement key (64 through 95). Use
-  `background = true` only with a placement that supports that layer.
+- `op` defaults to `"idle"`. Hold `"fill"` with `material` set to `"sand"`,
+  `"water"`, `"rock"`, `"wood"`, `"oil"` or `"blood"`. Other held operations are
+  `"ignite"`, `"erase"`, `"paint"` and `"drag"`. Use `tap = true` for a single
+  application. Idle and drag reject taps.
+- Discrete operations require `tap = true` (the default for these operations).
+  Use `"cut"` (radius 16), `"dig"` (underfoot), `"jump"`, `"toggle_flight"`,
+  `"grab"`, `"toss"`, `"kick"`, `"spray"`, `"paint_end"`, `"return_to_spawn"`,
+  `"shoot_arrow"`, `"shoot_fire_arrow"` or `"place"`. Placement requires `prop`
+  set to a bound ID. Set `background = true` only if the binding permits it.
+  Radius does not select the prop. Supply `material` only for fills and `prop`
+  only for placements.
 
 ```lua
 function game.on_tick(tick)
     local p = game.player(0)
     if tick == "1" then
-        game.input(0, {tool = "toggle_flight"})
+        game.input(0, {op = "toggle_flight"})
     elseif p and p.flying then
         game.input(0, {right = true, up = true})
     end
@@ -818,7 +1015,10 @@ in sleeping storage.
 - `game.spawn_material(name, x, y [, radius])` fills empty terrain in a disk.
   Integer radius ranges from 0 (default, one cell) to 16. Use a lowercase
   [material name](#reading-the-loaded-world). Air clears terrain while leaving
-  prop masks intact. Use the player erase tool to cut props too.
+  prop masks intact.
+- `game.cut(x, y, radius)` cuts a disk through terrain and props on both layers,
+  respecting cut resistance. Use an integer radius from 0 to 16. It requires no
+  player or placement binding.
 - `game.spawn(prop, x, y [, image])` queues a placement. An optional image
   handle or shared texture name replaces the skin. It returns a decimal instance
   string even if placement is blocked.
@@ -1051,8 +1251,8 @@ binding. IDs have no gameplay meaning.
 - `game.texture_remove(key)` removes a startup image by name or ID and clears
   its role bindings. It returns false if absent and true on removal. A name can
   be reused. A retired ID stays reserved for this session. Removal fails if a
-  live image handle, published asset, prop definition, tool or generator retains
-  the image.
+  live image handle, published asset, prop definition, placement or generator
+  retains the image.
 
 Invalid arguments, duplicate names, exhausted capacity, loading or allocation
 failures, late changes and changes on clients raise Lua errors. The shared
@@ -1108,7 +1308,7 @@ Sky tiles 1 through 18 fill six columns by three rows, left to right from the
 top. Scaling samples the nearest source pixel at each destination cell center.
 Zero leaves the underlying material or gradient visible. An absent stencil
 leaves surfaces unchanged. Prop art and masks come from the definitions exported
-to tools and generators.
+to placements and generators.
 
 In flight, an arrow uses `t` for feathers, `b` for the shaft and `S` for the
 point. A burning arrow replaces metal edges (`l`) with flame. Other pixels keep
@@ -1125,5 +1325,8 @@ for shadow and `S` for highlights. Other inks keep their palette colors. The
 viewer mirrors and animates the robe and draws a solid player marker while the
 image is missing.
 
+[events]: #geometry-and-events
+[frame]: #displayed-frame
 [map-events]: #map-worker-messages
 [net-events]: #client-and-host-messages
+[sample]: #sampling-player-controls

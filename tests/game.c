@@ -257,7 +257,7 @@ static void check_world_textures(const char *dir, const char *path) {
     write_file(path, "game.name = 'Paint'\n"
                      "function game.on_window()\n"
                      "  game.texture_add('mask', 'P\\0', 2, 1)\n"
-                     "  game.bind_tool('Stencil',game.prop{mask='mask',width=11,height=11})\n"
+                     "  game.bind_placement(64,game.prop{mask='mask',width=11,height=11})\n"
                      "  game.bind_texture('spray', game.texture_add('ink', 'J', 1, 1))\n"
                      "end");
     Game game = {0};
@@ -265,7 +265,7 @@ static void check_world_textures(const char *dir, const char *path) {
     World *w = calloc(1, sizeof *w);
     assert(w && sim_restore(w, 1, 0));
     w->textures = game.textures;
-    Input bomb = {120, 30, TOOL_FIRST_CUSTOM, 1, 1, 0};
+    Input bomb = {120, 30, PLACEMENT_FIRST, 1, 1, 0};
     assert(rigid_spawn(w, bomb) && !w->rigid);
     assert(game_bind_window(&game, NULL, NULL));
     assert(rigid_spawn(w, bomb));

@@ -17,8 +17,8 @@ static int compare(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-static Input barrel(int i, Tool tool) {
-    return (Input){10 + 20 * (i % COLUMNS), 20 + 36 * (i / COLUMNS), tool, 8, 0, 0};
+static Input barrel(int i, Operation op) {
+    return (Input){10 + 20 * (i % COLUMNS), 20 + 36 * (i / COLUMNS), op, 8, 0, 0};
 }
 
 // Shelves keep every barrel within reach of the same deterministic edits.
@@ -35,7 +35,7 @@ static void setup(Session *s, Scene scene, const TextureCatalog *textures) {
             for (int x = 0; x < ROOM_W; ++x)
                 sim_write(w, x, y, ROCK);
         for (int i = 0; i < PROPS; ++i)
-            if (!rigid_spawn(w, barrel(i, SPAWN_BARREL)))
+            if (!rigid_spawn(w, barrel(i, SPAWN_BARREL(8))))
                 exit(EXIT_FAILURE);
         if (scene == LEAKS || scene == CLEARED)
             for (int i = 0; i < PROPS; ++i) {
@@ -68,9 +68,10 @@ static void sample(Session *s, Scene scene, int tick) {
             in.action = tick + 1;
         } else if (scene == CYCLES) {
             // Five new props per cycle. Stamp them in free fall, then cut them away.
-            static const Tool tools[] = {SPAWN_BARREL, SPRAY, CUT};
-            in = barrel(2 * i + 1, tools[tick % 3]);
-            in.radius = 1 + tick / 3 % MAX_RADIUS;
+            int size = 1 + tick / 3 % MAX_RADIUS;
+            Operation ops[] = {SPAWN_BARREL(size), SPRAY, CUT};
+            in = barrel(2 * i + 1, ops[tick % 3]);
+            in.radius = size;
             in.action = tick + 1;
         }
         if (!session_input(s, i, in))
@@ -91,10 +92,8 @@ static void run(Session *s, Session *peer, const TextureCatalog *textures, Scene
         if (scene == CYCLES) {
             const size_t images[] = {0, PLAYERS, 0};
             Input spawn = session_view(s, UINT64_MAX)->frame.slots[0];
-            spawn.tool = SPAWN_BARREL;
-            PropRect bounds =
-                rigid_tool_shape(spawn, prop_tool_variant(textures, spawn.tool, spawn.radius))
-                    .bounds;
+            spawn.op = SPAWN_BARREL(spawn.radius);
+            PropRect bounds = rigid_prop_shape(spawn, prop_placement(textures, spawn.op)).bounds;
             if (rigid_texture_bytes(&s->world) != images[t % 3] * bounds.width * bounds.height)
                 exit(EXIT_FAILURE);
         }
@@ -144,7 +143,7 @@ static void flashes(Session *s, const TextureCatalog *textures) {
     for (int i = 0; i < PLAYERS; ++i)
         if (!rigid_spawn(&s->world, (Input){64 + 128 * i, 122, SPAWN_BOMB, 1, 1, 0}))
             exit(EXIT_FAILURE);
-    for (int i = 1; i < prop_tool(textures, SPAWN_BOMB)->fuse; ++i)
+    for (int i = 1; i < prop_placement(textures, SPAWN_BOMB)->fuse; ++i)
         if (!session_seal(s))
             exit(EXIT_FAILURE);
     if (rigid_stats(&s->world).bodies != PLAYERS)

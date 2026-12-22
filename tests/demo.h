@@ -7,12 +7,12 @@
 #include <stdlib.h>
 
 // Keys assigned by the demo's Lua configuration.
-#define SPAWN_BEAM ((Tool)64)
-#define SPAWN_BOX ((Tool)65)
-#define SPAWN_BOAT ((Tool)66)
-#define SPAWN_BARREL ((Tool)67)
-#define SPAWN_FIR ((Tool)68)
-#define SPAWN_BOMB ((Tool)69)
+#define SPAWN_BEAM(size) (64 + (size) - 1)
+#define SPAWN_BOX(size) (80 + (size) - 1)
+#define SPAWN_BOAT(size) (96 + (size) - 1)
+#define SPAWN_BARREL(size) (112 + (size) - 1)
+#define SPAWN_FIR(size) (128 + (size) - 1)
+#define SPAWN_BOMB 144
 enum { BOMB_SIZE = 11, HOUSE_W = 56, HOUSE_H = 48 };
 enum {
     TEXTURE_GRAIN = TEXTURE_WORLD_LAST + 1,
@@ -46,7 +46,7 @@ static inline TextureId demo_id(TextureId role) {
 }
 
 static inline PropShape demo_shape(Input in) {
-    return rigid_tool_shape(in, prop_tool_variant(demo_textures(), in.tool, in.radius));
+    return rigid_prop_shape(in, prop_placement(demo_textures(), in.op));
 }
 
 static inline void demo_world(World *w, uint64_t seed) {

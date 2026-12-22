@@ -11,7 +11,7 @@
 #include <string.h>
 
 KickPose session_kick(KickPose previous, Input input, bool facing_left) {
-    if (input.tool == KICK)
+    if (input.op == KICK)
         return (KickPose){KICK_POSE_TICKS, facing_left};
     if (previous.ticks_left <= 1)
         return (KickPose){0};
@@ -48,7 +48,7 @@ static void publish(Session *s, const Input slots[PLAYERS]) {
     if (s->headless) {
         v->frame.tick = tick;
         for (int i = 0; i < PLAYERS; ++i)
-            v->frame.slots[i] = slots[i].tool == DESPAWN ? (Input){0} : slots[i];
+            v->frame.slots[i] = slots[i].op == DESPAWN ? (Input){0} : slots[i];
     } else if (s->regions) {
         regions_draw(s, v, 0);
     } else {
@@ -222,15 +222,18 @@ MapPlayers session_map_players(const Snapshot *v, Camera chart) {
     return map;
 }
 
-bool session_input(Session *s, int slot, Input input) {
-    if ((unsigned)slot >= PLAYERS || !input.radius ||
-        !(s->frontier ? frame_valid_slot(input) : frame_local_slot(input)))
+static bool valid_slot(const Session *s, Input input) {
+    if (!(s->frontier ? frame_valid_slot(input) : frame_local_slot(input)))
         return false;
-    if (frame_places_prop(input.tool)) {
-        const PropDef *def = prop_tool_variant(s->world.textures, input.tool, input.radius);
-        if (!def || ((input.controls & BACKGROUND_PROP) && !def->allow_background))
-            return false;
-    }
+    if (!frame_places_prop(input.op))
+        return true;
+    const PropDef *def = prop_placement(s->world.textures, input.op);
+    return def && (!(input.controls & BACKGROUND_PROP) || def->allow_background);
+}
+
+bool session_input(Session *s, int slot, Input input) {
+    if ((unsigned)slot >= PLAYERS || !input.radius || !valid_slot(s, input))
+        return false;
     Control *c = &s->controls[slot];
     if (input.action) {
         if (input.action < c->accepted || input.action < c->latest.action)
@@ -238,14 +241,11 @@ bool session_input(Session *s, int slot, Input input) {
         // A retry carries fresh movement. Keep a live drag at its last target
         // without replaying the action or picking up a released piece.
         if (input.action == c->accepted) {
-            input.controls &= ~BACKGROUND_PROP;
-            if (c->latest.tool == DRAG || c->latest.tool == PAINT) {
+            input = frame_idle(input);
+            if (c->latest.op == DRAG || c->latest.op == PAINT) {
                 uint8_t controls = input.controls;
                 input = c->latest;
                 input.controls = controls;
-            } else {
-                input.action = 0;
-                input.tool = IDLE;
             }
         } else if (input.action != c->accepted + 1)
             return false;
@@ -405,7 +405,7 @@ static bool seal(Session *s, uint8_t data[RECORD_BYTES]) {
         Control *c = &s->controls[i];
         if (s->world.tick - c->sampled > 2)
             c->latest = (Input){0};
-        frame.slots[i] = c->departing ? (Input){.tool = DESPAWN} : c->latest;
+        frame.slots[i] = c->departing ? (Input){.op = DESPAWN} : c->latest;
     }
     if (data) {
         data[0] = frame_encode(data + 1, FRAME_BYTES, &frame);
@@ -430,12 +430,12 @@ static bool seal(Session *s, uint8_t data[RECORD_BYTES]) {
             c->latest.action = 0;
             c->latest.controls &= ~BACKGROUND_PROP;
             // Keep the brush down across retries until release or the sample timeout.
-            if (c->latest.tool == PAINT)
+            if (c->latest.op == PAINT)
                 continue;
             bool held = s->frontier ? frontier_resume_drag(s, i, &c->latest)
                                     : rigid_resume_drag(&s->world, i, &c->latest);
             if (!held)
-                c->latest.tool = IDLE;
+                c->latest.op = IDLE;
         }
     }
     return true;
@@ -650,13 +650,15 @@ bool session_load(Session *s, FILE *file, bool *done) {
     Frame frame;
     if (!frame_decode(&frame, data + 1, frame_size) || frame.tick != next)
         return false;
-    if (s->script_state) {
-        // Reject inconsistent samples before Lua can observe or replace them.
-        for (int i = 0; i < PLAYERS; ++i) {
-            Input in = frame.slots[i];
+    // Check the same catalog and grid as live input before Lua or the
+    // simulation can observe a placement that the host would have rejected.
+    for (int i = 0; i < PLAYERS; ++i) {
+        Input in = frame.slots[i];
+        if (!valid_slot(s, in))
+            return false;
+        if (s->script_state) {
             bool present = members & (1u << i);
-            if ((!present && in.radius) || (present && in.tool == DESPAWN) ||
-                (!s->frontier && !frame_local_slot(in)))
+            if ((!present && in.radius) || (present && in.op == DESPAWN))
                 return false;
         }
     }

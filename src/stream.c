@@ -24,41 +24,38 @@ void stream_manifest(StreamManifest *manifest, const TextureCatalog *catalog) {
     *manifest = (StreamManifest){.presentation = texture_presentation(catalog)};
     for (int role = 1; role <= TEXTURE_WORLD_LAST; ++role)
         manifest->bindings[role] = texture_binding(catalog, role);
-    for (int key = TOOL_FIRST_CUSTOM; key <= TOOL_LAST_CUSTOM; ++key) {
-        const PropTool *binding = prop_binding(catalog, key);
-        if (!binding)
-            continue;
-        StreamTool *tool = &manifest->tools[key];
-        tool->count = binding->count;
-        tool->color = binding->color;
-        tool->position = binding->position;
-        tool->alternate = binding->alternate;
-        tool->allow_background = binding->variants[0].allow_background;
-        memcpy(tool->label, binding->label, sizeof tool->label);
-        for (int i = 0; i < tool->count; ++i) {
-            const PropDef *def = &binding->variants[i];
-            tool->variants[stream_variant(tool, i + 1)] =
-                (StreamVariant){.mask = def->mask ? def->mask->id : 0,
-                                .width = def->width,
-                                .height = def->height,
-                                .bottom = def->bottom,
-                                .background = def->background};
-        }
+    for (int id = PLACEMENT_FIRST; id <= PLACEMENT_LAST; ++id) {
+        const PropDef *def = prop_placement(catalog, id);
+        if (def)
+            manifest->placements[id] = (StreamPlacement){.mask = def->mask ? def->mask->id : 0,
+                                                         .width = def->width,
+                                                         .height = def->height,
+                                                         .bottom = def->bottom,
+                                                         .background = def->background,
+                                                         .allow_background = def->allow_background};
     }
+}
+
+const StreamPlacement *stream_placement(const StreamManifest *manifest, Input input) {
+    if (!frame_places_prop(input.op))
+        return NULL;
+    const StreamPlacement *v = &manifest->placements[input.op];
+    if (!v->width || ((input.controls & BACKGROUND_PROP) && !v->allow_background))
+        return NULL;
+    return v;
 }
 
 PropShape stream_shape(const StreamManifest *manifest, Input input, TextureId *mask) {
     *mask = 0;
-    if (!frame_places_prop(input.tool))
+    const StreamPlacement *v = stream_placement(manifest, input);
+    if (!v)
         return (PropShape){0};
-    const StreamTool *tool = &manifest->tools[input.tool];
-    const StreamVariant *v = &tool->variants[stream_variant(tool, input.radius)];
     PropDef def = {.width = v->width,
                    .height = v->height,
                    .bottom = v->bottom,
                    .background = v->background,
-                   .allow_background = tool->allow_background};
-    PropShape shape = rigid_tool_shape(input, &def);
+                   .allow_background = v->allow_background};
+    PropShape shape = rigid_prop_shape(input, &def);
     shape.masked = v->mask != 0;
     *mask = v->mask;
     return shape;
@@ -77,29 +74,17 @@ size_t stream_manifest_write(const StreamManifest *manifest, uint8_t *data) {
     uint8_t *count = options + STREAM_PRESENTATION_BYTES;
     *count = 0;
     uint8_t *p = count + 1;
-    for (int key = TOOL_FIRST_CUSTOM; key <= TOOL_LAST_CUSTOM; ++key) {
-        const StreamTool *tool = &manifest->tools[key];
-        if (!tool->count)
+    for (int id = PLACEMENT_FIRST; id <= PLACEMENT_LAST; ++id) {
+        const StreamPlacement *v = &manifest->placements[id];
+        if (!v->width)
             continue;
         ++*count;
-        p[0] = key;
-        p[1] = tool->count;
-        p[2] = tool->position;
-        p[3] = tool->alternate;
-        p[4] = tool->allow_background;
-        frame_put(p + 5, tool->color, 3);
-        size_t n = strlen(tool->label);
-        p[8] = n;
-        memcpy(p + STREAM_TOOL_HEADER, tool->label, n);
-        p += STREAM_TOOL_HEADER + n;
-        for (int i = 1; i <= tool->count; ++i) {
-            const StreamVariant *v = &tool->variants[stream_variant(tool, i)];
-            p[0] = v->width;
-            p[1] = v->height;
-            p[2] = v->bottom | v->background << 1;
-            frame_put(p + 3, v->mask, 2);
-            p += STREAM_VARIANT_BYTES;
-        }
+        p[0] = id;
+        p[1] = v->width;
+        p[2] = v->height;
+        p[3] = v->bottom | v->background << 1 | v->allow_background << 2;
+        frame_put(p + 4, v->mask, 2);
+        p += STREAM_PLACEMENT_BYTES;
     }
     return p - data;
 }
@@ -120,46 +105,25 @@ size_t stream_manifest_read(StreamManifest *manifest, const uint8_t *data, size_
     }
     unsigned previous = 0;
     for (unsigned count = data[used - 1]; count; --count) {
-        if (size - used < STREAM_TOOL_HEADER)
+        if (size - used < STREAM_PLACEMENT_BYTES)
             return 0;
         const uint8_t *p = data + used;
-        unsigned key = p[0], variants = p[1], n = p[8];
-        if (key <= previous || !frame_places_prop(key) || !variants || variants > MAX_RADIUS ||
-            !n || n > STREAM_LABEL || p[4] > 1 ||
-            (p[3] && (!frame_places_prop(p[3]) || p[3] == key)) ||
-            STREAM_TOOL_HEADER + n + STREAM_VARIANT_BYTES * variants > size - used)
+        unsigned id = p[0];
+        if (id <= previous || !frame_places_prop(id) || p[3] > 5)
             return 0;
-        StreamTool *tool = &next.tools[key];
-        tool->count = variants;
-        tool->position = p[2];
-        tool->alternate = p[3];
-        tool->allow_background = p[4];
-        tool->color = frame_get(p + 5, 3);
-        for (unsigned i = 0; i < n; ++i) {
-            uint8_t c = p[STREAM_TOOL_HEADER + i];
-            if (c < ' ' || c > '~')
-                return 0;
-            tool->label[i] = c;
-        }
-        used += STREAM_TOOL_HEADER + n;
-        for (unsigned i = 1; i <= variants; ++i) {
-            p = data + used;
-            StreamVariant *v = &tool->variants[stream_variant(tool, i)];
-            v->width = p[0];
-            v->height = p[1];
-            v->bottom = p[2] & 1;
-            v->background = p[2] & 2;
-            v->mask = frame_get(p + 3, 2);
-            if (p[2] > 3 || (v->background && tool->allow_background) || texture_dynamic(v->mask) ||
-                !rigid_valid_prop(&(PropDef){.width = v->width, .height = v->height}))
-                return 0;
-            used += STREAM_VARIANT_BYTES;
-        }
-        previous = key;
+        StreamPlacement *v = &next.placements[id];
+        v->width = p[1];
+        v->height = p[2];
+        v->bottom = p[3] & 1;
+        v->background = p[3] & 2;
+        v->allow_background = p[3] & 4;
+        v->mask = frame_get(p + 4, 2);
+        if (texture_dynamic(v->mask) ||
+            !rigid_valid_prop(&(PropDef){.width = v->width, .height = v->height}))
+            return 0;
+        used += STREAM_PLACEMENT_BYTES;
+        previous = id;
     }
-    for (int key = TOOL_FIRST_CUSTOM; key <= TOOL_LAST_CUSTOM; ++key)
-        if (next.tools[key].alternate && !next.tools[next.tools[key].alternate].count)
-            return 0;
     *manifest = next;
     return used;
 }
@@ -804,14 +768,13 @@ StreamPreview stream_predict(const StreamView *view, int slot, const Prediction 
         uint32_t seq = s->sample + preview.count + 1;
         Input in = pending->inputs[seq % STREAM_HISTORY];
         if (in.action && in.action <= action)
-            in.tool = IDLE;
-        else if (in.tool == RETURN_TO_SPAWN)
+            in = frame_idle(in);
+        else if (in.op == RETURN_TO_SPAWN)
             break; // The destination can be outside the streamed collision field.
         else if (in.action)
             action = in.action;
-        int64_t x = (int64_t)in.x - s->origin.x, y = (int64_t)in.y - s->origin.y;
-        in.x = x >= 0 && x < ROOM_W ? (int)x : -TILE;
-        in.y = y >= 0 && y < ROOM_H ? (int)y : -TILE;
+        // Movement prediction only reads controls and operations. Leave the
+        // target in world space even when the confirmed grid has moved.
         preview.inputs[preview.count++] = in;
         player_predict(&preview.player, field, in);
         preview.kick = session_kick(preview.kick, in, preview.player.facing_left);

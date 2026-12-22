@@ -36,7 +36,7 @@ typedef struct {
     uint32_t accepted, sample; // Cumulative action and movement acknowledgments for this slot.
 } StreamState;
 
-// Avatars, tool previews and the backdrop can need images outside the tile stream.
+// Avatars, placement previews and the backdrop can need images outside the tile stream.
 // Collect missing IDs for the next pump. Local viewers pass NULL for wanted.
 static inline const Texture *stream_texture(const TextureCatalog *catalog, TextureSet *wanted,
                                             TextureId id) {
@@ -46,42 +46,23 @@ static inline const Texture *stream_texture(const TextureCatalog *catalog, Textu
     return image;
 }
 
-// Only presentation data crosses the wire. Index zero is a fixed tool,
-// otherwise use the brush size, clamped to the number of variants.
+// Only geometry, layer permissions and shared mask IDs cross the wire.
 enum {
-    STREAM_LABEL = PROP_LABEL,
-    STREAM_TOOL_HEADER = 9,
-    STREAM_VARIANT_BYTES = 5,
+    STREAM_PLACEMENT_BYTES = 6,
     STREAM_PRESENTATION_BYTES = 5,
-    STREAM_MANIFEST_BYTES =
-        2 * TEXTURE_WORLD_LAST + STREAM_PRESENTATION_BYTES + 1 +
-        (TOOL_LAST_CUSTOM - TOOL_FIRST_CUSTOM + 1) *
-            (STREAM_TOOL_HEADER + STREAM_LABEL + MAX_RADIUS * STREAM_VARIANT_BYTES)
+    STREAM_MANIFEST_BYTES = 2 * TEXTURE_WORLD_LAST + STREAM_PRESENTATION_BYTES + 1 +
+                            (PLACEMENT_LAST - PLACEMENT_FIRST + 1) * STREAM_PLACEMENT_BYTES
 };
 typedef struct {
     TextureId mask;
     uint8_t width, height;
-    bool bottom, background;
-} StreamVariant;
-
-typedef struct {
-    StreamVariant variants[MAX_RADIUS + 1];
-    uint32_t color;
-    uint8_t count, position, alternate;
-    bool allow_background;
-    char label[STREAM_LABEL + 1];
-} StreamTool;
-
-static inline unsigned stream_variant(const StreamTool *tool, unsigned radius) {
-    if (tool->count == 1)
-        return 0;
-    return radius > tool->count ? tool->count : radius;
-}
+    bool bottom, background, allow_background;
+} StreamPlacement;
 
 typedef struct {
     TextureId bindings[TEXTURE_WORLD_LAST + 1];
     Presentation presentation;
-    StreamTool tools[TOOL_LAST_CUSTOM + 1];
+    StreamPlacement placements[PLACEMENT_LAST + 1];
 } StreamManifest;
 
 // Build the same presentation data for local play and the joining peer.
@@ -90,7 +71,10 @@ void stream_manifest(StreamManifest *manifest, const TextureCatalog *catalog);
 // the prefix length. Read returns zero without modifying manifest on malformed input.
 size_t stream_manifest_write(const StreamManifest *manifest, uint8_t *data);
 size_t stream_manifest_read(StreamManifest *manifest, const uint8_t *data, size_t size);
+// Borrow the published placement for this ID and layer, or NULL if unavailable.
+const StreamPlacement *stream_placement(const StreamManifest *manifest, Input input);
 // Return preview bounds and the required mask (zero for geometric shapes).
+// Unbound IDs and disallowed layer overrides return an empty shape.
 PropShape stream_shape(const StreamManifest *manifest, Input input, TextureId *mask);
 
 // Zero-initialize on the heap per connection. The rectangle identifies the
@@ -168,7 +152,7 @@ typedef struct {
     KickPose kick;
     uint32_t unconfirmed;
     unsigned count;
-    Input inputs[STREAM_LEAD]; // Repeated actions removed, held movement preserved.
+    Input inputs[STREAM_LEAD]; // World targets and movement preserved, repeated actions removed.
 } StreamPreview;
 
 // Rebuild only the local preview. Use the confirmed pose if history ran out.

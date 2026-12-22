@@ -89,7 +89,7 @@ static void landings(void) {
     Player *p = &w->players[0];
     int floor = ROOM_H - PLAYER_H;
     *p = (Player){.spawned = true, .y = floor * SUBCELL};
-    assert(sim_step(w, &(Frame){1, {{.tool = JUMP, .radius = 1, .action = 1}}}, false));
+    assert(sim_step(w, &(Frame){1, {{.op = JUMP, .radius = 1, .action = 1}}}, false));
     assert(!p->grounded);
     int height = 0;
     for (int i = 0; i < 40; ++i) {
@@ -176,7 +176,7 @@ static void kicks(void) {
     *a = (Player){.spawned = true, .x = 50 * SUBCELL, .y = 60 * SUBCELL, .flying = true};
     *b = *a;
     b->x = 63 * SUBCELL;
-    Input kick = {.tool = KICK, .radius = 1, .action = 1};
+    Input kick = {.op = KICK, .radius = 1, .action = 1};
     assert(sim_step(w, &(Frame){1, {kick}}, false));
     assert(!a->damage && !b->damage);
     b->x -= SUBCELL;
@@ -230,7 +230,7 @@ static void kick_through(int side) {
                         .facing_left = side < 0};
     step(w);
     int start = p[1].x, bystander = p[2].x;
-    Input kick = {.tool = KICK, .radius = 1, .action = 1};
+    Input kick = {.op = KICK, .radius = 1, .action = 1};
     assert(sim_step(w, &(Frame){2, {kick}}, false));
     assert(p[1].vy < 0 && side * p[1].vx > 0);
     for (int i = 0; i < 14; ++i)
@@ -251,7 +251,7 @@ static void kick_overlap(void) {
     *a = (Player){.spawned = true, .x = 50 * SUBCELL, .y = 60 * SUBCELL, .flying = true};
     *b = *a;
     b->x -= 1;
-    Input kick = {.tool = KICK, .radius = 1, .action = 1};
+    Input kick = {.op = KICK, .radius = 1, .action = 1};
     assert(sim_step(w, &(Frame){1, {kick}}, false));
     assert(!b->damage && b->x == a->x - 1);
     b->x = a->x;
@@ -269,7 +269,7 @@ static void kick_height(int offset) {
     *b = *a;
     b->x += 9 * SUBCELL;
     b->y += (offset + (offset < 0 ? -1 : 1)) * SUBCELL;
-    Input kick = {.tool = KICK, .radius = 1, .action = 1, .controls = WALK_RIGHT};
+    Input kick = {.op = KICK, .radius = 1, .action = 1, .controls = WALK_RIGHT};
     assert(sim_step(w, &(Frame){1, {kick}}, false));
     assert(!b->damage);
     b->y = a->y + offset * SUBCELL;
@@ -285,7 +285,7 @@ static void kicked_box(void) {
     w->players[1] = w->players[0];
     w->players[1].x = 65 * SUBCELL;
     assert(rigid_open(w) && rigid_add(w, 58, 53, 6, 6, 0, 0));
-    assert(sim_step(w, &(Frame){1, {{.tool = KICK, .radius = 1, .action = 1}}}, false));
+    assert(sim_step(w, &(Frame){1, {{.op = KICK, .radius = 1, .action = 1}}}, false));
     PieceInfo box;
     // The first chip is the kick and the second is the impact beyond kick range.
     assert(rigid_piece(w, 0, &box) && box.pixels == 35 && w->transfers.removed == 1);
@@ -393,7 +393,7 @@ static void drop(bool background) {
     w->players[0] =
         (Player){.spawned = true, .x = 60 * SUBCELL, .y = 140 * SUBCELL, .flying = true};
     w->textures = demo_textures();
-    Input box = {63, 40, SPAWN_BOX, 6, 1, background ? BACKGROUND_PROP : 0};
+    Input box = {63, 40, SPAWN_BOX(6), 6, 1, background ? BACKGROUND_PROP : 0};
     assert(sim_step(w, &(Frame){1, {box}}, false));
     for (int i = 0; i < 50; ++i)
         step(w);
@@ -407,7 +407,7 @@ static void drop(bool background) {
     release(w);
 }
 
-static void press_or_throw(int gap, Tool tool, bool hit) {
+static void press_or_throw(int gap, Operation op, bool hit) {
     World *w = empty();
     assert(rigid_open(w) && rigid_add(w, 40, 41, 9, 9, 0, 0));
     assert(sim_step(w, &(Frame){1, {{44, 45, GRAB, 1, 1, 0}}}, false));
@@ -416,10 +416,10 @@ static void press_or_throw(int gap, Tool tool, bool hit) {
     // Leave room for the same pull to accelerate the box on release.
     for (int x = 30; x < 60; ++x)
         sim_write(w, x, 50 + gap, ROCK);
-    Input pull = {44, 110, tool, 1, tool == TOSS ? 2 : 0, 0};
+    Input pull = {44, 110, op, 1, op == TOSS ? 2 : 0, 0};
     for (int i = 0; i < 12; ++i) {
         assert(sim_step(w, &(Frame){w->tick + 1, {pull}}, false));
-        if (tool == TOSS)
+        if (op == TOSS)
             pull = (Input){0};
     }
     PieceInfo box;

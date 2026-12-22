@@ -409,17 +409,17 @@ static void guarded_views(Session *s, TestStream *link) {
     // A visible box across the cut must respond to the same grab, hotkey
     // and release sequence as a box in the player's own grid.
     int target = 3 * TILE + 7;
-    step(s, 1, (Input){1250, target, SPAWN_BOX, 8, 1, 0});
+    step(s, 1, (Input){1250, target, SPAWN_BOX(8), 8, 1, 0});
     v = frontier_view(s, 1);
     assert(rigid_marked(v->overlay.pickable, x, y + 7));
     step(s, 1, (Input){1250, target, GRAB, 1, 2, 0});
-    assert(s->controls[1].latest.tool == DRAG);
+    assert(s->controls[1].latest.op == DRAG);
     memset(link, 0, sizeof *link);
     v = frontier_view(s, 1);
     const StreamView *peer = stream_update(link, v, 1, 2);
     assert(peer->state.grips[1].id && peer->state.grips[1].x == x);
-    step(s, 1, (Input){.tool = JUMP, .action = 3, .radius = 1});
-    assert(s->controls[1].latest.tool == DRAG && s->controls[1].latest.x == 1250);
+    step(s, 1, (Input){.op = JUMP, .action = 3, .radius = 1});
+    assert(s->controls[1].latest.op == DRAG && s->controls[1].latest.x == 1250);
     // Move the cut past the held box, then back. The grip follows the mask.
     for (int dir = 1; dir >= -1; dir -= 2) {
         host->players[0].y += dir * TILE * SUBCELL;
@@ -475,7 +475,7 @@ static void player_grip_travel(Session *s) {
     w->players[0].x -= (TILE / 2) * SUBCELL;
     w->players[1].x -= (TILE / 2) * SUBCELL;
     Input drag = grab;
-    drag.tool = DRAG;
+    drag.op = DRAG;
     drag.action = 0;
     step(s, 0, drag);
     assert(w->origin.x < 0 && rigid_grip(w, 0).player == 2);
@@ -542,7 +542,7 @@ static void limits(Session *s, TestStream *link, bool east) {
     assert(w->players[0].y == 0);
     assert(w->players[0].x == (east ? ROOM_W - PLAYER_W : 0) * SUBCELL);
     in.y += TILE;
-    in.tool = BUILD_ROCK;
+    in.op = BUILD_ROCK;
     in.action = 1;
     step(s, 0, in);
     assert(sim_at(w, east ? ROOM_W - 1 : 0, TILE) == ROCK);
@@ -676,7 +676,7 @@ static void replay(Session *s) {
     for (int i = 0; i < 420; ++i) {
         Input fly = {.radius = 1, .controls = MOVE_UP | WALK_LEFT};
         if (!i) {
-            fly.tool = TOGGLE_FLIGHT;
+            fly.op = TOGGLE_FLIGHT;
             fly.action = 1;
         }
         if (i == 390)

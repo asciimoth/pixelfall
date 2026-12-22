@@ -48,7 +48,7 @@ static void spawn(void) {
     World *w = empty();
     unsigned kinds = 0;
     for (int r = 1; r <= MAX_RADIUS; ++r) {
-        Input in = {20 * r, 80, SPAWN_BARREL, r, 1, 0};
+        Input in = {20 * r, 80, SPAWN_BARREL(r), r, 1, 0};
         assert(rigid_spawn(w, in));
         PieceInfo p = piece(w, r - 1);
         assert(sim_is_liquid(p.liquid) && p.volume == 10 * p.pixels);
@@ -70,7 +70,7 @@ static void pinhole(void) {
     World *w = empty();
     for (int x = 62; x <= 66; ++x)
         sim_write(w, x, 64, ROCK);
-    assert(rigid_spawn(w, (Input){64, 60, SPAWN_BARREL, 1, 1, 0}));
+    assert(rigid_spawn(w, (Input){64, 60, SPAWN_BARREL(1), 1, 1, 0}));
     PieceInfo p = piece(w, 0);
     assert(p.pixels == 48 && w->transfers.added == p.pixels + p.volume);
     rigid_edit(w, 67, 60, ERASE);
@@ -118,7 +118,7 @@ static void split(void) {
     World *w = empty();
     for (int x = 59; x <= 68; ++x)
         sim_write(w, x, 64, ROCK);
-    assert(rigid_spawn(w, (Input){64, 58, SPAWN_BARREL, 8, 1, 0}));
+    assert(rigid_spawn(w, (Input){64, 58, SPAWN_BARREL(8), 8, 1, 0}));
     PieceInfo p = piece(w, 0);
     // A hole in the lid must overflow even after its first drop fills it.
     rigid_edit(w, 64, 52, CUT);
@@ -186,7 +186,7 @@ static void budget(void) {
     unsigned before[COUNT];
     for (int i = 0; i < COUNT; ++i) {
         int x = 5 + 9 * i;
-        assert(rigid_spawn(w, (Input){x, 60, SPAWN_BARREL, 1, 1, BACKGROUND_PROP}));
+        assert(rigid_spawn(w, (Input){x, 60, SPAWN_BARREL(1), 1, 1, BACKGROUND_PROP}));
         before[i] = piece(w, i).volume;
         for (int y = 56; y < 64; ++y)
             rigid_edit(w, x + 2, y, ERASE);
@@ -213,7 +213,7 @@ static void cleanup(void) {
     World *w = empty();
     while (w->tick < HZ - 1)
         step(w);
-    Input barrel = {64, 60, SPAWN_BARREL, 1, 1, 0};
+    Input barrel = {64, 60, SPAWN_BARREL(1), 1, 1, 0};
     assert(rigid_spawn(w, barrel));
     PieceInfo original = piece(w, 0);
     PropRect b = demo_shape(barrel).bounds;

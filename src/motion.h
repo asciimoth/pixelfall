@@ -23,11 +23,9 @@ typedef struct {
     bool ready;
 } Motion;
 
-enum { HUD_TOP = 20, HUD_BOTTOM = 28 };
-
-// Fit the world and both HUD bars into a drawable measured in pixels.
+// Fit the world and the total vertical margin into a drawable measured in pixels.
 // Return the reference size for an empty drawable.
-Viewport motion_viewport(int width, int height);
+Viewport motion_viewport(int width, int height, int margin);
 
 // Project the displayed players and return the integer camera relative to origin.
 // Focus is a player slot, -1 for a fixed station or PLAYERS for the empty room.

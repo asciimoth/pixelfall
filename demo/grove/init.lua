@@ -2,6 +2,16 @@
 game.name = "Grove"
 game.seed = 42
 
+-- Reuse the parent demo's local interface with a different palette.
+package.path = package.path .. ";../?.lua"
+game.margins(20, 28)
+local tools = require("tools")
+for i = #tools, 1, -1 do
+  if tools[i].first then table.remove(tools, i) end
+end
+tools[#tools + 1] = {name="Sapling", first=64, count=1, bottom=true, color=0x89df91}
+require("hud")
+
 local sapling
 local ground = 507
 
@@ -40,7 +50,7 @@ function game.on_world(seed)
     pivot = "bottom_center", anchor = "bottom", layer = "background",
   }
   tree:release()
-  game.bind_tool("Sapling", sapling)
+  game.bind_placement(64, sapling)
   game.map_generator("terrain", {
     config = { ground = ground },
     assets = { tree = sapling },

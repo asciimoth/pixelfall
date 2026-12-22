@@ -112,8 +112,8 @@ static void player_hit(bool burning) {
 
 static void prop_hit(bool burning) {
     World *w = room(30, 50, false);
-    assert(rigid_spawn(w, (Input){45, 55, SPAWN_BOX, 4, 1, BACKGROUND_PROP}));
-    assert(rigid_spawn(w, (Input){62, 55, SPAWN_BOX, 4, 2, 0}));
+    assert(rigid_spawn(w, (Input){45, 55, SPAWN_BOX(4), 4, 1, BACKGROUND_PROP}));
+    assert(rigid_spawn(w, (Input){62, 55, SPAWN_BOX(4), 4, 2, 0}));
     step(w, shot(140, 55, burning));
     assert((rigid_at(w, 44, 55) >= FIRE) == burning);
     assert(rigid_stats(w).bodies == 2);
@@ -199,7 +199,7 @@ static void active_edge(void) {
 static void landed_arrow_expires(void) {
     World *w = room(30, 50, true);
     sim_write(w, 41, 55, ROCK);
-    assert(rigid_spawn(w, (Input){100, 100, SPAWN_FIR, 1, 1, 0}));
+    assert(rigid_spawn(w, (Input){100, 100, SPAWN_FIR(1), 1, 1, 0}));
     step(w, shot(79, 55, false));
     PieceInfo arrow, tree;
     assert(rigid_piece(w, 1, &arrow) && arrow.anchored && arrow.tmp);
@@ -223,7 +223,7 @@ static void temporary_limit(void) {
     World *w = room(30, 50, true);
     for (int y = 50; y <= 60; ++y)
         sim_write(w, 41, y, ROCK);
-    assert(rigid_spawn(w, (Input){100, 100, SPAWN_FIR, 1, 1, 0}));
+    assert(rigid_spawn(w, (Input){100, 100, SPAWN_FIR(1), 1, 1, 0}));
     Input in = shot(79, 55, false);
     for (int i = 0; i < TMP_PROP_LIMIT; ++i) {
         step(w, in);

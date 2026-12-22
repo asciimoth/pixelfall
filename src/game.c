@@ -3,6 +3,7 @@
 #include "game.h"
 #include "game_assets.h"
 #include "game_play.h"
+#include "game_local.h"
 #include "game_map.h"
 #include "game_helpers.h"
 #include "log.h"
@@ -233,7 +234,8 @@ static int set_setting(lua_State *L) {
         if (*game->name)
             return luaL_error(L, "game.%s is read-only after startup", key);
     } else if (!strcmp(key, "on_role") || !strcmp(key, "on_world") || !strcmp(key, "on_window") ||
-               game_play_callback(key)) {
+               !strcmp(key, "on_event") || !strcmp(key, "on_sample") ||
+               !strcmp(key, "on_preview") || !strcmp(key, "on_draw") || game_play_callback(key)) {
         if (game->frozen && game_play_callback(key))
             return luaL_error(L, "gameplay callbacks are frozen");
         if (!lua_isnil(L, 3) && !lua_isfunction(L, 3))
@@ -267,6 +269,7 @@ static int run_init(lua_State *L) {
     game_helpers_register(L, game);
     game_assets_register(L, game);
     game_play_register(L, game);
+    game_local_register(L, game);
     game_map_register(L, game);
 
     lua_newtable(L);

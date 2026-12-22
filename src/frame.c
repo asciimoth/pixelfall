@@ -17,23 +17,22 @@ uint64_t frame_get(const uint8_t *src, size_t n) {
 
 bool frame_valid_slot(Input input) {
     if (!input.radius)
-        return !input.x && !input.y && (input.tool == IDLE || input.tool == DESPAWN) &&
-               !input.action && !input.controls;
+        return !input.x && !input.y && (input.op == IDLE || input.op == DESPAWN) && !input.action &&
+               !input.controls;
     if (input.controls & ~(MOVEMENT | HIDE_CURSOR | BACKGROUND_PROP))
         return false;
-    if ((input.controls & BACKGROUND_PROP) && !frame_places_prop(input.tool))
+    if ((input.controls & BACKGROUND_PROP) && !frame_places_prop(input.op))
         return false;
     if ((input.controls & WALK_LEFT) && (input.controls & WALK_RIGHT))
         return false;
     if ((input.controls & MOVE_UP) && (input.controls & MOVE_DOWN))
         return false;
-    if (input.radius > MAX_RADIUS ||
-        (input.tool > SHOOT_FIRE_ARROW && !frame_places_prop(input.tool)))
+    if (input.radius > MAX_RADIUS || (input.op > SHOOT_FIRE_ARROW && !frame_places_prop(input.op)))
         return false;
-    if (input.tool == DRAG || input.tool == IDLE)
+    if (input.op == DRAG || input.op == IDLE)
         return !input.action;
     // Brushes accept both numbered presses and unnumbered held samples.
-    return input.tool < CUT || input.tool == PAINT || input.tool == POUR_BLOOD || input.action;
+    return input.action || !frame_requires_tap(input.op);
 }
 
 static bool local_coordinates(Input input) {
@@ -49,7 +48,7 @@ static void write_slot(uint8_t *dst, bool wide, Input input) {
     frame_put(dst, input.x, width);
     frame_put(dst + width, input.y, width);
     dst += 2 * width;
-    dst[0] = input.tool;
+    dst[0] = input.op;
     dst[1] = input.radius;
     frame_put(dst + 2, input.action, 4);
     dst[6] = input.controls;
@@ -99,7 +98,7 @@ size_t frame_encode(uint8_t *dst, size_t capacity, const Frame *frame) {
         Input input = frame->slots[i];
         if (!frame_valid_slot(input))
             return 0;
-        if (!input.radius && input.tool != DESPAWN)
+        if (!input.radius && input.op != DESPAWN)
             continue;
         if (capacity - used < stride)
             return 0;
@@ -124,7 +123,7 @@ bool frame_decode(Frame *frame, const uint8_t *src, size_t size) {
         if (size - used < stride)
             return false;
         Input input = read_slot(src + used, wide);
-        if ((!input.radius && input.tool != DESPAWN) ||
+        if ((!input.radius && input.op != DESPAWN) ||
             !(wide ? frame_valid_slot(input) : frame_local_slot(input)))
             return false;
         result.slots[i] = input;

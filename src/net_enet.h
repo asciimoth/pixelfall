@@ -63,6 +63,7 @@ typedef struct {
     Snapshot *crop;
     uint8_t *raw, *compressed;
     unsigned outstanding[PLAYERS];
+    unsigned request_views; // Client views remaining before the host has processed local requests.
     uint64_t limits[PLAYERS];
     uint32_t samples[PLAYERS], sent_action;
 } Net;

@@ -333,7 +333,7 @@ static Input local_input(Input in, Origin origin, bool external) {
         return in;
     int64_t x = (int64_t)in.x - origin.x, y = (int64_t)in.y - origin.y;
     if ((x >= 0 && x < ROOM_W && y >= 0 && y < ROOM_H) ||
-        (external && sim_brush_reaches(in.tool, x, y))) {
+        (external && sim_brush_reaches(in.op, x, y))) {
         in.x = x;
         in.y = y;
         return in;
@@ -342,9 +342,9 @@ static Input local_input(Input in, Origin origin, bool external) {
     // movement and avatar actions, never redirect a stamp to the new origin.
     in.x = in.y = 0;
     in.controls = (in.controls & MOVEMENT) | HIDE_CURSOR;
-    if (in.tool != TOGGLE_FLIGHT && in.tool != KICK && in.tool != DIG && in.tool != JUMP &&
-        in.tool != RETURN_TO_SPAWN) {
-        in.tool = IDLE;
+    if (in.op != TOGGLE_FLIGHT && in.op != KICK && in.op != DIG && in.op != JUMP &&
+        in.op != RETURN_TO_SPAWN) {
+        in.op = IDLE;
         in.action = 0;
     }
     return in;
@@ -366,7 +366,7 @@ static bool arrange(Session *s, const Frame *frame) {
     Input previous[PLAYERS];
     unsigned slots = 0, spawned = 0, departed = 0;
     for (int i = 0; i < PLAYERS; ++i) {
-        if (frame->slots[i].tool == DESPAWN) {
+        if (frame->slots[i].op == DESPAWN) {
             if (!frame_valid_slot(frame->slots[i]))
                 return false;
             departed |= 1u << i;
@@ -387,7 +387,7 @@ static bool arrange(Session *s, const Frame *frame) {
             previous[i].y += w->origin.y;
         }
         Origin center = sim_spawn_center(w->textures, i);
-        if (p.spawned && frame->slots[i].tool != RETURN_TO_SPAWN)
+        if (p.spawned && frame->slots[i].op != RETURN_TO_SPAWN)
             center = (Origin){w->origin.x + p.x / SUBCELL + PLAYER_W / 2,
                               w->origin.y + p.y / SUBCELL + PLAYER_H / 2};
         positions[i] = regions_tile(center.x, center.y);
@@ -464,11 +464,11 @@ static bool arrange(Session *s, const Frame *frame) {
             // The previous point of a paint stroke belongs to every grid
             // the next segment can touch, even after a cut changes hands.
             bool owner = layout[j].slots & (1u << i);
-            if (move[j] && previous[i].tool == PAINT)
+            if (move[j] && previous[i].op == PAINT)
                 w->previous[i] = local_input(previous[i], w->origin, !owner);
             if (!owner)
                 continue;
-            if (!players[i].spawned || frame->slots[i].tool == RETURN_TO_SPAWN) {
+            if (!players[i].spawned || frame->slots[i].op == RETURN_TO_SPAWN) {
                 w->players[i] = players[i];
                 sim_spawn(w, i, false);
             } else if (move[j]) {
@@ -571,7 +571,7 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
             Input in = local_input(frame->slots[i], w->origin, !owner);
             // A prop under the pointer can belong to a neighboring grid.
             // Its solver also needs hotkeys that interrupt a drag for one tick.
-            if (in.tool != DESPAWN && (owner || in.tool != IDLE))
+            if (in.op != DESPAWN && (owner || in.op != IDLE))
                 local.slots[i] = in;
         }
         if (!sim_step_window(w, &local, grid->layout.slots, &neighbors[j]))

@@ -35,11 +35,12 @@ static void bootstrap(Game *game) {
               "local shrub=game.find_prop('shrub')\n"
               "assert(game.unpublish('shrub') and not game.find_prop('shrub'))\n"
               "assert(not pcall(game.spawn,shrub,10,10))\n"
-              "assert(not pcall(game.bind_tool,'Shrub',{shrub,[16]=shrub}))\n"
-              "assert(not pcall(game.bind_tool,'Shrub',{shrub,extra=shrub}))\n"
-              "assert(not pcall(game.bind_tool,'Shrub',shrub,{slot=0}))\n"
-              "assert(not pcall(game.bind_tool,'Shrub',shrub,{alternate=0}))\n"
-              "assert(game.bind_tool('Shrub',shrub)==64)\n"
+              "assert(game.bind_tool == nil)\n"
+              "assert(not pcall(game.bind_placement,63,shrub))\n"
+              "assert(not pcall(game.bind_placement,255,shrub))\n"
+              "assert(not pcall(game.bind_placement,64,shrub,1))\n"
+              "assert(game.bind_placement(64,shrub)==64)\n"
+              "assert(not pcall(game.bind_placement,64,shrub))\n"
               "local id\n"
               "function game.on_tick(tick)\n"
               " if tick=='1' then\n"
@@ -157,7 +158,7 @@ static void configure(Game *game, Session *s, bool reordered, bool changed) {
               "local tall=game.prop{image=shared,width=6,height=10,anchor='bottom'}\n"
               "game.publish('post',post)\n"
               "assert(not pcall(game.publish,'alias',post))\n"
-              "assert(game.bind_tool('Post',{post,tall},{position=7,background=true})==64)\n"
+              "assert(game.bind_placement(64,tall,true)==64)\n"
               "local fuse=game.prop{width=3,height=3,fuse=2}\n"
               "assert(not pcall(game.state))\n"
               "function game.on_prop(id,event,count)\n"
@@ -183,7 +184,7 @@ static void checkpoint(void) {
     Session *s = calloc(1, sizeof *s), *peer = calloc(1, sizeof *peer);
     assert(s && peer);
     configure(&first, s, false, false);
-    assert(session_input(s, 0, (Input){180, 60, TOOL_FIRST_CUSTOM, 2, 1, BACKGROUND_PROP}));
+    assert(session_input(s, 0, (Input){180, 60, PLACEMENT_FIRST, 2, 1, BACKGROUND_PROP}));
     assert(session_seal(s) && session_seal(s));
     assert(s->script_state->events.count == 1 && s->script_state->size > 6);
     size_t size;
@@ -235,9 +236,9 @@ int main(void) {
     assert(ok);
     game_play_attach(&host, s);
     assert(session_header(s, f, true));
-    Input in = {200, 30, TOOL_LAST_CUSTOM, 1, 1, 0};
+    Input in = {200, 30, PLACEMENT_LAST, 1, 1, 0};
     assert(!session_input(s, 0, in));
-    in.tool = TOOL_FIRST_CUSTOM;
+    in.op = PLACEMENT_FIRST;
     assert(session_input(s, 0, in));
     assert(session_record(s, f));
     PieceInfo info;

@@ -9,16 +9,17 @@
 enum { CENTER_X = (VIEW_W - PLAYER_W) / 2, CENTER_Y = (VIEW_H - PLAYER_H) / 2 };
 
 static void resize(void) {
-    assert(motion_viewport(0, 720).width == VIEW_W);
-    assert(motion_viewport(1280, 0).height == VIEW_H);
-    assert(motion_viewport(1, INT_MAX).height == VIEW_MAX_H);
-    assert(motion_viewport(INT_MAX, 1).width == VIEW_MAX_W);
-    assert(motion_viewport(1280, 864).width == VIEW_W);
-    assert(motion_viewport(1920, 1080).width == motion_viewport(1280, 720).width);
+    assert(motion_viewport(1280, 768, 0).width == VIEW_W);
+    assert(motion_viewport(0, 720, 48).width == VIEW_W);
+    assert(motion_viewport(1280, 0, 48).height == VIEW_H);
+    assert(motion_viewport(1, INT_MAX, 48).height == VIEW_MAX_H);
+    assert(motion_viewport(INT_MAX, 1, 48).width == VIEW_MAX_W);
+    assert(motion_viewport(1280, 864, 48).width == VIEW_W);
+    assert(motion_viewport(1920, 1080, 48).width == motion_viewport(1280, 720, 48).width);
     for (int w = 560; w <= 2780; ++w) {
-        Viewport size = motion_viewport(w, 1000);
+        Viewport size = motion_viewport(w, 1000, 48);
         assert(session_valid_width(size.width));
-        double ratio = (double)size.width / (size.height + HUD_TOP + HUD_BOTTOM);
+        double ratio = (double)size.width / (size.height + 48);
         assert(fabs(ratio * 1000 / w - 1) < 0.005);
     }
 

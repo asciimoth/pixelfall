@@ -47,7 +47,7 @@ static void layouts(void) {
             assert(frame_decode(&decoded, bytes, n) && decoded.tick == frame.tick);
             for (int i = 0; i < PLAYERS; ++i) {
                 Input a = frame.slots[i], b = decoded.slots[i];
-                assert(a.x == b.x && a.y == b.y && a.tool == b.tool && a.radius == b.radius);
+                assert(a.x == b.x && a.y == b.y && a.op == b.op && a.radius == b.radius);
                 assert(a.action == b.action && a.controls == b.controls);
             }
         }
@@ -59,7 +59,7 @@ int main(void) {
     uint8_t empty[] = {1, 0, 0, 0, 0, 0, 0, 0, 0};
     fixture((Frame){.tick = 1}, empty, sizeof empty);
     uint8_t departure[] = {1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, DESPAWN, 0, 0, 0, 0, 0, 0};
-    Input event = {.tool = DESPAWN};
+    Input event = {.op = DESPAWN};
     fixture((Frame){.tick = 1, .slots = {[1] = event}}, departure, sizeof departure);
     assert(!frame_read_input(&event, departure + 9, INPUT_BYTES));
     assert(!frame_write_input(departure + 9, INPUT_BYTES, event));
@@ -80,19 +80,22 @@ int main(void) {
     uint8_t corner[] = {8, 7, 6, 5, 4, 3, 2, 1, 16, 64, 1, 0, 1, 3, 2, 4, 3, 2, 1, 0};
     fixture((Frame){UINT64_C(0x0102030405060708), {[4] = {320, 256, BUILD_ROCK, 2, 0x01020304, 0}}},
             corner, sizeof corner);
-    uint8_t prop[] = {2, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, 66, 16, 3, 0, 0, 0, 0};
-    fixture((Frame){2, {{64, 32, SPAWN_BOAT, MAX_RADIUS, 3, 0}}}, prop, sizeof prop);
+    uint8_t prop[] = {2, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, 111, 16, 3, 0, 0, 0, 0};
+    fixture((Frame){2, {{64, 32, SPAWN_BOAT(MAX_RADIUS), MAX_RADIUS, 3, 0}}}, prop, sizeof prop);
     prop[19] = BACKGROUND_PROP | MOVE_DOWN;
-    fixture((Frame){2, {{64, 32, SPAWN_BOAT, MAX_RADIUS, 3, BACKGROUND_PROP | MOVE_DOWN}}}, prop,
-            sizeof prop);
-    prop[13] = 67;
-    fixture((Frame){2, {{64, 32, SPAWN_BARREL, MAX_RADIUS, 3, BACKGROUND_PROP | MOVE_DOWN}}}, prop,
-            sizeof prop);
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = SPAWN_BARREL}));
+    fixture(
+        (Frame){2, {{64, 32, SPAWN_BOAT(MAX_RADIUS), MAX_RADIUS, 3, BACKGROUND_PROP | MOVE_DOWN}}},
+        prop, sizeof prop);
+    prop[13] = 127;
+    fixture(
+        (Frame){2,
+                {{64, 32, SPAWN_BARREL(MAX_RADIUS), MAX_RADIUS, 3, BACKGROUND_PROP | MOVE_DOWN}}},
+        prop, sizeof prop);
+    assert(!frame_valid_slot((Input){.radius = 1, .op = SPAWN_BARREL(1)}));
     prop[13] = 16;
     prop[19] = MOVE_DOWN;
     fixture((Frame){2, {{64, 32, SPRAY, MAX_RADIUS, 3, MOVE_DOWN}}}, prop, sizeof prop);
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = SPRAY}));
+    assert(!frame_valid_slot((Input){.radius = 1, .op = SPRAY}));
     prop[13] = 17;
     fixture((Frame){2, {{64, 32, PAINT, MAX_RADIUS, 3, MOVE_DOWN}}}, prop, sizeof prop);
     prop[15] = 0;
@@ -100,21 +103,22 @@ int main(void) {
     prop[13] = 18;
     prop[15] = 4;
     fixture((Frame){2, {{64, 32, PAINT_END, MAX_RADIUS, 4, MOVE_DOWN}}}, prop, sizeof prop);
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = PAINT_END}));
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = PAINT, .controls = BACKGROUND_PROP}));
+    assert(!frame_valid_slot((Input){.radius = 1, .op = PAINT_END}));
+    assert(!frame_valid_slot((Input){.radius = 1, .op = PAINT, .controls = BACKGROUND_PROP}));
     uint8_t blood[] = {2, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, 19, 6, 1, 0, 0, 0, 0};
     fixture((Frame){2, {{64, 32, POUR_BLOOD, DEFAULT_RADIUS, 1, 0}}}, blood, sizeof blood);
     blood[15] = 0;
     fixture((Frame){2, {{64, 32, POUR_BLOOD, DEFAULT_RADIUS, 0, 0}}}, blood, sizeof blood);
-    prop[13] = 68;
-    fixture((Frame){2, {{64, 32, SPAWN_FIR, MAX_RADIUS, 4, MOVE_DOWN}}}, prop, sizeof prop);
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = SPAWN_FIR}));
+    prop[13] = 143;
+    fixture((Frame){2, {{64, 32, SPAWN_FIR(MAX_RADIUS), MAX_RADIUS, 4, MOVE_DOWN}}}, prop,
+            sizeof prop);
+    assert(!frame_valid_slot((Input){.radius = 1, .op = SPAWN_FIR(1)}));
     prop[13] = 20;
     fixture((Frame){2, {{64, 32, RETURN_TO_SPAWN, MAX_RADIUS, 4, MOVE_DOWN}}}, prop, sizeof prop);
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = RETURN_TO_SPAWN}));
-    prop[13] = 69;
+    assert(!frame_valid_slot((Input){.radius = 1, .op = RETURN_TO_SPAWN}));
+    prop[13] = 144;
     fixture((Frame){2, {{64, 32, SPAWN_BOMB, MAX_RADIUS, 4, MOVE_DOWN}}}, prop, sizeof prop);
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = SPAWN_BOMB}));
+    assert(!frame_valid_slot((Input){.radius = 1, .op = SPAWN_BOMB}));
     uint8_t kick[] = {3, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, 15, 6, 4, 0, 0, 0, 1};
     fixture((Frame){3, {{64, 32, KICK, DEFAULT_RADIUS, 4, WALK_LEFT}}}, kick, sizeof kick);
     assert(!frame_valid_slot((Input){64, 32, POUR_WATER, 1, 1, BACKGROUND_PROP}));
@@ -142,19 +146,19 @@ int main(void) {
     assert(frame_write_input(signed_bytes, WORLD_INPUT_BYTES, distant));
     assert(!frame_read_input(&distant, signed_bytes, WORLD_INPUT_BYTES - 1));
     assert(!frame_encode(corner, sizeof corner, &(Frame){.tick = 1, .slots = {{.x = 1}}}));
-    assert(!frame_valid_slot((Input){.tool = ERASE}));
+    assert(!frame_valid_slot((Input){.op = ERASE}));
     assert(!frame_valid_slot((Input){.controls = WALK_RIGHT}));
     assert(!frame_valid_slot((Input){.radius = 1, .controls = WALK_LEFT | WALK_RIGHT}));
     assert(!frame_valid_slot((Input){.radius = 1, .controls = MOVE_UP | MOVE_DOWN}));
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = TOGGLE_FLIGHT}));
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = SPAWN_BEAM}));
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = SPAWN_BOAT}));
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = GRAB}));
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = TOSS}));
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = DRAG, .action = 1}));
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = DIG}));
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = JUMP}));
-    assert(!frame_valid_slot((Input){.radius = 1, .tool = KICK}));
+    assert(!frame_valid_slot((Input){.radius = 1, .op = TOGGLE_FLIGHT}));
+    assert(!frame_valid_slot((Input){.radius = 1, .op = SPAWN_BEAM(1)}));
+    assert(!frame_valid_slot((Input){.radius = 1, .op = SPAWN_BOAT(1)}));
+    assert(!frame_valid_slot((Input){.radius = 1, .op = GRAB}));
+    assert(!frame_valid_slot((Input){.radius = 1, .op = TOSS}));
+    assert(!frame_valid_slot((Input){.radius = 1, .op = DRAG, .action = 1}));
+    assert(!frame_valid_slot((Input){.radius = 1, .op = DIG}));
+    assert(!frame_valid_slot((Input){.radius = 1, .op = JUMP}));
+    assert(!frame_valid_slot((Input){.radius = 1, .op = KICK}));
     assert(!frame_valid_slot((Input){.radius = 1, .action = 1}));
     assert(frame_valid_slot((Input){ROOM_W - 1, ROOM_H - 1, CUT, MAX_RADIUS, UINT32_MAX, 0}));
     return 0;

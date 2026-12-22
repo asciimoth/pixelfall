@@ -24,22 +24,11 @@ typedef struct PropDef {
     bool attach, burning;
 } PropDef;
 
-// Variants are compiled in increasing brush size. A single entry is fixed.
-enum { PROP_LABEL = 12 };
-typedef struct {
-    PropDef variants[MAX_RADIUS];
-    uint32_t color;
-    uint8_t count, position, alternate;
-    char label[PROP_LABEL + 1];
-} PropTool;
-
-const PropTool *prop_binding(const TextureCatalog *catalog, Tool tool);
-// Copy validated definitions, retaining their image dependencies.
-bool prop_bind(TextureCatalog *catalog, Tool tool, const PropTool *binding);
+// Bind one immutable definition per placement ID, retaining its images.
+// Return false on invalid or duplicate IDs. Lookup returns NULL if unbound.
+bool prop_bind(TextureCatalog *catalog, int id, const PropDef *def);
+const PropDef *prop_placement(const TextureCatalog *catalog, int id);
 bool prop_bind_projectile(TextureCatalog *catalog, const PropDef *def);
-bool texture_bind_tool(TextureCatalog *catalog, Tool tool, const PropDef *def, const char *name);
-const PropDef *prop_tool(const TextureCatalog *catalog, Tool tool);
-const PropDef *prop_tool_variant(const TextureCatalog *catalog, Tool tool, unsigned radius);
 const PropDef *prop_projectile(const TextureCatalog *catalog, bool burning);
 
 #endif

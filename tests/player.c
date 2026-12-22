@@ -39,7 +39,7 @@ static void motion(World *w) {
 
     for (int col = 0; col < 16; ++col)
         sim_write(w, col, 44, ROCK);
-    Input jump = {.tool = JUMP, .radius = 1, .action = 1};
+    Input jump = {.op = JUMP, .radius = 1, .action = 1};
     advance(w, jump, 1);
     assert(!p->grounded && p->vy == -PLAYER_JUMP);
     advance(w, jump, 1);
@@ -71,7 +71,7 @@ static void lost_support(World *w) {
     assert(sim_restore(w, ROOM_SEED, 0));
     advance(w, (Input){0}, 1);
     assert(p->grounded);
-    Input jump = {.tool = JUMP, .radius = 1, .action = 1};
+    Input jump = {.op = JUMP, .radius = 1, .action = 1};
     Input erase = {63, 60, ERASE, 4, 1, 0};
     assert(sim_step(w, &(Frame){2, {jump, erase}}, false));
     assert(!p->grounded && p->vy > 0 && p->y > 50 * SUBCELL);
@@ -93,7 +93,7 @@ static void placement(World *w) {
     advance(w, (Input){63, 55, POUR_SAND, 1, 0, 0}, 1);
     assert(!w->transfers.added);
     w->textures = demo_textures();
-    Input box = {63, 55, SPAWN_BOX, 6, 1, 0};
+    Input box = {63, 55, SPAWN_BOX(6), 6, 1, 0};
     advance(w, box, 1);
     assert(!rigid_stats(w).bodies && !w->transfers.added);
     advance(w, (Input){60, 55, BUILD_WOOD, 2, 2, 0}, 1);
@@ -243,7 +243,7 @@ static void moving_platform(World *w) {
     assert(rigid_piece(w, 0, &beam) && beam.x > 92);
     float offset = (float)p->x / SUBCELL - beam.x;
     assert(p->grounded && offset < start - 8 && offset > start - 13);
-    advance(w, (Input){.tool = JUMP, .radius = 1, .action = 2}, 1);
+    advance(w, (Input){.op = JUMP, .radius = 1, .action = 2}, 1);
     assert(!p->grounded && p->vy == -PLAYER_JUMP);
     advance(w, (Input){145, 97, DRAG, 1, 0, 0}, 5);
     assert(!p->grounded && !p->vx);
@@ -312,7 +312,7 @@ static void water(World *w) {
     for (int t = 62; t < 80; ++t)
         assert(sim_step(w, &(Frame){.tick = t}, false));
     assert(p->vy == SUBCELL && p->swimming);
-    Frame jump = {80, {{.tool = JUMP, .radius = 1, .action = 2}}};
+    Frame jump = {80, {{.op = JUMP, .radius = 1, .action = 2}}};
     assert(sim_step(w, &jump, false));
     assert(p->vy == -PLAYER_JUMP);
 
@@ -327,7 +327,7 @@ static void water(World *w) {
     assert(p->swimming && abs(p->y - surface) <= 1);
     advance(w, (Input){.radius = 1, .controls = MOVE_DOWN}, 4);
     assert(p->swimming && p->vy > 0);
-    Input toggle = {.tool = TOGGLE_FLIGHT, .radius = 1, .action = 1};
+    Input toggle = {.op = TOGGLE_FLIGHT, .radius = 1, .action = 1};
     advance(w, toggle, 1);
     advance(w, idle, 3);
     int y = p->y;
@@ -358,7 +358,7 @@ static void flight(Session *s) {
     TestStream *link = calloc(1, sizeof *link);
     assert(link && file && session_header(s, file, true));
     Player *p = &s->world.players[0];
-    Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
+    Input toggle = {.radius = 1, .op = TOGGLE_FLIGHT, .action = 1};
     for (int t = 1; t <= 90; ++t) {
         Input in = {.radius = 1};
         if (t <= 2)
@@ -397,7 +397,7 @@ static void flight(Session *s) {
 
 static void interaction(Session *s) {
     assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
-    Input dig = {.tool = DIG, .radius = 1, .action = 1, .controls = HIDE_CURSOR | MOVE_DOWN};
+    Input dig = {.op = DIG, .radius = 1, .action = 1, .controls = HIDE_CURSOR | MOVE_DOWN};
     assert(session_input(s, 0, dig) && session_seal(s));
     Player *p = &s->world.players[0];
     assert(!p->grounded && p->vy > 0 && CELL(&s->world, 306, SURFACE_Y + 127) != WOOD);
@@ -407,7 +407,7 @@ static void interaction(Session *s) {
     for (int t = 2; t <= 4; ++t) {
         assert(session_input(s, 0, dig) && session_seal(s));
         const Snapshot *v = session_view(s, UINT64_MAX);
-        assert(v->frame.slots[0].tool == IDLE && !v->frame.slots[0].action);
+        assert(v->frame.slots[0].op == IDLE && !v->frame.slots[0].action);
         assert(v->players[1].x > x);
         x = v->players[1].x;
     }
@@ -427,7 +427,7 @@ static void kick_box(World *w, bool background, int side) {
     *p = (Player){.spawned = true, .x = 50 * SUBCELL, .y = (100 - PLAYER_H) * SUBCELL};
     assert(sim_restore(w, ROOM_SEED, 0));
     w->textures = demo_textures();
-    Input box = {side > 0 ? 65 : 44, 97, SPAWN_BOX,
+    Input box = {side > 0 ? 65 : 44, 97, SPAWN_BOX(DEFAULT_RADIUS),
                  DEFAULT_RADIUS,     1,  background ? BACKGROUND_PROP : 0};
     assert(sim_step(w, &(Frame){1, {box}}, false));
     PieceInfo start, moved;
@@ -524,7 +524,7 @@ static void kick_sand_slope(World *w) {
             CELL(w, x, y) = GRAIN;
     w->players[0] = (Player){.spawned = true, .x = 50 * SUBCELL, .y = (100 - PLAYER_H) * SUBCELL};
     assert(sim_restore(w, ROOM_SEED, 0));
-    assert(sim_step(w, &(Frame){1, {{.tool = KICK, .radius = 1, .action = 1}}}, false));
+    assert(sim_step(w, &(Frame){1, {{.op = KICK, .radius = 1, .action = 1}}}, false));
     assert(w->transfers.ejected == 3 && rigid_stats(w).airborne == 3);
     rigid_close(w);
 }

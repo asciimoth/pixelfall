@@ -148,7 +148,7 @@ static int steer(int speed, int target) {
 
 static PlayerMotion control(Player *p, PlayerField w, Input in, int support_vx) {
     p->facing_left = player_faces_left(p, in.controls);
-    if (in.tool == TOGGLE_FLIGHT)
+    if (in.op == TOGGLE_FLIGHT)
         p->flying = !p->flying;
     int walk = in.controls & WALK_LEFT ? -WALK : in.controls & WALK_RIGHT ? WALK : 0;
     if (p->flying) {
@@ -158,7 +158,7 @@ static PlayerMotion control(Player *p, PlayerField w, Input in, int support_vx) 
     PlayerMotion m = {.vx = support_vx + steer(p->vx - support_vx, walk)};
     int depth = submerged(w, p);
     bool surface = depth >= PLAYER_FLOAT - WALK && depth <= PLAYER_FLOAT + WALK;
-    if (in.tool == JUMP && (p->grounded || obstacle(w, p, true, 1) || surface)) {
+    if (in.op == JUMP && (p->grounded || obstacle(w, p, true, 1) || surface)) {
         m.jump = true;
         m.vy = -PLAYER_JUMP;
         return m;

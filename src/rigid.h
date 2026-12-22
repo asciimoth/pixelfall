@@ -43,8 +43,8 @@ typedef struct {
     bool background, masked;
 } PropShape;
 
-// Empty for an unbound tool. Test pixels relative to the returned bounds.
-PropShape rigid_tool_shape(Input input, const PropDef *def);
+// Empty for an unbound prop. Test pixels relative to the returned bounds.
+PropShape rigid_prop_shape(Input input, const PropDef *def);
 // A masked preview remains empty until the image arrives.
 static inline bool rigid_footprint(PropShape shape, const Texture *mask, int x, int y) {
     return !shape.masked ||
@@ -178,7 +178,7 @@ TileSet rigid_refresh(const World *w, Grid cells, RigidOverlay *overlay, const T
 bool rigid_paint(World *w, int x, int y, uint8_t texel);
 // Mark a foreground contact on the current mask. Ignore cosmetic allocation failure.
 void rigid_stain(World *w, int x, int y);
-void rigid_edit(World *w, int x, int y, Tool tool);
+void rigid_edit(World *w, int x, int y, Operation op);
 void rigid_cut(World *w, int x, int y, int radius);
 // Retire an unloaded tile collider before writing new cells. Requires an open solver.
 void rigid_load_tile(World *w, int t);

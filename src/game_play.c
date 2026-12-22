@@ -2,6 +2,7 @@
 #include "frontier.h"
 #include "game_assets.h"
 #include "game_helpers.h"
+#include "game_local.h"
 #include "game_messages.h"
 #include "log.h"
 #include "map.h"
@@ -12,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef enum { SPAWN, REMOVE, MATERIAL, FORCE, LOAD_CHUNK } CommandKind;
+typedef enum { SPAWN, REMOVE, MATERIAL, CARVE, FORCE, LOAD_CHUNK } CommandKind;
 typedef struct {
     CommandKind kind;
     uint64_t instance;
@@ -194,10 +195,16 @@ static int script_state(lua_State *L) {
 }
 
 static int send_host(lua_State *L) {
-    GameContext *c = game_play_context(L);
-    if (!c->view || c->view->station)
-        return luaL_error(L, "expected a playable client view");
-    if (!messages_push(&c->update->reply, game_messages_event(L, 1)))
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    GameContext *c = game->play->context;
+    Messages *batch;
+    if (c && c->view && !c->view->station)
+        batch = &c->update->reply;
+    else if (game->role == GAME_CLIENT && game->local && game->local->press)
+        batch = &game->play->state.outgoing[0]; // Destination zero is the host.
+    else
+        return luaL_error(L, "expected a playable client view or editable client input");
+    if (!messages_push(batch, game_messages_event(L, 1)))
         return luaL_error(L, "host message buffer full");
     return 0;
 }
@@ -269,6 +276,16 @@ static int material(lua_State *L) {
     cmd.y = game_play_integer(L, 3, INT32_MIN, INT32_MAX);
     if (!lua_isnoneornil(L, 4))
         cmd.radius = game_play_integer(L, 4, 0, MAX_RADIUS);
+    a->commands[a->count++] = cmd;
+    return 0;
+}
+
+static int cut(lua_State *L) {
+    GamePlay *a = queue(L);
+    Command cmd = {.kind = CARVE};
+    cmd.x = game_play_integer(L, 1, INT32_MIN, INT32_MAX);
+    cmd.y = game_play_integer(L, 2, INT32_MIN, INT32_MAX);
+    cmd.radius = game_play_integer(L, 3, 0, MAX_RADIUS);
     a->commands[a->count++] = cmd;
     return 0;
 }
@@ -460,11 +477,11 @@ static bool apply_command(const Command *cmd, Session *s, World *const worlds[],
             continue;
         }
         int64_t x = (int64_t)cmd->x - w->origin.x, y = (int64_t)cmd->y - w->origin.y;
-        if (cmd->kind == MATERIAL) {
+        if (cmd->kind == MATERIAL || cmd->kind == CARVE) {
             // A disk can overlap more than one grid. Each writes only its owned cells.
             int r = cmd->radius;
             if (x >= -r && x < ROOM_W + r && y >= -r && y < ROOM_H + r)
-                sim_material(w, x, y, r, cmd->material);
+                sim_material(w, x, y, r, cmd->material, cmd->kind == CARVE);
         } else if (x >= 0 && x < ROOM_W && y >= 0 && y < ROOM_H &&
                    !sim_marked(&w->excluded, sim_tile(x, y)))
             return rigid_spawn_prop(w, &cmd->def, x, y, cmd->instance);
@@ -480,7 +497,7 @@ static bool dispatch(void *context, Session *s, World *const worlds[], int count
     // Keep DESPAWN immutable and report the new member on the following tick.
     unsigned members = s->members;
     for (int i = 0; i < PLAYERS; ++i)
-        if (frame->slots[i].tool == DESPAWN)
+        if (frame->slots[i].op == DESPAWN)
             members &= ~(1u << i);
     GameContext c = {.session = s,
                      .worlds = worlds,
@@ -541,11 +558,27 @@ void game_play_attach(Game *game, Session *s) {
     }
 }
 
+bool game_play_pending(const Game *game) {
+    return game->play && game->play->state.outgoing[0].count;
+}
+
 bool game_play_view(Game *game, const StreamView *view, int slot, unsigned members,
                     GameUpdate *update) {
     update->reply.size = update->reply.count = 0;
     GamePlay *a = game->play;
-    if (!a || !a->mask)
+    if (!a)
+        return true;
+    // Input can run many times between views. Start the acknowledgment with
+    // those events even if the client has no gameplay callbacks. View handlers
+    // append to the same bounded batch in call order.
+    Messages *pending = &a->state.outgoing[0];
+    if (pending->count) {
+        memcpy(update->reply.data, pending->data, pending->size);
+        update->reply.size = pending->size;
+        update->reply.count = pending->count;
+        pending->size = pending->count = 0;
+    }
+    if (!a->mask)
         return true;
     if (update->replica.data) {
         if (update->replica.size > MESSAGE_PAYLOAD)
@@ -582,6 +615,7 @@ void game_play_register(lua_State *L, Game *game) {
                                          {"send_map", send_map},
                                          {"replica", replica},
                                          {"spawn_material", material},
+                                         {"cut", cut},
                                          {"apply_force", force},
                                          {"after", after},
                                          {"every", every},

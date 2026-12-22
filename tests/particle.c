@@ -204,7 +204,7 @@ static void sand_and_players(World *w, Particles *p) {
         sim_write(w, 60, y, ROCK);
         sim_write(w, 67, y, ROCK);
     }
-    assert(rigid_spawn(w, (Input){64, 67, SPAWN_BOX, 6, 1, BACKGROUND_PROP}));
+    assert(rigid_spawn(w, (Input){64, 67, SPAWN_BOX(6), 6, 1, BACKGROUND_PROP}));
     assert(rigid_at(w, 64, 69) == WOOD);
     w->players[1] = (Player){.spawned = true, .x = 61 * SUBCELL, .y = 74 * SUBCELL};
     p->items[0] = (Drop){5, 64, 71, 0, 8, GRAIN, 0};
@@ -292,7 +292,7 @@ int main(void) {
     // All four particles cross the same background beam. Only sand lands on it.
     memset(w->cells, AIR, CELLS);
     assert(sim_resume_assets(w, 0, 0, (Activity){0}, demo_textures()));
-    assert(rigid_spawn(w, (Input){64, 64, SPAWN_BEAM, 2, 1, BACKGROUND_PROP}));
+    assert(rigid_spawn(w, (Input){64, 64, SPAWN_BEAM(2), 2, 1, BACKGROUND_PROP}));
     for (int i = 0; i < 4; ++i)
         p->items[i] = (Drop){i + 1, 64 + i, 60, 0, 8, GRAIN + i, 0};
     p->count = 4;

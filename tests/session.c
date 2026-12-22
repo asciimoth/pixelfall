@@ -10,7 +10,7 @@
 // verified frame. Changing direction during that wait must not stall the peer.
 static void retry_movement(Session *host, TestStream *peer) {
     assert(demo_room(host, ROOM_SEED, false, ON_DEMAND, true));
-    Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
+    Input toggle = {.radius = 1, .op = TOGGLE_FLIGHT, .action = 1};
     assert(session_input(host, 1, toggle));
     for (int t = 1; t <= 6; ++t) {
         toggle.controls = t <= 4 ? MOVE_UP : t == 5 ? MOVE_DOWN : 0;
@@ -26,19 +26,19 @@ static void retry_movement(Session *host, TestStream *peer) {
 }
 
 // Several packets may arrive before the next tick. Keep the first tap's
-// tool, layer and target but use movement from the newest valid sample.
+// op, layer and target but use movement from the newest valid sample.
 static void pending_action(Session *s) {
     assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
-    Input tap = {320, 30, SPAWN_BOX, 4, 1, BACKGROUND_PROP | WALK_LEFT};
+    Input tap = {320, 30, SPAWN_BOX(4), 4, 1, BACKGROUND_PROP | WALK_LEFT};
     assert(session_input(s, 0, tap));
-    assert(session_input(s, 0, (Input){400, 90, SPAWN_BOX, 8, 1, MOVE_DOWN}));
+    assert(session_input(s, 0, (Input){400, 90, SPAWN_BOX(8), 8, 1, MOVE_DOWN}));
     assert(session_input(s, 0, (Input){.radius = 1, .controls = WALK_RIGHT}));
     assert(!session_input(s, 0, (Input){400, 90, CUT, 4, 2, MOVE_UP}));
     assert(session_seal(s));
     const Snapshot *v = session_view(s, UINT64_MAX);
     Input sealed = v->frame.slots[0];
     assert(sealed.x == tap.x && sealed.y == tap.y && sealed.radius == tap.radius);
-    assert(sealed.tool == SPAWN_BOX && sealed.action == 1);
+    assert(sealed.op == SPAWN_BOX(4) && sealed.action == 1);
     assert(sealed.controls == (BACKGROUND_PROP | WALK_RIGHT));
     assert(rigid_marked(v->overlay.background, tap.x, tap.y));
 
@@ -48,7 +48,7 @@ static void pending_action(Session *s) {
         assert(session_input(s, 0, tap) && session_seal(s));
         sealed = session_view(s, UINT64_MAX)->frame.slots[0];
         assert(sealed.action == (i ? 0u : 2u));
-        assert(sealed.tool == (i ? IDLE : BUILD_WOOD));
+        assert(sealed.op == (i ? IDLE : BUILD_WOOD));
         assert(sealed.controls == (i < 3 ? MOVE_UP : 0));
         assert(sealed.radius == (i < 3 ? 2 : 0));
     }
@@ -59,7 +59,7 @@ static void recording_write_failure(Session *s) {
     assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     FILE *file = fopen("/dev/null", "rb");
     assert(file);
-    Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
+    Input toggle = {.radius = 1, .op = TOGGLE_FLIGHT, .action = 1};
     assert(session_input(s, 0, toggle));
     assert(!session_record(s, file));
     int write_failed = ferror(file);
@@ -76,7 +76,7 @@ static void departure(Session *s, TestStream *observer) {
     assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     FILE *file = tmpfile();
     assert(file && session_header(s, file, true));
-    Input fly = {.tool = TOGGLE_FLIGHT, .radius = 1, .action = 1};
+    Input fly = {.op = TOGGLE_FLIGHT, .radius = 1, .action = 1};
     assert(session_input(s, 0, fly) && session_input(s, 1, fly) && session_record(s, file));
     Player p = s->world.players[1];
     Input grab = {p.x / SUBCELL + PLAYER_W / 2, p.y / SUBCELL + PLAYER_H / 2, GRAB, 1, 2, 0};
@@ -86,7 +86,7 @@ static void departure(Session *s, TestStream *observer) {
 
     session_depart(s, 1);
     // A new connection can submit input before the departure is sealed.
-    Input jump = {.tool = JUMP, .radius = 1, .action = 1};
+    Input jump = {.op = JUMP, .radius = 1, .action = 1};
     assert(session_input(s, 1, jump) && session_record(s, file));
     stream_check(observer, s, 0);
     assert(!view->players[1].spawned && !rigid_holding(view->grips[0]));
@@ -139,7 +139,7 @@ int main(void) {
         const Frame *f = &session_view(host, UINT64_MAX)->frame;
         assert(!host->world.digest && !host->world.tile_hashes[sim_tile(cut.x, cut.y)]);
         assert(f->slots[0].action == (i == 1));
-        assert(f->slots[1].tool == (i <= 3 ? POUR_WATER : IDLE));
+        assert(f->slots[1].op == (i <= 3 ? POUR_WATER : IDLE));
         assert(f->slots[1].radius == (i <= 3 ? 1 : 0));
         if (i != 4)
             stream_check(peer, host, 1);

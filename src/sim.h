@@ -314,8 +314,8 @@ bool sim_resume(World *world, uint64_t seed, uint64_t tick, Activity activity);
 // A step with no commands starts accounting itself.
 void sim_begin_edits(World *w);
 // Place material in empty, loaded cells in a disk of radius 0..MAX_RADIUS.
-// AIR clears terrain. Leave prop masks and occupied solid placements alone.
-void sim_material(World *w, int x, int y, int radius, uint8_t material);
+// AIR clears terrain. With cut_props it also cuts nonresistant masks.
+void sim_material(World *w, int x, int y, int radius, uint8_t material, bool cut_props);
 
 // Reject invalid slots and out-of-sequence ticks without changing the world.
 // Spawning players or loading or placing props can attach a solver. Call sim_close
@@ -332,13 +332,13 @@ typedef struct {
 void sim_include_view(Footprint *area, const Player *player, uint8_t controls, int left, int top);
 // Can an external stamp or a viewport-length paint segment reach this grid
 // from the given local cell? Direct picking always requires an in-bounds cell.
-bool sim_brush_reaches(Tool tool, int64_t x, int64_t y);
+bool sim_brush_reaches(Operation op, int64_t x, int64_t y);
 // Step one endless grid. Neighboring views can wake tiles and send edits
 // across a cut, but only owning slots spawn avatars.
 // The caller enforces the shared temporary prop limit after all grids step.
 bool sim_step_window(World *world, const Frame *frame, unsigned slots, const Footprint *neighbors);
 
-// Step the first STATION_W cells of each row. Each external bit identifies a tool
+// Step the first STATION_W cells of each row. Each external bit identifies an edit
 // from outside this page. Do not spawn a second avatar for that slot.
 // The caller enforces the shared temporary prop limit after all stations step.
 bool sim_step_station(World *w, const Frame *frame, bool full_scan, unsigned external);

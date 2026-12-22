@@ -455,7 +455,7 @@ static bool in_stroke(int a, int b, int dx, int dy, int length2, int radius2) {
 
 static bool brush(World *w, Input previous, Input in) {
     // A numbered press starts a new stroke even if two clicks arrive on adjacent ticks.
-    if (previous.tool != PAINT || (in.tool == PAINT && in.action))
+    if (previous.op != PAINT || (in.op == PAINT && in.action))
         previous = in;
     int dx = in.x - previous.x, dy = in.y - previous.y, r = in.radius;
     int length2 = dx * dx + dy * dy;
@@ -509,7 +509,7 @@ void sim_despawn(World *w, int slot) {
     w->previous[slot] = (Input){0};
 }
 
-void sim_material(World *w, int x, int y, int radius, uint8_t material) {
+void sim_material(World *w, int x, int y, int radius, uint8_t material, bool cut_props) {
     for (int dy = -radius; dy <= radius; ++dy)
         for (int dx = -radius; dx <= radius; ++dx) {
             int a = x + dx, b = y + dy;
@@ -522,14 +522,18 @@ void sim_material(World *w, int x, int y, int radius, uint8_t material) {
                              ((sim_is_solid(material) || material == GRAIN) &&
                               player_occupies(w->players, a, b))))
                 continue;
+            if (cut_props && w->rigid)
+                rigid_edit(w, a, b, ERASE);
             change(w, a, b, material);
         }
+    if (cut_props && w->rigid)
+        rigid_cut(w, x, y, radius);
 }
 
 static void stamp(World *w, Input in, bool station) {
-    int r = in.tool == CUT ? MAX_RADIUS : in.radius;
-    bool erase = in.tool == CUT || in.tool == ERASE;
-    uint8_t material = paint[in.tool];
+    int r = in.op == CUT ? MAX_RADIUS : in.radius;
+    bool erase = in.op == CUT || in.op == ERASE;
+    uint8_t material = paint[in.op];
     // Keep edits inside a scripted page, including cuts through its drain.
     int height = station ? STATION_H : ROOM_H;
     for (int y = in.y - r; y <= in.y + r && y < height; ++y)
@@ -542,19 +546,19 @@ static void stamp(World *w, Input in, bool station) {
                 // Erase both layers. Liquid brushes pass through background wood,
                 // and an ignition in oil targets the oil in front of the prop.
                 if (erase) {
-                    rigid_edit(w, x, y, in.tool);
+                    rigid_edit(w, x, y, in.op);
                 } else if ((old == AIR && !sim_is_liquid(material)) ||
                            rigid_foreground_at(w, x, y)) {
-                    if (in.tool == IGNITE)
-                        rigid_edit(w, x, y, in.tool);
+                    if (in.op == IGNITE)
+                        rigid_edit(w, x, y, in.op);
                     continue;
                 }
             }
             if ((sim_is_solid(material) || material == GRAIN) && player_occupies(w->players, x, y))
                 continue;
-            if (old == OIL && in.tool == IGNITE)
+            if (old == OIL && in.op == IGNITE)
                 change(w, x, y, FUSE);
-            else if (old == AIR || erase || (in.tool == IGNITE && old == WOOD))
+            else if (old == AIR || erase || (in.op == IGNITE && old == WOOD))
                 change(w, x, y, material);
         }
     if (w->rigid && erase)
@@ -564,7 +568,7 @@ static void stamp(World *w, Input in, bool station) {
 // Sample without replacement so even a small patch of fuel gets a spark.
 // Finish choosing targets before turning oil into next tick's fuses.
 void sim_crater(World *w, int cx, int cy, int radius) {
-    stamp(w, (Input){.tool = ERASE, .x = cx, .y = cy, .radius = radius}, false);
+    stamp(w, (Input){.op = ERASE, .x = cx, .y = cy, .radius = radius}, false);
     enum { SPARKS = 8 };
     int rim = radius + BLAST_RIM;
     Origin targets[SPARKS];
@@ -600,18 +604,18 @@ static bool edit(World *w, Input in, int slot, bool external, bool station) {
         return true;
     if (!player->spawned && !external)
         sim_spawn(w, slot, station);
-    if (in.tool == PAINT || in.tool == PAINT_END)
+    if (in.op == PAINT || in.op == PAINT_END)
         return brush(w, w->previous[slot], in);
-    if (in.tool == SPRAY)
+    if (in.op == SPRAY)
         return spray(w, in.x, in.y);
-    if (in.tool == IDLE || (in.tool >= JUMP && in.tool != POUR_BLOOD))
+    if (in.op == IDLE || (in.op >= JUMP && in.op != POUR_BLOOD))
         return true;
-    if (in.tool == DIG) {
+    if (in.op == DIG) {
         if (external)
             return true;
         in.x = player->x / SUBCELL + PLAYER_W / 2;
         in.y = player->y / SUBCELL + PLAYER_H + DIG_DEPTH;
-        in.tool = ERASE;
+        in.op = ERASE;
         in.radius = DIG_RADIUS;
     }
     stamp(w, in, station);
@@ -1320,21 +1324,21 @@ static bool activate(World *w, const Frame *frame, const Footprint *neighbors, T
             sim_include_view(&area, p, in.controls, left, top);
         // Local actions use the player's position. Cosmetic brushes can
         // change a paused surface without advancing any timers or bodies.
-        if (in.tool == DIG) {
+        if (in.op == DIG) {
             if (w->endless && !p->spawned)
                 continue;
             int x = center.x, y = center.y + PLAYER_H / 2 + DIG_DEPTH;
             sim_include(&cuts,
                         sim_rect(x - DIG_RADIUS, y - DIG_RADIUS, x + DIG_RADIUS, y + DIG_RADIUS));
-        } else if (frame_places_prop(in.tool)) {
+        } else if (frame_places_prop(in.op)) {
             sim_include(&area.active, sim_rect(in.x - 2 * TILE, in.y - 2 * TILE, in.x + 2 * TILE,
                                                in.y + 2 * TILE));
-        } else if ((in.tool >= POUR_SAND && in.tool <= CUT) || in.tool == POUR_BLOOD ||
-                   in.tool == GRAB || in.tool == DRAG || in.tool == TOSS) {
+        } else if ((in.op >= POUR_SAND && in.op <= CUT) || in.op == POUR_BLOOD || in.op == GRAB ||
+                   in.op == DRAG || in.op == TOSS) {
             TileRect target = sim_rect(in.x - MAX_RADIUS, in.y - MAX_RADIUS, in.x + MAX_RADIUS,
                                        in.y + MAX_RADIUS);
             sim_include(&area.active, target);
-            if (in.tool == ERASE || in.tool == CUT)
+            if (in.op == ERASE || in.op == CUT)
                 sim_include(&cuts, target);
         }
     }
@@ -1373,9 +1377,9 @@ static bool activate(World *w, const Frame *frame, const Footprint *neighbors, T
     return true;
 }
 
-bool sim_brush_reaches(Tool tool, int64_t x, int64_t y) {
-    bool stroke = tool == PAINT || tool == PAINT_END;
-    if (!stroke && !(tool >= POUR_SAND && tool <= CUT) && tool != POUR_BLOOD && tool != SPRAY)
+bool sim_brush_reaches(Operation op, int64_t x, int64_t y) {
+    bool stroke = op == PAINT || op == PAINT_END;
+    if (!stroke && !(op >= POUR_SAND && op <= CUT) && op != POUR_BLOOD && op != SPRAY)
         return false;
     int dx = MAX_RADIUS + (stroke ? VIEW_MAX_W : 0);
     int dy = MAX_RADIUS + (stroke ? VIEW_MAX_H : 0);
@@ -1395,13 +1399,13 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
                  const Footprint *neighbors) {
     if (w->tick == UINT64_MAX || frame->tick != w->tick + 1)
         return false;
-    // Tests and local tools can supply frames directly. Reject the whole frame
+    // Tests and local controllers can supply frames directly. Reject the whole frame
     // before any player changes the grid.
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
         if (!frame_local_slot(in) &&
             !(w->endless && (external & (1u << i)) && frame_valid_slot(in) &&
-              sim_brush_reaches(in.tool, in.x, in.y)))
+              sim_brush_reaches(in.op, in.x, in.y)))
             return false;
     }
     if (!w->endless && w->activity.mode != RESIDENT &&
@@ -1409,7 +1413,7 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
         return false;
     uint16_t damage[PLAYERS];
     for (int i = 0; i < PLAYERS; ++i) {
-        if (frame->slots[i].tool == DESPAWN)
+        if (frame->slots[i].op == DESPAWN)
             sim_despawn(w, i);
         damage[i] = w->players[i].damage;
     }
@@ -1424,7 +1428,7 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     // Frontier windows already placed returning players during partitioning.
     if (!w->endless)
         for (int i = 0; i < PLAYERS; ++i)
-            if (frame->slots[i].tool == RETURN_TO_SPAWN && !(external & (1u << i)))
+            if (frame->slots[i].op == RETURN_TO_SPAWN && !(external & (1u << i)))
                 sim_spawn(w, i, station);
     TileSet prop_area = {0};
     if (w->activity.limited && !activate(w, frame, neighbors, &prop_area))
@@ -1434,14 +1438,14 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
         Input in = frame->slots[i];
         if (!edit(w, in, i, (external >> i) & 1, station))
             return false;
-        if (frame_places_prop(in.tool) && !rigid_spawn(w, in))
+        if (frame_places_prop(in.op) && !rigid_spawn(w, in))
             return false;
     }
     if (!rigid_prepare(w, frame))
         return false;
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
-        if (in.tool == KICK && !(external & (1u << i)) &&
+        if (in.op == KICK && !(external & (1u << i)) &&
             !rigid_kick(w, i, player_faces_left(&w->players[i], in.controls)))
             return false;
     }
@@ -1505,7 +1509,7 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
         return false;
     w->blocked = (TileSet){0};
     for (int i = 0; i < PLAYERS; ++i)
-        w->previous[i] = frame->slots[i].tool == DESPAWN ? (Input){0} : frame->slots[i];
+        w->previous[i] = frame->slots[i].op == DESPAWN ? (Input){0} : frame->slots[i];
     sim_commit(w, full_scan);
     return true;
 }

@@ -58,7 +58,7 @@ typedef struct {
 
 struct TextureCatalog {
     TextureId bindings[TEXTURE_WORLD_LAST + 1];
-    PropTool tools[TOOL_LAST_CUSTOM - TOOL_FIRST_CUSTOM + 1];
+    PropDef placements[PLACEMENT_LAST - PLACEMENT_FIRST + 1];
     PropDef projectile[2];
     WorldLayout layout;
     Presentation presentation;
@@ -142,22 +142,11 @@ TextureId texture_binding(const TextureCatalog *c, TextureId role) {
     return c && role <= TEXTURE_WORLD_LAST ? c->bindings[role] : 0;
 }
 
-const PropTool *prop_binding(const TextureCatalog *c, Tool tool) {
-    if (!c || !frame_places_prop(tool))
+const PropDef *prop_placement(const TextureCatalog *c, int id) {
+    if (!c || !frame_places_prop(id))
         return NULL;
-    const PropTool *binding = &c->tools[tool - TOOL_FIRST_CUSTOM];
-    return binding->count ? binding : NULL;
-}
-
-const PropDef *prop_tool_variant(const TextureCatalog *c, Tool tool, unsigned radius) {
-    const PropTool *binding = prop_binding(c, tool);
-    if (!binding || !radius || radius > MAX_RADIUS)
-        return NULL;
-    return &binding->variants[(radius > binding->count ? binding->count : radius) - 1];
-}
-
-const PropDef *prop_tool(const TextureCatalog *c, Tool tool) {
-    return prop_tool_variant(c, tool, 1);
+    const PropDef *def = &c->placements[id - PLACEMENT_FIRST];
+    return def->width ? def : NULL;
 }
 
 static void retain_prop(const PropDef *def) {
@@ -182,22 +171,12 @@ bool prop_bind_projectile(TextureCatalog *c, const PropDef *def) {
     return true;
 }
 
-bool prop_bind(TextureCatalog *c, Tool tool, const PropTool *binding) {
-    if (!frame_places_prop(tool) || !binding->count || binding->count > MAX_RADIUS ||
-        !binding->label[0] || prop_binding(c, tool))
+bool prop_bind(TextureCatalog *c, int id, const PropDef *def) {
+    if (!c || !frame_places_prop(id) || !def || !def->width || prop_placement(c, id))
         return false;
-    c->tools[tool - TOOL_FIRST_CUSTOM] = *binding;
-    for (unsigned i = 0; i < binding->count; ++i)
-        retain_prop(&binding->variants[i]);
+    c->placements[id - PLACEMENT_FIRST] = *def;
+    retain_prop(def);
     return true;
-}
-
-bool texture_bind_tool(TextureCatalog *c, Tool tool, const PropDef *def, const char *name) {
-    if (!name || !def || strlen(name) > PROP_LABEL)
-        return false;
-    PropTool binding = {.count = 1, .variants = {*def}};
-    strcpy(binding.label, name);
-    return prop_bind(c, tool, &binding);
 }
 
 const MapSource *map_source(const TextureCatalog *c) {
@@ -377,12 +356,8 @@ TextureCatalog *texture_create(void) {
 void texture_destroy(TextureCatalog *catalog) {
     if (!catalog)
         return;
-    for (int i = TOOL_FIRST_CUSTOM; i <= TOOL_LAST_CUSTOM; ++i) {
-        const PropTool *binding = prop_binding(catalog, i);
-        if (binding)
-            for (unsigned j = 0; j < binding->count; ++j)
-                release_prop(&binding->variants[j]);
-    }
+    for (int i = PLACEMENT_FIRST; i <= PLACEMENT_LAST; ++i)
+        release_prop(&catalog->placements[i - PLACEMENT_FIRST]);
     release_prop(&catalog->projectile[0]);
     release_prop(&catalog->projectile[1]);
     for (size_t i = 1; i <= catalog->count; ++i)

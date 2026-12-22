@@ -94,9 +94,9 @@ static void blast(void) {
     sim_write(w, X + 35, Y - 10, WATER);
     sim_write(w, X - 35, Y - 20, BLOOD);
     sim_write(w, X + 35, Y - 20, OIL);
-    assert(rigid_spawn(w, (Input){X, Y - 15, SPAWN_BOX, 6, 1, BACKGROUND_PROP}));
-    assert(rigid_spawn(w, (Input){X + 37, Y, SPAWN_BOX, 6, 1, 0}));
-    assert(rigid_spawn(w, (Input){X + 60, Y, SPAWN_BOX, 6, 1, 0}));
+    assert(rigid_spawn(w, (Input){X, Y - 15, SPAWN_BOX(6), 6, 1, BACKGROUND_PROP}));
+    assert(rigid_spawn(w, (Input){X + 37, Y, SPAWN_BOX(6), 6, 1, 0}));
+    assert(rigid_spawn(w, (Input){X + 60, Y, SPAWN_BOX(6), 6, 1, 0}));
     // A younger bomb inside the crater keeps its own fuse and takes the impulse.
     assert(rigid_spawn(w, (Input){X - 17, Y - 12, SPAWN_BOMB, 1, 1, 0}));
     unsigned shell = piece(w, 4).pixels;

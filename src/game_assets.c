@@ -523,83 +523,38 @@ static int bind_texture(lua_State *L) {
     return 0;
 }
 
-static int tool_key(lua_State *L, const char *key) {
-    lua_getfield(L, 3, key);
-    int value = lua_isnil(L, -1) ? 0 : number(L, -1, TOOL_FIRST_CUSTOM, TOOL_LAST_CUSTOM);
-    lua_pop(L, 1);
-    return value;
-}
-
-static int bind_tool(lua_State *L) {
+static int bind_placement(lua_State *L) {
     Game *game = host(L);
     TextureCatalog *c = game->textures;
-    if (game->frozen)
-        return luaL_error(L, "tool list is frozen");
-    const char *label = string(L, 1);
-    if (strlen(label) > PROP_LABEL)
-        return luaL_error(L, "tool label too long");
-    for (const char *s = label; *s; ++s)
-        if (*s < 32 || *s > 126)
-            return luaL_error(L, "expected printable tool label");
-    PropTool binding = {.count = 1, .color = 0x89df91};
-    strcpy(binding.label, label);
-    int tool = 0;
-    bool background = false;
-    if (lua_istable(L, 3)) {
-        static const char *const keys[] = {"slot",  "position",   "alternate",
-                                           "color", "background", NULL};
-        game_validate_fields(L, 3, keys);
-        tool = tool_key(L, "slot");
-        binding.position = field(L, 3, "position", 0, UINT8_MAX);
-        binding.alternate = tool_key(L, "alternate");
-        binding.color = field(L, 3, "color", binding.color, 0xffffff);
-        background = flag(L, 3, "background", false);
-    } else if (!lua_isnoneornil(L, 3))
-        tool = number(L, 3, TOOL_FIRST_CUSTOM, TOOL_LAST_CUSTOM);
-    if (!tool) {
-        tool = TOOL_FIRST_CUSTOM;
-        while (tool <= TOOL_LAST_CUSTOM && prop_binding(c, tool))
-            ++tool;
-    }
-    if (!frame_places_prop(tool) || prop_binding(c, tool) || binding.alternate == tool)
-        return luaL_error(L, "unavailable placement tool");
-    bool variants = lua_istable(L, 2);
-    if (variants)
-        binding.count = array_length(L, 2, MAX_RADIUS);
-    for (int i = 0; i < binding.count; ++i) {
-        if (variants)
-            lua_rawgeti(L, 2, i + 1);
-        const PropDef *p = game_prop_handle(L, variants ? -1 : 2);
-        if (!p || p->speed || (background && p->background))
-            return luaL_error(L, "expected a live placement prop with a compatible layer");
-        binding.variants[i] = *p;
-        binding.variants[i].allow_background = background;
-        if (variants)
-            lua_pop(L, 1);
-    }
-    TextureId added[MAX_RADIUS];
-    int count = 0;
-    for (int i = 0; i < binding.count; ++i) {
-        PropDef *def = &binding.variants[i];
-        if (!def->mask || def->mask->id)
-            continue;
+    int id = number(L, 1, PLACEMENT_FIRST, PLACEMENT_LAST);
+    if (game->frozen || prop_placement(c, id))
+        return luaL_error(L, "placement ID unavailable");
+    const PropDef *source = game_prop_handle(L, 2);
+    if (!lua_isnoneornil(L, 3))
+        luaL_checktype(L, 3, LUA_TBOOLEAN);
+    bool allow_background = lua_toboolean(L, 3);
+    if (!source || source->speed || (allow_background && source->background))
+        return luaL_error(L, "expected a live placement prop with a compatible layer");
+    PropDef def = *source;
+    def.allow_background = allow_background;
+    TextureId added = 0;
+    if (def.mask && !def.mask->id) {
         char name[TEXTURE_NAME + 1];
-        snprintf(name, sizeof name, "preview-%d-%d", tool, i + 1);
-        TextureId id = texture_next_id(c);
-        if (!texture_register(c, id, name, def->mask->width, def->mask->height, def->mask->pixels,
-                              (size_t)def->mask->width * def->mask->height)) {
-            while (count)
-                texture_retire(c, added[--count]);
+        snprintf(name, sizeof name, "preview-%d", id);
+        added = texture_next_id(c);
+        if (!texture_register(c, added, name, def.mask->width, def.mask->height, def.mask->pixels,
+                              (size_t)def.mask->width * def.mask->height))
             return luaL_error(L, "cannot publish preview mask");
-        }
-        added[count++] = id;
-        if (def->image == def->mask)
-            def->image = texture_get(c, id);
-        def->mask = texture_get(c, id);
+        if (def.image == def.mask)
+            def.image = texture_get(c, added);
+        def.mask = texture_get(c, added);
     }
-    if (!prop_bind(c, tool, &binding))
+    if (!prop_bind(c, id, &def)) {
+        if (added)
+            texture_retire(c, added);
         return luaL_error(L, "cannot bind prop");
-    lua_pushinteger(L, tool);
+    }
+    lua_pushinteger(L, id);
     return 1;
 }
 
@@ -628,7 +583,7 @@ void game_assets_register(lua_State *L, Game *game) {
                                          {"find_prop", find_prop},
                                          {"unpublish", unpublish},
                                          {"bind_texture", bind_texture},
-                                         {"bind_tool", bind_tool},
+                                         {"bind_placement", bind_placement},
                                          {NULL, NULL}};
     if (game->role == GAME_HOST) {
         game->assets = calloc(1, sizeof(GameAssets));
@@ -688,17 +643,10 @@ bool game_assets_freeze(Game *game) {
         if (p)
             hash = game_prop_hash(sim_mix(hash, i), p);
     }
-    for (int tool = TOOL_FIRST_CUSTOM; tool <= TOOL_LAST_CUSTOM; ++tool) {
-        const PropTool *binding = prop_binding(c, tool);
-        if (!binding)
-            continue;
-        if (binding->alternate && !prop_binding(c, binding->alternate)) {
-            log_write(LOG_ERROR, "Unbound alternate placement tool %d", binding->alternate);
-            return false;
-        }
-        hash = sim_mix(sim_mix(hash, tool), binding->count);
-        for (int i = 0; i < binding->count; ++i)
-            hash = game_prop_hash(hash, &binding->variants[i]);
+    for (int id = PLACEMENT_FIRST; id <= PLACEMENT_LAST; ++id) {
+        const PropDef *def = prop_placement(c, id);
+        if (def)
+            hash = game_prop_hash(sim_mix(hash, id), def);
     }
     const WorldLayout *layout = texture_layout(c);
     if (layout) {

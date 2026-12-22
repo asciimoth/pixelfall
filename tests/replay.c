@@ -128,7 +128,7 @@ static bool check_demo(Session *s, FILE *file) {
             if (!in.action)
                 continue;
             ++actions[i];
-            if (in.tool != CUT || in.action != actions[i]) {
+            if (in.op != CUT || in.action != actions[i]) {
                 fprintf(stderr, "Unexpected action %u for player %d at tick %" PRIu64 "\n",
                         in.action, i + 1, frame->tick);
                 return false;
@@ -168,14 +168,14 @@ int main(int argc, char **argv) {
         if (i == 0) {
             assert(session_input(s, 0,
                                  (Input){.radius = 1,
-                                         .tool = TOGGLE_FLIGHT,
+                                         .op = TOGGLE_FLIGHT,
                                          .action = 1,
                                          .controls = MOVE_UP | WALK_RIGHT}));
             assert(session_input(s, 2, (Input){420, SURFACE_Y + 220, POUR_OIL, 5, 1, 0}));
             assert(session_input(s, 3, (Input){420, SURFACE_Y + 220, IGNITE, 1, 1, 0}));
         }
         if (i == 40)
-            assert(session_input(s, 0, (Input){.radius = 1, .tool = TOGGLE_FLIGHT, .action = 2}));
+            assert(session_input(s, 0, (Input){.radius = 1, .op = TOGGLE_FLIGHT, .action = 2}));
         if (i % 100 == 5)
             assert(
                 session_input(s, 1, (Input){i % ROOM_W, SURFACE_Y + 127, CUT, 5, i / 100 + 1, 0}));

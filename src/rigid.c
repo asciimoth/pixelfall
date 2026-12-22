@@ -986,18 +986,40 @@ static bool release_arrows(Rigid *r) {
     return true;
 }
 
-void rigid_edit(World *w, int x, int y, Tool tool) {
+void rigid_edit(World *w, int x, int y, Operation op) {
     Rigid *r = w->rigid;
     int pos = y * ROOM_W + x;
     uint8_t *c = pixel(r, pos);
     if (!c || !*c)
         return;
-    if (tool == IGNITE)
+    if (op == IGNITE)
         ignite(w, c);
-    else if (tool == CUT || tool == ERASE) {
+    else if (op == CUT || op == ERASE) {
         int code = r->map[pos] - 1;
         damage_piece(w, r->pieces[code / PIXELS], code % PIXELS);
     }
+}
+
+// Inclusive cell bounds. The two-cell raster margin also covers rounding
+// the transform when testing unquantized forward-mapped centers for cuts.
+typedef struct {
+    int left, top, right, bottom;
+} PixelBounds;
+
+static PixelBounds pixel_bounds(const Piece *p, PixelTransform t) {
+    // Rotate only the occupied rectangle. A chip can be far from its
+    // original origin. Double the center and extents to keep half cells.
+    int cx = p->left + p->right, cy = p->top + p->bottom;
+    int width = p->right - p->left, height = p->bottom - p->top;
+    int center_x = t.ox * (2 * ROT_Q / PIXEL_Q) + t.c * cx - t.s * cy;
+    int center_y = t.oy * (2 * ROT_Q / PIXEL_Q) + t.s * cx + t.c * cy;
+    int extent_x = abs(t.c) * width + abs(t.s) * height;
+    int extent_y = abs(t.s) * width + abs(t.c) * height;
+    int left = (center_x - extent_x) / (2 * ROT_Q) - 2;
+    int top = (center_y - extent_y) / (2 * ROT_Q) - 2;
+    int right = (center_x + extent_x) / (2 * ROT_Q) + 2;
+    int bottom = (center_y + extent_y) / (2 * ROT_Q) + 2;
+    return (PixelBounds){left, top, right, bottom};
 }
 
 // Inverse sampling can miss local pixels on a rotated mask. Also test
@@ -1009,15 +1031,22 @@ void rigid_cut(World *w, int x, int y, int radius) {
         Piece *p = r->pieces[i];
         if (p->resistant)
             continue;
-        for (int j = 0; j < p->width * p->height; ++j) {
-            if (!p->mask[j])
-                continue;
-            b2Vec2 center = {(j % p->width + 0.5f) / SCALE, (j / p->width + 0.5f) / SCALE};
-            b2Pos point = b2Body_GetWorldPoint(p->body, center);
-            int dx = (int)floorf(point.x * SCALE) - x, dy = (int)floorf(point.y * SCALE) - y;
-            if (dx * dx + dy * dy <= radius * radius)
-                carve_pixel(w, p, j);
-        }
+        b2WorldTransform pose = b2Body_GetTransform(p->body);
+        PixelBounds b = pixel_bounds(p, pixel_transform(pose));
+        if (x + radius < b.left || x - radius > b.right || y + radius < b.top ||
+            y - radius > b.bottom)
+            continue;
+        for (int row = p->top; row < p->bottom; ++row)
+            for (int col = p->left; col < p->right; ++col) {
+                int j = row * p->width + col;
+                if (!p->mask[j])
+                    continue;
+                b2Vec2 center = {(col + 0.5f) / SCALE, (row + 0.5f) / SCALE};
+                b2Pos point = b2TransformWorldPoint(pose, center);
+                int dx = (int)floorf(point.x * SCALE) - x, dy = (int)floorf(point.y * SCALE) - y;
+                if (dx * dx + dy * dy <= radius * radius)
+                    carve_pixel(w, p, j);
+            }
     }
 }
 
@@ -1097,18 +1126,8 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
     Piece *p = r->pieces[index];
     bool sweep = !p->background && (pass == SWEEP || pass == FINAL_POSE);
     PixelTransform t = pixel_transform(pose);
-    // Rotate only the occupied rectangle. A chip can be far from its
-    // original origin. Double the center and extents to keep half cells.
-    int cx = p->left + p->right, cy = p->top + p->bottom;
-    int width = p->right - p->left, height = p->bottom - p->top;
-    int center_x = t.ox * (2 * ROT_Q / PIXEL_Q) + t.c * cx - t.s * cy;
-    int center_y = t.oy * (2 * ROT_Q / PIXEL_Q) + t.s * cx + t.c * cy;
-    int extent_x = abs(t.c) * width + abs(t.s) * height;
-    int extent_y = abs(t.s) * width + abs(t.c) * height;
-    int left = (center_x - extent_x) / (2 * ROT_Q) - 2;
-    int top = (center_y - extent_y) / (2 * ROT_Q) - 2;
-    int right = (center_x + extent_x) / (2 * ROT_Q) + 2;
-    int bottom = (center_y + extent_y) / (2 * ROT_Q) + 2;
+    PixelBounds bounds = pixel_bounds(p, t);
+    int left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom;
     for (int y = top < 0 ? 0 : top; y <= bottom && y < ROOM_H; ++y)
         for (int x = left < 0 ? 0 : left; x <= right && x < ROOM_W; ++x) {
             int local = local_pixel(t, p->width, p->height, x, y);
@@ -1214,7 +1233,7 @@ static bool valid_dimensions(int width, int height) {
            width * height <= PIXELS;
 }
 
-PropShape rigid_tool_shape(Input input, const PropDef *def) {
+PropShape rigid_prop_shape(Input input, const PropDef *def) {
     if (!def || !valid_dimensions(def->width, def->height))
         return (PropShape){0};
     int dx = def->width / 2, dy = def->bottom ? def->height - 1 : def->height / 2;
@@ -1379,7 +1398,7 @@ static void fill_mask(Piece *p, const Texture *mask) {
 Piece *rigid_make_prop(const PropDef *def, int x, int y, uint64_t sample, PropRect *bounds) {
     if (!bounds || !prop_parameters(def))
         return NULL;
-    PropShape shape = rigid_tool_shape((Input){.x = x, .y = y}, def);
+    PropShape shape = rigid_prop_shape((Input){.x = x, .y = y}, def);
     if (!shape.bounds.width)
         return NULL;
     const Texture *image = def->image;
@@ -1501,7 +1520,7 @@ void rigid_finish_install(World *w) {
 static bool spawn_prop(World *w, const PropDef *def, Input input, uint64_t instance) {
     if (!prop_parameters(def))
         return false;
-    PropShape shape = rigid_tool_shape(input, def);
+    PropShape shape = rigid_prop_shape(input, def);
     if (!fits(w, shape, def->mask))
         return true;
     uint64_t sample = def->random_liquid ? seed_event(w->seeds.barrel, w->tick,
@@ -1521,7 +1540,7 @@ bool rigid_spawn_prop(World *w, const PropDef *def, int x, int y, uint64_t insta
 }
 
 bool rigid_spawn(World *w, Input input) {
-    const PropDef *def = prop_tool_variant(w->textures, input.tool, input.radius);
+    const PropDef *def = prop_placement(w->textures, input.op);
     return !def || spawn_prop(w, def, input, 0);
 }
 
@@ -1864,7 +1883,7 @@ bool rigid_resume_drag(const World *w, int slot, Input *input) {
     Grip g = w->rigid->state.grips[slot];
     if (!g.id && !g.local)
         return false;
-    input->tool = DRAG;
+    input->op = DRAG;
     input->x = g.x;
     input->y = g.y;
     return true;
@@ -1902,10 +1921,10 @@ static void pull(Rigid *r, b2BodyId body, b2Vec2 local, Grip g, bool drag) {
     change->angular = b2Body_GetAngularVelocity(body) - spin;
 }
 
-static void pull_grip(Rigid *r, Grip g, Tool tool) {
+static void pull_grip(Rigid *r, Grip g, Operation op) {
     if (g.id) {
         const Piece *p = find_piece(r, g.id);
-        pull(r, p->body, local_center(p, g.local), g, tool == DRAG);
+        pull(r, p->body, local_center(p, g.local), g, op == DRAG);
     } else {
         // Apply after computing the player's motor forces so the motor
         // doesn't immediately cancel a drag or the final flick of a toss.
@@ -1943,22 +1962,22 @@ static void manipulate(World *w, const Frame *frame) {
         Grip *g = &s->grips[i];
         int player = grip_player(*g);
         if (player >= 0 && (B2_IS_NULL(s->players[i]) || B2_IS_NULL(s->players[player]) ||
-                            frame->slots[player].tool == RETURN_TO_SPAWN))
+                            frame->slots[player].op == RETURN_TO_SPAWN))
             *g = (Grip){0};
-        if ((!g->id && !g->local) || in.tool == JUMP || in.tool == TOGGLE_FLIGHT ||
-            in.tool == CUT || in.tool == DIG || in.tool == KICK)
+        if ((!g->id && !g->local) || in.op == JUMP || in.op == TOGGLE_FLIGHT || in.op == CUT ||
+            in.op == DIG || in.op == KICK)
             continue;
-        if (in.tool == DRAG || (in.tool == TOSS && (in.x != g->x || in.y != g->y))) {
+        if (in.op == DRAG || (in.op == TOSS && (in.x != g->x || in.y != g->y))) {
             g->x = in.x;
             g->y = in.y;
-            pull_grip(r, *g, in.tool);
+            pull_grip(r, *g, in.op);
         }
-        if (in.tool != DRAG)
+        if (in.op != DRAG)
             *g = (Grip){0};
     }
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
-        if (in.tool != GRAB)
+        if (in.op != GRAB)
             continue;
         int player = pick_player(w, i, in.x, in.y);
         if (player >= 0) {
@@ -1968,7 +1987,7 @@ static void manipulate(World *w, const Frame *frame) {
                 int y = b2MinInt(in.y - p->y / SUBCELL, PLAYER_H - 1);
                 int local = 1 + player * PLAYER_GRIP_PIXELS + y * PLAYER_W + x;
                 s->grips[i] = (Grip){0, local, in.x, in.y};
-                pull_grip(r, s->grips[i], in.tool);
+                pull_grip(r, s->grips[i], in.op);
             }
             continue;
         }
@@ -1979,7 +1998,7 @@ static void manipulate(World *w, const Frame *frame) {
         uint8_t cell = w->cells[sim_tile(in.x, in.y)][sim_index(in.x, in.y)];
         if (visible(p, cell) && pickable(s, p)) {
             s->grips[i] = (Grip){p->id, code % PIXELS, in.x, in.y};
-            pull_grip(r, s->grips[i], in.tool);
+            pull_grip(r, s->grips[i], in.op);
         }
     }
 }
@@ -3457,9 +3476,9 @@ static bool launch_arrows(World *w, const Frame *frame, unsigned external) {
         Input in = frame->slots[i];
         const Player *p = &w->players[i];
         if ((external & (1u << i)) || !p->spawned ||
-            (in.tool != SHOOT_ARROW && in.tool != SHOOT_FIRE_ARROW))
+            (in.op != SHOOT_ARROW && in.op != SHOOT_FIRE_ARROW))
             continue;
-        const PropDef *def = prop_projectile(w->textures, in.tool == SHOOT_FIRE_ARROW);
+        const PropDef *def = prop_projectile(w->textures, in.op == SHOOT_FIRE_ARROW);
         if (!def || !def->speed)
             continue;
         b2Pos tip = {(p->x / (float)SUBCELL + PLAYER_W / 2.f) / SCALE,

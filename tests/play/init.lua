@@ -53,14 +53,14 @@ function game.on_role(role)
             local props = game.props()
             assert(#props == 1 and props[1].x == -64 and props[1].mask:byte(2) == 5)
             assert(not props[1].ref and not props[1].instance)
-            game.input(2, {tool="kick", left=true})
+            game.input(2, {op="kick", left=true})
             event(tick)
         end
         return
     end
 
     local block = game.prop {width=6, height=6}
-    local tool = game.bind_tool("Block", block)
+    local id = game.bind_placement(64, block)
     local instance, old, saved
     function game.on_start()
         local lobby = game.lobby()
@@ -69,8 +69,8 @@ function game.on_role(role)
         assert(not pcall(game.after, 0, error) and not pcall(game.every, 1.5, error))
         assert(not pcall(game.after, 1, 0) and not pcall(game.cancel, -1))
         assert(not pcall(game.input, 0, {left=true, right=true}))
-        assert(not pcall(game.input, 0, {tool=95}))
-        assert(not pcall(game.input, 0, {tool="despawn"}))
+        assert(not pcall(game.input, 0, {op="place", prop=95}))
+        assert(not pcall(game.input, 0, {op="despawn"}))
         assert(not pcall(game.input, 0, {unknown=true}))
         assert(not pcall(game.input, 4, {}))
         assert(not pcall(game.spawn_material, "fog", 1, 1))
@@ -93,7 +93,7 @@ function game.on_role(role)
         instance = game.spawn(block, 200, 400)
         game.spawn_material("rock", 200, 400)
         game.apply_force(instance, 10, 0)
-        game.input(0, {tool="toggle_flight", right=true})
+        game.input(0, {op="toggle_flight", right=true})
         event("start")
 
         local cancelled
@@ -121,7 +121,7 @@ function game.on_role(role)
         local p = game.player(0)
         assert(game.lobby().tick == tick and #game.players() == game.lobby().count)
         if tick == "1" then
-            assert(not p.x and p.input.right and p.input.tool == "toggle_flight")
+            assert(not p.x and p.input.right and p.input.op == "toggle_flight")
         elseif tick == "2" then
             assert(game.cell(100, 400) == "rock" and game.cell(99, 400) == "air")
             assert(game.cell(0, 400) == "wood" and game.cell(1, 400) == "air")
@@ -132,19 +132,19 @@ function game.on_role(role)
             assert(piece.instance == instance and piece.vx > 0)
             old = piece.ref
             game.apply_force(piece.ref, 0, -5)
-            game.input(0, {tool=tool, x=260, y=410})
+            game.input(0, {op="place", prop=id, x=260, y=410})
         elseif tick == "3" then
             assert(not pcall(game.apply_force, old, 1, 1))
             local pieces = game.props()
             assert(#pieces == 2 and not pieces[2].instance)
             game.apply_force(pieces[2].ref, 10, 0)
-            game.input(0, {tool="water", x=170, y=430, radius=3})
+            game.input(0, {op="fill", material="water", x=170, y=430, radius=3})
         elseif tick == "4" then
             assert(game.props()[2].vx > 0)
-            game.input(0, {tool="return_to_spawn"})
+            game.input(0, {op="return_to_spawn"})
         elseif tick == "6" then
             assert(game.cell(120, 410) == "wood")
-            assert(game.player(1).input.tool == "kick" and not game.player(1).x)
+            assert(game.player(1).input.op == "kick" and not game.player(1).x)
         end
         event(tick)
         game.state(history())

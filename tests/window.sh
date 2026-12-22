@@ -13,7 +13,7 @@ cleanup() {
     kill "$pid" 2>/dev/null || true
     if [[ -n ${late:-} ]]; then
         kill "$late" 2>/dev/null || true
-        cat build/late-prop.log
+        cat "${late_log:-build/late-prop.log}"
     fi
     if [[ -n ${peer:-} ]]; then
         kill "$peer" 2>/dev/null || true
@@ -114,10 +114,10 @@ wait_for_frame "$pid" "$window" build/hover.png '
     p{634,436}.g > 0.95 && p{644,436}.g > 0.95'
 host_dy=$room_dy
 
-# Give the joining viewer only the startup script. The sky, player robe
+# Give the joining viewer only the local Lua modules. The sky, player robe
 # and all other images must come from the host.
 mkdir -p build/window-client
-cp demo/init.lua build/window-client/
+cp demo/{init,hud,controls,palette,cursors,tools}.lua build/window-client/
 "$1" build/window-client >build/join.log 2>&1 &
 peer=$!
 joined=$(demo_window "$peer" client)
@@ -307,6 +307,8 @@ xdotool mousemove --window "$joined" 368 668 click 1 mousemove --window "$joined
 wait_for_frame "$peer" "$joined" build/portrait-metrics.png '
     p{5,665}.r > 0.95 && p{5,665}.g < 0.55 &&
     p{16,137}.g > 0.9 && p{19,143}.g > 0.9 && p{378,170}.g < 0.1'
+# Click and cut inside the panel. Neither should add to the final action count.
+xdotool mousemove --window "$joined" 100 151 click 1 key space
 xdotool key F3 windowsize --sync "$joined" 896 322
 wait_for_frame "$peer" "$joined" build/wide.png '
     p{446,152}.r > 0.95 && p{446,152}.b > 0.7 && p{245,299}.r > 0.95 && p{245,299}.g < 0.55'
@@ -421,14 +423,23 @@ fi
 # then cut it while hovering. The map should still follow the player.
 log=build/scroll.log
 mkdir -p build/scroll
+cp demo/{hud,controls,palette,cursors,tools}.lua build/scroll/
 cat >build/scroll/init.lua <<'LUA'
 game.name = "Westward"
 game.seed = 57017
 game.map_generator("terrain")
-game.bind_tool("STONE COLUMN", {
-    game.prop {width=12, height=8, material="rock", anchor="bottom"},
-    game.prop {width=24, height=16, material="rock", anchor="bottom"},
-}, {background=true, color=0x131933})
+game.margins(20, 28)
+local tools = require("tools")
+for i = #tools, 1, -1 do
+    if tools[i].first then table.remove(tools, i) end
+end
+tools[#tools + 1] = {name="STONE COLUMN", first=200, count=2,
+                     background=true, bottom=true, color=0x131933}
+for i=1,2 do
+    local p = game.prop {width=12*i, height=8*i, material="rock", anchor="bottom"}
+    game.bind_placement(199+i, p, true)
+end
+require("hud")
 LUA
 cat >build/scroll/terrain.lua <<'LUA'
 -- Keep the suit at its spawn point until flight starts.
@@ -576,3 +587,48 @@ grep -Eq " INFO $result stream rx=[1-9]" "$peer_log"
 if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log" build/slow-join.log "$peer_log"; then
     exit 1
 fi
+
+# A game without tools chooses which cursors to draw on a joining client.
+# Escape changes the visibility policy and Z quits. The two headless members
+# publish fixed targets, one on the viewer's team and one on another team.
+log=build/cursor-host.log
+peer_log=build/cursor-window.log
+late_log=build/cursor-third.log
+"$1" tests/ui --headless --host "$PIXELFALL_PORT" >"$log" 2>&1 &
+pid=$!
+for _ in {1..100}; do
+    if grep -q 'Listening on UDP' "$log"; then break; fi
+    sleep 0.02
+done
+"$1" tests/ui --join 127.0.0.1 "$PIXELFALL_PORT" >"$peer_log" 2>&1 &
+peer=$!
+window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Cursor test$')
+xdotool windowfocus "$window"
+wait_for_frame "$peer" "$window" build/cursor-ready.png 'p{200,200}.g == 1 && p{280,200}.g == 1'
+"$1" tests/ui --headless --join 127.0.0.1 "$PIXELFALL_PORT" >"$late_log" 2>&1 &
+late=$!
+wait_for_frame "$peer" "$window" build/cursor-all.png '
+    p{200,200}.g == 1 && p{280,200}.g == 1 && p{360,200}.g == 1 &&
+    p{60,60}.r == 1 && p{60,50}.g == 1 && p{66,68}.g == 1 && p{60,52}.g == 0 &&
+    p{444,560}.b == 1 && p{300,416}.b == 1'
+test "$(magick build/cursor-all.png -crop 520x704+760+20 -format '%[max]' info:)" = 0
+xdotool key Escape
+wait_for_frame "$peer" "$window" build/cursor-team.png '
+    p{200,200}.g == 1 && p{280,200}.g == 1 && p{360,200}.g == 0'
+xdotool key p
+wait_for_frame "$peer" "$window" build/cursor-personal.png '
+    p{200,200}.g == 0 && p{280,200}.g == 1 && p{360,200}.g == 0'
+xdotool key h
+wait_for_frame "$peer" "$window" build/cursor-hidden.png 'p{280,200}.g == 0 && p{20,20}.r == 1'
+xdotool key Right mousemove --window "$window" 440 288
+wait_for_frame "$peer" "$window" build/cursor-manual.png 'p{320,200}.g == 1'
+xdotool click 1
+wait_for_frame "$peer" "$window" build/cursor-follow.png 'p{320,200}.g == 0 && p{440,176}.g == 1'
+xdotool key z
+wait "$peer"
+peer=
+test "$(grep -c 'Received final key' "$log")" = 1
+kill -INT "$pid"
+wait "$pid"
+wait "$late"
+late=

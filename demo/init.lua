@@ -1,5 +1,7 @@
 game.name = "Pixelfall"
 game.seed = 57017
+game.margins(20, 28)
+require("hud")
 
 game.log("info", "Loaded")
 
@@ -26,7 +28,7 @@ function game.on_world(seed)
     {306, spawn_y}, {334, spawn_y}, {320, spawn_y}, {292, spawn_y}, {348, spawn_y},
   }, {0, 0, 832, 896}, {192, layout.surface, 448, 192})
   local props = require("props")
-  require("tools")(props)
+  require("tools").bind(props)
 
   local exports = {
     house = "house",

@@ -1,4 +1,6 @@
 #include "view.h"
+#include "game_input.h"
+#include "game_play.h"
 #include "log.h"
 #include "minimap.h"
 #include "motion.h"
@@ -9,43 +11,18 @@
 #include <SDL3/SDL.h>
 #include <vulkan/vulkan.h>
 #include <inttypes.h>
+#include <lauxlib.h>
 #include <stdlib.h>
 
 enum {
-    TOP = HUD_TOP,
     UNDERGROUND = SURFACE_Y + STATION_H,
     SKY_TOP = SURFACE_Y / 2,
-    NAV_SPACE = 118,
-    SHORTCUTS = 9,
-    NAV_W = 20,
-    NAV_H = 12,
     MAP_PAD = 4,
     MARKER_STEP = 6, // Five pixels of suit color and a one-pixel separator.
-    MAP_TOP = TOP + 6,
     ARROW_EMBERS = 4096,
     ARROW_EMBER_MAX_MS = 220
 };
 static const uint32_t players[] = {0x72ffdf, 0xff83c5, 0xffed71, 0xa7a3ff, 0xff995b};
-typedef struct {
-    Tool action;
-    const char *label;
-    uint32_t color;
-} PaletteItem;
-
-static const PaletteItem defaults[] = {
-    {POUR_SAND, "SAND", 0xffcc72},  {POUR_WATER, "WATER", 0x61d4ff},
-    {BUILD_ROCK, "ROCK", 0xc0cce0}, {BUILD_WOOD, "WOOD", 0xeea16a},
-    {IGNITE, "FIRE", 0xff8264},     {POUR_OIL, "OIL", 0xd6cf69},
-    {GRAB, "GRAB", 0x7ce7d6},       {SPRAY, "SPRAY", 0xff83c5},
-    {PAINT, "PAINT", BRUSH_RGB},    {POUR_BLOOD, "BLOOD", 0xf34a61},
-};
-enum { TOOL_CAPACITY = SDL_arraysize(defaults) + TOOL_LAST_CUSTOM - TOOL_FIRST_CUSTOM + 1 };
-
-typedef struct {
-    SDL_FRect bounds;
-    size_t page;
-} ToolButton;
-
 typedef struct {
     int64_t x, y;
     uint64_t born;
@@ -69,19 +46,13 @@ struct View {
     const TextureCatalog *textures;
     TextureSet *wanted;
     Viewport requested, size; // Desired crop and the one available for presentation.
-    int bar_top, palette_width;
-    SDL_FRect previous_page, next_page, minimap_panel;
+    Game *game;
+    SDL_Keymod mods;
     // Rounding the height to whole cells costs at most half a row.
     uint32_t image[VIEW_AREA + VIEW_MAX_W / 2], sky_tint[SKY_H];
     uint32_t *pixels[VIEW_MAX_H];
     StreamManifest manifest;
     bool received_manifest;
-    PaletteItem palette[TOOL_CAPACITY];
-    size_t tool_count;
-    ToolButton tool_buttons[TOOL_CAPACITY];
-    size_t page_starts[TOOL_CAPACITY + 1]; // Includes the final exclusive end.
-    size_t tool, page, page_count;
-    int button;
     Origin origin; // Signed world coordinates of local cell (0, 0).
     Camera camera; // Origin of the last presented frame.
     Motion motion;
@@ -92,106 +63,12 @@ struct View {
     SkyRow sky_rows[VIEW_MAX_H];
     const uint8_t *sky_tiles[SKY_TILES];
     SDL_FPoint pointer;
-    Tool held_tool;
-    bool paint_moved;
-    bool stats, hide_map, map_visible, in_room, shift, ctrl;
+    // Refresh hit tests once after presentation, or when controls change
+    // between frames. Network polling can run much faster than drawing.
+    bool refreshed, editable, flying;
+    int slot;
+    unsigned pending;
 };
-
-// The action key is stable across the host and clients even for sparse
-// bindings. Keyboard cycling and paging use the compact display order.
-static void build_palette(View *v) {
-    v->tool_count = 0;
-    // Positions are one-based. Ties follow the host's numeric tool keys.
-    size_t builtin = 0;
-    bool placed[TOOL_LAST_CUSTOM + 1] = {0};
-    for (size_t position = 1; position <= TOOL_CAPACITY; ++position) {
-        int chosen = 0;
-        for (int key = TOOL_FIRST_CUSTOM; key <= TOOL_LAST_CUSTOM; ++key) {
-            const StreamTool *tool = &v->manifest.tools[key];
-            if (!tool->count || placed[key])
-                continue;
-            if (builtin < SDL_arraysize(defaults) && (!tool->position || tool->position > position))
-                continue;
-            if (!chosen ||
-                (tool->position && (!v->manifest.tools[chosen].position ||
-                                    tool->position < v->manifest.tools[chosen].position)))
-                chosen = key;
-        }
-        if (chosen) {
-            const StreamTool *tool = &v->manifest.tools[chosen];
-            v->palette[v->tool_count++] = (PaletteItem){chosen, tool->label, tool->color};
-            placed[chosen] = true;
-        } else if (builtin < SDL_arraysize(defaults))
-            v->palette[v->tool_count++] = defaults[builtin++];
-        else
-            break;
-    }
-}
-
-static const char *tool_label(const View *v, size_t index, bool shift) {
-    const PaletteItem *item = &v->palette[index];
-    int alternate = v->manifest.tools[item->action].alternate;
-    return shift && alternate ? v->manifest.tools[alternate].label : item->label;
-}
-
-static void layout_hud(View *v) {
-    v->bar_top = TOP + v->size.height;
-    v->palette_width = v->size.width - NAV_SPACE;
-    v->previous_page = (SDL_FRect){v->palette_width + 2, v->bar_top + 3, NAV_W, NAV_H};
-    v->next_page = (SDL_FRect){v->size.width - NAV_W - 6, v->bar_top + 3, NAV_W, NAV_H};
-    v->minimap_panel = (SDL_FRect){v->size.width - MAP_W - 2 * MAP_PAD - 6, MAP_TOP,
-                                   MAP_W + 2 * MAP_PAD, MAP_H + 2 * MAP_PAD};
-    int left = 0;
-    size_t page = 0;
-    v->page_starts[page] = 0;
-    for (size_t i = 0; i < v->tool_count; ++i) {
-        // Reserve both labels so Shift never moves the buttons.
-        size_t length = SDL_strlen(v->palette[i].label);
-        length = SDL_max(length, SDL_strlen(tool_label(v, i, true)));
-        if (i < SHORTCUTS)
-            length += 2;
-        int width = (int)length * 8 + 10;
-        if (left + width > v->palette_width) {
-            v->page_starts[++page] = i;
-            left = 0;
-        }
-        v->tool_buttons[i] = (ToolButton){{left + 1, v->bar_top + 4, width - 2, 20}, page};
-        left += width;
-    }
-    v->page_count = page + 1;
-    v->page = v->tool_buttons[v->tool].page;
-    v->page_starts[v->page_count] = v->tool_count;
-}
-
-static void turn_page(View *v, bool forward) {
-    if (forward) {
-        if (v->page + 1 < v->page_count)
-            ++v->page;
-    } else if (v->page > 0) {
-        --v->page;
-    }
-}
-
-static void select_tool(View *v, size_t tool) {
-    v->tool = tool;
-    v->page = v->tool_buttons[tool].page;
-    if (v->button == SDL_BUTTON_LEFT && v->held_tool != DRAG)
-        v->button = 0;
-}
-
-static void palette_click(View *v) {
-    size_t end = v->page_starts[v->page + 1];
-    for (size_t i = v->page_starts[v->page]; i < end; ++i) {
-        if (SDL_PointInRectFloat(&v->pointer, &v->tool_buttons[i].bounds)) {
-            select_tool(v, i);
-            return;
-        }
-    }
-    if (SDL_PointInRectFloat(&v->pointer, &v->previous_page))
-        turn_page(v, false);
-    else if (SDL_PointInRectFloat(&v->pointer, &v->next_page))
-        turn_page(v, true);
-}
 
 static uint32_t blend(uint32_t a, uint32_t b, int n, int d) {
     uint32_t c = 0;
@@ -266,37 +143,37 @@ int view_width(const View *v) {
     return v->requested.width;
 }
 
+static bool refresh_pointer(View *v) {
+    float x, y;
+    SDL_GetMouseState(&x, &y);
+    return SDL_RenderCoordinatesFromWindow(v->renderer, x, y, &v->pointer.x, &v->pointer.y);
+}
+
 static bool resize(View *v, Viewport size) {
     if (size.width == v->size.width)
         return true;
-    if (!SDL_SetRenderLogicalPresentation(v->renderer, size.width, TOP + size.height + HUD_BOTTOM,
+    if (!SDL_SetRenderLogicalPresentation(v->renderer, size.width,
+                                          v->game->top + size.height + v->game->bottom,
                                           SDL_LOGICAL_PRESENTATION_LETTERBOX))
         return false;
     v->size = size;
     for (int y = 0; y < size.height; ++y)
         v->pixels[y] = v->image + y * size.width;
-    layout_hud(v);
-    // A confirmed stream resize can arrive well after the SDL window event.
-    if (SDL_GetMouseFocus() == v->window) {
-        float x, y;
-        SDL_GetMouseState(&x, &y);
-        if (!SDL_RenderCoordinatesFromWindow(v->renderer, x, y, &v->pointer.x, &v->pointer.y))
-            return false;
-    }
-    return true;
+    // A stream resize is applied only once the new crop is available.
+    return SDL_GetMouseFocus() != v->window || refresh_pointer(v);
 }
 
-View *view_open(const char *title, const TextureCatalog *textures, TextureSet *wanted) {
+View *view_open(Game *game) {
     View *v = calloc(1, sizeof *v);
     if (!v)
         return NULL;
-    v->textures = textures;
-    v->wanted = wanted;
-    stream_manifest(&v->manifest, textures);
-    build_palette(v);
+    v->game = game;
+    v->textures = game->textures;
+    v->wanted = game->role == GAME_CLIENT ? &game->wanted : NULL;
+    stream_manifest(&v->manifest, v->textures);
     if (!SDL_Init(SDL_INIT_VIDEO))
         goto fail;
-    v->window = SDL_CreateWindow(title, VIEW_W * 2, (TOP + VIEW_H + HUD_BOTTOM) * 2,
+    v->window = SDL_CreateWindow(game->title, VIEW_W * 2, (game->top + VIEW_H + game->bottom) * 2,
                                  SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
     if (!v->window)
         goto fail;
@@ -326,7 +203,7 @@ View *view_open(const char *title, const TextureCatalog *textures, TextureSet *w
         goto fail;
     v->camera.top = SURFACE_Y;
     v->pointer = (SDL_FPoint){-1, -1};
-    v->requested = motion_viewport(width, height);
+    v->requested = motion_viewport(width, height, game->top + game->bottom);
     if (!resize(v, v->requested))
         goto fail;
     for (int row = 0; row < SKY_H; ++row)
@@ -361,251 +238,107 @@ static bool in_view(const View *v, int x, int y) {
     return x >= 0 && x < v->size.width && y >= 0 && y < v->size.height;
 }
 
-static bool dragging(const View *v) {
-    return v->button && v->held_tool == DRAG;
+static bool event(View *v, GameLocal *local, GameEvent e, bool *quit) {
+    e.shift = v->mods & SDL_KMOD_SHIFT;
+    e.ctrl = v->mods & SDL_KMOD_CTRL;
+    e.alt = v->mods & SDL_KMOD_ALT;
+    e.gui = v->mods & SDL_KMOD_GUI;
+    e.x = v->pointer.x;
+    e.y = v->pointer.y;
+    e.camera = v->camera;
+    e.origin = v->origin;
+    e.size = v->size;
+    return game_local_event(local, &e, quit);
 }
 
-static bool pointer_target(const View *v, Input *in) {
-    float x = v->pointer.x, y = v->pointer.y;
-    float world_x = v->camera.left + x, world_y = v->camera.top + (y - TOP);
-    bool in_room = x >= 0 && x < v->size.width && y >= TOP && y < v->bar_top && world_x >= 0 &&
-                   world_x < ROOM_W && world_y >= 0 && world_y < ROOM_H &&
-                   !(v->map_visible && SDL_PointInRectFloat(&v->pointer, &v->minimap_panel));
-    if (in_room || dragging(v)) {
-        in->x = v->origin.x + (int)SDL_clamp(world_x, 0, ROOM_W - 1);
-        in->y = v->origin.y + (int)SDL_clamp(world_y, 0, ROOM_H - 1);
+bool view_poll(View *v, GameLocal local, bool *quit) {
+    // A stream can arrive while the connecting screen is still visible.
+    // Wait for a displayed camera before accepting edits from window events.
+    // Sampling runs independently and can spawn the player on the first tick.
+    if (!v->motion.ready)
+        local.press = NULL;
+    bool editable = local.press != NULL;
+    if (*quit || !v->refreshed || v->slot != local.slot || v->editable != editable ||
+        v->pending != local.pending || v->flying != local.flying) {
+        v->refreshed = true;
+        v->slot = local.slot;
+        v->editable = editable;
+        v->pending = local.pending;
+        v->flying = local.flying;
+        if (!event(v, &local, (GameEvent){.kind = *quit ? "shutdown" : "refresh"}, quit))
+            return false;
     }
-    return in_room;
-}
-
-static void aim(View *v, Input *in, float x, float y) {
-    v->pointer = (SDL_FPoint){x, y};
-    Input previous = *in;
-    v->in_room = pointer_target(v, in);
-    if (v->in_room && v->button == SDL_BUTTON_LEFT && v->held_tool == PAINT &&
-        (in->x != previous.x || in->y != previous.y))
-        v->paint_moved = true;
-}
-
-// A fast drag may finish between held samples. Even on cancellation, queue
-// the last point inside the room before another event can move the cursor.
-static bool finish_paint(View *v, Input in, Stamp stamp, void *context) {
-    if (!v->paint_moved)
-        return true;
-    v->paint_moved = false;
-    in.tool = PAINT_END;
-    in.controls = v->in_room ? 0 : HIDE_CURSOR;
-    return stamp(context, in);
-}
-
-static bool stop_outside(View *v, Input in, Stamp stamp, void *context) {
-    if (v->in_room || !v->button || dragging(v))
-        return true;
-    v->button = 0;
-    return finish_paint(v, in, stamp, context);
-}
-
-static Tool selected(const View *v) {
-    Tool tool = v->palette[v->tool].action;
-    int alternate = v->manifest.tools[tool].alternate;
-    return v->shift && alternate ? (Tool)alternate : tool;
-}
-
-bool view_holding(const View *v) {
-    return v->button != 0;
-}
-
-bool view_poll(View *v, Input *held, Stamp stamp, void *context, bool *quit) {
-    // A release can arrive while edits are suspended for a checkpoint.
-    // Require a fresh press before resuming a brush or drag.
-    if (!stamp) {
-        v->button = 0;
-        v->paint_moved = false;
-    }
-    // A stationary pointer also moves through the world while scrolling.
-    // Stamps queued by earlier polls already have their world coordinates.
-    aim(v, held, v->pointer.x, v->pointer.y);
-    if (!stop_outside(v, *held, stamp, context))
-        return false;
     SDL_Event e;
     while (!*quit && SDL_PollEvent(&e)) {
-        if (e.type == SDL_EVENT_QUIT ||
-            (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE)) {
-            *quit = true;
-            break;
-        }
-        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F3)
-            v->stats = !v->stats;
-        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_M)
-            v->hide_map = !v->hide_map;
-        if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && e.window.data1 > 0 &&
-            e.window.data2 > 0)
-            v->requested = motion_viewport(e.window.data1, e.window.data2);
-        // Resizing or re-entering the window can move a cell beneath a stationary
-        // pointer. Refresh the target before processing the next Space press.
-        if ((e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
-             e.type == SDL_EVENT_WINDOW_MOUSE_ENTER || e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) &&
-            SDL_GetMouseFocus() == v->window) {
-            float x, y;
-            SDL_GetMouseState(&x, &y);
-            if (!SDL_RenderCoordinatesFromWindow(v->renderer, x, y, &x, &y))
-                goto fail;
-            aim(v, held, x, y);
-        }
+        GameEvent input = {0};
         if ((e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
              e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_MOUSE_WHEEL) &&
             !SDL_ConvertEventToRenderCoordinates(v->renderer, &e))
             goto fail;
-        if (e.type == SDL_EVENT_MOUSE_MOTION)
-            aim(v, held, e.motion.x, e.motion.y);
-        if (e.type == SDL_EVENT_MOUSE_WHEEL)
-            aim(v, held, e.wheel.mouse_x, e.wheel.mouse_y);
-        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP)
-            aim(v, held, e.button.x, e.button.y);
-        // SDL's automatic mouse capture delivers motion and release outside the window.
-        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST ||
-            (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE && !dragging(v))) {
-            v->in_room = false;
+        switch (e.type) {
+        case SDL_EVENT_QUIT:
+            input.kind = "shutdown";
+            *quit = true;
+            break;
+        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_KEY_UP:
+            input.kind = e.key.down ? "key_down" : "key_up";
+            input.code = e.key.scancode;
+            input.key = SDL_GetScancodeName(e.key.scancode);
+            input.symbol = SDL_GetKeyName(e.key.key);
+            input.repeated = e.key.repeat;
+            v->mods = e.key.mod;
+            break;
+        case SDL_EVENT_MOUSE_MOTION:
+            input.kind = "motion";
+            input.dx = e.motion.xrel;
+            input.dy = e.motion.yrel;
+            v->pointer = (SDL_FPoint){e.motion.x, e.motion.y};
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            input.kind = e.button.down ? "button_down" : "button_up";
+            input.button = e.button.button;
+            input.clicks = e.button.clicks;
+            v->pointer = (SDL_FPoint){e.button.x, e.button.y};
+            break;
+        case SDL_EVENT_MOUSE_WHEEL: {
+            input.kind = "wheel";
+            int sign = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1;
+            input.dx = sign * e.wheel.x;
+            input.dy = sign * e.wheel.y;
+            v->pointer = (SDL_FPoint){e.wheel.mouse_x, e.wheel.mouse_y};
+            break;
+        }
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        case SDL_EVENT_WINDOW_MOUSE_ENTER:
+        case SDL_EVENT_WINDOW_FOCUS_GAINED:
+            if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+                input.kind = "resize";
+                if (e.window.data1 > 0 && e.window.data2 > 0)
+                    v->requested = motion_viewport(e.window.data1, e.window.data2,
+                                                   v->game->top + v->game->bottom);
+            } else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+                input.kind = "focus";
+                v->mods = SDL_GetModState();
+            } else
+                input.kind = "enter";
+            if (SDL_GetMouseFocus() == v->window && !refresh_pointer(v))
+                goto fail;
+            break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+            input.kind = e.type == SDL_EVENT_WINDOW_FOCUS_LOST ? "blur" : "leave";
+            if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+                v->mods = 0;
             v->pointer = (SDL_FPoint){-1, -1};
-        }
-        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
-            v->button = 0;
-            if (!finish_paint(v, *held, stamp, context))
-                return false;
-        }
-        if (!stop_outside(v, *held, stamp, context))
-            return false;
-        if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP ||
-            e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
-            SDL_Keymod mods =
-                e.type == SDL_EVENT_WINDOW_FOCUS_GAINED ? SDL_GetModState() : e.key.mod;
-            v->shift = (mods & SDL_KMOD_SHIFT) != 0;
-            v->ctrl = (mods & SDL_KMOD_CTRL) != 0;
-        }
-        if (!stamp)
+            break;
+        default:
             continue;
-        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
-            SDL_Keycode key = e.key.key;
-            bool shortcut = key >= SDLK_1 && key - SDLK_1 < SHORTCUTS;
-            if ((shortcut || e.key.scancode == SDL_SCANCODE_TAB) &&
-                !finish_paint(v, *held, stamp, context))
-                return false;
-            if (shortcut) {
-                select_tool(v, key - SDLK_1);
-                continue;
-            }
-            if (e.key.scancode == SDL_SCANCODE_TAB) {
-                size_t next = v->shift ? (v->tool == 0 ? v->tool_count - 1 : v->tool - 1)
-                                       : (v->tool + 1) % v->tool_count;
-                select_tool(v, next);
-                continue;
-            }
-            // Keep one physical layout for both held movement and actions.
-            Input action = *held;
-            switch (e.key.scancode) {
-            case SDL_SCANCODE_SPACE:
-                if (!v->in_room)
-                    continue;
-                action.tool = CUT;
-                break;
-            case SDL_SCANCODE_W:
-                action.tool = JUMP;
-                break;
-            case SDL_SCANCODE_E:
-                action.tool = DIG;
-                break;
-            case SDL_SCANCODE_Q:
-                action.tool = KICK;
-                break;
-            case SDL_SCANCODE_G:
-                if (!v->in_room)
-                    continue;
-                action.tool = v->shift ? SHOOT_FIRE_ARROW : SHOOT_ARROW;
-                break;
-            case SDL_SCANCODE_F:
-                action.tool = TOGGLE_FLIGHT;
-                break;
-            case SDL_SCANCODE_R:
-                action.tool = RETURN_TO_SPAWN;
-                break;
-            default:
-                continue;
-            }
-            action.controls = v->in_room ? 0 : HIDE_CURSOR;
-            if (!stamp(context, action))
-                return false;
         }
-        if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y != 0) {
-            if (v->pointer.x >= 0 && v->pointer.x < v->size.width && v->pointer.y >= v->bar_top &&
-                v->pointer.y < (v->bar_top + HUD_BOTTOM))
-                turn_page(v, e.wheel.y < 0);
-            else {
-                Tool tool = v->button == SDL_BUTTON_RIGHT ? ERASE : selected(v);
-                int variants = v->manifest.tools[tool].count;
-                // Start from the displayed variant, even if another brush
-                // left the shared radius above this tool's largest size.
-                if (tool != SPRAY && variants != 1) {
-                    int limit = variants ? variants : MAX_RADIUS;
-                    if (e.wheel.y < 0)
-                        held->radius = SDL_max(1, SDL_min(held->radius, limit) - 1);
-                    else if (held->radius < limit)
-                        ++held->radius;
-                }
-            }
-        }
-        if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == v->button) {
-            if (!finish_paint(v, *held, stamp, context))
-                return false;
-            if (dragging(v)) {
-                Input release = *held;
-                release.tool = TOSS;
-                release.controls = v->in_room ? 0 : HIDE_CURSOR;
-                if (!stamp(context, release))
-                    return false;
-            }
-            v->button = 0;
-        }
-        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !dragging(v)) {
-            if (!v->in_room) {
-                if (e.button.button == SDL_BUTTON_LEFT)
-                    palette_click(v);
-                continue;
-            }
-            if (e.button.button != SDL_BUTTON_LEFT && e.button.button != SDL_BUTTON_RIGHT &&
-                e.button.button != SDL_BUTTON_MIDDLE)
-                continue;
-            if (!finish_paint(v, *held, stamp, context))
-                return false;
-            v->button = e.button.button;
-            Input tap = *held;
-            tap.tool = v->button == SDL_BUTTON_RIGHT    ? ERASE
-                       : v->button == SDL_BUTTON_MIDDLE ? GRAB
-                                                        : selected(v);
-            tap.controls = v->ctrl && frame_places_prop(tap.tool) &&
-                                   v->manifest.tools[tap.tool].allow_background
-                               ? BACKGROUND_PROP
-                               : 0;
-            bool single = frame_places_prop(tap.tool) || tap.tool == SPRAY;
-            v->held_tool = tap.tool == GRAB ? DRAG : single ? IDLE : tap.tool;
-            if (!stamp(context, tap))
-                return false;
-        }
-    }
-    if (*quit) {
-        if (!finish_paint(v, *held, stamp, context))
+        if (!event(v, &local, input, quit))
             return false;
-        v->button = 0;
     }
-    const bool *keys = SDL_GetKeyboardState(NULL);
-    held->controls = v->in_room ? 0 : HIDE_CURSOR;
-    if (stamp && keys[SDL_SCANCODE_A] != keys[SDL_SCANCODE_D])
-        held->controls |= keys[SDL_SCANCODE_A] ? WALK_LEFT : WALK_RIGHT;
-    if (stamp && keys[SDL_SCANCODE_W] != keys[SDL_SCANCODE_S])
-        held->controls |= keys[SDL_SCANCODE_W] ? MOVE_UP : MOVE_DOWN;
-    held->tool = v->button ? v->held_tool : IDLE;
-    bool brush = stamp && v->in_room;
-    if (brush == SDL_CursorVisible() && !(brush ? SDL_HideCursor() : SDL_ShowCursor()))
-        goto fail;
     return true;
 fail:
     log_write(LOG_ERROR, "Pointer update failed: %s", SDL_GetError());
@@ -653,22 +386,55 @@ static inline const StreamTile *live_tile(const StreamView *view, int x, int y) 
     return &view->tiles[stream_index(x / TILE, y / TILE)];
 }
 
-static inline Pixel sample(const Picture *s, int x, int y) {
-    int index = sim_index(x, y);
+// Resolve the tile and its masks once per visible row. Uniform stream
+// tiles have no texel page. A missing live tile still samples as rock.
+typedef struct {
+    const uint8_t *cells;
+    const Texel *texels;
+    Texel uniform;
+    uint64_t pickable, airborne, foreground, background;
+} PixelRow;
+
+static inline PixelRow pixel_row(const Picture *s, int x, int y) {
+    int row = y % TILE, start = row * TILE;
     if (s->local) {
         const StreamTile *t = live_tile(s->local, x, y);
         if (!t)
-            return (Pixel){.material = ROCK};
-        uint64_t bit = UINT64_C(1) << (x % TILE);
-        int row = y % TILE;
-        return (Pixel){stream_texel(t, index), t->cells[index],          t->pickable[row] & bit,
-                       t->airborne[row] & bit, t->foreground[row] & bit, t->background[row] & bit};
+            return (PixelRow){0};
+        return (PixelRow){t->cells + start,
+                          t->art <= LOADING_INK ? NULL : t->texels + start,
+                          t->art,
+                          t->pickable[row],
+                          t->airborne[row],
+                          t->foreground[row],
+                          t->background[row]};
     }
     const RigidOverlay *o = &s->full->overlay;
-    int t = sim_tile(x, y);
-    return (Pixel){art_read(&o->texel, t)[index],     s->full->cells[t][index],
-                   rigid_marked(o->pickable, x, y),   rigid_marked(o->airborne, x, y),
-                   rigid_marked(o->foreground, x, y), rigid_marked(o->background, x, y)};
+    int t = sim_tile(x, y), mask = t * TILE + row;
+    return (PixelRow){s->full->cells[t] + start,
+                      art_read(&o->texel, t) + start,
+                      0,
+                      o->pickable[mask],
+                      o->airborne[mask],
+                      o->foreground[mask],
+                      o->background[mask]};
+}
+
+static inline Pixel row_pixel(const PixelRow *row, int i) {
+    if (!row->cells)
+        return (Pixel){.material = ROCK};
+    uint64_t bit = UINT64_C(1) << i;
+    return (Pixel){row->texels ? row->texels[i] : row->uniform,
+                   row->cells[i],
+                   row->pickable & bit,
+                   row->airborne & bit,
+                   row->foreground & bit,
+                   row->background & bit};
+}
+
+static inline Pixel sample(const Picture *s, int x, int y) {
+    PixelRow row = pixel_row(s, x, y);
+    return row_pixel(&row, x % TILE);
 }
 
 // Neighbor shading only needs the material. Skip the art and four hit masks.
@@ -867,7 +633,8 @@ static void color(SDL_Renderer *r, uint32_t rgb) {
 
 // Mark the cells that prevent placement, leaving open space and the inside
 // of a hull visible. Airborne drops only decorate the displayed grid.
-static bool placement_blocked(View *v, const Picture *s, PropShape shape, const Texture *mask) {
+static bool placement_blocked(View *v, const Picture *s, PropShape shape, const Texture *mask,
+                              uint32_t first, uint32_t second) {
     PropRect b = shape.bounds;
     if (b.x < 0 || b.y < 0 || b.x + b.width > ROOM_W || b.y + b.height > ROOM_H)
         return true;
@@ -884,7 +651,7 @@ static bool placement_blocked(View *v, const Picture *s, PropShape shape, const 
             blocked = true;
             if (!in_view(v, x - v->camera.left, y - v->camera.top))
                 continue;
-            uint32_t stripe = (x + y) % 4 < 2 ? 0xff8264 : 0x742f46;
+            uint32_t stripe = (x + y) % 4 < 2 ? first : second;
             v->pixels[y - v->camera.top][x - v->camera.left] =
                 blend(v->pixels[y - v->camera.top][x - v->camera.left], stripe, 3, 4);
         }
@@ -893,7 +660,7 @@ static bool placement_blocked(View *v, const Picture *s, PropShape shape, const 
 
 // Show only the ink that would land on the displayed surfaces.
 static void paint_preview(View *v, const Picture *s, Input in) {
-    bool spray = in.tool == SPRAY;
+    bool spray = in.op == SPRAY;
     const Texture *stencil =
         spray ? stream_texture(v->textures, v->wanted, v->manifest.bindings[TEXTURE_SPRAY]) : NULL;
     if (spray && !stencil)
@@ -920,10 +687,11 @@ static void paint_preview(View *v, const Picture *s, Input in) {
         }
 }
 
-static void preview(SDL_Renderer *r, PropShape shape, const Texture *mask, uint32_t outline) {
+static void preview(SDL_Renderer *r, PropShape shape, const Texture *mask, uint32_t outline,
+                    uint32_t shadow) {
     PropRect b = shape.bounds;
     for (int d = 1; d >= 0; --d) {
-        color(r, d ? 0x111827 : outline);
+        color(r, d ? shadow : outline);
         if (mask) {
             for (int y = 0; y < b.height; ++y)
                 for (int x = 0; x < b.width; ++x) {
@@ -936,54 +704,12 @@ static void preview(SDL_Renderer *r, PropShape shape, const Texture *mask, uint3
                         rigid_footprint(shape, mask, x, y + 1))
                         continue;
                     SDL_RenderFillRect(
-                        r, &(SDL_FRect){b.x + x - d, TOP + b.y + y - d, 1 + 2 * d, 1 + 2 * d});
+                        r, &(SDL_FRect){b.x + x - d, b.y + y - d, 1 + 2 * d, 1 + 2 * d});
                 }
             continue;
         }
-        SDL_RenderRect(r, &(SDL_FRect){b.x - d, TOP + b.y - d, b.width + 2 * d, b.height + 2 * d});
+        SDL_RenderRect(r, &(SDL_FRect){b.x - d, b.y - d, b.width + 2 * d, b.height + 2 * d});
     }
-}
-
-static void cursor(const View *v, Input in, int slot, bool automated) {
-    SDL_Renderer *r = v->renderer;
-    Camera camera = v->camera;
-    int radius = in.tool == CUT ? MAX_RADIUS : in.radius;
-    if (in.tool == SPRAY)
-        radius = v->manifest.presentation.spray_w / 2 + 2;
-    if (in.tool == GRAB || in.tool == DRAG || in.tool == TOSS)
-        radius = 3;
-    if (!radius || (in.controls & HIDE_CURSOR))
-        return;
-    int x = in.x - camera.left, y = in.y - camera.top + TOP;
-    if (x < 0 || x >= v->size.width || y < TOP || y >= v->bar_top)
-        return;
-    for (int border = 1; border >= 0; --border) {
-        color(r, border ? 0x111827 : players[slot]);
-        int d = radius + border;
-        int b = d;
-        for (int a = 0; a <= b; ++a) {
-            while (a * a + b * b > d * d)
-                --b;
-            for (int i = -1; i <= 1; i += 2)
-                for (int j = -1; j <= 1; j += 2) {
-                    SDL_RenderPoint(r, x + i * a, y + j * b);
-                    SDL_RenderPoint(r, x + i * b, y + j * a);
-                }
-        }
-    }
-    char label[5] = "AUTO";
-    if (!automated)
-        SDL_snprintf(label, sizeof label, "P%d", slot + 1);
-    int width = automated ? 32 : 16;
-    int left = x + radius + 3, top = y - radius - 9;
-    if (left + width >= v->size.width)
-        left = x - radius - width - 2;
-    if (top < TOP)
-        top = y + radius + 2;
-    color(r, 0x111827);
-    SDL_RenderDebugText(r, left + 1, top + 1, label);
-    color(r, players[slot]);
-    SDL_RenderDebugText(r, left, top, label);
 }
 
 // The wand sits in the front hand. Tuck it away when another player's
@@ -1048,22 +774,9 @@ static void avatar(const View *view, const Picture *s, int slot, bool local, Ava
                    uint32_t outline) {
     SDL_Renderer *r = view->renderer;
     const Player *p = &s->players[slot];
-    int x = pose.x, y = pose.y + TOP;
+    int x = pose.x, y = pose.y + view->game->top;
     uint64_t tick = s->frame.tick;
     uint32_t suit = p->burning ? 0xff693b : players[slot];
-
-    // Keep the local marker on screen even when hovering at the ceiling.
-    if (local) {
-        int clearance = p->burning ? 12 : 6;
-        int side = y < TOP + clearance + 2 ? 1 : -1;
-        int tip = side > 0 ? y + PLAYER_H + 5 : y - clearance;
-        color(r, 0x10162c);
-        for (int i = 0; i < 3; ++i)
-            SDL_RenderFillRect(r, &(SDL_FRect){x + 1 - i, tip + side * i - 1, 4 + i * 2, 3});
-        color(r, players[slot]);
-        for (int i = 0; i < 3; ++i)
-            SDL_RenderFillRect(r, &(SDL_FRect){x + 2 - i, tip + side * i, 2 + i * 2, 1});
-    }
 
     KickPose kick = local && s->preview ? s->preview->kick : s->kicks[slot];
     bool left = kick.ticks_left ? kick.facing_left : p->facing_left;
@@ -1142,91 +855,6 @@ static void avatar(const View *view, const Picture *s, int slot, bool local, Ava
     }
 }
 
-static void hint(SDL_Renderer *r, int x, int y, const char *key, const char *label) {
-    color(r, 0xeaf1ff);
-    SDL_RenderDebugText(r, x, y, key);
-    color(r, 0x99abc9);
-    SDL_RenderDebugText(r, x + 8 * (int)SDL_strlen(key) + 4, y, label);
-}
-
-static void page_arrow(const View *v, const SDL_FRect *bounds, const char *label, bool enabled) {
-    SDL_Renderer *r = v->renderer;
-    bool hover = enabled && SDL_PointInRectFloat(&v->pointer, bounds);
-    color(r, hover ? 0x4b6187 : enabled ? 0x324363 : 0x1b253d);
-    SDL_RenderFillRect(r, bounds);
-    color(r, enabled ? 0xeaf1ff : 0x687897);
-    SDL_RenderDebugText(r, bounds->x + (bounds->w - 8) / 2, bounds->y + 2, label);
-}
-
-static void draw_palette(const View *v, Input in, bool flying) {
-    Tool tool = in.tool;
-    SDL_Renderer *r = v->renderer;
-    size_t end = v->page_starts[v->page + 1];
-    for (size_t i = v->page_starts[v->page]; i < end; ++i) {
-        const SDL_FRect *bounds = &v->tool_buttons[i].bounds;
-        bool hover = SDL_PointInRectFloat(&v->pointer, bounds);
-        bool active =
-            tool == DRAG ? v->palette[i].action == GRAB : i == v->tool && tool == selected(v);
-        int alternate = v->manifest.tools[v->palette[i].action].alternate;
-        uint32_t accent =
-            v->shift && alternate ? v->manifest.tools[alternate].color : v->palette[i].color;
-        // Dark game colors need light lettering on either button state.
-        unsigned brightness =
-            299 * (accent >> 16) + 587 * (accent >> 8 & 255) + 114 * (accent & 255);
-        color(r, active ? accent : hover ? 0x324363 : 0x1b253d);
-        SDL_RenderFillRect(r, bounds);
-        bool dark = brightness < 120000;
-        color(r, dark ? 0xeaf1ff : active ? 0x10162c : accent);
-        if (dark && active)
-            SDL_RenderRect(r, bounds);
-        const char *name = tool_label(v, i, v->shift);
-        char label[16];
-        if (i < SHORTCUTS)
-            SDL_snprintf(label, sizeof label, "%zu %s", i + 1, name);
-        else
-            SDL_strlcpy(label, name, sizeof label);
-        int text_width = (int)SDL_strlen(label) * 8;
-        SDL_RenderDebugText(r, bounds->x + (bounds->w - text_width) / 2, v->bar_top + 10, label);
-    }
-    // Keep contextual hints in the space after the last tool on this page.
-    const StreamTool *binding = &v->manifest.tools[tool];
-    bool fixed = binding->count == 1;
-    bool bottom = binding->variants[stream_variant(binding, in.radius)].bottom;
-    if ((tool == PAINT || tool == SPRAY || bottom) && v->tool_buttons[v->tool].page == v->page) {
-        const SDL_FRect *last = &v->tool_buttons[end - 1].bounds;
-        int left = (int)(last->x + last->w) + 12;
-        const char *verb = tool == PAINT ? "DRAG" : "CLICK";
-        const char *message = bottom ? "TO PLACE BASE" : "ON ROCK/WOOD/PROPS";
-        if (left + 4 + 8 * (int)(SDL_strlen(verb) + SDL_strlen(message)) <= v->palette_width)
-            hint(r, left, v->bar_top + 10, verb, message);
-    }
-    page_arrow(v, &v->previous_page, "<", v->page > 0);
-    page_arrow(v, &v->next_page, ">", v->page + 1 < v->page_count);
-    color(r, 0xc2cae0);
-    enum { PAGE_LABEL_W = NAV_SPACE - 8 - 2 * NAV_W };
-    char page[PAGE_LABEL_W / 8 + 1];
-    int length = SDL_snprintf(page, sizeof page, "%zu/%zu", v->page + 1, v->page_count);
-    if (length >= (int)sizeof page)
-        length = SDL_snprintf(page, sizeof page, "%zu", v->page + 1);
-    if (length > 0 && length < (int)sizeof page)
-        SDL_RenderDebugText(r, v->previous_page.x + NAV_W + (PAGE_LABEL_W - 8 * length) / 2,
-                            v->previous_page.y + 2, page);
-    if (tool == DRAG || tool == GRAB)
-        hint(r, v->previous_page.x, v->bar_top + 16, "LMB/MMB", "DRAG");
-    else if (tool == SPRAY)
-        hint(r, v->previous_page.x, v->bar_top + 16, "LMB", "STAMP");
-    else if (binding->allow_background && v->ctrl)
-        hint(r, v->previous_page.x, v->bar_top + 16, "CTRL", "BACK");
-    else if (fixed)
-        hint(r, v->previous_page.x, v->bar_top + 16, "LMB", "PLACE");
-    else if (frame_places_prop(tool) || tool == PAINT)
-        hint(r, v->previous_page.x, v->bar_top + 16, "WHEEL", "RESIZE");
-    else {
-        hint(r, v->previous_page.x, v->bar_top + 16, "WASD", flying ? "FLY" : "MOVE");
-        hint(r, v->size.width - 44, v->bar_top + 16, "Q", "KICK");
-    }
-}
-
 // Short flickering tips above exposed fire are cosmetic. Never obscure material.
 static void flames(View *v, const Picture *s, int x, int y) {
     unsigned t = s->frame.tick / 5;
@@ -1286,25 +914,6 @@ static MapPlayers positions(const View *v, const Picture *s, Camera *camera) {
                    : session_local_players(&s->frame, s->players, chart);
 }
 
-static void draw_positions(const View *v, const MapPlayers *m, int camera) {
-    SDL_Renderer *r = v->renderer;
-    color(r, 0x283450);
-    SDL_RenderFillRect(r, &(SDL_FRect){0, TOP - 2, v->size.width, 2});
-    color(r, 0x91a6bd);
-    const int margin = (ROOM_W - MAP_W * MAP_SCALE) / 2;
-    camera += margin;
-    int left = camera * v->size.width / ROOM_W,
-        right = (camera + v->size.width) * v->size.width / ROOM_W;
-    SDL_RenderFillRect(r, &(SDL_FRect){left, TOP - 2, right - left, 2});
-    for (int i = 0; i < PLAYERS; ++i) {
-        int x = m->centers[i].x + margin;
-        if (!(m->slots & (1u << i)) || (unsigned)x >= ROOM_W)
-            continue;
-        color(r, players[i]);
-        SDL_RenderFillRect(r, &(SDL_FRect){x * v->size.width / ROOM_W - 1, TOP - 4, 3, 4});
-    }
-}
-
 typedef struct {
     int slot, x, y;
 } MapMarker;
@@ -1356,13 +965,22 @@ static void map_outline(SDL_Renderer *r, SDL_Rect map, Camera view, Viewport siz
     corners(r, area, 6, players[slot]);
 }
 
-static void map_players(const View *v, const MapPlayers *m, Camera camera, const Stats *stats,
+static bool map_players(const View *v, const MapPlayers *m, Camera camera, const Stats *stats,
                         SDL_Rect map) {
     SDL_Renderer *r = v->renderer;
     int slot = stats->focus;
     MapMarker markers[PLAYERS];
     int count = 0;
-    SDL_SetRenderClipRect(r, &map);
+    SDL_Rect previous, clip = map;
+    bool clipped = SDL_RenderClipEnabled(r);
+    if (clipped && !SDL_GetRenderClipRect(r, &previous))
+        return false;
+    // Limit viewport brackets to the chart. Markers can extend into its padding,
+    // but every part of the panel must still respect the caller's clip.
+    if (clipped && !SDL_GetRectIntersection(&map, &previous, &clip))
+        clip = (SDL_Rect){0};
+    if (!SDL_SetRenderClipRect(r, &clip))
+        return false;
     for (int i = 0; i < PLAYERS; ++i) {
         if (!(m->slots & (1u << i)))
             continue;
@@ -1383,7 +1001,8 @@ static void map_players(const View *v, const MapPlayers *m, Camera camera, const
     }
     if ((unsigned)slot < PLAYERS && (m->slots & (1u << slot)))
         map_outline(r, map, camera, v->size, slot);
-    SDL_SetRenderClipRect(r, NULL);
+    if (!SDL_SetRenderClipRect(r, clipped ? &previous : NULL))
+        return false;
     space_markers(markers, count, map);
     for (int i = 0; i < count; ++i) {
         int x = markers[i].x, y = markers[i].y;
@@ -1395,14 +1014,15 @@ static void map_players(const View *v, const MapPlayers *m, Camera camera, const
             }
         }
     }
+    return true;
 }
 
-static bool draw_minimap(View *v, const MapPlayers *m, Camera camera, const Stats *stats) {
+static bool draw_minimap(View *v, const MapPlayers *m, Camera camera, const Stats *stats,
+                         SDL_FRect panel) {
     SDL_Renderer *r = v->renderer;
     if (minimap_render(&v->map) &&
         !SDL_UpdateTexture(v->map_texture, NULL, v->map.pixels, sizeof v->map.pixels[0]))
         return false;
-    SDL_FRect panel = v->minimap_panel;
     SDL_Rect map = {(int)panel.x + MAP_PAD, (int)panel.y + MAP_PAD, MAP_W, MAP_H};
     color(r, 0x080d1b);
     SDL_RenderFillRect(r, &panel);
@@ -1411,8 +1031,7 @@ static bool draw_minimap(View *v, const MapPlayers *m, Camera camera, const Stat
     corners(r, (SDL_Rect){map.x - 3, map.y - 3, MAP_W + 6, MAP_H + 6}, 9, 0xffcc72);
     if (!SDL_RenderTexture(r, v->map_texture, NULL, &(SDL_FRect){map.x, map.y, map.w, map.h}))
         return false;
-    map_players(v, m, camera, stats, map);
-    return true;
+    return map_players(v, m, camera, stats, map);
 }
 
 static void follow(View *v, const Stats *stats, const Picture *s) {
@@ -1426,338 +1045,517 @@ static void follow(View *v, const Stats *stats, const Picture *s) {
     prepare_sky(v, stats->footprint || (local && local->station));
 }
 
-// A translucent stamp gives feedback before a round trip. Do not change
-// the material, hit tests or any other player's view until confirmation.
-static void pending_edits(View *v, const Picture *s, int slot) {
-    for (unsigned i = 0; i < s->preview->count; ++i) {
-        Input in = s->preview->inputs[i];
-        if (in.tool == SPRAY || in.tool == PAINT) {
-            paint_preview(v, s, in);
-            continue;
-        }
-        if (in.tool == DIG) {
-            const Player *p = &s->local->state.players[slot];
-            in.x = p->x / SUBCELL + PLAYER_W / 2;
-            in.y = p->y / SUBCELL + PLAYER_H + DIG_DEPTH;
-            in.radius = DIG_RADIUS;
-            in.tool = ERASE;
-        }
-        bool erase = in.tool == ERASE || in.tool == CUT;
-        if (!erase && (in.tool < POUR_SAND || in.tool > POUR_OIL) && in.tool != POUR_BLOOD)
-            continue;
-        int radius = in.tool == CUT ? MAX_RADIUS : in.radius;
-        uint32_t tint = erase                   ? 0x14213b
-                        : in.tool == POUR_BLOOD ? 0xf34a61
-                                                : defaults[in.tool - 1].color;
-        for (int j = -radius; j <= radius; ++j)
-            for (int i = -radius; i <= radius; ++i) {
-                int x = in.x + i, y = in.y + j;
-                int u = x - v->camera.left, w = y - v->camera.top;
-                if (i * i + j * j > radius * radius || !in_view(v, u, w) || !in_world(x, y))
-                    continue;
-                Pixel target = sample(s, x, y);
-                if (target.texel == LOADING_INK)
-                    continue;
-                if (erase || in.tool == IGNITE || target.material == AIR)
-                    v->pixels[w][u] = blend(tint, v->pixels[w][u], 1, 2);
-            }
-    }
+// Lua receives copied frame data. Closures keep only the stable Game pointer,
+// never a frame, a renderer or an address on the C stack.
+typedef struct ViewDraw {
+    View *view;
+    const Picture *picture;
+    const Stats *stats;
+    bool preview;
+    uint32_t outlines[PLAYERS];
+} ViewDraw;
+
+static ViewDraw *drawing(lua_State *L, bool before_upload) {
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    if (!game->draw || game->draw->preview != before_upload)
+        luaL_error(L, "drawing outside the active callback");
+    return game->draw;
 }
 
-static void draw_metrics(const View *v, const Picture *s, const Stats *stats) {
-    char text[3][128] = {0};
-    if (s->local) {
-        TileRect live = s->local->state.live, cache = s->local->state.cached;
-        int n = (live.right - live.left) * (live.bottom - live.top);
-        int total = (cache.right - cache.left) * (cache.bottom - cache.top);
-        SDL_snprintf(text[0], sizeof text[0],
-                     "STREAM TICK %" PRIu64 "  LIVE %d  CACHED %d  RTT %u ms", s->frame.tick, n,
-                     total - n, stats->rtt);
-        SDL_snprintf(text[1], sizeof text[1], "RX %" PRIu64 " B/s  UNCONFIRMED SAMPLES %u",
-                     stats->bytes_sec, s->preview->unconfirmed);
-    } else {
-        if (stats->hash_state)
-            SDL_snprintf(text[0], sizeof text[0],
-                         "VERIFIED %" PRIu64 "  VIEW %" PRIu64 "  HASH %016" PRIx64,
-                         stats->verified, s->frame.tick, stats->digest);
-        else
-            SDL_snprintf(text[0], sizeof text[0], "TICK %" PRIu64 "  VIEW %" PRIu64,
-                         stats->verified, s->frame.tick);
-        SDL_snprintf(text[1], sizeof text[1],
-                     "ACTIVE CELLS %d  STEP %u us  RTT %u ms  TX %" PRIu64 " B/s",
-                     s->full->active_cells, stats->step_us, stats->rtt, stats->bytes_sec);
-    }
-    if (!stats->footprint) {
-        int64_t left = (int64_t)v->origin.x + v->camera.left;
-        int64_t top = (int64_t)v->origin.y + v->camera.top;
-        char active[24] = "";
-        if (s->full)
-            SDL_snprintf(active, sizeof active, "ACTIVE %u  ", sim_count(&s->full->active_tiles));
-        SDL_snprintf(text[2], sizeof text[2],
-                     "%sVIEW %dx%d  X %" PRId64 "..%" PRId64 "  Y %" PRId64 "..%" PRId64, active,
-                     v->size.width, v->size.height, left, left + v->size.width - 1, top,
-                     top + v->size.height - 1);
-    }
+static int coordinate(lua_State *L, int i) {
+    return game_play_integer(L, i, -32768, 32767);
+}
 
-    // Wrap only between fields (double spaces), keeping labels with their values.
-    int width = SDL_min(v->size.width, VIEW_W) - 8;
-    int columns = (width - 8) / 8;
-    char *lines[4 * SDL_arraysize(text)]; // At most four fields per row.
+static uint32_t rgb(lua_State *L, int i) {
+    return game_play_integer(L, i, 0, 0xffffff);
+}
+
+static bool boolean(lua_State *L, int i) {
+    luaL_checktype(L, i, LUA_TBOOLEAN);
+    return lua_toboolean(L, i);
+}
+
+static int render_result(lua_State *L, bool ok) {
+    return ok ? 0 : luaL_error(L, "draw failed: %s", SDL_GetError());
+}
+
+static SDL_Rect rectangle(lua_State *L) {
+    return (SDL_Rect){coordinate(L, 1), coordinate(L, 2), game_play_integer(L, 3, 0, 32767),
+                      game_play_integer(L, 4, 0, 32767)};
+}
+
+static int ui_rect(lua_State *L) {
+    SDL_Renderer *r = drawing(L, false)->view->renderer;
+    SDL_Rect b = rectangle(L);
+    SDL_FRect area = {b.x, b.y, b.w, b.h};
+    color(r, rgb(L, 5));
+    bool outline = !lua_isnoneornil(L, 6) && boolean(L, 6);
+    return render_result(L, outline ? SDL_RenderRect(r, &area) : SDL_RenderFillRect(r, &area));
+}
+
+static int ui_clip(lua_State *L) {
+    SDL_Renderer *r = drawing(L, false)->view->renderer;
+    if (!lua_gettop(L))
+        return render_result(L, SDL_SetRenderClipRect(r, NULL));
+    SDL_Rect b = rectangle(L);
+    return render_result(L, SDL_SetRenderClipRect(r, &b));
+}
+
+static int ui_line(lua_State *L) {
+    SDL_Renderer *r = drawing(L, false)->view->renderer;
+    color(r, rgb(L, 5));
+    return render_result(L, SDL_RenderLine(r, coordinate(L, 1), coordinate(L, 2), coordinate(L, 3),
+                                           coordinate(L, 4)));
+}
+
+static int ui_point(lua_State *L) {
+    SDL_Renderer *r = drawing(L, false)->view->renderer;
+    color(r, rgb(L, 3));
+    return render_result(L, SDL_RenderPoint(r, coordinate(L, 1), coordinate(L, 2)));
+}
+
+// Emit eight symmetric points per step in bounded batches. Stay inside
+// the requested disk so a second ring one pixel wider can serve as a rim.
+static int ui_ring(lua_State *L) {
+    SDL_Renderer *r = drawing(L, false)->view->renderer;
+    int x = coordinate(L, 1), y = coordinate(L, 2);
+    int radius = game_play_integer(L, 3, 0, 32767);
+    color(r, rgb(L, 4));
+    SDL_FPoint points[256];
     int count = 0;
-    for (size_t i = 0; i < SDL_arraysize(text) && text[i][0]; ++i) {
-        char *line = text[i];
-        while ((int)SDL_strlen(line) > columns) {
-            int split = columns;
-            while (split > 0 && (line[split] != ' ' || line[split + 1] != ' '))
-                --split;
-            if (!split)
-                break;
-            line[split] = 0;
-            lines[count++] = line;
-            line += split + 2;
-        }
-        lines[count++] = line;
-    }
-    // Keep a high-flying player and their arrow clear of the metrics.
-    int height = count * 13 + 3;
-    int top = v->map_visible ? MAP_TOP + (int)v->minimap_panel.h + 3 : TOP + 3;
-    for (int i = 0; i < PLAYERS; ++i) {
-        if (!s->frame.slots[i].radius || (stats->slot >= 0 && i != stats->slot))
-            continue;
-        int x = v->motion.poses[i].x;
-        if (x > -PLAYER_W && x < v->size.width && v->motion.poses[i].y < top - TOP + height + 9)
-            top = v->bar_top - height - 3;
-    }
-    SDL_Renderer *r = v->renderer;
-    color(r, 0x10162c);
-    SDL_RenderFillRect(r, &(SDL_FRect){4, top, width, height});
-    color(r, 0xeaf1ff);
-    for (int i = 0; i < count; ++i)
-        SDL_RenderDebugText(r, 8, top + 4 + i * 13, lines[i]);
-}
-
-static bool draw(View *v, const Picture *s, Input held, const Stats *stats) {
-    SDL_Renderer *r = v->renderer;
-    bool station = stats->focus < 0;
-    Viewport size = v->requested;
-    if (station)
-        size = session_viewport(VIEW_W);
-    else if (s->local)
-        size = session_viewport(s->local->state.widths[stats->focus]);
-    if (!resize(v, size))
-        return false;
-    follow(v, stats, s);
-    bool exploring = !station && (!stats->waiting || stats->verified);
-    v->map_visible = exploring && !v->hide_map;
-    if (exploring && !minimap_update(&v->map, s->full, s->local, v->camera, v->size))
-        return SDL_OutOfMemory();
-    bool in_room = pointer_target(v, &held);
-    Input in = held;
-    in.x = in_room || dragging(v) ? held.x - v->origin.x : 0;
-    in.y = in_room || dragging(v) ? held.y - v->origin.y : 0;
-    if (in.tool == IDLE)
-        in.tool = selected(v);
-    bool picking = stats->slot >= 0 && in.tool == GRAB;
-    unsigned blocked_players = picking ? unpickable_players(s, stats->slot) : 0;
-    bool ready = picking && in_room && grab_ready(s, stats->slot, blocked_players, in.x, in.y);
-    uint64_t now = SDL_GetTicks();
-    bool emit_embers = s->frame.tick != v->ember_tick;
-    if (s->frame.tick < v->ember_tick)
-        v->ember_count = v->ember_next = 0;
-    v->ember_tick = s->frame.tick;
-    for (int y = v->camera.top; y < v->camera.top + v->size.height; ++y)
-        for (int x = v->camera.left; x < v->camera.left + v->size.width; ++x) {
-            if (!in_world(x, y)) {
-                v->pixels[y - v->camera.top][x - v->camera.left] = sky(v, x, y);
-                continue;
+    for (int a = 0, b = radius; a <= b; ++a) {
+        while (a * a + b * b > radius * radius)
+            --b;
+        if (a > b)
+            break;
+        for (int i = -1; i <= 1; i += 2)
+            for (int j = -1; j <= 1; j += 2) {
+                if ((a || i > 0) && (b || j > 0))
+                    points[count++] = (SDL_FPoint){x + i * a, y + j * b};
+                if (a != b && (a || j > 0))
+                    points[count++] = (SDL_FPoint){x + i * b, y + j * a};
             }
-            Pixel cell = sample(s, x, y);
-            v->pixels[y - v->camera.top][x - v->camera.left] = picking && grab_edge(s, x, y, cell)
-                                                                   ? players[stats->slot]
-                                                                   : shade(v, s, x, y, cell);
-            if (cell.material >= FIRE)
-                flames(v, s, x, y);
-            if (emit_embers && cell.texel == ARROW_FLAME)
-                emit_arrow_ember(v, s, x, y, now);
+        if (count > (int)SDL_arraysize(points) - 8) {
+            if (!SDL_RenderPoints(r, points, count))
+                return render_result(L, false);
+            count = 0;
         }
-    draw_arrow_embers(v, s, now);
-    if (s->local && stats->slot >= 0)
-        pending_edits(v, s, stats->slot);
-    if ((in.tool == SPRAY || in.tool == PAINT) && stats->slot >= 0 && in_room)
-        paint_preview(v, s, in);
-    bool placing = stats->slot >= 0 && frame_places_prop(in.tool);
-    if (placing && v->ctrl && v->manifest.tools[in.tool].allow_background)
-        in.controls |= BACKGROUND_PROP;
-    TextureId id = 0;
-    PropShape shape = placing ? stream_shape(&v->manifest, in, &id) : (PropShape){0};
-    const Texture *mask = id ? stream_texture(v->textures, v->wanted, id) : NULL;
-    // Keep just the bounding box while the exact footprint is unknown.
-    bool pending = id && !mask;
-    bool blocked = placing && in_room && !pending && placement_blocked(v, s, shape, mask);
-    color(r, 0x0e1425);
-    SDL_FRect room = {0, TOP, v->size.width, v->size.height};
-    SDL_Rect upload = {0, 0, v->size.width, v->size.height};
-    SDL_FRect source = {0, 0, v->size.width, v->size.height};
-    if (!SDL_UpdateTexture(v->texture, &upload, v->image, v->size.width * sizeof *v->image) ||
-        !SDL_RenderClear(r) || !SDL_RenderTexture(r, v->texture, &source, &room))
-        return false;
-    SDL_SetRenderClipRect(r, &(SDL_Rect){0, TOP, v->size.width, v->size.height});
-    // Draw the local character last where the cloaks overlap.
-    for (int i = 0; i < PLAYERS; ++i)
-        if (i != stats->slot && s->players[i].spawned) {
-            bool pickable = picking && !(blocked_players & (1u << i));
-            avatar(v, s, i, false, v->motion.poses[i], pickable ? players[stats->slot] : 0x171128);
-        }
-    if (stats->slot >= 0 && s->players[stats->slot].spawned)
-        avatar(v, s, stats->slot, true, v->motion.poses[stats->slot], 0x171128);
-    for (int i = 0; i < PLAYERS; ++i) {
-        Input sample = s->frame.slots[i];
-        if (rigid_holding(s->grips[i])) {
-            Input target = i == stats->slot ? in : sample;
-            int x = s->grips[i].x - v->camera.left, y = TOP + s->grips[i].y - v->camera.top;
-            color(r, players[i]);
-            if (target.tool == DRAG || target.tool == GRAB)
-                SDL_RenderLine(r, x, y, target.x - v->camera.left, TOP + target.y - v->camera.top);
-            SDL_RenderFillRect(r, &(SDL_FRect){x - 1, y - 1, 3, 3});
-        }
-        if (i != stats->slot)
-            cursor(v, sample, i, false);
-        else if (stats->demo && !view_holding(v) && sample.tool >= POUR_SAND &&
-                 sample.tool <= POUR_OIL && !sample.action)
-            cursor(v, sample, i, true);
     }
-    // Keep the local outline visible when two players aim at the same cell.
-    if (stats->slot >= 0 && in_room) {
-        if (placing) {
-            shape.bounds.x -= v->camera.left;
-            shape.bounds.y -= v->camera.top;
-            preview(r, shape, mask, pending ? 0x99abc9 : blocked ? 0xff6356 : players[stats->slot]);
-        } else
-            cursor(v, in, stats->slot, false);
-    }
-    SDL_SetRenderClipRect(r, NULL);
-    bool compact = v->size.width < VIEW_W;
-    if (!compact) {
-        color(r, 0x72ffdf);
-        SDL_RenderDebugText(r, 8, 6, "PIXELFALL");
-    }
-    // Reserve the right side for the player, tool size and five damage digits.
-    int tool_x = compact ? SDL_min(248, v->size.width - 184) : 356;
-    int damage_x = tool_x + 104;
-    bool hints = v->size.width >= tool_x + 284;
-    // Leave room for the full game label and up to " 128x80". Narrow
-    // displays keep just the label if the dimensions would crowd damage.
-    bool show_size = true;
-    if (placing && v->manifest.tools[in.tool].count) {
-        int length = (int)SDL_strlen(v->manifest.tools[in.tool].label);
-        int extra = length + (shape.bounds.width >= 100) - 6;
-        if (extra > 0 && !compact)
-            tool_x -= extra * 8;
-        else if (extra > 0)
-            show_size = false;
-    }
-    int mode_x = compact ? 8 : 99;
-    const char *mode = stats->waiting && !hints ? "WAITING..." : stats->mode;
-    color(r, stats->waiting && !hints ? 0xffc662 : 0xc2cae0);
-    char title[64];
-    int length = SDL_snprintf(title, sizeof title, "%s%s   TICK %" PRIu64, mode,
-                              stats->demo ? " DEMO" : "", s->frame.tick);
-    if (mode_x + 8 * length > tool_x - 80)
-        SDL_snprintf(title, sizeof title, "%s %s", mode, stats->demo ? "DEMO" : "");
-    SDL_RenderDebugText(r, mode_x, 6, title);
-    if (stats->slot >= 0) {
-        color(r, players[stats->slot]);
-        const char *tool = in.tool == ERASE ? "ERASE" : tool_label(v, v->tool, v->shift);
-        const Player *p = &s->players[stats->slot];
-        const char *state = p->flying ? "FLY" : p->grounded ? "LAND" : p->swimming ? "SWIM" : "AIR";
-        SDL_RenderDebugTextFormat(r, tool_x - 72, 6, "P%d %s", stats->slot + 1, state);
-        color(r, 0xc2cae0);
-        if (placing) {
-            PropRect b = shape.bounds;
-            if (blocked) {
-                color(r, 0xff8264);
-                SDL_RenderDebugText(r, tool_x, 6, "BLOCKED");
-            } else if (show_size)
-                SDL_RenderDebugTextFormat(r, tool_x, 6, "%s %dx%d", tool, b.width, b.height);
-            else
-                SDL_RenderDebugText(r, tool_x, 6, tool);
-        } else if (in.tool == SPRAY) {
-            SDL_RenderDebugTextFormat(r, tool_x, 6, "SPRAY %dx%d", v->manifest.presentation.spray_w,
-                                      v->manifest.presentation.spray_h);
-        } else if (in.tool == DRAG || in.tool == GRAB) {
-            if (ready)
-                color(r, players[stats->slot]);
-            SDL_RenderDebugText(r, tool_x, 6,
-                                rigid_holding(s->grips[stats->slot]) ? "HOLDING"
-                                : ready                              ? "READY"
-                                                                     : "GRAB");
-        } else
-            SDL_RenderDebugTextFormat(r, tool_x, 6, "%.6s R%d", tool, in.radius);
-        color(r, p->burning ? 0xff8264 : 0x99abc9);
-        SDL_RenderDebugTextFormat(r, damage_x, 6, "DMG %u", p->damage);
-    }
-    color(r, stats->waiting ? 0xffc662 : 0x99abc9);
-    if (hints)
-        SDL_RenderDebugText(r, v->size.width - 104, 6,
-                            stats->waiting ? "WAITING..."
-                            : station      ? "F3  METRICS"
-                                           : "M MAP F3 HUD");
-    Camera viewport = v->camera;
-    MapPlayers map = exploring ? positions(v, s, &viewport) : (MapPlayers){0};
-    if (exploring && (stats->slot >= 0 || map.slots))
-        draw_positions(v, &map, viewport.left);
-    if (stats->slot >= 0) {
-        draw_palette(v, in, s->players[stats->slot].flying);
-    } else {
-        const char *status = stats->waiting && !stats->verified ? "WAITING FOR PEER" : "READ ONLY";
-        color(r, 0xbccbe2);
-        SDL_RenderDebugText(r, 8, v->bar_top + 10, status);
-        if (stats->footprint)
-            SDL_RenderDebugTextFormat(r, 142, v->bar_top + 10,
-                                      "FOOTPRINT %u TILES   FROZEN %u PAGES", stats->footprint,
-                                      stats->frozen);
-        SDL_RenderDebugText(r, v->size.width - 74, v->bar_top + 10, "ESC EXIT");
-    }
-    if (v->map_visible && !draw_minimap(v, &map, viewport, stats))
-        return false;
-    if (v->stats)
-        draw_metrics(v, s, stats);
-    return SDL_RenderPresent(r);
+    return render_result(L, !count || SDL_RenderPoints(r, points, count));
 }
 
-bool view_draw(View *v, const Snapshot *s, Input held, const Stats *stats) {
+static int ui_text(lua_State *L) {
+    SDL_Renderer *r = drawing(L, false)->view->renderer;
+    luaL_checktype(L, 3, LUA_TSTRING);
+    const char *text = lua_tostring(L, 3);
+    if (SDL_strlen(text) != lua_objlen(L, 3))
+        return luaL_error(L, "embedded NUL in text");
+    color(r, rgb(L, 4));
+    return render_result(L, SDL_RenderDebugText(r, coordinate(L, 1), coordinate(L, 2), text));
+}
+
+static int ui_pointer(lua_State *L) {
+    drawing(L, false);
+    bool visible = boolean(L, 1);
+    return render_result(L, visible == SDL_CursorVisible() ||
+                                (visible ? SDL_ShowCursor() : SDL_HideCursor()));
+}
+
+static int ui_minimap(lua_State *L) {
+    ViewDraw *d = drawing(L, false);
+    View *v = d->view;
+    const Picture *s = d->picture;
+    if (!s)
+        return luaL_error(L, "no world to map");
+    if (!minimap_update(&v->map, s->full, s->local, v->camera, v->size))
+        return luaL_error(L, "cannot update minimap");
+    if (!lua_gettop(L))
+        return 0;
+    SDL_FRect panel = {coordinate(L, 1), coordinate(L, 2), MAP_W + 2 * MAP_PAD,
+                       MAP_H + 2 * MAP_PAD};
+    Camera camera = v->camera;
+    MapPlayers m = positions(v, s, &camera);
+    return render_result(L, draw_minimap(v, &m, camera, d->stats, panel));
+}
+
+static Input target(lua_State *L, const View *v) {
+    return (Input){.x = coordinate(L, 1) + v->camera.left,
+                   .y = coordinate(L, 2) - v->game->top + v->camera.top};
+}
+
+static PropShape placement(lua_State *L, View *v, const Texture **mask) {
+    Input in = target(L, v);
+    in.op = game_play_integer(L, 3, PLACEMENT_FIRST, PLACEMENT_LAST);
+    if (boolean(L, 4))
+        in.controls = BACKGROUND_PROP;
+    TextureId id;
+    PropShape shape = stream_shape(&v->manifest, in, &id);
+    if (!shape.bounds.width)
+        luaL_error(L, "unavailable placement");
+    *mask = id ? stream_texture(v->textures, v->wanted, id) : NULL;
+    return shape;
+}
+
+static int ui_outline(lua_State *L) {
+    View *v = drawing(L, false)->view;
+    const Texture *mask;
+    PropShape shape = placement(L, v, &mask);
+    shape.bounds.x -= v->camera.left;
+    shape.bounds.y += v->game->top - v->camera.top;
+    preview(v->renderer, shape, mask, rgb(L, 5), rgb(L, 6));
+    return 0;
+}
+
+static int fx_placement(lua_State *L) {
+    ViewDraw *d = drawing(L, true);
+    const Texture *mask;
+    PropShape shape = placement(L, d->view, &mask);
+    bool pending = shape.masked && !mask;
+    uint32_t a = rgb(L, 5), b = rgb(L, 6);
+    bool blocked = !pending && placement_blocked(d->view, d->picture, shape, mask, a, b);
+    lua_pushboolean(L, blocked);
+    lua_pushboolean(L, pending);
+    return 2;
+}
+
+static int fx_paint(lua_State *L) {
+    ViewDraw *d = drawing(L, true);
+    Input in = target(L, d->view);
+    if (lua_isnoneornil(L, 3))
+        in.op = SPRAY;
+    else
+        in.radius = game_play_integer(L, 3, 1, MAX_RADIUS);
+    paint_preview(d->view, d->picture, in);
+    return 0;
+}
+
+static int fx_tint(lua_State *L) {
+    ViewDraw *d = drawing(L, true);
+    View *v = d->view;
+    Input in = target(L, v);
+    int radius = game_play_integer(L, 3, 0, MAX_RADIUS);
+    uint32_t tint = rgb(L, 4);
+    bool empty = boolean(L, 5);
+    for (int j = -radius; j <= radius; ++j)
+        for (int i = -radius; i <= radius; ++i) {
+            int x = in.x + i, y = in.y + j;
+            int u = x - v->camera.left, w = y - v->camera.top;
+            if (i * i + j * j > radius * radius || !in_view(v, u, w) || !in_world(x, y))
+                continue;
+            Pixel cell = sample(d->picture, x, y);
+            if (cell.texel != LOADING_INK && (!empty || cell.material == AIR))
+                v->pixels[w][u] = blend(tint, v->pixels[w][u], 1, 2);
+        }
+    return 0;
+}
+
+static int fx_pickable(lua_State *L) {
+    ViewDraw *d = drawing(L, true);
+    View *v = d->view;
+    const Picture *s = d->picture;
+    Input in = target(L, v);
+    int slot = game_play_integer(L, 3, 0, PLAYERS - 1);
+    uint32_t ink = rgb(L, 4);
+    unsigned blocked = unpickable_players(s, slot);
+    for (int i = 0; i < PLAYERS; ++i)
+        if (!(blocked & (1u << i)))
+            d->outlines[i] = ink;
+    // Only set bits can be edges. Keep neighbor checks in world space so
+    // seams, offscreen neighbors and the foreground tie-break stay intact.
+    int left = v->camera.left, top = v->camera.top;
+    TileRect tiles = sim_rect(left, top, left + v->size.width - 1, top + v->size.height - 1);
+    for (int row = tiles.top; row < tiles.bottom; ++row)
+        for (int col = tiles.left; col < tiles.right; ++col) {
+            const uint64_t *pickable;
+            if (s->local) {
+                if (!stream_contains(s->local->state.live, col, row))
+                    continue;
+                pickable = s->local->tiles[stream_index(col, row)].pickable;
+            } else {
+                pickable = s->full->overlay.pickable + (row * COLS + col) * TILE;
+            }
+            for (int j = 0; j < TILE; ++j) {
+                WorkSet bits = pickable[j];
+                while (bits) {
+                    int x = col * TILE + work_pop(&bits), y = row * TILE + j;
+                    if (in_view(v, x - left, y - top) && grab_edge(s, x, y, sample(s, x, y)))
+                        v->pixels[y - top][x - left] = ink;
+                }
+            }
+        }
+    lua_pushboolean(L, in_world(in.x, in.y) && grab_ready(s, slot, blocked, in.x, in.y));
+    return 1;
+}
+
+static int placement_size(lua_State *L, const View *v) {
+    int id = game_play_integer(L, 1, PLACEMENT_FIRST, PLACEMENT_LAST);
+    const StreamPlacement *p = &v->manifest.placements[id];
+    if (!p->width)
+        return 0;
+    lua_pushinteger(L, p->width);
+    lua_pushinteger(L, p->height);
+    return 2;
+}
+
+static int ui_size(lua_State *L) {
+    return placement_size(L, drawing(L, false)->view);
+}
+
+static int fx_size(lua_State *L) {
+    return placement_size(L, drawing(L, true)->view);
+}
+
+static void push_players(lua_State *L, ViewDraw *d) {
+    const View *v = d->view;
+    const Picture *s = d->picture;
+    MapPlayers map = s->full ? session_map_players(s->full, (Camera){0})
+                             : session_local_players(&s->frame, s->players, (Camera){0});
+    lua_createtable(L, PLAYERS, 0);
+    for (int i = 0; i < PLAYERS; ++i) {
+        const Player *p = &s->players[i];
+        const AvatarPose *pose = &v->motion.poses[i];
+        lua_createtable(L, 0, 16);
+        game_local_number(L, "slot", i);
+        game_local_number(L, "color", players[i]);
+        game_local_number(L, "damage", p->damage);
+        game_local_flag(L, "flying", p->flying);
+        game_local_flag(L, "grounded", p->grounded);
+        game_local_flag(L, "swimming", p->swimming);
+        game_local_flag(L, "burning", p->burning);
+        if (p->spawned) {
+            game_local_number(L, "x", pose->x);
+            game_local_number(L, "y", pose->y + v->game->top);
+            const Player *confirmed = s->local ? &s->local->state.players[i] : p;
+            game_local_number(L, "world_x", (double)v->origin.x + confirmed->x / SUBCELL);
+            game_local_number(L, "world_y", (double)v->origin.y + confirmed->y / SUBCELL);
+        }
+        if (map.slots & (1u << i))
+            game_local_number(L, "center_x", (double)v->origin.x + map.centers[i].x);
+        if (rigid_holding(s->grips[i])) {
+            game_local_number(L, "grip_x", s->grips[i].x - v->camera.left);
+            game_local_number(L, "grip_y", s->grips[i].y - v->camera.top + v->game->top);
+        }
+        // Predicted movement animates the avatar. Only confirmed samples
+        // carry a matching target, operation and visibility policy.
+        const Frame *frame = s->local ? &s->local->state.frame : &s->frame;
+        if (frame->slots[i].radius) {
+            game_input_push(L, frame->slots[i], v->origin, false);
+            lua_setfield(L, -2, "input");
+        }
+        lua_rawseti(L, -2, i + 1);
+    }
+    lua_setfield(L, -2, "players");
+}
+
+static int tile_count(TileRect r) {
+    return (r.right - r.left) * (r.bottom - r.top);
+}
+
+static void push_frame(lua_State *L, ViewDraw *d) {
+    const View *v = d->view;
+    const Picture *s = d->picture;
+    const Stats *stats = d->stats;
+    lua_createtable(L, 0, 36);
+    game_local_number(L, "width", v->size.width);
+    game_local_number(L, "height", v->size.height);
+    game_local_number(L, "top", v->game->top);
+    game_local_number(L, "bottom", v->game->bottom);
+    game_local_number(L, "x", v->pointer.x);
+    game_local_number(L, "y", v->pointer.y);
+    game_local_flag(L, "connecting", !s);
+    game_local_string(L, "mode", stats->mode);
+    game_local_number(L, "slot", s ? stats->slot : -1);
+    if (!s)
+        return;
+    game_local_number(L, "left", (double)v->origin.x + v->camera.left);
+    game_local_number(L, "world_top", (double)v->origin.y + v->camera.top);
+    game_local_number(L, "origin_x", v->origin.x);
+    game_local_number(L, "origin_y", v->origin.y);
+    game_local_number(L, "grid_width", ROOM_W);
+    game_local_number(L, "grid_height", ROOM_H);
+    game_local_number(L, "map_width", MAP_W + 2 * MAP_PAD);
+    game_local_number(L, "map_height", MAP_H + 2 * MAP_PAD);
+    game_local_number(L, "map_scale", MAP_SCALE);
+    game_local_number(L, "spray_width", v->manifest.presentation.spray_w);
+    game_local_number(L, "spray_height", v->manifest.presentation.spray_h);
+    game_local_number(L, "tick", s->frame.tick);
+    game_local_number(L, "verified", stats->verified);
+    game_local_number(L, "rtt", stats->rtt);
+    game_local_number(L, "step_us", stats->step_us);
+    game_local_number(L, "bytes_sec", stats->bytes_sec);
+    game_local_number(L, "frozen", stats->frozen);
+    game_local_number(L, "footprint", stats->footprint);
+    game_local_flag(L, "waiting", stats->waiting);
+    game_local_flag(L, "demo", stats->demo);
+    game_local_flag(L, "station", stats->focus < 0);
+    if (stats->hash_state) {
+        char digest[17];
+        SDL_snprintf(digest, sizeof digest, "%016" PRIx64, stats->digest);
+        game_local_string(L, "digest", digest);
+    }
+    lua_createtable(L, s->preview ? s->preview->count : 0, 0);
+    if (s->preview)
+        for (unsigned i = 0; i < s->preview->count; ++i) {
+            game_input_push(L, s->preview->inputs[i], (Origin){0}, true);
+            lua_rawseti(L, -2, i + 1);
+        }
+    lua_setfield(L, -2, "pending");
+    if (s->local) {
+        int live = tile_count(s->local->state.live);
+        game_local_number(L, "live", live);
+        game_local_number(L, "cached", tile_count(s->local->state.cached) - live);
+        game_local_number(L, "unconfirmed", s->preview->unconfirmed);
+    } else {
+        game_local_number(L, "active", sim_count(&s->full->active_tiles));
+        game_local_number(L, "active_cells", s->full->active_cells);
+    }
+    push_players(L, d);
+}
+
+static void draw_callback(lua_State *L, ViewDraw *d, bool before_upload) {
+    static const luaL_Reg overlay[] = {{"rect", ui_rect},
+                                       {"line", ui_line},
+                                       {"point", ui_point},
+                                       {"ring", ui_ring},
+                                       {"clip", ui_clip},
+                                       {"text", ui_text},
+                                       {"pointer", ui_pointer},
+                                       {"minimap", ui_minimap},
+                                       {"outline", ui_outline},
+                                       {"size", ui_size},
+                                       {NULL, NULL}};
+    static const luaL_Reg effects[] = {{"placement", fx_placement}, {"paint", fx_paint},
+                                       {"tint", fx_tint},           {"pickable", fx_pickable},
+                                       {"size", fx_size},           {NULL, NULL}};
+    lua_getglobal(L, "game");
+    lua_getfield(L, -1, before_upload ? "on_preview" : "on_draw");
+    lua_remove(L, -2);
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        return;
+    }
+    // Slot one holds the protected call context. Only create slot two if
+    // a callback actually runs, then share that frame across both phases.
+    if (lua_gettop(L) == 2) {
+        push_frame(L, d);
+        lua_insert(L, 2);
+    }
+    lua_pushvalue(L, 2);
+    const char *key = before_upload ? "pixelfall.fx" : "pixelfall.ui";
+    lua_getfield(L, LUA_REGISTRYINDEX, key);
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_pushlightuserdata(L, d->view->game);
+        luaL_setfuncs(L, before_upload ? effects : overlay, 1);
+        lua_pushvalue(L, -1);
+        lua_setfield(L, LUA_REGISTRYINDEX, key);
+    }
+    d->preview = before_upload;
+    d->view->game->draw = d;
+    lua_call(L, 2, 0);
+    d->view->game->draw = NULL;
+}
+
+static int present(lua_State *L) {
+    ViewDraw *d = lua_touserdata(L, 1);
+    View *v = d->view;
+    SDL_Renderer *r = v->renderer;
+    const Picture *s = d->picture;
+    color(r, 0);
+    if (!SDL_SetRenderClipRect(r, NULL) || !SDL_RenderClear(r))
+        return render_result(L, false);
+    if (s) {
+        draw_callback(L, d, true);
+        SDL_FRect room = {0, v->game->top, v->size.width, v->size.height};
+        SDL_Rect upload = {0, 0, v->size.width, v->size.height};
+        SDL_FRect source = {0, 0, v->size.width, v->size.height};
+        if (!SDL_UpdateTexture(v->texture, &upload, v->image, v->size.width * sizeof *v->image) ||
+            !SDL_RenderTexture(r, v->texture, &source, &room) ||
+            !SDL_SetRenderClipRect(r, &(SDL_Rect){0, v->game->top, v->size.width, v->size.height}))
+            return render_result(L, false);
+        // Local avatar last when cloaks overlap.
+        int slot = d->stats->slot;
+        for (int i = 0; i < PLAYERS; ++i)
+            if (i != slot && s->players[i].spawned)
+                avatar(v, s, i, false, v->motion.poses[i], d->outlines[i]);
+        if (slot >= 0 && s->players[slot].spawned)
+            avatar(v, s, slot, true, v->motion.poses[slot], d->outlines[slot]);
+        if (!SDL_SetRenderClipRect(r, NULL))
+            return render_result(L, false);
+    }
+    draw_callback(L, d, false);
+    return render_result(L, SDL_RenderPresent(r));
+}
+
+static bool draw(View *v, const Picture *s, const Stats *stats) {
+    ViewDraw d = {.view = v, .picture = s, .stats = stats};
+    for (int i = 0; i < PLAYERS; ++i)
+        d.outlines[i] = 0x171128;
+    Viewport size = v->requested;
+    if (s && stats->focus < 0)
+        size = session_viewport(VIEW_W);
+    else if (s && s->local)
+        size = session_viewport(s->local->state.widths[stats->focus]);
+    if (!resize(v, size)) {
+        log_write(LOG_ERROR, "View resize failed: %s", SDL_GetError());
+        return false;
+    }
+    if (s) {
+        follow(v, stats, s);
+        uint64_t now = SDL_GetTicks();
+        bool emit_embers = s->frame.tick != v->ember_tick;
+        if (s->frame.tick < v->ember_tick)
+            v->ember_count = v->ember_next = 0;
+        v->ember_tick = s->frame.tick;
+        int left = v->camera.left, right = left + v->size.width;
+        for (int y = v->camera.top; y < v->camera.top + v->size.height; ++y) {
+            uint32_t *pixels = v->pixels[y - v->camera.top];
+            for (int x = left; x < right;) {
+                if (!in_world(x, y)) {
+                    pixels[x - left] = sky(v, x, y);
+                    ++x;
+                    continue;
+                }
+                PixelRow row = pixel_row(s, x, y);
+                int end = SDL_min(right, (x / TILE + 1) * TILE);
+                for (; x < end; ++x) {
+                    Pixel cell = row_pixel(&row, x % TILE);
+                    if (cell.material == AIR && !cell.texel && !cell.background) {
+                        pixels[x - left] = sky(v, x, y);
+                        continue;
+                    }
+                    pixels[x - left] = shade(v, s, x, y, cell);
+                    if (cell.material >= FIRE)
+                        flames(v, s, x, y);
+                    if (emit_embers && cell.texel == ARROW_FLAME)
+                        emit_arrow_ember(v, s, x, y, now);
+                }
+            }
+        }
+        draw_arrow_embers(v, s, now);
+    }
+    bool ok = game_local_call(v->game, present, &d);
+    v->game->draw = NULL;
+    v->refreshed = false;
+    return ok;
+}
+
+bool view_draw(View *v, const Snapshot *s, const Stats *stats) {
     Picture picture = {.seeds = view_seeds(stats->view_seed, s->frame.tick),
                        .full = s,
                        .frame = s->frame,
                        .players = s->players,
                        .kicks = s->kicks,
                        .grips = s->grips};
-    return draw(v, &picture, held, stats);
+    return draw(v, &picture, stats);
 }
 
-bool view_stream(View *v, const StreamView *stream, const Prediction *pending, Input held,
-                 const Stats *stats) {
-    if (!stats->slot) {
-        if (!resize(v, v->requested))
-            return false;
-        SDL_Renderer *r = v->renderer;
-        color(r, 0x10162c);
-        if (!SDL_RenderClear(r))
-            return false;
-        color(r, 0x72ffdf);
-        SDL_RenderDebugText(r, v->size.width / 2 - 36, (v->bar_top + HUD_BOTTOM) / 2 - 19,
-                            "PIXELFALL");
-        color(r, 0xc2cae0);
-        SDL_RenderDebugText(r, v->size.width / 2 - 84, (v->bar_top + HUD_BOTTOM) / 2,
-                            "CONNECTING TO HOST...");
-        SDL_RenderDebugText(r, v->size.width / 2 - 32, (v->bar_top + HUD_BOTTOM) / 2 + 19,
-                            "ESC EXIT");
-        return SDL_RenderPresent(r);
-    }
+bool view_stream(View *v, const StreamView *stream, const Prediction *pending, const Stats *stats) {
+    if (!stats->slot)
+        return draw(v, NULL, stats);
     if (!v->received_manifest) {
         v->manifest = stream->manifest;
-        build_palette(v);
-        layout_hud(v);
         v->received_manifest = true;
     }
     const StreamState *s = &stream->state;
@@ -1771,7 +1569,7 @@ bool view_stream(View *v, const StreamView *stream, const Prediction *pending, I
                        .kicks = s->kicks,
                        .grips = s->grips};
     if (stats->slot < 0)
-        return draw(v, &picture, held, stats);
+        return draw(v, &picture, stats);
     Player players_here[PLAYERS];
     SDL_memcpy(players_here, s->players, sizeof players_here);
     preview = stream_predict(stream, stats->slot, pending);
@@ -1781,8 +1579,9 @@ bool view_stream(View *v, const StreamView *stream, const Prediction *pending, I
     // its map marker remain present while the connection catches up.
     Input *input = &picture.frame.slots[stats->slot];
     if (!input->radius && preview.player.spawned)
-        *input = (Input){.radius = held.radius, .controls = HIDE_CURSOR};
+        *input = (Input){.radius = 1, .controls = HIDE_CURSOR};
     if (preview.count)
-        input->controls = preview.inputs[preview.count - 1].controls;
-    return draw(v, &picture, held, stats);
+        input->controls =
+            (input->controls & ~MOVEMENT) | (preview.inputs[preview.count - 1].controls & MOVEMENT);
+    return draw(v, &picture, stats);
 }

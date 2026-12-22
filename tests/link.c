@@ -23,7 +23,7 @@ static void painted_room(void) {
         for (int y = FLOOR; y < FLOOR + 8; ++y)
             sim_write(w, x, y, ROCK);
     for (int x = 16; x < ROOM_W; x += 32)
-        assert(rigid_spawn(w, (Input){x, FLOOR - 4, SPAWN_BOX, 8, 1, 0}));
+        assert(rigid_spawn(w, (Input){x, FLOOR - 4, SPAWN_BOX(8), 8, 1, 0}));
     sim_stain(w, 16, FLOOR - 4);
     sim_stain(w, 63, FLOOR);
     w->players[0] =

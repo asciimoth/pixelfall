@@ -172,8 +172,8 @@ static void reach(World *w) {
     assert(active(w, edge + 98, 20));
     assert(!active(w, 2600, 20));
 
-    // A delayed tool stamp at the same cursor position does wake its target.
-    f.slots[0].tool = POUR_WATER;
+    // A delayed stamp at the same cursor position does wake its target.
+    f.slots[0].op = POUR_WATER;
     ++f.tick;
     assert(sim_step(w, &f, false));
     assert(active(w, 2600, 20));
@@ -223,7 +223,7 @@ static void forest(Session *s, Session *peer) {
         for (int y = 0; y < 100; ++y)
             for (int i = x - 16; i <= x + 16; ++i)
                 sim_write(w, i, y, AIR);
-        assert(rigid_spawn(w, (Input){x, 90, SPAWN_FIR, MAX_RADIUS, 1, 0}));
+        assert(rigid_spawn(w, (Input){x, 90, SPAWN_FIR(MAX_RADIUS), MAX_RADIUS, 1, 0}));
     }
     sim_write(w, ROOM_W - 2, 10, NEW_FIRE);
     advance(s, NULL, false);

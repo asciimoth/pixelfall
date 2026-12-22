@@ -1,0 +1,44 @@
+#ifndef PIXELFALL_GAME_LOCAL_H
+#define PIXELFALL_GAME_LOCAL_H
+
+#include "game.h"
+#include "stream.h"
+#include <lua.h>
+
+// Borrowed only while handling events or sampling controls. A NULL press
+// disables edits. A NULL manifest selects the host catalog.
+typedef struct GameLocal {
+    Game *game;
+    const StreamManifest *manifest;
+    bool (*press)(void *queue, Input in);
+    void *queue;
+    int slot;
+    unsigned pending;
+    bool flying;
+} GameLocal;
+
+typedef struct {
+    const char *kind, *key, *symbol;
+    int code, button, clicks;
+    bool repeated, shift, ctrl, alt, gui;
+    float dx, dy;
+    float x, y;
+    Viewport size;
+    Camera camera;
+    Origin origin;
+} GameEvent;
+
+void game_local_register(lua_State *L, Game *game);
+// Protected main-thread calls. False on script or queue failure. Lua can
+// request shutdown by returning true from an event. No sample means absent.
+bool game_local_event(GameLocal *local, const GameEvent *event, bool *quit);
+bool game_local_sample(GameLocal *local, uint64_t step, int64_t left, bool demo, bool window,
+                       Input *held);
+// Run a Lua adapter with borrowed context, logging and popping any error.
+bool game_local_call(Game *game, lua_CFunction call, void *context);
+// Set named fields on the table on top of the stack.
+void game_local_number(lua_State *L, const char *key, double value);
+void game_local_flag(lua_State *L, const char *key, bool value);
+void game_local_string(lua_State *L, const char *key, const char *value);
+
+#endif

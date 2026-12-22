@@ -2,6 +2,7 @@
 #include "frontier.h"
 #include "game_assets.h"
 #include "game_helpers.h"
+#include "game_input.h"
 #include "regions.h"
 
 #include <lauxlib.h>
@@ -55,86 +56,14 @@ static int lobby(lua_State *L) {
     return 1;
 }
 
-static const char *const tools[] = {"idle",
-                                    "sand",
-                                    "water",
-                                    "rock",
-                                    "wood",
-                                    "ignite",
-                                    "oil",
-                                    "erase",
-                                    "cut",
-                                    "dig",
-                                    "jump",
-                                    "toggle_flight",
-                                    "grab",
-                                    "toss",
-                                    "drag",
-                                    "kick",
-                                    "spray",
-                                    "paint",
-                                    "paint_end",
-                                    "blood",
-                                    "return_to_spawn",
-                                    "shoot_arrow",
-                                    "shoot_fire_arrow",
-                                    NULL};
-_Static_assert(sizeof tools / sizeof *tools == DESPAWN + 1, "one name per player tool");
-static const char *const fields[] = {"left", "right", "hide_cursor", "up",     "down", "background",
-                                     "x",    "y",     "tool",        "radius", "tap",  NULL};
-
-static int field(lua_State *L, const char *key, int fallback, int min, int max) {
-    lua_getfield(L, 2, key);
-    int result = lua_isnil(L, -1) ? fallback : game_play_integer(L, -1, min, max);
-    lua_pop(L, 1);
-    return result;
-}
-
-static bool boolean(lua_State *L, const char *key, bool fallback) {
-    lua_getfield(L, 2, key);
-    if (!lua_isnil(L, -1))
-        luaL_checktype(L, -1, LUA_TBOOLEAN);
-    bool result = lua_isnil(L, -1) ? fallback : lua_toboolean(L, -1);
-    lua_pop(L, 1);
-    return result;
-}
-
 static int input(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
     GameContext *c = game_play_context(L);
     int slot = game_play_integer(L, 1, 0, PLAYERS - 1);
     if (!(c->members & (1u << slot)) || (c->view && slot != c->slot))
         return luaL_error(L, "unavailable player slot");
-    game_validate_fields(L, 2, fields);
-    Input in = {.x = field(L, "x", 0, INT32_MIN, INT32_MAX),
-                .y = field(L, "y", 0, INT32_MIN, INT32_MAX),
-                .radius = field(L, "radius", DEFAULT_RADIUS, 1, MAX_RADIUS)};
-    for (unsigned i = 0; i < 6; ++i)
-        if (boolean(L, fields[i], false))
-            in.controls |= 1u << i;
-    lua_getfield(L, 2, "tool");
-    if (lua_type(L, -1) == LUA_TNUMBER) {
-        in.tool = game_play_integer(L, -1, TOOL_FIRST_CUSTOM, TOOL_LAST_CUSTOM);
-        bool background = in.controls & BACKGROUND_PROP;
-        if (c->view) {
-            const StreamTool *tool = &c->view->manifest.tools[in.tool];
-            if (!tool->count || (background && !tool->allow_background))
-                return luaL_error(L, "unavailable placement");
-        } else {
-            const PropDef *def = prop_tool_variant(game->textures, in.tool, in.radius);
-            if (!def || (background && !def->allow_background))
-                return luaL_error(L, "unavailable placement");
-        }
-    } else if (!lua_isnil(L, -1)) {
-        luaL_checktype(L, -1, LUA_TSTRING);
-        if (strlen(lua_tostring(L, -1)) != lua_objlen(L, -1))
-            return luaL_error(L, "invalid tool");
-        in.tool = luaL_checkoption(L, -1, NULL, tools);
-    }
-    lua_pop(L, 1);
-    in.action = boolean(
-        L, "tap", in.tool >= CUT && in.tool != DRAG && in.tool != PAINT && in.tool != POUR_BLOOD);
-    if (!(c->session && !c->session->frontier ? frame_local_slot(in) : frame_valid_slot(in)))
+    Input in = game_input_read(L, 2, game, c->view ? &c->view->manifest : NULL, false);
+    if (c->session && !c->session->frontier && !frame_local_slot(in))
         return luaL_error(L, "invalid player input");
     if (c->view) {
         if (!game->submit || !game->submit(game->controller, in, c->view->state.accepted))
@@ -155,10 +84,6 @@ static void push_player(lua_State *L, const GameContext *c, int slot) {
         origin = s->origin;
         p = &s->players[slot];
         in = s->frame.slots[slot];
-        if (in.radius && !(in.controls & HIDE_CURSOR)) {
-            in.x += origin.x;
-            in.y += origin.y;
-        }
     } else {
         in = c->frame->slots[slot];
         for (int i = 0; i < c->count; ++i)
@@ -180,18 +105,7 @@ static void push_player(lua_State *L, const GameContext *c, int slot) {
         flag(L, "facing_left", p->facing_left);
     }
     if (in.radius) {
-        lua_newtable(L);
-        if (!c->view || !(in.controls & HIDE_CURSOR))
-            position(L, in.x, in.y);
-        number(L, "radius", in.radius);
-        if (frame_places_prop(in.tool))
-            lua_pushinteger(L, in.tool);
-        else
-            lua_pushstring(L, tools[in.tool]);
-        lua_setfield(L, -2, "tool");
-        flag(L, "tap", in.action != 0);
-        for (unsigned i = 0; i < 6; ++i)
-            flag(L, fields[i], in.controls & (1u << i));
+        game_input_push(L, in, c->view ? origin : (Origin){0}, !c->view);
         lua_setfield(L, -2, "input");
     }
 }

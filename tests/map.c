@@ -174,7 +174,7 @@ static void occupied_boat(World *w) {
     map_request(w, &(TileSet){0}, forecast);
     for (int i = 0; i < LOAD_TICKS; ++i)
         step(w, (Input){0});
-    step(w, (Input){1040, y, SPAWN_BOX, 8, 1, BACKGROUND_PROP});
+    step(w, (Input){1040, y, SPAWN_BOX(8), 8, 1, BACKGROUND_PROP});
     assert(w->rigid && rigid_at(w, 1040, y) == WOOD);
     assert(w->activity.wait[sim_tile(1008, y)] == 1);
     for (int i = 0; i < LOAD_TICKS; ++i)
@@ -255,11 +255,11 @@ static void slow(Session *s, Session *peer) {
     for (int i = 1; i <= SLOW_MAX + 4; ++i) {
         Input in = {.radius = 1, .controls = MOVE_DOWN};
         if (i == 1)
-            in = (Input){x, y, SPAWN_BOX, 8, 1, BACKGROUND_PROP | MOVE_DOWN};
+            in = (Input){x, y, SPAWN_BOX(8), 8, 1, BACKGROUND_PROP | MOVE_DOWN};
         if (i == 2)
             in = (Input){x, y, CUT, 8, 2, MOVE_DOWN};
         if (i == 3)
-            in = (Input){350, SURFACE_Y + 180, SPAWN_BOX, 8, 3, MOVE_DOWN};
+            in = (Input){350, SURFACE_Y + 180, SPAWN_BOX(8), 8, 3, MOVE_DOWN};
         assert(session_input(s, 0, in));
         memcpy(peer->controls, s->controls, sizeof s->controls);
         assert(session_record(s, file));

@@ -126,30 +126,17 @@ static void interrupt(int signal_number) {
 }
 
 typedef struct {
-    Input cursor, items[QUEUE], scripted;
+    Input items[QUEUE], scripted;
     uint32_t sent, accepted;
-    uint64_t demo_cycle;
-    bool demo, flight_selected;
 } LocalPlayer;
 
-static bool queue_action(LocalPlayer *player, Input in) {
+static bool queue_action(void *queue, Input in) {
+    LocalPlayer *player = queue;
     if (player->sent == UINT32_MAX || player->sent - player->accepted >= QUEUE)
         return false;
-    if (in.tool == TOGGLE_FLIGHT)
-        player->flight_selected = !player->flight_selected;
     in.action = player->sent + 1;
     player->items[player->sent++ % QUEUE] = in;
     return true;
-}
-
-static bool stamp(void *context, Input in) {
-    LocalPlayer *player = context;
-    // W already drives vertical movement in flight. Only suppress a keyboard
-    // jump, never an explicit action from a Lua controller.
-    if ((in.tool == JUMP && player->flight_selected) || queue_action(player, in))
-        return true;
-    log_write(LOG_ERROR, "Action queue full. Stopping before losing an edit.");
-    return false;
 }
 
 // Each confirmed view can supply a held sample for the next send. Number
@@ -161,42 +148,32 @@ static bool client_input(void *context, Input in, uint32_t accepted) {
     if (in.action) {
         if (!queue_action(player, in))
             return false;
-        in.tool = IDLE;
-        in.action = 0;
-        in.controls &= ~BACKGROUND_PROP;
+        in = frame_idle(in);
     }
     player->scripted = in;
     return true;
 }
 
-static bool sample(Session *s, Net *net, LocalPlayer *player, uint64_t t, Prediction *pending) {
-    Input in = player->scripted.radius ? player->scripted : player->cursor;
-    if (!in.radius && player->accepted < player->sent)
-        in.radius = DEFAULT_RADIUS;
-    if (!in.radius) // Headless spectator.
-        return true;
-    if (player->demo && !player->scripted.radius) {
-        in.controls &= ~HIDE_CURSOR;
-        int slot = net->slot;
-        const Player *p = pending ? &net->view->state.players[slot] : &s->world.players[slot];
+static bool sample(Session *s, Net *net, GameLocal *local, uint64_t t, Prediction *pending,
+                   bool demo) {
+    LocalPlayer *player = local->queue;
+    Input in = player->scripted;
+    if (!in.radius && local->press) {
+        const Player *p = pending ? &net->view->state.players[local->slot] : &s->world.players[0];
         Origin origin = pending ? net->view->state.origin : s->world.origin;
-        int left = p->spawned ? origin.x + sim_view_left(p) : 0;
-        in.x = left + (int)((t * 2 + slot * 107) % VIEW_W);
-        in.y = SURFACE_Y + 50 + slot * 48;
-        in.tool = (t / 80 + slot) % POUR_OIL + 1;
-        // Manual edits share the action queue but don't count as scripted cuts.
-        // After a long takeover, resume with only the current cycle's cut.
-        uint64_t cycle = t / (3 * HZ) + 1;
-        if (cycle != player->demo_cycle && player->sent == player->accepted) {
-            if (!stamp(player, (Input){slot % 2 ? 380 : 260, SURFACE_Y + 127, CUT, 8, 0, 0}))
-                return false;
-            player->demo_cycle = cycle;
-        }
+        int64_t left = p->spawned ? (int64_t)origin.x + sim_view_left(p) : 0;
+        local->pending = player->sent - player->accepted;
+        local->flying = p->flying;
+        if (!game_local_sample(local, t, left, demo, local->game->window != NULL, &in))
+            return false;
     }
+    if (!in.radius && player->accepted == player->sent)
+        return true;
     if (player->accepted < player->sent) {
-        unsigned movement = in.controls & MOVEMENT;
-        in = player->items[player->accepted % QUEUE];
-        in.controls = (in.controls & ~MOVEMENT) | movement;
+        Input press = player->items[player->accepted % QUEUE];
+        if (in.radius)
+            press.controls = (press.controls & ~MOVEMENT) | (in.controls & MOVEMENT);
+        in = press;
     }
     player->scripted = (Input){0};
     if (!pending)
@@ -262,7 +239,7 @@ static void measure(Costs *c, uint64_t ns, RegionStats stats) {
 // A stream client owns no Session, World, solver or replay history. ENet
 // publishes complete views independently of the input and render clocks.
 static bool stream_client(const Options *o, Net *net, View *view) {
-    LocalPlayer player = {.cursor.radius = view || o->demo ? DEFAULT_RADIUS : 0};
+    LocalPlayer player = {0};
     if (!net->script) {
         net->game->submit = client_input;
         net->game->controller = &player;
@@ -295,21 +272,31 @@ static bool stream_client(const Options *o, Net *net, View *view) {
         player.accepted = state->accepted;
         bool finished = net->ending || (o->ticks && state->frame.tick >= o->ticks);
         bool can_edit = !net->script && net->slot && !closing && !finished;
-        if (can_edit && player.sent == player.accepted)
-            player.flight_selected = state->players[net->slot].flying;
-        if (view && !view_poll(view, &player.cursor, can_edit ? stamp : NULL, &player, &quit))
+        GameLocal local = {.game = net->game,
+                           .manifest = &cache->manifest,
+                           .queue = &player,
+                           .press = can_edit ? queue_action : NULL,
+                           .pending = player.sent - player.accepted,
+                           .slot = net->slot,
+                           .flying = state->players[net->slot].flying};
+        if (view && !view_poll(view, local, &quit))
             return false;
-        if (quit && !closing && player.accepted < player.sent) {
+        bool requests = game_play_pending(net->game) || net->request_views;
+        bool draining = player.accepted < player.sent || requests;
+        if (quit && !closing && draining) {
             closing = SDL_GetTicks() + CLOSE_TIMEOUT_MS;
             quit = false;
         }
-        if (closing && (player.accepted == player.sent || SDL_GetTicks() >= closing))
+        if (closing && (!draining || SDL_GetTicks() >= closing))
             quit = true;
+        if (quit && requests)
+            log_write(LOG_WARN, "Leaving before the host confirmed local messages.");
         uint64_t target = (now - start) * HZ / SDL_NS_PER_SECOND;
         if (!net->script && !finished && !quit && net->slot && target > steps) {
             steps = target;
-            player.demo = o->demo && !closing && (!view || !view_holding(view));
-            if (!sample(NULL, net, &player, steps, &pending))
+            if (closing)
+                local.press = NULL;
+            if (!sample(NULL, net, &local, steps, &pending, o->demo))
                 return false;
         }
         if (view && (target >= draw || finished)) {
@@ -327,10 +314,8 @@ static bool stream_client(const Options *o, Net *net, View *view) {
             stats.waiting = closing || now - arrival > SDL_NS_PER_SECOND / 5;
             if (finished)
                 pending.sent = state->sample;
-            if (!view_stream(view, cache, &pending, player.cursor, &stats)) {
-                log_write(LOG_ERROR, "Stream draw failed: %s", SDL_GetError());
+            if (!view_stream(view, cache, &pending, &stats))
                 return false;
-            }
             draw = target + 1;
         }
         SDL_Delay(1);
@@ -343,8 +328,9 @@ static bool stream_client(const Options *o, Net *net, View *view) {
     return true;
 }
 
-static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file, Costs *costs) {
-    LocalPlayer player = {.cursor.radius = view || o->demo ? DEFAULT_RADIUS : 0};
+static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view, FILE *file,
+                 Costs *costs) {
+    LocalPlayer player = {0};
     uint64_t start = SDL_GetTicksNS(), draw = 0, steps = 0, traffic = start, previous = 0;
     uint64_t closing = 0;
     bool script = o->beam_test || s->regions;
@@ -366,21 +352,24 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
     while (!quit && (!o->ticks || s->verified < o->ticks)) {
         quit = interrupted && !closing;
         bool can_edit = !waiting && !script && !closing && !o->replay;
-        if (can_edit && player.sent == player.accepted)
-            player.flight_selected = s->world.players[0].flying;
-        if (view && !view_poll(view, &player.cursor, can_edit ? stamp : NULL, &player, &quit))
+        GameLocal local = {.game = game,
+                           .queue = &player,
+                           .press = can_edit ? queue_action : NULL,
+                           .pending = player.sent - player.accepted,
+                           .slot = can_edit ? 0 : -1,
+                           .flying = s->world.players[0].flying};
+        if (view && !view_poll(view, local, &quit))
             return false;
         if (view)
             net->widths[0] = view_width(view);
-        // A tap and Escape can be delivered in the same event poll. Give already
+        // A tap and quit request can be delivered in the same event poll. Give already
         // queued stamps a chance to appear in a verified frame before closing.
         if (quit && !closing && player.accepted < player.sent) {
             closing = SDL_GetTicks() + CLOSE_TIMEOUT_MS;
             quit = false;
         }
-        // Placement sends just one stamp. Keep the automatic brush paused
-        // until release even though subsequent held samples are idle.
-        player.demo = o->demo && !closing && (!view || !view_holding(view));
+        if (closing)
+            local.press = NULL;
         if (net->host && !net_pump(net, s))
             return false;
         uint64_t now = SDL_GetTicksNS();
@@ -416,7 +405,7 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             } else {
                 if (!(s->regions ? regions_demo(s)
                       : script   ? session_beam_demo(s)
-                                 : sample(s, net, &player, steps, NULL)))
+                                 : sample(s, net, &local, steps, NULL, o->demo)))
                     return false;
                 if (!(o->record ? session_record(s, file) : session_seal(s))) {
                     if (o->record && ferror(file))
@@ -470,10 +459,8 @@ static bool loop(const Options *o, Session *s, Net *net, View *view, FILE *file,
             stats.waiting = waiting || closing;
             const Snapshot *displayed = session_view(s, finished ? UINT64_MAX : s->verified);
             stats.focus = s->regions ? -1 : session_focus(displayed, stats.slot);
-            if (!view_draw(view, displayed, player.cursor, &stats)) {
-                log_write(LOG_ERROR, "Draw failed: %s", SDL_GetError());
+            if (!view_draw(view, displayed, &stats))
                 return false;
-            }
             draw = target + 1;
         }
         if (!fast && ready - now < SDL_NS_PER_SECOND / HZ)
@@ -566,26 +553,14 @@ static void usage(void) {
         "  --slow-chunks  Simulate 3-4 second tile loads when hosting or playing solo.\n"
         "  --solo       Play an independent room.\n"
         "  --beam       Start with a beam over the tank. Network hosts wait for a peer.\n"
-        "  --demo       Auto-paint when idle. You can still move and edit.\n"
+        "  --demo       Request the game's automatic controls.\n"
         "  --beam-test  Run the read-only two-player beam script. Includes --beam.\n"
         "  --record     Save the solo or host session. --replay plays it read-only.\n"
         "  --headless   Skip the window. --ticks N stops at tick N.\n"
         "  --regions shared|split|travel  Five scripted players. Hosts wait for four peers.\n"
         "  --delay-load  Stall the travel simulation for 100 ms on its first cold load.\n"
         "  --loss-test  Skip selected host views to exercise coalescing.\n"
-        "\nControls\n"
-        "  A/D move, W jumps, S dives, F toggles flight with WASD, R returns to spawn.\n"
-        "  E digs underfoot. Space cuts at the pointer. Q kicks in the direction you face.\n"
-        "  Aim and press G to shoot an arrow or Shift+G for a burning arrow.\n"
-        "  Left-click to use a tool, right-click to erase. Scroll over the world to resize.\n"
-        "  1 Sand, 2 Water, 3 Rock, 4 Wood, 5 Fire, 6 Oil, 7 Beam, 8 Grab, 9 Boat.\n"
-        "  Use toolbar arrows or scroll over the toolbar for Box, Barrel, Spray, Paint,\n"
-        "  Blood, Fir and Bomb. Tab and Shift+Tab cycle through tools.\n"
-        "  Click with Fir to pin its base. Erase across the trunk to fell it.\n"
-        "  On rock, wood or props, click with Spray to stamp or drag with Paint to draw.\n"
-        "  Hold Shift with Beam for a box. Hold Ctrl to place props in the background.\n"
-        "  Use Grab or hold middle mouse to drag a prop or player. Release to throw.\n"
-        "  M toggles the minimap, F3 toggles metrics, Esc quits.\n",
+        "\nThe game defines its own controls. See its documentation for key bindings.\n",
         stdout);
 }
 
@@ -652,7 +627,7 @@ int main(int argc, char **argv) {
     }
     if (net.server) {
         if (!options.headless) {
-            view = view_open(game.title, game.textures, &game.wanted);
+            view = view_open(&game);
             if (!view || !game_bind_window(&game, view_set_title, view))
                 goto done;
         }
@@ -702,8 +677,7 @@ int main(int argc, char **argv) {
         goto done;
     log_write(LOG_INFO, "Game seed=%" PRIu64, s->world.seeds.game);
     if (!options.headless) {
-        if (!(view = view_open(game.title, game.textures, NULL)) ||
-            !game_bind_window(&game, view_set_title, view))
+        if (!(view = view_open(&game)) || !game_bind_window(&game, view_set_title, view))
             goto done;
     }
     if (options.record && !open_recording(s, &file, options.record, true, &game))
@@ -714,7 +688,7 @@ int main(int argc, char **argv) {
             log_write(LOG_INFO, "Waiting for a peer%s",
                       options.beam_test ? " using --beam-test" : "");
     }
-    ok = loop(&options, s, &net, view, file, costs);
+    ok = loop(&options, &game, s, &net, view, file, costs);
 done:
     if (!game_play_stop(&game))
         ok = false;

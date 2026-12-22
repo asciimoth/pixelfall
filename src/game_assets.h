@@ -17,7 +17,7 @@ uint64_t game_prop_hash(uint64_t hash, const PropDef *def);
 // Register host asset functions in the table on top of the stack.
 void game_assets_register(lua_State *L, Game *game);
 // Under a protected Lua call after on_world, retain the callbacks, freeze
-// the tool list and compute replay rules. False on invalid bindings.
+// placements and compute replay rules. False on invalid bindings.
 bool game_assets_freeze(Game *game);
 // Borrow a host image from a live handle or shared name. Raise on failure.
 const Texture *game_assets_source(lua_State *L, int index);

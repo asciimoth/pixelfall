@@ -118,11 +118,11 @@ static void background_contacts(void) {
             sim_write(w, x, y, GRAIN);
     }
     // Two background boxes fall through the first one and each other.
-    step(w, (Input){64, 86, SPAWN_BOX, 8, 1, 0});
-    step(w, (Input){64, 30, SPAWN_BOX, 8, 2, BACKGROUND_PROP});
-    step(w, (Input){64, 50, SPAWN_BOX, 8, 3, BACKGROUND_PROP});
-    step(w, (Input){128, 92, SPAWN_BOX, 4, 4, BACKGROUND_PROP});
-    step(w, (Input){128, 102, SPAWN_BOX, 4, 5, BACKGROUND_PROP});
+    step(w, (Input){64, 86, SPAWN_BOX(8), 8, 1, 0});
+    step(w, (Input){64, 30, SPAWN_BOX(8), 8, 2, BACKGROUND_PROP});
+    step(w, (Input){64, 50, SPAWN_BOX(8), 8, 3, BACKGROUND_PROP});
+    step(w, (Input){128, 92, SPAWN_BOX(4), 4, 4, BACKGROUND_PROP});
+    step(w, (Input){128, 102, SPAWN_BOX(4), 4, 5, BACKGROUND_PROP});
     assert(rigid_stats(w).bodies == 3);
     for (int i = 0; i < 120; ++i)
         step(w, (Input){0});
@@ -135,7 +135,7 @@ static void background_contacts(void) {
     w = empty();
     for (int x = 0; x < ROOM_W; ++x)
         sim_write(w, x, 100, ROCK);
-    step(w, (Input){64, 96, SPAWN_BEAM, 8, 1, BACKGROUND_PROP});
+    step(w, (Input){64, 96, SPAWN_BEAM(8), 8, 1, BACKGROUND_PROP});
     // Loose sand rests on the beam while a player falls to the rock below it.
     sim_write(w, 44, 80, GRAIN);
     Player *player = &w->players[0];
@@ -170,8 +170,8 @@ static void background_liquid(uint8_t material) {
     Grid *pool = malloc(sizeof *pool);
     assert(pool);
     memcpy(*pool, w->cells, CELLS);
-    step(w, (Input){80, 30, SPAWN_BEAM, 8, 1, BACKGROUND_PROP});
-    step(w, (Input){180, 80, SPAWN_BOX, 8, 2, BACKGROUND_PROP});
+    step(w, (Input){80, 30, SPAWN_BEAM(8), 8, 1, BACKGROUND_PROP});
+    step(w, (Input){180, 80, SPAWN_BOX(8), 8, 2, BACKGROUND_PROP});
     for (int i = 0; i < 100; ++i) {
         RigidStats s = step(w, (Input){0});
         assert(!s.airborne && !w->transfers.ejected && !memcmp(*pool, w->cells, CELLS));
@@ -228,7 +228,7 @@ static void sand_on_prop(bool background_beam, bool background_box) {
     w->players[0] = (Player){.spawned = true, .flying = true};
     for (int x = 80; x < 176; ++x)
         sim_write(w, x, 76, ROCK);
-    step(w, (Input){128, 72, SPAWN_BEAM, 8, 1, background_beam ? BACKGROUND_PROP : 0});
+    step(w, (Input){128, 72, SPAWN_BEAM(8), 8, 1, background_beam ? BACKGROUND_PROP : 0});
     step(w, (Input){128, 42, POUR_SAND, 8, 0, 0});
     int grains = w->active;
     for (int i = 0; i < 70; ++i)
@@ -236,7 +236,7 @@ static void sand_on_prop(bool background_beam, bool background_box) {
 
     // The pile straddles both tile seams. Only the beam supports its base.
     assert(rigid_at(w, 128, 68) && sim_at(w, 128, 57) == GRAIN);
-    step(w, (Input){128, 47, SPAWN_BOX, 9, 2, background_box ? BACKGROUND_PROP : 0});
+    step(w, (Input){128, 47, SPAWN_BOX(9), 9, 2, background_box ? BACKGROUND_PROP : 0});
     for (int i = 0; i < 140; ++i) {
         RigidStats stats = step(w, (Input){0});
         assert(!stats.airborne && !w->transfers.ejected && w->active == grains);
@@ -264,7 +264,7 @@ static void change_carrier(void) {
             sim_write(w, x, 63, GRAIN);
     }
     assert(rigid_add(w, 72, 64, 8, 8, 0, 0));
-    assert(rigid_spawn(w, (Input){76, 68, SPAWN_BOX, 8, 1, BACKGROUND_PROP}));
+    assert(rigid_spawn(w, (Input){76, 68, SPAWN_BOX(8), 8, 1, BACKGROUND_PROP}));
     for (int i = 0; i < 90; ++i)
         step(w, (Input){0});
     RigidStats stats = rigid_stats(w);
@@ -579,7 +579,7 @@ static void buoyancy(void) {
 // Pour through the normal brush, then lift the floor through the load
 // and let it settle again. Count cargo above the mask separately from
 // the tank, even when both contain water.
-static void cargo(Tool tool, uint8_t material, bool carved) {
+static void cargo(Operation op, uint8_t material, bool carved) {
     World *w = empty();
     // Keep a falling player from adding blood to the liquid measurements.
     w->players[0] = (Player){.spawned = true, .flying = true};
@@ -592,13 +592,13 @@ static void cargo(Tool tool, uint8_t material, bool carved) {
                 rigid_edit(w, x, y, ERASE);
         step(w, (Input){0});
     } else {
-        step(w, (Input){120, 67, SPAWN_BOAT, 6, 1, 0});
+        step(w, (Input){120, 67, SPAWN_BOAT(6), 6, 1, 0});
     }
     int grip = 0;
     for (int t = 1; t <= 480; ++t) {
         Input in = {0};
         if (t == 120)
-            in = (Input){120, 45, tool, 3, 0, 0};
+            in = (Input){120, 45, op, 3, 0, 0};
         if (t == 265) {
             grip = 50;
             while (grip < 75 && !rigid_at(w, 120, grip))
@@ -667,7 +667,7 @@ static void fast_lift(uint8_t material, int speed, bool background) {
     assert(rigid_add(w, 32, 65, 64, 1, -speed, 0));
     // A background beam in the swept path cannot interrupt a liquid lift.
     if (background)
-        assert(rigid_spawn(w, (Input){64, 62, SPAWN_BEAM, 4, 1, BACKGROUND_PROP}));
+        assert(rigid_spawn(w, (Input){64, 62, SPAWN_BEAM(4), 4, 1, BACKGROUND_PROP}));
     for (int x = 55; x < 73; ++x)
         for (int y = 62; y <= 64; ++y)
             sim_write(w, x, y, material);
@@ -699,7 +699,7 @@ static void submerged_lift(uint8_t material, int thickness) {
 static void passenger(void) {
     World *w = empty();
     fill_tank(w, 20, 220, 40, WATER);
-    step(w, (Input){120, 62, SPAWN_BOAT, 8, 1, 0});
+    step(w, (Input){120, 62, SPAWN_BOAT(8), 8, 1, 0});
     for (int i = 0; i < 80; ++i)
         step(w, (Input){0});
     Player *p = &w->players[0];
@@ -725,7 +725,7 @@ static void boats(void) {
     // A cell inside the cavity allows placement. A cell in a side blocks it.
     sim_write(w, 120, 18, ROCK);
     sim_write(w, 104, 18, ROCK);
-    Input place = {120, 20, SPAWN_BOAT, 4, 1, 0};
+    Input place = {120, 20, SPAWN_BOAT(4), 4, 1, 0};
     assert(rigid_spawn(w, place) && !rigid_stats(w).bodies);
     sim_write(w, 104, 18, AIR);
     assert(rigid_spawn(w, place) && piece(w, 0).pixels == 72);
@@ -740,7 +740,7 @@ static void boats(void) {
             for (int y = 55; y < 70; ++y)
                 for (int x = 21; x < 220; ++x)
                     sim_write(w, x, y, OIL);
-        step(w, (Input){120, 42, SPAWN_BOAT, 6, 1, 0});
+        step(w, (Input){120, 42, SPAWN_BOAT(6), 6, 1, 0});
         for (int i = 0; i < 300; ++i)
             step(w, (Input){0});
         PieceInfo boat = piece(w, 0);
@@ -1000,7 +1000,7 @@ static void cleanup(void) {
     assert(rigid_add(w, 8, y, 2, 1, 0, 0));
     assert(rigid_add(w, 12, y, 4, 1, 0, 0));
     rigid_edit(w, 15, y, ERASE);
-    assert(rigid_spawn(w, (Input){20, y, SPAWN_BOX, 1, 1, BACKGROUND_PROP}));
+    assert(rigid_spawn(w, (Input){20, y, SPAWN_BOX(1), 1, 1, BACKGROUND_PROP}));
     assert(rigid_add(w, 24, y, 4, 1, 0, 0));
     for (int x = 32; x <= 56; x += 2)
         assert(rigid_add(w, x, y, 1, 1, 0, 0));
@@ -1059,6 +1059,20 @@ static void corner_fragment(void) {
         assert(visible >= 16);
     }
     assert(profile.builds == TILES + 1);
+
+    // Forward-map the far corner of the rotated fragment. The origin is
+    // outside the fragment, and a second hit may not count a pixel twice.
+    PieceInfo p = piece(w, 0);
+    int x = (int)floorf(p.x + (127.5f * p.cosine - 15.5f * p.sine));
+    int y = (int)floorf(p.y + (127.5f * p.sine + 15.5f * p.cosine));
+    uint64_t before = w->transfers.removed;
+    rigid_cut(w, x + 32, y, 16);
+    assert(w->transfers.removed == before);
+    rigid_cut(w, x, y, 0);
+    assert(w->transfers.removed > before);
+    uint64_t removed = w->transfers.removed;
+    rigid_cut(w, x, y, 0);
+    assert(w->transfers.removed == removed);
     release(w);
 }
 
@@ -1164,7 +1178,7 @@ static void continuation(void) {
 static void firs(void) {
     World *w = empty();
     for (int r = 1; r <= MAX_RADIUS; ++r) {
-        Input in = {32 * r, 100, SPAWN_FIR, r, 1, 0};
+        Input in = {32 * r, 100, SPAWN_FIR(r), r, 1, 0};
         PropShape shape = demo_shape(in);
         PropRect b = shape.bounds;
         assert(b.y + b.height - 1 == in.y && b.x + b.width / 2 == in.x);
@@ -1190,7 +1204,7 @@ static void firs(void) {
 
 static void last_root(void) {
     World *w = empty();
-    Input in = {64, 90, SPAWN_FIR, MAX_RADIUS, 1, 0};
+    Input in = {64, 90, SPAWN_FIR(MAX_RADIUS), MAX_RADIUS, 1, 0};
     step(w, in);
     PieceInfo tree = piece(w, 0);
     for (int x = 52; x <= 76; ++x)

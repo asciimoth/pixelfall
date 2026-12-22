@@ -248,7 +248,7 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
         (require_solver && size == base))
         return NULL;
     for (int i = 0; i < PLAYERS; ++i)
-        if (!frame_local_slot(frame.slots[i]) || frame.slots[i].tool == DESPAWN)
+        if (!frame_local_slot(frame.slots[i]) || frame.slots[i].op == DESPAWN)
             return NULL;
     TextureId *remap = calloc(UINT16_MAX + 1, sizeof *remap);
     if (!remap)

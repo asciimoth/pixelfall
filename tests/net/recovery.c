@@ -1,5 +1,6 @@
 #include "net_enet.h"
 #include "frontier.h"
+#include "game_local.h"
 #include "game_play.h"
 #include "map_worker.h"
 #include "../stream_check.h"
@@ -86,14 +87,14 @@ static void remote_previews(Session *s) {
     host.game->textures = host.textures = texture_create();
     assert(host.textures);
     enum { FIR = 1000, BOMB = 1500, STENCIL = UINT16_MAX };
-    const Tool tools[] = {SPAWN_FIR, SPAWN_BOMB};
+    const Operation ids[] = {SPAWN_FIR(1), SPAWN_BOMB};
     for (int i = 0; i < 2; ++i) {
         TextureId id = i ? BOMB : FIR;
         const uint8_t pixels[] = {'P', 0, 0, 0};
         assert(
             texture_register(host.textures, id, i ? "bomb" : "fir", 2, 2, pixels, sizeof pixels));
         PropDef def = {.width = 11, .height = 15, .mask = texture_get(host.textures, id)};
-        assert(texture_bind_tool(host.textures, tools[i], &def, i ? "BOMB" : "FIR"));
+        assert(prop_bind(host.textures, ids[i], &def));
     }
     int x = 128, y = SURFACE_Y + 64;
     art_edit(&s->world.wall, sim_tile(x, y))[sim_index(x, y)] = texture_ref(TEXTURE_HOUSE, 19);
@@ -108,8 +109,8 @@ static void remote_previews(Session *s) {
     assert(!stream_texture(peer.textures, &peer.game->wanted, STENCIL));
     for (int i = 0; i < 2; ++i) {
         TextureId id;
-        PropShape shape = stream_shape(&peer.view->manifest,
-                                       (Input){.tool = tools[i], .radius = MAX_RADIUS}, &id);
+        PropShape shape =
+            stream_shape(&peer.view->manifest, (Input){.op = ids[i], .radius = MAX_RADIUS}, &id);
         assert(id == (i ? BOMB : FIR));
         assert(!texture_marked(&host.streams[peer.slot]->live.textures, id));
         const Texture *mask = stream_texture(peer.textures, &peer.game->wanted, id);
@@ -146,14 +147,14 @@ static void remote_previews(Session *s) {
 
 // A late join receives just the placement geometry and the assigned key.
 // The host can accept that key before the viewer receives the preview mask.
-static void bound_tool(Session *s) {
+static void bound_placement(Session *s) {
     Net host, peer;
     assert(open_peer(&host, NULL, 0, INTERACTIVE));
     assert(!luaL_dostring(host.game->lua,
                           "local ink = game.image('J',1,1)\n"
                           "local pine = game.prop{image=ink,mask='fir',width=11,height=16,"
                           "layer='background',anchor='bottom',pivot='bottom_center'}\n"
-                          "assert(game.bind_tool('Pine', pine, 95) == 95)\n"
+                          "assert(game.bind_placement(254, pine) == 254)\n"
                           "ink:release() pine:release()"));
     assert(game_start_world(host.game, ROOM_SEED));
     assert(session_init_assets(s, ROOM_SEED, false, RESIDENT, true, host.textures));
@@ -161,8 +162,8 @@ static void bound_tool(Session *s) {
     assert(open_peer(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE));
     follow(&host, s, &peer);
     StreamManifest *manifest = &peer.view->manifest;
-    assert(!strcmp(manifest->tools[TOOL_LAST_CUSTOM].label, "Pine"));
-    Input input = {400, SURFACE_Y + 220, TOOL_LAST_CUSTOM, 1, 1, 0};
+    assert(manifest->placements[PLACEMENT_LAST].width == 11);
+    Input input = {400, SURFACE_Y + 220, PLACEMENT_LAST, 1, 1, 0};
     TextureId id;
     PropShape shape = stream_shape(manifest, input, &id);
     assert(shape.masked && shape.background && shape.bounds.width == 11 &&
@@ -198,7 +199,7 @@ static void bound_tool(Session *s) {
     assert(cells == piece.pixels);
 
     // Valid wire representation, but no definition for this key.
-    --input.tool;
+    --input.op;
     ++input.action;
     assert(net_input(&peer, input));
     while (host.streams[peer.slot])
@@ -278,7 +279,7 @@ static void textures(Session *s) {
     // acknowledgments and paint continue without a round trip for the image.
     enum { ID = 12345, X = 400, Y = SURFACE_Y + 220 };
     World *w = &s->world;
-    assert(rigid_spawn(w, (Input){X, Y, SPAWN_BARREL, 8, 1, 0}));
+    assert(rigid_spawn(w, (Input){X, Y, SPAWN_BARREL(8), 8, 1, 0}));
     PieceInfo piece;
     assert(rigid_piece(w, 0, &piece) && piece.texture == barrel);
     assert(!rigid_set_texture(w, piece.id, 0));
@@ -391,7 +392,7 @@ static void texture_window(Session *s) {
 
     // A queued view promotes this preload while the second large request
     // waits for space. The client has yet to acknowledge either packet.
-    assert(rigid_spawn(&s->world, (Input){400, SURFACE_Y + 220, SPAWN_BARREL, 8, 1, 0}));
+    assert(rigid_spawn(&s->world, (Input){400, SURFACE_Y + 220, SPAWN_BARREL(8), 8, 1, 0}));
     assert(session_seal(s) && session_seal(s));
     net_broadcast(&host, s);
     assert(texture_marked(&host.streams[peer.slot]->live.textures, barrel));
@@ -436,13 +437,13 @@ static void changing_view(Session *s) {
     enum { BOMB = 60000 };
     assert(texture_register(host.textures, BOMB, "new-bomb", 1, 1, (uint8_t[]){'P'}, 1));
     PropDef def = {.width = 1, .height = 1, .mask = texture_get(host.textures, BOMB)};
-    assert(texture_bind_tool(host.textures, TOOL_LAST_CUSTOM, &def, "BOMB"));
+    assert(prop_bind(host.textures, PLACEMENT_LAST, &def));
     assert(open_peer(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE));
     follow(&host, s, &peer);
     await_image(&host, s, &peer, texture_binding(host.textures, TEXTURE_SPRAY));
     TextureWindow *window = &host.delivery[peer.slot];
     enum { OLD = 200, EVICTED = 201, CURRENT = UINT16_MAX, X = 400, Y = SURFACE_Y + 220 };
-    assert(rigid_spawn(&s->world, (Input){X, Y, SPAWN_BOX, 1, 1, 0}));
+    assert(rigid_spawn(&s->world, (Input){X, Y, SPAWN_BOX(1), 1, 1, 0}));
     PieceInfo piece;
     assert(rigid_piece(&s->world, 0, &piece));
     const TextureId ids[] = {OLD, EVICTED, CURRENT};
@@ -464,7 +465,7 @@ static void changing_view(Session *s) {
     assert(texture_register(host.textures, EVICTED, "gone", 1, 1, (uint8_t[]){'J'}, 1));
     assert(texture_register(host.textures, CURRENT, "new", 1, 1, (uint8_t[]){'P'}, 1));
     assert(net_push_texture(&host, peer.slot, arrow));
-    // Tool masks are requested outside the tile stream. They should not
+    // Operation masks are requested outside the tile stream. They should not
     // wait behind a scene's worth of visible runtime images.
     assert(net_request_texture(&peer, BOMB) && net_pump(&peer, NULL));
     assert(net_pump(&host, s));
@@ -745,7 +746,7 @@ static void scene_textures(Session *s) {
         } else {
             // A full asset window must leave room for input and the
             // resulting view before the scene finishes downloading.
-            assert(net_input(&peer, (Input){.tool = TOGGLE_FLIGHT, .radius = 1, .action = 1}));
+            assert(net_input(&peer, (Input){.op = TOGGLE_FLIGHT, .radius = 1, .action = 1}));
             while (!host.samples[peer.slot])
                 assert(net_pump(&host, s));
             assert(window->count == TEXTURE_WINDOW);
@@ -906,7 +907,7 @@ static void reconnect(Session *s) {
         assert(peer.slot == 1 && !peer.view->state.accepted);
         assert(!peer.view->state.players[1].spawned);
         await_image(&host, s, &peer, texture_binding(host.textures, TEXTURE_SPRAY));
-        Input toggle = {.radius = 1, .tool = TOGGLE_FLIGHT, .action = 1};
+        Input toggle = {.radius = 1, .op = TOGGLE_FLIGHT, .action = 1};
         assert(net_input(&peer, toggle));
         while (!host.samples[1])
             assert(net_pump(&host, s));
@@ -1069,6 +1070,64 @@ static void messaging(Session *s) {
     fclose(file);
 }
 
+static bool reject_press(void *context, Input input) {
+    (void)context;
+    (void)input;
+    return false;
+}
+
+// Exercise both compression directions at the per-destination byte limit.
+// Two ticks share a view. The replica changes once, then clears to empty.
+static void large_messages(Session *s) {
+    Net host, peer;
+    const char *dir = "tests/messaging";
+    assert(open_game(&host, NULL, 0, INTERACTIVE, dir));
+    check_script(&host,
+                 "game.on_start=nil; game.on_client_message=nil; "
+                 "function game.on_tick(t) "
+                 "if t=='1' then game.replica(('r'):rep(4096)) end "
+                 "if t=='3' then game.replica('') end "
+                 "if tonumber(t)<=2 then for i=1,2 do game.broadcast('b',t:rep(4092)) end end end");
+    assert(game_start_world(host.game, ROOM_SEED));
+    assert(session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, host.textures));
+    game_play_attach(host.game, s);
+    assert(open_game(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE, dir));
+    follow(&host, s, &peer);
+    check_script(
+        &peer, "function game.on_event() for i=1,2 do game.send_host('x',('y'):rep(4092)) end end");
+    GameLocal local = {.game = peer.game, .slot = peer.slot, .press = reject_press};
+    bool quit = false;
+    uint64_t sent = host.bytes, replies = peer.bytes;
+    for (int tick = 1; tick <= 4; ++tick) {
+        assert(session_seal(s));
+        net_broadcast(&host, s);
+        if (tick == 1) {
+            assert(game_local_event(&local, &(GameEvent){.kind = "key_down"}, &quit));
+        } else if (tick == 2) {
+            follow(&host, s, &peer);
+            assert(host.bytes - sent < MESSAGE_BYTES && peer.bytes - replies < MESSAGE_BYTES);
+            check_script(&peer, "assert(latest==('r'):rep(4096)); local function events(t) "
+                                "return ('b'..t:rep(4092)..','):rep(2) end "
+                                "assert(history=='/0,'..events('1')..events('2')..'/2,')");
+            MessageQueue *in = &s->script_state->incoming[peer.slot];
+            assert(in->count == 2 && in->size == MESSAGE_BYTES);
+            MessageSpan input = {in->data, in->size};
+            for (int i = 0; i < 2; ++i) {
+                MessageEvent e;
+                assert(messages_next(&input, &e) && e.topic.data[0] == 'x' &&
+                       e.payload.size == 4092);
+                for (size_t j = 0; j < e.payload.size; ++j)
+                    assert(e.payload.data[j] == 'y');
+            }
+        }
+    }
+    follow(&host, s, &peer);
+    check_script(&peer, "assert(latest=='' and history:sub(-3)=='/4,')");
+    close_peer(&peer);
+    session_close(s);
+    close_peer(&host);
+}
+
 // A viewer with no acknowledgments exhausts only its own backlog. A malformed
 // batch on a valid acknowledgment must also retire just the sending connection.
 static void message_pressure(Session *s, bool final) {
@@ -1128,10 +1187,11 @@ int main(void) {
     Session *s = malloc(sizeof *s);
     assert(s);
     messaging(s);
+    large_messages(s);
     message_pressure(s, false);
     message_pressure(s, true);
     remote_previews(s);
-    bound_tool(s);
+    bound_placement(s);
     textures(s);
     texture_window(s);
     changing_view(s);

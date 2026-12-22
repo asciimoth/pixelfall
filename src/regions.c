@@ -312,8 +312,8 @@ bool regions_demo(Session *s) {
             // The two guards meet at x=0. Drop a new beam across the
             // join and pour across a tile corner as the players converge.
             in = (Input){.radius = 3, .controls = (i % 2 ? WALK_LEFT : WALK_RIGHT) | HIDE_CURSOR};
-            if (!i && phase == APPROACH && prop_tool(s->world.textures, TOOL_FIRST_CUSTOM))
-                in = (Input){320,        12, TOOL_FIRST_CUSTOM, 13, s->controls[i].accepted + 1,
+            if (!i && phase == APPROACH && prop_placement(s->world.textures, PLACEMENT_FIRST + 12))
+                in = (Input){320,        12, PLACEMENT_FIRST + 12, 13, s->controls[i].accepted + 1,
                              in.controls};
             else if (i == 1 && phase < APPROACH + 32)
                 in = (Input){320, 58, POUR_WATER, 4, 0, in.controls};
@@ -439,7 +439,7 @@ bool regions_step(Session *s, const Frame *frame, bool full_scan) {
         return false;
     for (int i = 0; i < PLAYERS; ++i)
         if (frame->slots[i].x >= STATION_W || frame->slots[i].y >= STATION_H ||
-            frame->slots[i].tool == DESPAWN)
+            frame->slots[i].op == DESPAWN)
             return false;
     r->stats = (RegionStats){0};
     int phase = (tick - 1) % ROUTE_TICKS + 1;
@@ -486,7 +486,7 @@ bool regions_step(Session *s, const Frame *frame, bool full_scan) {
         World *w = p->world;
         Frame local = {.tick = w->tick + 1};
         unsigned external = 0;
-        // A tool can reach the room before its operator does.
+        // An edit can reach the room before its player does.
         for (int i = 0; i < PLAYERS; ++i) {
             if (r->home[i] != p)
                 continue;

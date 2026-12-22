@@ -19,6 +19,8 @@ typedef struct {
     Messages reply;
 } GameUpdate;
 
+// True if local input has queued requests for the next view acknowledgment.
+bool game_play_pending(const Game *game);
 // Deliver one decoded client view. False on callback failure.
 bool game_play_view(Game *game, const StreamView *view, int slot, unsigned members,
                     GameUpdate *update);

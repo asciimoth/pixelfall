@@ -449,8 +449,8 @@ observations.
 | 360 | The left side still burns, with 84 and 7 pixels in its two pieces. The right fragment retains 317 pixels. |
 
 **Interactive props.** Lua publishes [prop definitions](../src/prop.h) with
-separate images for the material silhouette and the surface. Each tool
-selects a precompiled variant by brush size. The server and the placement
+separate images for the material silhouette and the surface. The demo
+maps brush sizes to placement IDs in Lua. The server and the placement
 preview sample the silhouette at local cell centers. The host checks the
 chosen layer, the occupied cells and player positions in frame order. A
 clipped or occupied placement consumes the action without adding matter.
@@ -676,11 +676,11 @@ decoding RGBA and maps colors to palette indices in native storage.
 Automatic 16-bit IDs identify immutable shared images on the wire.
 The host binds backdrop tiles, avatar, spray stencil and animation frames
 explicitly. The host publishes the presentation parameters and compiled
-[placement variants](../demo/tools.lua) to viewers. Both preview and placement
-use the same pivot, dimensions, layer policy and mask for the selected size.
+[placements](../demo/tools.lua) to viewers. Both preview and placement
+use the same pivot, dimensions, layer policy and mask for the selected ID.
 Only host physics has access to the complete definition.
-Startup removal reserves that ID for the session. Tools, roles and shared
-images freeze before generation. Binding a tool with a private preview
+Startup removal reserves the image ID for the session. Placements, roles and
+shared images freeze before generation. Binding a prop with a private preview
 mask publishes a shared copy during setup. Other private images use
 [reusable IDs within a view](#texture-delivery) or inline ink.
 
@@ -1020,6 +1020,37 @@ the same machine. All 14 ejected units landed. Both runs logged three spill
 searches and 813 collider builds. The script runs the interaction once, then
 lets the scene settle. Physical two-machine qualification is still open.
 
+#### Local input and presentation
+
+Each process runs [local callbacks](../LUA.md#local-controls-and-drawing)
+on the main thread. SDL supplies ordered events and a logical canvas with
+two optional margins. The last presented camera transform remains valid
+through a resize until the new crop arrives. Input, display and simulation
+can run at different rates. Lua handles short clicks as events, queues taps
+immediately and samples held movement on the input schedule. A game can
+omit all three of controls, drawing and placement definitions. A replay
+can draw and respond to local events while the recording supplies every
+player sample.
+
+[The demo](../demo/hud.lua) uses immediate drawing with SDL primitives.
+This lets the same Lua modules lay out, hit test and render the palette
+without maintaining a second widget tree in C. On each draw, Lua receives
+a copy of the displayed poses, confirmed targets, pending local predictions
+and metrics. It can request pixel passes for masks, paint, tint and grips
+before upload. C runs the loops over world pixels. Lua then draws overlays
+and chooses when and where to draw the minimap. Build the frame lazily for
+the first active drawing callback and cache both function tables per Lua VM.
+Render functions borrow the active context only during their callback.
+Grab outlines visit set bits of the visible pickable masks. Cursor rings
+batch symmetric points in C. Polls between presentations only repeat a
+synthetic refresh when the local control state changes.
+
+The host validates operations and placement IDs independently of the UI.
+A local visibility rule can filter nearby cursor targets by player or
+team. Hidden inputs omit the target from streamed views. Use a targeted
+host message for positions that should only reach certain clients.
+The [design and review](lua-ui-plan.md) cover these boundaries and tests.
+
 #### Current wire contract
 
 The wire protocol uses [streamed local views](#streaming-a-local-view). ENet
@@ -1049,10 +1080,10 @@ gameplay callback consumes those messages.
 A frame starts with a little-endian 64-bit tick and a one-byte slot mask.
 Bit 7 selects signed 32-bit world coordinates for the entire frame if any
 sample lies outside the starting rectangle. Otherwise the frame uses the
-compact 16-bit representation. Each present slot carries x and y, a tool byte,
+compact 16-bit representation. Each present slot carries x and y, an operation byte,
 a radius byte and a 32-bit action number followed by one byte for movement,
 cursor visibility and prop layer. A host departure uses the same slot layout
-with the departure tag in the tool byte and zero in all other fields. The
+with the departure tag in the operation byte and zero in all other fields. The
 simulation removes the avatar, its body, and its grips before applying that
 tick's inputs. A recording stores a one-byte length, the frame before any
 Lua replacements and an eight-byte post-step digest. Signed worlds append
@@ -1069,15 +1100,15 @@ end marker closes the recording.
 
 The host takes the last received held sample at cutoff and retains it for
 two missed ticks. On the third it clears the sample and cursor.
-Moving the pointer outside the room hides the cursor and releases the brush
+In the demo, leaving the room hides the cursor and releases the brush
 while keeping keyboard input live.
 A player repeats the oldest queued stamp until the host acknowledges it in a view.
 The host accepts its number once per connection. Retries carry the latest
-movement keys so steering continues during confirmation. If the queue fills,
-a keyboard action stops the session with a diagnostic. Lua callers receive
-an error they can catch. Escape and terminal Ctrl+C finish an active paint
-stroke. On normal exit the player waits up to 2.5 seconds for outstanding
-stamps before reporting any unconfirmed edits.
+movement keys so steering continues during confirmation. Queue overflow
+raises a catchable Lua error. The demo finishes an active paint stroke
+on Escape or terminal Ctrl+C. On normal exit the player waits up to 2.5 seconds
+for outstanding presses and messages from local input callbacks. A second exit
+request skips the wait. The player reports any unconfirmed edits.
 The client then waits up to 2.5 seconds for the host to acknowledge its
 disconnect. ENet pings idle peers every second and also tracks acknowledgments
 for reliable traffic. Its timeout allows at least 20 seconds for a stalled
@@ -1122,7 +1153,7 @@ including when its ring slot used to hold a different tile. Camera lag is
 limited to 40 cells from confirmed center, leaving room for an 80-cell fir.
 These subscriptions never affect host simulation activity.
 
-**Transport.** The connection checks protocol version 40 and the rules fingerprint.
+**Transport.** The connection checks protocol version 42 and the rules fingerprint.
 The hello carries an eight-byte optional stop tick, a one-byte script ID and
 the two-byte initial view width, followed by the required game name. The
 remaining bytes encode the name without a terminator. The host requires an
@@ -1131,7 +1162,7 @@ different name or a past stop tick before sending terrain. On the reliable
 ordered control channel, send a compressed local baseline, then differences
 from the last queued view.
 
-Each WINDOW packet starts with the tag and a one-byte lobby mask including
+Each WINDOW or WINDOW_GAME packet starts with the tag and a one-byte lobby mask including
 the host and recipient. On the first packet the view seed and a frozen asset
 manifest follow the mask, before the compressed data. Multibyte values are
 little-endian.
@@ -1141,19 +1172,19 @@ little-endian.
    has a 16-bit image ID. Zero leaves the role unbound. Five bytes follow for
    stencil width, height, horizontal and vertical parallax divisors and
    ticks per animation frame.
-3. One byte counts the host's bound placement tools in strictly increasing
-   key order. Each tool carries a key, variant count, palette position,
-   alternate key and background permission (one byte each), a 24-bit
-   color, a one-byte label length and 1–12 printable ASCII bytes.
-4. Immediately after each label come 1–16 variants in brush size order.
-   Width, height and flags use one byte each. Flag bit 0 selects a bottom
-   pivot and bit 1 selects the background. A 16-bit mask ID follows.
-   Zero mask ID means a solid rectangle.
+3. One byte counts the bound placements. Each six-byte entry has one byte
+   each for the ID (64 through 254), width, height and flags, followed by a
+   16-bit mask ID. Zero mask ID means a solid rectangle. Bit 0 of the flags
+   selects a bottom pivot, bit 1 selects the background, and bit 2 permits
+   a foreground prop to be placed on the background layer. Reject flags
+   above 5 and require strictly increasing IDs.
 
 The client validates the manifest, game data and baseline before publishing
-the view. The host sends shared catalog images on the asset channel. Every
-WINDOW carries [game data](#lua-messages) immediately before the compressed
-update. Subsequent packets omit the seed and manifest.
+the view. The host sends shared catalog images on the asset channel.
+WINDOW_GAME compresses [game data](#lua-messages) and the following view
+update together in one Zstandard frame. The first view always uses this
+form. Subsequent packets omit the seed and manifest. When there are no
+events and the replica is unchanged, WINDOW compresses just the view update.
 Updates carry base and target ticks, cumulative action and input sample
 acknowledgments, and nearby avatars, cursors and grips. A remote stroke
 can be visible while its owner is far away. Filter the two positions
@@ -1220,9 +1251,22 @@ hash iteration order can differ across states. The
 [messaging fixture](../tests/messaging/init.lua) sends JSON to the worker
 and forwards its CBOR reply to a client.
 
-A client appends events to its reliable three-byte WINDOW_ACK header. This
-bounds submissions by the number of outstanding views and gives an exact
-ordering relative to joins. Validate the entire batch before admitting it.
+Each client stages requests from editable input callbacks in the outgoing
+batch for slot zero. The next confirmed view takes these requests before
+running gameplay callbacks, which append to the same budget. This works
+even if the game has no view handler. The client appends the events to
+its reliable three-byte WINDOW_ACK header. For batches of at least 256 bytes
+the client tries Zstandard level 1 and sends COMPRESSED_ACK if smaller.
+The width remains in the header. The host decodes exactly one frame into
+at most 8 KiB before validating the batch. During normal shutdown the client
+waits for three more views after sending the last input message. At most two
+later views can already be in flight, so the third ordinary view requires
+the host to receive the acknowledgment and advance a tick. The host's final
+view and explicit tick limits can end the session sooner.
+
+The acknowledgment path bounds submissions by the number of outstanding
+views and orders them relative to joins. Validate the entire batch before
+admitting it.
 Derive sender identity from the peer and seal requests in slot order, preserving
 the order within a slot. Disconnect clears pending input and output. A scripted
 spectator also gets a leave boundary before the host reports a reused slot.
@@ -1231,7 +1275,7 @@ Host Lua stages events using the sealed membership, independent of networking.
 Each connection collects its output on every broadcast tick, even if the view
 will be skipped. The final view uses the same collection rule. Overflow
 retires just that connection, including during shutdown. Two little-endian
-16-bit lengths precede the queued events and replica bytes in each WINDOW.
+16-bit lengths precede the queued events and replica bytes in each WINDOW_GAME.
 The replica length 65,535 retains the previous value after the initial view.
 Zero explicitly clears it. The client applies the replica before callbacks and
 handles events after lobby changes. The [loopback test](../tests/net/recovery.c)
@@ -1243,8 +1287,8 @@ A joining client creates an empty [catalog](../src/texture.c). Only image
 packets from its current host populate it. Host, solo and replay modes
 initialize their local catalogs through the game script. Local viewers use
 the same manifest as remote viewers. The renderer indexes texture roles
-directly and builds the palette from the published positions, alternates
-and labels. The host rejects unbound placement keys and unauthorized layer
+directly. Each local game script supplies its own labels, controls and
+layout. The host rejects unbound placement IDs and unauthorized layer
 changes. Simulation behavior and Lua handles stay on the host.
 
 **Private images.** IDs `0xf000` through `0xf07f` index a dictionary owned
@@ -1349,11 +1393,11 @@ resolves to zero still draws an unpainted surface under any liquid.
 A late image can therefore improve the same confirmed frame without
 changing the tile cache, its XOR baseline, hit masks or the simulation.
 
-Selecting a tool with a placement mask requests its image. Show
+Requesting a masked placement preview fetches its image. Show
 neutral bounds and skip collision hatching until the image arrives. Sample
 the downloaded dimensions for both the outline and the occupied cells.
 The spray preview also waits for the downloaded stencil. A player can
-still use each tool while its preview is pending.
+still place the prop while its preview is pending.
 
 The viewer also requests the player robe, recolors it for each slot and
 animates it locally. A solid marker keeps the player visible during transfer.
@@ -1589,7 +1633,7 @@ Wi-Fi traffic on the intended machines.
 Input messages carry signed 32-bit cell positions. Each streamed
 view includes its signed, tile-aligned origin. The actor and tile payloads
 use local coordinates. Both endpoints discard the old delta baseline when
-the origin changes. Camera easing, parallax and queued tools stay in world
+the origin changes. Camera easing, parallax and queued actions stay in world
 space across this change. See [on-demand loading](#6-five-cameras-in-one-world).
 
 ## 4. Engine boundaries
@@ -1614,7 +1658,7 @@ flowchart TD
 | `pf_rigid` | Box2D adapter, collider cache, shape generation, stable body IDs | Build and mutate solver objects in stable order. Keep the solver behind a small interface so recorded body effects can replace it. |
 | `pf_session` | Authority, tick clock, input policy, checksums and capture | The same frame bytes feed simulation and replay. |
 | `pf_net` | Datagram transport, pacing, view baselines and acknowledgments | Explicit byte encoding and bounded queues. The network thread never mutates a tile. |
-| `pf_view` | Local camera, textures, sound, cursor, optional presentation prediction | Reads immutable snapshots. Cosmetic randomness never affects simulation. |
+| `pf_view` | Local camera, textures, sound, Lua drawing, optional presentation prediction | Reads immutable snapshots. Cosmetic randomness never affects simulation. |
 | Later, `pf_game` | Gameplay objects in [Flecs](https://github.com/SanderMertens/flecs), scripted decisions in LuaJIT | Give actors stable game IDs. Collect and sort system outputs. Only the host runs state-changing scripts. |
 
 A small interface is enough to get two processes going. An implementation may use arenas internally.
@@ -2175,7 +2219,7 @@ describe the messages. All integers use explicit little-endian encoding.
 
 | Channel | Messages | Delivery |
 |---|---|---|
-| Control | HELLO, WINDOW, WINDOW_ACK, END | Reliable and ordered. The host queues the final view before END. |
+| Control | HELLO, WINDOW, WINDOW_GAME, WINDOW_ACK, COMPRESSED_ACK, END | Reliable and ordered. The host queues the final view before END. |
 | Input | SAMPLE with a monotonically increasing sequence and one player input | Unreliable and sequenced. Retry the oldest unconfirmed action with fresh movement. |
 | Assets | TEXTURE_REQUEST, TEXTURE_DATA, TEXTURE_RETIRE, TEXTURE_ACK | Reliable and ordered independently of control. |
 

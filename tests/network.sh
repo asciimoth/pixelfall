@@ -149,9 +149,9 @@ end
 function game.on_tick()
     local p = game.player(1)
     if p and p.input and p.input.tap then
-        received = received .. p.input.tool
+        received = received .. p.input.op
         game.input(1, {})
-        assert(game.player(1).input.tool == "idle")
+        assert(game.player(1).input.op == "idle")
     end
     game.state(received .. tostring(left))
 end
@@ -159,14 +159,14 @@ function game.on_view()
     assert(game.lobby().count == 2 and #game.chunks() > 0)
     local slot = game.lobby().slot
     if not sent then
-        game.input(slot, {tool="toggle_flight"})
-        game.input(slot, {tool="jump"})
-        for i = 1, 30 do game.input(slot, {tool="kick"}) end
-        assert(not pcall(game.input, slot, {tool="kick"}))
+        game.input(slot, {op="toggle_flight"})
+        game.input(slot, {op="jump"})
+        for i = 1, 30 do game.input(slot, {op="kick"}) end
+        assert(not pcall(game.input, slot, {op="kick"}))
         sent = true
     elseif not refilled and game.player(slot).x then
         -- The first confirmed action frees a queue slot before this callback.
-        game.input(slot, {tool="dig"})
+        game.input(slot, {op="dig"})
         refilled = true
     end
 end

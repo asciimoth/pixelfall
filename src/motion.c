@@ -4,12 +4,12 @@
 #include <math.h>
 #include <stdlib.h>
 
-Viewport motion_viewport(int width, int height) {
+Viewport motion_viewport(int width, int height, int margin) {
     if (width <= 0 || height <= 0)
         return session_viewport(VIEW_W);
     // Solve w / (area / w + bars) = drawable aspect, then round once.
     double aspect = (double)width / height;
-    double half = aspect * (HUD_TOP + HUD_BOTTOM) / 2;
+    double half = aspect * margin / 2;
     double cells = half + sqrt(half * half + VIEW_AREA * aspect);
     return session_viewport((int)round(fmin(VIEW_MAX_W, fmax(VIEW_MIN_W, cells))));
 }

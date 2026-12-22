@@ -13,7 +13,7 @@
 static void sample(Session *s, int tick) {
     if (tick <= 2) {
         assert(session_input(s, 0, (Input){260, SURFACE_Y + 127, CUT, 4, 1, MOVE_DOWN}));
-        assert(session_input(s, 1, (Input){320, 30, SPAWN_BEAM, 8, 1, 0}));
+        assert(session_input(s, 1, (Input){320, 30, SPAWN_BEAM(8), 8, 1, 0}));
     }
     if (tick == 1) {
         assert(session_input(s, 2, (Input){420, SURFACE_Y + 220, POUR_OIL, 5, 1, 0}));
