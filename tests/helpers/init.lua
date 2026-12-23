@@ -31,6 +31,36 @@ rejects(table.new, {}, 0)
 rejects(table.clear, false)
 rejects(require("string.buffer").new, false)
 
+local template = game.template
+assert(template("", {}) == "")
+assert(template("{{name}} {{{name}}}", {name = "猫"}) == "{name} {猫}")
+assert(template("{_n2}{ok}/{_n2}/{ready}", {_n2 = -1.5, ok = false, ready = true}) ==
+       "-1.5false/-1.5/true")
+assert(template("é\0{text}!", {text = "{name}\0%1"}) == "é\0{name}\0%1!")
+assert(template("{empty}", {empty = ""}) == "")
+rejects(template, 5, {})
+rejects(template, "{name}", "name")
+for _, invalid in ipairs({"{", "}", "{name"}) do
+    rejects(template, invalid, {name = "Zoë"})
+end
+for _, key in ipairs({"", "1", "a b", "a\0", "f()", "é"}) do
+    rejects(template, "{" .. key .. "}", {[key] = "invalid"})
+end
+local ok, err = pcall(template, "{Name}", {name = "Zoë"})
+assert(not ok and err:find("Name", 1, true))
+local inherited = setmetatable({}, {__index = {name = "fallback"}})
+rejects(template, "{name}", inherited)
+local object = setmetatable({}, {__tostring = function() return "fallback" end})
+for _, value in ipairs({object, print, math.huge, 0/0}) do
+    rejects(template, "{x}", {x = value})
+end
+local half = string.rep("x", 512 * 1024)
+assert(template(half .. half, {}) == half .. half)
+rejects(template, half .. half .. "{x}", {x = ""})
+assert(template("{x}{x}", {x = half}) == half .. half)
+rejects(template, "{x}{x}!", {x = half})
+rejects(template, "!{x}{x}", {x = half})
+
 rejects(function() game.random = nil end)
 assert(game.clamp(-5, -1, 3) == -1 and game.clamp(7, 1, 2) == 2)
 assert(game.clamp(1.25, 0, 3) == 1.25)

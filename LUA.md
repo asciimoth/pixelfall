@@ -323,7 +323,8 @@ failures.
 
 ### Unicode text and fields
 
-Use [`utf8`](#utf-8-library) for text operations independent of the display.
+Use [text templates](#text-templates) to build labels and
+[`utf8`](#utf-8-library) for Unicode operations independent of the display.
 `game.valid_utf8(text)` returns true for a well-formed UTF-8 string without
 embedded NUL, including the empty string. It raises an error for non-strings. It
 works in the main Lua state, including on a headless host. Validate incoming
@@ -835,6 +836,33 @@ assert(#clusters == 2)
 - `utf8.width`, `widthindex` and `widthlimit` work in terminal columns. Use
   `game.layout` for pixel measurements. `utf8.version` gives the library
   version.
+
+## Text templates
+
+`game.template(text, values)` returns a string with each `{name}` replaced by
+the matching field in the `values` table. It runs locally on hosts, clients and
+map workers, including during startup and headless play.
+
+```lua
+local player = {name = "Zoë", score = 12}
+local label = game.template("{name} scored {score} points", player)
+assert(label == "Zoë scored 12 points")
+assert(game.template("{{{name}}}", player) == "{Zoë}")
+```
+
+Names are case-sensitive. Start with an ASCII letter or underscore and continue
+with letters, underscores or digits. Use `{{` and `}}` for literal braces. You
+can repeat fields, as in the [chat toolbar hints](demos/chat/init.lua).
+
+Field values can be strings, finite numbers or booleans. Numbers use Lua's usual
+string conversion. Booleans produce `true` or `false`. The helper reads fields
+directly, ignores metatables and never evaluates expressions. It copies string
+values literally, including braces and zero bytes. Use
+[`game.valid_utf8`](#unicode-text-and-fields) to check text for display.
+
+Invalid arguments, malformed braces or names, missing fields and unsupported
+field values raise Lua errors. The input template and the result each have a
+limit of 1 MiB. Exceeding either limit raises a Lua error.
 
 ## Data serialization
 
@@ -1970,8 +1998,8 @@ uncaught errors during setup abort worker startup. See the
 
 The worker provides basic Lua, string, table, math and bit operations, the
 [bundled Lua libraries](#bundled-lua-libraries),
-[data serialization](#data-serialization) and the
-[math and image helpers](#math-and-image-helpers). The worker also provides
+[text templates](#text-templates), [data serialization](#data-serialization) and
+the [math and image helpers](#math-and-image-helpers). The worker also provides
 `game.seed_mod(seed, divisor [, shift])` for exact integer draws. It returns the
 remainder after shifting an unsigned seed right by 0 to 63 bits and dividing by
 a positive signed 32-bit integer. The shift defaults to zero. Invalid arguments

@@ -58,8 +58,9 @@ function game.on_window()
     bubble = game.layout(utf8.char(0xe000), 24, nil, symbols)
     heading = game.layout("ROOM CHAT", 16, nil, caps)
     for _, tool in ipairs(tools) do
-        local key = tool.shift and "Ctrl+Shift+" or "Ctrl+"
-        tool.hint = game.layout(key .. tool.key .. "   " .. tool.mark .. tool.label .. tool.mark, 12)
+        local modifiers = tool.shift and "Ctrl+Shift+" or "Ctrl+"
+        local hint = game.template("{key}   {mark}{label}{mark}", tool)
+        tool.hint = game.layout(modifiers .. hint, 12)
         local _, height = tool.hint:size()
         tool.hint_y = -25 + math.floor((21 - height) / 2)
     end

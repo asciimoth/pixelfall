@@ -222,6 +222,72 @@ static int random_grid(lua_State *L) {
     return push_bytes(L, out, count);
 }
 
+static bool name_start(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+// Leave one string for luaL_addvalue. Look up only the supplied data, without
+// running __index or __tostring while expanding a template.
+static size_t template_value(lua_State *L, const char *name, size_t length) {
+    lua_pushlstring(L, name, length);
+    lua_rawget(L, 2);
+    int type = lua_type(L, -1);
+    if (type == LUA_TBOOLEAN) {
+        bool value = lua_toboolean(L, -1);
+        lua_pop(L, 1);
+        lua_pushstring(L, value ? "true" : "false");
+    } else if (type != LUA_TSTRING && !(type == LUA_TNUMBER && isfinite(lua_tonumber(L, -1)))) {
+        lua_pushlstring(L, name, length);
+        luaL_error(L, "missing or invalid template field '%s'", lua_tostring(L, -1));
+    }
+    size_t size;
+    lua_tolstring(L, -1, &size);
+    return size;
+}
+
+static int text_template(lua_State *L) {
+    enum { MAX_BYTES = 1024 * 1024 };
+    luaL_checktype(L, 1, LUA_TSTRING);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    size_t size;
+    const char *text = lua_tolstring(L, 1, &size);
+    luaL_argcheck(L, size <= MAX_BYTES, 1, "template exceeds 1 MiB");
+
+    luaL_Buffer out;
+    luaL_buffinit(L, &out);
+    size_t remaining = MAX_BYTES;
+    for (size_t i = 0; i < size;) {
+        char c = text[i++];
+        if ((c == '{' || c == '}') && i < size && text[i] == c) {
+            ++i;
+        } else if (c == '{') {
+            size_t start = i;
+            if (i == size || !name_start(text[i]))
+                return luaL_error(L, "invalid template field at byte %d", (int)start);
+            ++i;
+            while (i < size && (name_start(text[i]) || (text[i] >= '0' && text[i] <= '9')))
+                ++i;
+            if (i == size || text[i] != '}')
+                return luaL_error(L, "invalid template field at byte %d", (int)start);
+            size_t length = template_value(L, text + start, i - start);
+            if (length > remaining)
+                return luaL_error(L, "template result exceeds 1 MiB");
+            remaining -= length;
+            luaL_addvalue(&out);
+            ++i;
+            continue;
+        } else if (c == '}') {
+            return luaL_error(L, "unmatched '}' at byte %d", (int)i);
+        }
+        if (!remaining)
+            return luaL_error(L, "template result exceeds 1 MiB");
+        --remaining;
+        luaL_addchar(&out, c);
+    }
+    luaL_pushresult(&out);
+    return 1;
+}
+
 static int bytes_count(lua_State *L) {
     size_t size, count = 0;
     const uint8_t *data = bytes(L, 1, &size);
@@ -553,6 +619,7 @@ void game_helpers_pure(lua_State *L) {
         {"random_grid", random_grid},
         {"noise2d", noise2d},
         {"noise_grid", noise_grid},
+        {"template", text_template},
         {"bytes_count", bytes_count},
         {"bytes_map", bytes_map},
         {"bytes_pack", bytes_pack},
