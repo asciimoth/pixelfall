@@ -77,7 +77,7 @@ static const char *input(lua_State *L, size_t *size) {
     return data;
 }
 
-enum { LOCAL_KEYS = 16, STACK_KEYS = 512 };
+enum { LOCAL_KEYS = 16, STACK_KEYS = 1024 };
 
 typedef struct {
     const char *bytes;
@@ -85,19 +85,56 @@ typedef struct {
     int value; // Absolute stack slot, or zero to look up the value after sorting.
 } Key;
 
-static int compare_keys(const void *left, const void *right) {
-    const Key *a = left, *b = right;
+static inline int compare_keys(const Key *a, const Key *b) {
     return messages_compare((MessageSpan){(const uint8_t *)a->bytes, a->length},
                             (MessageSpan){(const uint8_t *)b->bytes, b->length});
+}
+
+static inline void insertion_sort(Key *keys, size_t n) {
+    for (size_t i = 1; i < n; ++i) {
+        Key key = keys[i];
+        size_t j = i;
+        while (j && compare_keys(&keys[j - 1], &key) > 0) {
+            keys[j] = keys[j - 1];
+            --j;
+        }
+        keys[j] = key;
+    }
+}
+
+// Only the left run needs a copy. The output stays behind the unread
+// right run until every key from the left run has been written.
+static void sort_keys(Key *keys, size_t n, Key *scratch) {
+    if (n <= LOCAL_KEYS / 2) {
+        insertion_sort(keys, n);
+        return;
+    }
+    size_t mid = n / 2;
+    sort_keys(keys, mid, scratch);
+    sort_keys(keys + mid, n - mid, scratch);
+    memcpy(scratch, keys, mid * sizeof *keys);
+    size_t i = 0, j = mid;
+    for (size_t k = 0; i < mid; ++k) {
+        if (j == n || compare_keys(&scratch[i], &keys[j]) < 0)
+            keys[k] = scratch[i++];
+        else
+            keys[k] = keys[j++];
+    }
+}
+
+// Include space for the left half of the largest merge.
+static Key *key_index(lua_State *L, size_t count, size_t bytes) {
+    size_t capacity = (SIZE_MAX - bytes) / sizeof(Key);
+    if (count > capacity || count / 2 > capacity - count)
+        luaL_error(L, "object too large");
+    return lua_newuserdata(L, (count + count / 2) * sizeof(Key) + bytes);
 }
 
 // Hash order varies across VMs. Copy the keys into the same Lua-owned buffer
 // as the sort array so finalizers cannot invalidate strings during recursion.
 static Key *sorted_keys(lua_State *L, int index, size_t count, size_t bytes) {
-    if (count > (SIZE_MAX - bytes) / sizeof(Key))
-        luaL_error(L, "object too large");
-    Key *keys = lua_newuserdata(L, count * sizeof *keys + bytes);
-    char *dst = (char *)(keys + count);
+    Key *keys = key_index(L, count, bytes);
+    char *dst = (char *)(keys + count + count / 2);
     size_t i = 0;
     lua_pushnil(L);
     while (lua_next(L, index)) {
@@ -115,7 +152,7 @@ static Key *sorted_keys(lua_State *L, int index, size_t count, size_t bytes) {
     }
     if (i != count || bytes)
         luaL_error(L, "table changed while encoding");
-    qsort(keys, count, sizeof *keys, compare_keys);
+    sort_keys(keys, count, keys + count);
     return keys;
 }
 
@@ -158,25 +195,34 @@ static inline uint8_t *reserve(lua_State *L, Encoder *e, size_t size) {
     return dst;
 }
 
-// Reserve strings together with their headers so they grow the buffer at most once.
-static uint8_t *binary_head(lua_State *L, Encoder *e, BinaryType type, size_t count) {
+// Grow once for the header and the minimum payload already known from
+// the table walk. Nested values can still need extra space.
+static void binary_head(lua_State *L, Encoder *e, BinaryType type, size_t count, size_t payload) {
     uint8_t buf[5];
-    if (count > UINT32_MAX || count > SIZE_MAX - sizeof buf)
+    if (count > UINT32_MAX || payload > SIZE_MAX - sizeof buf)
         luaL_error(L, "encoded data too large");
     size_t size = binary_header(buf, type, count);
-    size_t payload = type == BINARY_BYTES ? count : 0;
-    uint8_t *dst = reserve(L, e, size + payload);
+    if (size + payload > e->capacity - e->size)
+        grow(L, e, size + payload);
     if (size == 1)
-        *dst = buf[0];
+        e->bytes[e->size] = buf[0];
     else
-        memcpy(dst, buf, size);
-    return dst + size;
+        memcpy(e->bytes + e->size, buf, size);
+    e->size += size;
 }
 
 static yyjson_mut_val *encode_string(lua_State *L, Encoder *e, const char *bytes, size_t size) {
     if (e->json)
         return yyjson_mut_strncpy(e->json, bytes, size);
-    memcpy(binary_head(L, e, BINARY_BYTES, size), bytes, size);
+    if (size < binary_short_limit(BINARY_BYTES)) {
+        uint8_t *dst = reserve(L, e, size + 1);
+        dst[0] = BINARY_BYTES + size;
+        memcpy(dst + 1, bytes, size);
+    } else {
+        binary_head(L, e, BINARY_BYTES, size, size);
+        memcpy(e->bytes + e->size, bytes, size);
+        e->size += size;
+    }
     return NULL;
 }
 
@@ -207,8 +253,9 @@ static inline yyjson_mut_val *encode(lua_State *L, Encoder *e, int index, int de
     return NULL;
 }
 
-// Lua's length is only a candidate until we verify every index and the total
-// number of entries. Use the value from lua_next when it is already in order.
+// Use lua_next only to count entries. A raw lookup in index order costs
+// less than checking the type and number of each iterator key. If all
+// indices 1..count exist and there are count entries, no other keys fit.
 static yyjson_mut_val *encode_array(lua_State *L, Encoder *e, int index, int depth, int count) {
     charge(L, e, count);
     yyjson_mut_val *out = NULL;
@@ -217,27 +264,19 @@ static yyjson_mut_val *encode_array(lua_State *L, Encoder *e, int index, int dep
         if (!out)
             luaL_error(L, "cannot allocate JSON container");
     } else {
-        binary_head(L, e, BINARY_ARRAY, count);
+        binary_head(L, e, BINARY_ARRAY, count, count);
     }
-    int value = lua_gettop(L) + 2; // lua_next pushes a key and a value.
+    int value = lua_gettop(L) + 3; // Iterator key, iterator value, indexed value.
     int i = 0;
     lua_pushnil(L);
     while (lua_next(L, index)) {
-        if (i == count || lua_type(L, -2) != LUA_TNUMBER)
+        if (i == count)
             luaL_error(L, "expected a dense array");
-        ++i;
-        if (lua_tonumber(L, -2) != i) {
-            // Hash entries can arrive out of order. Keep the iterator key and
-            // fetch the required index, rejecting holes even if counts match.
-            lua_pop(L, 1);
-            lua_rawgeti(L, index, i);
-            if (lua_isnil(L, -1))
-                luaL_error(L, "expected a dense array");
-        }
+        lua_rawgeti(L, index, ++i); // encode rejects nil below the root.
         yyjson_mut_val *v = encode(L, e, value, depth + 1);
         if (e->json && !yyjson_mut_arr_append(out, v))
             luaL_error(L, "cannot allocate JSON value");
-        lua_pop(L, 1);
+        lua_pop(L, 2);
     }
     if (i != count)
         luaL_error(L, "expected a dense array");
@@ -257,11 +296,11 @@ static Key *object_keys(lua_State *L, Encoder *e, int index, int top, Key local[
         const char *name = lua_tolstring(L, -2, &size);
         if (size > UINT32_MAX)
             luaL_error(L, "object key too large");
-        charge(L, e, 1);
+        charge(L, e, 2); // At least one byte each for the key header and value.
         charge(L, e, size);
         key_bytes += size;
         ++n;
-        if (n == keep + 1 && keep < STACK_KEYS && top < 2 * STACK_KEYS &&
+        if (n == keep + 1 && keep < STACK_KEYS && top < STACK_KEYS &&
             lua_checkstack(L, 2 * (int)keep + 4))
             keep *= 2;
         if (n <= keep) {
@@ -278,8 +317,7 @@ static Key *object_keys(lua_State *L, Encoder *e, int index, int top, Key local[
         return sorted_keys(L, index, n, key_bytes);
     }
     if (n > LOCAL_KEYS) {
-        // n is bounded by STACK_KEYS. Only the index needs an allocation.
-        Key *keys = lua_newuserdata(L, n * sizeof *keys);
+        Key *keys = key_index(L, n, 0);
         memcpy(keys, local, sizeof *keys * LOCAL_KEYS);
         for (size_t i = LOCAL_KEYS; i < n; ++i) {
             int value = top + (int)i * 2 + 2;
@@ -287,24 +325,16 @@ static Key *object_keys(lua_State *L, Encoder *e, int index, int top, Key local[
             const char *name = lua_tolstring(L, value - 1, &size);
             keys[i] = (Key){name, size, value};
         }
-        qsort(keys, n, sizeof *keys, compare_keys);
+        sort_keys(keys, n, keys + n);
         return keys;
     }
-    for (size_t i = 1; i < n; ++i) {
-        Key key = local[i];
-        size_t j = i;
-        while (j && compare_keys(&local[j - 1], &key) > 0) {
-            local[j] = local[j - 1];
-            --j;
-        }
-        local[j] = key;
-    }
+    insertion_sort(local, n);
     return local;
 }
 
 static yyjson_mut_val *encode_object(lua_State *L, Encoder *e, int index, int depth) {
     int top = lua_gettop(L);
-    size_t count;
+    size_t count, before_keys = e->remaining;
     Key local[LOCAL_KEYS];
     Key *keys = object_keys(L, e, index, top, local, &count);
     yyjson_mut_val *out = NULL;
@@ -313,7 +343,7 @@ static yyjson_mut_val *encode_object(lua_State *L, Encoder *e, int index, int de
         if (!out)
             luaL_error(L, "cannot allocate JSON container");
     } else {
-        binary_head(L, e, BINARY_MAP, count);
+        binary_head(L, e, BINARY_MAP, count, before_keys - e->remaining);
     }
     for (size_t i = 0; i < count; ++i) {
         Key k = keys[i];
@@ -362,6 +392,8 @@ static yyjson_mut_val *encode_other(lua_State *L, Encoder *e, int index, int dep
     switch (type) {
     case LUA_TNIL:
     case LUA_TLIGHTUSERDATA: {
+        if (type == LUA_TNIL && depth)
+            luaL_error(L, "expected a dense array");
         if (type == LUA_TLIGHTUSERDATA && lua_touserdata(L, index) != &null_token)
             break;
         if (doc)
@@ -390,13 +422,15 @@ static yyjson_mut_val *encode_other(lua_State *L, Encoder *e, int index, int dep
 }
 
 MessageSpan game_data_encode_into(lua_State *L, int index, size_t limit, GameDataBuffer *scratch) {
-    luaL_checkany(L, index);
+    int top = lua_gettop(L);
+    if (index <= 0 || index > top)
+        luaL_argerror(L, index, "value expected");
     lua_pushnil(L);
     int parents[BINARY_DEPTH];
     Encoder e = {.parents = parents,
                  .remaining = limit,
                  .limit = limit,
-                 .buffer = lua_gettop(L),
+                 .buffer = top + 1,
                  .bytes = scratch->bytes,
                  .capacity = limit < sizeof scratch->bytes ? limit : sizeof scratch->bytes};
     encode(L, &e, index, 0);

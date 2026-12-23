@@ -60,6 +60,10 @@ local function check(encode, decode, overhead)
     local sparse = new_table(3, 1)
     sparse[1], sparse[3], sparse[100] = true, true, true
     rejects(encode, sparse)
+    sparse[100], sparse["2"] = nil, true
+    rejects(encode, {sparse})
+    sparse["2"], sparse[2] = nil, game.null
+    assert(decode(encode({sparse}))[1][2] == game.null)
 
     local nested = true
     for _ = 1, 64 do nested = {child = nested} end
@@ -133,14 +137,14 @@ for _, case in ipairs({{0,1}, {127,1}, {128,2}, {-32,1}, {-33,2}, {2047,2}, {-20
 end
 
 local array, object = {}, {}
-for _, n in ipairs({12, 13, 16, 17, 28, 29, 255, 256, 512, 513, 65535, 65536}) do
+for _, n in ipairs({12, 13, 16, 17, 28, 29, 255, 256, 512, 513, 1024, 1025, 65535, 65536}) do
     local s = ("z"):rep(n)
     local extra = n <= 255 and 2 or n <= 65535 and 3 or 5
     assert(#binary(s) == n + (n <= 28 and 1 or extra) and from_binary(binary(s)) == s)
     for i = #array + 1, n do array[i] = true end
     local encoded = binary(array)
     assert(#encoded == n + (n <= 12 and 1 or extra) and #from_binary(encoded) == n)
-    if n <= 513 then
+    if n <= 1025 then
         for i = 1, n do object["k" .. i] = {child = i} end
         local copy = from_binary(binary(object))
         assert(copy["k" .. n].child == n and binary(copy) == binary(object))

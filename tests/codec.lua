@@ -24,6 +24,20 @@ for _, n in ipairs({0, 28, 29, 253, 254, 255, 256, 509, 510, 1021, 4093, 4094}) 
 end
 assert(not pcall(bounded, game.null, 0))
 
+-- Fill the entire peer budget with one-byte numbers. A string key in
+-- place of a numeric index keeps the count but leaves a hole.
+local dense = {}
+for i = 1, 4093 do dense[i] = i % 128 end
+local full = encode(dense)
+assert(#full == 4096 and bounded(dense, 4096) == full)
+assert(not pcall(bounded, dense, 4095))
+local copy = check(full, true)
+for i = 1, 4093 do assert(copy[i] == dense[i]) end
+dense[2048], dense["2048"] = nil, 0
+assert(not pcall(bounded, dense, 4096))
+dense[2048], dense["2048"] = game.null, nil
+assert(check(bounded(dense, 4096), true)[2048] == game.null)
+
 -- Consecutive unaligned 16- and 32-bit arguments in little-endian order.
 local wide = {0x1234, -0x1235, 0x12345678, -0x12345679}
 local packed = byte(0xc4, 0xf0, 0x34, 0x12, 0xf1, 0x34, 0x12,
@@ -74,14 +88,15 @@ check(outer .. "a" .. byte(2), false)
 
 -- Cross the local index, Lua stack growth and copied-key boundaries.
 -- Use keys with a common zero prefix and suffixes spanning the full byte range.
-for _, count in ipairs({12, 13, 16, 17, 32, 33, 255, 256, 511, 512, 513, 65535, 65536}) do
+for _, count in ipairs({12, 13, 16, 17, 32, 33, 255, 256, 511, 512, 513, 1023, 1024, 1025,
+                         65535, 65536}) do
     local object = {}
     for i = count - 1, 0, -1 do
         local key = byte(0, math.floor(i / 256), i % 256)
         object[key] = i
     end
     local bytes = encode(object)
-    if count <= 513 then
+    if count <= 1025 then
         assert(not pcall(bounded, object, #bytes - 1))
         assert(bounded(object, #bytes) == bytes)
     end

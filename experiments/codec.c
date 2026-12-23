@@ -103,8 +103,10 @@ int main(void) {
         measure(L, "positions", "local a={} for i=1,128 do a[i]=i*7-400 end return a", 10000) &&
         measure(L, "wide", "local a={} for i=1,128 do a[i]=i*1024-81920 end return a", 10000) &&
         measure(L, "fractions", "local a={} for i=1,128 do a[i]=i+0.25 end return a", 10000) &&
+        measure(L, "dense", "local a={} for i=1,4093 do a[i]=i%128 end return a", 350) &&
         measure(L, "fields", "local t={} for i=1,16 do t['key'..i]=i end return t", 30000) &&
         measure(L, "scores", "local t={} for i=1,256 do t['slot'..i]=i end return t", 1500) &&
+        measure(L, "roster", "local t={} for i=1,513 do t['k'..i]=i end return t", 700) &&
         measure(L, "history",
                 "local a={} for i=1,24 do a[i]={slot=i%5,text='Hello world'} end return a", 5000);
     lua_close(L);

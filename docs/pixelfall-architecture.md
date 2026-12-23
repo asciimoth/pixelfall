@@ -1389,27 +1389,35 @@ order. Both readers reject redundant encodings and unsorted or duplicate
 keys. This gives each supported value a single byte representation for
 replica comparisons.
 
-The encoder uses Lua's table length as a candidate array count. It walks
-the entries once, using each value directly when the key matches the next
-index and looking up that index otherwise. Every index must exist and the
-entry count must match. This keeps arrays in order even when Lua stores
-some indices in the hash part of a table. Each Lua state tracks explicit
-arrays in a weak set under a private registry key so empty arrays keep
-their shape.
+The encoder uses Lua's table length as a candidate array count. On each
+step of `lua_next` it reads the next required index with `lua_rawgeti`.
+This saves two Lua calls to check the iterator key's type and number in
+exchange for one indexed lookup. A missing index is an error. Once every
+index from 1 through the candidate length is present, any extra key
+would make the entry count too high. This also works for indices stored
+in the hash part of the table. Each Lua state tracks explicit arrays in
+a weak set under a private registry key so empty arrays keep their shape.
 
 For objects the encoder keeps key-value pairs on the Lua stack and sorts
 an index by key bytes. This avoids another table walk, key copies and a
 hash lookup per value. Up to 16 fields use a local index and insertion
-sort. Larger objects can keep up to 512 pairs on the stack and use a
-Lua-owned index. To bound stack growth across nested objects the encoder
+sort. Larger objects can keep up to 1,024 pairs on the stack and use a
+Lua-owned index. A merge sort compares keys directly and uses the same
+allocation for temporary space equal to half the index. Only the left
+half needs a copy because the merge never overtakes the unread right
+half. To bound stack growth across nested objects the encoder
 stops reserving extra slots when an object starts with 1,024 or more
 slots in use. Objects that outgrow their reservation use a Lua-owned
 copy of the keys and look up each value after sorting.
 
 Peer sends and topic assignments share the same 256-byte scratch buffer
-design. Numbers go straight into the buffer when there is room for the
-widest encoding. A send copies the encoded bytes directly into the
-outgoing batch without interning a temporary Lua string. The validator
+design. Before writing a table the encoder reserves at least one byte
+per value plus the header and, for objects, the key bytes and at least
+one byte per key length. An array of 4,093 one-byte numbers therefore
+spills directly into a single 4,096-byte allocation. Numbers go straight
+into the buffer when there is room for the widest encoding. A send
+copies the encoded bytes directly into the outgoing batch without
+interning a temporary Lua string. The validator
 and decoder handle scalars in the current table's loop and recurse only
 for nested tables. Short lengths come directly from the tag. Separate
 16-bit and 32-bit integer paths let the compiler specialize the shared
@@ -1471,7 +1479,7 @@ from 1,120 to 935 ns.
 | 24 chat lines | 8,612 | 7,393 | 8,630 | 7,464 |
 
 We added workloads for larger objects and wide integers and ran both
-`d45ec34` and the current implementation with the expanded benchmark.
+`d45ec34` and `ce67ef1` with the expanded benchmark.
 The table shows median CPU time over nine runs per build, alternating
 which ran first, on logical CPU 2 of the same machine with the same
 compiler and flags. Payload sizes were unchanged for all ten values.
@@ -1496,6 +1504,34 @@ smallest overall gain and took longer to decode alone (1,182 ns against
 topics, writing a delta for one changed score fell from 1.94 to 1.24 µs
 per view, or from 3.53 to 2.88 µs including the baseline update. An
 unchanged tick took 366 ns against 358 ns.
+
+We measured indexed array reads, merge sorting and buffer reservation
+against `ce67ef1`. Both builds ran the same expanded `make bench-codec`
+workload on logical CPU 2 of the i7-12800H with GCC 16.2 at `-O2` and
+LuaJIT 2.1. These are median CPU times over nine runs per build,
+alternating which ran first. Payload sizes matched for all 12 values.
+
+| Value | Bytes | Encode before (ns) | Encode after (ns) | Message before (ns) | Message after (ns) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Score of 100 | 1 | 17.6 | 15.5 | 61.2 | 60.5 |
+| Six-byte ping | 7 | 20.0 | 15.0 | 73.6 | 66.8 |
+| Ready flag in an object | 8 | 98.5 | 93.9 | 225.6 | 222.8 |
+| Four damage fields | 24 | 204.1 | 188.7 | 433.9 | 424.6 |
+| 128 integer coordinates | 235 | 3,030 | 2,551 | 4,280 | 3,654 |
+| 128 wider integers | 411 | 3,120 | 2,584 | 4,446 | 3,843 |
+| 128 fractional coordinates | 1,154 | 3,428 | 2,877 | 4,994 | 4,378 |
+| 4,093 one-byte numbers | 4,096 | 95,571 | 77,146 | 115,017 | 95,486 |
+| 16 fields | 105 | 757 | 674 | 1,366 | 1,315 |
+| 256 scores | 2,328 | 18,327 | 13,151 | 26,984 | 21,569 |
+| 513 roster entries | 3,359 | 56,726 | 26,583 | 75,641 | 45,899 |
+| 24 chat lines | 578 | 3,949 | 3,712 | 7,225 | 6,906 |
+
+The 513-entry object benefits most because its pairs now fit on the
+Lua stack. Replicating it took 45.4 µs against 75.8 µs. Validation and
+decoding changed little in isolation. The largest measured increase was
+2.9% for decoding 256 scores. In the paired `make bench-topics` runs a
+table assignment fell from 193 to 186 ns and a changed tick took about
+7.9 µs with either build.
 
 #### Texture delivery
 
