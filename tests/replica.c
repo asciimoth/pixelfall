@@ -80,6 +80,32 @@ static void skipped_views(void) {
     replica_close(&base);
 }
 
+// An insertion shifts a run of shared entries. A deletion realigns the
+// indices before the final run, which ends at just one of the two tails.
+static void shared_runs(void) {
+    Replica base = {0}, current = {0};
+    MessageSpan one = SPAN("\x01");
+    for (uint8_t name = 'b'; name <= 'h'; ++name)
+        assert(replica_set(&base, NULL, (MessageSpan){&name, 1}, one) == REPLICA_CHANGED);
+    assert(replica_set(&current, &base, SPAN("a"), one) == REPLICA_CHANGED);
+    assert(replica_set(&current, NULL, SPAN("e"), (MessageSpan){0}) == REPLICA_CHANGED);
+    assert(replica_set(&current, NULL, SPAN("i"), one) == REPLICA_CHANGED);
+    const Replica *views[] = {&base, &current};
+    for (int i = 0; i < 2; ++i) {
+        const Replica *from = views[i], *to = views[1 - i];
+        Replica copy = {0};
+        uint8_t data[20];
+        size_t n = replica_write(to, from, data, sizeof data);
+        assert(n == (i ? 19 : 20));
+        assert(replica_read(&copy, from, (MessageSpan){data, n}));
+        assert(replica_digest(&copy) == replica_digest(to));
+        assert(replica_write(to, from, data, n - 1) == SIZE_MAX);
+        replica_close(&copy);
+    }
+    replica_close(&current);
+    replica_close(&base);
+}
+
 // Refresh a peer's baseline as insertions and deletions shift shared entries.
 static void refresh(void) {
     Replica host = {0}, peer = {0};
@@ -137,6 +163,7 @@ static void capacity(void) {
 int main(void) {
     deltas();
     skipped_views();
+    shared_runs();
     refresh();
     capacity();
 }

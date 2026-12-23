@@ -77,11 +77,11 @@ static const char *input(lua_State *L, size_t *size) {
     return data;
 }
 
-enum { LOCAL_KEYS = 8 };
+enum { LOCAL_KEYS = 16, STACK_KEYS = 512 };
 
 typedef struct {
     const char *bytes;
-    size_t length;
+    uint32_t length;
     int value; // Absolute stack slot, or zero to look up the value after sorting.
 } Key;
 
@@ -105,7 +105,7 @@ static Key *sorted_keys(lua_State *L, int index, size_t count, size_t bytes) {
             luaL_error(L, "table changed while encoding");
         size_t size;
         const char *key = lua_tolstring(L, -2, &size);
-        if (size > bytes)
+        if (size > bytes || size > UINT32_MAX)
             luaL_error(L, "table changed while encoding");
         memcpy(dst, key, size);
         keys[i++] = (Key){dst, size, 0};
@@ -137,19 +137,22 @@ static void charge(lua_State *L, Encoder *e, size_t size) {
 }
 
 // Keep the growing binary buffer on the stack so Lua owns it on every error.
-static uint8_t *reserve(lua_State *L, Encoder *e, size_t size) {
-    if (size > e->capacity - e->size) {
-        if (size > e->limit - e->size)
-            luaL_error(L, "encoded data too large");
-        size_t capacity = e->capacity;
-        while (capacity < e->size + size)
-            capacity = capacity > e->limit / 2 ? e->limit : 2 * capacity;
-        uint8_t *grown = lua_newuserdata(L, capacity);
-        memcpy(grown, e->bytes, e->size);
-        lua_replace(L, e->buffer);
-        e->bytes = grown;
-        e->capacity = capacity;
-    }
+static void grow(lua_State *L, Encoder *e, size_t size) {
+    if (size > e->limit - e->size)
+        luaL_error(L, "encoded data too large");
+    size_t capacity = e->capacity;
+    while (capacity < e->size + size)
+        capacity = capacity > e->limit / 2 ? e->limit : 2 * capacity;
+    uint8_t *grown = lua_newuserdata(L, capacity);
+    memcpy(grown, e->bytes, e->size);
+    lua_replace(L, e->buffer);
+    e->bytes = grown;
+    e->capacity = capacity;
+}
+
+static inline uint8_t *reserve(lua_State *L, Encoder *e, size_t size) {
+    if (size > e->capacity - e->size)
+        grow(L, e, size);
     uint8_t *dst = e->bytes + e->size;
     e->size += size;
     return dst;
@@ -177,7 +180,32 @@ static yyjson_mut_val *encode_string(lua_State *L, Encoder *e, const char *bytes
     return NULL;
 }
 
-static yyjson_mut_val *encode(lua_State *L, Encoder *e, int index, int depth);
+static yyjson_mut_val *encode_other(lua_State *L, Encoder *e, int index, int depth, int type);
+
+// Keep the common number path out of the recursive table call.
+static inline yyjson_mut_val *encode(lua_State *L, Encoder *e, int index, int depth) {
+    int type = lua_type(L, index);
+    if (type != LUA_TNUMBER)
+        return encode_other(L, e, index, depth, type);
+    yyjson_mut_doc *doc = e->json;
+    double n = lua_tonumber(L, index);
+    if (!isfinite(n))
+        luaL_error(L, "expected a finite number");
+    if (doc) {
+        if (fabs(n) <= 0x1p53 && trunc(n) == n && !(n == 0 && signbit(n)))
+            return yyjson_mut_sint(doc, (int64_t)n);
+        return yyjson_mut_real(doc, n);
+    }
+    // Near the buffer end, reserve only the bytes this number needs.
+    uint8_t buf[9];
+    if (e->capacity - e->size >= sizeof buf) {
+        e->size += binary_number(e->bytes + e->size, n);
+        return NULL;
+    }
+    size_t size = binary_number(buf, n);
+    memcpy(reserve(L, e, size), buf, size);
+    return NULL;
+}
 
 // Lua's length is only a candidate until we verify every index and the total
 // number of entries. Use the value from lua_next when it is already in order.
@@ -216,31 +244,51 @@ static yyjson_mut_val *encode_array(lua_State *L, Encoder *e, int index, int dep
     return out;
 }
 
-// Small objects keep their pairs on the stack. Large ones leave one userdata.
-static Key *object_keys(lua_State *L, Encoder *e, int index, Key local[LOCAL_KEYS], size_t *count) {
-    size_t n = 0, key_bytes = 0;
+// Root pairs on the Lua stack while sorting an index into their value slots.
+// Grow in powers of two, limiting extra slots across nested objects as well.
+static Key *object_keys(lua_State *L, Encoder *e, int index, int top, Key local[LOCAL_KEYS],
+                        size_t *count) {
+    size_t n = 0, key_bytes = 0, keep = LOCAL_KEYS;
     lua_pushnil(L);
     while (lua_next(L, index)) {
         if (lua_type(L, -2) != LUA_TSTRING)
             luaL_error(L, "expected string keys or a dense array");
         size_t size;
         const char *name = lua_tolstring(L, -2, &size);
+        if (size > UINT32_MAX)
+            luaL_error(L, "object key too large");
         charge(L, e, 1);
         charge(L, e, size);
         key_bytes += size;
-        // Keep small objects on the Lua stack. A duplicate key advances
-        // lua_next while the original pair stays rooted across recursion.
-        if (++n <= LOCAL_KEYS) {
-            local[n - 1] = (Key){name, size, lua_gettop(L)};
-            lua_pushvalue(L, -2);
+        ++n;
+        if (n == keep + 1 && keep < STACK_KEYS && top < 2 * STACK_KEYS &&
+            lua_checkstack(L, 2 * (int)keep + 4))
+            keep *= 2;
+        if (n <= keep) {
+            if (n <= LOCAL_KEYS)
+                local[n - 1] = (Key){name, size, top + (int)n * 2};
+            lua_pushvalue(L, -2); // Advance lua_next with a duplicate of the key.
         } else {
             lua_pop(L, 1);
         }
     }
     *count = n;
-    if (n > LOCAL_KEYS) {
-        lua_pop(L, 2 * LOCAL_KEYS);
+    if (n > keep) {
+        lua_settop(L, top);
         return sorted_keys(L, index, n, key_bytes);
+    }
+    if (n > LOCAL_KEYS) {
+        // n is bounded by STACK_KEYS. Only the index needs an allocation.
+        Key *keys = lua_newuserdata(L, n * sizeof *keys);
+        memcpy(keys, local, sizeof *keys * LOCAL_KEYS);
+        for (size_t i = LOCAL_KEYS; i < n; ++i) {
+            int value = top + (int)i * 2 + 2;
+            size_t size;
+            const char *name = lua_tolstring(L, value - 1, &size);
+            keys[i] = (Key){name, size, value};
+        }
+        qsort(keys, n, sizeof *keys, compare_keys);
+        return keys;
     }
     for (size_t i = 1; i < n; ++i) {
         Key key = local[i];
@@ -258,7 +306,7 @@ static yyjson_mut_val *encode_object(lua_State *L, Encoder *e, int index, int de
     int top = lua_gettop(L);
     size_t count;
     Key local[LOCAL_KEYS];
-    Key *keys = object_keys(L, e, index, local, &count);
+    Key *keys = object_keys(L, e, index, top, local, &count);
     yyjson_mut_val *out = NULL;
     if (e->json) {
         out = yyjson_mut_obj(e->json);
@@ -309,12 +357,12 @@ static yyjson_mut_val *encode_table(lua_State *L, Encoder *e, int index, int dep
     return encode_object(L, e, index, depth);
 }
 
-static yyjson_mut_val *encode(lua_State *L, Encoder *e, int index, int depth) {
+static yyjson_mut_val *encode_other(lua_State *L, Encoder *e, int index, int depth, int type) {
     yyjson_mut_doc *doc = e->json;
-    switch (lua_type(L, index)) {
+    switch (type) {
     case LUA_TNIL:
     case LUA_TLIGHTUSERDATA: {
-        if (lua_islightuserdata(L, index) && lua_touserdata(L, index) != &null_token)
+        if (type == LUA_TLIGHTUSERDATA && lua_touserdata(L, index) != &null_token)
             break;
         if (doc)
             return yyjson_mut_null(doc);
@@ -326,25 +374,6 @@ static yyjson_mut_val *encode(lua_State *L, Encoder *e, int index, int depth) {
         if (doc)
             return yyjson_mut_bool(doc, b);
         *reserve(L, e, 1) = b ? BINARY_TRUE : BINARY_FALSE;
-        return NULL;
-    }
-    case LUA_TNUMBER: {
-        double n = lua_tonumber(L, index);
-        if (!isfinite(n))
-            luaL_error(L, "expected a finite number");
-        if (doc) {
-            if (fabs(n) <= 0x1p53 && trunc(n) == n && !(n == 0 && signbit(n)))
-                return yyjson_mut_sint(doc, (int64_t)n);
-            return yyjson_mut_real(doc, n);
-        }
-        // Near the buffer end, reserve only the bytes this number needs.
-        uint8_t buf[9];
-        if (e->capacity - e->size >= sizeof buf) {
-            e->size += binary_number(e->bytes + e->size, n);
-            return NULL;
-        }
-        size_t size = binary_number(buf, n);
-        memcpy(reserve(L, e, size), buf, size);
         return NULL;
     }
     case LUA_TSTRING: {

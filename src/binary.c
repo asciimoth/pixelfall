@@ -48,10 +48,14 @@ size_t binary_number(uint8_t out[9], double number) {
             out[1] = n;
             return 2;
         }
-        bool wide = n > UINT16_MAX;
-        out[0] = (wide ? POS32 : POS16) + neg;
-        frame_put(out + 1, n, wide ? 4 : 2);
-        return wide ? 5 : 3;
+        if (n <= UINT16_MAX) {
+            out[0] = POS16 + neg;
+            frame_put(out + 1, n, 2);
+            return 3;
+        }
+        out[0] = POS32 + neg;
+        frame_put(out + 1, n, 4);
+        return 5;
     }
     uint64_t bits;
     memcpy(&bits, &number, sizeof bits);
@@ -61,44 +65,42 @@ size_t binary_number(uint8_t out[9], double number) {
     return 9;
 }
 
-static unsigned short_limit(BinaryType type) {
-    return type == BINARY_BYTES ? 29 : 13;
-}
-
 static unsigned length_width(uint32_t count) {
     return count <= UINT8_MAX ? 1 : count <= UINT16_MAX ? 2 : 4;
 }
 
-size_t binary_header(uint8_t out[5], BinaryType type, uint32_t count) {
-    unsigned limit = short_limit(type);
-    if (count < limit) {
-        out[0] = type + count;
-        return 1;
-    }
+size_t binary_long_header(uint8_t out[5], BinaryType type, uint32_t count) {
+    unsigned limit = binary_short_limit(type);
     unsigned width = length_width(count);
     out[0] = type + limit + (width == 4 ? 2 : width - 1);
     frame_put(out + 1, count, width);
     return 1 + width;
 }
 
-static bool read_length(MessageSpan *input, BinaryType type, unsigned tag, size_t *count) {
-    unsigned limit = short_limit(type);
+// Extended lengths cannot be zero, so zero signals a truncated or overlong field.
+static uint32_t extended_length(MessageSpan *input, unsigned limit, unsigned code) {
+    unsigned width = 1u << (code - limit);
+    if (input->size < width)
+        return 0;
+    uint32_t n = frame_get(input->data, width);
+    input->data += width;
+    input->size -= width;
+    return n >= limit && width == length_width(n) ? n : 0;
+}
+
+static inline bool read_length(MessageSpan *input, BinaryType type, unsigned tag, size_t *count) {
+    unsigned limit = binary_short_limit(type);
     uint32_t n = tag - type;
     if (n >= limit) {
-        unsigned width = 1u << (n - limit);
-        if (input->size < width)
-            return false;
-        n = frame_get(input->data, width);
-        input->data += width;
-        input->size -= width;
-        if (n < limit || width != length_width(n))
+        n = extended_length(input, limit, n);
+        if (!n)
             return false;
     }
     *count = n;
     return n <= input->size / (type == BINARY_MAP ? 2 : 1);
 }
 
-static bool read_string(MessageSpan *input, unsigned tag, MessageSpan *bytes) {
+static inline bool read_string(MessageSpan *input, unsigned tag, MessageSpan *bytes) {
     size_t size;
     if (!read_length(input, BINARY_BYTES, tag, &size))
         return false;
@@ -140,7 +142,7 @@ static inline bool next_token(MessageSpan *input, BinaryToken *token) {
         unsigned width = tag < POS32 ? 2 : 4;
         if (input->size < width)
             return false;
-        uint32_t n = frame_get(input->data, width);
+        uint32_t n = width == 2 ? frame_get(input->data, 2) : frame_get(input->data, 4);
         input->data += width;
         input->size -= width;
         token->number = tag & 1 ? -1.0 - n : n;

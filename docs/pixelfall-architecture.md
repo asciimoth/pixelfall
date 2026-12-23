@@ -1355,9 +1355,10 @@ absent topic skips that copy. Only a successful tick publishes the staged index.
 The [replica store](../src/replica.c) keeps a sorted index of immutable
 records. The committed state, tentative host writes and last queued view
 for each peer share unchanged records. The host compares each peer's index
-with the current state to send only changed topics and deletions. Shared
-entries skip both name and value comparisons. Distinct entries with the
-same name still need a byte comparison because a topic can change back
+with the current state to send only changed topics and deletions. It
+scans runs of shared entries by pointer, stopping at the first difference
+or the end of either index. Distinct entries with the same name still
+need a byte comparison because a topic can change back
 between views. When the host refreshes a peer's baseline, shared entries
 at the same index keep their references. The first view sends all topics.
 If deletions would push a delta past the 24 MiB store limit, a full snapshot
@@ -1396,14 +1397,23 @@ some indices in the hash part of a table. Each Lua state tracks explicit
 arrays in a weak set under a private registry key so empty arrays keep
 their shape.
 
-For objects the encoder sorts a local index and reads up to eight values
-directly from their slots on the Lua stack. Larger objects use a Lua-owned
-copy of their keys. Peer sends and topic assignments share the same
-256-byte scratch buffer design. Numbers go straight into the buffer when
-there is room for the widest encoding. A send copies the encoded bytes
-directly into the outgoing batch without interning a temporary Lua string.
-The validator and decoder handle scalars in the current table's loop and
-recurse only for nested tables.
+For objects the encoder keeps key-value pairs on the Lua stack and sorts
+an index by key bytes. This avoids another table walk, key copies and a
+hash lookup per value. Up to 16 fields use a local index and insertion
+sort. Larger objects can keep up to 512 pairs on the stack and use a
+Lua-owned index. To bound stack growth across nested objects the encoder
+stops reserving extra slots when an object starts with 1,024 or more
+slots in use. Objects that outgrow their reservation use a Lua-owned
+copy of the keys and look up each value after sorting.
+
+Peer sends and topic assignments share the same 256-byte scratch buffer
+design. Numbers go straight into the buffer when there is room for the
+widest encoding. A send copies the encoded bytes directly into the
+outgoing batch without interning a temporary Lua string. The validator
+and decoder handle scalars in the current table's loop and recurse only
+for nested tables. Short lengths come directly from the tag. Separate
+16-bit and 32-bit integer paths let the compiler specialize the shared
+little-endian reads and writes.
 
 `make bench-codec` measures [one value at a time](../experiments/codec.c).
 The message path encodes, frames, validates, reads and decodes one event.
@@ -1459,6 +1469,33 @@ from 1,120 to 935 ns.
 | 128 integer coordinates | 6,519 | 4,375 | 6,586 | 4,396 |
 | 128 fractional coordinates | 7,028 | 5,151 | 7,100 | 5,245 |
 | 24 chat lines | 8,612 | 7,393 | 8,630 | 7,464 |
+
+We added workloads for larger objects and wide integers and ran both
+`d45ec34` and the current implementation with the expanded benchmark.
+The table shows median CPU time over nine runs per build, alternating
+which ran first, on logical CPU 2 of the same machine with the same
+compiler and flags. Payload sizes were unchanged for all ten values.
+
+| Value | Bytes | Message before (ns) | Message after (ns) | Replica before (ns) | Replica after (ns) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Score of 100 | 1 | 70 | 65 | 110 | 103 |
+| Six-byte ping | 7 | 86 | 77 | 133 | 121 |
+| Ready flag in an object | 8 | 258 | 244 | 306 | 281 |
+| Four damage fields | 24 | 517 | 461 | 561 | 502 |
+| 128 integer coordinates | 235 | 4,844 | 4,709 | 4,986 | 4,704 |
+| 128 wider integers | 411 | 5,752 | 4,860 | 5,795 | 4,823 |
+| 128 fractional coordinates | 1,154 | 5,618 | 5,541 | 5,671 | 5,517 |
+| 16 fields | 105 | 2,455 | 1,435 | 2,480 | 1,467 |
+| 256 scores | 2,328 | 40,449 | 28,491 | 40,577 | 28,381 |
+| 24 chat lines | 578 | 8,403 | 7,622 | 8,421 | 7,673 |
+
+Encoding 16 fields fell from 1,678 to 792 ns. Validating the wider
+integers fell from 438 to 242 ns. Fractional coordinates showed the
+smallest overall gain and took longer to decode alone (1,182 ns against
+1,119 ns). In nine paired runs of `make bench-topics` with 4,096 extra
+topics, writing a delta for one changed score fell from 1.94 to 1.24 µs
+per view, or from 3.53 to 2.88 µs including the baseline update. An
+unchanged tick took 366 ns against 358 ns.
 
 #### Texture delivery
 

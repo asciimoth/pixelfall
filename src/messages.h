@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 enum {
     MESSAGE_TOPIC = 63,
@@ -40,7 +41,11 @@ typedef struct {
 } MessageQueue;
 
 // Lexicographic byte order for two valid spans.
-int messages_compare(MessageSpan a, MessageSpan b);
+static inline int messages_compare(MessageSpan a, MessageSpan b) {
+    size_t size = a.size < b.size ? a.size : b.size;
+    int order = size ? memcmp(a.data, b.data, size) : 0;
+    return order ? order : (a.size > b.size) - (a.size < b.size);
+}
 // A nonempty name of at most MESSAGE_TOPIC bytes without NUL.
 bool messages_topic(MessageSpan name);
 // Check event framing, without interpreting the payload.

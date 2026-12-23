@@ -24,6 +24,15 @@ for _, n in ipairs({0, 28, 29, 253, 254, 255, 256, 509, 510, 1021, 4093, 4094}) 
 end
 assert(not pcall(bounded, game.null, 0))
 
+-- Consecutive unaligned 16- and 32-bit arguments in little-endian order.
+local wide = {0x1234, -0x1235, 0x12345678, -0x12345679}
+local packed = byte(0xc4, 0xf0, 0x34, 0x12, 0xf1, 0x34, 0x12,
+                    0xf2, 0x78, 0x56, 0x34, 0x12, 0xf3, 0x78, 0x56, 0x34, 0x12)
+assert(bounded(wide, #packed) == packed)
+local unpacked = check(packed, true)
+for i, n in ipairs(wide) do assert(unpacked[i] == n) end
+for i = 0, #packed - 1 do check(packed:sub(1, i), false) end
+
 -- Leave zero to nine bytes in scratch before numbers of every encoded width.
 for left = 0, 9 do
     local prefix = ("p"):rep(256 - 3 - left) -- Array tag and two-byte string header.
@@ -36,16 +45,23 @@ for left = 0, 9 do
     end
 end
 
--- Keep eight pairs rooted at every level while the output grows.
+-- Cross the stack budget with nested objects. The child sorts between
+-- the other keys so the parent resumes reading its slots after recursion.
 local fields = game.null
 for i = 1, 64 do
     local t = {child = fields}
-    for j = 1, 7 do t[byte(j)] = ("z"):rep(j) end
+    for j = 1, 16 do t[byte(90 + j)] = ("z"):rep(j) end
     fields = t
 end
 local deep = encode(fields)
+assert(not pcall(bounded, fields, #deep - 1))
 assert(bounded(fields, #deep) == deep)
-check(deep, true)
+local child = check(deep, true)
+for i = 1, 64 do
+    assert(child[byte(91)] == "z" and child[byte(106)] == ("z"):rep(16))
+    child = child.child
+end
+assert(child == game.null)
 check(byte(0xc1) .. deep, false)
 assert(not pcall(encode, {fields}))
 
@@ -56,15 +72,19 @@ assert(nested.b.z == 1 and nested.c == 2)
 check(outer .. "b" .. byte(2), false)
 check(outer .. "a" .. byte(2), false)
 
--- The ninth key switches from stack sorting to allocated storage. Use keys
--- with a common zero prefix and suffixes spanning the full byte range.
-for _, count in ipairs({8, 9, 12, 13, 255, 256, 65535, 65536}) do
+-- Cross the local index, Lua stack growth and copied-key boundaries.
+-- Use keys with a common zero prefix and suffixes spanning the full byte range.
+for _, count in ipairs({12, 13, 16, 17, 32, 33, 255, 256, 511, 512, 513, 65535, 65536}) do
     local object = {}
     for i = count - 1, 0, -1 do
         local key = byte(0, math.floor(i / 256), i % 256)
         object[key] = i
     end
     local bytes = encode(object)
+    if count <= 513 then
+        assert(not pcall(bounded, object, #bytes - 1))
+        assert(bounded(object, #bytes) == bytes)
+    end
     local copy = check(bytes, true)
     for key, value in pairs(object) do assert(copy[key] == value) end
     check(bytes:sub(1, -2), false)
@@ -100,7 +120,7 @@ end
 
 local numbers = {0, -1 / math.huge, -32, 127, 128, -2048, 2048, 65535, 65536, 2^32, -2^53}
 local string_sizes = {0, 1, 28, 29, 254, 255, 256}
-local table_sizes = {8, 9, 12, 13}
+local table_sizes = {12, 13, 16, 17}
 local function generate(depth)
     local kind = random(depth == 0 and 6 or 9)
     if kind == 1 then return game.null end

@@ -3,18 +3,6 @@
 enum { WIDE = 1 << 7, SLOT_MASK = (1 << PLAYERS) - 1 };
 _Static_assert(SLOT_MASK < WIDE, "slot mask must leave room for coordinate width");
 
-void frame_put(uint8_t *dst, uint64_t value, size_t n) {
-    for (size_t i = 0; i < n; ++i)
-        dst[i] = (uint8_t)(value >> (8 * i));
-}
-
-uint64_t frame_get(const uint8_t *src, size_t n) {
-    uint64_t value = 0;
-    for (size_t i = 0; i < n; ++i)
-        value |= (uint64_t)src[i] << (8 * i);
-    return value;
-}
-
 bool frame_valid_slot(Input input) {
     if (!input.radius)
         return !input.x && !input.y && (input.op == IDLE || input.op == DESPAWN) && !input.action &&

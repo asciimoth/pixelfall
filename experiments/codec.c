@@ -101,7 +101,10 @@ int main(void) {
         measure(L, "hello", "return {ready=true}", 150000) &&
         measure(L, "damage", "return {points=42,ticks=120,x=-320,y=512}", 100000) &&
         measure(L, "positions", "local a={} for i=1,128 do a[i]=i*7-400 end return a", 10000) &&
+        measure(L, "wide", "local a={} for i=1,128 do a[i]=i*1024-81920 end return a", 10000) &&
         measure(L, "fractions", "local a={} for i=1,128 do a[i]=i+0.25 end return a", 10000) &&
+        measure(L, "fields", "local t={} for i=1,16 do t['key'..i]=i end return t", 30000) &&
+        measure(L, "scores", "local t={} for i=1,256 do t['slot'..i]=i end return t", 1500) &&
         measure(L, "history",
                 "local a={} for i=1,24 do a[i]={slot=i%5,text='Hello world'} end return a", 5000);
     lua_close(L);

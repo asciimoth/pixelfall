@@ -26,10 +26,26 @@ typedef struct {
     };
 } BinaryToken;
 
-// Write a finite number or a string/container header to caller-owned space.
-// Return the number of bytes written. Lengths and counts fit in 32 bits.
+// Write a finite number to caller-owned space and return the byte count.
 size_t binary_number(uint8_t out[9], double number);
-size_t binary_header(uint8_t out[5], BinaryType type, uint32_t count);
+
+// First length that needs a separate payload after the tag.
+static inline unsigned binary_short_limit(BinaryType type) {
+    return type == BINARY_BYTES ? 29 : 13;
+}
+
+// Write a string or container header and return the byte count. Only use
+// the long form for counts at or above binary_short_limit(type).
+size_t binary_long_header(uint8_t out[5], BinaryType type, uint32_t count);
+static inline size_t binary_header(uint8_t out[5], BinaryType type, uint32_t count) {
+    unsigned limit = binary_short_limit(type);
+    if (count < limit) {
+        out[0] = type + count;
+        return 1;
+    }
+    return binary_long_header(out, type, count);
+}
+
 // Consume one scalar or container header. Strings borrow the input bytes.
 bool binary_next(MessageSpan *input, BinaryToken *token);
 // Consume a string key in strictly increasing byte order. Start with {0}.

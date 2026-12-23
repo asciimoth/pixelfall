@@ -189,13 +189,21 @@ uint64_t replica_digest(const Replica *store) {
 
 size_t replica_write(const Replica *store, const Replica *base, uint8_t *data, size_t capacity) {
     size_t i = 0, j = 0, used = 0;
-    while (i < store->count || (base && j < base->count)) {
+    size_t base_count = base ? base->count : 0;
+    while (i < store->count || j < base_count) {
         const Entry *item = i < store->count ? store->items[i] : NULL;
-        const Entry *old = base && j < base->count ? base->items[j] : NULL;
-        // Unchanged topics share an immutable entry with the peer's baseline.
+        const Entry *old = j < base_count ? base->items[j] : NULL;
+        // Skip runs of shared immutable entries. An insertion or deletion
+        // can shift the two indices, so bound the run by both remaining tails.
         if (item == old) {
-            ++i;
-            ++j;
+            size_t limit = store->count - i;
+            if (limit > base_count - j)
+                limit = base_count - j;
+            size_t n = 1;
+            while (n < limit && store->items[i + n] == base->items[j + n])
+                ++n;
+            i += n;
+            j += n;
             continue;
         }
         int order = !old ? 1 : !item ? -1 : messages_compare(old->topic, item->topic);

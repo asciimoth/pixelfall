@@ -21,10 +21,8 @@ static void *limited(void *context, void *ptr, size_t old, size_t size) {
     return a->base(a->context, ptr, old, size);
 }
 
-static void fail_output(lua_State *L, const char *name, const char *input, size_t size) {
-    lua_getglobal(L, "game");
-    lua_getfield(L, -1, name);
-    lua_pushlstring(L, input, size);
+// The function and its argument are on top of the stack.
+static void fail_and_retry(lua_State *L) {
     lua_pushvalue(L, -2);
     lua_pushvalue(L, -2);
     Allocator a = {0};
@@ -36,7 +34,30 @@ static void fail_output(lua_State *L, const char *name, const char *input, size_
     lua_pop(L, 1);
     status = lua_pcall(L, 1, 1, 0);
     assert(!status && lua_type(L, -1) == LUA_TSTRING);
-    lua_pop(L, 2);
+    lua_pop(L, 1);
+}
+
+static void fail_output(lua_State *L, const char *name, const char *input, size_t size) {
+    lua_getglobal(L, "game");
+    lua_getfield(L, -1, name);
+    lua_pushlstring(L, input, size);
+    fail_and_retry(L);
+    lua_pop(L, 1);
+}
+
+static void fail_index(lua_State *L, int count) {
+    // Pre-grow the stack so the rejected allocation is the sort index.
+    luaL_checkstack(L, 2 * count + 32, "preparing object");
+    lua_getglobal(L, "game");
+    lua_getfield(L, -1, "binary_encode");
+    lua_createtable(L, 0, count);
+    for (int i = 0; i < count; ++i) {
+        lua_pushfstring(L, "key%d", i);
+        lua_pushinteger(L, i);
+        lua_rawset(L, -3);
+    }
+    fail_and_retry(L);
+    lua_pop(L, 1);
 }
 
 int main(void) {
@@ -67,6 +88,8 @@ int main(void) {
     memset(data, 'y', sizeof data);
     memcpy(data, "\xbe\x00\x10", 3); // Binary byte string of length 4096.
     fail_output(L, "binary_decode", data, sizeof data);
+    fail_index(L, 128);
+    fail_index(L, 513);
 
     int status = luaL_dofile(L, "tests/game_data.lua");
     if (status)

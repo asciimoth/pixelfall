@@ -99,8 +99,17 @@ typedef struct {
 } Frame;
 
 // Little-endian primitives. Caller provides n bytes, 1 <= n <= 8.
-void frame_put(uint8_t *dst, uint64_t value, size_t n);
-uint64_t frame_get(const uint8_t *src, size_t n);
+static inline void frame_put(uint8_t *dst, uint64_t value, size_t n) {
+    for (size_t i = 0; i < n; ++i)
+        dst[i] = (uint8_t)(value >> (8 * i));
+}
+
+static inline uint64_t frame_get(const uint8_t *src, size_t n) {
+    uint64_t value = 0;
+    for (size_t i = 0; i < n; ++i)
+        value |= (uint64_t)src[i] << (8 * i);
+    return value;
+}
 
 // Convert a two's-complement wire coordinate without an out-of-range signed cast.
 static inline int32_t frame_coord(const uint8_t *src) {

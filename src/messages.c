@@ -6,12 +6,6 @@
 
 enum { HEADER = 3 };
 
-int messages_compare(MessageSpan a, MessageSpan b) {
-    size_t size = a.size < b.size ? a.size : b.size;
-    int order = size ? memcmp(a.data, b.data, size) : 0;
-    return order ? order : (a.size > b.size) - (a.size < b.size);
-}
-
 bool messages_topic(MessageSpan name) {
     return name.size && name.size <= MESSAGE_TOPIC && name.data && !memchr(name.data, 0, name.size);
 }
