@@ -3,7 +3,7 @@
 
 typedef struct TimerEntry {
     uint64_t id, due;
-    uint32_t period;
+    uint64_t period;
     int callback;
     unsigned prev, next, bucket;
 } TimerEntry;
@@ -46,7 +46,7 @@ static void recycle(Timers *t, unsigned i) {
         t->used = t->available = 0;
 }
 
-uint64_t timers_add(Timers *t, uint64_t due, uint32_t period, int callback) {
+uint64_t timers_add(Timers *t, uint64_t due, uint64_t period, int callback) {
     if (!due || callback <= 0 || t->serial >= TIMER_SERIAL_MAX)
         return 0;
     if (!t->available && t->used == t->capacity) {

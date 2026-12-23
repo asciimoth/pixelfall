@@ -411,9 +411,9 @@ static int seed_mod(lua_State *L) {
     uint64_t seed;
     if (!game_helpers_read_seed(L, 1, &seed))
         return luaL_error(L, "invalid seed");
-    unsigned divisor = integer(L, 2, 1, INT32_MAX);
+    uint64_t divisor = game_helpers_count(L, 2, 1);
     unsigned shift = lua_isnoneornil(L, 3) ? 0 : integer(L, 3, 0, 63);
-    lua_pushinteger(L, (seed >> shift) % divisor);
+    lua_pushnumber(L, (seed >> shift) % divisor);
     return 1;
 }
 
@@ -495,7 +495,7 @@ static int send_main(lua_State *L) {
     Generator *g = lua_touserdata(L, lua_upvalueindex(1));
     if (!g->chunks && !g->requests.size)
         return luaL_error(L, "expected a map callback");
-    MessageEvent event = game_messages_event(L, 1, NULL);
+    MessageEvent event = game_messages_event(L, 1, MESSAGE_BYTES, NULL);
     if (g->replies && !messages_push(g->replies, event))
         return luaL_error(L, "main thread message buffer full");
     return 0;

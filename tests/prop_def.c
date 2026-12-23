@@ -195,6 +195,44 @@ static void split_and_sleep(void) {
     close_world(w);
 }
 
+static void tall_props(void) {
+    World *w = empty();
+    assert(rigid_open(w));
+    assert(!rigid_add(w, 50, 20, 1, 256, 0, 0));
+    assert(!rigid_add(w, 50, 20, 9, 255, 0, 0));
+    assert(rigid_add(w, 50, 20, 8, 255, 0, 0));
+    assert(rigid_at(w, 57, 274) == WOOD);
+    step(w);
+    World *peer = restore(w);
+    assert(piece(peer, 0).height == 255 && piece(peer, 0).pixels == 8 * 255);
+    close_world(peer);
+    close_world(w);
+}
+
+static void masked_fill(void) {
+    uint8_t pixels[16 * 17] = {0};
+    memset(pixels, 'J', 257);
+    PropDef d = {.width = 16, .height = 17, .fill = UINT8_MAX, .liquid = WATER};
+    for (int extra = 0; extra <= 1; ++extra) {
+        Texture *mask = texture_image(16, 17, pixels, sizeof pixels);
+        assert(mask);
+        d.mask = mask;
+        assert(rigid_valid_prop(&d) == !extra);
+        World *w = empty();
+        assert(rigid_spawn_prop(w, &d, 200, 200, 1) == !extra);
+        if (!extra) {
+            assert(piece(w, 0).volume == UINT16_MAX);
+            step(w);
+            World *peer = restore(w);
+            assert(piece(peer, 0).volume == UINT16_MAX);
+            close_world(peer);
+        }
+        close_world(w);
+        texture_release(mask);
+        pixels[257] = 'J';
+    }
+}
+
 static void components(void) {
     PropDef d = {.width = 16, .height = 17, .fill = UINT8_MAX, .random_liquid = true};
     assert(!rigid_valid_prop(&d)); // Reservoir would overflow a checkpoint field.
@@ -277,6 +315,8 @@ static void short_fuse(void) {
 
 int main(void) {
     templates();
+    tall_props();
+    masked_fill();
     components();
     seeded_fill();
     detached();

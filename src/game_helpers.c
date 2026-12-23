@@ -30,6 +30,14 @@ bool game_helpers_read_seed(lua_State *L, int index, uint64_t *seed) {
     return strlen(text) == size && seed_parse(text, seed);
 }
 
+uint64_t game_helpers_count(lua_State *L, int index, uint64_t minimum) {
+    uint64_t n;
+    luaL_checktype(L, index, LUA_TNUMBER);
+    luaL_argcheck(L, game_helpers_read_seed(L, index, &n) && n >= minimum, index,
+                  "expected an exact integer in range");
+    return n;
+}
+
 static uint64_t check_seed(lua_State *L, int index) {
     uint64_t seed;
     luaL_argcheck(L, game_helpers_read_seed(L, index, &seed), index,
@@ -107,8 +115,8 @@ static int random_draw(lua_State *L) {
 
 static int random_int(lua_State *L) {
     uint64_t seed = check_seed(L, 1), index = check_seed(L, 2);
-    int bound = integer(L, 3, 1, INT32_MAX);
-    lua_pushinteger(L, seed_word(seed, index) % bound);
+    uint64_t bound = game_helpers_count(L, 3, 1);
+    lua_pushnumber(L, seed_word(seed, index) % bound);
     return 1;
 }
 
@@ -174,7 +182,7 @@ static int noise_grid(lua_State *L) {
     uint64_t seed = check_seed(L, 1);
     int x, y;
     Size size = grid_bounds(L, &x, &y);
-    double spacing = integer(L, 6, 1, INT_MAX);
+    double spacing = game_helpers_count(L, 6, 1);
     size_t count = size.width * size.height;
     uint8_t *out = lua_newuserdata(L, count);
     for (int j = 0; j < size.height; ++j)
@@ -188,7 +196,7 @@ static const uint8_t *bytes(lua_State *L, int index, size_t *size) {
     return (const uint8_t *)lua_tolstring(L, index, size);
 }
 
-static int floor_divide(int value, int divisor) {
+static int floor_divide(int value, int64_t divisor) {
     return value / divisor - (value % divisor < 0);
 }
 
@@ -207,8 +215,8 @@ static int random_grid(lua_State *L) {
         luaL_argcheck(L, length, 6, "expected a nonempty string of choices");
     }
     int bits = lua_isnoneornil(L, 7) ? 64 : integer(L, 7, 1, 64);
-    int step_x = lua_isnoneornil(L, 8) ? 1 : integer(L, 8, 1, INT_MAX);
-    int step_y = lua_isnoneornil(L, 9) ? 1 : integer(L, 9, 1, INT_MAX);
+    int64_t step_x = lua_isnoneornil(L, 8) ? 1 : game_helpers_count(L, 8, 1);
+    int64_t step_y = lua_isnoneornil(L, 9) ? 1 : game_helpers_count(L, 9, 1);
     uint64_t mask = UINT64_MAX >> (64 - bits);
     size_t count = size.width * size.height;
     uint8_t *out = lua_newuserdata(L, count);

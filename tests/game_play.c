@@ -472,6 +472,26 @@ static void large_zone(void) {
 
 // The destination can be at either end of the signed map even when the
 // previous grid is at the opposite end and neither area has loaded yet.
+static void large_forces(void) {
+    Game game = {0};
+    assert(game_load("tests/assets", GAME_HOST, &game));
+    check(&game, "local block = game.prop{width=6,height=6}\n"
+                 "function game.on_start()\n"
+                 "  game.add_active_zone(0,384,640,192)\n"
+                 "  game.apply_force(game.spawn(block,200,450), -1000001, 0)\n"
+                 "  game.apply_force(game.spawn(block,400,450), 2^127, -2^127)\n"
+                 "end\n"
+                 "function game.on_tick(t)\n"
+                 "  if t=='2' then\n"
+                 "    local p = game.props()\n"
+                 "    assert(p[1].vx < 0 and p[2].vx > 0 and p[2].vy < 0)\n"
+                 "  end\n"
+                 "end");
+    Session *s = open_game(&game, false, true);
+    assert(session_seal(s) && session_seal(s));
+    close_game(&game, s);
+}
+
 static void limits(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
@@ -731,6 +751,7 @@ int main(void) {
     checkpoint();
     timers();
     limits();
+    large_forces();
     cursor_only(false);
     cursor_only(true);
     pending();

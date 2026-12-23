@@ -24,7 +24,7 @@ typedef struct {
 // Schedule a positive deadline, in ticks. Period zero selects a one-shot.
 // Return a positive, Lua-exact ID, or zero on allocation or range failure.
 // The caller owns the positive callback reference until cancellation or final firing.
-uint64_t timers_add(Timers *timers, uint64_t due, uint32_t period, int callback);
+uint64_t timers_add(Timers *timers, uint64_t due, uint64_t period, int callback);
 // Return the removed callback reference, or zero for a stale ID.
 int timers_cancel(Timers *timers, uint64_t id);
 // Call once per consecutive tick, then drain with timers_pop before advancing.

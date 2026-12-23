@@ -659,7 +659,8 @@ raise errors. A saved function cannot access an expired frame.
 - `ui.outline(x, y, id, background, color, shadow)` draws the anchored
   silhouette or its bounding box while the mask loads.
 - `fx.placement(x, y, id, background, color1, color2)` stripes obstructed cells
-  and returns two booleans, blocked and mask pending.
+  and returns two booleans, blocked and mask pending. On a client, cells outside
+  the live view and its two-tile margin count as blocked.
 - `fx.paint(x, y [, radius])` previews surface paint in a disk of radius 1
   through 255. Omit the radius for the spray stencil.
 - `fx.tint(x, y, radius, color, empty_only)` blends a disk of radius 0 through
@@ -955,7 +956,7 @@ index always gives the same result, regardless of call order.
   of the draw.
 - `game.random_int(seed, index, bound)` returns an integer from zero through
   `bound - 1` by taking the full draw modulo `bound`. The bound must be an
-  integer from 1 through 2,147,483,647.
+  integer from 1 through 2^53 − 1.
 - `game.random_bytes(seed, index, count)` returns a string of `count` bytes for
   an integer count from 0 through 2,147,483,647. Each byte is the high byte of
   one draw, starting at `index` and advancing by one modulo 2^64.
@@ -963,13 +964,13 @@ index always gives the same result, regardless of call order.
   returns a row-major byte string. For each pixel `(px, py)` starting at
   `(x, y)`, it uses the low `bits` of the `seed_xy` draw at
   `(floor(px / step_x), floor(py / step_y))`. The bit count is an integer from 1
-  through 64 and defaults to 64. Each step is an integer from 1 through
-  2,147,483,647 and defaults to 1. Larger steps repeat each draw over a block of
-  pixels. Pass `nil` for `bits` to use all 64 bits with custom steps. Pass an
-  integer `choices` from 1 through 256 to get the remainder modulo that number.
-  Pass a nonempty string to use the remainder modulo its length as a zero-based
-  offset into the string. For example, `"ggJ"` gives `g` twice the weight of
-  `J`. All coordinates must fit signed 32-bit integers. The
+  through 64 and defaults to 64. Each step is an integer from 1 through 2^53 − 1
+  and defaults to 1. Larger steps repeat each draw over a block of pixels. Pass
+  `nil` for `bits` to use all 64 bits with custom steps. Pass an integer
+  `choices` from 1 through 256 to get the remainder modulo that number. Pass a
+  nonempty string to use the remainder modulo its length as a zero-based offset
+  into the string. For example, `"ggJ"` gives `g` twice the weight of `J`. All
+  coordinates must fit signed 32-bit integers. The
   [byte grid dimensions](#byte-arrays-and-indexed-textures) apply. Adjacent
   rectangles sample the same field.
 
@@ -982,7 +983,7 @@ index always gives the same result, regardless of call order.
   cubic weight `t * t * (3 - 2 * t)`.
 - `game.noise_grid(seed, x, y, width, height, spacing)` returns a row-major byte
   string with the image dimensions described below. All pixel coordinates must
-  fit signed 32-bit integers. Spacing is an integer from 1 through 2,147,483,647
+  fit signed 32-bit integers. Spacing is an integer from 1 through 2^53 − 1
   pixels per lattice step. For each pixel `(px, py)` starting at `(x, y)`, the
   byte is `floor(256 * game.noise2d(seed, px / spacing, py / spacing))`. Use the
   same seed and spacing for neighboring patches.
@@ -1116,7 +1117,8 @@ table with these optional fields. Unknown fields raise a Lua error.
   [damage rules](#damage-events). All fragments inherit the group.
 - `liquid` — `"water"`, `"blood"`, `"oil"` or `"random"` for a seeded choice.
   Supply exactly one of `volume` (1 to 65,535 cells) and `fill` (1 to 255 cells
-  per occupied mask pixel). The bounding area times `fill` must fit in 65,535.
+  per occupied mask pixel). The occupied pixel count after scaling times `fill`
+  must fit in 65,535.
 - `fuse` — Set 1 to 255 active ticks for an explosive. Incompatible with
   anchoring and liquids. `radius` controls the crater in cells (default 28,
   maximum 251). `reach` controls the shock wave (default 80, maximum 255, at
@@ -1129,7 +1131,7 @@ table with these optional fields. Unknown fields raise a Lua error.
   from those pixels. Projectiles exclude anchors, initial spin and liquid
   storage.
 
-A prop can be up to 128 cells wide and 80 high with at most 2,048 cells in its
+A prop can be up to 128 cells wide and 255 high with at most 2,048 cells in its
 bounding box. Its scaled mask must occupy at least one cell, including a
 bottom-row cell if anchored. See
 [the demo definitions](demos/default/props.lua).
@@ -1292,8 +1294,9 @@ call `game.send_host`.
 An editable host can use the same function in `game.on_event`, `game.on_motion`
 and `game.on_sample` if the game registers a host message handler. The host
 queues the request for the next tick with sender slot zero. The host records
-this batch with the remote requests and delivers it before them. The host-local
-batch has the same limits as one client batch. Try the
+this batch with the remote requests and delivers it before them. Local requests
+go directly into the host's 65,535-byte queue for that tick. With a one-byte
+topic, a single string can hold 65,528 bytes. Try the
 [chat demo](demos/chat/init.lua) for a room transcript shared through
 [public state](#public-state).
 
@@ -1310,16 +1313,16 @@ player. For delayed replies, track the connection in your script and invalidate
 pending requests on leave. Host callbacks run again on replay with the recorded
 requests.
 
-Each destination has an 8,192-byte buffer per host tick or client view. Count
-three extra bytes per event plus its topic and encoded payload. With a one-byte
-topic, one message can carry 8,188 encoded bytes, including the binary header. A
-string then holds up to 8,185 bytes. Broadcasts share the targeted budget for
-each recipient. If any destination is full, the broadcast fails for all. Several
-acknowledgments from one client can arrive before the same host tick. In either
-direction, a backlog exceeding 65,535 encoded bytes disconnects that client.
-Wrong roles, calls outside the supported callbacks, invalid arguments and
-exceeding a send budget raise Lua errors. An uncaught error stops the session
-and discards the batch.
+Count three extra bytes per event plus its topic and encoded payload. For
+network messages, each destination has an 8,192-byte buffer per host tick or
+client view. With a one-byte topic, one message can carry 8,188 encoded bytes,
+including the binary header. A string then holds up to 8,185 bytes. Broadcasts
+share the targeted budget for each recipient. If any destination is full, the
+broadcast fails for all. Several acknowledgments from one client can arrive
+before the same host tick. In either direction, a backlog exceeding 65,535
+encoded bytes disconnects that client. Wrong roles, calls outside the supported
+callbacks, invalid arguments and exceeding a send budget raise Lua errors. An
+uncaught error stops the session and discards the batch.
 
 ### Public state
 
@@ -1491,7 +1494,7 @@ end
 
 Schedule timers from host gameplay callbacks, including other timers. Clients
 can skip ticks and use `on_view` for local updates. All delays and periods are
-integer tick counts from 1 through 2,147,483,647.
+integer tick counts from 1 through 2^53 − 1.
 
 - `game.after(delay, callback)` returns a numeric timer ID. The function runs
   once at the scheduling tick plus `delay`.
@@ -1517,10 +1520,11 @@ capture Lua closures. Capture and restore fail while timers are live.
 
 Use `game.work_slice(ready, limit [, round])` in a live host gameplay callback
 to spread recurring work across ticks. Pass a dense array of integer job IDs
-from 0 through 63 and an integer limit from 0 through 64. Repeated IDs count
-once. The function returns a new array of up to `limit` distinct IDs in
-ascending order. An empty array or a zero limit gives an empty result. Invalid
-arguments and calls outside live host gameplay raise Lua errors.
+from 0 through 63 and an integer limit from 0 through 2^53 − 1. Repeated IDs
+count once. A limit of 64 or more selects every ready ID. The function returns a
+new array of up to `limit` distinct IDs in ascending order. An empty array or a
+zero limit gives an empty result. Invalid arguments and calls outside live host
+gameplay raise Lua errors.
 
 For example, run two of three water outlets each tick. Give each outlet a stable
 ID and keep its position in Lua.
@@ -1791,9 +1795,10 @@ in sleeping storage.
   handle or shared texture name replaces the skin. It returns a decimal instance
   string even if placement is blocked.
 - `game.apply_force(target, fx, fy)` applies a center force for one tick as an
-  impulse of force divided by 60. Components are finite numbers in newtons from
-  -1,000,000 through 1,000,000. Pass an instance or a current piece's `ref`.
-  Missing, disabled, frozen or anchored targets are skipped.
+  impulse of force divided by 60. Supply finite components in newtons within the
+  range of a 32-bit float. The solver limits speed to 80 meters per second. Pass
+  an instance or a current piece's `ref`. Missing, disabled, frozen or anchored
+  targets are skipped.
 - `game.destroy(instance)` removes the principal piece, even in sleeping
   storage. Missing instances are harmless.
 
@@ -1927,9 +1932,10 @@ is published.
 
 Only in a damage handler, `game.particle(material, x, y, vx, vy)` creates a
 single airborne unit of `"sand"`, `"water"`, `"blood"` or `"oil"`. Use signed
-32-bit world cell coordinates and integer velocities from −8 to 8 cells per
-tick, positive down. It returns true on success or false if the target grid
-cannot accept the particle, including an unavailable cell or full queue.
+32-bit world cell coordinates and integer velocities from −128 to 127 cells per
+tick on each axis, positive down. Gravity adds one cell per tick to the vertical
+velocity while it is below 8. It returns true on success or false if the target
+grid cannot accept the particle, including an unavailable cell or full queue.
 
 ### Script state
 
@@ -2040,8 +2046,8 @@ The worker provides basic Lua, string, table, math and bit operations, the
 the [math and image helpers](#math-and-image-helpers). The worker also provides
 `game.seed_mod(seed, divisor [, shift])` for exact integer draws. It returns the
 remainder after shifting an unsigned seed right by 0 to 63 bits and dividing by
-a positive signed 32-bit integer. The shift defaults to zero. Invalid arguments
-raise a Lua error.
+an integer from 1 through 2^53 − 1. The shift defaults to zero. Invalid
+arguments raise a Lua error.
 
 Direct file access, host globals, asset registration and `math.random` are
 unavailable on the worker. Use trusted, deterministic code. A chunk may be

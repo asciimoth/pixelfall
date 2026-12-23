@@ -52,7 +52,7 @@ bool messages_push(Messages *out, MessageEvent event);
 // Bit i selects out[i]. Invalid events, bits outside count or a full
 // destination return false and leave every batch unchanged.
 bool messages_broadcast(Messages out[], size_t count, unsigned recipients, MessageEvent event);
-// Queue host-local input with the same limits as one sender batch.
+// Queue host-local input directly in the recording queue. False leaves it unchanged.
 bool messages_push_local(MessageQueue *out, MessageEvent event);
 // Consume one complete event. False on empty or malformed input.
 bool messages_next(MessageSpan *input, MessageEvent *event);

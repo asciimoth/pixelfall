@@ -16,6 +16,9 @@ void game_helpers_register(lua_State *L, Game *game);
 // Return false and leave seed unchanged for invalid input.
 bool game_helpers_read_seed(lua_State *L, int index, uint64_t *seed);
 
+// Require a numeric integer from minimum through Lua's largest safe integer.
+uint64_t game_helpers_count(lua_State *L, int index, uint64_t minimum);
+
 // Push a lossless unsigned decimal string and return one Lua result.
 int game_helpers_push_seed(lua_State *L, uint64_t seed);
 

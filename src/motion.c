@@ -89,7 +89,7 @@ Camera motion_update(Motion *m, Origin origin, int focus, uint64_t tick, const F
         follow(&m->y, top, decay, travel, reset);
     }
     if (confirmed) {
-        // Keep the tallest placement preview inside the live stream margin.
+        // Reserve the rest of the live stream margin for placement previews.
         Camera limit = session_follow(confirmed);
         double x = (double)origin.x + limit.left, y = (double)origin.y + limit.top;
         m->x.eased = fmax(x - 40, fmin(x + 40, m->x.eased));

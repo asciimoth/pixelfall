@@ -15,12 +15,12 @@ typedef struct {
     uint64_t next;
 } Particles;
 
-// Create one sand or liquid unit in bounds with velocity in [-8, 8] per axis.
+// Create one sand or liquid unit in bounds with signed 8-bit velocity per axis.
 // False leaves the queue unchanged.
 bool particle_spawn(World *w, Particles *p, Drop launch);
 // Transfer one in-bounds sand or liquid cell into the ordered queue.
-// Supply an in-bounds launch position and velocity in cells per tick
-// (up to 8 per axis). False leaves the cell in place.
+// Supply an in-bounds launch position and signed 8-bit velocity in cells per tick.
+// False leaves the cell in place.
 bool particle_eject(World *w, Particles *p, int x, int y, Drop launch);
 // Scatter loose material around a cleared crater. A full queue leaves
 // remaining cells in place. Existing drops are redirected without copying.

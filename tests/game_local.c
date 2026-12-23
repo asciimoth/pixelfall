@@ -574,6 +574,47 @@ static void field(void) {
     game_close(&game);
 }
 
+static void host_requests(void) {
+    Session *s = calloc(1, sizeof *s);
+    FILE *file = tmpfile();
+    assert(s && file);
+    for (int replay = 0; replay < 2; ++replay) {
+        Game game = {0};
+        assert(game_load("tests/assets", GAME_HOST, &game));
+        // Three bytes each for event and string headers, one for the topic.
+        run(&game, "local text = string.rep('x', 65535 - 7)\n"
+                   "function game.on_event()\n"
+                   "  assert(not pcall(game.send_host, 'k', text .. 'x'))\n"
+                   "  game.send_host('k', text)\n"
+                   "  assert(not pcall(game.send_host, 'k', false))\n"
+                   "end\n"
+                   "function game.on_client_message(slot, topic, value)\n"
+                   "  assert(slot == 0 and topic == 'k' and value == text)\n"
+                   "  game.state(value)\n"
+                   "end");
+        assert(game_start_world(&game, 1));
+        assert(session_init_assets(s, 1, true, ON_DEMAND, true, game.textures));
+        assert(session_header(s, file, !replay));
+        game_play_attach(&game, s);
+        bool done = false;
+        if (!replay) {
+            GameLocal local = {.game = &game, .press = record};
+            assert(game_local_event(&local, &(GameEvent){.kind = "refresh"}, &done));
+            assert(s->script_state->incoming[0].size == MESSAGE_BACKLOG_BYTES);
+            assert(session_record(s, file) && session_finish(file));
+            rewind(file);
+        } else {
+            assert(session_load(s, file, &done) && !done);
+            assert(session_load(s, file, &done) && done);
+        }
+        assert(s->script_state->size == MESSAGE_BACKLOG_BYTES - 7 && !game_play_pending(&game));
+        session_close(s);
+        game_close(&game);
+    }
+    fclose(file);
+    free(s);
+}
+
 static void chat(void) {
     Session *s = calloc(1, sizeof *s);
     FILE *file = tmpfile();
@@ -731,6 +772,7 @@ int main(void) {
     controller(GAME_HOST);
     controller(GAME_CLIENT);
     requests();
+    host_requests();
     topic_reader();
     text_events(GAME_HOST);
     text_events(GAME_CLIENT);

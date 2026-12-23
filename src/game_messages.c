@@ -11,11 +11,14 @@ MessageSpan game_messages_topic(lua_State *L, int index) {
     return topic;
 }
 
-MessageEvent game_messages_event(lua_State *L, int index, GameDataBuffer *scratch) {
+MessageEvent game_messages_event(lua_State *L, int index, size_t capacity,
+                                 GameDataBuffer *scratch) {
     if (lua_gettop(L) != index + 1)
         luaL_error(L, "expected a message topic and payload");
     MessageEvent event = {.topic = game_messages_topic(L, index)};
-    size_t available = MESSAGE_BYTES - MESSAGE_HEADER - event.topic.size;
+    if (capacity < MESSAGE_HEADER + event.topic.size)
+        luaL_error(L, "message too large");
+    size_t available = capacity - MESSAGE_HEADER - event.topic.size;
     if (scratch)
         event.payload = game_data_encode_into(L, index + 1, available, scratch);
     else {

@@ -7,6 +7,7 @@
 
 #include <assert.h>
 #include <box2d/box2d.h>
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>
@@ -18,8 +19,7 @@ enum {
     MAX_SPEED = 80,
     HIT_SPEED = 12, // m/s, roughly a 48-cell drop under gravity
     SUBSTEPS = 4,
-    HEIGHT = 16,
-    PIXELS = PROP_MAX_WIDTH * HEIGHT,
+    PIXELS = 2048,
     LEAK_LIMIT = 3,
     LEAK_INTERVAL = 6,
     CLEANUP_MAX_PIXELS = 3,
@@ -1300,7 +1300,7 @@ static bool prop_parameters(const PropDef *def) {
     if (!def || !valid_dimensions(def->width, def->height) ||
         (def->material && def->material != WOOD && def->material != ROCK) ||
         (def->circle && def->width != def->height) || (def->rooted && (def->spin || def->fuse)) ||
-        (def->volume && def->fill) || def->fill * def->width * def->height > UINT16_MAX)
+        (def->volume && def->fill))
         return false;
     if (def->fuse) {
         if (!valid_blast(def->radius ? def->radius : DEFAULT_BLAST_RADIUS,
@@ -1326,13 +1326,24 @@ static bool prop_parameters(const PropDef *def) {
 bool rigid_valid_prop(const PropDef *def) {
     if (!prop_parameters(def))
         return false;
+    bool count_fill = def->fill * def->width * def->height > UINT16_MAX;
     if (!def->mask)
-        return true;
-    for (int y = def->rooted ? def->height - 1 : 0; y < def->height; ++y)
-        for (int x = 0; x < def->width; ++x)
-            if (texture_sample(def->mask, x, y, def->width, def->height))
+        return !count_fill;
+    // Only count the entire scaled mask if a full rectangle would overflow.
+    // Otherwise one occupied pixel (on the bottom row for roots) suffices.
+    unsigned occupied = 0;
+    for (int y = def->height - 1; y >= 0; --y) {
+        for (int x = 0; x < def->width; ++x) {
+            if (!texture_sample(def->mask, x, y, def->width, def->height))
+                continue;
+            if (!count_fill)
                 return true;
-    return false;
+            ++occupied;
+        }
+        if (def->rooted && !occupied)
+            return false;
+    }
+    return occupied && def->fill * occupied <= UINT16_MAX;
 }
 
 static bool fits(const World *w, PropShape shape, const Texture *mask) {
@@ -1471,7 +1482,8 @@ Piece *rigid_make_prop(const PropDef *def, int x, int y, uint64_t sample, PropRe
         piece->blast_reach = def->reach ? def->reach : DEFAULT_BLAST_REACH;
     }
     fill_mask(piece, def->mask);
-    if (!piece->pixels || (piece->rooted && !anchored(piece))) {
+    if (!piece->pixels || (piece->rooted && !anchored(piece)) ||
+        def->fill * piece->pixels > UINT16_MAX) {
         free(piece);
         return NULL;
     }
@@ -1592,7 +1604,7 @@ bool rigid_spawn(World *w, Input input) {
 
 bool rigid_add(World *w, int x, int y, int width, int height, float vy, float omega) {
     PropShape shape = {.bounds = {x, y, width, height}};
-    if (!w->rigid || w->tick || height > HEIGHT || !fits(w, shape, NULL) ||
+    if (!w->rigid || w->tick || !fits(w, shape, NULL) ||
         !(fabsf(vy) <= MAX_SPEED && fabsf(omega) <= 20) || !reserve_pieces(w->rigid, 1))
         return false;
     PropDef def = {.width = width, .height = height};
@@ -2095,8 +2107,20 @@ void rigid_force(World *w, uint64_t instance, unsigned id, float x, float y) {
         Piece *p = r->pieces[i];
         if (instance ? p->instance != instance : p->id != id)
             continue;
-        if (!anchored(p) && b2Body_IsEnabled(p->body))
-            b2Body_ApplyLinearImpulseToCenter(p->body, (b2Vec2){x / HZ, y / HZ}, true);
+        if (anchored(p) || !b2Body_IsEnabled(p->body))
+            return;
+        b2Vec2 impulse = {x / HZ, y / HZ};
+        // Box2D squares speeds in single precision. If that would overflow,
+        // apply its speed limit in double precision to preserve direction.
+        double mass = b2Body_GetMass(p->body);
+        b2Vec2 v = b2Body_GetLinearVelocity(p->body);
+        double vx = v.x + impulse.x / mass, vy = v.y + impulse.y / mass;
+        double squared = vx * vx + vy * vy;
+        if (squared > FLT_MAX) {
+            double scale = MAX_SPEED / sqrt(squared);
+            b2Body_SetLinearVelocity(p->body, (b2Vec2){vx * scale, vy * scale});
+        } else
+            b2Body_ApplyLinearImpulseToCenter(p->body, impulse, true);
         return;
     }
 }
@@ -2825,7 +2849,8 @@ typedef struct {
 
 typedef struct {
     int area, volume, wet, load;
-    int moment, wet_moment, load_moment;
+    // Tall props can rotate into wide shelves carrying entire columns of sand.
+    int64_t moment, wet_moment, load_moment;
     int bottom, supported, oil_above, water_above, water_below, clearance;
     int oil_sides;
 } Support;
@@ -2937,7 +2962,7 @@ static void water_force(const World *w) {
             continue;
         }
         // A receding pool can still coat both ends of a rising piece.
-        int limit = 10 * s.volume * s.supported / s.bottom;
+        int limit = 10LL * s.volume * s.supported / s.bottom;
         int wet = s.wet < limit ? s.wet : limit;
         int net = wet - s.load;
         int weight = (20 * s.area + 1) / 3;
@@ -2952,8 +2977,7 @@ static void water_force(const World *w) {
             tolerance += 5 * s.bottom * s.bottom / s.clearance;
         bool floating = interface || (surface && abs(net - weight) <= tolerance);
         int draft = floating ? weight : net;
-        int torque =
-            s.wet_moment - s.load_moment - (int)((int64_t)(s.wet - s.load) * s.moment / s.area);
+        int torque = s.wet_moment - s.load_moment - (s.wet - s.load) * s.moment / s.area;
         if (floating && abs(torque) <= 2 * s.bottom * s.bottom)
             torque = 0;
         if (draft != p->draft || torque != p->torque) {
@@ -3971,8 +3995,8 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         frame_put(data, d.id, 8);
         frame_put(data + 8, d.x, 2);
         frame_put(data + 10, d.y, 2);
-        data[12] = d.vx + 8;
-        data[13] = d.vy + 8;
+        data[12] = d.vx - INT8_MIN;
+        data[13] = d.vy - INT8_MIN;
         data[14] = d.material;
         data[15] = d.retries;
     }
@@ -4186,12 +4210,12 @@ static bool decode_state(World *w, const uint8_t *data, int count, int drops, in
         Drop d = {frame_get(data, 8),
                   frame_get(data + 8, 2),
                   frame_get(data + 10, 2),
-                  data[12] - 8,
-                  data[13] - 8,
+                  data[12] + INT8_MIN,
+                  data[13] + INT8_MIN,
                   data[14],
                   data[15]};
         if (d.id <= previous || d.id > s->drops.next || d.x >= ROOM_W || d.y >= ROOM_H ||
-            d.vx > 8 || d.vy > 8 || (d.retries > 2 && d.retries != UINT8_MAX) ||
+            (d.retries > 2 && d.retries != UINT8_MAX) ||
             (d.material != GRAIN && !sim_is_liquid(d.material)))
             return false;
         previous = d.id;

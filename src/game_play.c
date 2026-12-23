@@ -12,6 +12,7 @@
 #include "timers.h"
 #include "work.h"
 
+#include <float.h>
 #include <lauxlib.h>
 #include <math.h>
 #include <stdlib.h>
@@ -244,14 +245,14 @@ static int send_host(lua_State *L) {
         batch = &game->play->state.outgoing[0]; // Destination zero is the host.
     else if (game->role == GAME_HOST && game->local && game->local->press &&
              game->local->slot == 0 && (game->play->mask & (1u << CLIENT_MESSAGE))) {
-        if (!messages_push_local(&game->play->state.incoming[0],
-                                 game_messages_event(L, 1, &scratch)))
+        MessageQueue *queue = &game->play->state.incoming[0];
+        if (!messages_push_local(queue, game_messages_event(L, 1, sizeof queue->data, &scratch)))
             return luaL_error(L, "host message buffer full");
         return 0;
     } else
         return luaL_error(
             L, "expected a playable client view or editable local input with a host handler");
-    if (!messages_push(batch, game_messages_event(L, 1, &scratch)))
+    if (!messages_push(batch, game_messages_event(L, 1, MESSAGE_BYTES, &scratch)))
         return luaL_error(L, "host message buffer full");
     return 0;
 }
@@ -262,7 +263,8 @@ static int send_client(lua_State *L) {
     if (!(a->context->members & (1u << slot)))
         return luaL_error(L, "expected a remote lobby member");
     GameDataBuffer scratch;
-    if (!messages_push(&a->state.outgoing[slot], game_messages_event(L, 2, &scratch)))
+    if (!messages_push(&a->state.outgoing[slot],
+                       game_messages_event(L, 2, MESSAGE_BYTES, &scratch)))
         return luaL_error(L, "client message buffer full");
     return 0;
 }
@@ -272,7 +274,7 @@ static int broadcast(lua_State *L) {
     unsigned recipients = a->context->members & ~1u;
     GameDataBuffer scratch;
     if (!messages_broadcast(a->state.outgoing, PLAYERS, recipients,
-                            game_messages_event(L, 1, &scratch)))
+                            game_messages_event(L, 1, MESSAGE_BYTES, &scratch)))
         return luaL_error(L, "client message buffer full");
     return 0;
 }
@@ -282,7 +284,7 @@ static int send_map(lua_State *L) {
     const World *w = &a->context->session->world;
     if (!w->map || !map_source(w->textures))
         return luaL_error(L, "expected a live map generator");
-    if (!messages_push(&a->state.to_map, game_messages_event(L, 1, NULL)))
+    if (!messages_push(&a->state.to_map, game_messages_event(L, 1, MESSAGE_BYTES, NULL)))
         return luaL_error(L, "map message buffer full");
     return 0;
 }
@@ -443,7 +445,7 @@ static int cut(lua_State *L) {
 static float component(lua_State *L, int i) {
     luaL_checktype(L, i, LUA_TNUMBER);
     double f = lua_tonumber(L, i);
-    luaL_argcheck(L, f >= -1000000 && f <= 1000000, i, "force out of range");
+    luaL_argcheck(L, f >= -FLT_MAX && f <= FLT_MAX, i, "force out of range");
     return (float)f;
 }
 
@@ -516,8 +518,8 @@ static int particle(lua_State *L) {
         return luaL_error(L, "expected sand or liquid");
     int64_t x = (int64_t)game_play_integer(L, 2, INT32_MIN, INT32_MAX) - w->origin.x;
     int64_t y = (int64_t)game_play_integer(L, 3, INT32_MIN, INT32_MAX) - w->origin.y;
-    int vx = game_play_integer(L, 4, -8, 8);
-    int vy = game_play_integer(L, 5, -8, 8);
+    int vx = game_play_integer(L, 4, INT8_MIN, INT8_MAX);
+    int vy = game_play_integer(L, 5, INT8_MIN, INT8_MAX);
     lua_pushboolean(L, (uint64_t)x < ROOM_W && (uint64_t)y < ROOM_H &&
                            rigid_particle(w, material, x, y, vx, vy));
     return 1;
@@ -536,7 +538,7 @@ static int force(lua_State *L) {
 static int select_work(lua_State *L) {
     uint64_t round = host_play(L)->context->tick;
     luaL_checktype(L, 1, LUA_TTABLE);
-    unsigned limit = game_play_integer(L, 2, 0, 64);
+    uint64_t limit = game_helpers_count(L, 2, 0);
     if (!lua_isnoneornil(L, 3) && !game_helpers_read_seed(L, 3, &round))
         return luaL_argerror(L, 3, "expected an unsigned round number or decimal string");
 
@@ -567,7 +569,7 @@ static int select_work(lua_State *L) {
 
 static int schedule(lua_State *L, bool repeat) {
     GamePlay *a = host_play(L);
-    unsigned delay = game_play_integer(L, 1, 1, INT32_MAX);
+    uint64_t delay = game_helpers_count(L, 1, 1);
     luaL_checktype(L, 2, LUA_TFUNCTION);
     if (a->context->tick > UINT64_MAX - delay)
         return luaL_error(L, "timer deadline overflow");

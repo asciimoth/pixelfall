@@ -3,7 +3,9 @@
 
 #include "texture.h"
 
-enum { PROP_MAX_WIDTH = 128, PROP_MAX_HEIGHT = 80 };
+// Sampling uses a fixed column array. Checkpoints and placement manifests
+// store the height in one byte.
+enum { PROP_MAX_WIDTH = 128, PROP_MAX_HEIGHT = UINT8_MAX };
 
 // Immutable, validated at publication. Dimensions and pivot are in simulation
 // cells. The owner holds both source images through the last placement call.

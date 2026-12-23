@@ -20,6 +20,13 @@ int main(void) {
     assert(timers_pop(&t, &id, &final) == 1 && id == far && final);
     assert(timers_cancel(&t, repeat) == 2 && !timers_cancel(&t, repeat));
     assert(!t.count);
+    uint64_t period = UINT64_C(1) << 40;
+    repeat = timers_add(&t, 1, period, 4);
+    assert(repeat && timers_prepare(&t, 1));
+    assert(timers_pop(&t, &id, &final) == 4 && !final && id == repeat);
+    assert(timers_prepare(&t, period + 1));
+    assert(timers_pop(&t, &id, &final) == 4 && !final && id == repeat);
+    assert(timers_cancel(&t, repeat) == 4);
     for (int i = 1; i <= TIMER_LIMIT; ++i)
         assert(timers_add(&t, UINT64_MAX, 10, i));
     assert(!timers_add(&t, 1, 0, 1) && !timers_cancel(&t, far));

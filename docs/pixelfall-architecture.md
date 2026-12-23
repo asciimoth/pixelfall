@@ -287,8 +287,9 @@ respawn. A total above 100 marks the character for removal at the next tick.
 The host spawns a fresh character at the starting tank after 180 ticks and
 clears the damage total. It waits for space if the tank is obstructed. The
 local HUD uses the replica to show the countdown. Lua also chooses which hits
-launch a blood drop. The particle queue counts each successful launch as
-added mass and an airborne unit.
+launch a blood drop. Checkpoints store each velocity component in one byte,
+offset by 128 to cover −128 through 127 cells per tick. The particle queue
+counts each successful launch as added mass and an airborne unit.
 
 At the final rounded pose, contact with a flame or ember sets the player's
 burning flag. Water or blood clears it even during simultaneous heat contact.
@@ -1209,7 +1210,8 @@ freezes at its last transmitted contents even if the host changes those tiles.
 On entry to the live area, send the difference from that cache. On eviction,
 forget the baseline. A newly covered coordinate always starts from zero,
 including when its ring slot used to hold a different tile. Camera lag is
-limited to 40 cells from confirmed center, leaving room for an 80-cell fir.
+limited to 40 cells from confirmed center. A tall placement preview can
+extend beyond the live tiles. The client treats missing cells as rock.
 These subscriptions never affect host simulation activity.
 
 **Transport.** The connection checks protocol version 44 and the rules fingerprint.
@@ -1326,8 +1328,9 @@ view and explicit tick limits can end the session sooner.
 The acknowledgment path bounds submissions by the number of outstanding
 views and orders them relative to joins. Validate the entire batch before
 admitting it.
-Derive remote sender identity from the peer. Editable host input can stage
-one batch per tick in slot zero through the same Lua function. Record both kinds
+Derive remote sender identity from the peer. Editable host input writes directly
+to the slot zero queue through the same Lua function. A single event can use
+the entire 65,535 bytes available in that queue and its recording. Record both kinds
 of requests and deliver them in ascending slot order, preserving the order
 within a slot. Disconnect clears pending input and output. A scripted
 spectator also gets a leave boundary before the host reports a reused slot.

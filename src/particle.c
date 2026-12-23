@@ -8,7 +8,8 @@
 enum { TRAPPED = UINT8_MAX };
 
 static bool enqueue(World *w, Particles *p, Drop launch) {
-    if (p->count == DROPS || p->next == UINT64_MAX)
+    if (p->count == DROPS || p->next == UINT64_MAX || launch.vx < INT8_MIN ||
+        launch.vx > INT8_MAX || launch.vy < INT8_MIN || launch.vy > INT8_MAX)
         return false;
     launch.id = ++p->next;
     launch.retries = 0;
@@ -25,7 +26,7 @@ bool particle_eject(World *w, Particles *p, int x, int y, Drop launch) {
     return true;
 }
 
-// Round the tilted velocity to whole cells per tick and keep it encodable.
+// Round to whole cells per tick and preserve the blast speed after tilting.
 static int blast_component(int scaled) {
     int speed = (scaled + (scaled < 0 ? -8 : 8)) / 16;
     return speed < -8 ? -8 : speed > 8 ? 8 : speed;
@@ -78,8 +79,7 @@ void particle_blast(World *w, Particles *p, int cx, int cy, int reach, uint64_t 
 }
 
 bool particle_spawn(World *w, Particles *p, Drop launch) {
-    if ((unsigned)launch.x >= ROOM_W || (unsigned)launch.y >= ROOM_H || launch.vx < -8 ||
-        launch.vx > 8 || launch.vy < -8 || launch.vy > 8 ||
+    if ((unsigned)launch.x >= ROOM_W || (unsigned)launch.y >= ROOM_H ||
         (launch.material != GRAIN && !sim_is_liquid(launch.material)) || !enqueue(w, p, launch))
         return false;
     ++w->transfers.added;

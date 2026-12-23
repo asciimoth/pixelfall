@@ -462,8 +462,7 @@ static bool read_requests(ScriptState *state, unsigned members, FILE *file) {
         if (!n || n > sizeof queue->data || fread(queue->data, 1, n, file) != n)
             return false;
         MessageSpan batch = {queue->data, n};
-        int count =
-            i ? messages_count(batch, MESSAGE_BINARY) : messages_batch_count(batch, MESSAGE_BINARY);
+        int count = messages_count(batch, MESSAGE_BINARY);
         if (count < 0)
             return false;
         queue->size = n;

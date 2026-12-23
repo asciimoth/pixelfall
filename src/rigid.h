@@ -116,7 +116,7 @@ bool rigid_resume_drag(const World *w, int slot, Input *input);
 
 // Attach to an initialized grid. The world owns the solver until rigid_close.
 // Add non-overlapping rectangles before tick one. Origin is the top left
-// cell, maximum dimensions 128 x 16. Speeds are limited to 80 m/s
+// cell. Use the same dimensions as a prop. Speeds are limited to 80 m/s
 // vertically (positive down) and 20 rad/s (positive clockwise).
 // False on invalid dimensions, overlap or storage failure.
 bool rigid_open(World *w);
@@ -195,7 +195,7 @@ bool rigid_prepare(World *w, const Frame *frame);
 // False on fracture or particle storage failure.
 bool rigid_kick(World *w, int slot, bool facing_left);
 // Add one grain or liquid drop at an available grid cell. Velocities are
-// cells per tick, up to eight per axis. False on invalid input or full queue.
+// signed 8-bit cells per tick. False on invalid input or full queue.
 bool rigid_particle(World *w, uint8_t material, int x, int y, int vx, int vy);
 // Dispatch a manual event against a live slot, instance or piece. Optional
 // position is grid relative. Missing targets are a no-op. False on handler failure.

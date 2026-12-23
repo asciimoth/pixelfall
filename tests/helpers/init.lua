@@ -86,7 +86,9 @@ assert(game.random_int(0, 0, 3) == 1 and game.random_int(0, 0, 1) == 0)
 assert(game.random_int(max, max, max_coord) == 1550608759)
 rejects(game.random_int, 0, 0, 0)
 rejects(game.random_int, 0, 0, 1.5)
-rejects(game.random_int, 0, 0, max_coord + 1)
+assert(game.random_int(0, 0, 2^53-1) == 184964832154816)
+rejects(game.random_int, 0, 0, 2^53)
+rejects(game.random_int, 0, 0, "2")
 assert(game.random_bytes(0, 0, 0) == "")
 assert(game.random_bytes(0, max, 2) == string.char(0, 0xe2))
 local draws = game.random_bytes(game.seed, 3, 32)
@@ -116,6 +118,8 @@ assert(game.random_grid(0, 0, 0, 1, 1, 3):byte() == 1)
 assert(game.random_grid(0, 0, 0, 1, 1, 85, 32):byte() == 22)
 assert(game.random_grid(0, 0, 0, 1, 1, 256):byte() == 0xaf)
 assert(game.random_grid(0, 0, 0, 1, 1, 256, 1):byte() == 1)
+assert(game.random_grid(max, min_coord, max_coord, 1, 1, choices, nil, 2^53-1, 2^32) ==
+       game.random_grid(max, -1, 0, 1, 1, choices))
 local blocks = game.random_grid(max, -3, -4, 7, 8, choices, 32, 2, 3)
 for y = 0, 7 do
     for x = 0, 6 do
@@ -143,6 +147,8 @@ assert(game.noise2d(0, 0, 0) == game.random(0, 0))
 local left = game.random(0, 4294967295)
 local right = game.random(0, 0)
 assert(math.abs(game.noise2d(0, -0.75, 0) - game.lerp(left, right, 0.15625)) < 1e-15)
+assert(game.noise_grid(max, min_coord, max_coord, 1, 1, 2^32):byte() ==
+       math.floor(game.noise2d(max, -0.5, max_coord / 2^32) * 256))
 local grid = game.noise_grid(max, -3, -1, 6, 4, 3)
 for j = 0, 3 do
     for i = 0, 5 do

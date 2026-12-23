@@ -20,7 +20,6 @@ static void byte_limits(void) {
     size_t first = batch.size;
     assert(messages_push(&batch, event) && batch.size == MESSAGE_BYTES);
     assert(messages_push_local(&queue, event) && queue.size == MESSAGE_BYTES);
-    assert(!messages_push_local(&queue, (MessageEvent){.topic = event.topic}));
     assert(queue.count == 2 && queue.size == batch.size &&
            !memcmp(queue.data, batch.data, batch.size));
     queue.count = queue.size = 0;
@@ -131,10 +130,10 @@ int main(void) {
     assert(!messages_push(&batch, event));
     large[0] = 't';
     queue = (MessageQueue){0};
-    for (int i = 0; i < MESSAGE_BYTES / 4; ++i)
+    for (int i = 0; i < MESSAGE_BACKLOG_BYTES / 4; ++i)
         assert(messages_push_local(&queue, event));
     assert(!messages_push_local(&queue, event));
-    assert(queue.count == MESSAGE_BYTES / 4 && queue.size == MESSAGE_BYTES);
-    assert(messages_batch_count((MessageSpan){queue.data, queue.size}, MESSAGE_RAW) ==
-           MESSAGE_BYTES / 4);
+    assert(queue.count == MESSAGE_BACKLOG_BYTES / 4 && queue.size == queue.count * 4);
+    assert(messages_count((MessageSpan){queue.data, queue.size}, MESSAGE_RAW) ==
+           MESSAGE_BACKLOG_BYTES / 4);
 }

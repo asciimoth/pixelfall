@@ -27,6 +27,8 @@ static void bootstrap(Game *game) {
               "game.prop{image=a,fuse=1,radius=251,reach=255}:release()\n"
               "assert(not pcall(game.prop,{image=a,fuse=1,radius=252,reach=255}))\n"
               "assert(not pcall(game.prop,{image=a,fuse=1,reach=256}))\n"
+              "game.prop{width=8,height=255}:release()\n"
+              "assert(not pcall(game.prop,{width=1,height=256}))\n"
               "assert(not pcall(game.prop,{width=129,height=16}))\n"
               "assert(not pcall(game.prop,{image=a,unknown=2}))\n"
               "game.texture_add('pinned','g',1,1)\n"

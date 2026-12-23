@@ -25,12 +25,12 @@ static inline unsigned work_pop(WorkSet *jobs) {
 
 // Starting rank for a circular slice of a nonempty list in stable ID order.
 // A restored world resumes without saving a queue or a clock.
-static inline unsigned work_start(unsigned count, uint64_t round, unsigned limit) {
+static inline unsigned work_start(unsigned count, uint64_t round, uint64_t limit) {
     return count <= limit ? 0 : (round % count) * limit % count;
 }
 
 // Select at most limit jobs from a snapshot of ready IDs.
-static inline WorkSet work_slice(WorkSet ready, uint64_t round, unsigned limit) {
+static inline WorkSet work_slice(WorkSet ready, uint64_t round, uint64_t limit) {
     unsigned count = work_count(ready);
     if (count <= limit)
         return ready;
