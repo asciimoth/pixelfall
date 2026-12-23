@@ -16,7 +16,7 @@ static void deltas(void) {
     assert(replica_set(&base, NULL, a, one) == REPLICA_CHANGED);
     assert(replica_set(&current, &base, b, two) == REPLICA_UNCHANGED);
     assert(replica_set(&current, &base, c, (MessageSpan){0}) == REPLICA_UNCHANGED);
-    assert(!current.items && !current.count && !current.size);
+    assert(!current.single && !current.pages && !current.count && !current.size);
     assert(replica_set(&current, &base, b, one) == REPLICA_CHANGED);
     assert(replica_set(&current, NULL, b, one) == REPLICA_UNCHANGED);
     assert(replica_set(&current, NULL, a, (MessageSpan){0}) == REPLICA_CHANGED);
@@ -28,8 +28,13 @@ static void deltas(void) {
     size_t n = replica_write(&current, &base, data, sizeof data);
     assert(n == 6 + 7 + 7);
     assert(replica_write(&current, &base, data, n - 1) == SIZE_MAX);
+    uint64_t digest = replica_digest(&base);
+    assert(!replica_read(&base, &base, (MessageSpan){data, n}));
+    assert(!replica_read(&base, NULL, (MessageSpan){0}));
+    assert(!replica_read(&peer, &base, (MessageSpan){NULL, n}));
+    assert(replica_digest(&base) == digest);
     assert(!replica_read(&peer, &base, (MessageSpan){data, n - 1}));
-    assert(!peer.size && !peer.count && !peer.items);
+    assert(!peer.size && !peer.count && !peer.single && !peer.pages);
     assert(!replica_read(&peer, NULL, (MessageSpan){data, n})); // Delete in a full snapshot.
     assert(replica_read(&peer, &base, (MessageSpan){data, n}));
     assert(replica_digest(&peer) == replica_digest(&current));
@@ -48,7 +53,7 @@ static void deltas(void) {
     data[12] = 'c';
     data[n - 1] = 0xff; // Invalid binary after valid records.
     assert(!replica_read(&current, NULL, (MessageSpan){data, n}));
-    assert(!current.items);
+    assert(!current.single && !current.pages);
     replica_close(&base);
     replica_close(&peer);
 }
@@ -129,6 +134,60 @@ static void refresh(void) {
     replica_close(&peer);
 }
 
+// Build the same index with different page boundaries on the host and
+// client. Split a shared page, remove entire pages and change a later value.
+static void paged_views(void) {
+    enum { COUNT = 512, WIDTH = 8 };
+    uint8_t records[COUNT][WIDTH], data[sizeof records + 16];
+    Replica host = {0}, base = {0}, client = {0}, next = {0};
+    for (int i = 0; i < COUNT; ++i) {
+        uint8_t record[] = {2, 1, 0, 0, 0, 1 + i / 128, 1 + i % 128, i % 128};
+        memcpy(records[i], record, WIDTH);
+        assert(replica_set(&host, NULL, (MessageSpan){record + 5, 2},
+                           (MessageSpan){record + 7, 1}) == REPLICA_CHANGED);
+    }
+    assert(replica_write(&host, NULL, data, sizeof data) == sizeof records);
+    assert(!memcmp(data, records, sizeof records));
+    assert(replica_copy(&base, &host));
+    assert(replica_read(&client, NULL, (MessageSpan){data, sizeof records}));
+    uint64_t digest = replica_digest(&base);
+    assert(digest == replica_digest(&client));
+
+    ReplicaEntry *held = NULL;
+    replica_hold(&held, replica_lookup(&host, SPAN("\2\1")));
+    assert(replica_set(&host, NULL, SPAN("z"), SPAN("\xa1!")) == REPLICA_CHANGED);
+    assert(host.pages[0] == base.pages[0]);
+    for (int i = 128; i < 256; ++i)
+        assert(replica_set(&host, NULL, (MessageSpan){records[i] + 5, 2}, (MessageSpan){0}) ==
+               REPLICA_CHANGED);
+    assert(replica_set(&host, NULL, SPAN("\4\1"), SPAN("\x7f")) == REPLICA_CHANGED);
+    assert(replica_digest(&base) == digest);
+    size_t n = replica_write(&host, &base, data, sizeof data);
+    assert(n == 128 * 7 + WIDTH + 8);
+    assert(!replica_read(&next, &client, (MessageSpan){data, n - 1}));
+    assert(!next.count && !next.single && !next.pages && replica_digest(&client) == digest);
+    assert(replica_read(&next, &client, (MessageSpan){data, n}));
+    assert(next.pages[0] == client.pages[0]);
+    // Insert before the first key of a full, shared page. The second
+    // snapshot must keep its original directory and records.
+    assert(replica_set(&client, NULL, SPAN("\1"), SPAN("\1")) == REPLICA_CHANGED);
+    assert(client.count == COUNT + 1 && !replica_get(&next, SPAN("\1")).size);
+    assert(!messages_compare(replica_get(&client, SPAN("\1")), SPAN("\1")));
+    assert(replica_copy(&base, &host) && replica_digest(&base) == replica_digest(&host));
+    replica_close(&client);
+    replica_close(&base);
+    assert(!messages_compare(replica_value(held), SPAN("\0")));
+    replica_hold(&held, NULL);
+    assert(next.count == COUNT - 127 && next.size == host.size);
+    assert(replica_digest(&next) == replica_digest(&host));
+    assert(!replica_write(&next, &host, NULL, 0));
+    assert(!replica_get(&next, SPAN("\2\1")).size);
+    assert(!messages_compare(replica_get(&next, SPAN("\4\1")), SPAN("\x7f")));
+    assert(!messages_compare(replica_get(&next, SPAN("z")), SPAN("\xa1!")));
+    replica_close(&next);
+    replica_close(&host);
+}
+
 static void capacity(void) {
     Replica store = {0};
     size_t size = REPLICA_BYTES - 6;
@@ -143,11 +202,11 @@ static void capacity(void) {
 
     Replica peer = {0}, next = {0};
     assert(replica_set(&peer, &store, SPAN("y"), SPAN("\xf4")) == REPLICA_ERROR);
-    assert(!peer.items && !peer.size);
+    assert(!peer.single && !peer.pages && !peer.size);
     assert(replica_copy(&peer, &store));
     // Even a valid record can overflow the receiver's merged snapshot.
     assert(!replica_read(&next, &peer, SPAN("\1\1\0\0\0y\xf4")));
-    assert(!next.items && peer.size == REPLICA_BYTES);
+    assert(!next.single && !next.pages && peer.size == REPLICA_BYTES);
     // A sorted delta can add a topic before shrinking the old value.
     assert(replica_set(&store, NULL, SPAN("x"), SPAN("\xf4")) == REPLICA_CHANGED);
     assert(replica_set(&store, NULL, SPAN("a"), SPAN("\xf6")) == REPLICA_CHANGED);
@@ -165,5 +224,6 @@ int main(void) {
     skipped_views();
     shared_runs();
     refresh();
+    paged_views();
     capacity();
 }

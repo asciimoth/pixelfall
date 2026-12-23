@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { HEADER = 5 };
+enum { HEADER = 5, PAGE_ENTRIES = 64 };
 
 typedef struct ReplicaEntry {
     size_t references;
@@ -25,71 +25,156 @@ static void release(Entry *entry) {
         free(entry);
 }
 
+// A page owns one reference per entry regardless of how many snapshots
+// share it. A single score change only detaches the page containing it.
+typedef struct ReplicaPage {
+    size_t references, count, size;
+    Entry *items[PAGE_ENTRIES];
+} Page;
+
+static Page *new_page(void) {
+    Page *page = malloc(sizeof *page);
+    if (page) {
+        page->references = 1;
+        page->size = page->count = 0;
+    }
+    return page;
+}
+
+static void drop(Page *page) {
+    if (--page->references)
+        return;
+    for (size_t i = 0; i < page->count; ++i)
+        release(page->items[i]);
+    free(page);
+}
+
+// Snapshots move by value at commit. Never store a pointer into the
+// snapshot itself across a move.
+static Page *const *directory(const Replica *store) {
+    return store->pages ? store->pages : &store->single;
+}
+
 void replica_close(Replica *store) {
-    for (size_t i = 0; i < store->count; ++i)
-        release(store->items[i]);
-    free(store->items);
+    for (size_t i = 0; i < store->page_count; ++i)
+        drop(directory(store)[i]);
+    free(store->pages);
     *store = (Replica){0};
 }
 
-static bool reserve(Replica *store, size_t count) {
+static Page **reserve(Replica *store, size_t count) {
+    if (!store->pages && count <= 1)
+        return &store->single;
     if (count <= store->capacity)
-        return true;
-    size_t capacity = store->capacity ? store->capacity * 2 : 8;
+        return store->pages;
+    // At most one page per record, bounded by REPLICA_BYTES.
+    size_t capacity = store->capacity ? store->capacity * 2 : 4;
     if (capacity < count)
         capacity = count;
-    if (capacity > SIZE_MAX / sizeof *store->items)
-        return false;
-    Entry **items = realloc(store->items, capacity * sizeof *items);
-    if (!items)
-        return false;
-    store->items = items;
+    if (capacity > SIZE_MAX / sizeof *store->pages)
+        return NULL;
+    Page **pages = realloc(store->pages, capacity * sizeof *pages);
+    if (!pages)
+        return NULL;
+    if (!store->capacity && store->page_count) {
+        pages[0] = store->single;
+        store->single = NULL;
+    }
+    store->pages = pages;
     store->capacity = capacity;
-    return true;
+    return pages;
+}
+
+// Reserve an optional slot for a page split before replacing any references.
+static Page **copy_directory(Replica *dst, const Replica *src, bool extra) {
+    Page **pages = reserve(dst, src->page_count + extra);
+    if (!pages || dst == src)
+        return pages;
+    // Refresh a peer's baseline without touching reference counts on pages
+    // already in place. The source holds every page across directory shifts.
+    Page *const *from = directory(src);
+    for (size_t i = 0; i < src->page_count; ++i) {
+        if (i < dst->page_count) {
+            if (pages[i] == from[i])
+                continue;
+            drop(pages[i]);
+        }
+        pages[i] = from[i];
+        ++pages[i]->references;
+    }
+    for (size_t i = src->page_count; i < dst->page_count; ++i)
+        drop(pages[i]);
+    if (!src->page_count)
+        dst->single = NULL;
+    dst->page_count = src->page_count;
+    dst->count = src->count;
+    dst->size = src->size;
+    return pages;
 }
 
 bool replica_copy(Replica *dst, const Replica *src) {
-    if (dst == src)
-        return true;
-    if (!reserve(dst, src->count))
-        return false;
-    // Consecutive views usually share most entries at the same sorted index.
-    // Leave their references untouched when refreshing the peer's baseline.
-    size_t common = dst->count < src->count ? dst->count : src->count;
-    for (size_t i = 0; i < common; ++i)
-        if (dst->items[i] != src->items[i])
-            replica_hold(&dst->items[i], src->items[i]);
-    for (size_t i = common; i < dst->count; ++i)
-        release(dst->items[i]);
-    for (size_t i = common; i < src->count; ++i) {
-        dst->items[i] = src->items[i];
-        ++dst->items[i]->references;
-    }
-    dst->count = src->count;
-    dst->size = src->size;
-    return true;
+    return copy_directory(dst, src, false) != NULL;
 }
 
-static size_t find(const Replica *store, MessageSpan topic) {
-    size_t lo = 0, hi = store->count;
+typedef struct {
+    size_t page, slot;
+} Cursor;
+
+static Entry *at(const Replica *store, Cursor pos) {
+    if (!store || pos.page == store->page_count)
+        return NULL;
+    return directory(store)[pos.page]->items[pos.slot];
+}
+
+static void advance(const Replica *store, Cursor *pos) {
+    if (++pos->slot == directory(store)[pos->page]->count) {
+        ++pos->page;
+        pos->slot = 0;
+    }
+}
+
+static MessageSpan last_topic(const Page *page) {
+    return page->items[page->count - 1]->topic;
+}
+
+// Return either the matching record or the insertion point in the first
+// page whose last key covers the name. Appends go in the final page.
+static Entry *find(const Replica *store, MessageSpan topic, Cursor *pos) {
+    if (!store->page_count) {
+        *pos = (Cursor){0};
+        return NULL;
+    }
+    size_t lo = 0, hi = store->page_count - 1;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        if (messages_compare(store->items[mid]->topic, topic) < 0)
+        if (messages_compare(last_topic(directory(store)[mid]), topic) < 0)
             lo = mid + 1;
         else
             hi = mid;
     }
-    return lo;
-}
-
-static Entry *match(const Replica *store, size_t i, MessageSpan topic) {
-    if (i == store->count || messages_compare(store->items[i]->topic, topic))
-        return NULL;
-    return store->items[i];
+    pos->page = lo;
+    Page *page = directory(store)[lo];
+    lo = 0;
+    hi = page->count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        int order = messages_compare(page->items[mid]->topic, topic);
+        if (!order) {
+            pos->slot = mid;
+            return page->items[mid];
+        }
+        if (order < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    pos->slot = lo;
+    return NULL;
 }
 
 ReplicaEntry *replica_lookup(const Replica *store, MessageSpan topic) {
-    return match(store, find(store, topic), topic);
+    Cursor pos;
+    return find(store, topic, &pos);
 }
 
 MessageSpan replica_value(const ReplicaEntry *entry) {
@@ -131,13 +216,74 @@ static bool equal_value(MessageSpan a, MessageSpan b) {
     return a.size == b.size && (!a.size || !memcmp(a.data, b.data, a.size));
 }
 
+// Both pages are private. Transfer the upper half and its references,
+// then adjust the insertion cursor to point into the correct half.
+static Page *split_page(Replica *store, Cursor *pos, Page *right) {
+    Page **pages = store->pages; // Space for at least two pages was reserved.
+    Page *left = pages[pos->page];
+    right->count = left->count / 2;
+    left->count -= right->count;
+    for (size_t i = 0; i < right->count; ++i) {
+        right->items[i] = left->items[left->count + i];
+        right->size += length(right->items[i]);
+    }
+    left->size -= right->size;
+    size_t next = pos->page + 1;
+    memmove(pages + next + 1, pages + next, (store->page_count - next) * sizeof *pages);
+    pages[next] = right;
+    ++store->page_count;
+    if (pos->slot < left->count)
+        return left;
+    pos->page = next;
+    pos->slot -= left->count;
+    return right;
+}
+
+// Allocate everything before changing dst. On success the target page
+// is private, with room for one insertion if requested.
+static Page *prepare(Replica *dst, const Replica *base, Cursor *pos, bool insert) {
+    Page *page = base->page_count ? directory(base)[pos->page] : NULL;
+    bool grow = !page || (insert && page->count == PAGE_ENTRIES);
+    bool detach = page && (base != dst || page->references > 1);
+    if (!grow && !detach)
+        return page;
+
+    Page *copy = detach ? new_page() : NULL;
+    Page *extra = grow ? new_page() : NULL;
+    if ((detach && !copy) || (grow && !extra))
+        goto fail;
+    Page **pages = copy_directory(dst, base, grow);
+    if (!pages)
+        goto fail;
+    if (!page) {
+        pages[dst->page_count++] = extra;
+        return extra;
+    }
+    if (copy) {
+        copy->count = page->count;
+        copy->size = page->size;
+        for (size_t i = 0; i < page->count; ++i) {
+            copy->items[i] = page->items[i];
+            ++copy->items[i]->references;
+        }
+        drop(page);
+        pages[pos->page] = copy;
+        page = copy;
+    }
+    return extra ? split_page(dst, pos, extra) : page;
+fail:
+    free(extra);
+    free(copy);
+    return NULL;
+}
+
 ReplicaChange replica_set(Replica *dst, const Replica *base, MessageSpan topic, MessageSpan value) {
     if (!messages_topic(topic) || value.size > REPLICA_BYTES || (value.size && !value.data))
         return REPLICA_ERROR;
     if (!base)
         base = dst;
-    size_t i = find(base, topic);
-    Entry *old = match(base, i, topic);
+    Cursor pos;
+    Entry *old = find(base, topic, &pos);
     if (equal_value(replica_value(old), value))
         return REPLICA_UNCHANGED;
 
@@ -150,22 +296,36 @@ ReplicaChange replica_set(Replica *dst, const Replica *base, MessageSpan topic, 
         if (!item)
             return REPLICA_ERROR;
     }
-    // Copy only on the first real edit. The sorted position and old entry
-    // survive the copy, so even a large replacement needs just one comparison.
-    if ((!old && !reserve(dst, base->count + 1)) || !replica_copy(dst, base)) {
+    Page *page = prepare(dst, base, &pos, !old);
+    if (!page) {
         if (item)
             release(item);
         return REPLICA_ERROR;
     }
+    size_t i = pos.slot;
+    if (old)
+        page->size -= length(old);
     if (!item) {
         --dst->count;
-        memmove(dst->items + i, dst->items + i + 1, (dst->count - i) * sizeof *dst->items);
+        --page->count;
+        memmove(page->items + i, page->items + i + 1, (page->count - i) * sizeof *page->items);
+        if (!page->count) {
+            drop(page);
+            --dst->page_count;
+            if (!dst->pages)
+                dst->single = NULL;
+            else
+                memmove(dst->pages + pos.page, dst->pages + pos.page + 1,
+                        (dst->page_count - pos.page) * sizeof *dst->pages);
+        }
     } else {
         if (!old) {
-            memmove(dst->items + i + 1, dst->items + i, (dst->count - i) * sizeof *dst->items);
+            memmove(page->items + i + 1, page->items + i, (page->count - i) * sizeof *page->items);
+            ++page->count;
             ++dst->count;
         }
-        dst->items[i] = item;
+        page->items[i] = item;
+        page->size += length(item);
     }
     if (old)
         release(old);
@@ -175,9 +335,9 @@ ReplicaChange replica_set(Replica *dst, const Replica *base, MessageSpan topic, 
 
 uint64_t replica_digest(const Replica *store) {
     uint64_t hash = store->count;
-    for (size_t i = 0; i < store->count; ++i) {
+    for (Cursor pos = {0}; pos.page < store->page_count; advance(store, &pos)) {
         // A recording checks every tick, even for large, rarely changed topics.
-        Entry *item = store->items[i];
+        Entry *item = at(store, pos);
         if (!item->hashed) {
             item->checksum = checkpoint_checksum(item->record, length(item));
             item->hashed = true;
@@ -188,22 +348,22 @@ uint64_t replica_digest(const Replica *store) {
 }
 
 size_t replica_write(const Replica *store, const Replica *base, uint8_t *data, size_t capacity) {
-    size_t i = 0, j = 0, used = 0;
-    size_t base_count = base ? base->count : 0;
-    while (i < store->count || j < base_count) {
-        const Entry *item = i < store->count ? store->items[i] : NULL;
-        const Entry *old = j < base_count ? base->items[j] : NULL;
-        // Skip runs of shared immutable entries. An insertion or deletion
-        // can shift the two indices, so bound the run by both remaining tails.
+    Cursor i = {0}, j = {0};
+    size_t used = 0;
+    for (;;) {
+        if (!i.slot && !j.slot && base) {
+            while (i.page < store->page_count && j.page < base->page_count &&
+                   directory(store)[i.page] == directory(base)[j.page]) {
+                ++i.page;
+                ++j.page;
+            }
+        }
+        const Entry *item = at(store, i), *old = at(base, j);
         if (item == old) {
-            size_t limit = store->count - i;
-            if (limit > base_count - j)
-                limit = base_count - j;
-            size_t n = 1;
-            while (n < limit && store->items[i + n] == base->items[j + n])
-                ++n;
-            i += n;
-            j += n;
+            if (!item)
+                return used;
+            advance(store, &i);
+            advance(base, &j);
             continue;
         }
         int order = !old ? 1 : !item ? -1 : messages_compare(old->topic, item->topic);
@@ -213,12 +373,12 @@ size_t replica_write(const Replica *store, const Replica *base, uint8_t *data, s
                 return SIZE_MAX;
             write_name(data + used, old->topic, 0);
             used += size;
-            ++j;
+            advance(base, &j);
             continue;
         }
-        ++i;
+        advance(store, &i);
         if (!order) {
-            ++j;
+            advance(base, &j);
             if (equal_value(item->value, old->value))
                 continue;
         }
@@ -227,24 +387,64 @@ size_t replica_write(const Replica *store, const Replica *base, uint8_t *data, s
         memcpy(data + used, item->record, length(item));
         used += length(item);
     }
-    return used;
 }
 
+// Consume one owned reference on success. Never extend a shared page.
 static bool append(Replica *dst, Entry *item) {
-    if (length(item) > REPLICA_BYTES - dst->size || !reserve(dst, dst->count + 1))
+    if (length(item) > REPLICA_BYTES - dst->size)
         return false;
-    dst->items[dst->count++] = item;
+    Page *tail = dst->page_count ? directory(dst)[dst->page_count - 1] : NULL;
+    if (!tail || tail->references > 1 || tail->count == PAGE_ENTRIES) {
+        Page **pages = reserve(dst, dst->page_count + 1);
+        if (!pages)
+            return false;
+        tail = new_page();
+        if (!tail)
+            return false;
+        pages[dst->page_count++] = tail;
+    }
+    tail->items[tail->count++] = item;
+    tail->size += length(item);
+    ++dst->count;
     dst->size += length(item);
-    ++item->references;
+    return true;
+}
+
+// Copy the unchanged prefix before the next edit, or the entire remaining
+// tail for an empty topic. Repack sparse pages so repeated small appends
+// cannot leave the receiver with one page per topic.
+static bool carry(Replica *dst, const Replica *base, Cursor *pos, MessageSpan topic) {
+    while (base && pos->page < base->page_count) {
+        Page *page = directory(base)[pos->page];
+        if (!pos->slot && page->count >= PAGE_ENTRIES / 2 &&
+            (!topic.size || messages_compare(last_topic(page), topic) < 0)) {
+            Page **pages = reserve(dst, dst->page_count + 1);
+            if (!pages || page->size > REPLICA_BYTES - dst->size)
+                return false;
+            pages[dst->page_count++] = page;
+            ++page->references;
+            dst->count += page->count;
+            dst->size += page->size;
+            ++pos->page;
+            continue;
+        }
+        Entry *entry = page->items[pos->slot];
+        if (topic.size && messages_compare(entry->topic, topic) >= 0)
+            break;
+        if (!append(dst, entry))
+            return false;
+        ++entry->references;
+        advance(base, pos);
+    }
     return true;
 }
 
 // Merge in order so replacing a full store can add a topic before the
 // deletion that makes room for it. Reject duplicate keys and stale deletes.
 bool replica_read(Replica *dst, const Replica *base, MessageSpan input) {
-    size_t i = 0;
+    Cursor pos = {0};
     MessageSpan last = {0};
-    if (input.size > REPLICA_BYTES)
+    if (dst == base || dst->count || input.size > REPLICA_BYTES || (input.size && !input.data))
         return false;
     while (input.size) {
         if (input.size < HEADER)
@@ -257,11 +457,11 @@ bool replica_read(Replica *dst, const Replica *base, MessageSpan input) {
         if (!messages_topic(topic) || messages_compare(last, topic) >= 0)
             goto fail;
         last = topic;
-        while (base && i < base->count && messages_compare(base->items[i]->topic, topic) < 0)
-            if (!append(dst, base->items[i++]))
-                goto fail;
-        if (base && match(base, i, topic))
-            ++i;
+        if (!carry(dst, base, &pos, topic))
+            goto fail;
+        Entry *old = at(base, pos);
+        if (old && !messages_compare(old->topic, topic))
+            advance(base, &pos);
         else if (!size)
             goto fail;
         if (size) {
@@ -270,18 +470,17 @@ bool replica_read(Replica *dst, const Replica *base, MessageSpan input) {
             Entry *item = create(topic, value);
             if (!item)
                 goto fail;
-            bool ok = append(dst, item);
-            release(item);
-            if (!ok)
+            if (!append(dst, item)) {
+                release(item);
                 goto fail;
+            }
         }
         size_t used = HEADER + name + size;
         input.data += used;
         input.size -= used;
     }
-    while (base && i < base->count)
-        if (!append(dst, base->items[i++]))
-            goto fail;
+    if (!carry(dst, base, &pos, (MessageSpan){0}))
+        goto fail;
     return true;
 fail:
     replica_close(dst);

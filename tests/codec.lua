@@ -86,13 +86,26 @@ assert(nested.b.z == 1 and nested.c == 2)
 check(outer .. "b" .. byte(2), false)
 check(outer .. "a" .. byte(2), false)
 
+-- Short keys can have equal zero-padded bytes. Mix in longer keys with
+-- the same prefix and verify the exact order independently of the encoder.
+local prefix = "1234567"
+local names = {"", "\0", prefix, prefix .. "\0", prefix .. "\0\0", prefix .. "\0a",
+               prefix .. "\1", prefix .. "\255", "\255"}
+local object, expected = {}, byte(0xd0 + #names)
+for i, name in ipairs(names) do
+    object[name] = i
+    expected = expected .. byte(0xa0 + #name) .. name .. byte(i)
+end
+assert(encode(object) == expected)
+check(expected, true)
+
 -- Cross the local index, Lua stack growth and copied-key boundaries.
 -- Use keys with a common zero prefix and suffixes spanning the full byte range.
 for _, count in ipairs({12, 13, 16, 17, 32, 33, 255, 256, 511, 512, 513, 1023, 1024, 1025,
                          65535, 65536}) do
     local object = {}
     for i = count - 1, 0, -1 do
-        local key = byte(0, math.floor(i / 256), i % 256)
+        local key = byte(0, math.floor(i / 256), i % 256) .. (i % 2 == 0 and "suffix" or "")
         object[key] = i
     end
     local bytes = encode(object)

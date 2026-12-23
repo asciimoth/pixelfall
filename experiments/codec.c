@@ -5,11 +5,14 @@
 #include <lauxlib.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 // Keep the source value on the stack. Include ordinary Lua garbage collection,
 // but exclude construction of the workload and all socket and compression costs.
 static bool measure(lua_State *L, const char *name, const char *source, int runs) {
+    if (runs <= 0)
+        return false;
     lua_settop(L, 0);
     lua_pushstring(L, name);
     if (luaL_dostring(L, source)) {
@@ -19,6 +22,7 @@ static bool measure(lua_State *L, const char *name, const char *source, int runs
     GameDataBuffer scratch;
     MessageEvent event = game_messages_event(L, 1, &scratch);
     Messages batch = {0};
+    MessageQueue queue = {0};
     if (!messages_push(&batch, event))
         return false;
     lua_pop(L, 1);
@@ -79,11 +83,21 @@ static bool measure(lua_State *L, const char *name, const char *source, int runs
         if (!ok)
             return false;
     }
+    clock_t replicated = clock();
+    // Collect the already encoded host batch for one peer, as on a skipped view.
+    for (int i = 0; i < runs; ++i) {
+        queue.size = queue.count = 0;
+        if (!messages_collect(&queue, &batch))
+            return false;
+    }
     clock_t end = clock();
+    if (queue.count != batch.count || queue.size != batch.size ||
+        memcmp(queue.data, batch.data, batch.size))
+        return false;
     double scale = 1e9 / CLOCKS_PER_SEC / runs;
-    printf("%-12s %5zu %9.1f %9.1f %9.1f %9.1f %9.1f\n", name, event.payload.size,
+    printf("%-12s %5zu %9.1f %9.1f %9.1f %9.1f %9.1f %9.1f\n", name, event.payload.size,
            (encoded - start) * scale, (checked - encoded) * scale, (decoded - checked) * scale,
-           (sent - decoded) * scale, (end - sent) * scale);
+           (sent - decoded) * scale, (replicated - sent) * scale, (end - replicated) * scale);
     return true;
 }
 
@@ -94,7 +108,7 @@ int main(void) {
     lua_newtable(L);
     game_data_register(L);
     lua_pop(L, 1);
-    puts("value        bytes    encode     check    decode   message   replica  (ns/op)");
+    puts("value        bytes    encode     check    decode   message   replica   collect  (ns/op)");
     bool ok =
         measure(L, "score", "return 100", 300000) &&
         measure(L, "ping", "return '123456'", 300000) &&

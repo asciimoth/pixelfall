@@ -7,13 +7,15 @@
 enum { REPLICA_BYTES = 24 * 1024 * 1024 };
 
 typedef struct ReplicaEntry ReplicaEntry;
+typedef struct ReplicaPage ReplicaPage;
 typedef enum { REPLICA_ERROR, REPLICA_UNCHANGED, REPLICA_CHANGED } ReplicaChange;
 
-// Zero-initialize. A snapshot owns its sorted index and shares immutable
-// entries with pending writes and per-connection baselines on the main thread.
+// Zero-initialize. Snapshots share sorted pages and immutable entries with
+// pending writes and per-connection baselines on the main thread.
 typedef struct {
-    ReplicaEntry **items;
-    size_t count, capacity, size;
+    ReplicaPage *single, **pages; // Use single until the directory grows.
+    size_t page_count, capacity;  // Capacity counts heap slots only.
+    size_t count, size;           // Live topics and full snapshot bytes.
 } Replica;
 
 void replica_close(Replica *store);
@@ -36,8 +38,8 @@ uint64_t replica_digest(const Replica *store);
 // Write changes since base, or the whole store for NULL. Return SIZE_MAX
 // if capacity is insufficient. A full snapshot occupies exactly store->size.
 size_t replica_write(const Replica *store, const Replica *base, uint8_t *data, size_t capacity);
-// Validate and merge a delta or full snapshot (NULL base) into an empty
-// destination. On failure dst stays empty and the baseline stays intact.
+// Validate and merge a delta or full snapshot (NULL base). The destination
+// must be empty and distinct from base. On failure both remain unchanged.
 bool replica_read(Replica *dst, const Replica *base, MessageSpan input);
 
 #endif

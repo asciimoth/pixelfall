@@ -1335,14 +1335,23 @@ within a slot. Disconnect clears pending input and output. A scripted
 spectator also gets a leave boundary before the host reports a reused slot.
 
 Host Lua stages events using the sealed membership, independent of networking.
+Broadcasts use one bit per recipient and check the space in every destination
+before writing. The host frames the event in the first batch and copies that
+record to the remaining recipients.
+
 Each connection collects its output on every broadcast tick, even if the view
-will be skipped. The final view uses the same collection rule. Overflow
-retires just that connection, including during shutdown. Each WINDOW_GAME
-starts its compressed contents with a 16-bit event byte count, a 32-bit
+will be skipped. The host copies each locally encoded batch and its event count
+into the connection backlog without parsing those values again. The final view
+uses the same collection rule. Overflow retires just that connection, including
+during shutdown.
+
+Each WINDOW_GAME starts its compressed contents with a 16-bit event byte count, a 32-bit
 replica byte count and a one-byte full snapshot flag, followed by ordered
 events, replica records and the world view. Each record carries an 8-bit
 topic length and 32-bit value length, the topic and its binary value. Zero
-value length deletes a topic in a delta.
+value length deletes a topic in a delta. Network and replay readers validate
+all framing and values before delivery. The Lua dispatcher looks up the
+registered handler table once per batch.
 
 Lua accesses [public topics](../LUA.md#public-state) through one `game.topic`
 userdata per game. Its C metamethods validate each read and assignment. A Lua
@@ -1352,15 +1361,22 @@ small results and Lua-owned storage for larger ones. The first actual change
 in a tick stages the index. Reassigning an identical value or deleting an
 absent topic skips that copy. Only a successful tick publishes the staged index.
 
-The [replica store](../src/replica.c) keeps a sorted index of immutable
-records. The committed state, tentative host writes and last queued view
-for each peer share unchanged records. The host compares each peer's index
-with the current state to send only changed topics and deletions. It
-scans runs of shared entries by pointer, stopping at the first difference
-or the end of either index. Distinct entries with the same name still
-need a byte comparison because a topic can change back
-between views. When the host refreshes a peer's baseline, shared entries
-at the same index keep their references. The first view sends all topics.
+The [replica store](../src/replica.c) groups the sorted index into pages of
+up to 64 immutable records. A small store holds its only page pointer inline.
+The committed state, tentative host writes and last queued view for each peer
+share unchanged pages. Staging a tick copies one directory pointer per page.
+The first write to a shared page copies only that page's record references.
+An insertion splits a full page.
+
+The host skips matching page pointers when comparing a peer's baseline
+with the current state. Inside changed pages it compares record pointers.
+Distinct entries with the same name still need a byte comparison because a
+topic can change back between views. Even when the delta is empty, the host
+refreshes the baseline to avoid repeating that comparison. The client keeps
+its existing records for those topics. On receipt it reuses unchanged
+pages that are at least half full and repacks smaller runs as it merges the
+sorted records. Page boundaries are local to each snapshot and have no effect
+on wire bytes or replay digests. The first view sends all topics.
 If deletions would push a delta past the 24 MiB store limit, a full snapshot
 always fits. This bound also limits the transport's scratch space. A local
 checkpoint must fit both the full snapshot and the rest of the session in
@@ -1399,8 +1415,11 @@ in the hash part of the table. Each Lua state tracks explicit arrays in
 a weak set under a private registry key so empty arrays keep their shape.
 
 For objects the encoder keeps key-value pairs on the Lua stack and sorts
-an index by key bytes. This avoids another table walk, key copies and a
-hash lookup per value. Up to 16 fields use a local index and insertion
+an index by key bytes. This avoids another table walk and a hash lookup
+per value. Keys up to eight bytes fit in the pointer slot of the index.
+Comparing their zero-padded bytes most significant byte first, then their
+lengths, preserves byte order even for keys containing NULs. Longer keys
+use a byte comparison. Up to 16 fields use a local index and insertion
 sort. Larger objects can keep up to 1,024 pairs on the stack and use a
 Lua-owned index. A merge sort compares keys directly and uses the same
 allocation for temporary space equal to half the index. Only the left
@@ -1408,7 +1427,7 @@ half needs a copy because the merge never overtakes the unread right
 half. To bound stack growth across nested objects the encoder
 stops reserving extra slots when an object starts with 1,024 or more
 slots in use. Objects that outgrow their reservation use a Lua-owned
-copy of the keys and look up each value after sorting.
+copy of the longer keys and look up each value after sorting.
 
 Peer sends and topic assignments share the same 256-byte scratch buffer
 design. Before writing a table the encoder reserves at least one byte
@@ -1532,6 +1551,31 @@ decoding changed little in isolation. The largest measured increase was
 2.9% for decoding 256 scores. In the paired `make bench-topics` runs a
 table assignment fell from 193 to 186 ns and a changed tick took about
 7.9 µs with either build.
+
+**Shared topic pages and message collection.** We repeated both benchmarks
+against `f931a63` with GCC 16.2 at `-O2` and LuaJIT 2.1 on logical CPU 2 of
+the i7-12800H. These are medians of nine runs per build, alternating which
+ran first. The topic benchmark changes one score among 4,098 topics. It
+builds the client baseline by decoding a full snapshot before timing the
+delta merge and release of the resulting snapshot.
+Collection copies one previously encoded event to one peer's backlog using
+each build's host path. It is timed separately from the codec round trip.
+
+| Workload | Before (µs) | After (µs) |
+| --- | ---: | ---: |
+| Host tick with identical assignment | 0.341 | 0.282 |
+| Host tick with changed score | 7.866 | 0.501 |
+| Write delta and refresh peer baseline | 2.589 | 0.187 |
+| Stage and release client update | 20.589 | 0.515 |
+| Collect 24 chat lines | 0.252 | 0.007 |
+| Collect 513 roster entries | 2.664 | 0.033 |
+| Encode 513 roster entries | 25.689 | 22.521 |
+| Roster message through decode | 45.086 | 41.207 |
+
+All 12 codec workloads kept the same payload sizes. The full round trip for
+a one-topic score snapshot took 107 ns against 99 ns. Message times for
+numeric arrays increased by 2% to 6%, with the largest increase for 4,093
+one-byte numbers. These CPU measurements exclude compression and sockets.
 
 #### Texture delivery
 

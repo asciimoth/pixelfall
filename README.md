@@ -695,14 +695,16 @@ measures creating and releasing 100,000 anonymous image and prop pairs in Lua
 and checks that the shared catalog stays the same size.
 
 `make bench-codec` reports payload bytes and CPU time for Lua encoding, batch
-validation and decoding. It also times a message from encoding through receipt
-and a single-topic snapshot from assignment through a peer read. These tests
-exclude callbacks, compression and network I/O.
+validation and decoding. It times a message from encoding through receipt, a
+single-topic snapshot from assignment through a peer read and the cost of
+collecting an encoded host batch for one peer. These tests exclude callbacks,
+compression and network I/O.
 
 `make bench-topics` measures Lua reads and writes in host callbacks. With 4,096
 extra topics, it times one assignment per tick and reports the cost of encoding
-one changed topic per view, with and without updating the peer's baseline. The
-benchmark skips physics and transport.
+one changed topic per view, with and without updating the peer's baseline. It
+also times staging and releasing the corresponding client update. The benchmark
+skips physics and transport.
 
 `make bench-timers` compares C scheduling costs for a timing wheel and deadline
 heap without executing Lua callbacks.

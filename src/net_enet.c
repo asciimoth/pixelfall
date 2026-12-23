@@ -499,10 +499,12 @@ static size_t write_game(uint8_t *data, StreamSender *base, const ScriptState *s
     bool full = initial || size == SIZE_MAX;
     if (size == SIZE_MAX)
         size = replica_write(current, NULL, records, REPLICA_BYTES);
+    // A value can change back between views. Even an empty delta confirms
+    // equality, so share the current pages and avoid comparing the bytes again.
+    if (size == SIZE_MAX || !replica_copy(&base->replica, current))
+        return SIZE_MAX;
     if (!full && !size && !events->size)
         return 0;
-    if (size == SIZE_MAX || ((size || full) && !replica_copy(&base->replica, current)))
-        return SIZE_MAX;
     frame_put(data, events->size, 2);
     frame_put(data + 2, size, 4);
     data[6] = full;
@@ -706,8 +708,7 @@ static bool collect_messages(Net *net, Session *s, int slot) {
         (net->limits[slot] && s->verified > net->limits[slot]))
         return true;
     const Messages *batch = &s->script_state->outgoing[slot];
-    if (!messages_append(&base->messages, (MessageSpan){batch->data, batch->size},
-                         MESSAGE_BINARY)) {
+    if (!messages_collect(&base->messages, batch)) {
         log_write(LOG_WARN, "Message backlog full for player %d", slot + 1);
         release_slot(net, s, slot);
         enet_peer_disconnect_now(&net->host->peers[slot - 1], NO_VIEW);

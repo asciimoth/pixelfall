@@ -24,12 +24,13 @@ static void byte_limits(void) {
     for (int i = 0; i < 7; ++i)
         assert(messages_append(&queue, full, MESSAGE_RAW));
     assert(!messages_append(&queue, full, MESSAGE_RAW) && queue.size == 7 * MESSAGE_BYTES);
+    assert(!messages_collect(&queue, &batch) && queue.size == 7 * MESSAGE_BYTES);
     // The 16-bit backlog length can hold one byte less than eight full batches.
     batch.size = first;
     batch.count = 1;
     --event.payload.size;
     assert(messages_push(&batch, event));
-    assert(messages_append(&queue, (MessageSpan){batch.data, batch.size}, MESSAGE_RAW));
+    assert(messages_collect(&queue, &batch));
     assert(queue.size == MESSAGE_BACKLOG_BYTES && queue.count == 16);
     MessageSpan all = {queue.data, queue.size};
     assert(messages_count(all, MESSAGE_RAW) == 16 && messages_batch_count(all, MESSAGE_RAW) == -1);
@@ -53,9 +54,37 @@ static void payloads(void) {
     assert(messages_count(batch, MESSAGE_BINARY) == -1);
 }
 
+static void broadcast(void) {
+    Messages out[3] = {0};
+    MessageQueue queue = {0};
+    MessageEvent event = {{(const uint8_t *)"t", 1}, {(const uint8_t *)"\1", 1}};
+    assert(messages_broadcast(out, 3, 0, event));
+    assert(!messages_broadcast(out, 3, 0, (MessageEvent){0}));
+    assert(!messages_broadcast(out, 3, 9, event));
+    assert(!out[0].size && !out[0].count);
+    assert(messages_push(&out[2], (MessageEvent){event.topic, {(const uint8_t *)"\2", 1}}));
+    assert(messages_broadcast(out, 3, 5, event));
+    assert(out[0].count == 1 && out[2].count == 2 && out[0].size == 5 && out[2].size == 10);
+    assert(out[2].data[4] == 2 && out[2].data[9] == 1);
+    assert(!memcmp(out[0].data, out[2].data + out[0].size, out[0].size));
+    for (int i = 2; i < MESSAGE_COUNT; ++i)
+        assert(messages_broadcast(out, 3, 5, event));
+    assert(!messages_broadcast(out, 3, 5, event));
+    assert(!out[1].count && !out[1].size);
+    assert(out[0].size == 5 * (MESSAGE_COUNT - 1));
+    assert(out[0].count == MESSAGE_COUNT - 1 && out[2].count == MESSAGE_COUNT);
+    for (int i = 0; i < MESSAGE_BACKLOG / MESSAGE_COUNT; ++i)
+        assert(messages_collect(&queue, &out[2]));
+    assert(!messages_collect(&queue, &out[0]));
+    assert(queue.count == MESSAGE_BACKLOG && queue.size == MESSAGE_BACKLOG * 5);
+    assert(messages_count((MessageSpan){queue.data, queue.size}, MESSAGE_BINARY) ==
+           MESSAGE_BACKLOG);
+}
+
 int main(void) {
     byte_limits();
     payloads();
+    broadcast();
     Messages batch = {0};
     MessageQueue queue = {0};
     const uint8_t data[] = {1, 3, 0, 't', 'x', 0, 'z'};

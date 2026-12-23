@@ -37,7 +37,7 @@ static int check_wire(lua_State *L) {
     Replica peer = {0};
     bool accepted = replica_read(&peer, NULL, (MessageSpan){record, 6 + size});
     bool intact = accepted ? !messages_compare(replica_get(&peer, topic), bytes)
-                           : !peer.items && !peer.count && !peer.size;
+                           : !peer.single && !peer.pages && !peer.count && !peer.size;
     replica_close(&peer);
     if (accepted != valid || !intact)
         return luaL_error(L, "replica reader disagrees with Lua or changed the payload");

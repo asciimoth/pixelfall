@@ -46,17 +46,18 @@ void game_messages_deliver_map(lua_State *L, int ref, MessageSpan input) {
 }
 
 void game_messages_deliver(lua_State *L, int fallback, int handlers, int slot, MessageSpan input) {
-    if (fallback == LUA_REFNIL && handlers == LUA_REFNIL)
+    if (!input.size || (fallback == LUA_REFNIL && handlers == LUA_REFNIL))
         return;
+    // Registration is frozen. Keep the routing table below each call's arguments.
+    if (handlers != LUA_REFNIL)
+        lua_rawgeti(L, LUA_REGISTRYINDEX, handlers);
     while (input.size) {
         MessageEvent event = next_event(L, &input);
         const char *topic = (const char *)event.topic.data;
         bool routed = false;
         if (handlers != LUA_REFNIL) {
-            lua_rawgeti(L, LUA_REGISTRYINDEX, handlers);
             lua_pushlstring(L, topic, event.topic.size);
             lua_rawget(L, -2);
-            lua_remove(L, -2);
             routed = !lua_isnil(L, -1);
             if (!routed)
                 lua_pop(L, 1);
@@ -73,4 +74,6 @@ void game_messages_deliver(lua_State *L, int fallback, int handlers, int slot, M
         game_data_decode(L, event.payload);
         lua_call(L, 1 + (slot >= 0) + !routed, 0);
     }
+    if (handlers != LUA_REFNIL)
+        lua_pop(L, 1);
 }

@@ -256,33 +256,25 @@ static int send_host(lua_State *L) {
     return 0;
 }
 
-static int send_clients(lua_State *L, bool all) {
+static int send_client(lua_State *L) {
     GamePlay *a = host_play(L);
-    unsigned recipients = a->context->members & ~1u;
-    if (!all) {
-        int slot = game_play_integer(L, 1, 1, PLAYERS - 1);
-        if (!(recipients & (1u << slot)))
-            return luaL_error(L, "expected a remote lobby member");
-        recipients = 1u << slot;
-    }
+    int slot = game_play_integer(L, 1, 1, PLAYERS - 1);
+    if (!(a->context->members & (1u << slot)))
+        return luaL_error(L, "expected a remote lobby member");
     GameDataBuffer scratch;
-    MessageEvent event = game_messages_event(L, all ? 1 : 2, &scratch);
-    // A caught broadcast error must leave every destination unchanged.
-    for (int i = 1; i < PLAYERS; ++i)
-        if ((recipients & (1u << i)) && !messages_fits(&a->state.outgoing[i], event))
-            return luaL_error(L, "client message buffer full");
-    for (int i = 1; i < PLAYERS; ++i)
-        if (recipients & (1u << i))
-            messages_push(&a->state.outgoing[i], event);
+    if (!messages_push(&a->state.outgoing[slot], game_messages_event(L, 2, &scratch)))
+        return luaL_error(L, "client message buffer full");
     return 0;
 }
 
-static int send_client(lua_State *L) {
-    return send_clients(L, false);
-}
-
 static int broadcast(lua_State *L) {
-    return send_clients(L, true);
+    GamePlay *a = host_play(L);
+    unsigned recipients = a->context->members & ~1u;
+    GameDataBuffer scratch;
+    if (!messages_broadcast(a->state.outgoing, PLAYERS, recipients,
+                            game_messages_event(L, 1, &scratch)))
+        return luaL_error(L, "client message buffer full");
+    return 0;
 }
 
 static int send_map(lua_State *L) {

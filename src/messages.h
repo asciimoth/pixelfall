@@ -48,11 +48,11 @@ static inline int messages_compare(MessageSpan a, MessageSpan b) {
 }
 // A nonempty name of at most MESSAGE_TOPIC bytes without NUL.
 bool messages_topic(MessageSpan name);
-// Check event framing, without interpreting the payload.
-bool messages_valid(MessageEvent event);
-// Check arguments and remaining capacity. Push copies the event or leaves out intact.
-bool messages_fits(const Messages *out, MessageEvent event);
+// Copy the event or leave out intact on invalid input or insufficient space.
 bool messages_push(Messages *out, MessageEvent event);
+// Bit i selects out[i]. Invalid events, bits outside count or a full
+// destination return false and leave every batch unchanged.
+bool messages_broadcast(Messages out[], size_t count, unsigned recipients, MessageEvent event);
 // Queue host-local input with the same limits as one sender batch.
 bool messages_push_local(MessageQueue *out, MessageEvent event);
 // Consume one complete event. False on empty or malformed input.
@@ -63,5 +63,8 @@ int messages_count(MessageSpan input, MessageFormat format);
 int messages_batch_count(MessageSpan batch, MessageFormat format);
 // Validate and append a single sender batch. False leaves the queue intact.
 bool messages_append(MessageQueue *queue, MessageSpan batch, MessageFormat format);
+// Append a locally built sender batch without reparsing it. Never use for
+// network or replay input. False on overflow, leaving the queue intact.
+bool messages_collect(MessageQueue *queue, const Messages *batch);
 
 #endif

@@ -1171,6 +1171,47 @@ static void large_messages(Session *s) {
     close_peer(&host);
 }
 
+// A skipped view can hide a change and its reversal. The host can then share
+// the new records with the baseline without replacing the client's records.
+static void reverted_topics(Session *s) {
+    Net host, peer;
+    const char *dir = "tests/messaging";
+    assert(open_game(&host, NULL, 0, INTERACTIVE, dir));
+    check_script(&host, "game.on_start=nil; game.on_client_message=nil; "
+                        "function game.on_tick(t) "
+                        "if t=='1' then for i=1,256 do game.topic['item'..i]=i end end "
+                        "if t=='1' or t=='4' then game.topic.other=('x'):rep(65536) end "
+                        "if t=='3' then game.topic.other=false end "
+                        "if t=='5' then game.topic.item150=nil; game.topic.item99=0 end end");
+    assert(game_start_world(host.game, ROOM_SEED));
+    assert(session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, host.textures));
+    game_play_attach(host.game, s);
+    assert(open_game(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE, dir));
+    follow(&host, s, &peer);
+    MessageSpan topic = {(const uint8_t *)"other", 5};
+    ReplicaEntry *held = NULL;
+    for (int tick = 1; tick <= 6; ++tick) {
+        assert(session_seal(s));
+        net_broadcast(&host, s);
+        if (tick % 2)
+            continue;
+        follow(&host, s, &peer);
+        const Replica *current = &s->script_state->replica;
+        const Replica *client = game_play_replica(peer.game);
+        assert(client->count == (tick == 6 ? 256u : 257u));
+        assert(replica_digest(current) == replica_digest(client));
+        if (tick == 2)
+            replica_hold(&held, replica_lookup(client, topic));
+        assert(held && replica_lookup(client, topic) == held);
+        const Replica *sent = &host.streams[peer.slot]->replica;
+        assert(replica_lookup(sent, topic) == replica_lookup(current, topic));
+    }
+    replica_hold(&held, NULL);
+    close_peer(&peer);
+    session_close(s);
+    close_peer(&host);
+}
+
 // A viewer with no acknowledgments exhausts only its own backlog. A malformed
 // batch on a valid acknowledgment must also retire just the sending connection.
 static void message_pressure(Session *s, bool final) {
@@ -1231,6 +1272,7 @@ int main(void) {
     assert(s);
     messaging(s);
     large_messages(s);
+    reverted_topics(s);
     message_pressure(s, false);
     message_pressure(s, true);
     remote_previews(s);

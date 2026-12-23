@@ -19,15 +19,21 @@ static bool run(Session *session, Frame *frame, unsigned ticks) {
 // Alternate between two consecutive scores so every view has one real change.
 static bool measure_views(const Replica *before, const Replica *after) {
     enum { VIEWS = 5000 };
-    uint8_t delta[64];
-    Replica peer = {0};
-    size_t size = replica_write(after, before, delta, sizeof delta);
-    if (!size || size > sizeof delta || !replica_read(&peer, before, (MessageSpan){delta, size}))
+    uint8_t delta[64], wire[64];
+    Replica peer = {0}, client = {0}, check = {0};
+    // A client builds its own index from a full view. Its page boundaries
+    // and entry identities can differ from the host's.
+    uint8_t *full = malloc(before->size);
+    if (!full)
         return false;
-    bool ok = replica_digest(&peer) == replica_digest(after);
-    replica_close(&peer);
-    if (!ok || !replica_copy(&peer, before))
-        return false;
+    bool ok = replica_write(before, NULL, full, before->size) == before->size &&
+              replica_read(&client, NULL, (MessageSpan){full, before->size});
+    free(full);
+    size_t size = replica_write(after, before, wire, sizeof wire);
+    ok = ok && size && size <= sizeof wire &&
+         replica_read(&check, &client, (MessageSpan){wire, size}) &&
+         replica_digest(&check) == replica_digest(after) && replica_copy(&peer, before);
+    replica_close(&check);
 
     clock_t start = clock();
     for (int i = 0; ok && i < VIEWS; ++i)
@@ -38,12 +44,20 @@ static bool measure_views(const Replica *before, const Replica *after) {
         size_t bytes = replica_write(current, &peer, delta, sizeof delta);
         ok = bytes && bytes <= sizeof delta && replica_copy(&peer, current);
     }
+    clock_t sent = clock();
+    for (int i = 0; ok && i < VIEWS; ++i) {
+        Replica staged = {0};
+        ok = replica_read(&staged, &client, (MessageSpan){wire, size});
+        replica_close(&staged);
+    }
     clock_t end = clock();
+    replica_close(&client);
     replica_close(&peer);
     if (ok) {
         double scale = 1e9 / CLOCKS_PER_SEC / VIEWS;
         printf("%-20s %9.2f ns/view\n", "delta only", (middle - start) * scale);
-        printf("%-20s %9.2f ns/view\n", "delta and baseline", (end - middle) * scale);
+        printf("%-20s %9.2f ns/view\n", "delta and baseline", (sent - middle) * scale);
+        printf("%-20s %9.2f ns/view\n", "stage and release", (end - sent) * scale);
     }
     return ok;
 }

@@ -80,14 +80,48 @@ static const char *input(lua_State *L, size_t *size) {
 enum { LOCAL_KEYS = 16, STACK_KEYS = 1024 };
 
 typedef struct {
-    const char *bytes;
+    union {
+        const char *bytes;
+        uint64_t word;
+    };
     uint32_t length;
     int value; // Absolute stack slot, or zero to look up the value after sorting.
 } Key;
 
+// Short keys fit in the pointer slot. Keep their original bytes for output
+// and compare them most significant byte first, breaking zero padding ties
+// by length because object keys may contain NULs.
+static inline Key make_key(const char *bytes, uint32_t length, int value) {
+    Key k = {.length = length, .value = value};
+    if (length <= sizeof k.word) {
+        k.word = 0;
+        memcpy(&k.word, bytes, length);
+    } else {
+        k.bytes = bytes;
+    }
+    return k;
+}
+
+static inline const char *key_data(const Key *k) {
+    return k->length <= sizeof k->word ? (const char *)&k->word : k->bytes;
+}
+
+static inline uint64_t key_order(uint64_t word) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    return __builtin_bswap64(word);
+#else
+    return word;
+#endif
+}
+
 static inline int compare_keys(const Key *a, const Key *b) {
-    return messages_compare((MessageSpan){(const uint8_t *)a->bytes, a->length},
-                            (MessageSpan){(const uint8_t *)b->bytes, b->length});
+    if (a->length <= sizeof a->word && b->length <= sizeof b->word) {
+        if (a->word != b->word)
+            return key_order(a->word) < key_order(b->word) ? -1 : 1;
+        return (int)a->length - (int)b->length;
+    }
+    return messages_compare((MessageSpan){(const uint8_t *)key_data(a), a->length},
+                            (MessageSpan){(const uint8_t *)key_data(b), b->length});
 }
 
 static inline void insertion_sort(Key *keys, size_t n) {
@@ -130,10 +164,11 @@ static Key *key_index(lua_State *L, size_t count, size_t bytes) {
     return lua_newuserdata(L, (count + count / 2) * sizeof(Key) + bytes);
 }
 
-// Hash order varies across VMs. Copy the keys into the same Lua-owned buffer
-// as the sort array so finalizers cannot invalidate strings during recursion.
-static Key *sorted_keys(lua_State *L, int index, size_t count, size_t bytes) {
-    Key *keys = key_index(L, count, bytes);
+// Hash order varies across VMs. Copy long keys after the sort array so
+// finalizers cannot invalidate strings during recursion.
+static Key *sorted_keys(lua_State *L, int index, size_t count, size_t long_bytes,
+                        size_t short_bytes) {
+    Key *keys = key_index(L, count, long_bytes);
     char *dst = (char *)(keys + count + count / 2);
     size_t i = 0;
     lua_pushnil(L);
@@ -142,15 +177,22 @@ static Key *sorted_keys(lua_State *L, int index, size_t count, size_t bytes) {
             luaL_error(L, "table changed while encoding");
         size_t size;
         const char *key = lua_tolstring(L, -2, &size);
-        if (size > bytes || size > UINT32_MAX)
-            luaL_error(L, "table changed while encoding");
-        memcpy(dst, key, size);
-        keys[i++] = (Key){dst, size, 0};
-        dst += size;
-        bytes -= size;
+        if (size <= sizeof(uint64_t)) {
+            if (size > short_bytes)
+                luaL_error(L, "table changed while encoding");
+            short_bytes -= size;
+        } else {
+            if (size > long_bytes || size > UINT32_MAX)
+                luaL_error(L, "table changed while encoding");
+            memcpy(dst, key, size);
+            key = dst;
+            dst += size;
+            long_bytes -= size;
+        }
+        keys[i++] = make_key(key, size, 0);
         lua_pop(L, 1);
     }
-    if (i != count || bytes)
+    if (i != count || long_bytes || short_bytes)
         luaL_error(L, "table changed while encoding");
     sort_keys(keys, count, keys + count);
     return keys;
@@ -287,7 +329,7 @@ static yyjson_mut_val *encode_array(lua_State *L, Encoder *e, int index, int dep
 // Grow in powers of two, limiting extra slots across nested objects as well.
 static Key *object_keys(lua_State *L, Encoder *e, int index, int top, Key local[LOCAL_KEYS],
                         size_t *count) {
-    size_t n = 0, key_bytes = 0, keep = LOCAL_KEYS;
+    size_t n = 0, long_bytes = 0, short_bytes = 0, keep = LOCAL_KEYS;
     lua_pushnil(L);
     while (lua_next(L, index)) {
         if (lua_type(L, -2) != LUA_TSTRING)
@@ -298,14 +340,17 @@ static Key *object_keys(lua_State *L, Encoder *e, int index, int top, Key local[
             luaL_error(L, "object key too large");
         charge(L, e, 2); // At least one byte each for the key header and value.
         charge(L, e, size);
-        key_bytes += size;
+        if (size > sizeof(uint64_t))
+            long_bytes += size;
+        else
+            short_bytes += size;
         ++n;
         if (n == keep + 1 && keep < STACK_KEYS && top < STACK_KEYS &&
             lua_checkstack(L, 2 * (int)keep + 4))
             keep *= 2;
         if (n <= keep) {
             if (n <= LOCAL_KEYS)
-                local[n - 1] = (Key){name, size, top + (int)n * 2};
+                local[n - 1] = make_key(name, size, top + (int)n * 2);
             lua_pushvalue(L, -2); // Advance lua_next with a duplicate of the key.
         } else {
             lua_pop(L, 1);
@@ -314,7 +359,9 @@ static Key *object_keys(lua_State *L, Encoder *e, int index, int top, Key local[
     *count = n;
     if (n > keep) {
         lua_settop(L, top);
-        return sorted_keys(L, index, n, key_bytes);
+        // Check both classes of keys on the second walk. Only the long
+        // keys need extra storage, but every key consumed the byte budget.
+        return sorted_keys(L, index, n, long_bytes, short_bytes);
     }
     if (n > LOCAL_KEYS) {
         Key *keys = key_index(L, n, 0);
@@ -323,7 +370,7 @@ static Key *object_keys(lua_State *L, Encoder *e, int index, int top, Key local[
             int value = top + (int)i * 2 + 2;
             size_t size;
             const char *name = lua_tolstring(L, value - 1, &size);
-            keys[i] = (Key){name, size, value};
+            keys[i] = make_key(name, size, value);
         }
         sort_keys(keys, n, keys + n);
         return keys;
@@ -347,10 +394,10 @@ static yyjson_mut_val *encode_object(lua_State *L, Encoder *e, int index, int de
     }
     for (size_t i = 0; i < count; ++i) {
         Key k = keys[i];
-        yyjson_mut_val *key = encode_string(L, e, k.bytes, k.length);
+        yyjson_mut_val *key = encode_string(L, e, key_data(&k), k.length);
         int value = k.value;
         if (!value) {
-            lua_pushlstring(L, k.bytes, k.length);
+            lua_pushlstring(L, key_data(&k), k.length);
             lua_rawget(L, index);
             if (lua_isnil(L, -1))
                 luaL_error(L, "table changed while encoding");

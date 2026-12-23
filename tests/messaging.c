@@ -243,9 +243,9 @@ static void topic_fields(void) {
     assert(store->count == 3);
 
     // Reordering fields and deleting a missing topic should keep the index itself.
-    ReplicaEntry **index = store->items;
+    ReplicaPage *page = store->single;
     uint64_t digest = replica_digest(store);
-    assert(session_seal(s) && store->items == index && replica_digest(store) == digest);
+    assert(session_seal(s) && page && store->single == page && replica_digest(store) == digest);
     assert(session_seal(s) && store->count == 2);
     close_game(s, &game);
 }

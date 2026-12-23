@@ -204,7 +204,7 @@ static void requests(void) {
                        (MessageSpan){&number, 1}) == REPLICA_CHANGED);
     GameUpdate update = {.replica = &snapshot};
     assert(view && game_play_view(&game, view, 1, 3, &update));
-    assert(!update.replica && !snapshot.items);
+    assert(!update.replica && !snapshot.single && !snapshot.pages);
     GameLocal local = {.game = &game, .press = record, .slot = 1};
     GameEvent event = {.kind = "key_down", .key = "Space"};
     bool quit = false;
