@@ -18,7 +18,12 @@ typedef struct GameLocal {
 } GameLocal;
 
 typedef struct {
-    const char *kind, *key, *symbol;
+    // Strings and candidate pointers are borrowed through game_local_event.
+    const char *kind, *key, *symbol, *text;
+    const char *const *candidates;
+    int candidate_count, selected, start, length;
+    bool horizontal, focused, caps_lock, num_lock;
+    uint64_t time_ms;
     int code, button, clicks;
     bool repeated, shift, ctrl, alt, gui;
     float dx, dy;

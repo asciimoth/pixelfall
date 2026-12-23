@@ -1,9 +1,11 @@
 #include "game_local.h"
 #include "game_input.h"
 #include "game_play.h"
+#include "game_text.h"
 
 #include <assert.h>
 #include <lauxlib.h>
+#include <pango/pango.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -143,6 +145,7 @@ static void controller(GameRole role) {
     run(&game, "assert(not pcall(game.margins, 0, 0) and not pcall(game.press, {}))\n"
                "function game.on_event(e)\n"
                "  assert(e.key=='Escape' and e.left==-440 and e.world_top==-240)\n"
+               "  assert(e.repeated == false and e.button == nil and e.dx == nil)\n"
                "  assert(not pcall(game.input, 1, {}))\n"
                "  if not e.editable then assert(not pcall(game.press,{op='kick'})) return end\n"
                "  assert(not pcall(game.press,{op='place',prop=253}))\n"
@@ -230,6 +233,58 @@ static void requests(void) {
     free(view);
 }
 
+// A reader retains only its own decoded value, even if the rest of a snapshot changes.
+static void replica_reader(void) {
+    Game game = {0};
+    assert(game_load("tests/assets", GAME_CLIENT, &game));
+    StreamView *view = calloc(1, sizeof *view);
+    assert(view);
+    GameLocal local = {.game = &game};
+    GameEvent event = {.kind = "refresh"};
+    bool quit = false;
+    run(&game, "assert(not pcall(game.replica_reader, ''))\n"
+               "assert(not pcall(game.replica_reader, 't', 'extra'))\n"
+               "local read = game.replica_reader('scores')\n"
+               "local another = game.replica_reader('scores')\n"
+               "assert(not pcall(read))\n"
+               "local step, previous = 0\n"
+               "function game.on_event()\n"
+               "  step = step + 1\n"
+               "  assert(not pcall(read, 1))\n"
+               "  local value, changed = read()\n"
+               "  assert(changed == (step ~= 3))\n"
+               "  if step == 1 or step == 5 then assert(value == nil)\n"
+               "  elseif step == 2 then\n"
+               "    assert(value[1] == 42)\n"
+               "    value[1] = 99\n"
+               "    assert(another()[1] == 42 and game.replica('scores')[1] == 42)\n"
+               "  elseif step == 3 then assert(value == previous and value[1] == 99)\n"
+               "  else assert(value[1] == 43 and value ~= previous) end\n"
+               "  previous = value\n"
+               "  collectgarbage()\n"
+               "  local same, again = read()\n"
+               "  assert(same == value and not again)\n"
+               "end");
+    assert(game_local_event(&local, &event, &quit));
+    MessageSpan scores = {(const uint8_t *)"scores", 6}, other = {(const uint8_t *)"other", 5};
+    uint8_t bytes[] = {0x81, 0x18, 42};
+    MessageSpan value = {bytes, sizeof bytes};
+    for (int step = 2; step <= 5; ++step) {
+        Replica snapshot = {0};
+        assert(replica_copy(&snapshot, game_play_replica(&game)));
+        if (step == 4)
+            ++bytes[2];
+        assert(replica_set(&snapshot, scores, step == 5 ? (MessageSpan){0} : value));
+        if (step == 3)
+            assert(replica_set(&snapshot, other, value));
+        GameUpdate update = {.replica = &snapshot};
+        assert(game_play_view(&game, view, 1, 3, &update));
+        assert(game_local_event(&local, &event, &quit));
+    }
+    free(view);
+    game_close(&game);
+}
+
 // Exercise the demo's gestures without relying on SDL event timing.
 static void demo_controls(void) {
     Game game = {0};
@@ -279,6 +334,301 @@ static void demo_controls(void) {
     assert(game_local_sample(&local, 3, 0, false, true, &held));
     assert(held.op == IDLE && held.controls == HIDE_CURSOR && !quit);
     game_close(&game);
+}
+
+static const char *toggle_text(void *window, bool active) {
+    bool *enabled = window;
+    *enabled = active;
+    return NULL;
+}
+
+static const char *reject_text(void *window, bool active) {
+    (void)window;
+    (void)active;
+    return "keyboard unavailable";
+}
+
+static int check_styles(lua_State *L) {
+    PangoLayout *layout = game_text_layout(L, 1);
+    assert(!strcmp(pango_layout_get_text(layout), "é猫"));
+    PangoAttrList *attrs = pango_layout_get_attributes(layout);
+    assert(attrs);
+    PangoAttrIterator *it = pango_attr_list_get_iterator(attrs);
+    for (int i = 0; i < 2; ++i) {
+        int start, end;
+        pango_attr_iterator_range(it, &start, &end);
+        assert(start == (i ? 2 : 0) && end == (i ? 5 : 2));
+        assert(pango_attr_iterator_get(it, PANGO_ATTR_WEIGHT));
+        assert(pango_attr_iterator_get(it, PANGO_ATTR_STYLE));
+        assert(!!pango_attr_iterator_get(it, PANGO_ATTR_UNDERLINE) == !i);
+        assert(!!pango_attr_iterator_get(it, PANGO_ATTR_STRIKETHROUGH) == i);
+        assert(pango_attr_iterator_next(it));
+    }
+    pango_attr_iterator_destroy(it);
+    return 0;
+}
+
+static void text_events(GameRole role) {
+    Game game = {0};
+    assert(game_load("tests/assets", role, &game));
+    run(&game, "assert(game.valid_utf8('café') and game.valid_utf8(''))\n"
+               "assert(not game.valid_utf8('x\\0y') and not game.valid_utf8('\\255'))\n"
+               "assert(not pcall(game.valid_utf8, 5))\n"
+               "assert(not pcall(game.layout, 'setup'))\n"
+               "assert(not pcall(function() game.text_input = 1 end))\n"
+               "assert(not pcall(function() game.ime_ui = 'unknown' end))");
+    if (role == GAME_HOST) {
+        run(&game, "game.ime_ui = 'all'");
+        assert(game.draw_composition && game.draw_candidates);
+        assert(game_start_world(&game, 1));
+    }
+    bool enabled = false, quit = false;
+    game.set_text_input = toggle_text;
+    lua_pushcfunction(game.lua, check_styles);
+    lua_setglobal(game.lua, "check_styles");
+    run(&game, "function game.on_window() game.text_input = true end");
+    assert(game_bind_window(&game, NULL, &enabled) && enabled);
+    run(&game, "assert(not pcall(function() game.text_input = false end))\n"
+               "function game.on_event(e)\n"
+               "  assert(not pcall(function() game.ime_ui = 'native' end))\n"
+               "  assert(e.focused and e.time_ms == 55 and e.caps_lock and not e.num_lock)\n"
+               "  assert(e.kind == 'text_editing' and e.text == 'éö')\n"
+               "  assert(e.repeated == nil and e.button == nil and e.dy == nil)\n"
+               "  assert(e.start == 1 and e.length == 1)\n"
+               "  assert(not pcall(function() game.text_input = false end))\n"
+               "  assert(game.text_input)\n"
+               "  local s = 'áé b'\n"
+               "  local layout = game.layout(s, 14)\n"
+               "  assert(layout:move(0, 'next') == 3)\n"
+               "  assert(layout:move(3, 'previous') == 0)\n"
+               "  assert(layout:move(0, 'word_end') == 5)\n"
+               "  assert(layout:move(#s, 'word_start') == 6)\n"
+               "  assert(not pcall(layout.caret, layout, 4))\n"
+               "  assert(not pcall(layout.selection, layout, 3, 0))\n"
+               "  assert(not pcall(game.layout, 'a\\0b'))\n"
+               "  local long = string.rep('é', 3000)\n"
+               "  local styles = {}\n"
+               "  for i=1,256 do styles[i]={style='bold',first=2*i-2,last=2*i} end\n"
+               "  local large = game.layout(long, 128, 40000, nil, styles)\n"
+               "  assert(large:move(#long, 'previous') == #long-2)\n"
+               "  assert(#large:selection(0, #long) > 1)\n"
+               "  assert(not pcall(game.layout, 'x', 2097152))\n"
+               "  assert(not pcall(game.layout, 'x', 12, 2097152))\n"
+               "  assert(not pcall(game.layout, '', 0))\n"
+               "  assert(not pcall(game.layout, 'x', 12, -1))\n"
+               "  local function styled(spans) return game.layout('é猫',14,nil,nil,spans) end\n"
+               "  check_styles(styled{{style='bold'}, {style='italic'},\n"
+               "    {style='underline',last=2}, {style='strike',first=2}})\n"
+               "  assert(not pcall(styled, {{style='color'}}))\n"
+               "  assert(not pcall(styled, {{style='bold', first=1}}))\n"
+               "  assert(not pcall(styled, {{style='italic', last=6}}))\n"
+               "  assert(not pcall(styled, {{style='strike', first=2, last=2}}))\n"
+               "  assert(not pcall(styled, {[2]={style='bold'}}))\n"
+               "  assert(not pcall(styled, {[129]={style='bold'}}))\n"
+               "  local x, y, h = layout:caret(3)\n"
+               "  assert(x > 0 and h > 0 and layout:hit(x, y) == 3)\n"
+               "  assert(layout:hit(-1, y) == 0 and #layout:selection(3, 3) == 0)\n"
+               "  local spans = layout:selection(0, 3)\n"
+               "  assert(#spans == 1 and spans[1].width == x and spans[1].height == h)\n"
+               "  spans[1].width = 0\n"
+               "  assert(layout:selection(0, 3)[1].width == x)\n"
+               "  assert(#layout:selection(3, 3) == 0 and layout:selection(0, 3)[1].width == x)\n"
+               "  local wrapped = game.layout('hello world', 14, 12, 'sans')\n"
+               "  local _, height = wrapped:size()\n"
+               "  assert(height > h and #wrapped:selection(0, 11) > 1)\n"
+               "  local mixed = game.layout('Hi שלום')\n"
+               "  assert(#mixed:selection(0, 5) >= 2)\n"
+               "  saved = layout\n"
+               "end");
+    GameLocal local = {.game = &game};
+    GameEvent e = {.kind = "text_editing",
+                   .text = "éö",
+                   .start = 1,
+                   .length = 1,
+                   .focused = true,
+                   .time_ms = 55,
+                   .caps_lock = true};
+    game.set_text_input = reject_text;
+    assert(game_local_event(&local, &e, &quit) && enabled && game.text_input);
+    game.set_text_input = toggle_text;
+    run(&game, "assert(not pcall(saved.size, saved))\n"
+               "function game.on_event(e)\n"
+               "  assert(e.kind == 'text_candidates' and e.horizontal)\n"
+               "  assert(e.selected == 2 and e.candidates[2] == '好')\n"
+               "  game.text_input = nil\n"
+               "end");
+    const char *choices[] = {"号", "好"};
+    e = (GameEvent){.kind = "text_candidates",
+                    .candidate_count = 2,
+                    .candidates = choices,
+                    .selected = 1,
+                    .horizontal = true};
+    assert(game_local_event(&local, &e, &quit) && !enabled && !game.text_input);
+    assert(!quit && !game.window_callback);
+    run(&game, "function game.on_event(e)\n"
+               "  assert(e.focused and e.x == 4 and e.key == nil and e.text == nil)\n"
+               "  if e.kind == 'motion' then\n"
+               "    assert(e.dx == 0 and e.dy == 2 and e.button == nil)\n"
+               "  elseif e.kind == 'button_up' then\n"
+               "    assert(e.button == 1 and e.clicks == 2 and e.dy == nil)\n"
+               "  else assert(e.kind == 'refresh' and e.dy == nil and e.clicks == nil) end\n"
+               "end");
+    e = (GameEvent){.kind = "motion", .focused = true, .x = 4, .dy = 2, .button = 1, .clicks = 2};
+    assert(game_local_event(&local, &e, &quit));
+    e.kind = "button_up";
+    assert(game_local_event(&local, &e, &quit));
+    e.kind = "refresh";
+    assert(game_local_event(&local, &e, &quit));
+    game_close(&game);
+}
+
+static void field(void) {
+    Game game = {0};
+    assert(game_load("demos/chat", GAME_CLIENT, &game));
+    GameLocal local = {.game = &game};
+    bool quit = false, enabled = false;
+    game.set_text_input = toggle_text;
+    assert(game_bind_window(&game, NULL, &enabled));
+    run(&game, "game.on_event = dofile('tests/chat.lua')");
+    assert(game_local_event(&local, &(GameEvent){.kind = "refresh"}, &quit));
+    run(&game, "local Field = package.loaded.field\n"
+               "local clip = ''\n"
+               "game.window.clipboard = function(s) if s then clip=s else return clip end end\n"
+               "function game.on_event()\n"
+               "  local box = Field.new(12, 'Name')\n"
+               "  box:focus(true)\n"
+               "  box:bounds(0, 0, 240, 32)\n"
+               "  local function key(k, ctrl, shift)\n"
+               "    return box:event{kind='key_down', key=k, ctrl=ctrl, shift=shift}\n"
+               "  end\n"
+               "  local function type_text(s) box:event{kind='text',text=s} end\n"
+               "  type_text('áb')\n"
+               "  key('Left') key('Backspace') assert(box.text == 'b')\n"
+               "  type_text('hé') assert(box.text == 'héb')\n"
+               "  key('Home') key('Right',false,true) key('X',true)\n"
+               "  assert(clip == 'h' and box.text == 'éb')\n"
+               "  key('End') key('V',true) assert(box.text == 'ébh')\n"
+               "  key('Z',true) assert(box.text == 'éb')\n"
+               "  key('Z',true,true) assert(box.text == 'ébh')\n"
+               "  key('Home') key('Delete') assert(box.text == 'bh')\n"
+               "  key('A',true) clip = 'hi\\r\\nall' key('V',true) assert(box.text == 'hi all')\n"
+               "  local astronaut = utf8.char(0x1f469, 0x200d, 0x1f680)\n"
+               "  assert(Field.single_line('x'..utf8.char(0x85,0x2028,0x2029)..'y') == 'x y')\n"
+               "  key('A',true) clip = 'xy'..astronaut key('V',true) assert(box.text == 'xy')\n"
+               "  key('A',true) clip = 'x'..astronaut key('V',true) assert(box.text == clip)\n"
+               "  key('A',true) clip = string.rep('a',10)..'e'..utf8.char(0x301) key('V',true)\n"
+               "  assert(box.text == string.rep('a',10))\n"
+               "  key('A',true) type_text('hi all')\n"
+               "  key('Backspace',true) assert(box.text == 'hi ')\n"
+               "  box:event{kind='text_editing', text='世',start=1,length=0}\n"
+               "  assert(not key('Return') and box.text == 'hi ')\n"
+               "  type_text('世界') assert(box.text == 'hi 世界' and not box.preedit)\n"
+               "  type_text('öä') assert(box.text == 'hi 世界ö')\n"
+               "  assert(key('Return') == 'submit')\n"
+               "  box:event{kind='button_down', x=8, y=8, button=1, clicks=1}\n"
+               "  box:event{kind='motion', x=230, y=8, clicks=0}\n"
+               "  assert(box.anchor == 0 and box.caret == #box.text)\n"
+               "  box:event{kind='blur'} assert(not box.dragging)\n"
+               "  key('A',true) game.window.clipboard = function() error('busy') end\n"
+               "  key('X',true) assert(box.text == 'hi 世界ö')\n"
+               "  local second = Field.new(32, 'Other')\n"
+               "  second:bounds(0, 40, 240, 32)\n"
+               "  local click = {kind='button_down', button=1, clicks=1, x=8, y=48}\n"
+               "  second:event(click) box:event(click)\n"
+               "  assert(second.focused and not box.focused and game.text_input)\n"
+               "  click.y = 8\n"
+               "  second:event(click) box:event(click)\n"
+               "  assert(box.focused and not second.focused and game.text_input)\n"
+               "  box:focus(false) assert(not game.text_input)\n"
+               "end");
+    assert(game_local_event(&local, &(GameEvent){.kind = "refresh"}, &quit));
+    game_close(&game);
+}
+
+static void chat(void) {
+    Session *s = calloc(1, sizeof *s);
+    FILE *file = tmpfile();
+    assert(s && file);
+    for (int replay = 0; replay < 2; ++replay) {
+        Game game = {0};
+        assert(game_load("demos/chat", GAME_HOST, &game) && !game.text_input);
+        assert(game_start_world(&game, 1));
+        bool enabled = false;
+        game.set_text_input = toggle_text;
+        assert(game_bind_window(&game, NULL, &enabled));
+        assert(session_init_assets(s, 1, true, ON_DEMAND, true, game.textures));
+        assert(session_header(s, file, !replay));
+        game_play_attach(&game, s);
+        bool quit = false;
+        GameLocal local = {.game = &game};
+        GameEvent e = {.kind = "text", .text = "  Hello!x"};
+        if (!replay) {
+            // Read-only input is ignored. Backspace and trimming apply to the sent line.
+            assert(game_local_event(&local, &e, &quit));
+            local.press = record;
+            assert(game_local_event(&local, &e, &quit));
+            e = (GameEvent){.kind = "key_down", .key = "Backspace"};
+            assert(game_local_event(&local, &e, &quit));
+            e.ctrl = true;
+            e.key = "A";
+            assert(game_local_event(&local, &e, &quit));
+            e.key = "B";
+            assert(game_local_event(&local, &e, &quit));
+            e = (GameEvent){.kind = "key_down", .key = "Return"};
+            assert(game_local_event(&local, &e, &quit) && game_play_pending(&game));
+            assert(session_input(s, 1, (Input){.radius = 1}));
+            Messages batch = {0};
+            MessageSpan topic = {(const uint8_t *)"chat.submit", 11};
+            const uint8_t invalid[] = {0x42, 'x', '\n'};
+            const uint8_t malformed[] = {0x41, 0xff};
+            const uint8_t separator[] = {0x44, 'x', 0xe2, 0x80, 0xa8};
+            // Nonbreaking and ideographic spaces surrounding é.
+            const uint8_t valid[] = {0x47, 0xc2, 0xa0, 0xc3, 0xa9, 0xe3, 0x80, 0x80};
+            assert(messages_push(&batch, (MessageEvent){topic, {invalid, sizeof invalid}}));
+            assert(messages_push(&batch, (MessageEvent){topic, {malformed, sizeof malformed}}));
+            assert(messages_push(&batch, (MessageEvent){topic, {separator, sizeof separator}}));
+            assert(messages_push(&batch, (MessageEvent){topic, {valid, sizeof valid}}));
+            assert(messages_append(&s->script_state->incoming[1],
+                                   (MessageSpan){batch.data, batch.size}, MESSAGE_CBOR));
+            assert(session_record(s, file) && !game_play_pending(&game));
+            assert(session_record(s, file)); // A quiet tick must not repeat the join notice.
+            session_depart(s, 1);
+            assert(session_record(s, file));
+            // A different peer can inherit the same slot and see the old transcript.
+            assert(session_input(s, 1, (Input){.radius = 1}));
+            assert(messages_append(&s->script_state->incoming[1],
+                                   (MessageSpan){batch.data, batch.size}, MESSAGE_CBOR));
+            assert(session_record(s, file));
+            assert(session_finish(file));
+            rewind(file);
+        } else {
+            for (int tick = 0; tick < 4; ++tick)
+                assert(session_load(s, file, &quit) && !quit);
+            assert(session_load(s, file, &quit) && quit);
+        }
+        run(&game, "local function noop() end\n"
+                   "game.window.cursor = noop\n"
+                   "function game.on_event()\n"
+                   "  local h = game.replica('chat.history')\n"
+                   "  assert(#h == 6 and h[1].notice and h[1].text == 'Peer 1 joined')\n"
+                   "  assert(h[2].slot == 0 and h[2].text == '**Hello!**')\n"
+                   "  assert(h[3].slot == 1 and h[3].text == 'é')\n"
+                   "  assert(h[4].notice and h[4].text == 'Peer 1 left')\n"
+                   "  assert(h[5].notice and h[5].text == 'Peer 1 joined')\n"
+                   "  assert(h[6].slot == 1 and h[6].text == 'é')\n"
+                   "  local labels = {}\n"
+                   "  local ui = {rect=noop, clip=noop, label=noop, text=function(_, y, text)\n"
+                   "    if y > 43 and text:match('^Peer 1') then labels[#labels+1] = text end\n"
+                   "  end}\n"
+                   "  game.on_draw({width=640, height=384, slot=1, x=0, y=0}, ui)\n"
+                   "  assert(table.concat(labels, '/') == 'Peer 1/Peer 1 (you)')\n"
+                   "end");
+        assert(game_local_event(&local, &e, &quit));
+        session_close(s);
+        game_close(&game);
+    }
+    fclose(file);
+    free(s);
 }
 
 static void grove_controls(void) {
@@ -346,6 +696,11 @@ int main(void) {
     controller(GAME_HOST);
     controller(GAME_CLIENT);
     requests();
+    replica_reader();
+    text_events(GAME_HOST);
+    text_events(GAME_CLIENT);
+    field();
+    chat();
     demo_controls();
     grove_controls();
     cut();

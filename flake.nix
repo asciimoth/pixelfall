@@ -58,9 +58,13 @@
               ];
             };
             nativeBuildInputs = [ pkgs.pkg-config ];
+            LUA_UTF8_LIB = "${pkgs.luajitPackages.luautf8}/lib/lua/${pkgs.luajit.luaversion}/lua-utf8.so";
             buildInputs = with pkgs; [
               self.packages.${system}.box2d
               sdl3
+              pango
+              fontconfig
+              cairo
               enet
               luajit
               yyjson
@@ -71,6 +75,7 @@
               zstd
             ];
 
+            FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
             doCheck = true;
             checkTarget = "test";
             nativeCheckInputs = with pkgs; [
@@ -137,7 +142,7 @@
         {
           default = pkgs.mkShell {
             inputsFrom = [ pixelfall ];
-            inherit (pixelfall) VK_LAYER_PATH LAVAPIPE_ICD;
+            inherit (pixelfall) VK_LAYER_PATH LAVAPIPE_ICD LUA_UTF8_LIB;
             packages =
               with pkgs;
               [

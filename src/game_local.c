@@ -125,25 +125,49 @@ static int deliver(lua_State *L) {
     lua_getfield(L, -1, e ? "on_event" : "on_sample");
     if (lua_isnil(L, -1))
         return 0;
-    lua_createtable(L, 0, e ? 26 : 10);
+    // The 25 shared fields plus one event payload fit in a 32-slot LuaJIT table.
+    lua_createtable(L, 0, e ? 29 : 10);
     game_local_number(L, "slot", local->slot);
     game_local_number(L, "pending", local->pending);
     game_local_flag(L, "editable", local->press != NULL);
     game_local_flag(L, "flying", local->flying);
     if (e) {
         game_local_string(L, "kind", e->kind);
-        game_local_string(L, "key", e->key);
-        game_local_string(L, "symbol", e->symbol);
-        game_local_number(L, "code", e->code);
-        game_local_number(L, "button", e->button);
-        game_local_number(L, "clicks", e->clicks);
-        game_local_flag(L, "repeated", e->repeated);
+        game_local_number(L, "time_ms", e->time_ms);
+        game_local_flag(L, "focused", e->focused);
+        game_local_flag(L, "caps_lock", e->caps_lock);
+        game_local_flag(L, "num_lock", e->num_lock);
+        if (!strcmp(e->kind, "motion") || !strcmp(e->kind, "wheel")) {
+            game_local_number(L, "dx", e->dx);
+            game_local_number(L, "dy", e->dy);
+        } else if (!strcmp(e->kind, "button_down") || !strcmp(e->kind, "button_up")) {
+            game_local_number(L, "button", e->button);
+            game_local_number(L, "clicks", e->clicks);
+        } else if (!strcmp(e->kind, "key_down") || !strcmp(e->kind, "key_up")) {
+            game_local_string(L, "key", e->key);
+            game_local_string(L, "symbol", e->symbol);
+            game_local_number(L, "code", e->code);
+            game_local_flag(L, "repeated", e->repeated);
+        } else if (!strcmp(e->kind, "text")) {
+            game_local_string(L, "text", e->text);
+        } else if (!strcmp(e->kind, "text_editing")) {
+            game_local_string(L, "text", e->text);
+            game_local_number(L, "start", e->start);
+            game_local_number(L, "length", e->length);
+        } else if (!strcmp(e->kind, "text_candidates")) {
+            lua_createtable(L, e->candidate_count, 0);
+            for (int i = 0; i < e->candidate_count; ++i) {
+                lua_pushstring(L, e->candidates[i]);
+                lua_rawseti(L, -2, i + 1);
+            }
+            lua_setfield(L, -2, "candidates");
+            game_local_number(L, "selected", (double)e->selected + 1);
+            game_local_flag(L, "horizontal", e->horizontal);
+        }
         game_local_flag(L, "shift", e->shift);
         game_local_flag(L, "ctrl", e->ctrl);
         game_local_flag(L, "alt", e->alt);
         game_local_flag(L, "gui", e->gui);
-        game_local_number(L, "dx", e->dx);
-        game_local_number(L, "dy", e->dy);
         game_local_number(L, "x", e->x);
         game_local_number(L, "y", e->y);
         game_local_number(L, "width", e->size.width);
@@ -180,7 +204,9 @@ static int deliver(lua_State *L) {
 static bool dispatch(Delivery *d) {
     Game *game = d->local->game;
     game->local = d->local;
+    game->window_callback = d->event != NULL || d->window;
     bool ok = game_local_call(game, deliver, d);
+    game->window_callback = false;
     game->local = NULL;
     return ok;
 }

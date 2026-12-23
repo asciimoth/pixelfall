@@ -67,11 +67,11 @@ void game_messages_deliver(lua_State *L, int fallback, int handlers, int slot, M
                 continue;
             lua_rawgeti(L, LUA_REGISTRYINDEX, fallback);
         }
-        if (slot)
+        if (slot >= 0)
             lua_pushinteger(L, slot);
         if (!routed)
             lua_pushlstring(L, topic, event.topic.size);
         game_data_decode(L, event.payload);
-        lua_call(L, 1 + !!slot + !routed, 0);
+        lua_call(L, 1 + (slot >= 0) + !routed, 0);
     }
 }

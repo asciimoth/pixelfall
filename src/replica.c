@@ -82,9 +82,24 @@ static Entry *match(const Replica *store, size_t i, MessageSpan topic) {
     return store->items[i];
 }
 
+ReplicaEntry *replica_lookup(const Replica *store, MessageSpan topic) {
+    return match(store, find(store, topic), topic);
+}
+
+MessageSpan replica_value(const ReplicaEntry *entry) {
+    return entry ? entry->value : (MessageSpan){0};
+}
+
 MessageSpan replica_get(const Replica *store, MessageSpan topic) {
-    Entry *item = match(store, find(store, topic), topic);
-    return item ? item->value : (MessageSpan){0};
+    return replica_value(replica_lookup(store, topic));
+}
+
+void replica_hold(ReplicaEntry **held, ReplicaEntry *entry) {
+    if (entry)
+        ++entry->references;
+    if (*held)
+        release(*held);
+    *held = entry;
 }
 
 static void write_name(uint8_t *p, MessageSpan topic, size_t size) {

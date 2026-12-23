@@ -612,8 +612,13 @@ late=$!
 wait_for_frame "$peer" "$window" build/cursor-all.png '
     p{200,200}.g == 1 && p{280,200}.g == 1 && p{360,200}.g == 1 &&
     p{60,60}.r == 1 && p{60,50}.g == 1 && p{66,68}.g == 1 && p{60,52}.g == 0 &&
-    p{444,560}.b == 1 && p{300,416}.b == 1'
+    p{444,560}.b == 1 && p{300,416}.b == 1 &&
+    p{204,100}.r == 1 && p{196,100}.r == 0 && p{226,100}.r == 0 &&
+    p{204,159}.g == 1 && p{204,156}.g == 0'
 test "$(magick build/cursor-all.png -crop 520x704+760+20 -format '%[max]' info:)" = 0
+for x in 200 400; do
+    test "$(magick build/cursor-all.png -crop "128x64+${x}+20" -format '%[max]' info:)" != 0
+done
 xdotool key Escape
 wait_for_frame "$peer" "$window" build/cursor-team.png '
     p{200,200}.g == 1 && p{280,200}.g == 1 && p{360,200}.g == 0'
@@ -647,6 +652,36 @@ start_demo() {
 start_demo "$1" messages
 wait_for_frame "$pid" "$window" build/messages.png '
     p{1070,108}.g > 0.85 && p{210,156}.r > 0.95'
+xdotool key Escape
+wait "$pid"
+
+# A selected field survives cut, clipboard paste and a round trip through Tab.
+start_demo "$1" chat
+# Check the TrueType bubble and the solid and empty pixels in the atlas R.
+wait_for_frame "$pid" "$window" build/chat-focus.png '
+    p{32,646}.g > 0.45 && p{70,26}.g > 0.75 &&
+    p{113,15}.r > 0.85 && p{119,20}.r < 0.25'
+xdotool key Tab
+wait_for_frame "$pid" "$window" build/chat-blur.png 'p{32,646}.g < 0.25'
+xdotool key Tab
+xdotool type 'Clipboard'
+xdotool key ctrl+a ctrl+x ctrl+v ctrl+a
+wait_for_frame "$pid" "$window" build/chat-selection.png 'p{60,664}.b > 0.45'
+# Click Strike, keeping the selection inside its markers. Undo restores the
+# original selection, then use the keyboard to send it in bold.
+xdotool mousemove --window "$window" 1238 738 click 1
+wait_for_frame "$pid" "$window" build/chat-strike.png '
+    p{1238,738}.g > 0.25 && p{60,664}.b < 0.4 && p{108,664}.b > 0.45'
+xdotool key ctrl+z
+wait_for_frame "$pid" "$window" build/chat-undo.png 'p{60,664}.b > 0.45'
+xdotool key ctrl+b
+xdotool key Return
+wait_for_frame "$pid" "$window" build/chat.png 'p{50,130}.g > 0.75 && p{60,664}.b < 0.4'
+# Fourteen copies of "Clipboard" exceed 120 bytes. Both the byte counter
+# and the warning should turn amber, even while hovering over a tool.
+for _ in {1..14}; do xdotool key ctrl+v; done
+wait_for_frame "$pid" "$window" build/chat-limit.png '
+    p{996,36}.r == 1 && p{996,36}.b < 0.6 && p{48,732}.r == 1 && p{48,732}.b < 0.6'
 xdotool key Escape
 wait "$pid"
 

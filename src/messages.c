@@ -26,16 +26,28 @@ bool messages_fits(const Messages *out, MessageEvent event) {
            out->size <= MESSAGE_BYTES - HEADER - event.topic.size - event.payload.size;
 }
 
-bool messages_push(Messages *out, MessageEvent event) {
-    if (!messages_fits(out, event))
-        return false;
-    uint8_t *p = out->data + out->size;
+static size_t write_event(uint8_t *p, MessageEvent event) {
     p[0] = event.topic.size;
     frame_put(p + 1, event.payload.size, 2);
     memcpy(p + HEADER, event.topic.data, event.topic.size);
     if (event.payload.size)
         memcpy(p + HEADER + event.topic.size, event.payload.data, event.payload.size);
-    out->size += HEADER + event.topic.size + event.payload.size;
+    return HEADER + event.topic.size + event.payload.size;
+}
+
+bool messages_push(Messages *out, MessageEvent event) {
+    if (!messages_fits(out, event))
+        return false;
+    out->size += write_event(out->data + out->size, event);
+    ++out->count;
+    return true;
+}
+
+bool messages_push_local(MessageQueue *out, MessageEvent event) {
+    if (!messages_valid(event) || out->count >= MESSAGE_COUNT ||
+        out->size > MESSAGE_BYTES - HEADER - event.topic.size - event.payload.size)
+        return false;
+    out->size += write_event(out->data + out->size, event);
     ++out->count;
     return true;
 }

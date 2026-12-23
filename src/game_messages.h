@@ -12,7 +12,8 @@ MessageEvent game_messages_event(lua_State *L, int index, MessageFormat format);
 // receive the raw topic and payload. LUA_REFNIL ignores the batch.
 void game_messages_deliver_map(lua_State *L, int ref, MessageSpan input);
 // Decode peer values for the registered topic handler or the fallback callback.
-// Either registry reference can be LUA_REFNIL. Only client requests have a positive slot.
+// Either registry reference can be LUA_REFNIL. Requests carry a sender slot.
+// A negative slot omits the sender argument on client delivery.
 void game_messages_deliver(lua_State *L, int fallback, int handlers, int slot, MessageSpan input);
 
 #endif

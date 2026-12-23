@@ -364,9 +364,8 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
             return false;
         if (view)
             net->widths[0] = view_width(view);
-        // A tap and quit request can be delivered in the same event poll. Give already
-        // queued stamps a chance to appear in a verified frame before closing.
-        if (quit && !closing && player.accepted < player.sent) {
+        // Input and quit can arrive in the same poll. Seal queued actions first.
+        if (quit && !closing && (player.accepted < player.sent || game_play_pending(game))) {
             closing = SDL_GetTicks() + CLOSE_TIMEOUT_MS;
             quit = false;
         }

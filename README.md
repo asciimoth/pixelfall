@@ -112,6 +112,23 @@ experiment with its scripts and assets. For a new game, start with
   timer stops the stream after five seconds.
 - [terrain](demos/terrain/terrain.lua) generates cliffs from a seed. Try
   `make run DEMO=terrain ARGS="--solo --seed 7"` to change their heights.
+- [chat](demos/chat/init.lua) shares a room transcript. Run `make run DEMO=chat`
+  in two or more terminals. Type a message and press **Enter** to send it. Use
+  **Tab** or click to change focus. Drag or use **Shift** with the arrow keys to
+  select text. Click a formatting button or use **Ctrl+B** for `**bold**`,
+  **Ctrl+I** for `*italic*`, **Ctrl+U** for `__underline__` or **Ctrl+Shift+X**
+  for `~~strike~~`. With no selection, type inside the inserted pair and press
+  the shortcut again to continue outside it. You can also type markers directly
+  and nest them as in `***both***`. The draft previews formatting. Sent messages
+  hide paired markers. Escape a literal marker with a backslash. The
+  [Lua field](demos/chat/field.lua) uses the built-in
+  [UTF-8 library](LUA.md#utf-8-library) to keep graphemes intact when truncating
+  a paste. It supports IME composition, clipboard shortcuts, undo and redo.
+  Press **Escape** to cancel composition or exit. The header counts UTF-8 bytes
+  as you type, including markers. A warning appears if typing or pasting exceeds
+  the 120-byte limit. The host validates each line and shares the latest 24
+  entries, including peer join and leave notices. The header shows how to load
+  [game fonts](LUA.md#game-fonts) from a TrueType file and a PNG grid.
 - [messages](demos/messages/init.lua) shows requests and replies in a
   [live log](demos/messages/monitor.lua). The host pings its map worker every
   two seconds. Run `make run DEMO=messages` again to see a client greet the
@@ -576,10 +593,11 @@ Add `--loss-test` to the host to skip individual views and bursts of views.
 
 Outside the shell, `nix build` produces `result/bin/pixelfall` and
 `nix run . -- demos/default` launches the demo. For direnv, put `use flake` in a
-local `.envrc` and run `direnv allow`. The shell supplies GCC, LuaJIT, yyjson,
-libpng, SDL3, Vulkan headers, the loader and validation layers, ENet, zlib,
-Zstandard and the pinned scalar Box2D 3.2.0 build. Entering it installs Git
-hooks. Use `make commit` for the Commitizen prompt.
+local `.envrc` and run `direnv allow`. The shell supplies GCC, LuaJIT, luautf8,
+yyjson, libpng, SDL3, Pango, Cairo, Fontconfig, Vulkan headers, the loader and
+validation layers, ENet, zlib, Zstandard and the pinned scalar Box2D 3.2.0
+build. Entering it installs Git hooks. Use `make commit` for the Commitizen
+prompt.
 
 Run `make fmt` to format sources and `make check` before committing. The full
 check builds the viewer, checks formatting and spelling, runs linters and Git
@@ -621,16 +639,17 @@ hooks, and runs these tests without a physical display or GPU.
   and placing a boat. It pauses a host to check the local rock preview and the
   Bomb outline before and after image delivery. A three-player game with no
   toolbar tests Lua-defined shortcuts, mouse and keyboard targeting, and team,
-  personal and hidden cursors. It also checks the message monitor, drawing and
-  undo, the HUD controls, blocked placements and paint previews. Inspect
-  screenshots and logs in `build/`, including `room.png`, `join.png`,
-  `resized.png`, `portrait.png`, `portrait-metrics.png`, `wide.png`,
-  `column-large.png`, `column-small.png`, `column-placed.png`, `blocked.png`,
-  `barrel.png`, `spray.png`, `paint.png`, `blood-brush.png`, `join-fir.png`,
-  `join-box.png`, `background.png`, `background-water.png`,
-  `background-grab.png`, `background-lift.png`, `grab-ready.png`, `grab.png`,
-  `boat-preview.png`, `preview-pending.png`, `preview-delivered.png`,
-  `burning.png`, `quenched.png` and `replay-window.log`.
+  personal and hidden cursors. It also checks chat focus, selection, formatting
+  and clipboard editing, the message monitor, drawing and undo, the HUD
+  controls, blocked placements and paint previews. Inspect screenshots and logs
+  in `build/`, including `room.png`, `join.png`, `resized.png`, `portrait.png`,
+  `portrait-metrics.png`, `wide.png`, `column-large.png`, `column-small.png`,
+  `column-placed.png`, `blocked.png`, `barrel.png`, `spray.png`, `paint.png`,
+  `blood-brush.png`, `join-fir.png`, `join-box.png`, `background.png`,
+  `background-water.png`, `background-grab.png`, `background-lift.png`,
+  `grab-ready.png`, `grab.png`, `boat-preview.png`, `preview-pending.png`,
+  `preview-delivered.png`, `burning.png`, `quenched.png` and
+  `replay-window.log`.
 - `make test-probe` compares the standalone
   [replication probe](docs/pixelfall-probe.c) with its expected digests.
 

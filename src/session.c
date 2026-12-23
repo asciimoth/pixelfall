@@ -383,6 +383,9 @@ static uint64_t record_digest(const Session *s) {
         return hash;
     hash = sim_mix(hash, checkpoint_checksum(state->bytes, state->size));
     hash = sim_mix(hash, replica_digest(&state->replica));
+    const MessageQueue *local = &state->incoming[0];
+    if (local->size)
+        hash = sim_mix(hash, checkpoint_checksum(local->data, local->size));
     for (int slot = 1; slot < PLAYERS; ++slot) {
         const MessageQueue *in = &state->incoming[slot];
         hash = sim_mix(hash, checkpoint_checksum(in->data, in->size));
@@ -419,19 +422,19 @@ void session_clear_output(ScriptState *state) {
 
 static void clear_requests(ScriptState *state) {
     if (state)
-        for (int i = 1; i < PLAYERS; ++i)
+        for (int i = 0; i < PLAYERS; ++i)
             state->incoming[i].size = state->incoming[i].count = 0;
 }
 
-// One bit per remote slot with requests, then length-prefixed batches in slot order.
+// One bit per sender slot with requests, then length-prefixed batches in slot order.
 static bool write_requests(const ScriptState *state, FILE *file) {
     unsigned mask = 0;
-    for (int i = 1; i < PLAYERS; ++i)
+    for (int i = 0; i < PLAYERS; ++i)
         if (state->incoming[i].size)
             mask |= 1u << i;
     if (fputc(state->members, file) == EOF || fputc(mask, file) == EOF)
         return false;
-    for (int i = 1; i < PLAYERS; ++i) {
+    for (int i = 0; i < PLAYERS; ++i) {
         const MessageQueue *queue = &state->incoming[i];
         if (!queue->size)
             continue;
@@ -446,9 +449,9 @@ static bool write_requests(const ScriptState *state, FILE *file) {
 
 static bool read_requests(ScriptState *state, unsigned members, FILE *file) {
     unsigned mask = fgetc(file);
-    if (!session_valid_members(members) || (mask & ~members) || (mask & 1))
+    if (!session_valid_members(members) || (mask & ~members))
         return false;
-    for (int i = 1; i < PLAYERS; ++i) {
+    for (int i = 0; i < PLAYERS; ++i) {
         if (!(mask & (1u << i)))
             continue;
         MessageQueue *queue = &state->incoming[i];
@@ -458,7 +461,9 @@ static bool read_requests(ScriptState *state, unsigned members, FILE *file) {
         size_t n = frame_get(size, 2);
         if (!n || n > sizeof queue->data || fread(queue->data, 1, n, file) != n)
             return false;
-        int count = messages_count((MessageSpan){queue->data, n}, MESSAGE_CBOR);
+        MessageSpan batch = {queue->data, n};
+        int count =
+            i ? messages_count(batch, MESSAGE_CBOR) : messages_batch_count(batch, MESSAGE_CBOR);
         if (count < 0)
             return false;
         queue->size = n;
@@ -584,7 +589,7 @@ static bool read_zones(ActiveZones *zones, const uint8_t *p) {
 static bool script_busy(const Session *s) {
     if (s->script_state->timers.count || (s->world.tick && map_worker_pending(s->world.map)))
         return true;
-    for (int i = 1; i < PLAYERS; ++i)
+    for (int i = 0; i < PLAYERS; ++i)
         if (s->script_state->incoming[i].size)
             return true;
     return false;

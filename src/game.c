@@ -4,6 +4,7 @@
 #include "game_assets.h"
 #include "game_play.h"
 #include "game_local.h"
+#include "game_text.h"
 #include "game_map.h"
 #include "game_helpers.h"
 #include "log.h"
@@ -229,6 +230,28 @@ static int set_setting(lua_State *L) {
                 return luaL_error(L, "cannot set game.title: %s", error);
         }
         strcpy(game->title, title);
+    } else if (!strcmp(key, "text_input")) {
+        if (!lua_isnil(L, 3))
+            luaL_checktype(L, 3, LUA_TBOOLEAN);
+        bool active = lua_toboolean(L, 3);
+        if (game->frozen) {
+            if (!game->set_text_input || (!game->window_callback && !game->draw))
+                return luaL_error(L, "text input requires a local window callback");
+            if (active != game->text_input) {
+                const char *error = game->set_text_input(game->window, active);
+                if (error)
+                    return luaL_error(L, "cannot change text input: %s", error);
+            }
+        }
+        game->text_input = active;
+    } else if (!strcmp(key, "ime_ui")) {
+        if (game->frozen)
+            return luaL_error(L, "IME settings are frozen");
+        const char *mode = lua_isnil(L, 3) ? "native" : string_at(L, 3);
+        if (!mode || (strcmp(mode, "native") && strcmp(mode, "composition") && strcmp(mode, "all")))
+            return luaL_error(L, "expected native, composition or all");
+        game->draw_candidates = !strcmp(mode, "all");
+        game->draw_composition = game->draw_candidates || !strcmp(mode, "composition");
     } else if (!strcmp(key, "name") || !strcmp(key, "seed")) {
         // The required name is copied only after on_role finishes.
         if (*game->name)
@@ -275,6 +298,9 @@ static int run_init(lua_State *L) {
     game_assets_register(L, game);
     game_play_register(L, game);
     game_local_register(L, game);
+    game_text_register(L, game);
+    lua_newtable(L);
+    lua_setfield(L, settings, "window");
     game_map_register(L, game);
 
     lua_newtable(L);
@@ -435,7 +461,10 @@ bool game_start_world(Game *game, uint64_t seed) {
 bool game_bind_window(Game *game, GameSetTitle set_title, void *window) {
     game->set_title = set_title;
     game->window = window;
-    return run_callback(game, run_window, NULL);
+    game->window_callback = true;
+    bool ok = run_callback(game, run_window, NULL);
+    game->window_callback = false;
+    return ok;
 }
 
 void game_close(Game *game) {

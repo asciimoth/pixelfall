@@ -11,12 +11,12 @@ CPPFLAGS += -Isrc
 RIGID_FLAGS = -pthread -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
 CORE := src/cbor.c src/replica.c src/messages.c src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_worker.c src/sim.c src/player.c src/session.c src/checkpoint.c
-GAME := src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_config.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
+GAME := src/game_font.c src/game_text.c src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_config.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
 GAME_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(GAME))
-APP := $(GAME) src/minimap.c src/main.c src/view.c src/motion.c src/net_enet.c
+APP := $(GAME) src/minimap.c src/main.c src/view.c src/view_text.c src/motion.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
-SOURCES := $(wildcard src/*.c tests/*.c tests/net/*.c tests/net/*.h experiments/*.c) $(HEADERS)
+SOURCES := $(wildcard src/*.c tests/*.c tests/ui/*.c tests/net/*.c tests/net/*.h experiments/*.c) $(HEADERS)
 NIX_SOURCES := flake.nix
 MARKDOWN := README.md LUA.md
 
@@ -42,8 +42,9 @@ GAME_TESTS := game_damage game_local game_data messaging game_play map_worker se
 LUA_TESTS := $(addprefix build/test-,$(GAME_TESTS))
 LUA_COVER := $(addprefix build/coverage/test-,$(GAME_TESTS))
 LUA_TARGETS := build/pixelfall build/recovery build/assets build/textures build/room build/stream $(LUA_TESTS) $(LUA_COVER)
-$(LUA_TARGETS) $(GAME_OBJECTS): CPPFLAGS += $(shell pkg-config --cflags luajit libpng yyjson)
-$(LUA_TARGETS): LDLIBS += $(shell pkg-config --libs luajit libpng yyjson)
+LUA_UTF8_LIB ?= $(shell pkg-config --variable=libdir luajit)/lua/5.1/lua-utf8.so
+$(LUA_TARGETS) $(GAME_OBJECTS): CPPFLAGS += $(shell pkg-config --cflags luajit libpng yyjson pangocairo pangoft2 fontconfig)
+$(LUA_TARGETS): LDLIBS += $(LUA_UTF8_LIB) $(shell pkg-config --libs luajit libpng yyjson pangocairo pangoft2 fontconfig)
 
 build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags sdl3 vulkan libenet zlib libzstd) \
@@ -146,7 +147,12 @@ bench-regions: build/pixelfall ## Compare five players together and apart, then 
 test-regions: build/pixelfall ## Split and reunite five players over streaming ENet with a delayed cold load
 	timeout 45s bash tests/regions.sh ./$< travel 1092
 
-test-window: build/pixelfall ## Test Vulkan presentation and shutdown under Xvfb
+build/test-view_text: tests/ui/text.c src/view_text.c $(HEADERS) Makefile | build/
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $$(pkg-config --cflags sdl3 luajit pangocairo) \
+		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 pangocairo) -o $@
+
+test-window: build/pixelfall build/test-view_text ## Test Vulkan presentation and shutdown under Xvfb
+	./build/test-view_text
 	timeout 80s xvfb-run -a -s "-screen 0 1280x880x24" bash tests/window.sh ./$<
 
 test-probe: build/probe ## Compare all three replay digests with the documented values

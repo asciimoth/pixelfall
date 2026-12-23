@@ -17,7 +17,7 @@ typedef const char *(*GameSetTitle)(void *window, const char *title);
 typedef struct {
     char name[GAME_NAME_MAX + 1];
     char title[256];
-    bool seeded;
+    bool seeded, text_input, draw_composition, draw_candidates;
     uint64_t seed;
 
     struct lua_State *lua;
@@ -44,6 +44,9 @@ typedef struct {
     // Optional network host binding. Queue an image for a slot or all current viewers (zero).
     bool (*push_texture)(void *transport, int slot, TextureId id);
     void *transport;
+    // Runtime text focus changes borrow the bound window. NULL means success.
+    const char *(*set_text_input)(void *window, bool active);
+    bool window_callback; // During window setup, events and windowed sampling.
     GameSetTitle set_title;
     void *window;
 } Game;

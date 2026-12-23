@@ -11,6 +11,9 @@
 #include <stdio.h>
 #include <string.h>
 
+// The luautf8 module exports its Lua loader without a C header.
+int luaopen_utf8(lua_State *L);
+
 bool game_helpers_read_seed(lua_State *L, int index, uint64_t *seed) {
     if (lua_type(L, index) == LUA_TNUMBER) {
         double value = lua_tonumber(L, index);
@@ -538,6 +541,10 @@ void game_helpers_pure(lua_State *L) {
     };
     luaL_register(L, NULL, helpers);
     game_data_register(L);
+    // Link the module directly so neither Lua state needs a native search path.
+    lua_pushcfunction(L, luaopen_utf8);
+    lua_call(L, 0, 1);
+    lua_setglobal(L, "utf8");
 }
 
 void game_helpers_register(lua_State *L, Game *game) {

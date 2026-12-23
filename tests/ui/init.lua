@@ -3,8 +3,29 @@ game.name = "Cursor test"
 local mode, x, y = "all", 140, 540
 local team = {[0]="red", "red", "blue"}
 local saved, confirmed, last_frame, last_ui, private_target
+local long_line, selection
+
+function game.on_window()
+  selection = game.layout("Sample")
+  long_line = game.layout(string.rep("W", 8192), 20)
+  local window = game.window
+  assert(type(window.key_down("A")) == "boolean")
+  assert(type(window.mouse_down(1)) == "boolean")
+  assert(not pcall(window.key_down, "bad key") and not pcall(window.mouse_down, 0))
+  assert(not pcall(window.cursor, "bad cursor"))
+  assert(not pcall(window.clipboard, "bad\0text"))
+  assert(not pcall(window.clipboard, "\255"))
+  assert(not pcall(window.text_area, 10, 10, 40, 10, 41))
+  window.cursor("pointer")
+  window.cursor("default")
+  game.text_input = true
+  window.text_area(10, 10, 40, 10, 30)
+  window.text_area()
+  game.text_input = false
+end
 
 function game.on_view()
+  assert(not pcall(game.window.key_down, "A"))
   confirmed = game.player(game.lobby().slot).input
 end
 
@@ -77,6 +98,7 @@ function game.on_preview(f, fx)
 end
 
 function game.on_draw(f, ui)
+  assert(type(f.time_ms) == "number" and type(f.focused) == "boolean")
   if f.connecting then return end
   -- Preview and draw share the frame, but each read gets a fresh value.
   if f.tick > 0 then assert(game.replica("clock").tick == f.tick) end
@@ -102,10 +124,25 @@ function game.on_draw(f, ui)
   end
   saved = ui.ring
   ui.pointer(false)
+  -- The viewport also clips oversized labels without an explicit ui.clip.
+  ui.label(0, 0, long_line, 0xffffff)
   ui.rect(0, 0, f.width, f.height, 0x000000)
   -- The whole minimap including its markers must stay clipped out.
   ui.clip(0, 0, 1, 1)
   ui.minimap(380, 10)
+  -- Display both ends of a line wider than the maximum texture in one frame.
+  ui.clip(100, 10, 64, 32)
+  ui.label(100, 10, long_line, 0xffffff)
+  ui.clip(200, 10, 64, 32)
+  ui.label(264 - long_line:size(), 10, long_line, 0xffffff)
+  ui.clip()
+  assert(not pcall(ui.highlight, 0, 0, selection, 4, 2, 0))
+  assert(not pcall(ui.highlight, 0, 0, selection, 0, 7, 0))
+  assert(not pcall(ui.highlight, 0, 0, selection, 0, 6, 0, 1))
+  ui.clip(100, 48, 12, 36)
+  ui.highlight(96, 48, selection, 0, 6, 0xff0000)
+  local _, h = selection:size()
+  ui.highlight(96, 80 - h, selection, 0, 6, 0x00ff00, true)
   ui.clip()
   ui.ring(30, 30, 0, 0xff0000)
   ui.ring(30, 30, 5, 0x00ff00)

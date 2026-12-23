@@ -80,7 +80,6 @@ static void replay(bool signed_world) {
             request(s, 1);
         } else {
             long mask = ftell(file) + 1 + 9 + 8 + (signed_world ? 8 : 0) + 1;
-            corrupt(&game, s, file, mask, 1);        // Host cannot submit a client request.
             corrupt(&game, s, file, mask, 8);        // Absent slot.
             corrupt(&game, s, file, mask + 1, 16);   // Truncated final event.
             corrupt(&game, s, file, mask + 3, 0);    // Empty topic.

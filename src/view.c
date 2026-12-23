@@ -1,4 +1,5 @@
 #include "view.h"
+#include "view_text.h"
 #include "game_input.h"
 #include "game_play.h"
 #include "log.h"
@@ -48,6 +49,11 @@ struct View {
     Viewport requested, size; // Desired crop and the one available for presentation.
     Game *game;
     SDL_Keymod mods;
+    SDL_Cursor *cursors[SDL_SYSTEM_CURSOR_COUNT];
+    int cursor;
+    SDL_Rect ime_area;
+    int ime_cursor;
+    ViewText text;
     // Rounding the height to whole cells costs at most half a row.
     uint32_t image[VIEW_AREA + VIEW_MAX_W / 2], sky_tint[SKY_H];
     uint32_t *pixels[VIEW_MAX_H];
@@ -149,12 +155,168 @@ static bool refresh_pointer(View *v) {
     return SDL_RenderCoordinatesFromWindow(v->renderer, x, y, &v->pointer.x, &v->pointer.y);
 }
 
+static View *local_view(lua_State *L) {
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    if (!game->window || (!game->window_callback && !game->draw))
+        luaL_error(L, "expected a local window callback");
+    return game->window;
+}
+
+static const char *set_text_input(void *context, bool active) {
+    View *v = context;
+    bool ok = active ? SDL_StartTextInput(v->window) : SDL_StopTextInput(v->window);
+    return ok ? NULL : SDL_GetError();
+}
+
+static int window_result(lua_State *L, bool ok) {
+    return ok ? 0 : luaL_error(L, "window: %s", SDL_GetError());
+}
+
+// SDL expects window coordinates, including letterboxing and display scaling.
+static bool position_ime(View *v, SDL_Rect area, int offset) {
+    if (!area.w)
+        return SDL_SetTextInputArea(v->window, NULL, 0);
+    float left, top, right, bottom, cursor, cursor_y;
+    if (!SDL_RenderCoordinatesToWindow(v->renderer, area.x, area.y, &left, &top) ||
+        !SDL_RenderCoordinatesToWindow(v->renderer, area.x + area.w, area.y + area.h, &right,
+                                       &bottom) ||
+        !SDL_RenderCoordinatesToWindow(v->renderer, area.x + offset, area.y, &cursor, &cursor_y))
+        return false;
+    if (!(SDL_fabsf(left) < 1e9f && SDL_fabsf(top) < 1e9f && SDL_fabsf(right) < 1e9f &&
+          SDL_fabsf(bottom) < 1e9f && SDL_fabsf(cursor) < 1e9f))
+        return SDL_SetError("text input area out of range");
+    SDL_Rect rect = {SDL_roundf(left), SDL_roundf(top), SDL_max(1, SDL_roundf(right - left)),
+                     SDL_max(1, SDL_roundf(bottom - top))};
+    return SDL_SetTextInputArea(v->window, &rect, SDL_roundf(cursor - left));
+}
+
+static int text_area(lua_State *L) {
+    View *v = local_view(L);
+    SDL_Rect area = {0};
+    int offset = 0;
+    if (lua_gettop(L)) {
+        if (lua_gettop(L) != 5)
+            return luaL_error(L, "expected x, y, width, height and cursor offset");
+        area.x = game_play_integer(L, 1, -32768, 32767);
+        area.y = game_play_integer(L, 2, -32768, 32767);
+        area.w = game_play_integer(L, 3, 1, 32767);
+        area.h = game_play_integer(L, 4, 1, 32767);
+        offset = game_play_integer(L, 5, 0, area.w);
+    }
+    if (SDL_RectsEqual(&v->ime_area, &area) && v->ime_cursor == offset)
+        return 0;
+    if (!position_ime(v, area, offset))
+        return window_result(L, false);
+    v->ime_area = area;
+    v->ime_cursor = offset;
+    return 0;
+}
+
+static int clear_composition(lua_State *L) {
+    View *v = local_view(L);
+    return window_result(L, SDL_ClearComposition(v->window));
+}
+
+static int copy_string(lua_State *L) {
+    lua_pushstring(L, lua_touserdata(L, 1));
+    return 1;
+}
+
+static int clipboard(lua_State *L) {
+    local_view(L);
+    if (lua_gettop(L) > 1)
+        return luaL_error(L, "expected zero or one clipboard string");
+    if (lua_gettop(L))
+        return window_result(L, SDL_SetClipboardText(game_text_string(L, 1, SIZE_MAX)));
+
+    // Protect the Lua allocation so the SDL-owned string is released even on error.
+    lua_pushcfunction(L, copy_string);
+    SDL_ClearError();
+    char *text = SDL_GetClipboardText();
+    if (!text || (!*text && *SDL_GetError())) {
+        SDL_free(text);
+        return window_result(L, false);
+    }
+    lua_pushlightuserdata(L, text);
+    int status = lua_pcall(L, 1, 1, 0);
+    SDL_free(text);
+    return status ? lua_error(L) : 1;
+}
+
+static int has_clipboard_text(lua_State *L) {
+    local_view(L);
+    lua_pushboolean(L, SDL_HasClipboardText());
+    return 1;
+}
+
+static int key_down(lua_State *L) {
+    View *v = local_view(L);
+    int count;
+    const bool *keys = SDL_GetKeyboardState(&count);
+    SDL_Scancode key = SDL_GetScancodeFromName(game_text_string(L, 1, SIZE_MAX));
+    luaL_argcheck(L, key != SDL_SCANCODE_UNKNOWN && (int)key < count, 1, "unknown scancode");
+    lua_pushboolean(L, SDL_GetKeyboardFocus() == v->window && keys[key]);
+    return 1;
+}
+
+static int mouse_down(lua_State *L) {
+    View *v = local_view(L);
+    int button = game_play_integer(L, 1, 1, 32);
+    lua_pushboolean(L, SDL_GetMouseFocus() == v->window &&
+                           (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_MASK(button)));
+    return 1;
+}
+
+static int capture_mouse(lua_State *L) {
+    local_view(L);
+    luaL_checktype(L, 1, LUA_TBOOLEAN);
+    return window_result(L, SDL_CaptureMouse(lua_toboolean(L, 1)));
+}
+
+static int set_cursor(lua_State *L) {
+    static const char *const shapes[] = {
+        "default",     "text",      "wait",      "crosshair", "progress",    "nwse_resize",
+        "nesw_resize", "ew_resize", "ns_resize", "move",      "not_allowed", "pointer",
+        "nw_resize",   "n_resize",  "ne_resize", "e_resize",  "se_resize",   "s_resize",
+        "sw_resize",   "w_resize",  NULL};
+    View *v = local_view(L);
+    game_text_string(L, 1, SIZE_MAX);
+    int shape = luaL_checkoption(L, 1, NULL, shapes);
+    if (shape == v->cursor)
+        return 0;
+    if (!v->cursors[shape])
+        v->cursors[shape] = SDL_CreateSystemCursor(shape);
+    if (!v->cursors[shape] || !SDL_SetCursor(v->cursors[shape]))
+        return window_result(L, false);
+    v->cursor = shape;
+    return 0;
+}
+
+static int register_window(lua_State *L) {
+    static const luaL_Reg functions[] = {{"text_area", text_area},
+                                         {"clear_composition", clear_composition},
+                                         {"clipboard", clipboard},
+                                         {"has_clipboard_text", has_clipboard_text},
+                                         {"key_down", key_down},
+                                         {"mouse_down", mouse_down},
+                                         {"capture_mouse", capture_mouse},
+                                         {"cursor", set_cursor},
+                                         {NULL, NULL}};
+    lua_getglobal(L, "game");
+    lua_getfield(L, -1, "window");
+    lua_pushvalue(L, 1);
+    luaL_setfuncs(L, functions, 1);
+    return 0;
+}
+
 static bool resize(View *v, Viewport size) {
     if (size.width == v->size.width)
         return true;
     if (!SDL_SetRenderLogicalPresentation(v->renderer, size.width,
                                           v->game->top + size.height + v->game->bottom,
                                           SDL_LOGICAL_PRESENTATION_LETTERBOX))
+        return false;
+    if (v->ime_area.w && !position_ime(v, v->ime_area, v->ime_cursor))
         return false;
     v->size = size;
     for (int y = 0; y < size.height; ++y)
@@ -171,11 +333,15 @@ View *view_open(Game *game) {
     v->textures = game->textures;
     v->wanted = game->role == GAME_CLIENT ? &game->wanted : NULL;
     stream_manifest(&v->manifest, v->textures);
+    const char *ime = game->draw_candidates    ? "composition,candidates"
+                      : game->draw_composition ? "composition"
+                                               : "none";
+    SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, ime);
     if (!SDL_Init(SDL_INIT_VIDEO))
         goto fail;
     v->window = SDL_CreateWindow(game->title, VIEW_W * 2, (game->top + VIEW_H + game->bottom) * 2,
                                  SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
-    if (!v->window)
+    if (!v->window || (game->text_input && !SDL_StartTextInput(v->window)))
         goto fail;
     v->renderer = SDL_CreateRenderer(v->window, "vulkan");
     if (!v->renderer)
@@ -208,6 +374,11 @@ View *view_open(Game *game) {
         goto fail;
     for (int row = 0; row < SKY_H; ++row)
         v->sky_tint[row] = sky_color(row - SKY_ORIGIN);
+    if (!game_local_call(game, register_window, game)) {
+        view_close(v);
+        return NULL;
+    }
+    game->set_text_input = set_text_input;
     return v;
 fail:
     log_write(LOG_ERROR, "View: %s", SDL_GetError());
@@ -221,10 +392,21 @@ const char *view_set_title(void *context, const char *title) {
 }
 
 void view_close(View *v) {
+    v->game->set_title = NULL;
+    v->game->set_text_input = NULL;
+    v->game->window = NULL;
+    view_text_close(&v->text);
+    if (v->cursors[v->cursor])
+        SDL_SetCursor(SDL_GetDefaultCursor());
+    for (int i = 0; i < SDL_SYSTEM_CURSOR_COUNT; ++i)
+        if (v->cursors[i])
+            SDL_DestroyCursor(v->cursors[i]);
     minimap_close(&v->map);
     SDL_DestroyTexture(v->map_texture);
     SDL_DestroyTexture(v->texture);
     SDL_DestroyRenderer(v->renderer);
+    if (v->window && SDL_TextInputActive(v->window))
+        SDL_StopTextInput(v->window);
     SDL_DestroyWindow(v->window);
     SDL_Quit();
     free(v);
@@ -239,6 +421,10 @@ static bool in_view(const View *v, int x, int y) {
 }
 
 static bool event(View *v, GameLocal *local, GameEvent e, bool *quit) {
+    e.time_ms = SDL_GetTicks();
+    e.focused = SDL_GetKeyboardFocus() == v->window;
+    e.caps_lock = v->mods & SDL_KMOD_CAPS;
+    e.num_lock = v->mods & SDL_KMOD_NUM;
     e.shift = v->mods & SDL_KMOD_SHIFT;
     e.ctrl = v->mods & SDL_KMOD_CTRL;
     e.alt = v->mods & SDL_KMOD_ALT;
@@ -289,6 +475,35 @@ bool view_poll(View *v, GameLocal local, bool *quit) {
             input.repeated = e.key.repeat;
             v->mods = e.key.mod;
             break;
+        case SDL_EVENT_TEXT_INPUT:
+            if (!v->game->text_input)
+                continue;
+            input.kind = "text";
+            input.text = e.text.text;
+            break;
+        case SDL_EVENT_TEXT_EDITING:
+            if (!v->game->text_input)
+                continue;
+            input.kind = "text_editing";
+            input.text = e.edit.text;
+            input.start = e.edit.start;
+            input.length = e.edit.length;
+            break;
+        case SDL_EVENT_TEXT_EDITING_CANDIDATES:
+            if (!v->game->text_input)
+                continue;
+            input.kind = "text_candidates";
+            input.candidates = e.edit_candidates.candidates;
+            input.candidate_count = e.edit_candidates.num_candidates;
+            input.selected = e.edit_candidates.selected_candidate;
+            input.horizontal = e.edit_candidates.horizontal;
+            break;
+        case SDL_EVENT_CLIPBOARD_UPDATE:
+            input.kind = "clipboard";
+            break;
+        case SDL_EVENT_KEYMAP_CHANGED:
+            input.kind = "keymap";
+            break;
         case SDL_EVENT_MOUSE_MOTION:
             input.kind = "motion";
             input.dx = e.motion.xrel;
@@ -315,6 +530,8 @@ bool view_poll(View *v, GameLocal local, bool *quit) {
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
             if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
                 input.kind = "resize";
+                if (v->ime_area.w && !position_ime(v, v->ime_area, v->ime_cursor))
+                    goto fail;
                 if (e.window.data1 > 0 && e.window.data2 > 0)
                     v->requested = motion_viewport(e.window.data1, e.window.data2,
                                                    v->game->top + v->game->bottom);
@@ -341,7 +558,7 @@ bool view_poll(View *v, GameLocal local, bool *quit) {
     }
     return true;
 fail:
-    log_write(LOG_ERROR, "Pointer update failed: %s", SDL_GetError());
+    log_write(LOG_ERROR, "Window input update failed: %s", SDL_GetError());
     return false;
 }
 
@@ -1160,6 +1377,39 @@ static int ui_text(lua_State *L) {
     return render_result(L, SDL_RenderDebugText(r, coordinate(L, 1), coordinate(L, 2), text));
 }
 
+static int ui_label(lua_State *L) {
+    View *v = drawing(L, false)->view;
+    PangoLayout *layout = game_text_layout(L, 3);
+    int x = game_text_coordinate(L, 1);
+    int y = game_text_coordinate(L, 2);
+    return render_result(L, view_text_draw(&v->text, v->renderer, layout, x, y, rgb(L, 4)));
+}
+
+static int ui_highlight(lua_State *L) {
+    SDL_Renderer *renderer = drawing(L, false)->view->renderer;
+    int x = game_text_coordinate(L, 1), y = game_text_coordinate(L, 2);
+    uint32_t tint = rgb(L, 6);
+    bool underline = !lua_isnoneornil(L, 7) && boolean(L, 7);
+    size_t count;
+    const GameTextRect *rects = game_text_ranges(L, 3, underline, &count);
+    color(renderer, tint);
+    SDL_FRect batch[64];
+    int filled = 0;
+    for (size_t i = 0; i < count; ++i) {
+        GameTextRect r = rects[i];
+        if (r.width <= 0 || r.height <= 0)
+            continue;
+        batch[filled++] = (SDL_FRect){x + r.x, y + r.y + (underline ? r.height - 1 : 0), r.width,
+                                      underline ? 1 : r.height};
+        if (filled == (int)SDL_arraysize(batch)) {
+            if (!SDL_RenderFillRects(renderer, batch, filled))
+                return render_result(L, false);
+            filled = 0;
+        }
+    }
+    return render_result(L, !filled || SDL_RenderFillRects(renderer, batch, filled));
+}
+
 static int ui_pointer(lua_State *L) {
     drawing(L, false);
     bool visible = boolean(L, 1);
@@ -1368,6 +1618,8 @@ static void push_frame(lua_State *L, ViewDraw *d) {
     game_local_number(L, "x", v->pointer.x);
     game_local_number(L, "y", v->pointer.y);
     game_local_flag(L, "connecting", !s);
+    game_local_number(L, "time_ms", SDL_GetTicks());
+    game_local_flag(L, "focused", SDL_GetKeyboardFocus() == v->window);
     game_local_string(L, "mode", stats->mode);
     game_local_number(L, "slot", s ? stats->slot : -1);
     if (!s)
@@ -1424,6 +1676,8 @@ static void draw_callback(lua_State *L, ViewDraw *d, bool before_upload) {
                                        {"ring", ui_ring},
                                        {"clip", ui_clip},
                                        {"text", ui_text},
+                                       {"label", ui_label},
+                                       {"highlight", ui_highlight},
                                        {"pointer", ui_pointer},
                                        {"minimap", ui_minimap},
                                        {"outline", ui_outline},
@@ -1541,6 +1795,7 @@ static bool draw(View *v, const Picture *s, const Stats *stats) {
         draw_arrow_embers(v, s, now);
     }
     bool ok = game_local_call(v->game, present, &d);
+    view_text_end_frame(&v->text);
     v->game->draw = NULL;
     v->refreshed = false;
     return ok;

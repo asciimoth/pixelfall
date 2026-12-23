@@ -48,6 +48,8 @@ bool messages_valid(MessageEvent event);
 // Check arguments and remaining capacity. Push copies the event or leaves out intact.
 bool messages_fits(const Messages *out, MessageEvent event);
 bool messages_push(Messages *out, MessageEvent event);
+// Queue host-local input with the same limits as one sender batch.
+bool messages_push_local(MessageQueue *out, MessageEvent event);
 // Consume one complete event. False on empty or malformed input.
 bool messages_next(MessageSpan *input, MessageEvent *event);
 // Validate a whole backlog. Return the event count, or -1 for invalid data.

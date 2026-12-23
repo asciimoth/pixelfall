@@ -1,4 +1,5 @@
 return function(config, map, station)
+  assert(utf8.sub("地形", 2) == "形" and package == nil)
   assert(next(config) == nil)
   assert(not station and type(map)=='string')
   assert(game.seed_mod('18446744073709551615', 7, 63)==1)

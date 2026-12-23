@@ -241,8 +241,15 @@ static int send_host(lua_State *L) {
         batch = &c->update->reply;
     else if (game->role == GAME_CLIENT && game->local && game->local->press)
         batch = &game->play->state.outgoing[0]; // Destination zero is the host.
-    else
-        return luaL_error(L, "expected a playable client view or editable client input");
+    else if (game->role == GAME_HOST && game->local && game->local->press &&
+             game->local->slot == 0 && (game->play->mask & (1u << CLIENT_MESSAGE))) {
+        if (!messages_push_local(&game->play->state.incoming[0],
+                                 game_messages_event(L, 1, MESSAGE_CBOR)))
+            return luaL_error(L, "host message buffer full");
+        return 0;
+    } else
+        return luaL_error(
+            L, "expected a playable client view or editable local input with a host handler");
     if (!messages_push(batch, game_messages_event(L, 1, MESSAGE_CBOR)))
         return luaL_error(L, "host message buffer full");
     return 0;
@@ -293,6 +300,63 @@ static int read_topic(lua_State *L) {
         game_data_decode(L, value);
     else
         lua_pushnil(L);
+    return 1;
+}
+
+typedef struct {
+    Game *game;
+    MessageSpan topic; // The closure also holds the Lua topic string.
+    ReplicaEntry *entry;
+    bool initialized;
+} ReplicaReader;
+
+static int release_reader(lua_State *L) {
+    ReplicaReader *reader = luaL_checkudata(L, 1, "pixelfall.replica_reader");
+    replica_hold(&reader->entry, NULL);
+    reader->initialized = false;
+    return 0;
+}
+
+// Only local readers opt into sharing a decoded table across frames. Holding
+// the previous entry prevents address reuse from looking like a cache hit.
+static int read_replica(lua_State *L) {
+    ReplicaReader *reader = lua_touserdata(L, lua_upvalueindex(1));
+    Game *game = reader->game;
+    if (!game->local && !game->draw)
+        return luaL_error(L, "expected an input or drawing callback");
+    if (lua_gettop(L))
+        return luaL_error(L, "replica reader takes no arguments");
+    ReplicaEntry *entry = replica_lookup(&game->play->state.replica, reader->topic);
+    bool changed = !reader->initialized || reader->entry != entry;
+    if (changed) {
+        if (entry)
+            game_data_decode(L, replica_value(entry));
+        else
+            lua_pushnil(L);
+        lua_replace(L, lua_upvalueindex(3));
+        replica_hold(&reader->entry, entry);
+        reader->initialized = true;
+    }
+    lua_pushvalue(L, lua_upvalueindex(3));
+    lua_pushboolean(L, changed);
+    return 2;
+}
+
+static int replica_reader(lua_State *L) {
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    if (lua_gettop(L) != 1)
+        return luaL_error(L, "expected one replica topic");
+    MessageSpan topic = game_messages_topic(L, 1);
+    ReplicaReader *reader = lua_newuserdata(L, sizeof *reader);
+    *reader = (ReplicaReader){.game = game, .topic = topic};
+    if (luaL_newmetatable(L, "pixelfall.replica_reader")) {
+        lua_pushcfunction(L, release_reader);
+        lua_setfield(L, -2, "__gc");
+    }
+    lua_setmetatable(L, -2);
+    lua_pushvalue(L, 1);
+    lua_pushnil(L);
+    lua_pushcclosure(L, read_replica, 3);
     return 1;
 }
 
@@ -569,7 +633,7 @@ static int deliver(lua_State *L) {
         }
     }
     if (c->view) {
-        game_messages_deliver(L, a->refs[HOST_MESSAGE], a->handlers, 0, c->update->events);
+        game_messages_deliver(L, a->refs[HOST_MESSAGE], a->handlers, -1, c->update->events);
         if (a->refs[VIEW] != LUA_REFNIL) {
             lua_rawgeti(L, LUA_REGISTRYINDEX, a->refs[VIEW]);
             game_helpers_push_seed(L, c->tick);
@@ -580,7 +644,7 @@ static int deliver(lua_State *L) {
     const MessageQueue *inbox = map_worker_inbox(c->session->world.map);
     if (inbox)
         game_messages_deliver_map(L, a->refs[MAP_MESSAGE], (MessageSpan){inbox->data, inbox->size});
-    for (int slot = 1; slot < PLAYERS; ++slot) {
+    for (int slot = 0; slot < PLAYERS; ++slot) {
         const MessageQueue *requests = &a->state.incoming[slot];
         game_messages_deliver(L, a->refs[CLIENT_MESSAGE], a->handlers, slot,
                               (MessageSpan){requests->data, requests->size});
@@ -716,7 +780,7 @@ static bool dispatch(void *context, Session *s, World *const worlds[], int count
     const MessageQueue *inbox = map_worker_inbox(s->world.map);
     bool messages = a->refs[MAP_MESSAGE] != LUA_REFNIL && inbox && inbox->size;
     if (a->mask & (1u << CLIENT_MESSAGE))
-        for (int i = 1; i < PLAYERS; ++i)
+        for (int i = 0; i < PLAYERS; ++i)
             messages |= a->state.incoming[i].size != 0;
     // A restored checkpoint has already run startup.
     a->started |= frame->tick > 1;
@@ -764,7 +828,8 @@ const Replica *game_play_replica(const Game *game) {
 }
 
 bool game_play_pending(const Game *game) {
-    return game->play && game->play->state.outgoing[0].count;
+    return game->play && (game->role == GAME_HOST ? game->play->state.incoming[0].count
+                                                  : game->play->state.outgoing[0].count);
 }
 
 bool game_play_view(Game *game, const StreamView *view, int slot, unsigned members,
@@ -823,6 +888,7 @@ void game_play_register(lua_State *L, Game *game) {
                                          {"broadcast", broadcast},
                                          {"send_map", send_map},
                                          {"replica", replica},
+                                         {"replica_reader", replica_reader},
                                          {"spawn_material", material},
                                          {"cut", cut},
                                          {"apply_force", force},

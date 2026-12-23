@@ -1309,8 +1309,10 @@ view and explicit tick limits can end the session sooner.
 The acknowledgment path bounds submissions by the number of outstanding
 views and orders them relative to joins. Validate the entire batch before
 admitting it.
-Derive sender identity from the peer and seal requests in slot order, preserving
-the order within a slot. Disconnect clears pending input and output. A scripted
+Derive remote sender identity from the peer. Editable host input can stage
+one batch per tick in slot zero through the same Lua function. Record both kinds
+of requests and deliver them in ascending slot order, preserving the order
+within a slot. Disconnect clears pending input and output. A scripted
 spectator also gets a leave boundary before the host reports a reused slot.
 
 Host Lua stages events using the sealed membership, independent of networking.
@@ -1335,7 +1337,10 @@ digests use topic order independent of insertion order.
 
 The client stages the update against its previous view and installs it
 before callbacks, including startup. Input and drawing callbacks can read
-the installed state directly. The [loopback test](../tests/net/recovery.c)
+the installed state directly. A [local reader](../LUA.md#public-state) holds
+one immutable entry and its decoded Lua value. An identity check skips decoding
+on unchanged frames. Holding a reference prevents address reuse after updates.
+Ordinary reads still decode independent copies. The [loopback test](../tests/net/recovery.c)
 checks two clients, large values, private replies, skipped views, reuse and
 a final odd tick.
 
@@ -1759,6 +1764,41 @@ Joining clients skip this callback and receive generated pixels on demand.
 The main thread connects title changes to the local SDL window before calling
 [`game.on_window`](../LUA.md#window-callback). The game module also runs
 headlessly without SDL. Window titles stay outside the digest.
+
+The main and map worker Lua states each open the linked
+[luautf8 library](../LUA.md#utf-8-library) as `utf8`. This keeps native module
+search disabled and gives headless scripts the same Unicode tables as the
+viewer. Chat limits messages by byte count and truncates pasted text at
+grapheme boundaries.
+
+[Window input](../LUA.md#window-input) belongs to the main thread. SDL sends
+committed text and temporary IME composition separately. Lua owns field focus,
+selection and editing history. The viewer maps the logical input rectangle to
+window coordinates for the native input method. [Pango layouts](../src/game_text.c)
+use UTF-8 byte offsets for Lua string slicing and supply grapheme boundaries,
+hit tests and selection geometry. Lua owns the temporary array sized to each
+layout's style spans. Each layout retains its last caret, selection and
+composition underline. The viewer draws the ranges in batches without creating
+Lua tables. Each viewer indexes [Cairo text masks](../src/view_text.c) by
+layout and visible ink rectangle. The renderer clips ink to the logical
+viewport and active clip rectangle before allocating a color-modulated SDL
+texture. After presentation it drops textures unused in that frame. This
+keeps every visible label reusable and releases stale layouts as the view
+changes. Window shutdown releases the remaining textures. Font metrics,
+the clipboard and composition stay local. Chat submits the committed
+string, including formatting markers, through the recorded request
+path. The [chat formatter](../demos/chat/format.lua) converts paired markers to
+style ranges for each viewer. Pango shapes the whole message in one layout so
+wrapping and bidirectional ordering work across style boundaries. The renderer
+treats peer text as literal and applies only the validated style ranges.
+
+[Game fonts](../src/game_font.c) are local presentation assets. Each scalable
+family has a private Fontconfig configuration and Pango font map. The map
+keeps the checked game files open so FreeType can reopen them through Linux
+`/proc/self/fd` during lazy shaping. Pixel fonts use a PNG mask and Pango shape
+attributes for cell advances. A Cairo callback paints each cell with nearest
+sampling. Both paths use the same layout, selection and texture cache as
+installed fonts. Neither path changes the replicated world texture catalog.
 
 **Gameplay and views.** At the start of a host tick,
 [gameplay callbacks](../LUA.md#gameplay-callbacks) see the previous completed

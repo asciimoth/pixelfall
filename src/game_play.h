@@ -22,7 +22,7 @@ typedef struct {
 
 // Borrow the client baseline until the next view or shutdown.
 const Replica *game_play_replica(const Game *game);
-// True if local input has queued requests for the next view acknowledgment.
+// True if local input has queued requests for the next host tick or client view acknowledgment.
 bool game_play_pending(const Game *game);
 // Deliver one decoded client view. False on callback failure.
 bool game_play_view(Game *game, const StreamView *view, int slot, unsigned members,

@@ -4,6 +4,22 @@ local function rejects(fn, ...)
     assert(not pcall(fn, ...))
 end
 
+-- The linked library is ready at startup with native module lookup disabled.
+assert(package.cpath == "" and require("utf8") == utf8)
+local accent = "e" .. utf8.char(0x301)
+local text = "猫" .. accent .. "!"
+assert(utf8.len(text) == 4 and utf8.sub(text, 2, -2) == accent)
+assert(utf8.offset(text, 2) == 4 and utf8.codepoint(text, 4) == 0x65)
+assert(utf8.upper("café") == "CAFÉ")
+assert(utf8.normalize_nfc(text) == "猫é!")
+assert(utf8.isvalid("\0") and not game.valid_utf8("\0"))
+assert(not utf8.isvalid("a\255") and utf8.invalidoffset("a\255") == 2)
+local clusters = {}
+for first, last in utf8.grapheme_indices(text) do
+    clusters[#clusters + 1] = text:sub(first, last)
+end
+assert(#clusters == 3 and clusters[2] == accent)
+
 rejects(function() game.random = nil end)
 assert(game.clamp(-5, -1, 3) == -1 and game.clamp(7, 1, 2) == 2)
 assert(game.clamp(1.25, 0, 3) == 1.25)

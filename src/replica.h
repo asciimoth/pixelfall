@@ -6,10 +6,12 @@
 // One bounded view can carry every topic. Allocate storage only as values arrive.
 enum { REPLICA_BYTES = 24 * 1024 * 1024 };
 
+typedef struct ReplicaEntry ReplicaEntry;
+
 // Zero-initialize. A snapshot owns its sorted index and shares immutable
 // entries with pending writes and per-connection baselines on the main thread.
 typedef struct {
-    struct ReplicaEntry **items;
+    ReplicaEntry **items;
     size_t count, capacity, size;
 } Replica;
 
@@ -18,6 +20,12 @@ void replica_close(Replica *store);
 bool replica_copy(Replica *dst, const Replica *src);
 // Borrow until mutation. A missing topic returns an empty span.
 MessageSpan replica_get(const Replica *store, MessageSpan topic);
+// Borrow an immutable entry until mutation. NULL denotes a missing topic.
+// A held reference keeps the entry and its value alive across snapshot changes.
+ReplicaEntry *replica_lookup(const Replica *store, MessageSpan topic);
+MessageSpan replica_value(const ReplicaEntry *entry);
+// Replace a reference initialized to NULL. Pass NULL as entry to release it.
+void replica_hold(ReplicaEntry **held, ReplicaEntry *entry);
 // Copy an encoded value, or delete with an empty span. False leaves values intact.
 bool replica_set(Replica *store, MessageSpan topic, MessageSpan value);
 // Hash the canonical records in topic order.

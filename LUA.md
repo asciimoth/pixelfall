@@ -10,12 +10,13 @@ their local window settings. Pixelfall keeps the LuaJIT state until the session
 ends. Callbacks share globals, loaded modules and captured local variables with
 the startup script.
 
-Only run games you trust. Scripts have access to the LuaJIT standard libraries.
-In startup scripts and the role, world and window callbacks, relative paths in
-`io.open` and `dofile` start in the game directory. `require("settings")` looks
-for `settings.lua` and then `settings/init.lua` there. Pixelfall sets
-`package.path` to `./?.lua;./?/init.lua` and clears `package.cpath`. Paths
-passed to `--record` and `--replay` use the launch directory.
+Only run games you trust. Scripts have access to the LuaJIT standard libraries
+and the [UTF-8 library](#utf-8-library). In startup scripts and the role, world
+and window callbacks, relative paths in `io.open` and `dofile` start in the game
+directory. `require("settings")` looks for `settings.lua` and then
+`settings/init.lua` there. Pixelfall sets `package.path` to
+`./?.lua;./?/init.lua` and clears `package.cpath`. Paths passed to `--record`
+and `--replay` use the launch directory.
 
 **Replay requires exactly the same Lua code used to record the session.** This
 includes startup scripts, callbacks, the map generator and their modules. Keep
@@ -49,6 +50,18 @@ optional setting or assign `nil` to use its default.
   Invalid values and window update failures raise a Lua error at the assignment
   and leave the previous value intact. Headless processes store the setting
   without opening a window.
+- `game.text_input` enables SDL text events in the local window. Supply a
+  boolean or `nil` (default off). Set it during startup or in a
+  [local window callback](#window-input) as focus changes. Headless sessions
+  never deliver text events. Invalid assignments and runtime update failures
+  raise errors and preserve the previous setting. Failure to enable text input
+  when opening a window stops startup.
+- `game.ime_ui` tells the input method editor (IME) which elements the game can
+  display. Use `"native"` or `nil` for the default system UI, `"composition"`
+  for inline preedit text with system candidates, or `"all"` for game-drawn
+  composition and candidate lists. Platform support varies. Set this by the end
+  of `game.on_world` on hosts or `game.on_role` on clients. Late assignments and
+  invalid values raise errors.
 - `game.seed` sets the default seed for a new world. Supply a nonnegative
   integer below 2^53 or a decimal string from `"0"` through
   `"18446744073709551615"` for the full unsigned 64-bit range. The `--seed`
@@ -162,9 +175,10 @@ can omit every callback below. Assign a function or `nil`, even after startup.
 Other values raise a Lua error. Uncaught errors are logged and end the session.
 
 These callbacks run in the launch directory. Load game modules during startup.
-Keep UI state local. Use samples to carry decisions into the recorded frame.
-Reading local key state directly in `game.on_tick` can break replay. Queries and
-world commands that require gameplay callbacks are unavailable here.
+Keep UI state local. Use samples and [messages](#client-and-host-messages) to
+carry decisions into recorded ticks. Reading local key state directly in
+`game.on_tick` can break replay. Queries and world commands that require
+gameplay callbacks are unavailable here.
 
 For example, this entire game binds Escape and moves a yellow target with the
 mouse. A click pours water once. The target is private to this window.
@@ -206,8 +220,12 @@ During resize, events use the displayed crop until the new view arrives.
 `game.on_event(e)` handles window events in order, even in replay. Return `true`
 to request exit, or `false` or `nil` to keep playing. Any other result raises an
 error. The engine still exits on a system shutdown request. Each event carries
-the geometry above, modifier flags `shift`, `ctrl`, `alt`, `gui` and a string
-`kind`.
+the geometry above, modifier flags `shift`, `ctrl`, `alt`, `gui`, `caps_lock`,
+`num_lock` and a string `kind`. Events and draw frames also supply the local
+keyboard focus flag `focused` and `time_ms`, elapsed milliseconds since SDL
+initialization. Use this clock for local effects such as caret blinking. Read
+event-specific fields only for the kinds listed below. Other kinds omit those
+fields, so reading them returns `nil`.
 
 - `"refresh"` runs before the first poll and after each presentation so Lua can
   update a stationary pointer after camera motion. It also runs when the slot,
@@ -215,6 +233,20 @@ the geometry above, modifier flags `shift`, `ctrl`, `alt`, `gui` and a string
 - `"key_down"` and `"key_up"` supply the physical SDL scancode name `key` (such
   as `"A"` or `"Escape"`), numeric scancode `code`, layout-dependent key name
   `symbol` and boolean `repeated`.
+- `"text"` supplies the committed UTF-8 string `text` when `game.text_input` is
+  enabled. It can contain more than one character. Keep handling editing keys
+  such as Backspace in `"key_down"`.
+- `"text_editing"` supplies the current uncommitted UTF-8 string `text` and
+  SDL's selection `start` and `length` within that string. These are zero-based
+  character positions and counts, with −1 for unavailable values. Replace the
+  previous composition on every update, including empty strings. Insert only
+  committed `"text"` events into the field.
+- `"text_candidates"` supplies the IME's `candidates` string array, `selected`
+  (one-based index or 0 for none) and `horizontal` flag. An empty list clears
+  the candidates. Both editing events require text input. See `game.ime_ui`
+  under [settings](#settings).
+- `"clipboard"` signals a system clipboard change. `"keymap"` signals a keyboard
+  layout change.
 - `"motion"` supplies relative motion `dx`, `dy`. `"button_down"` and
   `"button_up"` supply `button` (1 left, 2 middle, 3 right) and `clicks`.
   `"wheel"` supplies scroll deltas `dx`, `dy`, with positive Y for up.
@@ -222,8 +254,208 @@ the geometry above, modifier flags `shift`, `ctrl`, `alt`, `gui` and a string
   pointer and keyboard focus changes. Clear held keys on blur.
 - `"shutdown"` gives Lua a chance to finish a stroke before a window close or
   interrupt. On normal exit, including a `true` return from an event, the engine
-  allows up to 2.5 seconds for queued presses and client input messages to reach
-  the host. Another exit request skips the wait.
+  allows up to 2.5 seconds for the host to process queued presses and input
+  messages. Another exit request skips the wait.
+
+### Window input
+
+The local SDL window populates `game.window` before `game.on_window`. Use its
+functions from that callback, `game.on_event`, windowed `game.on_sample`
+(`s.window` is true), `game.on_preview` and `game.on_draw` on the host or
+client. Headless games have an empty table. Window functions use dot syntax.
+They return no values unless specified. Invalid arguments, a call outside these
+callbacks or a failed SDL operation raise Lua errors. For optional integrations
+such as a clipboard or mouse capture, use `pcall` to handle failures.
+
+- Assign `game.text_input = true` when a field takes keyboard focus. Assign
+  `false` when leaving text entry. The local window starts and stops text events
+  immediately. Reassigning the current state preserves composition. Changing
+  this setting can bring up the system keyboard.
+- `game.window.text_area(x, y, width, height, cursor)` positions the input
+  method near a field or the active line of a multiline editor. Supply logical
+  integer coordinates from −32,768 to 32,767, sizes from 1 to 32,767, and the
+  horizontal caret offset from the left edge in pixels from 0 through `width`.
+  Pixelfall converts to window coordinates and reapplies the area on resize.
+  Call `game.window.text_area()` to clear it.
+- `game.window.clear_composition()` asks SDL to cancel the current composition.
+  Clear the field's temporary text when cancelling or changing focus.
+- `game.window.clipboard()` returns the system clipboard text as a UTF-8 string,
+  empty when no text is available. `game.window.clipboard(text)` replaces it
+  with a NUL-free UTF-8 string. `game.window.has_clipboard_text()` reports
+  whether nonempty text is available. Read it in response to a paste action.
+- `game.window.key_down(name)` and `game.window.mouse_down(button)` return
+  booleans for the latest polled keyboard and mouse state. Use an SDL scancode
+  name such as `"Left Shift"` or a button from 1 through 32. They return false
+  without the corresponding window focus. Use the individual key and button
+  events to preserve press order within a poll.
+- `game.window.capture_mouse(enabled)` requests or releases pointer capture.
+  Pass a boolean. SDL normally captures a drag while a button is held. End any
+  drag on blur.
+- `game.window.cursor(shape)` selects a system cursor. Use `"default"`,
+  `"text"`, `"pointer"`, `"wait"`, `"crosshair"`, `"progress"`, `"move"`,
+  `"not_allowed"` or a resize name. The resize names use a direction (`n`, `s`,
+  `e`, `w`, `ne`, `nw`, `se`, `sw`, `ns`, `ew`, `nwse` or `nesw`) followed by
+  `_resize`, for example `"ew_resize"`. Use `ui.pointer` for visibility.
+
+### Unicode text and fields
+
+Use [`utf8`](#utf-8-library) for text operations independent of the display.
+`game.valid_utf8(text)` returns true for a well-formed UTF-8 string without
+embedded NUL, including the empty string. It raises an error for non-strings. It
+works in the main Lua state, including on a headless host. Validate incoming
+peer text before publishing it for display.
+
+`game.layout(text [, size [, width [, font [, spans]]]])` returns an immutable
+handle for measuring, editing and drawing a UTF-8 string. Create and use layouts
+in the same local callbacks as [window input](#window-input). Font availability
+and shaping depend on the local machine. Keep the handle while its contents and
+style are current. Lua collects unused handles.
+
+- Supply NUL-free UTF-8 text. Pass a nonempty installed font family name
+  (default `"sans"`) or a [game font](#game-fonts) handle. Size defaults to 14
+  logical pixels for scalable fonts and one cell height for pixel fonts.
+- A width wraps at words or individual graphemes for long words. Omit it or pass
+  `nil` to wrap only at explicit line breaks. Size and width are positive
+  integers in logical pixels. Pango stores coordinates in signed 32-bit units of
+  1/1024 pixel. Keep the resulting layout dimensions within 2,097,151 pixels per
+  axis. Split larger documents into separate layouts.
+- Omit `spans` or pass `nil` for plain text. To decorate ranges, pass an array
+  of tables with consecutive indices starting at 1. Each table needs a `style`
+  of `"bold"`, `"italic"`, `"underline"` or `"strike"`. Its optional `first` and
+  `last` offsets default to 0 and `#text`. Include `first` and exclude `last`.
+  Ranges must be nonempty and can overlap to combine styles. The layout applies
+  styles before measuring and wrapping. Text is always literal. The
+  [chat demo](demos/chat/format.lua) parses its own markers in Lua.
+- Spans and layout methods take zero-based byte offsets from 0 to `#text`. Each
+  must be at a UTF-8 code point boundary. The selected substring between two
+  offsets is `text:sub(first + 1, last)`. Invalid inputs and calls outside the
+  local callbacks raise Lua errors.
+
+For example, make the entire label bold and underline just the player name.
+
+```lua
+local prefix = "Welcome, "
+local label = game.layout(prefix .. "Zoë", 14, nil, nil, {
+    {style = "bold"},
+    {style = "underline", first = #prefix},
+})
+ui.label(16, 16, label, 0xffffff)
+```
+
+Use colon syntax on a layout. Geometry is in logical pixels relative to its
+upper left.
+
+- `layout:size()` returns width and height.
+- `layout:caret(offset)` returns the strong caret's X, Y and height.
+- `layout:hit(x, y)` returns the nearest insertion offset and a boolean
+  indicating whether the point was inside the layout. Round pointer positions to
+  integers between −2,097,152 and 2,097,151 before calling.
+- `layout:move(offset, direction)` returns a new byte offset. Use `"previous"`
+  and `"next"` for logical grapheme boundaries, `"left"` and `"right"` for
+  visual movement, or `"word_start"` and `"word_end"` for the preceding word
+  start and following word end. Movement stops at the text boundaries.
+- `layout:selection(first, last)` returns an array of rectangles with `x`, `y`,
+  `width` and `height` for the range ending just before `last`. Pass the smaller
+  offset first. An empty selection returns an empty array. Wrapped or
+  bidirectional text can have several rectangles. For drawing, use
+  `ui.highlight` to reuse the geometry directly in C.
+- Draw the layout with `ui.label(x, y, layout, color)` in `game.on_draw`. Label
+  origins use the same coordinate range as `layout:hit`. The renderer rasterizes
+  only the ink inside the window and the current `ui.clip`. It reuses that
+  texture across consecutive frames for the same layout and visible region, even
+  when the color changes. Layout and shaping still process the full text. Load
+  fonts once and rebuild layouts when the text, style or wrapping changes.
+
+#### Game fonts
+
+Load fonts once in `game.on_window` and reuse them in
+[local window callbacks](#window-input) on the host or client. Both constructors
+return a font handle for the fourth argument of `game.layout`. Paths are
+NUL-free UTF-8, relative to the game directory. They must name regular files
+without symlinks or `..` components. Ship the files with each copy of the game.
+The network doesn't transfer fonts. Invalid arguments, unreadable or malformed
+files and calls outside local window callbacks raise Lua errors. Lua collects
+unused font handles. Existing layouts keep their resources alive.
+
+`game.font(path [, ...])` loads TrueType or OpenType files into a private
+family. Supply matching faces together so style spans can select the bold and
+italic designs. Pango chooses the closest face and uses installed fonts for
+missing characters. Leave font files in place while playing.
+
+```lua
+local title
+function game.on_window()
+    local face = game.font("fonts/Regular.ttf", "fonts/Bold.ttf")
+    title = game.layout("Level 3", 24, nil, face, {{style = "bold", first = 6}})
+end
+
+function game.on_draw(f, ui)
+    ui.label(16, 12, title, 0xffffff)
+end
+```
+
+`game.pixel_font(path, glyphs, cell_width, cell_height)` reads a PNG grid of
+fixed-size cells. Use positive integer dimensions in source pixels. The image
+must contain whole cells with no gaps between them. Include any desired spacing
+inside each cell.
+
+- List distinct UTF-8 code points in `glyphs`, left to right, then top to
+  bottom. Supply at least one character, omit controls and leave any unused
+  cells at the end. A missing character uses the `?` cell if present or a blank
+  cell. Unmapped whitespace stays blank. Line breaks start new rows.
+- A transparent PNG uses alpha as the mask. A fully opaque PNG uses brightness
+  (white ink on black). The color passed to `ui.label` tints the mask.
+- Omit size or pass `nil` for native pixels. Use a positive integer multiple of
+  the cell height for nearest-neighbor enlargement. For example, size 16 doubles
+  a 6 × 8 cell to 12 × 16. Layouts support wrapping, hit testing, selection,
+  underline and strike. Bold and italic do not redraw pixel glyphs. Use scalable
+  fonts for scripts that need joining or combining marks.
+
+The [chat header](demos/chat/init.lua) pairs a
+[symbol font](demos/chat/symbols.ttf) with a
+[10-column atlas](demos/chat/caps.png). Its title uses these cells.
+
+```lua
+local chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789?!.:"
+local caps = game.pixel_font("caps.png", chars, 6, 8)
+local heading = game.layout("ROOM CHAT", 16, nil, caps)
+```
+
+#### Editing fields
+
+The [chat field](demos/chat/field.lua) is a reusable single-line Lua editor.
+Copy it into your game directory. This example lets each player edit a local
+name. `Field.new` takes a byte limit and placeholder. Its optional third
+argument is a function `shape(text, size)` returning a layout for the same text
+with its original byte offsets. It also shapes the placeholder. For a custom
+font, pass `function(s, size) return game.layout(s, size, nil, face) end`. Chat
+uses it to preview formatting while editing. A click inside the bounds focuses
+the field and a click outside releases it. `field:event(e)` returns `"submit"`
+on Enter, `"truncated"` if some typed or pasted text exceeds the byte limit, and
+`nil` otherwise. It inserts only whole graphemes that fit. If none fit, the
+selection stays intact. The field keeps its own caret, selection, undo history
+and scroll position.
+
+```lua
+game.name = "Name entry"
+game.ime_ui = "composition"
+local name = require("field").new(64, "Player name")
+name:bounds(16, 16, 240, 32)
+
+function game.on_window()
+    name:focus(true)
+end
+
+function game.on_event(e)
+    if name:event(e) == "submit" then
+        game.title = name.text ~= "" and name.text or game.name
+    end
+end
+
+function game.on_draw(f, ui)
+    name:draw(f, ui, true)
+end
+```
 
 ### Sampling player controls
 
@@ -251,10 +483,10 @@ slot 0.
   current movement during retries. Multiple presses keep their order. An invalid
   sample, a full queue (32 presses) or a call outside these callbacks raises an
   error.
-- On a joining client, call
-  [`game.send_host(topic, value)`](#client-and-host-messages) directly in an
-  editable `game.on_event` or `game.on_sample` callback for a custom action. The
-  engine queues it for the next confirmed view.
+- Call [`game.send_host(topic, value)`](#client-and-host-messages) in an
+  editable `game.on_event` or `game.on_sample` callback for a custom action. A
+  client queues it for the next confirmed view. A host with a message handler
+  queues it for the next tick.
 
 ### Camera
 
@@ -353,17 +585,24 @@ Try the [sketchpad](demos/drawing/init.lua) for local shapes and clipping, the
 [HUD](demos/hud/init.lua) for interactive controls, and the
 [preview tools](demos/previews/init.lua) for effects on world pixels.
 
-Call these functions with dot syntax during the corresponding callback.
-Coordinates are integers from −32,768 to 32,767, sizes from 0 to 32,767 and
-colors from 0 to `0xffffff` in RGB order. Functions return nothing unless
-specified. Invalid arguments and calls outside the corresponding drawing phase
-raise errors. A saved function cannot access an expired frame.
+Call these functions with dot syntax during the corresponding callback. Unless
+specified, coordinates are integers from −32,768 to 32,767, sizes from 0 to
+32,767 and colors from 0 to `0xffffff` in RGB order. Functions return nothing
+unless specified. Invalid arguments and calls outside the corresponding drawing
+phase raise errors. A saved function cannot access an expired frame.
 
 - `ui.rect(x, y, width, height, color [, outline])` fills a rectangle. Set
   `outline` to true for just its border.
 - `ui.line(x1, y1, x2, y2, color)` and `ui.point(x, y, color)` draw a line or
   pixel. `ui.text(x, y, text, color)` uses SDL's 8 × 8 debug font. Text must be
-  a string without embedded NUL.
+  a string without embedded NUL. Use `ui.label(x, y, layout, color)` for
+  [Unicode text](#unicode-text-and-fields).
+- `ui.highlight(x, y, layout, first, last, color [, underline])` fills the
+  selection behind a label. Call it before `ui.label` with the same origin and
+  layout. For a one-pixel underline, pass `true` and call it after the label.
+  The current clip applies. Use the same byte offsets as `layout:selection`. An
+  empty range draws nothing. Reversed or invalid ranges raise an error. Each
+  layout caches its latest fill and underline separately.
 - `ui.ring(x, y, radius, color)` draws a one-pixel circular outline centered at
   `x, y` in native batches. The integer radius ranges from 0 (one point) through
   32,767. The current clip applies.
@@ -441,6 +680,59 @@ iteration order. It expands tables up to eight levels deep, marks cycles with
 `<cycle>` and uses `...` for deeper tables. Functions, threads, userdata and
 LuaJIT cdata appear as type names such as `<function>`. Messages over 4,095
 bytes end with `...` at a UTF-8 character boundary.
+
+## UTF-8 library
+
+The global `utf8` table is available at startup and in callbacks on hosts,
+clients and map workers, including headless games and replays. Pixelfall links
+[luautf8 0.2.1](https://github.com/starwing/luautf8/blob/0.2.1/README.md#usage)
+for LuaJIT. Use it directly without installing a module. The linked manual
+describes optional arguments and error cases for all functions.
+
+Lua strings still contain bytes. `#s` counts bytes, `utf8.len(s)` counts code
+points and `utf8.grapheme_indices(s)` groups code points into graphemes such as
+a letter with combining marks or a joined emoji. Library indices are one-based
+with inclusive ends. [Layout offsets](#unicode-text-and-fields) count bytes from
+zero.
+
+```lua
+local s = "e" .. utf8.char(0x301) .. "猫"
+assert(#s == 6 and utf8.len(s) == 3)
+assert(utf8.normalize_nfc(s) == "é猫")
+local clusters = {}
+for first, last in utf8.grapheme_indices(s) do
+    clusters[#clusters + 1] = s:sub(first, last)
+    -- The equivalent layout selection is layout:selection(first - 1, last).
+end
+assert(#clusters == 2)
+```
+
+- `utf8.isvalid(s)` checks encoding and allows NUL. Use `game.valid_utf8(s)` for
+  display text in the main state. `utf8.invalidoffset(s)` returns the first
+  invalid byte position or `nil`. `utf8.clean(s [, replacement])` returns
+  repaired text and a boolean indicating whether the original was valid.
+  Validate untrusted strings first. Other operations can raise Lua errors on
+  malformed text, invalid arguments or out-of-range positions.
+- `utf8.sub(s, first [, last])`, `insert`, `remove` and `byte` use code point
+  positions. Negative positions count from the end. `byte` returns numeric code
+  points. `utf8.char(...)` builds a string from code points. `reverse` reverses
+  text and `escape` expands Unicode escapes.
+- `utf8.codes(s)` iterates byte positions and code points.
+  `utf8.codepoint(s, i)` reads a code point at byte position `i`.
+  `utf8.offset(s, n)` returns the byte positions of the nth code point or `nil`
+  past the end. The position just after the final code point is `#s + 1`. See
+  also `charpos` and `next`.
+- `utf8.find`, `match`, `gmatch` and `gsub` work like Lua string patterns with
+  Unicode character classes. For example, `utf8.match(s, "^%s*(.-)%s*$")` trims
+  Unicode whitespace. `utf8.charpattern` is a byte pattern for one UTF-8
+  sequence in valid text.
+- `utf8.upper`, `lower`, `title` and `fold` map case. `ncasecmp(a, b)` compares
+  ignoring case and returns −1, 0 or 1. `utf8.isnfc(s)` checks normalization.
+  `utf8.normalize_nfc(s)` returns NFC text and whether it was already
+  normalized.
+- `utf8.width`, `widthindex` and `widthlimit` work in terminal columns. Use
+  `game.layout` for pixel measurements. `utf8.version` gives the library
+  version.
 
 ## Data serialization
 
@@ -779,8 +1071,9 @@ The following callbacks run in order, including in headless processes.
    consecutive views, which may skip short connections. Losing sight of a
    character or receiving no movement samples leaves membership unchanged.
 1. The host delivers [map messages](#map-worker-messages), then
-   [client messages](#client-and-host-messages) in ascending sender slot order.
-   The client delivers host messages. Each source preserves send order.
+   [input requests](#client-and-host-messages) in ascending sender slot order,
+   starting with local requests from slot zero. The client delivers host
+   messages. Each source preserves send order.
 1. On the host, `game.on_prop(instance, event, fragments)` delivers the previous
    tick's scripted prop events in simulation order. The event is `"fractured"`
    or `"exploded"`. The count gives the number of surviving fragments. The
@@ -832,8 +1125,8 @@ ignored. See the [team color example](#public-state).
 
 The connection supplies the sender slot. Validate the topic, payload and the
 player's permissions on the host before acting. A target must be a current
-remote lobby member (1 through 4), including spectators. Slot zero runs the host
-script directly. Broadcasting to an empty lobby succeeds.
+remote lobby member (1 through 4), including spectators. Slot zero represents
+the host’s local player. Broadcasting to an empty lobby succeeds.
 
 Joining clients can also call `game.send_host` directly from `game.on_event` and
 `game.on_sample` when `editable` is true. For example, request a team view on a
@@ -853,8 +1146,15 @@ view acknowledgment, even if the game has no `game.on_view` callback. Requests
 from input arrive first, followed by requests made during that view's gameplay
 callbacks. Both share the same per-view limits. A stalled connection can fill
 the batch. Invalid messages and overflow raise errors at the call that failed
-and leave earlier messages queued. Host input, read-only input and drawing
-callbacks cannot call `game.send_host`.
+and leave earlier messages queued. Read-only input and drawing callbacks cannot
+call `game.send_host`.
+
+An editable host can use the same function in `game.on_event` and
+`game.on_sample` if the game registers a host message handler. The host queues
+the request for the next tick with sender slot zero. The host records this batch
+with the remote requests and delivers it before them. The host-local batch has
+the same limits as one client batch. Try the [chat demo](demos/chat/init.lua)
+for a room transcript shared through [public state](#public-state).
 
 The host handles requests at the next tick after receipt. The client handles
 replies with the next delivered view, before `game.on_view`, so local UI and
@@ -867,7 +1167,7 @@ and the receiver to keep advancing. Disconnecting clears unprocessed requests
 and undelivered events for that connection. A reused slot can belong to another
 player. For delayed replies, track the connection in your script and invalidate
 pending requests on leave. Host callbacks run again on replay with the recorded
-client requests.
+requests.
 
 Each destination allows 32 messages and 8,192 encoded bytes per host tick or
 client view. Count three extra bytes per event plus its topic and encoded
@@ -897,6 +1197,31 @@ message and replica topics have the same name.
   table back to its topic.
 - `game.replica(topic, nil)` deletes the topic. Use `game.null` for a stored
   null. Both writes and deletions return nothing.
+
+For UI that reads the same topic each frame, call `game.replica_reader(topic)`
+once to create a local reader. Call the returned function without arguments in
+`on_event`, `on_sample`, `on_characters`, `on_preview` or `on_draw`. It returns
+the value (or `nil` if absent) and a boolean. The boolean is true on the first
+call and whenever the underlying record changes, including deletion. Receiving a
+full snapshot can also refresh an identical value. Invalid topics, unexpected
+arguments and reads outside these callbacks raise errors.
+
+```lua
+local read_score = game.replica_reader("score")
+local label
+
+function game.on_draw(f, ui)
+    local score, changed = read_score()
+    if changed then label = game.layout("Score " .. (score or 0)) end
+    ui.label(16, 16, label, 0xffffff)
+end
+```
+
+An unchanged read skips decoding and returns the same Lua object. Treat it as
+read-only. Local edits persist in that reader until it refreshes and never
+affect other readers or the public store. Use `game.replica(topic)` for an
+independent copy. Each reader keeps its latest encoded record and decoded value
+alive until it refreshes or Lua collects the reader.
 
 A topic can use the available space in the **24 MiB** public store. Count five
 header bytes per topic plus the name and encoded value. The
@@ -1452,7 +1777,7 @@ checkpoint. For example, [Grove](demos/grove/init.lua) stores the instance ID of
 a temporary tree. Checkpoints carry these bytes, the public replica, lobby
 membership, active zones, the zone and timer ID sequences and pending prop
 events. Restore resumes after startup. It discards the previous tick's outgoing
-events. Live timers, queued client requests and pending map messages prevent
+events. Live timers, queued input requests and pending map messages prevent
 checkpoint capture and restore. Recreate private Lua objects from your own data
 as needed. The VM, arbitrary globals and Lua handles have process-local
 lifetimes. Recordings check the checkpointed script state, messages and live
@@ -1540,9 +1865,9 @@ uncaught errors during setup abort worker startup. See the
 [demo generator](demos/default/map/terrain.lua) and
 [Grove](demos/grove/terrain.lua).
 
-The worker provides basic Lua, string, table, math and bit operations,
-[data serialization](#data-serialization) and the
-[math and image helpers](#math-and-image-helpers). The worker also provides
+The worker provides basic Lua, string, table, math and bit operations, the
+[UTF-8 library](#utf-8-library), [data serialization](#data-serialization) and
+the [math and image helpers](#math-and-image-helpers). The worker also provides
 `game.seed_mod(seed, divisor [, shift])` for exact integer draws. It returns the
 remainder after shifting an unsigned seed right by 0 to 63 bits and dividing by
 a positive signed 32-bit integer. The shift defaults to zero. Invalid arguments
