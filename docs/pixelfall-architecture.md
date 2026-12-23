@@ -699,7 +699,9 @@ generates grain, sky and explosion frames in `game.on_world`.
 directory without following symbolic links. Each read owns its RGBA scratch
 in Lua and compacts it to palette indices in place. Standalone reads use
 byte grid dimensions so a game can crop a sprite sheet. Loading directly
-into an image checks the 16-bit dimensions and texel offsets before decoding.
+into an image checks the 16-bit dimensions before decoding. Private and
+map images use native-sized offsets. Shared images also require every
+offset to fit the low 16 bits of a `Texel`.
 Automatic 16-bit IDs identify immutable shared images on the wire.
 The host binds backdrop tiles, avatar, spray stencil and animation frames
 explicitly. The host publishes the presentation parameters and compiled
@@ -708,7 +710,9 @@ use the same pivot, dimensions, layer policy and mask for the selected ID.
 Only host physics has access to the complete definition.
 Startup removal reserves the image ID for the session. Placements, roles and
 shared images freeze before generation. Binding a prop with a private preview
-mask publishes a shared copy during setup. Other private images use
+mask publishes a shared copy during setup. If the source exceeds the
+catalog pixel range, sample the mask at prop dimensions and retain the
+original source for any tiled art. Other private images use
 [reusable IDs within a view](#texture-delivery) or inline ink.
 
 The catalog uses direct ID lookup for drawing and a hash table of names
@@ -1021,6 +1025,8 @@ both masks cover the same liquid pool. A full cavity retains the drop for
 retry. New drops wait until the next tick. The per-tick ledger separates
 additions, removals, conversions, ejections, landings and spill searches.
 Movement and timer decrements are neutral. Masks hold up to 2,048 cells.
+Checkpoints and placement manifests encode each extent in one byte,
+so a prop can span up to 255 cells on either axis.
 The prototype allows 16,384 airborne particles and 4,096 contact candidates
 per piece. Exceeding these limits stops the session before publication.
 

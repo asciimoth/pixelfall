@@ -19,7 +19,7 @@ enum {
     MAX_SPEED = 80,
     HIT_SPEED = 12, // m/s, roughly a 48-cell drop under gravity
     SUBSTEPS = 4,
-    PIXELS = 2048,
+    PIXELS = PROP_MAX_PIXELS,
     LEAK_LIMIT = 3,
     LEAK_INTERVAL = 6,
     CLEANUP_MAX_PIXELS = 3,
@@ -1407,10 +1407,10 @@ static void sample_image(uint8_t *dst, const Texture *image, int width, int heig
     }
     uint16_t column[PROP_MAX_WIDTH];
     for (int x = 0; x < width; ++x)
-        column[x] = tile ? x % image->width : texture_offset(image->width, 1, x, 0, width, 1);
+        column[x] = tile ? x % image->width : texture_coordinate(image->width, x, width);
     for (int y = 0; y < height; ++y) {
-        int row = tile ? y % image->height : texture_offset(1, image->height, 0, y, 1, height);
-        const uint8_t *src = image->pixels + row * image->width;
+        int row = tile ? y % image->height : texture_coordinate(image->height, y, height);
+        const uint8_t *src = image->pixels + (size_t)row * image->width;
         for (int x = 0; x < width; ++x)
             *dst++ = src[column[x]];
     }
@@ -2858,8 +2858,9 @@ typedef struct {
 // A one-row change in draft raises the free surface much farther in a
 // narrow tank. Estimate the available width beside the waterline.
 static int clearance(const World *w, int x, int y, int step) {
+    enum { WATERLINE_RANGE = 128 };
     int n = 0;
-    for (; n < PROP_MAX_WIDTH; ++n) {
+    for (; n < WATERLINE_RANGE; ++n) {
         uint8_t c = support_at(w, x + n * step, y);
         if (c == ROCK || c == WOOD)
             break;

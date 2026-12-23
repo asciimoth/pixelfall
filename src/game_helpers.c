@@ -441,7 +441,7 @@ static int texture_rows(lua_State *L) {
 static int read_texture(lua_State *L) {
     Game *game = current_game(L);
     Size size;
-    const uint8_t *pixels = game_image_read(L, game, 1, false, &size.width, &size.height);
+    const uint8_t *pixels = game_image_read(L, game, 1, IMAGE_GRID, &size.width, &size.height);
     return push_image(L, pixels, size);
 }
 
@@ -462,7 +462,7 @@ static int add_image(lua_State *L, bool from_file) {
     Size size;
     const uint8_t *pixels;
     if (from_file) {
-        pixels = game_image_read(L, game, 2, true, &size.width, &size.height);
+        pixels = game_image_read(L, game, 2, IMAGE_SHARED, &size.width, &size.height);
     } else {
         size = dimensions(L, 3);
         luaL_argcheck(L,

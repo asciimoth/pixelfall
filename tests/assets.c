@@ -60,6 +60,26 @@ static void bootstrap(Game *game) {
     run(game, "assert(not pcall(game.texture_add,'late','C',1,1))");
 }
 
+static void large_mask(void) {
+    Game game = {0};
+    assert(game_load("tests/assets", GAME_HOST, &game));
+    // The scaled mask samples a row beyond the shared offset range.
+    // The tiled skin uses the original top left even after handle release.
+    run(&game, "local pixels = 'C' .. ('\\0'):rep(257*481-2) .. 'J' .. ('g'):rep(257*32)\n"
+               "assert(not pcall(game.image,pixels,257,513,'large',true))\n"
+               "assert(not pcall(game.image,pixels,257,512,'large'))\n"
+               "local a=game.image(pixels,257,513,'large')\n"
+               "assert(a:pixels()==pixels)\n"
+               "local p=game.prop{width=255,height=8,image=a,mask=a,sample='tile'}\n"
+               "game.bind_placement(65,p)\n"
+               "assert(game.unpublish('large')) a:release() p:release()");
+    const PropDef *def = prop_placement(game.textures, 65);
+    assert(def && def->mask->id && def->mask->width == 255 && def->mask->height == 8);
+    assert(!def->image->id && def->image->pixels[0] == 'C');
+    assert(def->mask->pixels[255 * 8 - 1] == 'J' && !def->mask->pixels[0]);
+    game_close(&game);
+}
+
 static void layout(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
@@ -238,6 +258,7 @@ static void checkpoint(void) {
 }
 
 int main(void) {
+    large_mask();
     layout();
     checkpoint();
     callbacks();

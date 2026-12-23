@@ -62,8 +62,8 @@ static int decode(lua_State *L) {
     return 1;
 }
 
-const uint8_t *game_image_read(lua_State *L, const Game *game, int index, bool texture, int *width,
-                               int *height) {
+const uint8_t *game_image_read(lua_State *L, const Game *game, int index, ImageTarget target,
+                               int *width, int *height) {
     size_t length;
     luaL_checktype(L, index, LUA_TSTRING);
     const char *path = lua_tolstring(L, index, &length);
@@ -77,10 +77,10 @@ const uint8_t *game_image_read(lua_State *L, const Game *game, int index, bool t
     int status = 0;
     if (!png_image_begin_read_from_stdio(&png, file))
         error = "invalid PNG";
-    else if (!png.width || !png.height || png.height > INT_MAX / png.width ||
-             png.height > SIZE_MAX / 4 / png.width ||
-             (texture && (png.width > UINT16_MAX || png.height > UINT16_MAX ||
-                          png.height > TEXTURE_PIXELS / png.width)))
+    else if (!png.width || !png.height || png.height > SIZE_MAX / 4 / png.width ||
+             (target == IMAGE_GRID && png.height > INT_MAX / png.width) ||
+             (target != IMAGE_GRID && (png.width > UINT16_MAX || png.height > UINT16_MAX)) ||
+             (target == IMAGE_SHARED && png.height > TEXTURE_PIXELS / png.width))
         error = "invalid image dimensions";
     else {
         *width = png.width;

@@ -206,7 +206,8 @@ static int image_load(lua_State *L) {
     Game *game = host(L);
     lua_settop(L, 3); // Keep optional name and sharing flag below the PNG scratch.
     int width, height;
-    const uint8_t *pixels = game_image_read(L, game, 1, true, &width, &height);
+    ImageTarget target = lua_toboolean(L, 3) ? IMAGE_SHARED : IMAGE_PRIVATE;
+    const uint8_t *pixels = game_image_read(L, game, 1, target, &width, &height);
     return push_image(L, pixels, (size_t)width * height, width, height, 2);
 }
 
@@ -516,13 +517,25 @@ static int bind_placement(lua_State *L) {
     def.allow_background = allow_background;
     TextureId added = 0;
     if (def.mask && !def.mask->id) {
+        const uint8_t *pixels = def.mask->pixels;
+        int width = def.mask->width, height = def.mask->height;
+        uint8_t scaled[PROP_MAX_PIXELS];
+        if ((size_t)width * height > TEXTURE_PIXELS) {
+            // Only the sampled footprint has to fit in a shared preview.
+            // Keep the original image for art, which may use tiled sampling.
+            width = def.width;
+            height = def.height;
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                    scaled[y * width + x] = texture_sample(def.mask, x, y, width, height);
+            pixels = scaled;
+        }
         char name[TEXTURE_NAME + 1];
         snprintf(name, sizeof name, "preview-%d", id);
         added = texture_next_id(c);
-        if (!texture_register(c, added, name, def.mask->width, def.mask->height, def.mask->pixels,
-                              (size_t)def.mask->width * def.mask->height))
+        if (!texture_register(c, added, name, width, height, pixels, (size_t)width * height))
             return luaL_error(L, "cannot publish preview mask");
-        if (def.image == def.mask)
+        if (def.image == def.mask && pixels == def.mask->pixels)
             def.image = texture_get(c, added);
         def.mask = texture_get(c, added);
     }

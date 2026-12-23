@@ -3,9 +3,9 @@
 
 #include "texture.h"
 
-// Sampling uses a fixed column array. Checkpoints and placement manifests
-// store the height in one byte.
-enum { PROP_MAX_WIDTH = 128, PROP_MAX_HEIGHT = UINT8_MAX };
+// Checkpoints and placement manifests store each dimension in one byte.
+// Mask processing uses a fixed number of cells per piece.
+enum { PROP_MAX_WIDTH = UINT8_MAX, PROP_MAX_HEIGHT = UINT8_MAX, PROP_MAX_PIXELS = 2048 };
 
 // Immutable, validated at publication. Dimensions and pivot are in simulation
 // cells. The owner holds both source images through the last placement call.

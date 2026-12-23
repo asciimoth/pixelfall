@@ -1011,9 +1011,8 @@ positive integer dimensions with a product that fits a signed 32-bit index. The
 resulting string must fit in Lua. The input string must contain exactly
 `width * height` bytes. Both transforms preserve arbitrary byte values, so they
 also work on masks and noise. They return pixel strings only.
-[Image handles](#managing-texture-lifetimes) and
-[catalog entries](#texture-catalog) require dimensions up to 65,535 and at most
-65,536 pixels per image.
+[Image handles](#managing-texture-lifetimes) store each dimension in 16 bits.
+[Shared catalog entries](#texture-catalog) also store pixel offsets in 16 bits.
 
 - `game.texture_resize(pixels, width, height, new_width, new_height)` returns an
   image of the new dimensions using the engine's nearest-neighbor sampling at
@@ -1052,7 +1051,8 @@ files, generated images, placements and map exports.
   into a new image and returns a handle. Supply exactly one byte per cell in
   row-major order, either zero or a
   [paint color](#byte-arrays-and-indexed-textures). Each dimension is 1 to
-  65,535 and the image holds up to 65,536 pixels.
+  65,535. A private image can use the full rectangle if the pixel data fits in
+  Lua and memory is available. Shared images hold up to 65,536 pixels.
 - `game.image_load(path [, name [, shared]])` creates a handle from a PNG with
   the same path and decoding rules as `game.texture_read`. The dimensions must
   fit `game.image`.
@@ -1131,10 +1131,10 @@ table with these optional fields. Unknown fields raise a Lua error.
   from those pixels. Projectiles exclude anchors, initial spin and liquid
   storage.
 
-A prop can be up to 128 cells wide and 255 high with at most 2,048 cells in its
-bounding box. Its scaled mask must occupy at least one cell, including a
-bottom-row cell if anchored. See
-[the demo definitions](demos/default/props.lua).
+A prop can span up to 255 cells on either axis with at most 2,048 cells in its
+bounding box. For larger source images, set the prop dimensions explicitly. Its
+scaled mask must occupy at least one cell, including a bottom-row cell if
+anchored. See [the demo definitions](demos/default/props.lua).
 
 ### Placement and projectiles
 
@@ -1146,9 +1146,10 @@ Lua errors. Bindings retain their images.
   integer ID (64 through 254). Bind one non-projectile definition per ID. Set
   `allow_background` to true to allow a foreground prop to be placed on the
   background layer as well. It defaults to false. A private mask publishes a
-  shared copy named `preview-ID`. Leave this name and catalog space free. Both
-  roles use the same IDs in player samples and previews. Lua chooses how to
-  group sizes, label buttons and assign shortcuts. See
+  shared copy named `preview-ID`. If the mask exceeds 65,536 pixels, the copy
+  uses the prop's dimensions. Leave this name and catalog space free. Both roles
+  use the same IDs in player samples and previews. Lua chooses how to group
+  sizes, label buttons and assign shortcuts. See
   [the demo definitions](demos/default/tools.lua).
 - `game.bind_projectile(prop)` binds a projectile with a positive speed to
   `"shoot_arrow"` or, with `burning = true`, `"shoot_fire_arrow"`. It returns
@@ -2067,7 +2068,7 @@ and cannot shadow exports.
   `"sand"`, `"water"`, `"blood"`, `"oil"`, `"ember"`, `"smoke"` or `"fire"`.
 - `chunk:material(x, y)` returns the material name of an in-bounds cell.
 - `chunk:image(name, pixels, width, height)` creates a local indexed image with
-  the same limits as `game.image`.
+  the same dimensions and pixel rules as a private `game.image`.
 - `chunk:pixels(name)` returns a copy of an image as `pixels, width, height`.
 - `chunk:stamp(image, x, y)` copies nonzero paint from the named image onto rock
   and wood. The image may extend outside the chunk if it overlaps it.
@@ -2154,10 +2155,11 @@ These functions work locally on either role. They use the same
 ### Registering and removing images
 
 The host registers shared images during startup through the end of
-`game.on_world`. The catalog holds 4,096 live images with the same pixel and
-name limits as [dynamic assets](#managing-texture-lifetimes). Registration
-returns an automatically assigned presentation ID. Use the name for lookup and
-binding. IDs have no gameplay meaning.
+`game.on_world`. The catalog holds 4,096 live images with up to 65,536 pixels
+each. Dimensions and names follow the same rules as
+[dynamic assets](#managing-texture-lifetimes). Registration returns an
+automatically assigned presentation ID. Use the name for lookup and binding. IDs
+have no gameplay meaning.
 
 - `game.texture_add(name, pixels, width, height)` copies indexed pixels.
 - `game.texture_load(name, path)` loads a PNG directly from native memory using

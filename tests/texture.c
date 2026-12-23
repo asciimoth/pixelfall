@@ -153,6 +153,8 @@ static void stencils(void) {
 }
 
 static void image_ink(void) {
+    // Address the last pixel of a maximum-size private image without allocating it.
+    assert(texture_offset(65535, 65535, 65534, 65534, 65535, 65535) == (size_t)65535 * 65535 - 1);
     TextureCatalog *catalog = texture_create();
     assert(catalog);
     for (unsigned i = 0; i <= UINT8_MAX; ++i) {

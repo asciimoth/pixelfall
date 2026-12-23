@@ -34,6 +34,10 @@ return function(config)
     c:image('ice', game.random_grid(seed,0,0,4,2,'C'),4,2)
     c:prop{name='icicle',image='ice',mask='ice'}
     if x==-24*64 and y==5*64 then
+      local large = ('\0'):rep(257*256-1) .. 'C'
+      c:image('large',large,257,256)
+      assert(c:pixels('large') == large)
+      c:stamp('large',-256,41-255)
       for i=1,257 do c:spawn('icicle',2,2) end
     elseif x==0 and y==0 then
       c:spawn('tree',32,20,'ice')

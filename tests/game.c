@@ -193,6 +193,18 @@ static void *reject_png_scratch(void *context, void *ptr, size_t old, size_t siz
     return a->base(a->context, ptr, old, size);
 }
 
+// An allocation failure while the decoder owns the file must allow a retry.
+static void retry_png(lua_State *L, const char *script) {
+    PngAllocator allocator = {0};
+    allocator.base = lua_getallocf(L, &allocator.context);
+    lua_setallocf(L, reject_png_scratch, &allocator);
+    int status = luaL_dostring(L, script);
+    lua_setallocf(L, allocator.base, allocator.context);
+    assert(status && allocator.failed);
+    lua_pop(L, 1);
+    assert(!luaL_dostring(L, script));
+}
+
 // Use a real RGBA image with both sides of the transparency threshold and
 // a color one step away from the nearest palette entry.
 static void check_textures(const char *dir, const char *path) {
@@ -234,7 +246,11 @@ static void check_textures(const char *dir, const char *path) {
                      "  local corner = game.texture_crop(pixels, w, h, 256, 255, 1, 1)\n"
                      "  assert(corner:byte() == game.texture_index(0))\n"
                      "  assert(not pcall(game.texture_load, 'a', 'large.png'))\n"
-                     "  assert(not pcall(game.image_load, 'large.png'))\n"
+                     "  assert(not pcall(game.image_load, 'large.png', 'a', true))\n"
+                     "  local img = game.image_load('large.png', 'a')\n"
+                     "  local copy, iw, ih = img:pixels()\n"
+                     "  assert(copy == pixels and iw == w and ih == h)\n"
+                     "  assert(game.unpublish('a')) img:release()\n"
                      "  for _, file in ipairs({'', 'init.lua', 'missing.png',\n"
                      "    'stamp.png\\0', 'link/fir.png',\n"
                      "    '../../demos/default/assets/fir.png'}) do\n"
@@ -255,17 +271,10 @@ static void check_textures(const char *dir, const char *path) {
     Game host = {0}, client = {0};
     assert(game_load(dir, GAME_HOST, &host));
     assert(game_load(dir, GAME_CLIENT, &client));
-    // An allocation failure while the decoder owns the file must allow a retry.
-    PngAllocator allocator = {0};
-    lua_State *L = client.lua;
-    allocator.base = lua_getallocf(L, &allocator.context);
-    lua_setallocf(L, reject_png_scratch, &allocator);
-    int status = luaL_dostring(L, "game.texture_read('wide.png')");
-    lua_setallocf(L, allocator.base, allocator.context);
-    assert(status && allocator.failed);
-    lua_pop(L, 1);
-    assert(!luaL_dostring(L, "local p,w,h = game.texture_read('wide.png'); "
-                             "assert(w==65536 and h==1 and #p==w)"));
+    retry_png(client.lua, "local p,w,h = game.texture_read('wide.png'); "
+                          "assert(w==65536 and h==1 and #p==w)");
+    retry_png(host.lua, "local a=game.image_load('large.png','retry'); "
+                        "assert(game.unpublish('retry')) a:release()");
     assert(!luaL_dostring(host.lua, "assert(not pcall(game.image_load, 'wide.png'))"));
     assert(!texture_count(client.textures));
     assert(texture_marked(&client.wanted, 7));

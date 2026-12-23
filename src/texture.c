@@ -74,7 +74,7 @@ struct TextureCatalog {
 };
 
 Texture *texture_image(uint16_t width, uint16_t height, const uint8_t *pixels, size_t count) {
-    if (!pixels || !count || count > TEXTURE_PIXELS || count != (size_t)width * height)
+    if (!pixels || !count || count > SIZE_MAX - sizeof(Texture) || count != (size_t)width * height)
         return NULL;
     // Accumulate the byte-sized texture_is_paint check. Early exit on
     // transparent pixels makes sparse silhouettes branch unpredictably.

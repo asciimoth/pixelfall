@@ -18,6 +18,7 @@ static void manifest(void) {
                    .bottom = true,
                    .background = true};
     assert(prop_bind(catalog, SPAWN_BOX(1), &def));
+    def.width = UINT8_MAX;
     assert(prop_bind(catalog, PLACEMENT_LAST, &def));
     StreamManifest host, peer = {0};
     stream_manifest(&host, catalog);
@@ -33,12 +34,12 @@ static void manifest(void) {
            peer.presentation.flash_hold == UINT8_MAX && peer.presentation.parallax_x == 6 &&
            peer.presentation.parallax_y == 3);
     assert(peer.bindings[TEXTURE_SKY + 4] == 170 && !peer.bindings[TEXTURE_SKY + 3]);
-    assert(peer.placements[PLACEMENT_LAST].width == 16);
+    assert(peer.placements[PLACEMENT_LAST].width == UINT8_MAX);
     TextureId mask;
     Input input = {100, 42, PLACEMENT_LAST, 3, 1, 0};
     PropShape shape = stream_shape(&peer, input, &mask);
     assert(shape.masked && shape.background && mask == UINT16_MAX);
-    assert(shape.bounds.x == 92 && shape.bounds.y == 36 && shape.bounds.width == 16 &&
+    assert(shape.bounds.x == -27 && shape.bounds.y == 36 && shape.bounds.width == UINT8_MAX &&
            shape.bounds.height == 7);
     input.controls = BACKGROUND_PROP;
     assert(!stream_shape(&peer, input, &mask).bounds.width && !mask);
@@ -53,13 +54,13 @@ static void manifest(void) {
     const struct {
         int position;
         uint8_t value;
-    } bad[] = {{0, SPAWN_BOX(1)}, {0, 255}, {0, CUT}, {1, 0}, {1, 255}, {2, 0},
+    } bad[] = {{0, SPAWN_BOX(1)}, {0, 255}, {0, CUT}, {1, 0}, {2, 9}, {2, 0},
                {2, 255},          {3, 6},   {3, 8}};
     for (size_t i = 0; i < sizeof bad / sizeof *bad; ++i) {
         uint8_t *p = &last[bad[i].position], saved = *p;
         *p = bad[i].value;
         assert(!stream_manifest_read(&peer, data, n));
-        assert(peer.placements[PLACEMENT_LAST].width == 16);
+        assert(peer.placements[PLACEMENT_LAST].width == UINT8_MAX);
         *p = saved;
     }
 }

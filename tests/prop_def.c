@@ -195,16 +195,31 @@ static void split_and_sleep(void) {
     close_world(w);
 }
 
-static void tall_props(void) {
+static void long_props(void) {
     World *w = empty();
     assert(rigid_open(w));
     assert(!rigid_add(w, 50, 20, 1, 256, 0, 0));
     assert(!rigid_add(w, 50, 20, 9, 255, 0, 0));
     assert(rigid_add(w, 50, 20, 8, 255, 0, 0));
     assert(rigid_at(w, 57, 274) == WOOD);
+    assert(!rigid_add(w, 70, 20, 256, 1, 0, 0));
+    assert(!rigid_add(w, 70, 20, 255, 9, 0, 0));
+    // Stretch across the full column array and sample both sides of offset 65536.
+    uint8_t *pixels = malloc(512 * 256);
+    assert(pixels);
+    memset(pixels, 'C', 512 * 128);
+    memset(pixels + 512 * 128, 'J', 512 * 128);
+    Texture *image = texture_image(512, 256, pixels, 512 * 256);
+    free(pixels);
+    PropDef beam = {.width = 255, .height = 8, .image = image};
+    assert(image && rigid_spawn_prop(w, &beam, 197, 24, 1));
+    texture_release(image);
+    assert(rigid_at(w, 324, 27) == WOOD);
+    assert(ink(w, 324, 23) == 'C' && ink(w, 324, 24) == 'J');
     step(w);
     World *peer = restore(w);
     assert(piece(peer, 0).height == 255 && piece(peer, 0).pixels == 8 * 255);
+    assert(piece(peer, 1).width == 255 && piece(peer, 1).pixels == 8 * 255);
     close_world(peer);
     close_world(w);
 }
@@ -315,7 +330,7 @@ static void short_fuse(void) {
 
 int main(void) {
     templates();
-    tall_props();
+    long_props();
     masked_fill();
     components();
     seeded_fill();

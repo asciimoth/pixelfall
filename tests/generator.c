@@ -184,6 +184,7 @@ static void signed_chunks(const Game *game) {
     ok = map_worker_receive(worker, true, &batch);
     assert(ok && batch.count == 2);
     assert(batch.chunks[0]->props && batch.chunks[0]->props->count == 257);
+    assert(batch.chunks[0]->wall[41 * TILE] == 'C');
     map_worker_close(worker);
     for (int i = 0; i < 2; ++i) {
         assert(batch.chunks[i]->origin.x == requests[i].origin.x);

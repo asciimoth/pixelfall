@@ -128,9 +128,9 @@ static inline TextureId texture_id(Texel texel) {
 enum {
     TEXTURE_DYNAMIC_FIRST = 0xf000,
     TEXTURE_DYNAMIC_COUNT = 128,
-    TEXTURE_LIMIT = 4096, // Simultaneously resident images.
-    TEXTURE_NAME = 63,    // Bytes excluding the terminator.
-    TEXTURE_PIXELS = 65536,
+    TEXTURE_LIMIT = 4096,            // Simultaneously resident images.
+    TEXTURE_NAME = 63,               // Bytes excluding the terminator.
+    TEXTURE_PIXELS = UINT16_MAX + 1, // Shared images use 16-bit Texel offsets.
     TEXTURE_BYTES = 7 + TEXTURE_NAME + TEXTURE_PIXELS
 };
 static inline bool texture_dynamic(TextureId id) {
@@ -156,8 +156,8 @@ bool texture_valid_presentation(Presentation values);
 void texture_set_presentation(TextureCatalog *catalog, Presentation values);
 Presentation texture_presentation(const TextureCatalog *catalog);
 
-// Detached immutable images have no presentation alias. The caller owns one
-// reference. Returns NULL for invalid dimensions, ink or allocation failure.
+// Detached images use the full product of their 16-bit dimensions. The caller
+// owns one reference. Returns NULL for invalid dimensions, ink or allocation failure.
 Texture *texture_image(uint16_t width, uint16_t height, const uint8_t *pixels, size_t count);
 // Share across threads. NULL is allowed. Last release frees the image.
 void texture_retain(const Texture *image);
@@ -210,12 +210,17 @@ const Texture *texture_get(const TextureCatalog *catalog, TextureId id);
 const Texture *texture_at(const TextureCatalog *catalog, size_t index);
 // Missing images and out-of-range pixels resolve to bare material (zero).
 uint8_t texture_resolve(const TextureCatalog *catalog, Texel texel);
-// Nearest source pixel at the center of a destination cell. Both images
-// must have positive dimensions and a pixel count that fits in int.
-static inline int texture_offset(int src_w, int src_h, int x, int y, int width, int height) {
-    int u = (2LL * x + 1) * src_w / (2LL * width);
-    int v = (2LL * y + 1) * src_h / (2LL * height);
-    return v * src_w + u;
+// Nearest source coordinate at the center of a destination cell.
+static inline int texture_coordinate(int source, int x, int width) {
+    return (2LL * x + 1) * source / (2LL * width);
+}
+
+// Nearest source pixel at the center of a destination cell. Dimensions must
+// be positive and the source pixel count must fit in size_t.
+static inline size_t texture_offset(int src_w, int src_h, int x, int y, int width, int height) {
+    int u = texture_coordinate(src_w, x, width);
+    int v = texture_coordinate(src_h, y, height);
+    return (size_t)v * src_w + u;
 }
 
 // Sample an image inside the given uncut target bounds.
