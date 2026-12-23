@@ -220,7 +220,7 @@ function game.on_draw(f, ui)
     bounds(f)
     local hover = hovered(f)
     local typing = ready and field:contains(f.x, f.y)
-    game.window.cursor(hover and "pointer" or typing and "text" or "default")
+    game.window.cursor = hover and "pointer" or typing and "text" or "default"
     field:draw(f, ui, ready)
     local hint = "Esc Exit"
     if ready then

@@ -140,7 +140,7 @@ local function death_screen(f, ui, seconds)
   ui.rect(0, bar, f.width, f.bottom, 0x201522)
   ui.text(floor(f.width / 2) - 32, 6, "YOU DIED", 0xff8264)
   ui.text(floor(f.width / 2) - #status * 4, bar + 10, status, light)
-  ui.pointer(true)
+  game.window.cursor_visible = true
 end
 
 function game.on_draw(f, ui)

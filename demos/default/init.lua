@@ -26,7 +26,7 @@ function game.on_world(seed)
   require("assets.flash")(game.seed_word(art, 1))
 
   local layout = require("map.layout")
-  game.world_layout({0, 0, 832, 896}, {192, layout.surface, 448, 192})
+  game.world_layout = {initial = {0, 0, 832, 896}, delayed = {192, layout.surface, 448, 192}}
 
   -- Place a character on first input. R takes it back to the tank.
   local start_x = {303, 331, 317, 289, 345}

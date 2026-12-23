@@ -290,13 +290,24 @@ table. Return values are ignored. Assign `nil` to resume `"motion"` events. Use
 ### Window input
 
 The local SDL window populates `game.window` before `game.on_window`. Use its
-functions from that callback, `game.on_event`, `game.on_motion`, windowed
-`game.on_sample` (`s.window` is true), `game.on_preview` and `game.on_draw` on
-the host or client. Headless games have an empty table. Window functions use dot
-syntax. They return no values unless specified. Invalid arguments, a call
-outside these callbacks or a failed SDL operation raise Lua errors. For optional
-integrations such as a clipboard or mouse capture, use `pcall` to handle
-failures.
+fields and functions from that callback, `game.on_event`, `game.on_motion`,
+windowed `game.on_sample` (`s.window` is true), `game.on_preview` and
+`game.on_draw` on the host or client. Before the window opens and in headless
+games, the table is empty and assignments raise errors. Window functions use dot
+syntax and return no values unless specified. Invalid values, access to window
+properties or calls outside these callbacks, and failed SDL operations raise Lua
+errors. For optional integrations such as the clipboard, use `pcall(copy, text)`
+or `local ok, text = pcall(paste)` with helpers like these.
+
+```lua
+local function copy(text)
+    game.window.clipboard = text
+end
+
+local function paste()
+    return game.window.clipboard
+end
+```
 
 - Assign `game.text_input = true` when a field takes keyboard focus. Assign
   `false` when leaving text entry. The local window starts and stops text events
@@ -310,23 +321,25 @@ failures.
   signed 32-bit integers. Call `game.window.text_area()` to clear it.
 - `game.window.clear_composition()` asks SDL to cancel the current composition.
   Clear the field's temporary text when cancelling or changing focus.
-- `game.window.clipboard()` returns the system clipboard text as a UTF-8 string,
-  empty when no text is available. `game.window.clipboard(text)` replaces it
-  with a NUL-free UTF-8 string. `game.window.has_clipboard_text()` reports
-  whether nonempty text is available. Read it in response to a paste action.
+- Read `game.window.clipboard` for the system clipboard text as a UTF-8 string,
+  empty when no text is available. Assign a NUL-free UTF-8 string to replace it.
+  The read-only boolean `game.window.has_clipboard_text` reports whether
+  nonempty text is available. Read the clipboard in response to a paste action.
 - `game.window.key_down(name)` and `game.window.mouse_down(button)` return
   booleans for the latest polled keyboard and mouse state. Use an SDL scancode
   name such as `"Left Shift"` or a button from 1 through 32. They return false
   without the corresponding window focus. Use the individual key and button
   events to preserve press order within a poll.
-- `game.window.capture_mouse(enabled)` requests or releases pointer capture.
-  Pass a boolean. SDL normally captures a drag while a button is held. End any
-  drag on blur.
-- `game.window.cursor(shape)` selects a system cursor. Use `"default"`,
-  `"text"`, `"pointer"`, `"wait"`, `"crosshair"`, `"progress"`, `"move"`,
-  `"not_allowed"` or a resize name. The resize names use a direction (`n`, `s`,
-  `e`, `w`, `ne`, `nw`, `se`, `sw`, `ns`, `ew`, `nwse` or `nesw`) followed by
-  `_resize`, for example `"ew_resize"`. Use `ui.pointer` for visibility.
+- Assign `game.window.capture_mouse = true` to request pointer capture or
+  `false` to release it. Reading this boolean reports actual capture, including
+  automatic capture during a drag. End any drag on blur.
+- `game.window.cursor_visible` is a boolean. Assign `false` to hide the system
+  cursor while drawing your own, or `true` to show it.
+- `game.window.cursor` holds the selected system cursor name. Assign
+  `"default"`, `"text"`, `"pointer"`, `"wait"`, `"crosshair"`, `"progress"`,
+  `"move"`, `"not_allowed"` or a resize name. The resize names use a direction
+  (`n`, `s`, `e`, `w`, `ne`, `nw`, `se`, `sw`, `ns`, `ew`, `nwse` or `nesw`)
+  followed by `_resize`, for example `"ew_resize"`.
 
 ### Unicode text and fields
 
@@ -650,7 +663,6 @@ raise errors. A saved function cannot access an expired frame.
   rectangle for subsequent drawing. `ui.pop_clip()` restores the previous clip.
   Each frame starts unclipped. The stack grows as needed. Allocation failure or
   popping an empty stack raises an error.
-- `ui.pointer(visible)` sets system pointer visibility to a boolean.
 - `ui.minimap(x, y)` updates the local chart and draws it at the given upper
   left. `ui.minimap()` updates exploration while hidden. Both require a world.
 - `ui.size(id)` and `fx.size(id)` return placement width and height, or no
@@ -1161,12 +1173,14 @@ Lua errors. Bindings retain their images.
 The host can configure these options through the end of `game.on_world`. Invalid
 values and late changes raise Lua errors.
 
-- `game.world_layout(initial [, delayed])` sets the starting area once and
-  returns nothing. Each area is a plain array `{x, y, width, height}` in cells
-  inside the 3,200 × 1,152 starting grid. Loading covers whole intersecting
-  chunks. The default is `{0, 0, 832, 896}`. The optional second area applies
-  with `--slow-chunks` and defaults to the first. Neither area requires a
-  character.
+- Assign `game.world_layout = {initial = {0, 0, 832, 896}}` to set the starting
+  area once. Each area is a plain array `{x, y, width, height}` in cells inside
+  the 3,200 × 1,152 starting grid. Loading covers whole intersecting chunks. The
+  example shows the default area. An optional `delayed` area in the same table
+  applies with `--slow-chunks` and defaults to `initial`. Neither area requires
+  a character. Reading `game.world_layout` returns a copy of both areas after
+  assignment, or `nil` before assignment and on clients. Modifying the copy has
+  no effect.
 - Assign a plain table to `game.presentation` to update the presentation
   options. `spray_width` and `spray_height` are odd integers from 1 to 255
   (defaults 13 and 11). `parallax_x` and `parallax_y` divide camera motion by
@@ -1560,14 +1574,22 @@ For one-shot work, remove completed jobs from your array and keep pending IDs in
 
 ### Lobby, characters and controls
 
+`game.lobby` exposes read-only fields on both roles. You can save
+`local lobby = game.lobby` at startup. Each field reflects the current value
+when read. Assigning fields or iterating with `pairs` raises an error.
+
+- `role` (`"host"` or `"client"`), `capacity` (5 slots), `hz` (60 ticks per
+  second) and `chunk_size` (64 cells) are available from startup.
+- Read the local `slot`, member `count`, current `tick` (a decimal string) and
+  resolved `seed` (a decimal string on the host, `nil` on clients) in live
+  gameplay callbacks. Reading these fields outside live callbacks raises an
+  error.
+
 The following functions run in live callbacks on either role. Slots are integers
 from 0 (host, including a headless host) to 4. Arrays start at 1. Returned
 tables are copies. Invalid arguments, calls outside live callbacks and attempts
 to control unavailable slots raise errors.
 
-- `game.lobby()` returns a table with `role` (`"host"` or `"client"`), local
-  `slot`, member `count`, `capacity`, `tick`, `hz`, `chunk_size` and the
-  host-only resolved `seed` as a decimal string.
 - `game.players()` returns all members in slot order, including spectators.
   `game.player(slot)` returns one member or `nil` for a vacant slot. Every
   member has `slot`. A spawned character known to this process also has top-left
@@ -1659,7 +1681,7 @@ tick if the map worker is still loading them.
 ```lua
 function game.on_tick()
     if game.player(0).x then return end
-    local x = 900 + game.random_int(game.lobby().seed, 0, 64)
+    local x = 900 + game.random_int(game.lobby.seed, 0, 64)
     for y = 512, 448, -1 do
         local fits = game.player_fits(x, y)
         if fits == nil then
@@ -1716,7 +1738,7 @@ function game.on_role(role)
     if role ~= "host" then return end
     function game.on_start()
         local farm = game.add_active_zone(128, 448, 192, 128)
-        game.after(60 * game.lobby().hz, function()
+        game.after(60 * game.lobby.hz, function()
             game.remove_active_zone(farm)
         end)
     end
@@ -1823,9 +1845,9 @@ Impacts chip props. Arrows chip props except those with `damage_group = 7`.
 ```lua
 function game.on_world(seed)
     local function set_hp(slot, hp)
-        local bytes = game.state()
+        local bytes = game.state
         if bytes == "" then bytes = string.rep("\0", 5) end
-        game.state(bytes:sub(1, slot) .. string.char(hp) .. bytes:sub(slot + 2))
+        game.state = bytes:sub(1, slot) .. string.char(hp) .. bytes:sub(slot + 2)
     end
 
     function game.on_player_join(slot)
@@ -1835,7 +1857,7 @@ function game.on_world(seed)
 
     game.damage_sources("players", "fall", "kick", "impact")
     game.damage_handlers("players", function(e)
-        local hp = game.state():byte(e.slot + 1)
+        local hp = game.state:byte(e.slot + 1)
         set_hp(e.slot, math.max(0, hp - math.ceil(e.amount)))
         game.particle("blood", e.x, e.y, 2, -3)
     end)
@@ -1847,7 +1869,7 @@ function game.on_world(seed)
     game.damage_handlers("props", "carve")
 
     function game.on_tick()
-        local hp = game.state()
+        local hp = game.state
         for _, p in ipairs(game.players()) do
             if p.x and hp:byte(p.slot + 1) == 0 then
                 game.remove_player(p.slot)
@@ -1944,14 +1966,14 @@ grid cannot accept the particle, including an unavailable cell or full queue.
 
 ### Script state
 
-In host gameplay callbacks and damage handlers, `game.state()` returns the
-current binary string, initially empty. `game.state(bytes)` replaces it and
-returns nothing. The string must fit in Lua and its byte count must fit the
-unsigned 32-bit checkpoint field. Subsequent callbacks in the same tick can read
-the pending value. Invalid data, allocation failure and calls outside these
-callbacks raise errors. The host commits the final state and replica once all
-grids complete the tick. An uncaught callback error discards both pending
-values.
+In host gameplay callbacks and damage handlers, read `game.state` for the
+current binary string, initially empty. Assign `game.state = bytes` to replace
+it or `game.state = ""` to clear it. The string must fit in Lua and its byte
+count must fit the unsigned 32-bit checkpoint field. Subsequent callbacks in the
+same tick can read the pending value. Invalid data, allocation failure and
+access outside these callbacks raise errors. The host commits the final state
+and replica once all grids complete the tick. An uncaught callback error
+discards both pending values.
 
 Use this string for state that must survive an in-memory session checkpoint. For
 example, [Grove](demos/grove/init.lua) stores the instance ID of a temporary

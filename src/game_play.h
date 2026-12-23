@@ -54,6 +54,10 @@ typedef struct {
 
 // Require a live callback. The returned context expires when it returns.
 GameContext *game_play_context(lua_State *L);
+// Handle game.state with the private settings table at the given index.
+// Key in slot 2. Return one string on read or consume the value in slot 3 on write.
+// Raise outside host gameplay and damage callbacks.
+int game_play_state(lua_State *L, Game *game, int settings, bool write);
 void game_play_queries(lua_State *L, Game *game);
 // Queue a validated, tile-aligned host request with the other world commands.
 void game_play_queue_chunk(lua_State *L, Origin origin);

@@ -72,7 +72,7 @@ function game.on_draw(f, ui)
   ui.grid(cx % 16, cy % 16, w, f.top+h, 16, 0x3b5472)
   for _, shape in ipairs(shapes) do draw(ui, shape, cx, cy) end
   if draft then draw(ui, draft, cx, cy) end
-  ui.pointer(not inside(f))
+  game.window.cursor_visible = not inside(f)
   if inside(f) then
     local x, y = math.floor(f.x), math.floor(f.y)
     ui.line(x-5, y, x+5, y, colors[ink])

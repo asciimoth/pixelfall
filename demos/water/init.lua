@@ -1,7 +1,7 @@
 game.name = "Water"
 
 function game.on_start()
-  if game.lobby().role == "host" then
+  if game.lobby.role == "host" then
     for x = 240, 400, 16 do
       game.spawn_material("rock", x, 610, 12)
     end
@@ -9,7 +9,7 @@ function game.on_start()
 end
 
 function game.on_player_join(slot)
-  if game.lobby().role == "host" then game.place_player(slot, 317, 571) end
+  if game.lobby.role == "host" then game.place_player(slot, 317, 571) end
 end
 
 function game.on_sample()

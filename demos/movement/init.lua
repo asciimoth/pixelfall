@@ -1,7 +1,7 @@
 game.name = "Movement"
 
 function game.on_start()
-  if game.lobby().role ~= "host" then return end
+  if game.lobby.role ~= "host" then return end
   for x = 0, 640, 16 do
     game.spawn_material("rock", x, 620, 12)
   end

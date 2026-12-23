@@ -105,16 +105,24 @@ local function insert(field, text)
     if accepted ~= line then return "truncated" end
 end
 
+local function copy(text)
+    game.window.clipboard = text
+end
+
+local function paste()
+    return game.window.clipboard
+end
+
 local function shortcut(field, key, shift)
     local first, last = selection(field)
     if key == "A" then
         field.anchor, field.caret = 0, #field.text
     elseif key == "C" or key == "X" then
         if first == last then return end
-        local copied = pcall(game.window.clipboard, field.text:sub(first + 1, last))
+        local copied = pcall(copy, field.text:sub(first + 1, last))
         if copied and key == "X" then replace(field, first, last, "") end
     elseif key == "V" then
-        local ok, text = pcall(game.window.clipboard)
+        local ok, text = pcall(paste)
         if ok then return insert(field, text) end
     elseif key == "Y" or (key == "Z" and shift) then
         restore(field, field.redo, field.undo)

@@ -15,6 +15,7 @@
 #include <inttypes.h>
 #include <lauxlib.h>
 #include <stdlib.h>
+#include <string.h>
 
 enum {
     UNDERGROUND = SURFACE_Y + STATION_H,
@@ -237,13 +238,7 @@ static int copy_string(lua_State *L) {
     return 1;
 }
 
-static int clipboard(lua_State *L) {
-    local_view(L);
-    if (lua_gettop(L) > 1)
-        return luaL_error(L, "expected zero or one clipboard string");
-    if (lua_gettop(L))
-        return window_result(L, SDL_SetClipboardText(game_text_string(L, 1, SIZE_MAX)));
-
+static int read_clipboard(lua_State *L) {
     // Protect the Lua allocation so the SDL-owned string is released even on error.
     lua_pushcfunction(L, copy_string);
     SDL_ClearError();
@@ -256,12 +251,6 @@ static int clipboard(lua_State *L) {
     int status = lua_pcall(L, 1, 1, 0);
     SDL_free(text);
     return status ? lua_error(L) : 1;
-}
-
-static int has_clipboard_text(lua_State *L) {
-    local_view(L);
-    lua_pushboolean(L, SDL_HasClipboardText());
-    return 1;
 }
 
 static int key_down(lua_State *L) {
@@ -282,21 +271,52 @@ static int mouse_down(lua_State *L) {
     return 1;
 }
 
-static int capture_mouse(lua_State *L) {
-    local_view(L);
-    luaL_checktype(L, 1, LUA_TBOOLEAN);
-    return window_result(L, SDL_CaptureMouse(lua_toboolean(L, 1)));
+static const char *const cursor_shapes[] = {
+    "default",   "text",      "wait",      "crosshair",   "progress",  "nwse_resize", "nesw_resize",
+    "ew_resize", "ns_resize", "move",      "not_allowed", "pointer",   "nw_resize",   "n_resize",
+    "ne_resize", "e_resize",  "se_resize", "s_resize",    "sw_resize", "w_resize",    NULL};
+
+static int read_window(lua_State *L) {
+    View *v = local_view(L);
+    const char *key = game_helpers_string(L, 2);
+    if (!key)
+        return 0;
+    if (!strcmp(key, "cursor"))
+        lua_pushstring(L, cursor_shapes[v->cursor]);
+    else if (!strcmp(key, "cursor_visible"))
+        lua_pushboolean(L, SDL_CursorVisible());
+    else if (!strcmp(key, "capture_mouse"))
+        lua_pushboolean(L, SDL_GetWindowFlags(v->window) & SDL_WINDOW_MOUSE_CAPTURE);
+    else if (!strcmp(key, "clipboard"))
+        return read_clipboard(L);
+    else if (!strcmp(key, "has_clipboard_text"))
+        lua_pushboolean(L, SDL_HasClipboardText());
+    else
+        return 0;
+    return 1;
 }
 
-static int set_cursor(lua_State *L) {
-    static const char *const shapes[] = {
-        "default",     "text",      "wait",      "crosshair", "progress",    "nwse_resize",
-        "nesw_resize", "ew_resize", "ns_resize", "move",      "not_allowed", "pointer",
-        "nw_resize",   "n_resize",  "ne_resize", "e_resize",  "se_resize",   "s_resize",
-        "sw_resize",   "w_resize",  NULL};
+static int write_window(lua_State *L) {
     View *v = local_view(L);
-    game_text_string(L, 1, SIZE_MAX);
-    int shape = luaL_checkoption(L, 1, NULL, shapes);
+    const char *key = game_helpers_string(L, 2);
+    if (!key)
+        return luaL_error(L, "expected a window field name");
+    if (!strcmp(key, "cursor_visible")) {
+        luaL_checktype(L, 3, LUA_TBOOLEAN);
+        bool visible = lua_toboolean(L, 3);
+        return window_result(L, visible == SDL_CursorVisible() ||
+                                    (visible ? SDL_ShowCursor() : SDL_HideCursor()));
+    }
+    if (!strcmp(key, "capture_mouse")) {
+        luaL_checktype(L, 3, LUA_TBOOLEAN);
+        return window_result(L, SDL_CaptureMouse(lua_toboolean(L, 3)));
+    }
+    if (!strcmp(key, "clipboard"))
+        return window_result(L, SDL_SetClipboardText(game_text_string(L, 3, SIZE_MAX)));
+    if (strcmp(key, "cursor"))
+        return luaL_error(L, "unknown or read-only window field '%s'", key);
+    game_text_string(L, 3, SIZE_MAX);
+    int shape = luaL_checkoption(L, 3, NULL, cursor_shapes);
     if (shape == v->cursor)
         return 0;
     if (!v->cursors[shape])
@@ -310,17 +330,23 @@ static int set_cursor(lua_State *L) {
 static int register_window(lua_State *L) {
     static const luaL_Reg functions[] = {{"text_area", text_area},
                                          {"clear_composition", clear_composition},
-                                         {"clipboard", clipboard},
-                                         {"has_clipboard_text", has_clipboard_text},
                                          {"key_down", key_down},
                                          {"mouse_down", mouse_down},
-                                         {"capture_mouse", capture_mouse},
-                                         {"cursor", set_cursor},
                                          {NULL, NULL}};
     lua_getglobal(L, "game");
     lua_getfield(L, -1, "window");
+    lua_pushnil(L);
+    lua_setmetatable(L, -2);
     lua_pushvalue(L, 1);
     luaL_setfuncs(L, functions, 1);
+    lua_newtable(L);
+    lua_pushvalue(L, 1);
+    lua_pushcclosure(L, read_window, 1);
+    lua_setfield(L, -2, "__index");
+    lua_pushvalue(L, 1);
+    lua_pushcclosure(L, write_window, 1);
+    lua_setfield(L, -2, "__newindex");
+    lua_setmetatable(L, -2);
     return 0;
 }
 
@@ -1516,13 +1542,6 @@ static int ui_highlight(lua_State *L) {
     return render_result(L, !filled || SDL_RenderFillRects(renderer, batch, filled));
 }
 
-static int ui_pointer(lua_State *L) {
-    drawing(L, false);
-    bool visible = boolean(L, 1);
-    return render_result(L, visible == SDL_CursorVisible() ||
-                                (visible ? SDL_ShowCursor() : SDL_HideCursor()));
-}
-
 static int ui_minimap(lua_State *L) {
     ViewDraw *d = drawing(L, false);
     View *v = d->view;
@@ -1787,12 +1806,13 @@ static void push_frame(lua_State *L, ViewDraw *d) {
 }
 
 static void draw_callback(lua_State *L, ViewDraw *d, bool before_upload) {
-    static const luaL_Reg overlay[] = {
-        {"rect", ui_rect},           {"line", ui_line},       {"point", ui_point},
-        {"grid", ui_grid},           {"ring", ui_ring},       {"push_clip", ui_push_clip},
-        {"pop_clip", ui_pop_clip},   {"text", ui_text},       {"label", ui_label},
-        {"highlight", ui_highlight}, {"pointer", ui_pointer}, {"minimap", ui_minimap},
-        {"outline", ui_outline},     {"size", ui_size},       {NULL, NULL}};
+    static const luaL_Reg overlay[] = {{"rect", ui_rect},         {"line", ui_line},
+                                       {"point", ui_point},       {"grid", ui_grid},
+                                       {"ring", ui_ring},         {"push_clip", ui_push_clip},
+                                       {"pop_clip", ui_pop_clip}, {"text", ui_text},
+                                       {"label", ui_label},       {"highlight", ui_highlight},
+                                       {"minimap", ui_minimap},   {"outline", ui_outline},
+                                       {"size", ui_size},         {NULL, NULL}};
     static const luaL_Reg effects[] = {{"placement", fx_placement}, {"paint", fx_paint},
                                        {"tint", fx_tint},           {"pickable", fx_pickable},
                                        {"size", fx_size},           {NULL, NULL}};

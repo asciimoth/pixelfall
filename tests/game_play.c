@@ -353,7 +353,7 @@ static Session *zone_room(Game *game) {
                 " assert(not pcall(remove,'1') and not pcall(remove,2^53))\n"
                 " assert(not pcall(add,0,0,'1',1) and not pcall(add,0,0,1,0/0))\n"
                 " a=add(63,63,2,2)\n"
-                " game.state(tostring(add(64,64,1,1)))\n"
+                " game.state = tostring(add(64,64,1,1))\n"
                 " for i=3,300 do assert(add(64,64,1,1)==i) end\n"
                 " assert(remove(add(0,0,3200,1152)))\n"
                 " game.spawn_material('sand',70,70)\n"
@@ -363,7 +363,7 @@ static Session *zone_room(Game *game) {
                 " local remove=game.remove_active_zone\n"
                 " if t=='2' then assert(remove(a) and not remove(a)) end\n"
                 " if t=='124' then\n"
-                "  assert(remove(tonumber(game.state())))\n"
+                "  assert(remove(tonumber(game.state)))\n"
                 "  for i=3,300 do assert(remove(i)) end\n"
                 "  local id=game.add_active_zone(0,0,1,1)\n"
                 "  assert(id==302 and remove(id))\n"
@@ -602,7 +602,7 @@ static void split(void) {
     assert(game_load("tests/assets", GAME_HOST, &game));
     check(
         &game,
-        "game.world_layout({0,384,3200,256})\n"
+        "game.world_layout = {initial={0,384,3200,256}}\n"
         "local block=game.prop{width=6,height=6}\n"
         "function game.on_start() game.place_player(0,297,495);game.place_player(1,2997,495) end\n"
         "function game.on_tick(t)\n"
@@ -635,19 +635,19 @@ static void split(void) {
 static Session *checkpoint_game(Game *game) {
     assert(game_load("tests/assets", GAME_HOST, game));
     check(game, "function game.on_start()\n"
-                " game.state(tostring(game.after(2,function() end)))\n"
+                " game.state = tostring(game.after(2,function() end))\n"
                 " game.after(2,function() end)\n"
                 "end\n"
-                "function game.on_player_join(slot) assert(game.lobby().tick=='1') end\n"
+                "function game.on_player_join(slot) assert(game.lobby.tick=='1') end\n"
                 "function game.on_tick(t)\n"
                 " if t=='3' then\n"
-                "  assert(game.player(2) and game.lobby().count==2)\n"
+                "  assert(game.player(2) and game.lobby.count==2)\n"
                 "  for _,job in ipairs(game.work_slice({0,1,2,3},1)) do\n"
                 "   game.spawn_material('rock',100+job,400)\n"
                 "  end\n"
-                "  local id=game.after(1,function() game.state('fired') end)\n"
-                "  assert(not game.cancel(tonumber(game.state())))\n"
-                "  game.state(tostring(id))\n"
+                "  local id=game.after(1,function() game.state = 'fired' end)\n"
+                "  assert(not game.cancel(tonumber(game.state)))\n"
+                "  game.state = tostring(id)\n"
                 " end\n"
                 "end");
     assert(game_start_world(game, ROOM_SEED));
@@ -718,7 +718,7 @@ static void timers(void) {
     assert(game_load("tests/assets", GAME_HOST, &game));
     check(&game, "assert(not pcall(game.after,1,error)); function game.on_start() "
                  "local farm=game.add_active_zone(0,0,1,1) "
-                 "game.every(5,function(id,tick) game.state(game.state()..tick) end) "
+                 "game.every(5,function(id,tick) game.state = game.state..tick end) "
                  "game.after(30,function() game.place_player(0,90,110); "
                  "assert(game.remove_active_zone(farm)); game.add_active_zone(100,100,1,1); "
                  "game.spawn_material('rock',100,100); "

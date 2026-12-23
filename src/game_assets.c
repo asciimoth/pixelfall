@@ -445,15 +445,39 @@ static StartArea start_area(lua_State *L, int index) {
     return area;
 }
 
-static int world_layout(lua_State *L) {
-    Game *game = host(L);
+static void push_area(lua_State *L, const char *key, StartArea area) {
+    const int values[] = {area.x, area.y, area.width, area.height};
+    lua_createtable(L, 4, 0);
+    for (int i = 0; i < 4; ++i) {
+        lua_pushinteger(L, values[i]);
+        lua_rawseti(L, -2, i + 1);
+    }
+    lua_setfield(L, -2, key);
+}
+
+int game_assets_read_layout(lua_State *L, Game *game) {
+    const WorldLayout *layout = texture_layout(game->textures);
+    if (!layout || game->role != GAME_HOST)
+        return 0;
+    lua_createtable(L, 0, 2);
+    push_area(L, "initial", layout->initial);
+    push_area(L, "delayed", layout->delayed);
+    return 1;
+}
+
+void game_assets_set_layout(lua_State *L, Game *game, int value) {
+    static const char *const fields[] = {"initial", "delayed", NULL};
+    require_host(L, game);
     if (game->frozen || texture_layout(game->textures))
-        return luaL_error(L, "world layout already set or frozen");
+        luaL_error(L, "world layout already set or frozen");
+    game_validate_fields(L, value, fields);
+    lua_getfield(L, value, "initial");
+    lua_getfield(L, value, "delayed");
     WorldLayout layout;
-    layout.initial = start_area(L, 1);
-    layout.delayed = lua_isnoneornil(L, 2) ? layout.initial : start_area(L, 2);
+    layout.initial = start_area(L, -2);
+    layout.delayed = lua_isnil(L, -1) ? layout.initial : start_area(L, -1);
+    lua_pop(L, 2);
     texture_set_layout(game->textures, &layout);
-    return 0;
 }
 
 static const char *const presentation_fields[] = {"spray_width", "spray_height", "parallax_x",
@@ -586,8 +610,7 @@ void game_assets_rules_version(lua_State *L, Game *game, int value) {
 }
 
 void game_assets_register(lua_State *L, Game *game) {
-    static const luaL_Reg functions[] = {{"world_layout", world_layout},
-                                         {"image_load", image_load},
+    static const luaL_Reg functions[] = {{"image_load", image_load},
                                          {"publish", publish},
                                          {"bind_projectile", bind_projectile},
                                          {"image", new_image},

@@ -39,22 +39,21 @@ static void position(lua_State *L, double x, double y) {
     number(L, "y", y);
 }
 
-static int lobby(lua_State *L) {
+static int read_lobby(lua_State *L) {
     GameContext *c = game_play_context(L);
-    lua_createtable(L, 0, 8);
-    number(L, "slot", c->slot);
-    number(L, "capacity", PLAYERS);
-    number(L, "count", work_count(c->members));
-    number(L, "hz", HZ);
-    number(L, "chunk_size", TILE);
-    lua_pushstring(L, c->view ? "client" : "host");
-    lua_setfield(L, -2, "role");
-    game_helpers_push_seed(L, c->tick);
-    lua_setfield(L, -2, "tick");
-    if (c->session) {
+    const char *key = game_helpers_string(L, 2);
+    if (!key)
+        return 0;
+    if (!strcmp(key, "slot"))
+        lua_pushinteger(L, c->slot);
+    else if (!strcmp(key, "count"))
+        lua_pushinteger(L, work_count(c->members));
+    else if (!strcmp(key, "tick"))
+        game_helpers_push_seed(L, c->tick);
+    else if (!strcmp(key, "seed") && c->session)
         game_helpers_push_seed(L, c->session->world.seeds.game);
-        lua_setfield(L, -2, "seed");
-    }
+    else
+        return 0;
     return 1;
 }
 
@@ -557,8 +556,7 @@ static int props(lua_State *L) {
 }
 
 void game_play_queries(lua_State *L, Game *game) {
-    static const luaL_Reg functions[] = {{"lobby", lobby},
-                                         {"player", player},
+    static const luaL_Reg functions[] = {{"player", player},
                                          {"players", players},
                                          {"input", input},
                                          {"place_player", place_player},
@@ -573,6 +571,26 @@ void game_play_queries(lua_State *L, Game *game) {
                                          {"material_name", material_name},
                                          {"props", props},
                                          {NULL, NULL}};
+    lua_newuserdata(L, 0);
+    lua_newtable(L);
+    // Role and protocol constants never change. Only live fields need a callback.
+    lua_createtable(L, 0, 4);
+    number(L, "capacity", PLAYERS);
+    number(L, "hz", HZ);
+    number(L, "chunk_size", TILE);
+    lua_pushstring(L, game->role == GAME_HOST ? "host" : "client");
+    lua_setfield(L, -2, "role");
+    lua_newtable(L);
+    lua_pushlightuserdata(L, game);
+    lua_pushcclosure(L, read_lobby, 1);
+    lua_setfield(L, -2, "__index");
+    lua_setmetatable(L, -2);
+    lua_setfield(L, -2, "__index");
+    lua_pushboolean(L, 0);
+    lua_setfield(L, -2, "__metatable");
+    lua_setmetatable(L, -2);
+    lua_setfield(L, -2, "lobby");
+
     luaL_newmetatable(L, GAME_PIECE);
     lua_pushboolean(L, 0);
     lua_setfield(L, -2, "__metatable");

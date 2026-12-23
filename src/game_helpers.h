@@ -10,6 +10,9 @@
 // counts elements. Allocation failure raises a Lua error and leaves the array intact.
 void *game_helpers_grow(lua_State *L, void *items, size_t *capacity, size_t width);
 
+// Borrow a string while its stack slot is live. Return NULL for embedded NUL or other types.
+const char *game_helpers_string(lua_State *L, int index);
+
 // Copy a NUL-terminated string for the caller to free. Raise on allocation failure.
 char *game_helpers_copy(lua_State *L, const char *text);
 

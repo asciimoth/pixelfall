@@ -11,12 +11,12 @@ function game.on_role(role)
 
     -- Even in solo play the map worker has its own Lua state.
     local function ping()
-      local lobby = game.lobby()
-      game.send_map("ping", lobby.tick)
-      monitor.sent("WORKER", "ping", lobby.tick)
-      if lobby.count > 1 then
-        game.broadcast("ping", lobby.tick)
-        monitor.sent("ALL", "ping", lobby.tick)
+      local tick = game.lobby.tick
+      game.send_map("ping", tick)
+      monitor.sent("WORKER", "ping", tick)
+      if game.lobby.count > 1 then
+        game.broadcast("ping", tick)
+        monitor.sent("ALL", "ping", tick)
       end
     end
 

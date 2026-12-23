@@ -15,7 +15,7 @@ function game.on_world()
 end
 
 function game.on_player_join(slot)
-  if game.lobby().role == "host" then game.place_player(slot, 317, 571) end
+  if game.lobby.role == "host" then game.place_player(slot, 317, 571) end
 end
 
 function game.on_sample()

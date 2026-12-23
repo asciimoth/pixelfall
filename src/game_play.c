@@ -68,6 +68,8 @@ typedef struct GamePlay {
     unsigned count;
     Command commands[WORLD_COMMANDS];
     ScriptState state;
+    int settings, state_key;
+    enum { STATE_UNREAD, STATE_READ, STATE_CACHED } state_access;
     bool writing, replicating, decoding;
     Replica pending_replica;
     size_t pending_size;
@@ -189,21 +191,31 @@ static void clear(GamePlay *a) {
     a->count = 0;
 }
 
-static int script_state(lua_State *L) {
-    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+int game_play_state(lua_State *L, Game *game, int settings, bool write) {
     GamePlay *a = game->play;
-    if (!a->damage_world)
-        host_play(L);
+    if (!a->damage_world && (!a->context || !a->context->session))
+        return luaL_error(L, "expected a host gameplay or damage callback");
 
-    if (!lua_gettop(L)) {
+    if (!write) {
         const uint8_t *data = a->writing ? a->pending : a->state.bytes;
         size_t size = a->writing ? a->pending_size : a->state.size;
         lua_pushlstring(L, size ? (const char *)data : "", size);
+        // Only repeated reads justify updating and clearing the private table.
+        // Cache the immutable string until the end of this delivery.
+        if (a->state_access == STATE_UNREAD) {
+            a->state_access = STATE_READ;
+            return 1;
+        }
+        lua_pushvalue(L, 2);
+        lua_pushvalue(L, -2);
+        lua_rawset(L, settings);
+        a->state_access = STATE_CACHED;
         return 1;
     }
-    luaL_checktype(L, 1, LUA_TSTRING);
+    if (lua_type(L, 3) != LUA_TSTRING)
+        return luaL_error(L, "game.state must be a string");
     size_t n;
-    const char *data = lua_tolstring(L, 1, &n);
+    const char *data = lua_tolstring(L, 3, &n);
     if (n > UINT32_MAX)
         return luaL_error(L, "script state too large");
     if (n > a->pending_size) {
@@ -216,6 +228,8 @@ static int script_state(lua_State *L) {
         memcpy(a->pending, data, n);
     a->pending_size = n;
     a->writing = true;
+    if (a->state_access == STATE_CACHED)
+        lua_rawset(L, settings);
     return 0;
 }
 
@@ -703,10 +717,25 @@ static int deliver(lua_State *L) {
     return 0;
 }
 
+// Drop the cached value even after a Lua error. The next read must check
+// callback access again and may see a different checkpoint.
+static void clear_cached_state(lua_State *L, GamePlay *a) {
+    bool cached = a->state_access == STATE_CACHED;
+    a->state_access = STATE_UNREAD;
+    if (!cached)
+        return;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, a->settings);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, a->state_key);
+    lua_pushnil(L);
+    lua_rawset(L, -3);
+    lua_pop(L, 1);
+}
+
 static bool invoke(Game *game, GameContext *context) {
     GamePlay *a = game->play;
     a->context = context;
     bool ok = lua_cpcall(game->lua, deliver, a) == 0;
+    clear_cached_state(game->lua, a);
     a->context = NULL;
     if (!ok) {
         const char *error = lua_tostring(game->lua, -1);
@@ -788,6 +817,7 @@ static bool damage_event(void *context, World *w, const DamageEvent *event, bool
     GamePlay *a = game->play;
     a->damage_world = w;
     bool ok = game_damage_emit(a->rules, game->lua, w, event, carve);
+    clear_cached_state(game->lua, a);
     a->damage_world = NULL;
     return ok;
 }
@@ -916,7 +946,6 @@ bool game_play_stop(Game *game) {
 void game_play_register(lua_State *L, Game *game) {
     static const luaL_Reg functions[] = {{"spawn", spawn},
                                          {"destroy", destroy},
-                                         {"state", script_state},
                                          {"send_host", send_host},
                                          {"on_message", on_message},
                                          {"send_client", send_client},
@@ -937,6 +966,10 @@ void game_play_register(lua_State *L, Game *game) {
     if (!game->play)
         luaL_error(L, "cannot allocate gameplay state");
     game->play->handlers = LUA_REFNIL;
+    lua_pushvalue(L, -1);
+    game->play->settings = luaL_ref(L, LUA_REGISTRYINDEX);
+    lua_pushliteral(L, "state");
+    game->play->state_key = luaL_ref(L, LUA_REGISTRYINDEX);
     lua_pushlightuserdata(L, game);
     luaL_setfuncs(L, functions, 1);
     register_topics(L, game);

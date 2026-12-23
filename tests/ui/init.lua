@@ -7,19 +7,31 @@ local team = {[0]="red", "red", "blue"}
 local saved, confirmed, last_frame, last_ui, private_target
 local long_line, selection
 
+local window = game.window
+assert(not pcall(function() window.cursor = "pointer" end))
 function game.on_window()
   selection = game.layout("Sample")
   long_line = game.layout(string.rep("W", 8192), 20)
-  local window = game.window
   assert(type(window.key_down("A")) == "boolean")
   assert(type(window.mouse_down(1)) == "boolean")
   assert(not pcall(window.key_down, "bad key") and not pcall(window.mouse_down, 0))
-  assert(not pcall(window.cursor, "bad cursor"))
-  assert(not pcall(window.clipboard, "bad\0text"))
-  assert(not pcall(window.clipboard, "\255"))
   assert(not pcall(window.text_area, 10, 10, 40, 10, 41))
-  window.cursor("pointer")
-  window.cursor("default")
+  assert(window.cursor == "default")
+  window.cursor = "pointer"
+  assert(not pcall(function() window.cursor = "bad cursor" end))
+  assert(window.cursor == "pointer")
+  window.cursor = "default"
+  assert(window.cursor == "default")
+  assert(type(window.capture_mouse) == "boolean")
+  assert(not pcall(function() window.capture_mouse = 1 end))
+  assert(not pcall(function() window.has_clipboard_text = false end))
+  window.clipboard = "héllo"
+  assert(window.has_clipboard_text and window.clipboard == "héllo")
+  assert(not pcall(function() window.clipboard = "bad\0text" end))
+  assert(not pcall(function() window.clipboard = "\255" end))
+  assert(window.clipboard == "héllo")
+  window.clipboard = ""
+  assert(window.clipboard == "")
   game.text_input = true
   window.text_area(-65536, 10, 65576, 10, 65566)
   window.text_area(10, 10, 40, 10, 30)
@@ -29,7 +41,13 @@ end
 
 function game.on_view()
   assert(not pcall(game.window.key_down, "A"))
-  confirmed = game.player(game.lobby().slot).input
+  if window.key_down then
+    assert(not pcall(function() return window.clipboard end))
+  else
+    assert(window.clipboard == nil)
+  end
+  assert(not pcall(function() window.cursor = "text" end))
+  confirmed = game.player(game.lobby.slot).input
 end
 
 -- A key requests the team view. Only the host's reply switches the UI.
@@ -135,7 +153,9 @@ function game.on_draw(f, ui)
     end
   end
   saved = ui.ring
-  ui.pointer(false)
+  window.cursor_visible = false
+  assert(not window.cursor_visible)
+  assert(not pcall(function() window.cursor_visible = 1 end))
   -- The viewport also clips oversized labels without an explicit ui.push_clip.
   ui.label(0, 0, long_line, 0xffffff)
   ui.rect(0, 0, f.width, f.height, 0x000000)

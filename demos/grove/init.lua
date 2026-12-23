@@ -9,7 +9,7 @@ local ground = 507
 
 function game.on_world(seed)
   game.rules_version = 'grove-2'
-  game.world_layout({0, 0, 832, 896}, {192, 384, 448, 192})
+  game.world_layout = {initial = {0, 0, 832, 896}, delayed = {192, 384, 448, 192}}
   -- The hood and scarf pick up each player's suit color.
   local robe = game.texture_add("ranger", game.texture_rows({
     ".....J..g..",
@@ -57,12 +57,12 @@ function game.on_tick(tick)
   end
   if tick == "1" then
     local blossom = game.image("PLLY", 2, 2)
-    game.state(game.spawn(sapling, 370, ground - 1, blossom))
+    game.state = game.spawn(sapling, 370, ground - 1, blossom)
     blossom:release()
     sapling:release()
     game.unpublish("sapling")
   elseif tick == "600" then
-    game.destroy(game.state())
-    game.state('')
+    game.destroy(game.state)
+    game.state = ''
   end
 end

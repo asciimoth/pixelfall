@@ -4,11 +4,9 @@
 #include "seed.h"
 #include "texture.h"
 
-#include <inttypes.h>
 #include <lauxlib.h>
 #include <limits.h>
 #include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,6 +22,15 @@ void *game_helpers_grow(lua_State *L, void *items, size_t *capacity, size_t widt
         luaL_error(L, "cannot grow array");
     *capacity = next;
     return grown;
+}
+
+// Lua strings may contain embedded zeros, unlike paths, option names and SDL titles.
+const char *game_helpers_string(lua_State *L, int index) {
+    if (lua_type(L, index) != LUA_TSTRING)
+        return NULL;
+    size_t size;
+    const char *s = lua_tolstring(L, index, &size);
+    return strlen(s) == size ? s : NULL;
 }
 
 char *game_helpers_copy(lua_State *L, const char *text) {
@@ -110,9 +117,14 @@ static int truncate(lua_State *L) {
 }
 
 int game_helpers_push_seed(lua_State *L, uint64_t seed) {
-    char text[sizeof "18446744073709551615"];
-    snprintf(text, sizeof text, "%" PRIu64, seed);
-    lua_pushstring(L, text);
+    // Lobby reads and callbacks share this exact decimal representation.
+    char digits[sizeof "18446744073709551615" - 1];
+    size_t start = sizeof digits;
+    do {
+        digits[--start] = '0' + seed % 10;
+        seed /= 10;
+    } while (seed);
+    lua_pushlstring(L, digits + start, sizeof digits - start);
     return 1;
 }
 

@@ -98,7 +98,7 @@ return function()
     box:reset()
     assert(box:event{kind="text", text="猫猫猫é"} == "truncated")
     assert(box.text == "猫猫猫" and box.caret == 9)
-    game.window.clipboard = function() return "é" end
+    rawset(game.window, "clipboard", "é")
     assert(box:event{kind="key_down", key="V", ctrl=true} == "truncated")
     assert(box.text == "猫猫猫" and #box.undo == 1)
     assert(not box:event{kind="text", text="!"} and box.text == "猫猫猫!")

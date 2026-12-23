@@ -16,6 +16,10 @@ uint64_t game_prop_hash(uint64_t hash, const PropDef *def);
 
 // Register host asset functions in the table on top of the stack.
 void game_assets_register(lua_State *L, Game *game);
+// Push a copy of the configured host layout, or return zero results if unset.
+int game_assets_read_layout(lua_State *L, Game *game);
+// Validate and set the host layout once from a plain table at a positive index.
+void game_assets_set_layout(lua_State *L, Game *game, int value);
 // Validate and apply the host presentation options from the given stack index.
 void game_assets_set_presentation(lua_State *L, Game *game, int value);
 // Validate and hash the host's revision string before startup finishes.

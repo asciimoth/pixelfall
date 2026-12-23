@@ -160,11 +160,11 @@ function game.on_tick()
         game.input(1, {})
         assert(game.player(1).input.op == "idle")
     end
-    game.state(received .. tostring(left))
+    game.state = received .. tostring(left)
 end
 function game.on_view()
-    assert(game.lobby().count == 2 and #game.chunks() > 0)
-    local slot = game.lobby().slot
+    assert(game.lobby.count == 2 and #game.chunks() > 0)
+    local slot = game.lobby.slot
     if not sent then
         game.input(slot, {op="toggle_flight"})
         game.input(slot, {op="jump"})

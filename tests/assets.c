@@ -58,7 +58,8 @@ static void bootstrap(Game *game) {
               "end");
     ok = game_start_world(game, ROOM_SEED);
     assert(ok);
-    run(game, "assert(not pcall(game.texture_add,'late','C',1,1))");
+    run(game, "assert(not pcall(game.texture_add,'late','C',1,1))\n"
+              "assert(not pcall(function() game.world_layout={initial={0,0,1,1}} end))");
 }
 
 static void large_mask(void) {
@@ -85,10 +86,17 @@ static void layout(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
     run(&game, "local area={2900,0,300,256}\n"
-               "assert(not pcall(game.world_layout,{0,0,100,[10]=20}))\n"
-               "assert(not pcall(game.world_layout,{3000,100,2}))\n"
-               "assert(not pcall(game.world_layout,area,{2900,0,300,256,0}))\n"
-               "game.world_layout(area)\n"
+               "local function layout(v) game.world_layout=v end\n"
+               "assert(game.world_layout==nil)\n"
+               "assert(not pcall(layout,{initial={0,0,100,[10]=20}}))\n"
+               "assert(not pcall(layout,{initial={3000,100,2}}))\n"
+               "assert(not pcall(layout,{initial=area,delayed={2900,0,300,256,0}}))\n"
+               "assert(not pcall(layout,{initial=area,extra=true}))\n"
+               "assert(not pcall(layout,{delayed=area}))\n"
+               "game.world_layout={initial=area}\n"
+               "area[1]=10 game.world_layout.initial[1]=20\n"
+               "assert(game.world_layout.initial[1]==2900 and game.world_layout.delayed[1]==2900)\n"
+               "assert(not pcall(layout,{initial=area}))\n"
                "function game.on_start() game.place_player(0,2997,95) end");
     assert(game_start_world(&game, ROOM_SEED));
     Session *s = calloc(1, sizeof *s);
@@ -151,6 +159,7 @@ static void callbacks(void) {
                " if tick=='1' then game.place_player(0,317,571); fuse=game.spawn(charge,100,400)\n"
                " elseif tick=='3' then assert(tree) game.destroy(tree)\n"
                " elseif tick=='4' then\n"
+               "   assert(game.state=='' and game.state=='')\n"
                "   game.spawn(plant,300,40)\n"
                "   for i=1,256 do game.destroy(tree) end\n"
                " end\n"
@@ -178,6 +187,7 @@ static void callbacks(void) {
     assert(!rigid_stats(&s->world).bodies);
     ok = session_seal(s);
     assert(!ok && s->world.tick == 3 && !rigid_stats(&s->world).bodies);
+    run(&game, "assert(not pcall(function() return game.state end))");
     session_close(s);
     game_close(&game);
     free(s);
@@ -201,7 +211,7 @@ static void configure(Game *game, Session *s, bool reordered, bool changed) {
               "assert(not pcall(function() game.presentation = {spray_width = 2} end))\n"
               "assert(game.presentation.flash_hold == 3 and game.presentation.spray_width == 15)\n"
               "assert(game.presentation.parallax_x == 6 and game.presentation.parallax_y == 2)\n"
-              "game.world_layout({0,0,640,384})\n"
+              "game.world_layout = {initial={0,0,640,384}}\n"
               "local shared=game.image(ink,1,1,'skin',true)\n"
               "local post=game.prop{image=shared,width=6,height=7,anchor='bottom'}\n"
               "local tall=game.prop{image=shared,width=6,height=10,anchor='bottom'}\n"
@@ -210,18 +220,20 @@ static void configure(Game *game, Session *s, bool reordered, bool changed) {
               "assert(game.bind_placement(64,tall,true)==64)\n"
               "local fuse=game.prop{width=3,height=3,fuse=2}\n"
               "local suffix=('\\0state'):rep(20000)\n"
-              "assert(not pcall(game.state))\n"
+              "assert(not pcall(function() return game.state end))\n"
               "function game.on_prop(id,event,count)\n"
-              " assert(event=='exploded' and count==0 and game.state()==id..suffix)\n"
-              " game.state('handled')\n"
+              " assert(event=='exploded' and count==0 and game.state==id..suffix)\n"
+              " game.state = 'handled'\n"
               "end\n"
               "function game.on_tick(tick)\n"
               " if tick=='1' then\n"
-              "  assert(game.state()=='') game.state(suffix) assert(game.state()==suffix)\n"
-              "  game.state('') assert(game.state()=='')\n"
-              "  game.place_player(0,97,95); game.state(game.spawn(fuse,300,40)..suffix)\n"
+              "  assert(game.state=='') game.state = suffix assert(game.state==suffix)\n"
+              "  assert(not pcall(function() game.state=nil end) and game.state==suffix)\n"
+              "  assert(not pcall(function() game.state=42 end) and game.state==suffix)\n"
+              "  game.state = '' assert(game.state=='')\n"
+              "  game.place_player(0,97,95); game.state = game.spawn(fuse,300,40)..suffix\n"
               " elseif tick=='3' then\n"
-              "  assert(game.state()=='handled')\n"
+              "  assert(game.state=='handled')\n"
               "  game.spawn(game.find_prop('post'),250,60)\n"
               " end\n"
               "end");

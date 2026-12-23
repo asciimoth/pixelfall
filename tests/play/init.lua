@@ -1,5 +1,11 @@
 game.name = "Gameplay tests"
 
+local lobby = game.lobby
+assert(lobby.capacity == 5 and lobby.hz == 60 and lobby.chunk_size == 64)
+assert(not pcall(function() lobby.hz = 30 end))
+assert(not pcall(function() return lobby.count end))
+assert(not pcall(function() game.state = "early" end))
+
 local events = {}
 local function event(value)
     events[#events + 1] = value
@@ -23,7 +29,8 @@ function game.on_player_leave(slot)
 end
 
 function game.on_stop()
-    assert(not pcall(game.lobby) and not pcall(game.state))
+    assert(not pcall(function() return game.lobby.tick end))
+    assert(not pcall(function() return game.state end))
     assert(not pcall(game.after, 1, error))
     assert(not pcall(game.work_slice, {0}, 1))
     event("stop")
@@ -52,13 +59,17 @@ local function check_work()
 end
 
 function game.on_role(role)
+    assert(lobby.role == role)
     if role == "client" then
+        assert(game.world_layout == nil)
+        assert(not pcall(function() game.world_layout = {initial={0,0,1,1}} end))
         function game.on_start()
-            assert(game.lobby().slot == 2 and game.lobby().tick == "77")
+            assert(game.lobby.slot == 2 and game.lobby.tick == "77")
             event("start")
         end
         function game.on_view(tick)
-            local lobby = game.lobby()
+            assert(not pcall(function() return game.state end))
+            assert(not pcall(function() game.state = "client" end))
             assert(lobby.role == "client" and not lobby.seed and lobby.tick == tick)
             assert(lobby.count == #game.players() and not game.player(0).x)
             assert(game.player(2).x == -63.5)
@@ -96,7 +107,6 @@ function game.on_role(role)
     local instance, old, saved
     function game.on_start()
         check_work()
-        local lobby = game.lobby()
         assert(lobby.role == "host" and lobby.slot == 0 and lobby.tick == "0")
         assert(lobby.seed == "57017" and lobby.hz == 60 and lobby.capacity == 5)
         assert(not pcall(game.after, 0, error) and not pcall(game.every, 1.5, error))
@@ -168,7 +178,9 @@ function game.on_role(role)
         assert(table.concat(jobs, ",") == expected[tonumber(tick) % 3 + 1])
         assert(table.concat(game.work_slice(ready, 2, tick), ",") == table.concat(jobs, ","))
         local p = game.player(0)
-        assert(game.lobby().tick == tick and #game.players() == game.lobby().count)
+        assert(lobby.tick == tick and #game.players() == lobby.count)
+        assert(not pcall(function() lobby.count = 4 end))
+        assert(lobby["tick\0extra"] == nil)
         if tick == "1" then
             assert(not p.x and p.input.right and p.input.op == "toggle_flight")
         elseif tick == "2" then
@@ -211,13 +223,13 @@ function game.on_role(role)
             game.remove_player(0)
             game.input(0, {right=true})
         elseif tick == "6" then
-            assert(not p.x and game.lobby().count == 2)
+            assert(not p.x and game.lobby.count == 2)
             game.remove_player(0)
             game.place_player(0, 310, 475)
             assert(game.cell(120, 410) == "wood")
             assert(game.player(1).input.op == "kick" and not game.player(1).x)
         end
         event(tick)
-        game.state(history())
+        game.state = history()
     end
 end

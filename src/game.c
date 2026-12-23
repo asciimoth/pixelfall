@@ -232,17 +232,8 @@ static int format_message(lua_State *L) {
     return 1;
 }
 
-// Lua strings may contain embedded zeros, unlike paths, option names and SDL titles.
-static const char *string_at(lua_State *L, int index) {
-    if (lua_type(L, index) != LUA_TSTRING)
-        return NULL;
-    size_t size;
-    const char *s = lua_tolstring(L, index, &size);
-    return strlen(s) == size ? s : NULL;
-}
-
 static int game_log(lua_State *L) {
-    const char *name = string_at(L, 1);
+    const char *name = game_helpers_string(L, 1);
     LogLevel level;
     if (!name || !log_parse_level(name, &level) || level == LOG_OFF)
         return luaL_error(L, "expected log level debug, info, warn or error");
@@ -255,15 +246,29 @@ static int game_log(lua_State *L) {
     return 0;
 }
 
+// Only fields absent from the settings table reach this fallback. Ordinary
+// functions and settings keep their direct table lookup.
+static int read_setting(lua_State *L) {
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    if (lua_rawequal(L, 2, lua_upvalueindex(2)))
+        return game_play_state(L, game, 1, false);
+    const char *key = game_helpers_string(L, 2);
+    if (key && !strcmp(key, "world_layout"))
+        return game_assets_read_layout(L, game);
+    return 0;
+}
+
 static int set_setting(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
-    const char *key = string_at(L, 2);
+    if (lua_rawequal(L, 2, lua_upvalueindex(3)))
+        return game_play_state(L, game, lua_upvalueindex(2), true);
+    const char *key = game_helpers_string(L, 2);
     if (!key)
         return luaL_error(L, "expected a string key in game");
     if (!strcmp(key, "title")) {
         const char *title = game->name;
         if (!lua_isnil(L, 3)) {
-            title = string_at(L, 3);
+            title = game_helpers_string(L, 3);
             if (!title || !*title)
                 return luaL_error(L, "game.title must be a nonempty string without NUL");
         }
@@ -306,7 +311,7 @@ static int set_setting(lua_State *L) {
     } else if (!strcmp(key, "ime_ui")) {
         if (game->frozen)
             return luaL_error(L, "IME settings are frozen");
-        const char *mode = lua_isnil(L, 3) ? "native" : string_at(L, 3);
+        const char *mode = lua_isnil(L, 3) ? "native" : game_helpers_string(L, 3);
         if (!mode || (strcmp(mode, "native") && strcmp(mode, "composition") && strcmp(mode, "all")))
             return luaL_error(L, "expected native, composition or all");
         game->draw_candidates = !strcmp(mode, "all");
@@ -331,6 +336,9 @@ static int set_setting(lua_State *L) {
         }
     } else if (!strcmp(key, "rules_version")) {
         game_assets_rules_version(L, game, 3);
+    } else if (!strcmp(key, "world_layout")) {
+        game_assets_set_layout(L, game, 3);
+        return 0;
     } else if (!strcmp(key, "presentation")) {
         game_assets_set_presentation(L, game, 3);
         return 0;
@@ -359,6 +367,10 @@ static int set_setting(lua_State *L) {
     return 0;
 }
 
+static int no_window(lua_State *L) {
+    return luaL_error(L, "window is unavailable");
+}
+
 static int run_init(lua_State *L) {
     Game *game = lua_touserdata(L, 1);
     luaL_openlibs(L);
@@ -381,8 +393,20 @@ static int run_init(lua_State *L) {
     game_local_register(L, game);
     game_text_register(L, game);
     lua_newtable(L);
+    // An early assignment must not shadow a live window property later.
+    lua_newtable(L);
+    lua_pushcfunction(L, no_window);
+    lua_setfield(L, -2, "__newindex");
+    lua_setmetatable(L, -2);
     lua_setfield(L, settings, "window");
     game_map_register(L, game);
+
+    lua_newtable(L);
+    lua_pushvalue(L, 1);
+    lua_pushliteral(L, "state");
+    lua_pushcclosure(L, read_setting, 2);
+    lua_setfield(L, -2, "__index");
+    lua_setmetatable(L, settings);
 
     lua_newtable(L);
     lua_newtable(L);
@@ -390,7 +414,8 @@ static int run_init(lua_State *L) {
     lua_setfield(L, -2, "__index");
     lua_pushvalue(L, 1);
     lua_pushvalue(L, settings);
-    lua_pushcclosure(L, set_setting, 2);
+    lua_pushliteral(L, "state");
+    lua_pushcclosure(L, set_setting, 3);
     lua_setfield(L, -2, "__newindex");
     lua_setmetatable(L, -2);
     lua_setglobal(L, "game");
@@ -415,7 +440,7 @@ static int run_init(lua_State *L) {
     lua_rawget(L, settings);
     if (lua_isnil(L, -1))
         return luaL_error(L, "game.name is required");
-    const char *name = string_at(L, -1);
+    const char *name = game_helpers_string(L, -1);
     if (!name || !*name || strlen(name) > GAME_NAME_MAX)
         return luaL_error(L, "game.name must be a string of 1 to %d bytes without NUL",
                           GAME_NAME_MAX);

@@ -15,12 +15,12 @@ function game.on_role(role)
             assert(not pcall(game.broadcast, "test", ""))
             assert(not pcall(function() game.topic.round = "edit" end))
             initial = game.topic.round
-            game.send_host("ask", "x\0" .. game.lobby().slot)
+            game.send_host("ask", "x\0" .. game.lobby.slot)
             game.send_host("empty", {flag=false})
         end
 
         game.on_message("reply", function(reply)
-            assert(reply.slot == game.lobby().slot)
+            assert(reply.slot == game.lobby.slot)
             history = history .. "reply" .. reply.data .. ","
         end)
         assert(not pcall(game.on_message, "reply", error))
@@ -31,7 +31,7 @@ function game.on_role(role)
         end)
 
         function game.on_host_message(topic, bytes)
-            assert(game.lobby().role == "client")
+            assert(game.lobby.role == "client")
             if topic == "t" then
                 assert(bytes.confirmed and bytes.marker == game.null)
                 bytes = bytes.tick
@@ -96,7 +96,7 @@ function game.on_role(role)
             bytes = ""
         end
         history = history .. slot .. topic
-        game.state(game.state() .. bytes)
+        game.state = game.state .. bytes
     end
 
     function game.on_tick(tick)

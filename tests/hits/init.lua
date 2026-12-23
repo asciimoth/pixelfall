@@ -8,7 +8,7 @@ function game.on_role(role)
 end
 
 local function append(value)
-    game.state(game.state() .. value)
+    game.state = game.state .. value
 end
 
 function game.on_world(seed)
@@ -28,8 +28,8 @@ function game.on_world(seed)
         game.damage_handlers("players", function(e)
             assert(e.kind == "burn" and not e.manual)
             assert(e.x == 53 + 30 * e.slot and e.y == 65)
-            assert((game.topic.hits or "") == game.state())
-            assert(#game.state() == (tonumber(e.tick) - 1) * 2 + e.slot)
+            assert((game.topic.hits or "") == game.state)
+            assert(#game.state == (tonumber(e.tick) - 1) * 2 + e.slot)
             assert(not pcall(game.player, 0))
             assert(not pcall(game.damage_sources, 0, "fall"))
             assert(not pcall(game.damage, 1, {kind="fire"}))
@@ -39,7 +39,7 @@ function game.on_world(seed)
             assert(not game.particle("sand", -1, 2, 0, 0))
             assert(game.particle("blood", e.x, e.y, 127, -128))
             append("B")
-            game.topic.hits = game.state()
+            game.topic.hits = game.state
             if seed == "3" and e.slot == 1 then return "invalid" end
         end)
         return
@@ -95,7 +95,7 @@ function game.on_world(seed)
             local p = game.props()[1]
             assert(p.pixels == 35 and p.damage_group == 7)
             saved = p.ref
-            assert(game.state() == "IGIGAC")
+            assert(game.state == "IGIGAC")
             game.damage_handlers(id, nil)
             game.damage_handlers(group, "carve", function() append("X") return false end)
             game.damage(p.ref, {kind="chip"})
@@ -104,7 +104,7 @@ function game.on_world(seed)
             game.input(0, {op="kick"})
         elseif tick == "3" then
             assert(not pcall(game.damage, saved, {kind="stale"}))
-            assert(game.state() == "IGIGACXSP" and game.topic.health == 7.5)
+            assert(game.state == "IGIGACXSP" and game.topic.health == 7.5)
             assert(game.props()[1].pixels == 34)
             game.damage_handlers(group)
             game.damage_sources("props", "kick")

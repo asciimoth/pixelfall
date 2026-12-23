@@ -109,7 +109,7 @@ function game.on_draw(f, ui)
   ui.rect(0, 0, f.width, f.top, 0x10162c)
   ui.text(8, 6, "Tick " .. f.tick, 0xffffff)
   ui.text(f.width-72, 6, "H  Panel", 0x69ebcc)
-  ui.pointer(not f.aim_x)
+  game.window.cursor_visible = not f.aim_x
   if f.aim_x then
     local x, y = f.aim_x, f.aim_y
     ui.text(142, 6, string.format("Cell %d, %d", f.left+x, f.world_top+y-f.top), cursor.color)
