@@ -24,6 +24,18 @@ for _, n in ipairs({0, 28, 29, 253, 254, 255, 256, 509, 510, 1021, 4093, 4094}) 
 end
 assert(not pcall(bounded, game.null, 0))
 
+-- Leave zero to nine bytes in scratch before numbers of every encoded width.
+for left = 0, 9 do
+    local prefix = ("p"):rep(256 - 3 - left) -- Array tag and two-byte string header.
+    for _, n in ipairs({0, -33, 2048, 65536, 1.25}) do
+        local value = {prefix, n}
+        local bytes = byte(0xc2) .. encode(prefix) .. encode(n)
+        assert(not pcall(bounded, value, #bytes - 1))
+        assert(bounded(value, #bytes) == bytes)
+        assert(bounded(value, 4096) == bytes)
+    end
+end
+
 -- Keep eight pairs rooted at every level while the output grows.
 local fields = game.null
 for i = 1, 64 do
@@ -36,6 +48,13 @@ assert(bounded(fields, #deep) == deep)
 check(deep, true)
 check(byte(0xc1) .. deep, false)
 assert(not pcall(encode, {fields}))
+
+-- A nested object has its own key order. Resume the parent's order after it.
+local outer = byte(0xd2, 0xa1) .. "b" .. byte(0xd1, 0xa1) .. "z" .. byte(1, 0xa1)
+local nested = check(outer .. "c" .. byte(2), true)
+assert(nested.b.z == 1 and nested.c == 2)
+check(outer .. "b" .. byte(2), false)
+check(outer .. "a" .. byte(2), false)
 
 -- The ninth key switches from stack sorting to allocated storage. Use keys
 -- with a common zero prefix and suffixes spanning the full byte range.

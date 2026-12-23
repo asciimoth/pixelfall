@@ -1388,19 +1388,31 @@ order. Both readers reject redundant encodings and unsorted or duplicate
 keys. This gives each supported value a single byte representation for
 replica comparisons.
 
-The encoder keeps up to eight key-value pairs rooted on the Lua stack
-and sorts a local index. Larger objects use a Lua-owned copy of their
-keys. Peer sends and topic assignments share the same 256-byte scratch
-buffer design. A send copies the encoded bytes directly into the outgoing
-batch without interning a temporary Lua string.
+The encoder uses Lua's table length as a candidate array count. It walks
+the entries once, using each value directly when the key matches the next
+index and looking up that index otherwise. Every index must exist and the
+entry count must match. This keeps arrays in order even when Lua stores
+some indices in the hash part of a table. Each Lua state tracks explicit
+arrays in a weak set under a private registry key so empty arrays keep
+their shape.
+
+For objects the encoder sorts a local index and reads up to eight values
+directly from their slots on the Lua stack. Larger objects use a Lua-owned
+copy of their keys. Peer sends and topic assignments share the same
+256-byte scratch buffer design. Numbers go straight into the buffer when
+there is room for the widest encoding. A send copies the encoded bytes
+directly into the outgoing batch without interning a temporary Lua string.
+The validator and decoder handle scalars in the current table's loop and
+recurse only for nested tables.
 
 `make bench-codec` measures [one value at a time](../experiments/codec.c).
 The message path encodes, frames, validates, reads and decodes one event.
 The replica path encodes a value, creates a one-topic store, writes and
 reads a full snapshot, decodes the topic and releases both stores. The
-table shows medians of seven runs pinned to one logical CPU on an i7-12800H
-with GCC 16.2 at `-O2` and LuaJIT 2.1. Bytes exclude framing. Times exclude
-callbacks, compression and transport.
+table records the initial format comparison, before the single-pass array
+encoder. It shows medians of seven runs pinned to one logical CPU on an
+i7-12800H with GCC 16.2 at `-O2` and LuaJIT 2.1. Bytes exclude framing.
+Times exclude callbacks, compression and transport.
 
 | Value | CBOR bytes | Binary bytes | CBOR message (ns) | Binary message (ns) | CBOR replica (ns) | Binary replica (ns) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1429,6 +1441,24 @@ topics, one callback and commit took 361 ns for an unchanged score
 Writing a delta for one changed topic took about 1.8 µs per view, or
 3.4 µs including the baseline update, with either codec. That step
 copies values already encoded by the host.
+
+We compared the optimized codec with the initial binary implementation
+(`e09b14a`) using the same machine, compiler and flags. The table shows
+median CPU times across nine runs of each benchmark binary on logical
+CPU 6, alternating which build ran first. Encoded sizes stayed the same
+across all seven workloads. For 128 integer coordinates the median encoding
+time fell from 4,693 to 3,027 ns, validation from 510 to 192 ns and decoding
+from 1,120 to 935 ns.
+
+| Value | Message before (ns) | Message after (ns) | Replica before (ns) | Replica after (ns) |
+| --- | ---: | ---: | ---: | ---: |
+| Score of 100 | 73 | 64 | 112 | 99 |
+| Six-byte ping | 86 | 79 | 124 | 119 |
+| Ready flag in an object | 260 | 235 | 294 | 283 |
+| Four damage fields | 568 | 468 | 598 | 519 |
+| 128 integer coordinates | 6,519 | 4,375 | 6,586 | 4,396 |
+| 128 fractional coordinates | 7,028 | 5,151 | 7,100 | 5,245 |
+| 24 chat lines | 8,612 | 7,393 | 8,630 | 7,464 |
 
 #### Texture delivery
 

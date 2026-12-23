@@ -39,6 +39,28 @@ local function check(encode, decode, overhead)
     for _, key in ipairs({"b", "a\0", "a", ""}) do reverse[key] = original[key] end
     assert(encode(reverse) == encoded)
 
+    -- Keep the indices in LuaJIT's hash part so iteration can differ from array order.
+    local new_table = require("table.new")
+    local hashed = new_table(0, 16)
+    for i = 12, 1, -1 do hashed[i] = {i, false} end
+    local ordered = decode(encode(hashed))
+    assert(#ordered == 12)
+    for i = 1, 12 do
+        assert(ordered[i][1] == i and ordered[i][2] == false)
+    end
+    hashed[4] = nil
+    rejects(encode, hashed)
+    hashed[4] = ordered[4]
+    hashed[20] = true
+    rejects(encode, hashed)
+    hashed[20] = nil
+    assert(encode(hashed) == encode(ordered))
+
+    -- Length and entry count can both be three despite the missing second index.
+    local sparse = new_table(3, 1)
+    sparse[1], sparse[3], sparse[100] = true, true, true
+    rejects(encode, sparse)
+
     local nested = true
     for _ = 1, 64 do nested = {child = nested} end
     assert(encode(decode(encode(nested))) == encode(nested))
@@ -48,6 +70,8 @@ local function check(encode, decode, overhead)
     rejects(encode, cycle)
     rejects(encode, setmetatable({}, {}))
     rejects(encode, {1, x = 2})
+    rejects(encode, {1, ["2"] = 2})
+    rejects(encode, {1, 2, [0] = 3})
     rejects(encode, {[2] = "hole"})
     rejects(encode, {[0] = 1})
     rejects(encode, {[1.5] = 1})

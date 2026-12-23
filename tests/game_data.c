@@ -45,6 +45,16 @@ int main(void) {
     luaL_openlibs(L);
     lua_newtable(L);
     game_data_register(L);
+    // A second registration in the same state must recognize existing arrays.
+    lua_getfield(L, -1, "array");
+    lua_call(L, 0, 1);
+    lua_newtable(L);
+    game_data_register(L);
+    lua_getfield(L, -1, "binary_encode");
+    lua_pushvalue(L, -3);
+    lua_call(L, 1, 1);
+    assert(lua_objlen(L, -1) == 1 && (uint8_t)lua_tostring(L, -1)[0] == 0xc0);
+    lua_pop(L, 3);
     lua_setglobal(L, "game");
     // Force Lua allocation failure while the codec owns temporary storage.
     // Use distinct strings so interning cannot reuse a previous result.

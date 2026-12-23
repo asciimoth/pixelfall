@@ -108,7 +108,9 @@ static bool read_string(MessageSpan *input, unsigned tag, MessageSpan *bytes) {
     return true;
 }
 
-bool binary_next(MessageSpan *input, BinaryToken *token) {
+// Inlining lets validation skip materializing scalar values while sharing
+// all canonical encoding checks with the Lua decoder.
+static inline bool next_token(MessageSpan *input, BinaryToken *token) {
     if (!input->size)
         return false;
     unsigned tag = *input->data++;
@@ -159,6 +161,10 @@ bool binary_next(MessageSpan *input, BinaryToken *token) {
     return isfinite(token->number) && !compact_integer(token->number);
 }
 
+bool binary_next(MessageSpan *input, BinaryToken *token) {
+    return next_token(input, token);
+}
+
 bool binary_key(MessageSpan *input, MessageSpan *previous) {
     if (!input->size)
         return false;
@@ -172,24 +178,24 @@ bool binary_key(MessageSpan *input, MessageSpan *previous) {
     return true;
 }
 
-static bool value(MessageSpan *input, int depth) {
-    BinaryToken token;
-    if (!binary_next(input, &token))
-        return false;
-    if (token.type != BINARY_ARRAY && token.type != BINARY_MAP)
-        return true;
-    if (depth >= BINARY_DEPTH)
-        return false;
+// Scalars share the loop for their container. Only nested tables recurse.
+static bool validate_values(MessageSpan *input, size_t count, bool map, int depth) {
     MessageSpan key = {0};
-    for (size_t i = 0; i < token.count; ++i) {
-        if (token.type == BINARY_MAP && !binary_key(input, &key))
+    for (size_t i = 0; i < count; ++i) {
+        if (map && !binary_key(input, &key))
             return false;
-        if (!value(input, depth + 1))
+        BinaryToken token;
+        if (!next_token(input, &token))
             return false;
+        if (token.type == BINARY_ARRAY || token.type == BINARY_MAP) {
+            if (depth >= BINARY_DEPTH ||
+                !validate_values(input, token.count, token.type == BINARY_MAP, depth + 1))
+                return false;
+        }
     }
     return true;
 }
 
 bool binary_valid(MessageSpan input) {
-    return value(&input, 0) && !input.size;
+    return validate_values(&input, 1, false, 0) && !input.size;
 }
