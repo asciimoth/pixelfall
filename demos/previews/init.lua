@@ -60,10 +60,11 @@ function game.on_draw(f, ui)
   ui.text(112, 8, "TAB Switch  Click Apply  ESC Exit", 0xc4d2e8)
   if not inside(f) or f.slot < 0 then return end
   local x, y = math.floor(f.x), math.floor(f.y)
-  ui.clip(0, f.top, f.width, f.height)
+  ui.push_clip(0, f.top, f.width, f.height)
   if painting then
     ui.ring(x, y, radius, color)
   else
     ui.outline(x, y, box, false, color, 0x10162c)
   end
+  ui.pop_clip()
 end

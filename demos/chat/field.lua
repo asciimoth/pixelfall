@@ -245,7 +245,7 @@ function Field:draw(f, ui, enabled)
     local origin = x - self.scroll
     ui.rect(self.x, self.y, self.width, self.height, 0x17283e)
     if active then ui.rect(self.x, self.y, self.width, self.height, 0x49887e, true) end
-    ui.clip(x, self.y, width, self.height)
+    ui.push_clip(x, self.y, width, self.height)
     if active and first ~= last then
         ui.highlight(origin, y, shaped, first, last, 0x335c89)
     end
@@ -266,7 +266,7 @@ function Field:draw(f, ui, enabled)
         end
         game.window.text_area(x, self.y, width, self.height, cx - self.scroll)
     end
-    ui.clip()
+    ui.pop_clip()
 end
 
 return Field

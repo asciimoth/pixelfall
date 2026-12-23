@@ -1,4 +1,5 @@
 game.name = "Drawing"
+game.render_world = false
 game.margins(30, 24)
 
 -- Store shapes in canvas cells relative to the center, so resizing just crops.
@@ -65,11 +66,9 @@ function game.on_draw(f, ui)
     if i == ink then ui.rect(x-2, 8, 14, 14, 0xffffff, true) end
   end
 
-  ui.clip(0, f.top, w, h)
+  ui.push_clip(0, f.top, w, h)
   ui.rect(0, f.top, w, h, 0x0b1221)
-  for y = cy % 16, f.top+h, 16 do
-    for x = cx % 16, w, 16 do ui.point(x, y, 0x3b5472) end
-  end
+  ui.grid(cx % 16, cy % 16, w, f.top+h, 16, 0x3b5472)
   for _, shape in ipairs(shapes) do draw(ui, shape, cx, cy) end
   if draft then draw(ui, draft, cx, cy) end
   ui.pointer(not inside(f))
@@ -78,6 +77,6 @@ function game.on_draw(f, ui)
     ui.line(x-5, y, x+5, y, colors[ink])
     ui.line(x, y-5, x, y+5, colors[ink])
   end
-  ui.clip()
+  ui.pop_clip()
   ui.text(10, f.top+h+8, "Drag to draw    Z Undo    C Clear    ESC Exit", 0xc4d2e8)
 end

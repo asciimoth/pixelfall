@@ -28,7 +28,8 @@ typedef struct {
     struct ViewDraw *draw;   // Borrowed during presentation callbacks.
     int top, bottom;         // Logical window margins in pixels.
     CameraRequest camera;    // Persistent local setting, independent of simulation and input.
-    bool watch_characters;
+    bool render_world, frame_details, refresh_on_draw; // Local presentation options.
+    bool watch_characters, watch_motion;
     int viewer_slot;  // PLAYERS until the first character notification.
     unsigned spawned; // Last set delivered to on_characters.
     // Optional client controller, borrowed during the interactive loop.

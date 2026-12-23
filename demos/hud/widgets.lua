@@ -22,6 +22,12 @@ function widgets.captured()
   return pressed ~= nil
 end
 
+function widgets.motion(x)
+  focus = nil
+  -- Keep dragging even when the pointer moves beyond the track.
+  if pressed and pressed.drag then pressed.drag(x) end
+end
+
 function widgets.event(controls, e)
   if e.kind == "blur" or e.kind == "leave" or e.kind == "resize" then
     widgets.cancel()
@@ -30,9 +36,7 @@ function widgets.event(controls, e)
     pressed = hit(controls, e)
     if pressed and pressed.drag then pressed.drag(e.x) end
   elseif e.kind == "motion" then
-    focus = nil
-    -- Keep dragging even when the pointer moves beyond the track.
-    if pressed and pressed.drag then pressed.drag(e.x) end
+    widgets.motion(e.x)
   elseif e.kind == "button_up" and e.button == 1 then
     local control = pressed
     pressed = nil

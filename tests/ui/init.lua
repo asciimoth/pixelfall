@@ -1,5 +1,7 @@
 -- No palette or shortcuts from the demo. The window belongs to slot one.
 game.name = "Cursor test"
+game.frame_details = true
+game.refresh_on_draw = true
 local mode, x, y = "all", 140, 540
 local team = {[0]="red", "red", "blue"}
 local saved, confirmed, last_frame, last_ui, private_target
@@ -124,26 +126,28 @@ function game.on_draw(f, ui)
   end
   saved = ui.ring
   ui.pointer(false)
-  -- The viewport also clips oversized labels without an explicit ui.clip.
+  -- The viewport also clips oversized labels without an explicit ui.push_clip.
   ui.label(0, 0, long_line, 0xffffff)
   ui.rect(0, 0, f.width, f.height, 0x000000)
   -- The whole minimap including its markers must stay clipped out.
-  ui.clip(0, 0, 1, 1)
+  ui.push_clip(0, 0, 1, 1)
   ui.minimap(380, 10)
+  ui.pop_clip()
   -- Display both ends of a line wider than the maximum texture in one frame.
-  ui.clip(100, 10, 64, 32)
+  ui.push_clip(100, 10, 64, 32)
   ui.label(100, 10, long_line, 0xffffff)
-  ui.clip(200, 10, 64, 32)
+  ui.pop_clip()
+  ui.push_clip(200, 10, 64, 32)
   ui.label(264 - long_line:size(), 10, long_line, 0xffffff)
-  ui.clip()
+  ui.pop_clip()
   assert(not pcall(ui.highlight, 0, 0, selection, 4, 2, 0))
   assert(not pcall(ui.highlight, 0, 0, selection, 0, 7, 0))
   assert(not pcall(ui.highlight, 0, 0, selection, 0, 6, 0, 1))
-  ui.clip(100, 48, 12, 36)
+  ui.push_clip(100, 48, 12, 36)
   ui.highlight(96, 48, selection, 0, 6, 0xff0000)
   local _, h = selection:size()
   ui.highlight(96, 80 - h, selection, 0, 6, 0x00ff00, true)
-  ui.clip()
+  ui.pop_clip()
   ui.ring(30, 30, 0, 0xff0000)
   ui.ring(30, 30, 5, 0x00ff00)
   ui.ring(150, 280, 72, 0x0000ff)

@@ -7,22 +7,26 @@ local function status(slot)
   return 0, 0
 end
 
+-- Local callbacks can share a decoded value. Host gameplay must see pending writes.
+local readers = {}
+for slot = 0, 4 do readers[slot] = game.replica_reader("damage." .. slot) end
+
 function damage.shown(slot)
-  local points = status(slot)
-  return points
+  local hit = readers[slot]()
+  return hit and hit.points or 0
 end
 
 function damage.respawn_seconds(slot)
   if slot < 0 then return end
-  local points, ticks = status(slot)
-  if points > limit then return math.ceil(ticks / hz) end
+  local hit = readers[slot]()
+  if hit and hit.points > limit then return math.ceil(hit.ticks / hz) end
 end
 
 local spectating = false
 function game.on_characters(viewer, spawned)
   if viewer < 0 then return end
-  local points, _, x, y = status(viewer)
-  if points <= limit then
+  local hit = readers[viewer]()
+  if not hit or hit.points <= limit then
     if spectating then game.camera("default") end
     spectating = false
     return
@@ -36,7 +40,7 @@ function game.on_characters(viewer, spawned)
       return
     end
   end
-  game.camera("fixed", x, y)
+  game.camera("fixed", hit.x, hit.y)
 end
 
 local function update(slot, points, ticks, x, y)

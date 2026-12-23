@@ -44,6 +44,8 @@ controls[#controls+1] = widgets.checkbox(18, 192, 164, "Minimap", "Show or hide 
                                         cursor, "map")
 controls[#controls+1] = widgets.button(18, 222, 164, "Reset defaults", "Restore all settings", reset)
 
+game.on_motion = widgets.motion
+
 function game.on_event(e)
   if e.kind == "key_down" and not e.repeated then
     if e.key == "Escape" then return true end
@@ -53,14 +55,16 @@ function game.on_event(e)
   widgets.event(collapsed and closed or controls, e)
 end
 
+local chart = {}
 -- Don't paint a world preview through the panel or during a slider drag.
 function game.on_preview(f, fx)
-  f.chart = {x=f.width-f.map_width-8, y=f.top+8, w=f.map_width, h=f.map_height}
+  chart.x, chart.y = f.width-f.map_width-8, f.top+8
+  chart.w, chart.h = f.map_width, f.map_height
   if widgets.captured() or widgets.contains(panel, f) then return end
-  if cursor.map and widgets.contains(f.chart, f) then return end
+  if cursor.map and widgets.contains(chart, f) then return end
   local x, y = math.floor(f.x), math.floor(f.y)
   if x < 0 or x >= f.width or y < f.top or y >= f.top+f.height then return end
-  f.aim = {x=x, y=y}
+  f.aim_x, f.aim_y = x, y
   if cursor.tint then fx.tint(x, y, cursor.radius, cursor.color, false) end
 end
 
@@ -89,9 +93,7 @@ local function draw_panel(f, ui)
   ui.text(x+10, y+10, "CURSOR", 0x69ebcc)
   if not collapsed then
     ui.rect(18, 60, 48, 48, 0x0b1324)
-    for i = 22, 62, 8 do
-      for j = 64, 104, 8 do ui.point(i, j, 0x415674) end
-    end
+    ui.grid(22, 64, 48, 48, 8, 0x415674)
     reticle(ui, 42, 84)
     ui.text(76, 68, "Radius", 0xc4d2e8)
     ui.text(142, 68, string.format("%2d px", cursor.radius), cursor.color)
@@ -106,16 +108,16 @@ function game.on_draw(f, ui)
   ui.rect(0, 0, f.width, f.top, 0x10162c)
   ui.text(8, 6, "Tick " .. f.tick, 0xffffff)
   ui.text(f.width-72, 6, "H  Panel", 0x69ebcc)
-  ui.pointer(not f.aim)
-  if f.aim then
-    local x, y = f.aim.x, f.aim.y
+  ui.pointer(not f.aim_x)
+  if f.aim_x then
+    local x, y = f.aim_x, f.aim_y
     ui.text(142, 6, string.format("Cell %d, %d", f.left+x, f.world_top+y-f.top), cursor.color)
-    ui.clip(0, f.top, f.width, f.height)
+    ui.push_clip(0, f.top, f.width, f.height)
     reticle(ui, x, y)
-    ui.clip()
+    ui.pop_clip()
   end
 
-  if cursor.map then ui.minimap(f.chart.x, f.chart.y) else ui.minimap() end
+  if cursor.map then ui.minimap(chart.x, chart.y) else ui.minimap() end
   local hint = draw_panel(f, ui)
   ui.rect(0, f.top+f.height, f.width, f.bottom, 0x10162c)
   ui.text(8, f.top+f.height+6, hint or "Tab  Focus    Enter  Select    Esc  Exit", 0xc4d2e8)

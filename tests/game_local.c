@@ -62,7 +62,16 @@ static void presentation_only(void) {
     Game bare = {0}, window = {0};
     assert(game_load("tests/assets", GAME_HOST, &bare));
     assert(game_load("tests/assets", GAME_HOST, &window));
+    assert(bare.render_world && !bare.frame_details && !bare.refresh_on_draw);
     run(&window, "game.margins(20,28)\n"
+                 "for _, k in ipairs{'render_world','frame_details','refresh_on_draw'} do\n"
+                 "  assert(not pcall(function() game[k] = 1 end))\n"
+                 "  game[k] = true; game[k] = nil\n"
+                 "end");
+    assert(window.render_world && !window.frame_details && !window.refresh_on_draw);
+    run(&window, "game.render_world = false\n"
+                 "game.frame_details = true\n"
+                 "game.refresh_on_draw = true\n"
                  "function game.on_event() return true end\n"
                  "function game.on_sample() return {} end\n"
                  "game.camera('fixed', 0, 0)\n"
@@ -70,6 +79,10 @@ static void presentation_only(void) {
                  "function game.on_preview() end\n"
                  "function game.on_draw() end");
     assert(game_start_world(&bare, 1) && game_start_world(&window, 1));
+    assert(!window.render_world && window.frame_details && window.refresh_on_draw);
+    run(&window, "for _, k in ipairs{'render_world','frame_details','refresh_on_draw'} do\n"
+                 "  assert(not pcall(function() game[k] = nil end))\n"
+                 "end");
     assert(texture_rules(bare.textures) == texture_rules(window.textures));
     Session *s = calloc(1, sizeof *s);
     assert(s);
@@ -475,6 +488,18 @@ static void text_events(GameRole role) {
                "end");
     e = (GameEvent){.kind = "motion", .focused = true, .x = 4, .dy = 2, .button = 1, .clicks = 2};
     assert(game_local_event(&local, &e, &quit));
+    run(&game, "assert(not pcall(function() game.on_motion = 5 end))\n"
+               "local original = game.on_event\n"
+               "game.on_event = function() error('duplicate motion') end\n"
+               "function game.on_motion(x, y, dx, dy)\n"
+               "  assert(x == 4 and y == -1.5 and dx == 0.25 and dy == 2)\n"
+               "  game.on_motion = nil; game.on_event = original\n"
+               "end");
+    e.y = -1.5f;
+    e.dx = 0.25f;
+    assert(game_local_event(&local, &e, &quit) && !game.watch_motion);
+    e.dx = 0;
+    assert(game_local_event(&local, &e, &quit));
     e.kind = "button_up";
     assert(game_local_event(&local, &e, &quit));
     e.kind = "refresh";
@@ -617,7 +642,8 @@ static void chat(void) {
                    "  assert(h[5].notice and h[5].text == 'Peer 1 joined')\n"
                    "  assert(h[6].slot == 1 and h[6].text == 'é')\n"
                    "  local labels = {}\n"
-                   "  local ui = {rect=noop, clip=noop, label=noop, text=function(_, y, text)\n"
+                   "  local ui = {rect=noop, push_clip=noop, pop_clip=noop, label=noop,\n"
+                   "              text=function(_, y, text)\n"
                    "    if y > 43 and text:match('^Peer 1') then labels[#labels+1] = text end\n"
                    "  end}\n"
                    "  game.on_draw({width=640, height=384, slot=1, x=0, y=0}, ui)\n"

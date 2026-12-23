@@ -244,6 +244,18 @@ static int set_setting(lua_State *L) {
             }
         }
         game->text_input = active;
+    } else if (!strcmp(key, "render_world") || !strcmp(key, "frame_details") ||
+               !strcmp(key, "refresh_on_draw")) {
+        if (game->frozen)
+            return luaL_error(L, "window settings are frozen");
+        if (!lua_isnil(L, 3))
+            luaL_checktype(L, 3, LUA_TBOOLEAN);
+        if (!strcmp(key, "render_world"))
+            game->render_world = lua_isnil(L, 3) || lua_toboolean(L, 3);
+        else if (!strcmp(key, "frame_details"))
+            game->frame_details = lua_toboolean(L, 3);
+        else
+            game->refresh_on_draw = lua_toboolean(L, 3);
     } else if (!strcmp(key, "ime_ui")) {
         if (game->frozen)
             return luaL_error(L, "IME settings are frozen");
@@ -257,13 +269,15 @@ static int set_setting(lua_State *L) {
         if (*game->name)
             return luaL_error(L, "game.%s is read-only after startup", key);
     } else if (!strcmp(key, "on_role") || !strcmp(key, "on_world") || !strcmp(key, "on_window") ||
-               !strcmp(key, "on_event") || !strcmp(key, "on_sample") ||
+               !strcmp(key, "on_event") || !strcmp(key, "on_motion") || !strcmp(key, "on_sample") ||
                !strcmp(key, "on_characters") || !strcmp(key, "on_preview") ||
                !strcmp(key, "on_draw") || game_play_callback(key)) {
         if (game->frozen && game_play_callback(key))
             return luaL_error(L, "gameplay callbacks are frozen");
         if (!lua_isnil(L, 3) && !lua_isfunction(L, 3))
             return luaL_error(L, "game.%s must be a function or nil", key);
+        if (!strcmp(key, "on_motion"))
+            game->watch_motion = !lua_isnil(L, 3);
         if (!strcmp(key, "on_characters")) {
             game->watch_characters = !lua_isnil(L, 3);
             game->viewer_slot = PLAYERS;
@@ -441,6 +455,7 @@ bool game_load(const char *directory, GameRole role, Game *game) {
         close(game->root);
         return false;
     }
+    game->render_world = true;
     game->directory = directory;
     game->role = role;
     game->textures = texture_create();

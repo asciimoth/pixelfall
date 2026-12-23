@@ -1,4 +1,5 @@
 game.name = "Chat"
+game.render_world = false
 game.ime_ui = "composition"
 
 local request, transcript = "chat.submit", "chat.history"
@@ -189,7 +190,7 @@ local function draw_history(f, ui)
         ui.text(24, 62, "No messages yet", 0xa6b8cf)
         return
     end
-    ui.clip(0, 54, f.width, math.max(0, f.height - 130))
+    ui.push_clip(0, 54, f.width, math.max(0, f.height - 130))
     for i = #rows, 1, -1 do
         local row = rows[i]
         if row.label then
@@ -197,7 +198,7 @@ local function draw_history(f, ui)
         end
         ui.label(24, row.y, row.text, row.label and 0xf1f5fc or 0xa6b8cf)
     end
-    ui.clip()
+    ui.pop_clip()
 end
 
 function game.on_draw(f, ui)

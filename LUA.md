@@ -68,6 +68,21 @@ optional setting or assign `nil` to use its default.
   option takes precedence. If both are absent, Pixelfall picks a random seed.
   Joining clients use the host's world and replays use the recorded seed.
 
+The following boolean settings control each local window. Set them by the end of
+`game.on_world` on hosts or `game.on_role` on clients. Late assignments and
+values other than booleans or `nil` raise errors.
+
+- `game.render_world` defaults to true. Set it to false for an opaque interface
+  such as [chat](demos/chat/init.lua). The renderer clears the canvas to black
+  and skips world shading, `on_preview`, the world texture upload and avatars.
+  Simulation, camera tracking, input, the minimap and `on_draw` remain
+  available.
+- `game.frame_details` defaults to false. Enable it to copy players, pending
+  input and diagnostics into the [displayed frame][frame].
+- `game.refresh_on_draw` defaults to false. Enable it for controls that need a
+  [refresh event][events] after each presentation, for example a brush held
+  still while the camera moves.
+
 To use a value returned by a module, assign it on `game`, for example
 `game.seed = require("settings").seed`.
 
@@ -84,9 +99,10 @@ Pixelfall logs the error.
 | [`game.on_world(seed)`](#world-callback)    | Host, even headless            |
 | [`game.on_window()`](#window-callback)      | Host and client with a window  |
 | [`game.on_event(e)`][events]                | Each window                    |
+| [`game.on_motion(x, y, dx, dy)`][events]    | Each window                    |
 | [`game.on_sample(s)`][sample]               | Local player, even headless    |
 | [`game.on_characters`](#camera)             | Each window with a world       |
-| [`game.on_preview(f, fx)`][frame]           | Each window with a world       |
+| [`game.on_preview(f, fx)`][frame]           | Each rendered world            |
 | [`game.on_draw(f, ui)`][frame]              | Each window                    |
 | [`game.on_start()`](#gameplay-callbacks)    | Host and client at start       |
 | `game.on_player_join(slot)`                 | Host and client                |
@@ -227,9 +243,9 @@ initialization. Use this clock for local effects such as caret blinking. Read
 event-specific fields only for the kinds listed below. Other kinds omit those
 fields, so reading them returns `nil`.
 
-- `"refresh"` runs before the first poll and after each presentation so Lua can
-  update a stationary pointer after camera motion. It also runs when the slot,
-  edit permission, pending count or flight state changes between polls.
+- `"refresh"` runs before the first poll and when the slot, edit permission,
+  pending count or flight state changes between polls. With
+  `game.refresh_on_draw = true` it also runs after each presentation.
 - `"key_down"` and `"key_up"` supply the physical SDL scancode name `key` (such
   as `"A"` or `"Escape"`), numeric scancode `code`, layout-dependent key name
   `symbol` and boolean `repeated`.
@@ -257,15 +273,23 @@ fields, so reading them returns `nil`.
   allows up to 2.5 seconds for the host to process queued presses and input
   messages. Another exit request skips the wait.
 
+For pointer tracking or dragging, define `game.on_motion(x, y, dx, dy)` to
+receive mouse motion directly in the local window. It receives the logical
+position and relative motion as four numbers, in event order. While installed,
+it handles all motion in place of `on_event`, skipping creation of the event
+table. Return values are ignored. Assign `nil` to resume `"motion"` events. Use
+`on_event` when you need modifiers, edit permission or camera geometry.
+
 ### Window input
 
 The local SDL window populates `game.window` before `game.on_window`. Use its
-functions from that callback, `game.on_event`, windowed `game.on_sample`
-(`s.window` is true), `game.on_preview` and `game.on_draw` on the host or
-client. Headless games have an empty table. Window functions use dot syntax.
-They return no values unless specified. Invalid arguments, a call outside these
-callbacks or a failed SDL operation raise Lua errors. For optional integrations
-such as a clipboard or mouse capture, use `pcall` to handle failures.
+functions from that callback, `game.on_event`, `game.on_motion`, windowed
+`game.on_sample` (`s.window` is true), `game.on_preview` and `game.on_draw` on
+the host or client. Headless games have an empty table. Window functions use dot
+syntax. They return no values unless specified. Invalid arguments, a call
+outside these callbacks or a failed SDL operation raise Lua errors. For optional
+integrations such as a clipboard or mouse capture, use `pcall` to handle
+failures.
 
 - Assign `game.text_input = true` when a field takes keyboard focus. Assign
   `false` when leaving text entry. The local window starts and stops text events
@@ -361,10 +385,10 @@ upper left.
   `ui.highlight` to reuse the geometry directly in C.
 - Draw the layout with `ui.label(x, y, layout, color)` in `game.on_draw`. Label
   origins use the same coordinate range as `layout:hit`. The renderer rasterizes
-  only the ink inside the window and the current `ui.clip`. It reuses that
-  texture across consecutive frames for the same layout and visible region, even
-  when the color changes. Layout and shaping still process the full text. Load
-  fonts once and rebuild layouts when the text, style or wrapping changes.
+  only the ink inside the window and the current clip. It reuses that texture
+  across consecutive frames for the same layout and visible region, even when
+  the color changes. Layout and shaping still process the full text. Load fonts
+  once and rebuild layouts when the text, style or wrapping changes.
 
 #### Game fonts
 
@@ -459,7 +483,7 @@ end
 
 ### Sampling player controls
 
-Events and samples include `slot` (zero-based local slot), `editable` (can
+Event and sample tables include `slot` (zero-based local slot), `editable` (can
 submit input), `pending` (number of unconfirmed presses at entry) and `flying`
 (last confirmed flight state). Check `editable` before submitting. Window events
 stay read-only until the first world frame appears. Sampling can start before
@@ -484,9 +508,9 @@ slot 0.
   sample, a full queue (32 presses) or a call outside these callbacks raises an
   error.
 - Call [`game.send_host(topic, value)`](#client-and-host-messages) in an
-  editable `game.on_event` or `game.on_sample` callback for a custom action. A
-  client queues it for the next confirmed view. A host with a message handler
-  queues it for the next tick.
+  editable `game.on_event`, `game.on_motion` or `game.on_sample` callback for a
+  custom action. A client queues it for the next confirmed view. A host with a
+  message handler queues it for the next tick.
 
 ### Camera
 
@@ -553,6 +577,13 @@ While `f.connecting` is true, only `on_draw` runs. It has `width`, `height`,
 observers and connecting clients). Once connected, the frame also has the camera
 and grid geometry above and the following fields.
 
+- `map_width`, `map_height` include minimap padding. `map_scale` is cells per
+  map pixel. `spray_width`, `spray_height` describe the stencil.
+- `tick` and `verified` are numeric displayed and confirmed ticks. `waiting`,
+  `demo` and `station` flag a waiting host, automatic controls and a fixed view.
+
+With `game.frame_details = true`, connected frames also include these fields.
+
 - `players` is an array of five records indexed by slot + 1. Each has `slot`,
   RGB `color`, `flying`, `grounded`, `swimming` and `burning`. A visible
   character has displayed top-left `x`, `y` and confirmed world cell `world_x`,
@@ -562,11 +593,7 @@ and grid geometry above and the following fields.
   Visible targets use world coordinates. `pending` is an array of local
   prediction samples. Their targets keep their original world coordinates, even
   outside the current grid. The array is empty on the host.
-- `map_width`, `map_height` include minimap padding. `map_scale` is cells per
-  map pixel. `spray_width`, `spray_height` describe the stencil.
-- `tick` and `verified` are numeric displayed and confirmed ticks. `waiting`,
-  `demo` and `station` flag a waiting host, automatic controls and a fixed view.
-  `rtt` is in milliseconds, `step_us` in microseconds, and `bytes_sec` is host
+- `rtt` is in milliseconds, `step_us` in microseconds, and `bytes_sec` is host
   transmission or client reception. `footprint` and `frozen` count region tiles
   and frozen pages. With hashing enabled, `digest` contains 16 hex digits.
 - Hosts supply active tile and cell counts `active`, `active_cells`. Clients
@@ -606,8 +633,14 @@ phase raise errors. A saved function cannot access an expired frame.
 - `ui.ring(x, y, radius, color)` draws a one-pixel circular outline centered at
   `x, y` in native batches. The integer radius ranges from 0 (one point) through
   32,767. The current clip applies.
-- `ui.clip(x, y, width, height)` limits subsequent drawing. `ui.clip()` restores
-  the full canvas. Each frame starts unclipped.
+- `ui.grid(x, y, width, height, spacing, color)` draws a grid of single pixels
+  in native batches. Dots start at `x, y` and repeat every `spacing` pixels to
+  the right and down, excluding the right and bottom edges. Integer spacing
+  ranges from 1 to 32,767. Clipping preserves the grid alignment.
+- `ui.push_clip(x, y, width, height)` intersects the current clip with the
+  rectangle for subsequent drawing. `ui.pop_clip()` restores the previous clip.
+  Each frame starts unclipped. Pushing beyond 32 nested clips or popping an
+  empty stack raises an error.
 - `ui.pointer(visible)` sets system pointer visibility to a boolean.
 - `ui.minimap(x, y)` updates the local chart and draws it at the given upper
   left. `ui.minimap()` updates exploration while hidden. Both require a world.
@@ -642,6 +675,8 @@ local controls = {
         clicks = clicks + 1
     end),
 }
+
+game.on_motion = widgets.motion
 
 function game.on_event(e)
     widgets.event(controls, e)
@@ -1128,9 +1163,9 @@ player's permissions on the host before acting. A target must be a current
 remote lobby member (1 through 4), including spectators. Slot zero represents
 the host’s local player. Broadcasting to an empty lobby succeeds.
 
-Joining clients can also call `game.send_host` directly from `game.on_event` and
-`game.on_sample` when `editable` is true. For example, request a team view on a
-key press as in the [cursor test](tests/ui/init.lua).
+Joining clients can also call `game.send_host` directly from `game.on_event`,
+`game.on_motion` and `game.on_sample` when `editable` is true. For example,
+request a team view on a key press as in the [cursor test](tests/ui/init.lua).
 
 ```lua
 function game.on_event(e)
@@ -1149,12 +1184,13 @@ the batch. Invalid messages and overflow raise errors at the call that failed
 and leave earlier messages queued. Read-only input and drawing callbacks cannot
 call `game.send_host`.
 
-An editable host can use the same function in `game.on_event` and
-`game.on_sample` if the game registers a host message handler. The host queues
-the request for the next tick with sender slot zero. The host records this batch
-with the remote requests and delivers it before them. The host-local batch has
-the same limits as one client batch. Try the [chat demo](demos/chat/init.lua)
-for a room transcript shared through [public state](#public-state).
+An editable host can use the same function in `game.on_event`, `game.on_motion`
+and `game.on_sample` if the game registers a host message handler. The host
+queues the request for the next tick with sender slot zero. The host records
+this batch with the remote requests and delivers it before them. The host-local
+batch has the same limits as one client batch. Try the
+[chat demo](demos/chat/init.lua) for a room transcript shared through
+[public state](#public-state).
 
 The host handles requests at the next tick after receipt. The client handles
 replies with the next delivered view, before `game.on_view`, so local UI and
@@ -1188,9 +1224,9 @@ message and replica topics have the same name.
 
 - `game.replica(topic)` returns a fresh copy of the current value, or `nil` for
   an absent topic. The store starts empty. Read from live gameplay callbacks,
-  host damage handlers, `on_event`, `on_sample`, `on_characters`, `on_preview`
-  or `on_draw`. Input and drawing see the latest committed state on the host and
-  the latest confirmed view on a client.
+  host damage handlers, `on_event`, `on_motion`, `on_sample`, `on_characters`,
+  `on_preview` or `on_draw`. Input and drawing see the latest committed state on
+  the host and the latest confirmed view on a client.
 - `game.replica(topic, value)` replaces a topic in host gameplay callbacks and
   damage handlers. Use any [CBOR-compatible value](#data-serialization). The
   engine copies it immediately. To publish edits to a table, write the updated
@@ -1200,11 +1236,11 @@ message and replica topics have the same name.
 
 For UI that reads the same topic each frame, call `game.replica_reader(topic)`
 once to create a local reader. Call the returned function without arguments in
-`on_event`, `on_sample`, `on_characters`, `on_preview` or `on_draw`. It returns
-the value (or `nil` if absent) and a boolean. The boolean is true on the first
-call and whenever the underlying record changes, including deletion. Receiving a
-full snapshot can also refresh an identical value. Invalid topics, unexpected
-arguments and reads outside these callbacks raise errors.
+`on_event`, `on_motion`, `on_sample`, `on_characters`, `on_preview` or
+`on_draw`. It returns the value (or `nil` if absent) and a boolean. The boolean
+is true on the first call and whenever the underlying record changes, including
+deletion. Receiving a full snapshot can also refresh an identical value. Invalid
+topics, unexpected arguments and reads outside these callbacks raise errors.
 
 ```lua
 local read_score = game.replica_reader("score")

@@ -1,3 +1,4 @@
+game.refresh_on_draw = true
 local tools = require("tools")
 local palette = require("palette")
 local damage = require("damage")

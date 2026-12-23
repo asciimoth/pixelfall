@@ -122,6 +122,15 @@ static int deliver(lua_State *L) {
     GameLocal *local = d->local;
     const GameEvent *e = d->event;
     lua_getglobal(L, "game");
+    if (e && local->game->watch_motion && !strcmp(e->kind, "motion")) {
+        lua_getfield(L, -1, "on_motion");
+        lua_pushnumber(L, e->x);
+        lua_pushnumber(L, e->y);
+        lua_pushnumber(L, e->dx);
+        lua_pushnumber(L, e->dy);
+        lua_call(L, 4, 0);
+        return 0;
+    }
     lua_getfield(L, -1, e ? "on_event" : "on_sample");
     if (lua_isnil(L, -1))
         return 0;

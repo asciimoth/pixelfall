@@ -1063,16 +1063,35 @@ player sample.
 
 [The demo](../demos/default/hud.lua) uses immediate drawing with SDL primitives.
 This lets the same Lua modules lay out, hit test and render the palette
-without maintaining a second widget tree in C. On each draw, Lua receives
-a copy of the displayed poses, confirmed targets, pending local predictions
-and metrics. It can request pixel passes for masks, paint, tint and grips
-before upload. C runs the loops over world pixels. Lua then draws overlays
+without maintaining a second widget tree in C. The demo opts into copies
+of displayed poses, confirmed targets, pending local predictions and
+metrics. Simpler overlays receive only the shared frame geometry and session
+fields. A full-screen interface can skip the world pass entirely while the
+viewer still updates the displayed camera for input. When rendering the
+world, Lua can request pixel passes for masks, paint, tint and grips before
+upload. C runs the loops over world pixels. Lua then draws overlays
 and chooses when and where to draw the minimap. Build the frame lazily for
 the first active drawing callback and cache both function tables per Lua VM.
 Render functions borrow the active context only during their callback.
 Grab outlines visit set bits of the visible pickable masks. Cursor rings
-batch symmetric points in C. Polls between presentations only repeat a
-synthetic refresh when the local control state changes.
+and dotted grids batch points in C. Nested clips intersect with their parent
+so a child control cannot draw outside a panel. The viewer sends a synthetic
+refresh on the first poll and when controls change. The default brush also
+requests one after presentation to track a stationary pointer as the camera
+moves. The HUD demo handles motion with four numeric arguments to avoid
+allocating an event table for each drag update.
+
+In local trials at 640 × 384 (`-O2`, seed 57017, Xvfb and Lavapipe),
+alternating implementations over 260 solo ticks and dropping the first 20
+frames gave these median times on the main thread. Drawing the sketchpad
+grid in one call reduced the whole drawing callback from 124 to 54 µs.
+Omitting the extra frame fields reduced frame construction from 11 to 6 µs
+in chat and from 8 to 5 µs in the HUD. These timings exclude presentation.
+The default game still needs the detailed frame and the full world pass.
+Keep small hit tests and coordinate conversions in Lua. Calling a C helper
+for each one took longer in the LuaJIT trials. Replaying cached palette
+commands helped a stationary pointer but rebuilding them on hover changes
+cost more than drawing the controls directly.
 
 The host validates operations and placement IDs independently of the UI.
 A local visibility rule can filter nearby cursor targets by player or

@@ -51,6 +51,7 @@ struct View {
     SDL_Keymod mods;
     SDL_Cursor *cursors[SDL_SYSTEM_CURSOR_COUNT];
     int cursor;
+    SDL_Rect clips[32]; // Active prefix belongs to the current draw callback.
     SDL_Rect ime_area;
     int ime_cursor;
     ViewText text;
@@ -69,7 +70,7 @@ struct View {
     SkyRow sky_rows[VIEW_MAX_H];
     const uint8_t *sky_tiles[SKY_TILES];
     SDL_FPoint pointer;
-    // Refresh hit tests once after presentation, or when controls change
+    // Optionally refresh hit tests after presentation. Always report control changes
     // between frames. Network polling can run much faster than drawing.
     bool refreshed, editable, flying;
     int slot;
@@ -356,11 +357,13 @@ View *view_open(Game *game) {
     VkPhysicalDeviceProperties properties;
     vkGetPhysicalDeviceProperties(device, &properties);
     log_write(LOG_INFO, "Vulkan device: %s", properties.deviceName);
-    // Allocate once and stream only the active subrectangle on each draw.
-    v->texture = SDL_CreateTexture(v->renderer, SDL_PIXELFORMAT_XRGB8888,
-                                   SDL_TEXTUREACCESS_STREAMING, VIEW_MAX_W, VIEW_MAX_H);
-    if (!v->texture || !SDL_SetTextureScaleMode(v->texture, SDL_SCALEMODE_NEAREST))
-        goto fail;
+    if (game->render_world) {
+        // Allocate once and stream only the active subrectangle on each draw.
+        v->texture = SDL_CreateTexture(v->renderer, SDL_PIXELFORMAT_XRGB8888,
+                                       SDL_TEXTUREACCESS_STREAMING, VIEW_MAX_W, VIEW_MAX_H);
+        if (!v->texture || !SDL_SetTextureScaleMode(v->texture, SDL_SCALEMODE_NEAREST))
+            goto fail;
+    }
     v->map_texture = SDL_CreateTexture(v->renderer, SDL_PIXELFORMAT_XRGB8888,
                                        SDL_TEXTUREACCESS_STREAMING, MAP_W, MAP_H);
     int width, height;
@@ -1265,7 +1268,6 @@ static void follow(View *v, const Stats *stats, const Picture *s) {
     uint64_t tick = s->frame.tick + (s->preview && focus == stats->slot ? s->preview->count : 0);
     v->camera =
         motion_update(&v->motion, origin, focus, tick, &s->frame, s->players, confirmed, v->size);
-    prepare_sky(v, stats->footprint || (local && local->station));
 }
 
 // Lua receives copied frame data. Closures keep only the stable Game pointer,
@@ -1275,6 +1277,7 @@ typedef struct ViewDraw {
     const Picture *picture;
     const Stats *stats;
     bool preview;
+    size_t clip_count;
     uint32_t outlines[PLAYERS];
 } ViewDraw;
 
@@ -1316,12 +1319,58 @@ static int ui_rect(lua_State *L) {
     return render_result(L, outline ? SDL_RenderRect(r, &area) : SDL_RenderFillRect(r, &area));
 }
 
-static int ui_clip(lua_State *L) {
-    SDL_Renderer *r = drawing(L, false)->view->renderer;
-    if (!lua_gettop(L))
-        return render_result(L, SDL_SetRenderClipRect(r, NULL));
+static int ui_push_clip(lua_State *L) {
+    ViewDraw *d = drawing(L, false);
+    View *v = d->view;
+    if (d->clip_count == SDL_arraysize(v->clips))
+        return luaL_error(L, "too many nested clips");
+    SDL_Rect clip = rectangle(L);
+    if (d->clip_count && !SDL_GetRectIntersection(&v->clips[d->clip_count - 1], &clip, &clip))
+        clip = (SDL_Rect){0};
+    if (!SDL_SetRenderClipRect(v->renderer, &clip))
+        return render_result(L, false);
+    v->clips[d->clip_count++] = clip;
+    return 0;
+}
+
+static int ui_pop_clip(lua_State *L) {
+    ViewDraw *d = drawing(L, false);
+    View *v = d->view;
+    if (!d->clip_count)
+        return luaL_error(L, "no clip to pop");
+    SDL_Rect *previous = d->clip_count > 1 ? &v->clips[d->clip_count - 2] : NULL;
+    if (!SDL_SetRenderClipRect(v->renderer, previous))
+        return render_result(L, false);
+    --d->clip_count;
+    return 0;
+}
+
+static int ui_grid(lua_State *L) {
+    ViewDraw *d = drawing(L, false);
+    View *v = d->view;
     SDL_Rect b = rectangle(L);
-    return render_result(L, SDL_SetRenderClipRect(r, &b));
+    int step = game_play_integer(L, 5, 1, 32767);
+    uint32_t ink = rgb(L, 6);
+    // Bound the work by the visible canvas, preserving the requested grid alignment.
+    SDL_Rect area = {0, 0, v->size.width, v->game->top + v->size.height + v->game->bottom};
+    if (!SDL_GetRectIntersection(&b, &area, &area) ||
+        (d->clip_count && !SDL_GetRectIntersection(&v->clips[d->clip_count - 1], &area, &area)))
+        return 0;
+    int left = area.x + (step - (area.x - b.x) % step) % step;
+    int top = area.y + (step - (area.y - b.y) % step) % step;
+    color(v->renderer, ink);
+    SDL_FPoint points[256];
+    int count = 0;
+    for (int y = top; y < area.y + area.h; y += step)
+        for (int x = left; x < area.x + area.w; x += step) {
+            points[count++] = (SDL_FPoint){x, y};
+            if (count == (int)SDL_arraysize(points)) {
+                if (!SDL_RenderPoints(v->renderer, points, count))
+                    return render_result(L, false);
+                count = 0;
+            }
+        }
+    return render_result(L, !count || SDL_RenderPoints(v->renderer, points, count));
 }
 
 static int ui_line(lua_State *L) {
@@ -1610,7 +1659,7 @@ static void push_frame(lua_State *L, ViewDraw *d) {
     const View *v = d->view;
     const Picture *s = d->picture;
     const Stats *stats = d->stats;
-    lua_createtable(L, 0, 36);
+    lua_createtable(L, 0, !s ? 11 : v->game->frame_details ? 36 : 26);
     game_local_number(L, "width", v->size.width);
     game_local_number(L, "height", v->size.height);
     game_local_number(L, "top", v->game->top);
@@ -1637,14 +1686,16 @@ static void push_frame(lua_State *L, ViewDraw *d) {
     game_local_number(L, "spray_height", v->manifest.presentation.spray_h);
     game_local_number(L, "tick", s->frame.tick);
     game_local_number(L, "verified", stats->verified);
+    game_local_flag(L, "waiting", stats->waiting);
+    game_local_flag(L, "demo", stats->demo);
+    game_local_flag(L, "station", stats->focus < 0);
+    if (!v->game->frame_details)
+        return;
     game_local_number(L, "rtt", stats->rtt);
     game_local_number(L, "step_us", stats->step_us);
     game_local_number(L, "bytes_sec", stats->bytes_sec);
     game_local_number(L, "frozen", stats->frozen);
     game_local_number(L, "footprint", stats->footprint);
-    game_local_flag(L, "waiting", stats->waiting);
-    game_local_flag(L, "demo", stats->demo);
-    game_local_flag(L, "station", stats->focus < 0);
     if (stats->hash_state) {
         char digest[17];
         SDL_snprintf(digest, sizeof digest, "%016" PRIx64, stats->digest);
@@ -1670,19 +1721,12 @@ static void push_frame(lua_State *L, ViewDraw *d) {
 }
 
 static void draw_callback(lua_State *L, ViewDraw *d, bool before_upload) {
-    static const luaL_Reg overlay[] = {{"rect", ui_rect},
-                                       {"line", ui_line},
-                                       {"point", ui_point},
-                                       {"ring", ui_ring},
-                                       {"clip", ui_clip},
-                                       {"text", ui_text},
-                                       {"label", ui_label},
-                                       {"highlight", ui_highlight},
-                                       {"pointer", ui_pointer},
-                                       {"minimap", ui_minimap},
-                                       {"outline", ui_outline},
-                                       {"size", ui_size},
-                                       {NULL, NULL}};
+    static const luaL_Reg overlay[] = {
+        {"rect", ui_rect},           {"line", ui_line},       {"point", ui_point},
+        {"grid", ui_grid},           {"ring", ui_ring},       {"push_clip", ui_push_clip},
+        {"pop_clip", ui_pop_clip},   {"text", ui_text},       {"label", ui_label},
+        {"highlight", ui_highlight}, {"pointer", ui_pointer}, {"minimap", ui_minimap},
+        {"outline", ui_outline},     {"size", ui_size},       {NULL, NULL}};
     static const luaL_Reg effects[] = {{"placement", fx_placement}, {"paint", fx_paint},
                                        {"tint", fx_tint},           {"pickable", fx_pickable},
                                        {"size", fx_size},           {NULL, NULL}};
@@ -1724,7 +1768,7 @@ static int present(lua_State *L) {
     color(r, 0);
     if (!SDL_SetRenderClipRect(r, NULL) || !SDL_RenderClear(r))
         return render_result(L, false);
-    if (s) {
+    if (s && v->game->render_world) {
         draw_callback(L, d, true);
         SDL_FRect room = {0, v->game->top, v->size.width, v->size.height};
         SDL_Rect upload = {0, 0, v->size.width, v->size.height};
@@ -1760,8 +1804,11 @@ static bool draw(View *v, const Picture *s, const Stats *stats) {
         log_write(LOG_ERROR, "View resize failed: %s", SDL_GetError());
         return false;
     }
-    if (s) {
+    // Even a full-screen UI needs the displayed camera for input and frame geometry.
+    if (s)
         follow(v, stats, s);
+    if (s && v->game->render_world) {
+        prepare_sky(v, stats->footprint || (s->local && s->local->station));
         uint64_t now = SDL_GetTicks();
         bool emit_embers = s->frame.tick != v->ember_tick;
         if (s->frame.tick < v->ember_tick)
@@ -1797,7 +1844,8 @@ static bool draw(View *v, const Picture *s, const Stats *stats) {
     bool ok = game_local_call(v->game, present, &d);
     view_text_end_frame(&v->text);
     v->game->draw = NULL;
-    v->refreshed = false;
+    if (v->game->refresh_on_draw)
+        v->refreshed = false;
     return ok;
 }
 

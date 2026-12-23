@@ -1,3 +1,4 @@
+game.frame_details = true
 local damage = require("damage")
 local s = require("controls")
 local cursors = require("cursors")
@@ -50,7 +51,16 @@ local function metrics_layout(f)
     if f.active then table.insert(fields, 1, "ACTIVE " .. f.active) end
     row(unpack(fields))
   end
-  local height = #lines * 13 + 3
+  return {x=4, w=width, h=#lines * 13 + 3, lines=lines, width=f.width, time=f.time_ms}
+end
+
+local function metrics_panel(f)
+  -- Sample diagnostics at 10 Hz. Keep hit tests and player avoidance at display rate.
+  local panel = s.panel
+  if not panel or panel.width ~= f.width or f.time_ms - panel.time >= 100 then
+    panel = metrics_layout(f)
+  end
+  local height = panel.h
   local top = s.map and s.show_map and s.map.y + s.map.h + 3 or f.top + 3
   for _, p in ipairs(f.players) do
     if p.x and p.input and (f.slot < 0 or p.slot == f.slot) and
@@ -58,7 +68,8 @@ local function metrics_layout(f)
       top = f.top + f.height - height - 3
     end
   end
-  return {x=4, y=top, w=width, h=height, lines=lines}
+  panel.y = top
+  return panel
 end
 
 function game.on_preview(f, fx)
@@ -71,7 +82,7 @@ function game.on_preview(f, fx)
     s.map = s.map or {w=f.map_width, h=f.map_height}
     s.map.x, s.map.y = f.width-f.map_width-6, f.top+6
   end
-  s.panel = s.metrics and metrics_layout(f)
+  s.panel = s.metrics and metrics_panel(f)
   cursors.preview(f, fx)
 end
 

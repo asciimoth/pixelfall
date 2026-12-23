@@ -449,8 +449,9 @@ about once a second. When a player disconnects or times out, their character
 leaves the world and their slot becomes available.
 
 **F3** on the host shows the simulation tick, displayed tick, active cells, step
-time, round trip time and outgoing application bytes per second. Use `--record`
-on the host to save a full replay and show the per-tick hash.
+time, round trip time and outgoing application bytes per second. The panel
+samples these values every 100 ms. Use `--record` on the host to save a full
+replay and show the hash for the sampled tick.
 
 ## Stream a local view
 

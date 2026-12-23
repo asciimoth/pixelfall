@@ -84,7 +84,7 @@ local function grip(ui, p, x, y, op)
 end
 
 function cursors.draw(f, ui)
-  ui.clip(0, f.top, f.width, f.height)
+  ui.push_clip(0, f.top, f.width, f.height)
   local player = f.players[f.slot + 1]
   if player then marker(f, ui, player) end
   for _, p in ipairs(f.players) do
@@ -119,7 +119,7 @@ function cursors.draw(f, ui)
       end
     end
   end
-  ui.clip()
+  ui.pop_clip()
 end
 
 return cursors

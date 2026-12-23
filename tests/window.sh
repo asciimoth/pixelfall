@@ -648,6 +648,58 @@ start_demo() {
     xdotool windowfocus "$window"
 }
 
+# A UI-only window still receives camera geometry, control changes and input.
+# Nested clips restrict a grid without shifting its origin, then restore the parent.
+log=build/overlay.log
+mkdir -p build/overlay
+cat >build/overlay/init.lua <<'LUA'
+game.name = "Overlay"
+game.render_world = false
+local ready, frames = false, 0
+function game.on_event(e)
+    if e.kind == "refresh" and e.editable then
+        assert(not ready)
+        ready = true
+    end
+    return e.kind == "key_down" and e.key == "Escape"
+end
+function game.on_preview() error("unexpected world preview") end
+function game.on_draw(f, ui)
+    assert(f.left and f.world_top and f.tick and not f.connecting)
+    assert(not f.players and not f.pending and not f.rtt and not f.active)
+    if not ready then return end
+    frames = frames + 1
+    if frames < 3 then return end
+    assert(not pcall(ui.pop_clip))
+    assert(not pcall(ui.grid, 0, 0, 10, 10, 0, 0))
+    assert(not pcall(ui.grid, 0, 0, 10, 10, 32768, 0))
+    ui.push_clip(10, 10, 30, 30)
+    ui.push_clip(15, 15, 40, 40)
+    ui.grid(-1, -1, 32767, 32767, 8, 0xff0000)
+    ui.pop_clip()
+    ui.rect(0, 0, 50, 12, 0x00ff00)
+    ui.push_clip(50, 50, 10, 10)
+    ui.rect(0, 0, 100, 100, 0xffffff)
+    ui.pop_clip()
+    ui.pop_clip()
+    ui.grid(10, 50, 17, 17, 1, 0x0000ff)
+    ui.grid(0, 0, 0, 100, 1, 0xffffff)
+    for i = 1, 32 do ui.push_clip(0, 0, 1, 1) end
+    assert(not pcall(ui.push_clip, 0, 0, 1, 1))
+    -- The next frame must start with an empty stack.
+end
+LUA
+"$1" build/overlay --solo >"$log" 2>&1 &
+pid=$!
+window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Overlay$')
+xdotool windowfocus "$window"
+wait_for_frame "$pid" "$window" build/overlay.png '
+    p{30,30}.r == 1 && p{78,78}.r == 1 && p{32,32}.r == 0 && p{94,94}.r == 0 &&
+    p{20,20}.g == 1 && p{18,20}.g == 0 && p{80,20}.g == 0 && p{100,100}.r == 0 &&
+    p{52,132}.b == 1 && p{54,132}.b == 0 && p{0,0}.r == 0'
+xdotool key Escape
+wait "$pid"
+
 # A solo host can exchange messages with the map worker before anyone joins.
 start_demo "$1" messages
 wait_for_frame "$pid" "$window" build/messages.png '

@@ -1,4 +1,5 @@
 game.name = "Messages"
+game.render_world = false
 
 -- Keep the display separate from delivery. The host also runs without a window.
 local monitor = require("monitor")
