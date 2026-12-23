@@ -18,14 +18,10 @@ invalid("map", {assets = {tree = 42}})
 invalid("map", {config = 1})
 local cycle = {}
 cycle.self = cycle
-local deep = {}
-for i = 1, 64 do deep = {deep} end
--- A second, longer path to an already copied table still counts every level.
 local leaf = {{}}
 local chain = leaf
-for i = 1, 61 do chain = {chain} end
-invalid("map", {config = {a = leaf, b = {chain}}})
-for _, value in ipairs({tree, moss, function() end, 0/0, math.huge, cycle, deep,
+for i = 1, 1024 do chain = {chain} end
+for _, value in ipairs({tree, moss, function() end, 0/0, math.huge, cycle,
                         setmetatable({}, {}), {[{}] = true}}) do
   invalid("map", {config = {nested = {value}}})
 end
@@ -36,7 +32,7 @@ local factory = require("map.generate")
 assert(type(factory) == "function")
 local list = {-3.5, false}
 local config = {
-  depth = chain,
+  depth = chain, child = leaf,
   seed = shared.seed,
   a = list, b = list,
   [true] = {["a\0b"] = "x\0y"},

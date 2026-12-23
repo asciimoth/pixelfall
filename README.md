@@ -423,9 +423,7 @@ you dig away the ground. The severed top falls as a separate background prop.
 Grab it with the **middle mouse button** to swing or throw it.
 
 Severed fir pieces and arrows that have hit something are temporary props. They
-disappear when they leave the active area. The world keeps at most 64 temporary
-props. When a new one exceeds the limit, one of the five oldest is picked at
-random and removed.
+disappear when they leave the active area.
 
 ## Share the room
 
@@ -590,9 +588,10 @@ a mouse button to take over until you release it. The demo resumes without
 repeating missed cuts from earlier intervals. Without `--demo`, a headless
 client watches without sending brush input.
 
-`--ticks N` stops at world tick N. A client joining after that tick reports an
-error. A headless solo run requires a tick limit. A headless host runs at 60 Hz.
-Add `--loss-test` to the host to skip individual views and bursts of views.
+`--ticks N` stops at world tick N, a positive unsigned 64-bit integer. A client
+joining after that tick reports an error. A headless solo run requires a tick
+limit. A headless host runs at 60 Hz. Add `--loss-test` to the host to skip
+individual views and bursts of views.
 
 ## Development
 
@@ -662,8 +661,9 @@ The binary codec tests in `make test-unit` classify all one- and two-byte
 inputs, check number and length boundaries and run 512 randomized cases. Each
 case generates a Lua value, checks its round trip and tests truncated, extended,
 modified and random bytes. The Lua decoder, wire validator and replica reader
-must agree. The message reader also participates for payloads up to 4,096 bytes.
-Every accepted value must encode back to the same bytes.
+must agree. With the one-byte test topic, the message reader also participates
+for payloads up to 8,188 bytes. Every accepted value must encode back to the
+same bytes.
 
 Run `make fuzz-codec` for 50,000 cases with AddressSanitizer and
 UndefinedBehaviorSanitizer. Each case has its own seed. To repeat one case, use

@@ -82,7 +82,7 @@ Input game_input_read(lua_State *L, int index, const Game *game, const StreamMan
     game_validate_fields(L, index, fields);
     Input in = {.x = field(L, index, "x", 0, INT32_MIN, INT32_MAX),
                 .y = field(L, index, "y", 0, INT32_MIN, INT32_MAX),
-                .radius = field(L, index, "radius", DEFAULT_RADIUS, 1, MAX_RADIUS)};
+                .radius = field(L, index, "radius", DEFAULT_RADIUS, 1, UINT8_MAX)};
     for (unsigned i = 0; i < 6; ++i)
         if (boolean(L, index, fields[i], false))
             in.controls |= 1u << i;

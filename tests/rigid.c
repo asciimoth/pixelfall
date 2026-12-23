@@ -1014,19 +1014,14 @@ static void cleanup(void) {
     RigidSave *save = rigid_save(w);
     assert(save);
 
-    assert(step(w, drag).bodies == 2 && w->transfers.removed == 19);
+    assert(step(w, drag).bodies == 1 && w->transfers.removed == 20);
     assert(!rigid_resume_drag(w, 0, &drag));
     assert(piece(w, 0).id == 5 && piece(w, 0).pixels == 4);
     assert(rigid_at(w, 4, y) == AIR && rigid_at(w, 20, y) == AIR);
-    assert(rigid_at(w, 24, y) == WOOD && rigid_at(w, 56, y) == WOOD);
     uint64_t digest = w->digest;
     assert(rigid_restore(w, save));
     free(save);
-    assert(step(w, drag).bodies == 2 && w->digest == digest);
-
-    while (w->tick < 2 * HZ - 1)
-        assert(step(w, (Input){0}).bodies == 2);
-    assert(step(w, (Input){0}).bodies == 1 && w->transfers.removed == 1);
+    assert(step(w, drag).bodies == 1 && w->digest == digest);
     assert(rigid_at(w, 24, y) == WOOD && rigid_at(w, 56, y) == AIR);
     release(w);
 }

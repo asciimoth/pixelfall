@@ -22,6 +22,11 @@ static void bootstrap(Game *game) {
               "local repl=game.image('C',1,1,'bark')\n"
               "assert(game.find_image('bark'):pixels()=='C' and b:pixels()=='J')\n"
               "assert(not pcall(game.image,'?',1,1,'bad') and not game.find_image('bad'))\n"
+              "game.prop{image=a,width=9,height=3,speed=21}:release()\n"
+              "assert(not pcall(game.prop,{image=a,width=9,height=3,speed=22}))\n"
+              "game.prop{image=a,fuse=1,radius=251,reach=255}:release()\n"
+              "assert(not pcall(game.prop,{image=a,fuse=1,radius=252,reach=255}))\n"
+              "assert(not pcall(game.prop,{image=a,fuse=1,reach=256}))\n"
               "assert(not pcall(game.prop,{width=129,height=16}))\n"
               "assert(not pcall(game.prop,{image=a,unknown=2}))\n"
               "game.texture_add('pinned','g',1,1)\n"
@@ -157,7 +162,9 @@ static void configure(Game *game, Session *s, bool reordered, bool changed) {
     if (reordered)
         run(game, "game.image('L',1,1,'extra',true)");
     run(game, changed ? "ink='C'" : "ink='J'");
-    run(game, "game.rules_version('state-1')\n"
+    run(game, "assert(not pcall(game.rules_version,''))\n"
+              "assert(not pcall(game.rules_version,'a\\0b'))\n"
+              "game.rules_version(('v'):rep(1024))\n"
               "game.world_layout({0,0,640,384})\n"
               "local shared=game.image(ink,1,1,'skin',true)\n"
               "local post=game.prop{image=shared,width=6,height=7,anchor='bottom'}\n"

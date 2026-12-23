@@ -14,8 +14,7 @@ struct MapProps {
     MapProp items[];
 };
 
-enum { MAP_PROP_LIMIT = 256 };
-// Append a detached piece. Consumes it even on allocation failure or a full chunk.
+// Append a detached piece. Consumes it even on allocation failure.
 bool map_append_prop(MapProps **list, MapProp prop);
 // Free any unclaimed pieces along with their owner. NULL is allowed.
 void map_free_props(MapProps *props);

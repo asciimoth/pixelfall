@@ -20,11 +20,9 @@ enum {
     SUBSTEPS = 4,
     HEIGHT = 16,
     PIXELS = PROP_MAX_WIDTH * HEIGHT,
-    LEAK_PIECES = 16,
     LEAK_LIMIT = 3,
     LEAK_INTERVAL = 6,
     CLEANUP_MAX_PIXELS = 3,
-    CLEANUP_PIECES = 16,
     CONTACTS = 4096
 };
 _Static_assert(sizeof(b2Pos) == 2 * sizeof(float), "Box2D single precision required");
@@ -75,7 +73,7 @@ static int base_size(const Piece *p) {
     return area * (1 + p->baked) + (p->liquid ? area + 2 : 0);
 }
 
-size_t rigid_piece_bytes(const Piece *p) {
+static size_t piece_bytes(const Piece *p) {
     return sizeof(Piece) + base_size(p) + art_size(p);
 }
 
@@ -1055,7 +1053,7 @@ static PixelBounds pixel_bounds(const Piece *p, PixelTransform t) {
 // Inverse sampling can miss local pixels on a rotated mask. Also test
 // forward-mapped centers for destructive brushes. Already cleared pixels
 // cannot count twice and the old pose remains valid until fracture.
-static bool cut_disk(World *w, int x, int y, int radius, const Piece *bomb) {
+static bool cut_disk(World *w, int64_t x, int64_t y, int radius, const Piece *bomb) {
     Rigid *r = w->rigid;
     for (int i = 0; i < r->state.count; ++i) {
         Piece *p = r->pieces[i];
@@ -1073,8 +1071,9 @@ static bool cut_disk(World *w, int x, int y, int radius, const Piece *bomb) {
                     continue;
                 b2Vec2 center = {(col + 0.5f) / SCALE, (row + 0.5f) / SCALE};
                 b2Pos point = b2TransformWorldPoint(pose, center);
-                int dx = (int)floorf(point.x * SCALE) - x, dy = (int)floorf(point.y * SCALE) - y;
-                if (dx * dx + dy * dy > radius * radius)
+                int px = (int)floorf(point.x * SCALE), py = (int)floorf(point.y * SCALE);
+                int64_t dx = px - x, dy = py - y;
+                if (dx * dx > (int64_t)radius * radius - dy * dy)
                     continue;
                 if (!bomb) {
                     carve_pixel(w, p, j);
@@ -1084,8 +1083,8 @@ static bool cut_disk(World *w, int x, int y, int radius, const Piece *bomb) {
                                      .source_slot = -1,
                                      .source_piece = bomb->id,
                                      .source_instance = bomb->instance,
-                                     .x = x + dx,
-                                     .y = y + dy};
+                                     .x = px,
+                                     .y = py};
                 if (!emit(w, event, p, j))
                     return false;
             }
@@ -1093,7 +1092,7 @@ static bool cut_disk(World *w, int x, int y, int radius, const Piece *bomb) {
     return true;
 }
 
-void rigid_cut(World *w, int x, int y, int radius) {
+void rigid_cut(World *w, int64_t x, int64_t y, int radius) {
     cut_disk(w, x, y, radius, NULL);
 }
 
@@ -1124,8 +1123,6 @@ static bool terrain_at(const Rigid *r, int x, int y) {
 // The swept pose can be far from the final mask. Use the same local pixel
 // as the solver and keep the stamp on this piece, even across a cut.
 static void stain_piece(World *w, int code) {
-    if (w->stains >= STAIN_LIMIT)
-        return;
     Rigid *r = w->rigid;
     Piece **slot = &r->pieces[code / PIXELS];
     Piece *p = *slot;
@@ -1203,7 +1200,7 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
                 if (sim_is_liquid(cell)) {
                     // Capture the striking pixel before displacement moves
                     // the entire connected patch, including submerged hits.
-                    if (cell == BLOOD && w->stains < STAIN_LIMIT) {
+                    if (cell == BLOOD) {
                         stain_piece(w, code - 1);
                         p = r->pieces[index]; // First paint can relocate the piece.
                     }
@@ -1313,8 +1310,9 @@ static bool prop_parameters(const PropDef *def) {
         return false;
     }
     if (def->speed) {
-        if (def->speed > 16 || def->width != ARROW_W || def->height != ARROW_H || !def->image ||
-            def->rooted || def->spin || def->volume || def->fill ||
+        if (def->speed > MAX_SPEED * SCALE / HZ || def->width != ARROW_W ||
+            def->height != ARROW_H || !def->image || def->rooted || def->spin || def->volume ||
+            def->fill ||
             (def->mask && !texture_sample(def->mask, ARROW_W - 1, ARROW_H / 2, ARROW_W, ARROW_H)))
             return false;
     } else if (def->attach || def->burning) {
@@ -1464,7 +1462,7 @@ Piece *rigid_make_prop(const PropDef *def, int x, int y, uint64_t sample, PropRe
                     .liquid = def->random_liquid ? WATER + sample % (OIL - WATER + 1) : def->liquid,
                     .volume = def->volume,
                     .fuse = def->fuse};
-    Piece *piece = calloc(1, rigid_piece_bytes(&header));
+    Piece *piece = calloc(1, piece_bytes(&header));
     if (!piece)
         return NULL;
     *piece = header;
@@ -1640,7 +1638,7 @@ static Piece *fragment(const Piece *parent, const int *locals, int count) {
         if (paint(parent, local))
             header.painted = true;
     }
-    Piece *child = calloc(1, rigid_piece_bytes(&header));
+    Piece *child = calloc(1, piece_bytes(&header));
     if (!child)
         return NULL;
     *child = header;
@@ -2118,7 +2116,7 @@ bool rigid_destroy_prop(World *w, uint64_t instance) {
     return true;
 }
 
-static bool repair(World *w, enum RasterPass pass, int cleanup_budget) {
+static bool repair(World *w, enum RasterPass pass, bool cleanup) {
     Rigid *r = w->rigid;
     State *s = &r->state;
     uint64_t start = b2GetTicks();
@@ -2126,12 +2124,10 @@ static bool repair(World *w, enum RasterPass pass, int cleanup_budget) {
     for (int i = 0; i < original; ++i)
         if (r->pieces[i]->dirty && !fracture(w, i))
             return false;
-    for (int i = 0; cleanup_budget && i < s->count; ++i) {
+    for (int i = 0; cleanup && i < s->count; ++i) {
         Piece *p = r->pieces[i];
-        if (p && p->pixels <= CLEANUP_MAX_PIXELS && b2Body_IsEnabled(p->body)) {
-            --cleanup_budget;
+        if (p && p->pixels <= CLEANUP_MAX_PIXELS && b2Body_IsEnabled(p->body))
             discard_piece(w, i);
-        }
     }
     compact_pieces(r);
     r->stats.build_ms += b2GetMilliseconds(start);
@@ -2414,8 +2410,7 @@ bool rigid_prepare(World *w, const Frame *frame) {
     if (!burn(w))
         return false;
     // Check repaired masks once per simulated second, before restamping coverage.
-    int cleanup_budget = w->tick && w->tick % HZ == 0 ? CLEANUP_PIECES : 0;
-    if (!repair(w, BEFORE_STEP, cleanup_budget))
+    if (!repair(w, BEFORE_STEP, w->tick && w->tick % HZ == 0))
         return false;
     manipulate(w, frame);
     return true;
@@ -2520,7 +2515,7 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
                     kick_piece(w, target, slot, side);
                 DamageEvent event = {.kind = DAMAGE_KICK, .source_slot = slot, .x = x, .y = y};
                 return emit(w, event, target, code % PIXELS) &&
-                       (!target->dirty || repair(w, BEFORE_STEP, 0));
+                       (!target->dirty || repair(w, BEFORE_STEP, false));
             }
             if (!kick_player(w, slot, side, x, y, &hit))
                 return false;
@@ -2763,60 +2758,6 @@ bool rigid_expire_tmp(World *w, const TileSet *active) {
     return !compact_pieces(r) || restamp_after_removal(w);
 }
 
-bool rigid_limit_tmp(World *const worlds[], int count, uint64_t seed) {
-    int total = 0;
-    for (int j = 0; j < count; ++j) {
-        const Rigid *r = worlds[j]->rigid;
-        if (r)
-            for (int i = 0; i < r->state.count; ++i)
-                total += r->pieces[i]->tmp_since != 0;
-    }
-    if (total <= TMP_PROP_LIMIT)
-        return true;
-    _Static_assert(TMP_PROP_EVICTION_CHOICES <= TMP_PROP_LIMIT, "enough props to choose from");
-    typedef struct {
-        World *world;
-        int index;
-        uint64_t age;
-    } Candidate;
-    for (; total > TMP_PROP_LIMIT; --total) {
-        Candidate oldest[TMP_PROP_EVICTION_CHOICES] = {0};
-        // Equal ages are ordered by grid and then by ascending local ID.
-        for (int j = 0; j < count; ++j) {
-            World *w = worlds[j];
-            const Rigid *r = w->rigid;
-            if (!r)
-                continue;
-            for (int i = 0; i < r->state.count; ++i) {
-                const Piece *p = r->pieces[i];
-                if (!p || !p->tmp_since)
-                    continue;
-                uint64_t age = w->tick - p->tmp_since;
-                int slot = TMP_PROP_EVICTION_CHOICES - 1;
-                if (oldest[slot].world && age <= oldest[slot].age)
-                    continue;
-                while (slot > 0 && (!oldest[slot - 1].world || age > oldest[slot - 1].age)) {
-                    oldest[slot] = oldest[slot - 1];
-                    --slot;
-                }
-                oldest[slot] = (Candidate){w, i, age};
-            }
-        }
-        Candidate victim = oldest[seed_word(seed, total) % TMP_PROP_EVICTION_CHOICES];
-        assert(victim.world);
-        discard_piece(victim.world, victim.index);
-    }
-    for (int j = 0; j < count; ++j) {
-        World *w = worlds[j];
-        if (w->rigid && compact_pieces(w->rigid)) {
-            if (!restamp_after_removal(w))
-                return false;
-            sim_commit(w, false);
-        }
-    }
-    return true;
-}
-
 bool rigid_impacts(World *w) {
     Rigid *r = w->rigid;
     bool restamp = release_arrows(r) || r->arrow_props_added;
@@ -2845,7 +2786,7 @@ bool rigid_impacts(World *w) {
         }
         return true;
     }
-    if (!repair(w, RESTORE, 0) || !contacts(w, false))
+    if (!repair(w, RESTORE, false) || !contacts(w, false))
         return false;
     for (int slot = 0; slot < PLAYERS; ++slot)
         if (w->players[slot].grounded && B2_IS_NON_NULL(r->state.players[slot]))
@@ -3259,21 +3200,6 @@ static void leak(World *w, Piece *p) {
     }
 }
 
-// Slice the ready pieces by stable ID rank, as in work_slice, without a
-// 64-piece ceiling. Derive the cursor from the tick for checkpoint restores.
-static void leak_containers(World *w, int ready) {
-    int start = work_start(ready, w->tick, LEAK_PIECES);
-    int rank = 0;
-    for (int i = 0; i < w->rigid->state.count; ++i) {
-        Piece *p = w->rigid->pieces[i];
-        if (!p->volume || !p->revision || !b2Body_IsEnabled(p->body))
-            continue;
-        if ((rank + ready - start) % ready < LEAK_PIECES)
-            leak(w, p);
-        ++rank;
-    }
-}
-
 // Only request dynamic CCD for a prop that could hit a player this tick.
 // Include the player's own maximum travel on top of the prop's swept bounds.
 static bool near_player(const World *w, const Piece *piece) {
@@ -3371,14 +3297,14 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
         b2Body_SetBullet(body, true);
     }
     int steps = 1;
-    int leaking = 0;
+    bool leaking = false;
     bool impacts_enabled = (w->damage.players | w->damage.props) & (1u << DAMAGE_IMPACT);
     bool check_landings = impacts_enabled || (w->damage.players & (1u << DAMAGE_FALL));
     for (int i = 0; i < s->count; ++i) {
         Piece *p = r->pieces[i];
         if (!b2Body_IsEnabled(p->body))
             continue;
-        leaking += p->volume && p->revision;
+        leaking |= p->volume && p->revision;
         p->previous = b2Body_GetTransform(p->body);
         p->velocity = b2Body_GetLinearVelocity(p->body);
         p->omega = b2Body_GetAngularVelocity(p->body);
@@ -3436,7 +3362,11 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
     }
     particle_step(w, &s->drops, existing);
     if (leaking)
-        leak_containers(w, leaking);
+        for (int i = 0; i < s->count; ++i) {
+            Piece *p = r->pieces[i];
+            if (p->volume && p->revision && b2Body_IsEnabled(p->body))
+                leak(w, p);
+        }
     // Grid reactions and the sweep can ignite wood after the first quench.
     // Use the final waterline after displacement for these contacts.
     quench(w);
@@ -3862,7 +3792,7 @@ RigidSave *rigid_save(const World *w) {
     size_t base = sizeof(RigidSave) + (size_t)bytes;
     for (int i = 0; i < r->state.count; ++i) {
         const Piece *p = r->pieces[i];
-        size_t size = rigid_piece_bytes(p);
+        size_t size = piece_bytes(p);
         if (size > SIZE_MAX - base)
             return NULL;
         base += size;
@@ -3889,7 +3819,7 @@ RigidSave *rigid_save(const World *w) {
     uint8_t *out = save->image + bytes;
     for (int i = 0; i < r->state.count; ++i) {
         const Piece *p = r->pieces[i];
-        size_t size = rigid_piece_bytes(p);
+        size_t size = piece_bytes(p);
         memcpy(out, p, size);
         out += size;
     }
@@ -3923,7 +3853,7 @@ bool rigid_restore(World *w, const RigidSave *save) {
     while (r->state.count < save->state.count) {
         Piece header;
         memcpy(&header, in, sizeof header);
-        size_t size = rigid_piece_bytes(&header);
+        size_t size = piece_bytes(&header);
         Piece *p = malloc(size);
         if (!p)
             return false;

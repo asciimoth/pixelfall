@@ -15,7 +15,7 @@ bool frame_valid_slot(Input input) {
         return false;
     if ((input.controls & MOVE_UP) && (input.controls & MOVE_DOWN))
         return false;
-    if (input.radius > MAX_RADIUS || (input.op > SHOOT_FIRE_ARROW && !frame_places_prop(input.op)))
+    if (input.op > SHOOT_FIRE_ARROW && !frame_places_prop(input.op))
         return false;
     if (input.op == DRAG || input.op == IDLE)
         return !input.action;

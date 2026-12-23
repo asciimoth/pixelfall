@@ -5,29 +5,27 @@
 
 #include <string.h>
 
-enum { HEADER = 3 };
-
 bool messages_topic(MessageSpan name) {
     return name.size && name.size <= MESSAGE_TOPIC && name.data && !memchr(name.data, 0, name.size);
 }
 
 static bool valid(MessageEvent event) {
-    return messages_topic(event.topic) && event.payload.size <= MESSAGE_PAYLOAD &&
+    return messages_topic(event.topic) &&
+           event.payload.size <= MESSAGE_BYTES - MESSAGE_HEADER - event.topic.size &&
            (!event.payload.size || event.payload.data);
 }
 
-static bool fits(size_t count, size_t size, MessageEvent event) {
-    return count < MESSAGE_COUNT &&
-           size <= MESSAGE_BYTES - HEADER - event.topic.size - event.payload.size;
+static bool fits(size_t size, MessageEvent event) {
+    return size <= MESSAGE_BYTES - MESSAGE_HEADER - event.topic.size - event.payload.size;
 }
 
 static size_t write_event(uint8_t *p, MessageEvent event) {
     p[0] = event.topic.size;
     frame_put(p + 1, event.payload.size, 2);
-    memcpy(p + HEADER, event.topic.data, event.topic.size);
+    memcpy(p + MESSAGE_HEADER, event.topic.data, event.topic.size);
     if (event.payload.size)
-        memcpy(p + HEADER + event.topic.size, event.payload.data, event.payload.size);
-    return HEADER + event.topic.size + event.payload.size;
+        memcpy(p + MESSAGE_HEADER + event.topic.size, event.payload.data, event.payload.size);
+    return MESSAGE_HEADER + event.topic.size + event.payload.size;
 }
 
 static void push(Messages *out, MessageEvent event) {
@@ -36,7 +34,7 @@ static void push(Messages *out, MessageEvent event) {
 }
 
 bool messages_push(Messages *out, MessageEvent event) {
-    if (!valid(event) || !fits(out->count, out->size, event))
+    if (!valid(event) || !fits(out->size, event))
         return false;
     push(out, event);
     return true;
@@ -49,7 +47,7 @@ bool messages_broadcast(Messages out[], size_t count, unsigned recipients, Messa
     WorkSet remaining = recipients;
     while (remaining) {
         unsigned i = work_pop(&remaining);
-        if (i >= count || !fits(out[i].count, out[i].size, event))
+        if (i >= count || !fits(out[i].size, event))
             return false;
     }
     if (!recipients)
@@ -70,7 +68,7 @@ bool messages_broadcast(Messages out[], size_t count, unsigned recipients, Messa
 }
 
 bool messages_push_local(MessageQueue *out, MessageEvent event) {
-    if (!valid(event) || !fits(out->count, out->size, event))
+    if (!valid(event) || !fits(out->size, event))
         return false;
     out->size += write_event(out->data + out->size, event);
     ++out->count;
@@ -78,13 +76,13 @@ bool messages_push_local(MessageQueue *out, MessageEvent event) {
 }
 
 bool messages_next(MessageSpan *input, MessageEvent *event) {
-    if (!input->data || input->size < HEADER)
+    if (!input->data || input->size < MESSAGE_HEADER)
         return false;
     size_t topic = input->data[0], payload = frame_get(input->data + 1, 2);
-    size_t size = HEADER + topic + payload;
+    size_t size = MESSAGE_HEADER + topic + payload;
     if (size > input->size)
         return false;
-    const uint8_t *p = input->data + HEADER;
+    const uint8_t *p = input->data + MESSAGE_HEADER;
     MessageEvent item = {{p, topic}, {p + topic, payload}};
     if (!valid(item))
         return false;
@@ -99,22 +97,23 @@ int messages_count(MessageSpan input, MessageFormat format) {
         return -1;
     int count = 0;
     MessageEvent event;
-    while (input.size)
-        if (++count > MESSAGE_BACKLOG || !messages_next(&input, &event) ||
+    while (input.size) {
+        if (!messages_next(&input, &event) ||
             (format == MESSAGE_BINARY && !binary_valid(event.payload)))
             return -1;
+        ++count;
+    }
     return count;
 }
 
 int messages_batch_count(MessageSpan batch, MessageFormat format) {
     if (batch.size > MESSAGE_BYTES)
         return -1;
-    int count = messages_count(batch, format);
-    return count > MESSAGE_COUNT ? -1 : count;
+    return messages_count(batch, format);
 }
 
 static bool append(MessageQueue *queue, MessageSpan batch, size_t count) {
-    if (queue->count > MESSAGE_BACKLOG - count || queue->size > MESSAGE_BACKLOG_BYTES - batch.size)
+    if (queue->size > MESSAGE_BACKLOG_BYTES - batch.size)
         return false;
     if (batch.size)
         memcpy(queue->data + queue->size, batch.data, batch.size);
@@ -129,6 +128,6 @@ bool messages_append(MessageQueue *queue, MessageSpan batch, MessageFormat forma
 }
 
 bool messages_collect(MessageQueue *queue, const Messages *batch) {
-    return batch->count <= MESSAGE_COUNT && batch->size <= MESSAGE_BYTES &&
+    return batch->size <= MESSAGE_BYTES &&
            append(queue, (MessageSpan){batch->data, batch->size}, batch->count);
 }

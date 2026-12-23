@@ -173,7 +173,7 @@ static void checkpoint(void) {
     close_game(s, &game);
 }
 
-// Delay collection until all message slots are occupied. The sender can
+// Delay collection for more than one turn of the worker ring. The sender can
 // reuse its storage immediately, and the replies must stay in FIFO order.
 static void worker_batches(void) {
     Game game = {0};
@@ -187,7 +187,7 @@ static void worker_batches(void) {
     assert(messages_push(&batch, event));
     batch.data[batch.size++] = 1;
     assert(!map_worker_send(worker, &batch) && !map_worker_pending(worker));
-    enum { FIRST = 2, LIMIT = 64 };
+    enum { FIRST = 2, LIMIT = 129 };
     for (id = 0; id < LIMIT; ++id) {
         batch.size = batch.count = 0;
         assert(messages_push(&batch, event));
@@ -209,11 +209,12 @@ static void worker_batches(void) {
     }
     assert(!replies.size && inbox->count == LIMIT);
 
-    // Exceed the limit and shut down with both staged and queued messages.
-    for (int i = 0; i <= LIMIT; ++i) {
+    // Shut down with both staged and queued messages.
+    for (int i = 0; i < LIMIT; ++i) {
         assert(map_worker_send(worker, &batch));
-        assert(map_worker_submit(worker, FIRST + LIMIT + i, NULL, 0) == (i < LIMIT));
+        assert(map_worker_submit(worker, FIRST + LIMIT + i, NULL, 0));
     }
+    assert(map_worker_send(worker, &batch));
     close_game(s, &game);
 }
 
@@ -253,34 +254,35 @@ static void topic_fields(void) {
 static void topics(void) {
     Game game = {0};
     Session *s = start(
-        &game, "game.on_start=nil; game.on_map_message=nil; game.on_client_message=nil; "
-               "game.on_message('ask',function(slot, data) "
-               "assert(slot==1 and data=='x\\0'..'1'); game.topic.asked = true end); "
-               "function game.on_tick(t) "
-               "if t=='1' then "
-               "assert(game.topic.asked); "
-               "local data={values={true, 2.25, game.null}, text=string.rep('x', 1100000)}; "
-               "game.topic.inventory = data; data.values[1]=false; "
-               "game.topic.round = false; game.topic.nullable = game.null; "
-               "local copy=game.topic.inventory; assert(copy.values[1]); copy.values[2]=0; "
-               "assert(not pcall(function() game.topic.inventory = error end)); "
-               "assert(game.topic.inventory.values[2]==2.25); "
-               "assert(game.topic.round==false and game.topic.nullable==game.null); "
-               "else game.topic.round = nil; game.topic.inventory = {}; error('rollback') end end");
+        &game,
+        "game.on_start=nil; game.on_map_message=nil; game.on_client_message=nil; "
+        "game.on_message('ask',function(slot, data) "
+        "assert(slot==1 and data=='x\\0'..'1'); game.topic.asked = true end); "
+        "function game.on_tick(t) "
+        "if t=='1' then "
+        "assert(game.topic.asked); "
+        "local data={values={true, 2.25, game.null}, text=string.rep('x', 24*1024*1024-256)}; "
+        "game.topic.inventory = data; data.values[1]=false; "
+        "game.topic.round = false; game.topic.nullable = game.null; "
+        "local copy=game.topic.inventory; assert(copy.values[1]); copy.values[2]=0; "
+        "assert(not pcall(function() game.topic.inventory = error end)); "
+        "assert(game.topic.inventory.values[2]==2.25); "
+        "assert(game.topic.round==false and game.topic.nullable==game.null); "
+        "else game.topic.round = nil; game.topic.inventory = {}; error('rollback') end end");
     request(s, 1);
     assert(session_seal(s));
     const Replica *store = &s->script_state->replica;
-    assert(store->size > 1100000 && store->count == 4);
+    assert(store->size > 24 * 1024 * 1024 - 256 && store->count == 4);
     uint64_t digest = replica_digest(store);
     size_t size;
     uint8_t *data = session_checkpoint(s, &size);
-    assert(data);
+    assert(data && size > REPLICA_BYTES);
     assert(!session_seal(s) && replica_digest(store) == digest);
     close_game(s, &game);
     s = start(&game, "game.on_start=nil; game.on_client_message=nil; game.on_map_message=nil; "
                      "game.on_message('ask',error); "
                      "function game.on_tick() local d=game.topic.inventory; "
-                     "assert(#d.text==1100000 and d.values[3]==game.null); "
+                     "assert(#d.text==24*1024*1024-256 and d.values[3]==game.null); "
                      "assert(game.topic.round==false); game.topic.round = nil; "
                      "assert(game.topic.round==nil and game.topic.asked) end");
     assert(session_join(s, data, size) && replica_digest(&s->script_state->replica) == digest);
@@ -292,12 +294,13 @@ static void topics(void) {
 static void limits(void) {
     Game game = {0};
     Session *s = start(&game, "function game.on_tick() "
-                              "for i=1,32 do game.send_client(2,'event','') end "
+                              "game.send_client(2,'event',string.rep('x',8181)) "
                               "assert(not pcall(game.broadcast,'overflow','')) "
                               "game.send_client(1,'ok','') end");
     s->members = 7;
     assert(session_seal(s));
-    assert(s->script_state->outgoing[1].count == 1 && s->script_state->outgoing[2].count == 32);
+    assert(s->script_state->outgoing[1].count == 1 &&
+           s->script_state->outgoing[2].size == MESSAGE_BYTES);
     close_game(s, &game);
 
     s = start(&game, "function game.on_tick() game.broadcast('partial','') error('abort') end");

@@ -425,7 +425,7 @@ static int material(lua_State *L) {
     cmd.x = game_play_integer(L, 2, INT32_MIN, INT32_MAX);
     cmd.y = game_play_integer(L, 3, INT32_MIN, INT32_MAX);
     if (!lua_isnoneornil(L, 4))
-        cmd.radius = game_play_integer(L, 4, 0, MAX_RADIUS);
+        cmd.radius = game_play_integer(L, 4, 0, INT32_MAX);
     a->commands[a->count++] = cmd;
     return 0;
 }
@@ -435,7 +435,7 @@ static int cut(lua_State *L) {
     Command cmd = {.kind = CARVE};
     cmd.x = game_play_integer(L, 1, INT32_MIN, INT32_MAX);
     cmd.y = game_play_integer(L, 2, INT32_MIN, INT32_MAX);
-    cmd.radius = game_play_integer(L, 3, 0, MAX_RADIUS);
+    cmd.radius = game_play_integer(L, 3, 0, INT32_MAX);
     a->commands[a->count++] = cmd;
     return 0;
 }
@@ -744,9 +744,7 @@ static bool apply_command(const Command *cmd, Session *s, World *const worlds[],
                 return false;
         } else if (cmd->kind == MATERIAL || cmd->kind == CARVE) {
             // A disk can overlap more than one grid. Each writes only its owned cells.
-            int r = cmd->radius;
-            if (x >= -r && x < ROOM_W + r && y >= -r && y < ROOM_H + r)
-                sim_material(w, x, y, r, cmd->material, cmd->kind == CARVE);
+            sim_material(w, x, y, cmd->radius, cmd->material, cmd->kind == CARVE);
         } else if (x >= 0 && x < ROOM_W && y >= 0 && y < ROOM_H &&
                    !sim_marked(&w->excluded, sim_tile(x, y)))
             return rigid_spawn_prop(w, &cmd->def, x, y, cmd->instance);

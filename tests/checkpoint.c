@@ -17,10 +17,9 @@ static void join_room(const Session *host, Session *peer) {
     free(link);
     size_t size;
     uint8_t *data = session_checkpoint(host, &size);
-    assert(data && size <= CHECKPOINT_LIMIT);
+    assert(data && size);
     uint64_t prior = peer->world.digest;
     assert(!session_join(peer, data, size - 1));
-    assert(!session_join(peer, data, CHECKPOINT_LIMIT + 1));
     data[size - 1] ^= 1;
     assert(!session_join(peer, data, size));
     assert(peer->world.digest == prior && peer->verified == peer->world.tick);
@@ -78,14 +77,14 @@ static void join_boundaries(Session *host, Session *peer) {
     w->tick = UINT64_MAX;
     sim_commit(w, true);
     size_t size;
-    uint8_t *data = checkpoint_encode(w, CHECKPOINT_LIMIT, &size);
+    uint8_t *data = checkpoint_encode(w, SIZE_MAX, &size);
     assert(data && !session_join(peer, data, size));
     free(data);
 
     w->tick = 7;
     w->players[0] = (Player){.spawned = true, .x = ROOM_W * SUBCELL};
     sim_commit(w, true);
-    data = checkpoint_encode(w, CHECKPOINT_LIMIT, &size);
+    data = checkpoint_encode(w, SIZE_MAX, &size);
     assert(data && !session_join(peer, data, size));
     free(data);
     assert(peer->verified == 1 && peer->world.digest == prior);

@@ -110,9 +110,8 @@ void texture_release(const Texture *image) {
 }
 
 bool texture_valid_presentation(Presentation v) {
-    return (v.spray_w & 1) && (v.spray_h & 1) && v.spray_w <= 2 * MAX_RADIUS + 1 &&
-           v.spray_h <= 2 * MAX_RADIUS + 1 && v.parallax_x >= 2 && v.parallax_y >= 2 &&
-           v.flash_hold && v.flash_hold <= 8;
+    return (v.spray_w & 1) && (v.spray_h & 1) && v.parallax_x >= 2 && v.parallax_y >= 2 &&
+           v.flash_hold;
 }
 
 void texture_set_presentation(TextureCatalog *catalog, Presentation values) {

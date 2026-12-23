@@ -210,10 +210,9 @@ const Texture *texture_get(const TextureCatalog *catalog, TextureId id);
 const Texture *texture_at(const TextureCatalog *catalog, size_t index);
 // Missing images and out-of-range pixels resolve to bare material (zero).
 uint8_t texture_resolve(const TextureCatalog *catalog, Texel texel);
-// Nearest source pixel at the center of a cell in a prop or stencil.
-// Coordinates must be inside the nonempty target bounds. The source
-// dimensions belong to a validated image of at most TEXTURE_PIXELS pixels.
-static inline uint16_t texture_offset(int src_w, int src_h, int x, int y, int width, int height) {
+// Nearest source pixel at the center of a destination cell. Both images
+// must have positive dimensions and a pixel count that fits in int.
+static inline int texture_offset(int src_w, int src_h, int x, int y, int width, int height) {
     int u = (2LL * x + 1) * src_w / (2LL * width);
     int v = (2LL * y + 1) * src_h / (2LL * height);
     return v * src_w + u;

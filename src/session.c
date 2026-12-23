@@ -602,17 +602,17 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
     }
     const ScriptState *state = s->script_state;
     if (!state)
-        return checkpoint_encode(&s->world, CHECKPOINT_LIMIT, size);
+        return checkpoint_encode(&s->world, SIZE_MAX, size);
     *size = 0;
     if (script_busy(s))
         return NULL;
     size_t prefix =
         SCRIPT_HEADER + state->size + state->replica.size + EVENT_BYTES * state->events.count;
-    if (prefix >= CHECKPOINT_LIMIT || state->zones.count > (CHECKPOINT_LIMIT - prefix) / ZONE_BYTES)
+    if (state->zones.count > UINT32_MAX || state->zones.count > (SIZE_MAX - prefix) / ZONE_BYTES)
         return NULL;
     prefix += ZONE_BYTES * state->zones.count;
     size_t world_size;
-    uint8_t *world = checkpoint_encode(&s->world, CHECKPOINT_LIMIT - prefix, &world_size);
+    uint8_t *world = checkpoint_encode(&s->world, SIZE_MAX - prefix, &world_size);
     if (!world)
         return NULL;
     uint8_t *data = realloc(world, world_size + prefix);
@@ -657,7 +657,7 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
 }
 
 bool session_join(Session *s, const uint8_t *data, size_t size) {
-    if (s->regions || s->frontier || size > CHECKPOINT_LIMIT)
+    if (s->regions || s->frontier)
         return false;
     ScriptState *state = s->script_state;
     const uint8_t *payload = NULL;

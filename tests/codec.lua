@@ -13,7 +13,7 @@ local function check(bytes, expected)
 end
 
 -- Exercise exact budgets, a one-byte shortfall, and a retry after each error.
-for _, n in ipairs({0, 28, 29, 253, 254, 255, 256, 509, 510, 1021, 4093, 4094}) do
+for _, n in ipairs({0, 28, 29, 253, 254, 255, 256, 509, 510, 1021, 4093, 4094, 8185, 8186}) do
     local s = ("x"):rep(n)
     local bytes = encode(s)
     assert(bounded(s, #bytes) == bytes)
@@ -24,7 +24,7 @@ for _, n in ipairs({0, 28, 29, 253, 254, 255, 256, 509, 510, 1021, 4093, 4094}) 
 end
 assert(not pcall(bounded, game.null, 0))
 
--- Fill the entire peer budget with one-byte numbers. A string key in
+-- Fill a 4 KiB buffer with one-byte numbers. A string key in
 -- place of a numeric index keeps the count but leaves a hole.
 local dense = {}
 for i = 1, 4093 do dense[i] = i % 128 end

@@ -117,8 +117,13 @@ static void grouped(void) {
     check_group(batch.chunks + 1, 896, 0);
     check_group(batch.chunks + 5, -128, -64);
     map_worker_dispose(&batch);
+    MapRequest large = {.origin = {1280, 0}, .age = LOAD_TICKS};
+    assert(map_worker_submit(worker, 2, &large, 1));
+    assert(map_worker_receive(worker, true, &batch) && batch.count == 1025);
+    assert(batch.chunks[1024]->cells[(TILE - 1) * TILE] == ROCK);
+    map_worker_dispose(&batch);
     for (int i = 0; i < LOAD_TICKS; ++i) {
-        assert(map_worker_submit(worker, i + 2, NULL, 0));
+        assert(map_worker_submit(worker, i + 3, NULL, 0));
         assert(map_worker_receive(worker, true, &batch) && !batch.count);
     }
     map_worker_close(worker);
@@ -145,7 +150,7 @@ static void pending(World *w, const Game *game) {
     sim_write(w, 2, 40, AIR);
     sim_commit(w, false);
     size_t size;
-    uint8_t *data = checkpoint_encode(w, CHECKPOINT_LIMIT, &size);
+    uint8_t *data = checkpoint_encode(w, SIZE_MAX, &size);
     assert(data);
     World *restored = checkpoint_decode(data, size, ROOM_SEED, w->tick, true, game->textures);
     free(data);
@@ -178,6 +183,7 @@ static void signed_chunks(const Game *game) {
     MapBatch batch;
     ok = map_worker_receive(worker, true, &batch);
     assert(ok && batch.count == 2);
+    assert(batch.chunks[0]->props && batch.chunks[0]->props->count == 257);
     map_worker_close(worker);
     for (int i = 0; i < 2; ++i) {
         assert(batch.chunks[i]->origin.x == requests[i].origin.x);
@@ -243,8 +249,6 @@ int main(void) {
     invalid(w, "require('map.missing')");
     invalid(w, "return function() return false end");
     invalid(w, "return function() error('factory failed') end");
-    invalid(w, "return function() return function(c) c:image('im','gggg',2,2) "
-               "c:prop{name='b',image='im'} for i=1,257 do c:spawn('b',2,2) end end end");
     config_rules();
     delayed_error();
     grouped();

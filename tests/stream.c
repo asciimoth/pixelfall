@@ -8,7 +8,7 @@
 static void manifest(void) {
     TextureCatalog *catalog = texture_create();
     assert(catalog);
-    texture_set_presentation(catalog, (Presentation){7, 9, 6, 3, 4});
+    texture_set_presentation(catalog, (Presentation){UINT8_MAX, 129, 6, 3, UINT8_MAX});
     assert(texture_register(catalog, UINT16_MAX, "mask", 2, 1, (uint8_t[]){'g', 0}, 2));
     assert(texture_bind(catalog, TEXTURE_SPRAY, UINT16_MAX));
     assert(texture_bind(catalog, TEXTURE_SKY + 4, 170));
@@ -29,8 +29,8 @@ static void manifest(void) {
         assert(!peer.bindings[TEXTURE_SPRAY] && !peer.placements[SPAWN_BOX(1)].width);
     }
     assert(stream_manifest_read(&peer, data, n) == n);
-    assert(peer.presentation.spray_w == 7 && peer.presentation.spray_h == 9 &&
-           peer.presentation.flash_hold == 4 && peer.presentation.parallax_x == 6 &&
+    assert(peer.presentation.spray_w == UINT8_MAX && peer.presentation.spray_h == 129 &&
+           peer.presentation.flash_hold == UINT8_MAX && peer.presentation.parallax_x == 6 &&
            peer.presentation.parallax_y == 3);
     assert(peer.bindings[TEXTURE_SKY + 4] == 170 && !peer.bindings[TEXTURE_SKY + 3]);
     assert(peer.placements[PLACEMENT_LAST].width == 16);

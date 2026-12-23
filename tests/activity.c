@@ -178,6 +178,12 @@ static void reach(World *w) {
     assert(sim_step(w, &f, false));
     assert(active(w, 2600, 20));
     assert(!active(w, 1800, 20));
+    // A full-width radius byte reaches beyond the ordinary view guard.
+    f.slots[0] = (Input){1800, 20, BUILD_ROCK, UINT8_MAX, 0, 0};
+    ++f.tick;
+    assert(sim_step(w, &f, false));
+    assert(active(w, 2055, 20) && sim_at(w, 2055, 20) == ROCK);
+    assert(sim_at(w, 2056, 20) == AIR);
     f.slots[0] = (Input){0};
     for (int i = 0; i <= GRACE; ++i) {
         ++f.tick;

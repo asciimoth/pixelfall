@@ -77,7 +77,7 @@ cmp -n 28 "$dir/random.pfr" "$dir/repeated.pfr"
 for seed in 0 18446744073709551615; do
     "$game" "$demo" --headless --seed "$seed" --ticks 2 --record "$dir/seed.pfr" >"$dir/seed.log"
     grep -q " INFO Game seed=$seed$" "$dir/seed.log"
-    "$game" "$demo" --headless --seed 1 --replay "$dir/seed.pfr" >"$dir/seed-replay.log"
+    "$game" "$demo" --headless --seed 1 --ticks 18446744073709551615 --replay "$dir/seed.pfr" >"$dir/seed-replay.log"
     grep -q " INFO Game seed=$seed$" "$dir/seed-replay.log"
     # The recorded seed must reach the callback before worker startup. A game
     # with different physical masks must reject the recording at the header.
@@ -88,6 +88,11 @@ for seed in 0 18446744073709551615; do
     "$game" "$dir/custom" --headless --seed "$seed" --ticks 2 --record "$dir/world.pfr" >"$dir/world.log"
     "$game" "$dir/custom" --headless --seed 1 --replay "$dir/world.pfr" >"$dir/world-replay.log"
     grep -q " INFO World seed $seed$" "$dir/world-replay.log"
+done
+for ticks in 0 18446744073709551616; do
+    if "$game" "$demo" --headless --ticks "$ticks" --replay "$dir/seed.pfr" >"$dir/bad-ticks.log"; then
+        exit 1
+    fi
 done
 for seed in '' -1 +1 ' 1' 1x 18446744073709551616; do
     if "$game" "$demo" --headless --ticks 1 --seed "$seed" >"$dir/bad-seed.log"; then exit 1; fi

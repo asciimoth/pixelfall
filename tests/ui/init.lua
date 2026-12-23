@@ -92,7 +92,10 @@ function game.on_preview(f, fx)
     assert(clock.tick == f.tick)
     clock.tick = -1
   end
-  assert(not pcall(fx.tint, 0, 0, 100, 0, false))
+  fx.tint(-300, -300, 255, 0, false)
+  fx.paint(-300, -300, 255)
+  assert(not pcall(fx.paint, 0, 0, 256))
+  assert(not pcall(fx.tint, 0, 0, 2^31, 0, false))
   assert(fx.size(64) == nil)
   if last_ui then assert(not pcall(last_ui.size, 64)) end
   f.preview_size = fx.size

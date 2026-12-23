@@ -233,7 +233,7 @@ static void components(void) {
     step(w);
     assert(piece(w, 0).pixels == 48 && piece(w, 1).pixels == 15);
     World *peer = restore(w);
-    rigid_cut(peer, 200, 70, MAX_RADIUS);
+    rigid_cut(peer, 200, 70, CUT_RADIUS);
     step(peer);
     step(w);
     assert(w->digest == peer->digest);

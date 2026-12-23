@@ -736,8 +736,6 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
         if (!sim_step_window(w, &local, grid->layout.slots, &grid->neighbors))
             return false;
     }
-    if (!rigid_limit_tmp(worlds, f->count, seed_word(s->world.seeds.eviction, frame->tick)))
-        return false;
     if (!s->world.hash_state)
         return true;
     // A completion can update only the sleeping table, or just advance a

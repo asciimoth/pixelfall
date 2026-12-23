@@ -351,8 +351,8 @@ PropDef game_parse_prop(lua_State *L, int table,
     def.tile = option(L, table, "sample", "stretch", "tile");
     def.background = option(L, table, "layer", "foreground", "background");
     def.fuse = field(L, table, "fuse", 0, UINT8_MAX);
-    def.radius = field(L, table, "radius", 0, 64);
-    def.reach = field(L, table, "reach", 0, 128);
+    def.radius = field(L, table, "radius", 0, MAX_BLAST_RADIUS);
+    def.reach = field(L, table, "reach", 0, MAX_BLAST_REACH);
     def.volume = field(L, table, "volume", 0, UINT16_MAX);
     def.fill = field(L, table, "fill", 0, UINT8_MAX);
     def.circle = option(L, table, "collider", "mask", "circle");
@@ -360,7 +360,7 @@ PropDef game_parse_prop(lua_State *L, int table,
     def.damage_group = field(L, table, "damage_group", 0, UINT8_MAX);
     def.resistant = flag(L, table, "resistant", def.fuse != 0);
     def.material = option(L, table, "material", "wood", "rock") ? ROCK : WOOD;
-    def.speed = field(L, table, "speed", 0, 16);
+    def.speed = field(L, table, "speed", 0, UINT8_MAX);
     def.attach = flag(L, table, "attach", false);
     def.burning = flag(L, table, "burning", false);
     lua_getfield(L, table, "liquid");
@@ -544,10 +544,13 @@ static int rules_version(lua_State *L) {
     Game *game = host(L);
     if (game->frozen)
         return luaL_error(L, "game rules are frozen");
-    const char *version = string(L, 1);
-    uint64_t hash = strlen(version);
-    while (*version)
-        hash = sim_mix(hash, (uint8_t)*version++);
+    luaL_checktype(L, 1, LUA_TSTRING);
+    size_t length;
+    const char *version = lua_tolstring(L, 1, &length);
+    luaL_argcheck(L, length && !memchr(version, 0, length), 1, "invalid rules version");
+    uint64_t hash = length;
+    for (size_t i = 0; i < length; ++i)
+        hash = sim_mix(hash, (uint8_t)version[i]);
     game->assets->rules = hash;
     return 0;
 }

@@ -33,8 +33,6 @@ typedef struct {
     uint8_t damage_group;
 } PieceInfo;
 
-enum { TMP_PROP_LIMIT = 64, TMP_PROP_EVICTION_CHOICES = 5 };
-
 typedef struct {
     int x, y, width, height;
 } PropRect;
@@ -81,8 +79,7 @@ bool rigid_valid_prop(const PropDef *def);
 // selects contents for templates with randomized liquid.
 struct Piece *rigid_make_prop(const PropDef *def, int x, int y, uint64_t sample, PropRect *bounds);
 void rigid_free_piece(struct Piece *piece);
-// Storage owned by a detached piece. Hash simulation fields only.
-size_t rigid_piece_bytes(const struct Piece *piece);
+// Hash simulation fields of a detached piece.
 uint64_t rigid_hash_pending(const struct Piece *piece, uint64_t hash);
 // Place an immutable definition at a grid-relative cell. A blocked placement
 // is a successful no-op. A nonzero script ID must be unique in the session.
@@ -140,9 +137,8 @@ bool rigid_remap_textures(World *w, const TextureId *remap);
 // Live paint override bytes. Excludes the image catalog, metadata and views.
 size_t rigid_texture_bytes(const World *w);
 
-// Grid integration requires an open solver. Cell coordinates are in bounds,
-// except a dig brush center may extend below the room. The brush radius is
-// at most MAX_BLAST_RADIUS. Coverage is never grid mass. Draw into a view copy.
+// Grid integration requires an open solver. Cell coordinates are in bounds
+// unless stated otherwise. Coverage is never grid mass. Draw into a view copy.
 // Players and liquids see foreground only. rigid_at includes both layers.
 uint8_t rigid_foreground_at(const World *w, int x, int y);
 uint8_t rigid_at(const World *w, int x, int y);
@@ -180,7 +176,8 @@ bool rigid_paint(World *w, int x, int y, uint8_t texel);
 // Mark a foreground contact on the current mask. Ignore cosmetic allocation failure.
 void rigid_stain(World *w, int x, int y);
 void rigid_edit(World *w, int x, int y, Operation op);
-void rigid_cut(World *w, int x, int y, int radius);
+// Cut around a signed world coordinate relative to this grid. Radius is nonnegative.
+void rigid_cut(World *w, int64_t x, int64_t y, int radius);
 // Retire an unloaded tile collider before writing new cells. Requires an open solver.
 void rigid_load_tile(World *w, int t);
 // Notify anchors and collider seams before sim_write replaces sand or solid terrain.
@@ -190,9 +187,6 @@ void rigid_update_cell(World *w, int x, int y, uint8_t cell);
 void rigid_activate(World *w, TileSet *active, const TileSet *cuts);
 // Delete temporary props whose occupied pixels no longer reach the base active tiles.
 bool rigid_expire_tmp(World *w, const TileSet *active);
-// At a completed tick, evict temporary props across the given grids using a seed
-// mixed with the session tick. Refresh changed digests. False on contact capacity failure.
-bool rigid_limit_tmp(World *const worlds[], int count, uint64_t seed);
 void rigid_begin(World *w);
 // Sync character bodies and repair cut masks before kicks and cell passes.
 // Failure stops the session before publication.

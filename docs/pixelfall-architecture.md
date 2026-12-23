@@ -304,7 +304,7 @@ treat both colors as one liquid. When a prop pushes oil through a mixed
 pool, move only the water and blood units that the oil displaces. Preserve
 the other units along the pressure path in their original cells.
 
-**Low-priority work.** Each work set has 64 stable job IDs. Repeated requests
+**Script scheduling.** Each Lua `game.work_slice` work set has 64 stable job IDs. Repeated requests
 set the same bit. A fixed budget selects a circular slice of the ready IDs,
 then visits the selection in ascending order. The starting rank is the round
 times the budget modulo the ready count. A stable set gets equal service.
@@ -314,7 +314,7 @@ across machines and checkpoint restores without a persistent queue.
 Every second tick after the particle pass, consider neighboring liquids of
 equal density. Each pair belongs to the tile of its left or upper cell.
 Check material counts within that tile and across its right and bottom edges
-to find candidates. Freeze the ready set and select up to six tiles per pass.
+to find candidates. Freeze the ready set and visit every eligible tile in ascending order.
 
 Pair neighbors horizontally or vertically with even or odd starting positions.
 These four phases visit every edge of a continuously scheduled tile once per
@@ -322,18 +322,14 @@ round. The seed and round vary the order. Each pair gets a one-in-four
 chance to exchange its two material bytes. Disjoint pairs let each unit move
 at most once per pass. They also prevent the direction of the scan from
 favoring one side of the pool when several units want the same destination.
-With 60 eligible tiles, each gets four passes every 80 ticks.
+Every eligible tile gets four passes every eight ticks.
 
 Record direct hits from airborne drops and from the striking pixels of
 sweeping props before the solver displaces a connected patch of liquid.
 Flag a row when blood enters a cell or a new rock or wood wall touches
-blood on that row. At the end of the tick, sample up to four tiles and four
-flagged rows per tile. Vary the starting rank by seed and tick so periodic
-changes can reach every row. Check the four neighbors of each blood pixel
-there, sharing the remaining stamp budget across tiles. Drop excess requests
-at the tick boundary. This limits the grid search to 1,024 candidate cells
-and leaves settled pools idle. All hits share a limit of 32 new stamps per
-tick. Skip previously stained centers and failed private art allocations.
+blood on that row. At the end of the tick, check the four neighbors of each
+blood pixel in every flagged row of active tiles. Settled pools stay idle.
+Skip previously stained centers and failed private art allocations.
 Each stamp covers the hit pixel and a speckled fringe up to three pixels away.
 Sample noise at each target pixel in world coordinates for walls or original
 local coordinates for props. Overlapping hits keep the same irregular edge.
@@ -406,8 +402,8 @@ blood left of column 320 and water to its right.
 | Settled checkerboard of blood and water | 4.602 | 0.128 | 281.84 | 27.63 |
 | Falling block | 1.749 | 1.433 | 65.29 | 7.28 |
 
-The settled cases benefit most from skipping blocked rows. Under load, the
-mixing budget trades slower diffusion in large pools for bounded work.
+The settled cases benefited most from skipping blocked rows. These trials
+used a six-tile mixing budget per pass.
 
 Water supports the bottom six cells of a player at rest. Before the solve,
 measure the vertical overlap of each row with water at three or more of
@@ -502,7 +498,7 @@ loose surface material and airborne drops. Defaults are 28 and 80 cells
 respectively. The host activates every tile within reach before the final
 fuse tick. Checkpoints preserve both distances and remaining ticks.
 
-Once per simulated second, the pre-solve compaction pass removes up to 16
+Once per simulated second, the pre-solve compaction pass removes all enabled
 pieces with one to three surviving pixels, in ascending piece ID order.
 Removal clears any grips and counts the mask and any remaining reservoir contents
 as removed material. The pass rebuilds coverage from the surviving pieces.
@@ -534,8 +530,8 @@ The digest and checkpoints include the liquid, 16-bit volume and original
 footprint. A missing pixel can leak only if it belonged to that footprint.
 The checkpoint also stores the initial capacity to validate the volume.
 
-After the particle pass, use the low-priority cursor to visit up to 16
-damaged, nonempty pieces per tick. Each missing pixel along a cut edge
+After the particle pass, visit each enabled, damaged piece with liquid remaining
+in stable ID order. Each missing pixel along a cut edge
 gets an independent one-in-six chance to drip at its current world position.
 Ignore the original tapered margins and gaps far from surviving wood.
 Allow up to three units per piece per visit. A full notch can push through
@@ -1299,10 +1295,10 @@ The [Lua API](../LUA.md#client-and-host-messages) delivers ordered events and
 [public topics](../LUA.md#public-state) with each confirmed view. A late join
 needs the current score but should never replay prior score notifications.
 An event uses an 8-bit topic length, a little-endian 16-bit payload length
-and the two byte strings in order. Each topic has 1–63 nonzero bytes. Each
-peer payload holds one binary value of up to 4,096 bytes. Each sender has
-32 events and 8 KiB per destination per tick or view. A combined backlog
-holds up to 256 events and 65,535 bytes.
+and the two byte strings in order. Each topic has 1–255 nonzero bytes.
+Each peer payload holds one binary value. The fixed batch buffer holds
+8 KiB per destination per tick or view, including headers and topics.
+A combined backlog holds up to 65,535 bytes.
 
 The [Lua codec](../src/game_data.c) automatically encodes peer messages and
 public values. Both use the same data model as the explicit
@@ -1378,9 +1374,9 @@ pages that are at least half full and repacks smaller runs as it merges the
 sorted records. Page boundaries are local to each snapshot and have no effect
 on wire bytes or replay digests. The first view sends all topics.
 If deletions would push a delta past the 24 MiB store limit, a full snapshot
-always fits. This bound also limits the transport's scratch space. A local
-checkpoint must fit both the full snapshot and the rest of the session in
-24 MiB. Checkpoints and replay digests use topic order independent of
+always fits. The transport preallocates scratch space for this bound. A local
+checkpoint allocates enough space for the full snapshot and the rest of the
+session. Checkpoints and replay digests use topic order independent of
 insertion order.
 
 The client stages the update against its previous view and installs it
@@ -2262,8 +2258,8 @@ copy. Resident test fixtures load the whole grid or station through the
 same interface, keep the terrain only and immediately close the worker.
 
 Each callback may define 64 local assets using the same prop parser as
-the host. The worker prepares material and wall planes and up to 256
-detached placements per tile. The [demo](../demos/default/map/terrain.lua) samples
+the host. The worker prepares material and wall planes and grows each tile’s
+list of detached placements as needed. The [demo](../demos/default/map/terrain.lua) samples
 barrel contents by map seed and world anchor, including the 15 barrels
 in the quarry pyramid. Its catch basin boat has endless scope and appears
 only in the signed streaming world. Empty chunks allocate no prop storage. Local images
@@ -2277,14 +2273,9 @@ mask participates in the next overlap check. Rebuild foreground-first
 coverage once after the batch.
 
 Each direction uses a single-producer, single-consumer ring with 64 slots.
-A slot publishes a pointer to an owned batch with an explicit count. The
-worker paces signed worlds at five grids' worth of tiles per batch, leaving
-room for prop masks. It carries excess requests forward in order and keeps
-each structure group together. Startup loads the full initial area at once.
-Fixed rooms retain the original deadlines so checkpoints can reconstruct the
-schedule from request ages. The worker rejects any result batch exceeding
-128 MiB. Once queued output reaches 128 MiB, the worker waits for collection
-before starting another batch. This keeps queued output below 256 MiB.
+A slot publishes a pointer to an owned batch with an explicit count.
+The worker generates all due tiles together. Startup loads the full initial
+area at once. Fixed rooms reconstruct deadlines from request ages on restore.
 Each sender keeps a FIFO list of unpublished batches while its ring is full.
 Releasing a completion slot wakes the worker to retry. The simulation
 retries on both submission and collection. Shutdown signals the worker,
@@ -2293,8 +2284,8 @@ joins it and frees all outstanding packets and staged images.
 [Worker messages](../LUA.md#map-worker-messages) travel in those same batches.
 A host message forces submission even when there are no tile requests. The
 generator receives the events before generating tiles, then returns copied
-bytes in the same packet. Up to 64 outstanding submissions may carry messages.
-Each direction has the same event and byte budget as a network sender.
+bytes in the same packet. Each direction uses the same fixed batch buffer
+as a network sender.
 The first terrain batch publishes its events at startup. Checkpoint reconstruction
 suppresses event output. A polling host stops collecting when the inbox lacks
 space for a complete reply batch. Scripts consume the resulting messages at
@@ -2304,7 +2295,8 @@ and signed worlds and compare playback with live dispatch.
 
 Responses identify individual 64 × 64 chunks by signed cell origin. The
 worker combines due requests, including disjoint positions. A game can
-declare up to 64 disjoint rectangular groups of at most 1,024 tiles each.
+declare up to 64 disjoint rectangular groups. Cell dimensions and coordinates
+must fit signed 32-bit integers.
 The earliest member due satisfies all pending requests in its footprint.
 Independent tiles keep request order. Groups follow in declaration order,
 each emitted in row-major order after one call spanning the full rectangle.

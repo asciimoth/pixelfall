@@ -8,10 +8,15 @@ static void byte_limits(void) {
     MessageQueue queue = {0};
     uint8_t payload[MESSAGE_PAYLOAD] = {0};
     MessageEvent event = {{(const uint8_t *)"t", 1}, {payload, MESSAGE_PAYLOAD}};
+    assert(messages_push(&batch, event) && batch.size == MESSAGE_BYTES);
+    assert(messages_push_local(&queue, event) && queue.size == MESSAGE_BYTES);
+    batch = (Messages){0};
+    queue = (MessageQueue){0};
+    event.payload.size = MESSAGE_BYTES / 2;
     assert(messages_push(&batch, event));
     assert(messages_push_local(&queue, event));
     // Two headers and two one-byte topics use eight bytes.
-    event.payload.size = MESSAGE_BYTES - MESSAGE_PAYLOAD - 8;
+    event.payload.size = MESSAGE_BYTES / 2 - 8;
     size_t first = batch.size;
     assert(messages_push(&batch, event) && batch.size == MESSAGE_BYTES);
     assert(messages_push_local(&queue, event) && queue.size == MESSAGE_BYTES);
@@ -67,18 +72,19 @@ static void broadcast(void) {
     assert(out[0].count == 1 && out[2].count == 2 && out[0].size == 5 && out[2].size == 10);
     assert(out[2].data[4] == 2 && out[2].data[9] == 1);
     assert(!memcmp(out[0].data, out[2].data + out[0].size, out[0].size));
-    for (int i = 2; i < MESSAGE_COUNT; ++i)
+    enum { EVENTS = MESSAGE_BYTES / 5, BATCHES = MESSAGE_BACKLOG_BYTES / (5 * EVENTS) };
+    for (int i = 2; i < EVENTS; ++i)
         assert(messages_broadcast(out, 3, 5, event));
     assert(!messages_broadcast(out, 3, 5, event));
     assert(!out[1].count && !out[1].size);
-    assert(out[0].size == 5 * (MESSAGE_COUNT - 1));
-    assert(out[0].count == MESSAGE_COUNT - 1 && out[2].count == MESSAGE_COUNT);
-    for (int i = 0; i < MESSAGE_BACKLOG / MESSAGE_COUNT; ++i)
+    assert(out[0].size == 5 * (EVENTS - 1));
+    assert(out[0].count == EVENTS - 1 && out[2].count == EVENTS);
+    for (int i = 0; i < BATCHES; ++i)
         assert(messages_collect(&queue, &out[2]));
     assert(!messages_collect(&queue, &out[0]));
-    assert(queue.count == MESSAGE_BACKLOG && queue.size == MESSAGE_BACKLOG * 5);
+    assert(queue.count == EVENTS * BATCHES && queue.size == queue.count * 5);
     assert(messages_count((MessageSpan){queue.data, queue.size}, MESSAGE_BINARY) ==
-           MESSAGE_BACKLOG);
+           EVENTS * BATCHES);
 }
 
 int main(void) {
@@ -103,11 +109,18 @@ int main(void) {
 
     uint8_t large[MESSAGE_PAYLOAD + 1];
     memset(large, 'a', sizeof large);
-    event = (MessageEvent){{large, MESSAGE_TOPIC}, {large, MESSAGE_PAYLOAD}};
-    assert(messages_push(&batch, event));
+    event = (MessageEvent){{large, MESSAGE_TOPIC},
+                           {large, MESSAGE_BYTES - MESSAGE_HEADER - MESSAGE_TOPIC}};
+    batch = (Messages){0};
+    ++event.payload.size;
     assert(!messages_push(&batch, event));
-    event.payload.size++;
-    assert(!messages_push(&batch, event));
+    --event.payload.size;
+    assert(messages_push(&batch, event) && batch.size == MESSAGE_BYTES);
+    span = (MessageSpan){batch.data, batch.size};
+    assert(messages_batch_count(span, MESSAGE_RAW) == 1);
+    batch.data[MESSAGE_HEADER] = 0;
+    assert(!messages_append(&queue, span, MESSAGE_RAW) && queue.size == sizeof data);
+    batch = (Messages){0};
     event.payload = (MessageSpan){0};
     event.topic.size++;
     assert(!messages_push(&batch, event));
@@ -117,30 +130,11 @@ int main(void) {
     large[0] = 0;
     assert(!messages_push(&batch, event));
     large[0] = 't';
-    assert(batch.count == 2);
-    for (int i = 2; i < MESSAGE_COUNT; ++i)
-        assert(messages_push(&batch, event));
-    assert(!messages_push(&batch, event));
-    span = (MessageSpan){batch.data, batch.size};
-    batch.data[batch.size - 1] = 0;
-    assert(!messages_append(&queue, span, MESSAGE_RAW) && queue.size == sizeof data);
-    batch.data[batch.size - 1] = 't';
-    queue.size = queue.count = 0;
-    for (int i = 0; i < MESSAGE_BACKLOG / MESSAGE_COUNT; ++i)
-        assert(messages_append(&queue, span, MESSAGE_RAW));
-    assert(!messages_append(&queue, span, MESSAGE_RAW) && queue.count == MESSAGE_BACKLOG);
-    assert(messages_count((MessageSpan){queue.data, queue.size}, MESSAGE_RAW) == MESSAGE_BACKLOG);
-    // The event limit applies independently of byte capacity.
-    queue.size = queue.count = 0;
-    for (int i = 0; i < MESSAGE_COUNT; ++i)
+    queue = (MessageQueue){0};
+    for (int i = 0; i < MESSAGE_BYTES / 4; ++i)
         assert(messages_push_local(&queue, event));
     assert(!messages_push_local(&queue, event));
-    assert(queue.count == MESSAGE_COUNT && queue.size == MESSAGE_COUNT * 4);
-    uint8_t small[(MESSAGE_BACKLOG + 1) * 4];
-    for (int i = 0; i <= MESSAGE_BACKLOG; ++i)
-        memcpy(small + 4 * i, "\1\0\0t", 4);
-    span = (MessageSpan){small, (MESSAGE_COUNT + 1) * 4};
-    assert(messages_count(span, MESSAGE_RAW) == MESSAGE_COUNT + 1 &&
-           messages_batch_count(span, MESSAGE_RAW) == -1);
-    assert(messages_count((MessageSpan){small, sizeof small}, MESSAGE_RAW) == -1);
+    assert(queue.count == MESSAGE_BYTES / 4 && queue.size == MESSAGE_BYTES);
+    assert(messages_batch_count((MessageSpan){queue.data, queue.size}, MESSAGE_RAW) ==
+           MESSAGE_BYTES / 4);
 }

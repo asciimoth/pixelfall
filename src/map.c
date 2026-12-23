@@ -21,9 +21,7 @@ bool map_append_prop(MapProps **list, MapProp prop) {
         return false;
     if (!*list || (*list)->count == (*list)->capacity) {
         size_t capacity = *list ? 2 * (*list)->capacity : 1;
-        _Static_assert(MAP_PROP_LIMIT <= (SIZE_MAX - sizeof(MapProps)) / sizeof(MapProp),
-                       "a bounded spawn list fits in memory");
-        MapProps *grown = capacity <= MAP_PROP_LIMIT
+        MapProps *grown = capacity <= (SIZE_MAX - sizeof(MapProps)) / sizeof(MapProp)
                               ? realloc(*list, sizeof(MapProps) + capacity * sizeof(MapProp))
                               : NULL;
         if (!grown) {
@@ -176,8 +174,7 @@ bool map_submit(World *const grids[], int count, const Origin *outside, size_t o
     }
     for (size_t i = 0; i < outside_count; ++i)
         requests[n++] = (MapRequest){outside[i], sim_world_key(outside[i]), LOAD_TICKS};
-    bool ok = root->endless ? map_worker_stream(root->map, root->tick + 2, requests, n)
-                            : map_worker_submit(root->map, root->tick + 2, requests, n);
+    bool ok = map_worker_submit(root->map, root->tick + 2, requests, n);
     free(requests);
     return ok;
 }
@@ -213,8 +210,7 @@ bool map_receive(World *const grids[], int count, uint64_t through, bool poll, M
     MessageQueue *inbox = map_worker_inbox(root->map);
     inbox->size = inbox->count = 0;
     while (root->map_tick < through) {
-        if (poll && (inbox->size > MESSAGE_BACKLOG_BYTES - MESSAGE_BYTES ||
-                     inbox->count > MESSAGE_BACKLOG - MESSAGE_COUNT))
+        if (poll && inbox->size > MESSAGE_BACKLOG_BYTES - MESSAGE_BYTES)
             break;
         MapBatch batch;
         if (!map_worker_receive(root->map, !poll, &batch))

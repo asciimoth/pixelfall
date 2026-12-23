@@ -1157,7 +1157,9 @@ static void large_messages(Session *s) {
             assert(game_play_replica(peer.game)->size == REPLICA_BYTES);
             check_script(&peer, "assert(other==nil and latest==('z'):rep(24*1024*1024-15))");
             size_t size;
-            assert(!session_checkpoint(s, &size) && !size);
+            uint8_t *checkpoint = session_checkpoint(s, &size);
+            assert(checkpoint && size > REPLICA_BYTES);
+            free(checkpoint);
         }
     }
     follow(&host, s, &peer);
@@ -1219,7 +1221,7 @@ static void message_pressure(Session *s, bool final) {
     const char *dir = "tests/messaging";
     assert(open_game(&host, NULL, 0, INTERACTIVE, dir));
     check_script(&host, "game.on_client_message=nil; function game.on_tick(t) "
-                        "if game.player(1) then for i=1,32 do game.send_client(1,'a','') end end "
+                        "if game.player(1) then game.send_client(1,'a',('x'):rep(7993)) end "
                         "game.send_client(2,'ok',t) end");
     assert(game_start_world(host.game, ROOM_SEED));
     assert(session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, host.textures));
@@ -1235,7 +1237,7 @@ static void message_pressure(Session *s, bool final) {
         if (!(tick % 2))
             follow(&host, s, &peer);
     }
-    assert(host.streams[1] && host.streams[1]->messages.count == MESSAGE_BACKLOG);
+    assert(host.streams[1] && host.streams[1]->messages.size == 8 * 8000);
     check_script(&peer, "assert(history:find('ok13,ok14,/14,',1,true))");
     assert(session_seal(s));
     if (final) {

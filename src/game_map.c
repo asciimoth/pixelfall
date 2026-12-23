@@ -38,7 +38,6 @@ typedef struct {
     uint64_t map_seed;
     bool station;
     int width, height, group;
-    size_t piece_bytes;
     int callback, on_message;
     Messages *replies;
     MessageSpan requests;
@@ -283,7 +282,7 @@ static int make_prop(lua_State *L) {
 }
 
 static MapChunk *tile(const Generator *g, int x, int y) {
-    return g->chunks[y / TILE * (g->width / TILE) + x / TILE];
+    return g->chunks[(size_t)(y / TILE) * (g->width / TILE) + x / TILE];
 }
 
 static int spawn(lua_State *L) {
@@ -314,14 +313,6 @@ static int spawn(lua_State *L) {
         prop.endless = true;
     }
     prop.piece = rigid_make_prop(&def, x % TILE, y % TILE, sample, &prop.bounds);
-    if (prop.piece) {
-        size_t bytes = rigid_piece_bytes(prop.piece);
-        if (bytes > MAP_RESULT_BYTES - g->piece_bytes) {
-            rigid_free_piece(prop.piece);
-            return luaL_error(L, "map group prop storage exhausted");
-        }
-        g->piece_bytes += bytes;
-    }
     if (!map_append_prop(list, prop))
         return luaL_error(L, "cannot queue map prop '%s'", name);
     return 0;
@@ -369,11 +360,8 @@ static int fill(lua_State *L) {
 }
 
 static void draw(Generator *g, const uint8_t *pixels, int left, int top, int width, int height) {
-    int right = left + width, bottom = top + height;
-    if (right > g->width)
-        right = g->width;
-    if (bottom > g->height)
-        bottom = g->height;
+    int right = width > g->width - (int64_t)left ? g->width : left + width;
+    int bottom = height > g->height - (int64_t)top ? g->height : top + height;
     // Traverse one tile span at a time, including for clipped image stamps.
     // Inside a span both planes are contiguous and the tile stays fixed.
     for (int y = top < 0 ? 0 : top; y < bottom; ++y)
@@ -409,7 +397,7 @@ static int paint(lua_State *L) {
     int y = integer(L, 4, 0, g->height - 1);
     int width = integer(L, 5, 1, g->width - x);
     int height = integer(L, 6, 1, g->height - y);
-    if (length != (size_t)width * height)
+    if ((size_t)width > SIZE_MAX / height || length != (size_t)width * height)
         return luaL_error(L, "wrong map paint size");
     for (size_t i = 0; i < length; ++i)
         if (pixels[i] && !texture_is_paint(pixels[i]))
@@ -653,7 +641,6 @@ static bool generate(void *state, MapChunk **chunks, int group, Messages *replie
     const MapGroup *rect = group ? &g->map->source.groups[group - 1] : NULL;
     g->width = rect ? rect->columns * TILE : TILE;
     g->height = rect ? rect->rows * TILE : TILE;
-    g->piece_bytes = 0;
     bool ok = call(g, invoke);
     g->replies = NULL;
     g->chunks = NULL;

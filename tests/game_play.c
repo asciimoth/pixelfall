@@ -439,7 +439,7 @@ static void distant_zones(void) {
     close_game(&game, s);
 }
 
-// A 149 by 36 tile zone takes six overlapping grids and two deliveries.
+// A 149 by 36 tile zone takes six overlapping grids and one delivery.
 // Every tile must have one owner. Check movement at all four corners.
 static void large_zone(void) {
     Game game = {0};
@@ -450,8 +450,6 @@ static void large_zone(void) {
                  "end\n"
                  "function game.on_tick(t)\n"
                  " if t=='4' then\n"
-                 "  assert(game.cell(-1,-1)=='air' and not game.cell(9408,2177))\n"
-                 " elseif t=='5' then\n"
                  "  assert(#game.chunks()==149*36)\n"
                  "  for x=-1,147 do for y=-1,34 do\n"
                  "   assert(game.cell(x*64,y*64)=='air')\n"
@@ -459,7 +457,7 @@ static void large_zone(void) {
                  "  for _,x in ipairs({-1,9408}) do for _,y in ipairs({-2,2176}) do\n"
                  "   game.spawn_material('sand',x,y)\n"
                  "  end end\n"
-                 " elseif t=='6' then\n"
+                 " elseif t=='5' then\n"
                  "  for _,x in ipairs({-1,9408}) do for _,y in ipairs({-1,2177}) do\n"
                  "   assert(game.cell(x,y)=='sand')\n"
                  "  end end\n"
@@ -467,7 +465,7 @@ static void large_zone(void) {
                  " end\n"
                  "end");
     Session *s = open_game(&game, true, true);
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < 5; ++i)
         assert(session_seal(s));
     close_game(&game, s);
 }

@@ -14,9 +14,7 @@ enum {
     WOOD_IGNITION_ODDS = 24,
     FIRE_RISE_ODDS = 6,
     FIRE_LINGER_TICKS = 30,
-    MIX_INTERVAL = 2,
-    STAIN_TILES = 4,
-    STAIN_ROWS = 4
+    MIX_INTERVAL = 2
 };
 
 static const uint8_t paint[] = {
@@ -28,21 +26,32 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 77;
-    const unsigned config[] = {ROOM_W,         ROOM_H,
-                               TILE,           HZ,
-                               PLAYERS,        MAX_RADIUS,
-                               EMBER,          SMOKE,
-                               NEW_SMOKE,      FIRE,
-                               NEW_FIRE,       FLOW_RATE,
-                               PRESSURE_RATE,  BLAST_RADIUS,
-                               SUBCELL,        PLAYER_W,
-                               PLAYER_H,       MIX_INTERVAL,
-                               MIX_TILES,      VIEW_W,
-                               VIEW_H,         GUARD,
-                               GRACE,          WOOD_IGNITION_ODDS,
-                               FIRE_RISE_ODDS, FIRE_LINGER_TICKS,
-                               TMP_PROP_LIMIT, TMP_PROP_EVICTION_CHOICES};
+    uint64_t hash = 78;
+    const unsigned config[] = {ROOM_W,
+                               ROOM_H,
+                               TILE,
+                               HZ,
+                               PLAYERS,
+                               CUT_RADIUS,
+                               EMBER,
+                               SMOKE,
+                               NEW_SMOKE,
+                               FIRE,
+                               NEW_FIRE,
+                               FLOW_RATE,
+                               PRESSURE_RATE,
+                               BLAST_RADIUS,
+                               SUBCELL,
+                               PLAYER_W,
+                               PLAYER_H,
+                               MIX_INTERVAL,
+                               VIEW_W,
+                               VIEW_H,
+                               GUARD,
+                               GRACE,
+                               WOOD_IGNITION_ODDS,
+                               FIRE_RISE_ODDS,
+                               FIRE_LINGER_TICKS};
     for (size_t i = 0; i < sizeof config / sizeof *config; ++i)
         hash = sim_mix(hash, config[i]);
     for (size_t i = 0; i < sizeof paint; ++i)
@@ -400,7 +409,7 @@ static bool paint_span(World *w, int first, int last, int y, uint8_t ink) {
 
 // Restrict the small splash to the struck surface. Paint never changes mass.
 void sim_stain(World *w, int x, int y) {
-    if (w->stains >= STAIN_LIMIT || !inside(x, y) || sim_blocked(w, x, y))
+    if (!inside(x, y) || sim_blocked(w, x, y))
         return;
     int t = sim_tile(x, y), k = sim_index(x, y);
     if (!sim_is_solid(w->cells[t][k])) {
@@ -507,12 +516,21 @@ void sim_despawn(World *w, int slot) {
     w->previous[slot] = (Input){0};
 }
 
-void sim_material(World *w, int x, int y, int radius, uint8_t material, bool cut_props) {
-    for (int dy = -radius; dy <= radius; ++dy)
-        for (int dx = -radius; dx <= radius; ++dx) {
-            int a = x + dx, b = y + dy;
-            if (dx * dx + dy * dy > radius * radius || !inside(a, b) ||
-                w->activity.wait[sim_tile(a, b)] || sim_marked(&w->excluded, sim_tile(a, b)))
+void sim_material(World *w, int64_t x, int64_t y, int radius, uint8_t material, bool cut_props) {
+    // Clip before narrowing or squaring. Even when the center is outside
+    // the grid, both distances are now at most INT32_MAX.
+    if (x + radius < 0 || y + radius < 0 || x - radius >= ROOM_W || y - radius >= ROOM_H)
+        return;
+    int left = x < radius ? 0 : x - radius;
+    int top = y < radius ? 0 : y - radius;
+    int right = x + radius >= ROOM_W ? ROOM_W - 1 : x + radius;
+    int bottom = y + radius >= ROOM_H ? ROOM_H - 1 : y + radius;
+    for (int b = top; b <= bottom; ++b) {
+        int64_t dy = b - y, span = (int64_t)radius * radius - dy * dy;
+        for (int a = left; a <= right; ++a) {
+            int64_t dx = a - x;
+            if (dx * dx > span || w->activity.wait[sim_tile(a, b)] ||
+                sim_marked(&w->excluded, sim_tile(a, b)))
                 continue;
             if (material && (w->cells[sim_tile(a, b)][sim_index(a, b)] ||
                              (w->rigid && (sim_is_liquid(material) ? rigid_foreground_at(w, a, b)
@@ -523,12 +541,13 @@ void sim_material(World *w, int x, int y, int radius, uint8_t material, bool cut
                 rigid_edit(w, a, b, ERASE);
             change(w, a, b, material);
         }
+    }
     if (cut_props && w->rigid)
         rigid_cut(w, x, y, radius);
 }
 
 static void stamp(World *w, Input in, bool station, bool edit_props) {
-    int r = in.op == CUT ? MAX_RADIUS : in.radius;
+    int r = in.op == CUT ? CUT_RADIUS : in.radius;
     bool erase = in.op == CUT || in.op == ERASE;
     uint8_t material = paint[in.op];
     // Keep edits inside a scripted page, including cuts through its drain.
@@ -1110,31 +1129,13 @@ static int pop_tile(TileSet *set) {
     return TILES;
 }
 
-static TileSet tile_slice(TileSet ready, unsigned count, uint64_t round, unsigned limit) {
-    if (count <= limit)
-        return ready;
-    unsigned skip = work_start(count, round, limit);
-    TileSet tail = ready, selected = {0};
-    for (unsigned i = 0; i < skip; ++i)
-        pop_tile(&tail);
-    for (unsigned i = 0; i < limit; ++i) {
-        if (skip + i == count)
-            tail = ready;
-        sim_mark(&selected, pop_tile(&tail));
-    }
-    return selected;
-}
-
-static void stain_row(World *w, int t, int row, int limit) {
+static void stain_row(World *w, int t, int row) {
     int y = t / COLS * TILE + row;
-    // An odd stride visits all 64 columns and spaces out the early
-    // stamps when a long wall exhausts the budget.
-    for (int i = 0; i < TILE && w->stains < limit; ++i) {
-        int col = i * 25 % TILE;
+    for (int col = 0; col < TILE; ++col) {
         if (w->cells[t][row * TILE + col] != BLOOD)
             continue;
         int x = t % COLS * TILE + col;
-        for (int d = 0; d < 4 && w->stains < limit; ++d) {
+        for (int d = 0; d < 4; ++d) {
             int a = x + dx[d], b = y + dy[d];
             if (sim_is_solid(sim_at(w, a, b)))
                 sim_stain(w, a, b);
@@ -1142,24 +1143,15 @@ static void stain_row(World *w, int t, int row, int limit) {
     }
 }
 
-// Droplets and sweeping props stamp their actual impacts first. Spend the
-// remaining cosmetic budget on changed grid rows and discard stale requests.
+// Droplets and sweeping props stamp their impacts first. Check every
+// changed row once, leaving settled pools idle.
 static void stain_contacts(World *w) {
-    TileSet ready = {0};
-    for (int t = 0; t < TILES; ++t)
-        if (!sim_marked(&w->blocked, t) && w->stain_rows[t] && w->tiles[t].liquids[BLOOD - WATER])
-            sim_mark(&ready, t);
-    // Changes can recur only on even ticks. Vary the starting rank
-    // independently of that cadence and share the budget across tiles.
-    uint64_t sample = seed_word(w->seeds.stains, w->tick);
-    TileSet jobs = tile_slice(ready, sim_count(&ready), sample, STAIN_TILES);
-    for (int remaining = sim_count(&jobs); remaining && w->stains < STAIN_LIMIT; --remaining) {
-        int limit = w->stains + (STAIN_LIMIT - w->stains + remaining - 1) / remaining;
-        int t = pop_tile(&jobs);
-        uint64_t key = sim_tile_key(w, t);
-        WorkSet rows = work_slice(w->stain_rows[t], seed_word(sample, key), STAIN_ROWS);
-        while (rows && w->stains < limit)
-            stain_row(w, t, work_pop(&rows), limit);
+    for (int t = 0; t < TILES; ++t) {
+        WorkSet rows = w->stain_rows[t];
+        if (!rows || sim_marked(&w->blocked, t) || !w->tiles[t].liquids[BLOOD - WATER])
+            continue;
+        while (rows)
+            stain_row(w, t, work_pop(&rows));
     }
     memset(w->stain_rows, 0, sizeof w->stain_rows);
 }
@@ -1230,8 +1222,7 @@ static void diffuse_liquids(World *w, bool full) {
     uint64_t round = pass / 4;
     int phase = (pass ^ seed_word(w->seeds.diffusion, round)) & 3;
     uint64_t random = seed_word(w->seeds.pairs, w->tick);
-    jobs = tile_slice(jobs, count, round, MIX_TILES);
-    for (unsigned i = sim_count(&jobs); i; --i)
+    for (unsigned i = count; i; --i)
         diffuse_tile(w, pop_tile(&jobs), phase, random);
 }
 
@@ -1334,8 +1325,10 @@ static bool activate(World *w, const Frame *frame, const Footprint *neighbors, T
                                                in.y + 2 * TILE));
         } else if ((in.op >= POUR_SAND && in.op <= CUT) || in.op == POUR_BLOOD || in.op == GRAB ||
                    in.op == DRAG || in.op == TOSS) {
-            TileRect target = sim_rect(in.x - MAX_RADIUS, in.y - MAX_RADIUS, in.x + MAX_RADIUS,
-                                       in.y + MAX_RADIUS);
+            int reach = in.op <= ERASE || in.op == POUR_BLOOD ? in.radius : CUT_RADIUS;
+            if (reach < CUT_RADIUS)
+                reach = CUT_RADIUS;
+            TileRect target = sim_rect(in.x - reach, in.y - reach, in.x + reach, in.y + reach);
             sim_include(&area.active, target);
             if (in.op == ERASE || in.op == CUT)
                 sim_include(&cuts, target);
@@ -1380,8 +1373,8 @@ bool sim_brush_reaches(Operation op, int64_t x, int64_t y) {
     bool stroke = op == PAINT || op == PAINT_END;
     if (!stroke && !(op >= POUR_SAND && op <= CUT) && op != POUR_BLOOD && op != SPRAY)
         return false;
-    int dx = MAX_RADIUS + (stroke ? VIEW_MAX_W : 0);
-    int dy = MAX_RADIUS + (stroke ? VIEW_MAX_H : 0);
+    int dx = UINT8_MAX + (stroke ? VIEW_MAX_W : 0);
+    int dy = UINT8_MAX + (stroke ? VIEW_MAX_H : 0);
     return x >= -dx && x < ROOM_W + dx && y >= -dy && y < ROOM_H + dy;
 }
 
@@ -1520,8 +1513,7 @@ bool sim_step(World *w, const Frame *frame, bool full_scan) {
 }
 
 bool sim_step_room(World *w, const Frame *frame, bool full_scan, const Footprint *area) {
-    return step(w, frame, full_scan, 0, false, area) &&
-           rigid_limit_tmp(&w, 1, seed_word(w->seeds.eviction, w->tick));
+    return step(w, frame, full_scan, 0, false, area);
 }
 
 bool sim_step_window(World *w, const Frame *frame, unsigned slots, const Footprint *neighbors) {

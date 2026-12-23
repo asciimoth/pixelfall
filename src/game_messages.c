@@ -15,12 +15,13 @@ MessageEvent game_messages_event(lua_State *L, int index, GameDataBuffer *scratc
     if (lua_gettop(L) != index + 1)
         luaL_error(L, "expected a message topic and payload");
     MessageEvent event = {.topic = game_messages_topic(L, index)};
+    size_t available = MESSAGE_BYTES - MESSAGE_HEADER - event.topic.size;
     if (scratch)
-        event.payload = game_data_encode_into(L, index + 1, MESSAGE_PAYLOAD, scratch);
+        event.payload = game_data_encode_into(L, index + 1, available, scratch);
     else {
         luaL_checktype(L, index + 1, LUA_TSTRING);
         event.payload.data = (const uint8_t *)lua_tolstring(L, index + 1, &event.payload.size);
-        if (event.payload.size > MESSAGE_PAYLOAD)
+        if (event.payload.size > available)
             luaL_error(L, "message too large");
     }
     return event;

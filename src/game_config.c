@@ -23,9 +23,10 @@ typedef struct {
 } Field;
 
 typedef struct ConfigTable {
-    struct ConfigTable *next;
-    int index, height;
-    size_t count;
+    struct ConfigTable *next, *parent;
+    int index;
+    bool complete;
+    size_t count, cursor;
     Field fields[];
 } Table;
 
@@ -99,22 +100,11 @@ static void push_value(lua_State *L, const Value *v, int tables) {
     }
 }
 
-// Cache the height as well as the index. A shared subtree reached later
-// through a longer path must still fit within the nesting limit.
-static Table *read_table(lua_State *L, GameConfig *config, int lookup) {
+static Table *begin_table(lua_State *L, GameConfig *config, int lookup, Table *parent) {
     int input = lua_gettop(L);
-    int remaining = 64 - (input - lookup - 1);
     luaL_checkstack(L, 3, "reading map config");
-    lua_pushvalue(L, input);
-    lua_rawget(L, lookup);
-    Table *seen = lua_touserdata(L, -1);
-    lua_pop(L, 1);
-    if (seen && !seen->height)
-        luaL_error(L, "cycle in map config");
-    if (!remaining || (seen && seen->height > remaining) || lua_getmetatable(L, input))
-        luaL_error(L, "expected plain map config tables up to 64 levels deep");
-    if (seen)
-        return seen;
+    if (lua_getmetatable(L, input))
+        luaL_error(L, "expected plain map config tables");
 
     size_t count = 0;
     lua_pushnil(L);
@@ -132,6 +122,7 @@ static Table *read_table(lua_State *L, GameConfig *config, int lookup) {
     else
         config->first = table;
     config->last = table;
+    table->parent = parent;
     table->index = ++config->count;
     lua_pushvalue(L, input);
     lua_pushlightuserdata(L, table);
@@ -145,32 +136,48 @@ static Table *read_table(lua_State *L, GameConfig *config, int lookup) {
         lua_pop(L, 1);
     }
     qsort(table->fields, table->count, sizeof(Field), compare_fields);
-    int height = 1;
-    for (size_t i = 0; i < table->count; ++i) {
-        Field *field = &table->fields[i];
-        push_value(L, &field->key, 0);
-        lua_rawget(L, input);
-        if (lua_istable(L, -1)) {
-            const Table *child = read_table(L, config, lookup);
-            field->value.type = LUA_TTABLE;
-            field->value.index = child->index;
-            if (height <= child->height)
-                height = child->height + 1;
-        } else {
-            read_scalar(L, -1, &field->value);
-        }
-        lua_pop(L, 1);
-    }
-    table->height = height;
     return table;
 }
 
+// Visit values in sorted order. Each active table has one Lua stack slot
+// and a cursor in its copy, so nesting never recurses on the C stack.
 void game_config_read(lua_State *L, GameConfig *config) {
     luaL_checktype(L, -1, LUA_TTABLE);
     lua_newtable(L);
+    int lookup = lua_gettop(L);
     lua_pushvalue(L, -2);
-    read_table(L, config, lua_gettop(L) - 1);
-    lua_pop(L, 2);
+    Table *table = begin_table(L, config, lookup, NULL);
+    while (table) {
+        if (table->cursor == table->count) {
+            table->complete = true;
+            table = table->parent;
+            lua_pop(L, 1);
+            continue;
+        }
+        Field *field = &table->fields[table->cursor++];
+        push_value(L, &field->key, 0);
+        lua_rawget(L, -2);
+        if (!lua_istable(L, -1)) {
+            read_scalar(L, -1, &field->value);
+            lua_pop(L, 1);
+            continue;
+        }
+        lua_pushvalue(L, -1);
+        lua_rawget(L, lookup);
+        Table *seen = lua_touserdata(L, -1);
+        lua_pop(L, 1);
+        field->value.type = LUA_TTABLE;
+        if (seen) {
+            if (!seen->complete)
+                luaL_error(L, "cycle in map config");
+            field->value.index = seen->index;
+            lua_pop(L, 1);
+        } else {
+            table = begin_table(L, config, lookup, table);
+            field->value.index = table->index;
+        }
+    }
+    lua_pop(L, 1);
 }
 
 void game_config_push(lua_State *L, const GameConfig *config) {

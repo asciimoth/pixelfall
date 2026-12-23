@@ -75,7 +75,7 @@ static const char *parse(Options *o, int argc, char **argv) {
                 return invalid;
             *path = argv[i];
         } else if (!strcmp(arg, "--ticks") && !o->ticks && ++i < argc) {
-            if (!(o->ticks = number(argv[i], 1000000000)))
+            if (!seed_parse(argv[i], &o->ticks) || !o->ticks)
                 return invalid;
         } else if (!strcmp(arg, "--demo"))
             o->demo = true;
@@ -384,7 +384,7 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
                 draw = 0;
             }
         }
-        uint64_t target = fast ? steps + 8 : (now - start) * HZ / SDL_NS_PER_SECOND;
+        uint64_t target = fast ? UINT64_MAX : (now - start) * HZ / SDL_NS_PER_SECOND;
         for (int i = 0; i < 8 && !quit && !waiting; ++i) {
             if (o->ticks && s->verified >= o->ticks)
                 break;

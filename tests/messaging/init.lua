@@ -55,8 +55,8 @@ function game.on_role(role)
         assert(not pcall(game.broadcast, "bad\0topic", ""))
         assert(not pcall(game.broadcast, "", ""))
         assert(not pcall(game.broadcast, "t", error))
-        assert(not pcall(game.send_map, "t", ("a"):rep(4097)))
-        for _, key in ipairs({("a"):rep(64), "", "a\0b", 1, false, {}}) do
+        assert(not pcall(game.send_map, "t", ("a"):rep(8189)))
+        for _, key in ipairs({("a"):rep(256), "", "a\0b", 1, false, {}}) do
             assert(not pcall(function() game.topic[key] = true end))
             assert(not pcall(function() return game.topic[key] end))
         end

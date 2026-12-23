@@ -7,11 +7,10 @@
 #include <string.h>
 
 enum {
-    MESSAGE_TOPIC = 63,
-    MESSAGE_PAYLOAD = 4096,
-    MESSAGE_COUNT = 32,
+    MESSAGE_TOPIC = UINT8_MAX,
+    MESSAGE_HEADER = 3,
     MESSAGE_BYTES = 8192,
-    MESSAGE_BACKLOG = 256,
+    MESSAGE_PAYLOAD = MESSAGE_BYTES - MESSAGE_HEADER - 1, // One-byte topic.
     MESSAGE_BACKLOG_BYTES = UINT16_MAX
 };
 
@@ -59,7 +58,7 @@ bool messages_push_local(MessageQueue *out, MessageEvent event);
 bool messages_next(MessageSpan *input, MessageEvent *event);
 // Validate a whole backlog. Return the event count, or -1 for invalid data.
 int messages_count(MessageSpan input, MessageFormat format);
-// Apply one sender's stricter byte and event limits. Return the count or -1.
+// Apply one sender's byte capacity. Return the count or -1.
 int messages_batch_count(MessageSpan batch, MessageFormat format);
 // Validate and append a single sender batch. False leaves the queue intact.
 bool messages_append(MessageQueue *queue, MessageSpan batch, MessageFormat format);

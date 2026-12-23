@@ -1529,7 +1529,7 @@ static int fx_paint(lua_State *L) {
     if (lua_isnoneornil(L, 3))
         in.op = SPRAY;
     else
-        in.radius = game_play_integer(L, 3, 1, MAX_RADIUS);
+        in.radius = game_play_integer(L, 3, 1, UINT8_MAX);
     paint_preview(d->view, d->picture, in);
     return 0;
 }
@@ -1538,14 +1538,17 @@ static int fx_tint(lua_State *L) {
     ViewDraw *d = drawing(L, true);
     View *v = d->view;
     Input in = target(L, v);
-    int radius = game_play_integer(L, 3, 0, MAX_RADIUS);
+    int radius = game_play_integer(L, 3, 0, INT32_MAX);
     uint32_t tint = rgb(L, 4);
     bool empty = boolean(L, 5);
-    for (int j = -radius; j <= radius; ++j)
-        for (int i = -radius; i <= radius; ++i) {
-            int x = in.x + i, y = in.y + j;
-            int u = x - v->camera.left, w = y - v->camera.top;
-            if (i * i + j * j > radius * radius || !in_view(v, u, w) || !in_world(x, y))
+    int cx = in.x - v->camera.left, cy = in.y - v->camera.top;
+    int left = cx > radius ? cx - radius : 0;
+    int top = cy > radius ? cy - radius : 0;
+    for (int w = top; w < v->size.height && w - cy <= radius; ++w)
+        for (int u = left; u < v->size.width && u - cx <= radius; ++u) {
+            int x = u + v->camera.left, y = w + v->camera.top;
+            int64_t i = u - cx, j = w - cy;
+            if (i * i + j * j > (int64_t)radius * radius || !in_world(x, y))
                 continue;
             Pixel cell = sample(d->picture, x, y);
             if (cell.texel != LOADING_INK && (!empty || cell.material == AIR))

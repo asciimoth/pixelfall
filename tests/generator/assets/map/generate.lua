@@ -4,7 +4,9 @@ local paint = require("map.terrain")
 assert(paint == require("map.terrain"))
 return function(config)
   local leaf = config.depth
-  for i = 1, 62 do leaf = leaf[1] end
+  for i = 1, 1024 do leaf = leaf[1] end
+  assert(leaf == config.child)
+  leaf = leaf[1]
   assert(type(leaf) == "table" and not next(leaf))
   assert(not private and not io and not loadfile and not package)
   assert(not pcall(require, "ffi"))
@@ -31,7 +33,9 @@ return function(config)
     paint(c)
     c:image('ice', game.random_grid(seed,0,0,4,2,'C'),4,2)
     c:prop{name='icicle',image='ice',mask='ice'}
-    if x==0 and y==0 then
+    if x==-24*64 and y==5*64 then
+      for i=1,257 do c:spawn('icicle',2,2) end
+    elseif x==0 and y==0 then
       c:spawn('tree',32,20,'ice')
       c:spawn('icicle',32,20)
       c:spawn('icicle',8,20)

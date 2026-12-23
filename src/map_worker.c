@@ -8,18 +8,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Allow a whole five-grid arrival, with room for detached masks. Once queued
-// payloads reach this watermark the producer pauses before starting another
-// batch. The bound is the watermark plus one complete batch.
 enum { SLOTS = 64 };
 typedef struct Packet {
     struct Packet *next;
     MapBatch result;
     Messages *mail; // Owned by the packet. Reuse request storage for the reply.
-    size_t bytes;
-    bool sent;    // This submission carried messages to the generator.
-    bool delayed; // Further ticks are needed to deliver pending requests.
-    bool stream;  // Large signed worlds can spread generation over several ticks.
+    bool sent;      // This submission carried messages to the generator.
+    bool delayed;   // Further ticks are needed to deliver pending requests.
     size_t count;
     MapRequest requests[];
 } Packet;
@@ -42,7 +37,6 @@ struct MapWorker {
     sem_t wake, ready;
     atomic_bool stop, failed;
     Queue submissions, completions;
-    atomic_size_t queued_bytes;
     const MapSource *source;
     void *generator;
     Messages replies; // Worker thread scratch only.
@@ -125,7 +119,8 @@ bool map_worker_groups(const MapGroup *groups, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         const MapGroup *g = &groups[i];
         if (g->origin.x % TILE || g->origin.y % TILE || g->columns <= 0 || g->rows <= 0 ||
-            g->columns > MAP_GROUP_TILES / g->rows ||
+            g->columns > INT32_MAX / TILE || g->rows > INT32_MAX / TILE ||
+            (size_t)g->columns > SIZE_MAX / sizeof(MapChunk *) / g->rows ||
             g->origin.x > INT32_MAX - (g->columns * TILE - 1) ||
             g->origin.y > INT32_MAX - (g->rows * TILE - 1))
             return false;
@@ -177,22 +172,10 @@ static bool schedule(MapWorker *worker, const Packet *packet) {
     return true;
 }
 
-static bool charge_props(const MapProps *props, size_t *bytes) {
-    if (props) {
-        *bytes += sizeof *props + props->capacity * sizeof(MapProp);
-        for (size_t i = 0; i < props->count; ++i)
-            *bytes += rigid_piece_bytes(props->items[i].piece);
-    }
-    return *bytes <= MAP_RESULT_BYTES;
-}
-
-static bool generate(MapWorker *worker, MapBatch *batch, size_t *bytes, bool stream) {
+static bool generate(MapWorker *worker, MapBatch *batch) {
     Messages *replies = worker->start && worker->start->restoring ? NULL : &worker->replies;
     bool due[MAP_GROUPS + 1] = {0};
-    size_t count = 0, cutoff = worker->count;
-    // Stop at the first ready request that won't fit, even if a later
-    // single tile could use the space. Never split a structure group.
-    // Startup and fixed-room checkpoints rely on the original deadlines.
+    size_t count = 0;
     for (size_t i = 0; i < worker->count; ++i) {
         const Pending *item = &worker->pending[i];
         if (item->remaining || due[item->group])
@@ -200,20 +183,14 @@ static bool generate(MapWorker *worker, MapBatch *batch, size_t *bytes, bool str
         size_t tiles = 1;
         if (item->group) {
             const MapGroup *g = &worker->source->groups[item->group - 1];
-            tiles = g->columns * g->rows;
+            tiles = (size_t)g->columns * g->rows;
         }
-        if (stream && count + tiles > MAP_BATCH_TILES) {
-            cutoff = i;
-            break;
-        }
+        if (tiles > SIZE_MAX / sizeof *batch->chunks - count)
+            return false;
         count += tiles;
         if (item->group)
             due[item->group] = true;
     }
-    size_t stride = sizeof *batch->chunks + sizeof(MapChunk);
-    if (count > MAP_RESULT_BYTES / stride)
-        return false;
-    *bytes = count * stride;
     if (count) {
         batch->chunks = malloc(count * sizeof *batch->chunks);
         if (!batch->chunks)
@@ -233,17 +210,14 @@ static bool generate(MapWorker *worker, MapBatch *batch, size_t *bytes, bool str
         // The earliest member supersedes every overlapping request.
         if (due[item.group])
             continue;
-        if (item.remaining || i >= cutoff) {
-            if (item.remaining)
-                --item.remaining;
+        if (item.remaining) {
+            --item.remaining;
             worker->pending[kept++] = item;
             continue;
         }
         MapChunk **out = &batch->chunks[next++];
         (*out)->origin = item.origin;
         if (worker->generator && !worker->source->generate(worker->generator, out, 0, replies))
-            return false;
-        if (!charge_props((*out)->props, bytes))
             return false;
     }
     worker->count = kept;
@@ -253,15 +227,12 @@ static bool generate(MapWorker *worker, MapBatch *batch, size_t *bytes, bool str
             continue;
         const MapGroup *g = &worker->source->groups[id - 1];
         MapChunk **out = batch->chunks + next;
-        int size = g->columns * g->rows;
-        for (int i = 0; i < size; ++i)
-            out[i]->origin =
-                (Origin){g->origin.x + i % g->columns * TILE, g->origin.y + i / g->columns * TILE};
+        size_t size = (size_t)g->columns * g->rows;
+        for (size_t i = 0; i < size; ++i)
+            out[i]->origin = (Origin){g->origin.x + (int)(i % g->columns) * TILE,
+                                      g->origin.y + (int)(i / g->columns) * TILE};
         if (!worker->source->generate(worker->generator, out, id, replies))
             return false;
-        for (int i = 0; i < size; ++i)
-            if (!charge_props(out[i]->props, bytes))
-                return false;
         next += size;
     }
     return true;
@@ -295,8 +266,7 @@ static bool prepare(MapWorker *worker) {
             Origin origin = {t % COLS * TILE, t / COLS * TILE};
             worker->pending[worker->count++] = pending(worker, origin, 0);
         }
-    size_t bytes;
-    return generate(worker, &start->initial, &bytes, false);
+    return generate(worker, &start->initial);
 }
 
 static bool process(MapWorker *worker, Packet *packet) {
@@ -305,8 +275,7 @@ static bool process(MapWorker *worker, Packet *packet) {
         if (!worker->source->receive(worker->generator, requests, &worker->replies))
             return false;
     }
-    if (!schedule(worker, packet) ||
-        !generate(worker, &packet->result, &packet->bytes, packet->stream))
+    if (!schedule(worker, packet) || !generate(worker, &packet->result))
         return false;
     Messages *replies = &worker->replies;
     if (replies->size && !packet->mail) {
@@ -317,9 +286,8 @@ static bool process(MapWorker *worker, Packet *packet) {
     if (packet->mail) {
         *packet->mail = *replies;
         replies->size = replies->count = 0;
-        packet->bytes += sizeof *packet->mail;
     }
-    return packet->bytes <= MAP_RESULT_BYTES;
+    return true;
 }
 
 static void *run(void *context) {
@@ -339,7 +307,7 @@ static void *run(void *context) {
         if (atomic_load(&worker->stop))
             goto done;
         flush(&worker->completions, &worker->ready);
-        if (worker->completions.first || atomic_load(&worker->queued_bytes) >= MAP_RESULT_BYTES)
+        if (worker->completions.first)
             continue;
         Packet *packet = take(&worker->submissions);
         if (!packet)
@@ -349,7 +317,6 @@ static void *run(void *context) {
             break;
         }
         packet->delayed = worker->count != 0;
-        atomic_fetch_add(&worker->queued_bytes, packet->bytes);
         enqueue(&worker->completions, packet);
         flush(&worker->completions, &worker->ready);
     }
@@ -376,7 +343,6 @@ MapWorker *map_worker_open(uint64_t seed, LoadMode mode, MapStart *start) {
     worker->delay_seed = seed_word(seed, 5); // Independent chunk-delay stream.
     worker->start = start;
     worker->source = source;
-    atomic_init(&worker->queued_bytes, 0);
     if (start)
         start->initial = (MapBatch){0};
     worker->mode = mode;
@@ -445,8 +411,7 @@ bool map_worker_pending(const MapWorker *worker) {
     return worker && (worker->staged || worker->inbox.size || worker->in_flight);
 }
 
-static bool submit(MapWorker *worker, uint64_t tick, const MapRequest *requests, size_t count,
-                   bool stream) {
+bool map_worker_submit(MapWorker *worker, uint64_t tick, const MapRequest *requests, size_t count) {
     if (!tick || (worker->last_submission && tick != worker->last_submission + 1) ||
         (count && !requests) || count > (SIZE_MAX - sizeof(Packet)) / sizeof *requests ||
         atomic_load(&worker->failed))
@@ -466,13 +431,10 @@ static bool submit(MapWorker *worker, uint64_t tick, const MapRequest *requests,
         worker->last_submission = tick;
         return true;
     }
-    // Bound message storage even when terrain submissions spill past the ring.
-    if (worker->staged && worker->in_flight == SLOTS)
-        return false;
     Packet *packet = malloc(sizeof *packet + count * sizeof *requests);
     if (!packet)
         return false;
-    *packet = (Packet){.count = count, .result.tick = tick, .stream = stream};
+    *packet = (Packet){.count = count, .result.tick = tick};
     if (count)
         memcpy(packet->requests, requests, count * sizeof *requests);
     if (worker->staged) {
@@ -487,14 +449,6 @@ static bool submit(MapWorker *worker, uint64_t tick, const MapRequest *requests,
     enqueue(&worker->submissions, packet);
     flush(&worker->submissions, &worker->wake);
     return true;
-}
-
-bool map_worker_submit(MapWorker *worker, uint64_t tick, const MapRequest *requests, size_t count) {
-    return submit(worker, tick, requests, count, false);
-}
-
-bool map_worker_stream(MapWorker *worker, uint64_t tick, const MapRequest *requests, size_t count) {
-    return submit(worker, tick, requests, count, true);
 }
 
 bool map_worker_receive(MapWorker *worker, bool wait, MapBatch *batch) {
@@ -517,7 +471,6 @@ bool map_worker_receive(MapWorker *worker, bool wait, MapBatch *batch) {
     Packet *packet = take(&worker->completions);
     if (!packet)
         return false;
-    atomic_fetch_sub(&worker->queued_bytes, packet->bytes);
     if (packet->mail) {
         MessageSpan reply = {packet->mail->data, packet->mail->size};
         if (!messages_append(&worker->inbox, reply, MESSAGE_RAW)) {

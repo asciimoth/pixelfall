@@ -654,9 +654,9 @@ phase raise errors. A saved function cannot access an expired frame.
 - `fx.placement(x, y, id, background, color1, color2)` stripes obstructed cells
   and returns two booleans, blocked and mask pending.
 - `fx.paint(x, y [, radius])` previews surface paint in a disk of radius 1
-  through 16. Omit the radius for the spray stencil.
+  through 255. Omit the radius for the spray stencil.
 - `fx.tint(x, y, radius, color, empty_only)` blends a disk of radius 0 through
-  16 at half strength. Set `empty_only` to true to tint only air.
+  2,147,483,647 at half strength. Set `empty_only` to true to tint only air.
 - `fx.pickable(x, y, slot, color)` highlights grabbable props and characters for
   slot 0 through 4 and returns whether the target can be grabbed.
 
@@ -861,8 +861,7 @@ values literally, including braces and zero bytes. Use
 [`game.valid_utf8`](#unicode-text-and-fields) to check text for display.
 
 Invalid arguments, malformed braces or names, missing fields and unsupported
-field values raise Lua errors. The input template and the result each have a
-limit of 1 MiB. Exceeding either limit raises a Lua error.
+field values raise Lua errors.
 
 ## Data serialization
 
@@ -906,10 +905,12 @@ assert(game.binary_decode(bytes).scores[1] == 3)
 assert(game.json_decode(text).winner == game.null)
 ```
 
-The explicit JSON and binary helpers accept up to 1 MiB of encoded data. All
-codecs allow up to 64 nested tables. Invalid arguments, unsupported values,
-cycles, custom metatables, sparse or mixed tables and exceeded limits raise Lua
-errors. Decoders reject malformed input, duplicate keys and trailing data.
+The explicit helpers use Lua strings for encoded data. Size your inputs and
+outputs to fit available memory. Repeated references to a table encode its
+contents each time. All codecs allow up to 64 nested tables. Invalid arguments,
+unsupported values, cycles, custom metatables, sparse or mixed tables and
+exceeded limits raise Lua errors. Decoders reject malformed input, duplicate
+keys and trailing data.
 
 ## Math and image helpers
 
@@ -949,21 +950,21 @@ index always gives the same result, regardless of call order.
   `bound - 1` by taking the full draw modulo `bound`. The bound must be an
   integer from 1 through 2,147,483,647.
 - `game.random_bytes(seed, index, count)` returns a string of `count` bytes for
-  an integer count from 0 through 65,536. Each byte is the high byte of one
-  draw, starting at `index` and advancing by one modulo 2^64.
+  an integer count from 0 through 2,147,483,647. Each byte is the high byte of
+  one draw, starting at `index` and advancing by one modulo 2^64.
 - `game.random_grid(seed, x, y, width, height, choices [, bits [, step_x [, step_y]]])`
   returns a row-major byte string. For each pixel `(px, py)` starting at
   `(x, y)`, it uses the low `bits` of the `seed_xy` draw at
   `(floor(px / step_x), floor(py / step_y))`. The bit count is an integer from 1
-  through 64 and defaults to 64. Each step is an integer from 1 through 65,535
-  and defaults to 1. Larger steps repeat each draw over a block of pixels. Pass
-  `nil` for `bits` to use all 64 bits with custom steps. Pass an integer
-  `choices` from 1 through 256 to get the remainder modulo that number. Pass a
-  nonempty string to use the remainder modulo its length as a zero-based offset
-  into the string. For example, `"ggJ"` gives `g` twice the weight of `J`. All
-  coordinates must fit signed 32-bit integers. The
-  [image limits](#byte-arrays-and-indexed-textures) apply. Adjacent rectangles
-  sample the same field.
+  through 64 and defaults to 64. Each step is an integer from 1 through
+  2,147,483,647 and defaults to 1. Larger steps repeat each draw over a block of
+  pixels. Pass `nil` for `bits` to use all 64 bits with custom steps. Pass an
+  integer `choices` from 1 through 256 to get the remainder modulo that number.
+  Pass a nonempty string to use the remainder modulo its length as a zero-based
+  offset into the string. For example, `"ggJ"` gives `g` twice the weight of
+  `J`. All coordinates must fit signed 32-bit integers. The
+  [byte grid dimensions](#byte-arrays-and-indexed-textures) apply. Adjacent
+  rectangles sample the same field.
 
 ### Noise
 
@@ -974,10 +975,10 @@ index always gives the same result, regardless of call order.
   cubic weight `t * t * (3 - 2 * t)`.
 - `game.noise_grid(seed, x, y, width, height, spacing)` returns a row-major byte
   string with the image dimensions described below. All pixel coordinates must
-  fit signed 32-bit integers. Spacing is an integer from 1 through 65,535 pixels
-  per lattice step. For each pixel `(px, py)` starting at `(x, y)`, the byte is
-  `floor(256 * game.noise2d(seed, px / spacing, py / spacing))`. Use the same
-  seed and spacing for neighboring patches.
+  fit signed 32-bit integers. Spacing is an integer from 1 through 2,147,483,647
+  pixels per lattice step. For each pixel `(px, py)` starting at `(x, y)`, the
+  byte is `floor(256 * game.noise2d(seed, px / spacing, py / spacing))`. Use the
+  same seed and spacing for neighboring patches.
 
 ### Byte arrays and indexed textures
 
@@ -986,9 +987,9 @@ index always gives the same result, regardless of call order.
 - `game.bytes_map(data, lookup)` returns a string of the same length as `data`.
   Each byte `b` becomes `lookup:byte(b + 1)`. Supply exactly 256 lookup bytes.
   Both `bytes_count` and `bytes_map` accept empty data.
-- `game.bytes_pack(values)` returns a byte string from an array of up to 65,536
-  integer bytes from 0 through 255. Use consecutive indices starting at 1. An
-  empty array returns an empty string.
+- `game.bytes_pack(values)` returns a byte string from an array of integer bytes
+  from 0 through 255. Use consecutive indices starting at 1. An empty array
+  returns an empty string.
 - `game.texture_color(byte)` returns the engine's numeric `0xRRGGBB` color for
   an integer palette index from 0 through 255, or 0 for an unknown or zero
   index.
@@ -997,11 +998,14 @@ index always gives the same result, regardless of call order.
   indices return false. Zero is allowed in images to show the underlying
   material.
 
-Images use one byte per pixel in row-major order. Each dimension must be an
-integer from 1 through 65,535, with at most 65,536 pixels per image. The input
-string must contain exactly `width * height` bytes. Both transforms preserve
-arbitrary byte values, so they also work on masks and noise. They return pixel
-strings only. Use [the catalog](#texture-catalog) to register a result.
+Byte grids and image transforms use one byte per pixel in row-major order. Use
+positive integer dimensions with a product that fits a signed 32-bit index. The
+resulting string must fit in Lua. The input string must contain exactly
+`width * height` bytes. Both transforms preserve arbitrary byte values, so they
+also work on masks and noise. They return pixel strings only.
+[Image handles](#managing-texture-lifetimes) and
+[catalog entries](#texture-catalog) require dimensions up to 65,535 and at most
+65,536 pixels per image.
 
 - `game.texture_resize(pixels, width, height, new_width, new_height)` returns an
   image of the new dimensions using the engine's nearest-neighbor sampling at
@@ -1107,9 +1111,9 @@ table with these optional fields. Unknown fields raise a Lua error.
   per occupied mask pixel). The bounding area times `fill` must fit in 65,535.
 - `fuse` — Set 1 to 255 active ticks for an explosive. Incompatible with
   anchoring and liquids. `radius` controls the crater in cells (default 28,
-  maximum 64). `reach` controls the shock wave (default 80, maximum 128, at
+  maximum 251). `reach` controls the shock wave (default 80, maximum 255, at
   least four beyond the crater). Zero selects the defaults.
-- `speed` — Launch speed from 1 to 16 cells per tick for a 9 × 3 projectile.
+- `speed` — Launch speed from 1 to 21 cells per tick for a 9 × 3 projectile.
   Supply an image and keep the right-center tip occupied. Set `attach` to stick
   on impact and `burning` to ignite targets. Both are booleans defaulting to
   false. In flight the sprite uses the same mask and sampling mode as the landed
@@ -1152,14 +1156,14 @@ return nothing and raise Lua errors for invalid arguments or late calls.
   `{0, 0, 832, 896}`. The optional second area applies with `--slow-chunks` and
   defaults to the first. Neither area requires a character.
 - `game.presentation(options)` accepts a plain table. `spray_width` and
-  `spray_height` are odd integers from 1 to 33 (defaults 13 and 11).
+  `spray_height` are odd integers from 1 to 255 (defaults 13 and 11).
   `parallax_x` and `parallax_y` divide camera motion by integers from 2 to 255
-  (defaults 4 and 2). `flash_hold` is 1 to 8 ticks per frame (default 2).
+  (defaults 4 and 2). `flash_hold` is 1 to 255 ticks per frame (default 2).
   Omitted values retain the current settings.
-- `game.rules_version(version)` sets a gameplay revision string of 1 to 63 bytes
-  without NUL. Change it when changing callback behavior, map generation or the
-  format of persistent script data. The recording and checkpoint rules include
-  this revision, the callback set, world layout, placement physics, projectile
+- `game.rules_version(version)` sets a nonempty gameplay revision string without
+  NUL. Change it when changing callback behavior, map generation or the format
+  of persistent script data. The recording and checkpoint rules include this
+  revision, the callback set, world layout, placement physics, projectile
   definitions, generator module name, configuration, map groups and exported
   assets.
 
@@ -1230,11 +1234,9 @@ replies. With one window the host exchanges messages with its
 [map worker](demos/messages/worker.lua).
 
 Send named events from live gameplay callbacks, including start, membership,
-messages and host timers. A topic is a string of 1 to 63 bytes without NUL. Each
-send immediately copies one [serializable Lua value](#data-serialization) and
-returns nothing. A payload may use up to 4,096 bytes including binary headers.
-For example, a binary string can contain up to 4,093 bytes. An explicit `nil`
-arrives as `game.null`.
+messages and host timers. A topic is a string of 1 to 255 bytes without NUL.
+Each send immediately copies one [serializable Lua value](#data-serialization)
+and returns nothing. An explicit `nil` arrives as `game.null`.
 
 - A client calls `game.send_host(topic, value)`.
 - The host calls `game.send_client(slot, topic, value)` to reach one client, or
@@ -1300,15 +1302,16 @@ player. For delayed replies, track the connection in your script and invalidate
 pending requests on leave. Host callbacks run again on replay with the recorded
 requests.
 
-Each destination allows 32 messages and 8,192 encoded bytes per host tick or
-client view. Count three extra bytes per event plus its topic and encoded
-payload. Broadcasts share the targeted budget for each recipient. If any
-destination is full, the broadcast fails for all. Several acknowledgments from
-one client can arrive before the same host tick. In either direction, a backlog
-exceeding 256 events or 65,535 encoded bytes disconnects that client. Wrong
-roles, calls outside the supported callbacks, invalid arguments and exceeding a
-send budget raise Lua errors. An uncaught error stops the session and discards
-the batch.
+Each destination has an 8,192-byte buffer per host tick or client view. Count
+three extra bytes per event plus its topic and encoded payload. With a one-byte
+topic, one message can carry 8,188 encoded bytes, including the binary header. A
+string then holds up to 8,185 bytes. Broadcasts share the targeted budget for
+each recipient. If any destination is full, the broadcast fails for all. Several
+acknowledgments from one client can arrive before the same host tick. In either
+direction, a backlog exceeding 65,535 encoded bytes disconnects that client.
+Wrong roles, calls outside the supported callbacks, invalid arguments and
+exceeding a send budget raise Lua errors. An uncaught error stops the session
+and discards the batch.
 
 ### Public state
 
@@ -1324,7 +1327,7 @@ local health = game.topic.hp.A
 Here `hp` is the topic and `A` is a field of its value. Use `game.topic[name]`
 for dynamic names or names containing punctuation. For example,
 `game.topic["hp.A"]` addresses a separate topic named `"hp.A"`. Names are
-strings of 1 to 63 bytes without NUL. You can save `local topics = game.topic`
+strings of 1 to 255 bytes without NUL. You can save `local topics = game.topic`
 during setup and use `topics.hp` inside callbacks. Assigning to `game.topic`
 itself or iterating over it with `pairs` raises an error.
 
@@ -1375,11 +1378,11 @@ independent copy. Each reader keeps its latest encoded record and decoded value
 alive until it refreshes or Lua collects the reader.
 
 A topic can use the available space in the **24 MiB** public store. Count five
-header bytes per topic plus the name and encoded value. The
-[session checkpoint](#script-state) also has a 24 MiB total limit including the
-world and private state. Invalid names, unsupported values, excess size, client
-writes, writes from finalizers during a pending read and access in the wrong
-phase raise Lua errors.
+header bytes per topic plus the name and encoded value. This store fits in the
+network buffer for a single view. A [session checkpoint](#script-state)
+allocates space for the world and private state in addition to the public store.
+Invalid names, unsupported values, excess size, client writes, writes from
+finalizers during a pending read and access in the wrong phase raise Lua errors.
 
 Later host callbacks in the same tick see pending writes immediately. The host
 commits all topics together after a successful tick. Each client gets every
@@ -1423,10 +1426,10 @@ shared transcript.
 ### Map worker messages
 
 The host and its [map generator](#map-generation) have separate Lua states. Use
-a topic of 1 to 63 bytes without NUL and a raw binary string of 0 to 4,096
-bytes. Choose the encoding in the script. Each direction allows 32 events and
-8,192 encoded bytes per host tick or worker batch, including all generated
-chunks in that batch.
+a topic of 1 to 255 bytes without NUL and a raw byte string, which can be empty.
+Choose the encoding in the script. Each direction has an 8,192-byte buffer per
+host tick or worker batch, including all generated chunks in that batch. Count
+three header bytes per message plus the topic and payload.
 
 - In a host gameplay callback, `game.send_map(topic, bytes)` queues a message
   for the persistent generator. It works even when no tiles are requested. A
@@ -1443,9 +1446,9 @@ chunks in that batch.
 
 Sends return nothing. Invalid arguments, calls outside the specified callbacks
 and exceeding a send budget raise Lua errors. Unhandled events are ignored.
-Uncaught worker errors fail the batch and stop the session. The session also
-stops if the host submits a 65th message batch while 64 are still outstanding.
-Shutdown discards outstanding work.
+Uncaught worker errors fail the batch and stop the session. Outstanding batches
+queue in order until the worker and host process them. Shutdown discards
+outstanding work.
 
 A send at host tick N travels with map batch N+1. The host handles replies on
 the first tick after accepting that batch, at the earliest N+2. Live worlds can
@@ -1569,7 +1572,7 @@ world cells, restricted to the room in fixed-grid host sessions.
 
 - `left`, `right`, `up`, `down` and `hide_cursor` are booleans. Opposite
   directions conflict. `x` and `y` set the pointer (default 0, 0). Integer
-  `radius` is 1 through 16 (default 6).
+  `radius` is 1 through 255 (default 6).
 - `op` defaults to `"idle"`. Hold `"fill"` with `material` set to `"sand"`,
   `"water"`, `"rock"`, `"wood"`, `"oil"` or `"blood"`. Other held operations are
   `"ignite"`, `"erase"`, `"paint"` and `"drag"`. Use `tap = true` for a single
@@ -1766,12 +1769,12 @@ current simulation grids. It skips occupied locations, loading tiles and chunks
 in sleeping storage.
 
 - `game.spawn_material(name, x, y [, radius])` fills empty terrain in a disk.
-  Integer radius ranges from 0 (default, one cell) to 16. Use a lowercase
-  [material name](#reading-the-loaded-world). Air clears terrain while leaving
-  prop masks intact.
+  Integer radius ranges from 0 (default, one cell) to 2,147,483,647. Use a
+  lowercase [material name](#reading-the-loaded-world). Air clears terrain while
+  leaving prop masks intact.
 - `game.cut(x, y, radius)` cuts a disk through terrain and props on both layers,
-  respecting cut resistance. Use an integer radius from 0 to 16. It requires no
-  player or placement binding.
+  respecting cut resistance. Use an integer radius from 0 to 2,147,483,647. It
+  requires no player or placement binding.
 - `game.spawn(prop, x, y [, image])` queues a placement. An optional image
   handle or shared texture name replaces the skin. It returns a decimal instance
   string even if placement is blocked.
@@ -1926,16 +1929,16 @@ callbacks raise errors. The host commits the final state and replica once all
 grids complete the tick. An uncaught callback error discards both pending
 values.
 
-Use this string for state that must survive a bounded in-memory session
-checkpoint. For example, [Grove](demos/grove/init.lua) stores the instance ID of
-a temporary tree. Checkpoints carry these bytes, the public replica, lobby
-membership, active zones, the zone and timer ID sequences and pending prop
-events. Restore resumes after startup. It discards the previous tick's outgoing
-events. Live timers, queued input requests and pending map messages prevent
-checkpoint capture and restore. Recreate private Lua objects from your own data
-as needed. The VM, arbitrary globals and Lua handles have process-local
-lifetimes. Recordings check the checkpointed script state, messages and live
-timer count on every tick.
+Use this string for state that must survive an in-memory session checkpoint. For
+example, [Grove](demos/grove/init.lua) stores the instance ID of a temporary
+tree. Checkpoints carry these bytes, the public replica, lobby membership,
+active zones, the zone and timer ID sequences and pending prop events. Restore
+resumes after startup. It discards the previous tick's outgoing events. Live
+timers, queued input requests and pending map messages prevent checkpoint
+capture and restore. Recreate private Lua objects from your own data as needed.
+The VM, arbitrary globals and Lua handles have process-local lifetimes.
+Recordings check the checkpointed script state, messages and live timer count on
+every tick.
 
 ## Map generation
 
@@ -1955,20 +1958,20 @@ empty table.
 
 - `config` holds the values the host prepares once. Use booleans, finite numbers
   or strings as keys and values. Strings can contain arbitrary bytes. Values can
-  also be nested plain tables, up to 64 levels including the root. Registration
-  copies the data and preserves repeated references within it. Each worker
-  starts with its own copy. Later edits stay local to that Lua state. Cycles,
-  metatables, functions and handles raise errors.
+  also be nested plain tables. Nesting uses one Lua stack slot per level.
+  Registration copies the data and preserves repeated references within it. Each
+  worker starts with its own copy. Later edits stay local to that Lua state.
+  Cycles, metatables, functions and handles raise errors.
 - `assets` maps up to 128 names to live image or prop handles or shared texture
   names. A name is a unique string of 1 to 63 bytes without NUL. Registration
   retains the selected versions, even if the game releases its handles or reuses
   the names.
 - `groups` is an array of up to 64 disjoint rectangles. Each entry gives `x` and
   `y` in world cells, both multiples of 64, and positive `columns` and `rows` in
-  tiles. Each group covers at most 1,024 tiles and must fit within signed 32-bit
-  cell coordinates. Requesting a member generates the whole group in one call.
-  The first member due completes every pending member. Existing edits survive
-  duplicate arrivals.
+  tiles. Group dimensions in cells and all world cell coordinates must fit
+  signed 32-bit integers. Requesting a member generates the whole group in one
+  call. The first member due completes every pending member. Existing edits
+  survive duplicate arrivals.
 
 Registration returns no values. Wrong roles, repeated or late registration,
 malformed module names, unknown options and invalid field values raise Lua
@@ -2061,19 +2064,16 @@ and cannot shadow exports.
   The optional unsigned sample controls randomized contents. By default it uses
   the pivot tile's seed and the zero-based placement index in that tile. Leave
   `scope` unset to place the prop in all playable worlds or use `"endless"` to
-  restrict placement to signed streaming worlds. Each tile can queue 256
-  placements. The host attempts them in order once each footprint is loaded.
-  Live edits and earlier occupied placements win.
+  restrict placement to signed streaming worlds. The host attempts them in order
+  once each footprint is loaded. Live edits and earlier occupied placements win.
 
-After startup, a signed world generates up to 4,500 chunks per batch. If a group
-would exceed that limit, it waits for the next batch along with later requests.
-The generator always receives the entire group in one call.
+The worker generates every chunk due in a batch, with one call per group. Size
+groups and placement lists for the memory and time available to your game.
 
 Only `material` and `pixels` return values among the chunk methods. Bad
-arguments, expired chunks and exhausted limits raise Lua errors. An uncaught
-generator error or an output batch exceeding 128 MiB stops startup or play.
-Generated walls and detached props retain the necessary paint and masks after
-local images expire.
+arguments, expired chunks and allocation failures raise Lua errors. An uncaught
+generator error stops startup or play. Generated walls and detached props retain
+the necessary paint and masks after local images expire.
 
 ## Texture catalog
 
@@ -2122,7 +2122,8 @@ These functions work locally on either role. They use the same
   catalog. Pass a nonempty relative path to a regular PNG file inside the game
   directory, for example `"assets/fir.png"`. Absolute paths, NUL bytes, empty
   components, `..` and symbolic links are rejected. Invalid paths, read
-  failures, invalid PNG files and oversized images raise Lua errors.
+  failures, invalid PNG files and images exceeding the `game.image` dimensions
+  raise Lua errors.
 - `game.texture_index(rgb [, alpha])` maps an integer `0xRRGGBB` and optional
   integer alpha from 0 to 255 (default 255) to one palette byte as a number. PNG
   decoding uses the same rule. Alpha below 128 maps to transparent zero.

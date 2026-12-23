@@ -32,7 +32,7 @@ static void samples(void) {
     lua_State *L = game.lua;
     StreamManifest manifest = {0};
     for (int op = IDLE; op <= PLACEMENT_LAST; ++op) {
-        Input in = {INT32_MIN, INT32_MAX, op, MAX_RADIUS, 0, WALK_RIGHT | MOVE_UP};
+        Input in = {INT32_MIN, INT32_MAX, op, UINT8_MAX, 0, WALK_RIGHT | MOVE_UP};
         if (frame_places_prop(op)) {
             manifest.placements[op] =
                 (StreamPlacement){.width = 1, .height = 1, .allow_background = true};
@@ -214,7 +214,7 @@ static void requests(void) {
                "  assert(game.topic.test == 17)\n"
                "  assert(not pcall(function() game.topic.test = 18 end))\n"
                "  assert(not pcall(game.send_host, '', ''))\n"
-               "  assert(not pcall(game.send_host, 'k', string.rep('x', 4097)))\n"
+               "  assert(not pcall(game.send_host, 'k', string.rep('x', 8186)))\n"
                "  game.send_host('k', e.key)\n"
                "end\n"
                "function game.on_sample() game.send_host('s', 'a\\0b') end");
@@ -228,13 +228,13 @@ static void requests(void) {
     assert(update.reply.count == 2 && update.reply.size == sizeof expected);
     assert(!memcmp(update.reply.data, expected, sizeof expected));
 
-    // A stalled view must bound both the number of calls and total bytes.
+    // Each empty string and its one-byte topic occupy five bytes.
     run(&game, "function game.on_event()\n"
-               "  for i=1,32 do game.send_host('k','') end\n"
+               "  for i=1,1638 do game.send_host('k','') end\n"
                "  assert(not pcall(game.send_host,'k',''))\n"
                "end");
     assert(game_local_event(&local, &event, &quit));
-    assert(game_play_view(&game, view, 1, 3, &update) && update.reply.count == MESSAGE_COUNT);
+    assert(game_play_view(&game, view, 1, 3, &update) && update.reply.count == MESSAGE_BYTES / 5);
     run(&game, "function game.on_event()\n"
                "  game.send_host('k', string.rep('a', 4093))\n"
                "  assert(not pcall(game.send_host, 'k', string.rep('b', 4086)))\n"
@@ -691,12 +691,14 @@ static void cut(void) {
                "function game.on_tick(tick)\n"
                "  if tick=='1' then\n"
                "    game.spawn(p, 150, 400)\n"
-               "    game.spawn_material('rock',100,400,3)\n"
+               "    game.spawn_material('wood',-2147483647,400,2147483647)\n"
+               "    game.spawn_material('rock',100,400,34)\n"
                "  elseif tick=='2' then\n"
-               "    assert(not pcall(game.cut,0,0,17))\n"
-               "    game.cut(-2147483648,2147483647,16)\n"
-               "    game.cut(100,400,2)\n"
-               "    game.cut(150,400,6)\n"
+               "    assert(not pcall(game.cut,0,0,2^31))\n"
+               "    game.cut(-2147483648,2147483647,2147483647)\n"
+               "    game.cut(-2147483647,400,2147483647)\n"
+               "    game.cut(100,400,33)\n"
+               "    game.cut(170,400,23)\n"
                "  end\n"
                "end");
     assert(game_start_world(&game, 1));
@@ -706,10 +708,13 @@ static void cut(void) {
     assert(session_seal(s));
     PieceInfo piece;
     assert(rigid_piece(&s->world, 0, &piece));
+    assert(s->world.cells[sim_tile(0, 400)][sim_index(0, 400)] == WOOD);
+    assert(s->world.cells[sim_tile(0, 399)][sim_index(0, 399)] == AIR);
     assert(session_seal(s));
+    assert(s->world.cells[sim_tile(0, 400)][sim_index(0, 400)] == AIR);
     assert(!rigid_piece(&s->world, 0, &piece));
-    assert(!s->world.cells[sim_tile(102, 400)][sim_index(102, 400)]);
-    assert(s->world.cells[sim_tile(103, 400)][sim_index(103, 400)] == ROCK);
+    assert(!s->world.cells[sim_tile(133, 400)][sim_index(133, 400)]);
+    assert(s->world.cells[sim_tile(134, 400)][sim_index(134, 400)] == ROCK);
     session_close(s);
     free(s);
     game_close(&game);

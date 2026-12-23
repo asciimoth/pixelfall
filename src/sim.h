@@ -17,8 +17,8 @@ enum {
     DEFAULT_BLAST_RADIUS = 28,
     DEFAULT_BLAST_REACH = 80,
     BLAST_RIM = 4,
-    MAX_BLAST_RADIUS = 64,
-    MAX_BLAST_REACH = 128
+    MAX_BLAST_REACH = UINT8_MAX,
+    MAX_BLAST_RADIUS = MAX_BLAST_REACH - BLAST_RIM
 };
 enum { DIG_DEPTH = 4, DIG_RADIUS = 6 };
 _Static_assert(ROOM_W % TILE == 0 && ROOM_H % TILE == 0, "world must contain whole tiles");
@@ -32,7 +32,7 @@ typedef struct {
     uint8_t remaining[TILES]; // Row-major ticks including the current tick. Zero pauses a tile.
 } Activity;
 
-// Keep row-major tile IDs across word boundaries, including for rotating work budgets.
+// Keep row-major tile IDs across word boundaries.
 typedef struct {
     WorkSet words[TILE_WORDS];
 } TileSet;
@@ -132,7 +132,6 @@ typedef struct {
     WorkSet timed[TILES][TILE]; // Fuses, smoke, embers and flames.
 } CellRows;
 
-enum { MIX_TILES = 6, STAIN_LIMIT = 32 };
 enum { SUBCELL = 16, PLAYER_W = 6, PLAYER_H = 10 };
 
 // Top left in sixteenths of a cell, positive down.
@@ -353,9 +352,10 @@ bool sim_resume(World *world, uint64_t seed, uint64_t tick, Activity activity);
 // Start accounting for the next tick before applying optional host commands.
 // A step with no commands starts accounting itself.
 void sim_begin_edits(World *w);
-// Place material in empty, loaded cells in a disk of radius 0..MAX_RADIUS.
+// Place material in empty, loaded cells in a disk of nonnegative radius.
+// The center is a signed world coordinate relative to this grid.
 // AIR clears terrain. With cut_props it also cuts nonresistant masks.
-void sim_material(World *w, int x, int y, int radius, uint8_t material, bool cut_props);
+void sim_material(World *w, int64_t x, int64_t y, int radius, uint8_t material, bool cut_props);
 
 // Reject invalid slots and out-of-sequence ticks without changing the world.
 // Spawning players or loading or placing props can attach a solver. Call sim_close
@@ -378,12 +378,10 @@ void sim_include_view(Footprint *area, const Player *player, uint8_t controls, i
 bool sim_brush_reaches(Operation op, int64_t x, int64_t y);
 // Step one endless grid. Neighboring views can wake tiles and send edits
 // across a cut. Only the owning grid handles character actions.
-// The caller enforces the shared temporary prop limit after all grids step.
 bool sim_step_window(World *world, const Frame *frame, unsigned slots, const Footprint *neighbors);
 
 // Step the first STATION_W cells of each row. Each external bit identifies an edit
 // from outside this page.
-// The caller enforces the shared temporary prop limit after all stations step.
 bool sim_step_station(World *w, const Frame *frame, bool full_scan, unsigned external);
 
 #endif

@@ -385,7 +385,7 @@ static void guarded_views(Session *s, TestStream *link) {
     assert(camera.top >= GUARD * TILE && camera.top + VIEW_H + GUARD * TILE <= ROOM_H);
     size_t size = 1;
     assert(!session_checkpoint(s, &size) && !size);
-    assert(!checkpoint_encode(host, CHECKPOINT_LIMIT, &size) && !size);
+    assert(!checkpoint_encode(host, SIZE_MAX, &size) && !size);
     session_close(s);
 
     // A view reaches past a horizontal cut. No player on the other side

@@ -119,7 +119,7 @@ static int push_bytes(lua_State *L, const uint8_t *data, size_t size) {
 
 static int random_bytes(lua_State *L) {
     uint64_t seed = check_seed(L, 1), index = check_seed(L, 2);
-    size_t size = integer(L, 3, 0, TEXTURE_PIXELS);
+    size_t size = integer(L, 3, 0, INT_MAX);
     uint8_t *out = lua_newuserdata(L, size);
     for (size_t i = 0; i < size; ++i)
         out[i] = seed_word(seed, index + i) >> 56;
@@ -156,9 +156,10 @@ typedef struct {
 } Size;
 
 static Size dimensions(lua_State *L, int index) {
-    int width = integer(L, index, 1, UINT16_MAX);
-    int height = integer(L, index + 1, 1, UINT16_MAX);
-    luaL_argcheck(L, height <= TEXTURE_PIXELS / width, index + 1, "too many pixels");
+    // These helpers index byte strings with int. Only registered images
+    // need to fit the 16-bit texel offset.
+    int width = integer(L, index, 1, INT_MAX);
+    int height = integer(L, index + 1, 1, INT_MAX / width);
     return (Size){width, height};
 }
 
@@ -173,7 +174,7 @@ static int noise_grid(lua_State *L) {
     uint64_t seed = check_seed(L, 1);
     int x, y;
     Size size = grid_bounds(L, &x, &y);
-    double spacing = integer(L, 6, 1, UINT16_MAX);
+    double spacing = integer(L, 6, 1, INT_MAX);
     size_t count = size.width * size.height;
     uint8_t *out = lua_newuserdata(L, count);
     for (int j = 0; j < size.height; ++j)
@@ -206,8 +207,8 @@ static int random_grid(lua_State *L) {
         luaL_argcheck(L, length, 6, "expected a nonempty string of choices");
     }
     int bits = lua_isnoneornil(L, 7) ? 64 : integer(L, 7, 1, 64);
-    int step_x = lua_isnoneornil(L, 8) ? 1 : integer(L, 8, 1, UINT16_MAX);
-    int step_y = lua_isnoneornil(L, 9) ? 1 : integer(L, 9, 1, UINT16_MAX);
+    int step_x = lua_isnoneornil(L, 8) ? 1 : integer(L, 8, 1, INT_MAX);
+    int step_y = lua_isnoneornil(L, 9) ? 1 : integer(L, 9, 1, INT_MAX);
     uint64_t mask = UINT64_MAX >> (64 - bits);
     size_t count = size.width * size.height;
     uint8_t *out = lua_newuserdata(L, count);
@@ -228,7 +229,7 @@ static bool name_start(char c) {
 
 // Leave one string for luaL_addvalue. Look up only the supplied data, without
 // running __index or __tostring while expanding a template.
-static size_t template_value(lua_State *L, const char *name, size_t length) {
+static void template_value(lua_State *L, const char *name, size_t length) {
     lua_pushlstring(L, name, length);
     lua_rawget(L, 2);
     int type = lua_type(L, -1);
@@ -240,22 +241,16 @@ static size_t template_value(lua_State *L, const char *name, size_t length) {
         lua_pushlstring(L, name, length);
         luaL_error(L, "missing or invalid template field '%s'", lua_tostring(L, -1));
     }
-    size_t size;
-    lua_tolstring(L, -1, &size);
-    return size;
 }
 
 static int text_template(lua_State *L) {
-    enum { MAX_BYTES = 1024 * 1024 };
     luaL_checktype(L, 1, LUA_TSTRING);
     luaL_checktype(L, 2, LUA_TTABLE);
     size_t size;
     const char *text = lua_tolstring(L, 1, &size);
-    luaL_argcheck(L, size <= MAX_BYTES, 1, "template exceeds 1 MiB");
 
     luaL_Buffer out;
     luaL_buffinit(L, &out);
-    size_t remaining = MAX_BYTES;
     for (size_t i = 0; i < size;) {
         char c = text[i++];
         if ((c == '{' || c == '}') && i < size && text[i] == c) {
@@ -269,19 +264,13 @@ static int text_template(lua_State *L) {
                 ++i;
             if (i == size || text[i] != '}')
                 return luaL_error(L, "invalid template field at byte %d", (int)start);
-            size_t length = template_value(L, text + start, i - start);
-            if (length > remaining)
-                return luaL_error(L, "template result exceeds 1 MiB");
-            remaining -= length;
+            template_value(L, text + start, i - start);
             luaL_addvalue(&out);
             ++i;
             continue;
         } else if (c == '}') {
             return luaL_error(L, "unmatched '}' at byte %d", (int)i);
         }
-        if (!remaining)
-            return luaL_error(L, "template result exceeds 1 MiB");
-        --remaining;
         luaL_addchar(&out, c);
     }
     luaL_pushresult(&out);
@@ -314,15 +303,15 @@ static int bytes_map(lua_State *L) {
 static int bytes_pack(lua_State *L) {
     luaL_checktype(L, 1, LUA_TTABLE);
     size_t count = lua_objlen(L, 1);
-    luaL_argcheck(L, count <= TEXTURE_PIXELS, 1, "too many bytes");
+    luaL_argcheck(L, count <= INT_MAX, 1, "too many bytes");
     uint8_t *out = lua_newuserdata(L, count);
-    for (int i = 1; i <= (int)count; ++i) {
-        lua_rawgeti(L, 1, i);
+    for (int i = 0; i < (int)count; ++i) {
+        lua_rawgeti(L, 1, i + 1);
         double value = lua_tonumber(L, -1);
         if (lua_type(L, -1) != LUA_TNUMBER || !(value >= 0 && value <= UINT8_MAX) ||
             (int)value != value)
-            return luaL_error(L, "expected an integer byte at position %d", i);
-        out[i - 1] = (uint8_t)value;
+            return luaL_error(L, "expected an integer byte at position %d", i + 1);
+        out[i] = (uint8_t)value;
         lua_pop(L, 1);
     }
     return push_bytes(L, out, count);
@@ -429,23 +418,22 @@ static int texture_rows(lua_State *L) {
         transparent = marker[0];
     }
     size_t height = lua_objlen(L, 1), width;
-    luaL_argcheck(L, height >= 1 && height <= UINT16_MAX, 1, "row count out of range");
+    luaL_argcheck(L, height >= 1 && height <= INT_MAX, 1, "row count out of range");
     lua_rawgeti(L, 1, 1);
     luaL_argcheck(L, lua_type(L, -1) == LUA_TSTRING, 1, "expected rows of bytes");
     width = lua_objlen(L, -1);
     lua_pop(L, 1);
-    luaL_argcheck(L, width >= 1 && width <= UINT16_MAX && width <= TEXTURE_PIXELS / height, 1,
-                  "image dimensions out of range");
+    luaL_argcheck(L, width >= 1 && width <= INT_MAX / height, 1, "image dimensions out of range");
     uint8_t *out = lua_newuserdata(L, width * height);
-    for (int y = 1; y <= (int)height; ++y) {
+    for (int y = 0; y < (int)height; ++y) {
         size_t length;
-        lua_rawgeti(L, 1, y);
+        lua_rawgeti(L, 1, y + 1);
         if (lua_type(L, -1) != LUA_TSTRING)
-            return luaL_error(L, "expected a string at row %d", y);
+            return luaL_error(L, "expected a string at row %d", y + 1);
         const uint8_t *row = (const uint8_t *)lua_tolstring(L, -1, &length);
         if (length != width)
-            return luaL_error(L, "wrong length at row %d", y);
-        uint8_t *dst = out + (y - 1) * width;
+            return luaL_error(L, "wrong length at row %d", y + 1);
+        uint8_t *dst = out + y * width;
         for (size_t x = 0; x < width; ++x)
             dst[x] = row[x] == transparent ? 0 : row[x];
         lua_pop(L, 1);
@@ -480,10 +468,14 @@ static int add_image(lua_State *L, bool from_file) {
         pixels = game->image_buffer;
     } else {
         size = dimensions(L, 3);
+        luaL_argcheck(L,
+                      size.width <= UINT16_MAX && size.height <= UINT16_MAX &&
+                          (size_t)size.width * size.height <= TEXTURE_PIXELS,
+                      3, "invalid texture dimensions");
         pixels = image(L, 2, size);
     }
     if (!texture_register(catalog, id, name, size.width, size.height, pixels,
-                          size.width * size.height))
+                          (size_t)size.width * size.height))
         return luaL_error(
             L, "cannot register texture '%s' (invalid palette ink or allocation failure)", name);
     lua_pushinteger(L, id);

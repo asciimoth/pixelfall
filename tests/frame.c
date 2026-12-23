@@ -123,7 +123,9 @@ int main(void) {
     fixture((Frame){3, {{64, 32, KICK, DEFAULT_RADIUS, 4, WALK_LEFT}}}, kick, sizeof kick);
     assert(!frame_valid_slot((Input){64, 32, POUR_WATER, 1, 1, BACKGROUND_PROP}));
     Frame f;
-    const int offsets[] = {8, 10, 12, 13, 14, 19};
+    corner[14] = UINT8_MAX;
+    assert(frame_decode(&f, corner, sizeof corner) && f.slots[4].radius == UINT8_MAX);
+    const int offsets[] = {8, 10, 12, 13, 19};
     for (size_t i = 0; i < sizeof offsets / sizeof *offsets; ++i) {
         uint8_t old = corner[offsets[i]];
         corner[offsets[i]] = 255;

@@ -222,56 +222,34 @@ static void landed_arrow_expires(void) {
     close_room(w);
 }
 
-static void temporary_limit(void) {
+static void many_temporary_props(void) {
     World *w = room(30, 50, true);
     for (int y = 50; y <= 60; ++y)
         sim_write(w, 41, y, ROCK);
     assert(rigid_spawn(w, (Input){100, 100, SPAWN_FIR(1), 1, 1, 0}));
     Input in = shot(79, 55, false);
-    for (int i = 0; i < TMP_PROP_LIMIT; ++i) {
+    for (int i = 0; i < 64; ++i) {
         step(w, in);
         ++in.action;
     }
     PieceInfo first, last, tree;
-    assert(rigid_stats(w).bodies == TMP_PROP_LIMIT + 1);
+    assert(rigid_stats(w).bodies == 64 + 1);
     assert(rigid_piece(w, 1, &first) && first.tmp && first.anchored);
-    assert(rigid_piece(w, TMP_PROP_LIMIT, &last) && last.id == first.id + TMP_PROP_LIMIT - 1);
+    assert(rigid_piece(w, 64, &last) && last.id == first.id + 64 - 1);
 
     World *peer = restore(w);
-    bool kept_oldest = false, evicted_oldest = false;
-    for (int i = 0; i < 8; ++i) {
-        PieceInfo oldest, outside;
-        assert(rigid_piece(w, 1, &oldest));
-        assert(rigid_piece(w, TMP_PROP_EVICTION_CHOICES + 1, &outside));
-        unsigned new_id = last.id + 1;
+    for (int i = 65; i <= 72; ++i) {
         step(w, in);
         step(peer, in);
         ++in.action;
-        assert(peer->digest == w->digest && w->transfers.removed == first.pixels);
-        assert(rigid_stats(w).bodies == TMP_PROP_LIMIT + 1);
+        assert(peer->digest == w->digest && !w->transfers.removed);
+        assert(rigid_stats(w).bodies == i + 1);
         assert(rigid_piece(w, 0, &tree) && !tree.tmp);
-        assert(rigid_piece(w, TMP_PROP_LIMIT, &last) && last.id == new_id);
+        assert(rigid_piece(w, i, &last) && last.id == first.id + i - 1);
         PieceInfo remaining;
-        assert(rigid_piece(w, TMP_PROP_EVICTION_CHOICES, &remaining) && remaining.id == outside.id);
-        assert(rigid_piece(w, 1, &remaining));
-        kept_oldest |= remaining.id == oldest.id;
-        evicted_oldest |= remaining.id != oldest.id;
+        assert(rigid_piece(w, 1, &remaining) && remaining.id == first.id);
     }
-    assert(kept_oldest && evicted_oldest);
     close_room(peer);
-
-    // A younger prop in another grid uses the same cap and eviction pool.
-    World *other = room(30, 50, false);
-    sim_write(other, 41, 55, ROCK);
-    step(other, shot(79, 55, false));
-    World *worlds[] = {w, other};
-    PieceInfo outside;
-    assert(rigid_piece(w, TMP_PROP_EVICTION_CHOICES + 1, &outside));
-    assert(rigid_limit_tmp(worlds, 2, seed_word(w->seeds.eviction, w->tick)));
-    assert(rigid_stats(w).bodies == TMP_PROP_LIMIT && rigid_stats(other).bodies == 1);
-    PieceInfo next;
-    assert(rigid_piece(w, TMP_PROP_EVICTION_CHOICES, &next) && next.id == outside.id);
-    close_room(other);
     close_room(w);
 }
 
@@ -446,7 +424,7 @@ int main(void) {
     burn_wood();
     active_edge();
     landed_arrow_expires();
-    temporary_limit();
+    many_temporary_props();
     ballistics();
     move_window();
     shot_spread();

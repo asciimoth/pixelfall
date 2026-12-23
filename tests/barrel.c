@@ -180,7 +180,7 @@ static void split(void) {
     release(w);
 }
 
-static void budget(void) {
+static void many_leaks(void) {
     enum { COUNT = 70 };
     World *w = empty();
     unsigned before[COUNT];
@@ -193,6 +193,7 @@ static void budget(void) {
         for (int y = 58; y < 62; ++y)
             rigid_edit(w, x + 3, y, ERASE);
     }
+    bool simultaneous = false;
     for (int tick = 0; tick < 60; ++tick) {
         step(w);
         int changed = 0;
@@ -202,8 +203,9 @@ static void budget(void) {
             assert(before[i] - volume <= 3);
             before[i] = volume;
         }
-        assert(changed <= 16);
+        simultaneous |= changed > 16;
     }
+    assert(simultaneous);
     for (int i = 0; i < COUNT; ++i)
         assert(before[i] < 480);
     release(w);
@@ -232,6 +234,6 @@ int main(void) {
     spawn();
     pinhole();
     split();
-    budget();
+    many_leaks();
     cleanup();
 }

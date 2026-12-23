@@ -10,8 +10,6 @@
 #include <string.h>
 #include <yyjson.h>
 
-enum { MAX_BYTES = 1024 * 1024 };
-
 // A Lua nil would silently remove an object field or leave a hole in an array.
 static char null_token;
 
@@ -54,6 +52,8 @@ static int new_array(lua_State *L) {
 static void push_table(lua_State *L, bool array, size_t count, int depth) {
     if (depth >= BINARY_DEPTH)
         luaL_error(L, "data nested too deeply");
+    if (count > INT_MAX)
+        luaL_error(L, "table too large");
     luaL_checkstack(L, 4, "decoding data");
     if (array)
         push_array(L, (int)count);
@@ -71,10 +71,7 @@ static void check_key(lua_State *L) {
 
 static const char *input(lua_State *L, size_t *size) {
     luaL_checktype(L, 1, LUA_TSTRING);
-    const char *data = lua_tolstring(L, 1, size);
-    if (*size > MAX_BYTES)
-        luaL_error(L, "input too large");
-    return data;
+    return lua_tolstring(L, 1, size);
 }
 
 enum { LOCAL_KEYS = 16, STACK_KEYS = 1024 };
@@ -486,7 +483,7 @@ MessageSpan game_data_encode_into(lua_State *L, int index, size_t limit, GameDat
 
 static int binary_encode(lua_State *L) {
     GameDataBuffer scratch;
-    MessageSpan encoded = game_data_encode_into(L, 1, MAX_BYTES, &scratch);
+    MessageSpan encoded = game_data_encode_into(L, 1, SIZE_MAX, &scratch);
     lua_pushlstring(L, (const char *)encoded.data, encoded.size);
     return 1;
 }
@@ -528,7 +525,7 @@ static void read_binary_table(lua_State *L, MessageSpan *input, size_t *slots, i
     *slots -= count * width;
     push_table(L, array, count, depth);
     MessageSpan key = {0};
-    for (int i = 1; i <= (int)count; ++i) {
+    for (size_t i = 1; i <= count; ++i) {
         if (!array) {
             if (!binary_key(input, &key))
                 luaL_error(L, "invalid binary object key");
@@ -536,7 +533,7 @@ static void read_binary_table(lua_State *L, MessageSpan *input, size_t *slots, i
         }
         read_binary(L, input, slots, depth + 1);
         if (array)
-            lua_rawseti(L, -2, i);
+            lua_rawseti(L, -2, (int)i);
         else
             lua_rawset(L, -3);
     }
@@ -603,7 +600,7 @@ static int write_json(lua_State *L) {
     if (!j->output)
         return luaL_error(L, "cannot allocate JSON document");
     int parents[BINARY_DEPTH];
-    Encoder e = {.parents = parents, .limit = MAX_BYTES, .remaining = MAX_BYTES, .json = j->output};
+    Encoder e = {.parents = parents, .limit = SIZE_MAX, .remaining = SIZE_MAX, .json = j->output};
     yyjson_mut_val *root = encode(L, &e, 1, 0);
     if (!root)
         return luaL_error(L, "cannot allocate JSON value");
@@ -613,8 +610,6 @@ static int write_json(lua_State *L) {
     j->text = yyjson_mut_write_opts(j->output, 0, NULL, &size, &error);
     if (!j->text)
         return luaL_error(L, "cannot encode JSON: %s", error.msg);
-    if (size > MAX_BYTES)
-        return luaL_error(L, "encoded data too large");
     lua_pushlstring(L, j->text, size);
     return 1;
 }

@@ -167,10 +167,9 @@ bool session_beam(Session *s);
 // Submit both players' scripted controls for the next frame at the host.
 bool session_beam_demo(Session *s);
 
-enum { CHECKPOINT_LIMIT = REPLICA_BYTES };
 // Capture a verified tick after tick zero. Requires state hashing, no live Lua
 // timers and no pending requests or map replies. Caller frees the uncompressed
-// bytes. Returns NULL and sets *size to zero on failure or size limit.
+// bytes. Returns NULL and sets *size to zero on failure.
 uint8_t *session_checkpoint(const Session *s, size_t *size);
 // Restore a local checkpoint from the same build and initial room. The
 // session takes ownership of any restored solver. False leaves s intact.

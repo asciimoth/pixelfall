@@ -14,7 +14,7 @@
 #define SPAWN_BARREL(size) (112 + (size) - 1)
 #define SPAWN_FIR(size) (128 + (size) - 1)
 #define SPAWN_BOMB 144
-enum { BOMB_SIZE = 11, HOUSE_W = 56, HOUSE_H = 48 };
+enum { MAX_RADIUS = 16, BOMB_SIZE = 11, HOUSE_W = 56, HOUSE_H = 48 };
 enum {
     TEXTURE_GRAIN = TEXTURE_WORLD_LAST + 1,
     TEXTURE_BARREL,

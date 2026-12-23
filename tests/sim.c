@@ -366,7 +366,7 @@ static void busy_pool(World *w, World *full) {
     assert(sim_restore(w, 17, 0));
     *full = *w;
     bool seen[TILES] = {0};
-    enum { CYCLE = 8 * ((TILES + MIX_TILES - 1) / MIX_TILES) };
+    enum { CYCLE = 8 };
     for (int t = 1; t <= CYCLE; ++t) {
         Frame f = {.tick = t};
         assert(sim_step(w, &f, false));
@@ -381,7 +381,6 @@ static void busy_pool(World *w, World *full) {
                 }
             }
         }
-        assert(changed <= MIX_TILES);
         if (t % 2)
             assert(!changed);
         assert(sim_step(full, &f, true) && w->digest == full->digest);
@@ -423,7 +422,7 @@ static void stain_pattern(World *w, World *other) {
     assert(speckles > 0 && speckles < 21);
 }
 
-static void stain_budget(World *w) {
+static void stain_contacts(World *w) {
     memset(w, 0, sizeof *w);
     for (int x = 0; x < ROOM_W; ++x) {
         CELL(w, x, 63) = BLOOD;
@@ -431,18 +430,12 @@ static void stain_budget(World *w) {
     }
     assert(sim_restore(w, 1, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
-    int centers = 0, first = ROOM_W, last = -1;
     for (int x = 0; x < ROOM_W; ++x) {
-        if (art_read(&w->wall, sim_tile(x, 64))[sim_index(x, 64)] == BLOOD_INK) {
-            if (!centers)
-                first = x;
-            last = x;
-            ++centers;
-        }
+        assert(art_read(&w->wall, sim_tile(x, 64))[sim_index(x, 64)] == BLOOD_INK);
         assert(CELL(w, x, 63) == BLOOD && CELL(w, x, 64) == ROCK);
     }
-    assert(centers == STAIN_LIMIT && last - first > 2 * TILE);
-    // Settled blood sleeps, even if the previous tick exhausted the budget.
+    assert(w->stains == ROOM_W);
+    // Settled blood sleeps.
     assert(sim_step(w, &(Frame){.tick = 2}, false));
     assert(!w->stains);
     // A newly built wall wakes a contact across the tile boundary.
@@ -468,16 +461,13 @@ static void stain_budget(World *w) {
     assert(sim_step(w, &(Frame){.tick = 2}, false) && !w->stains);
 }
 
-// Work triggered by every other tick must still reach both halves of a
-// batch of eight changed rows. Space them beyond the splatter radius.
-static void periodic_stains(World *w) {
+// All eight changed rows make contact on the same tick.
+static void simultaneous_stains(World *w) {
     memset(w->cells, ROCK, CELLS);
     assert(sim_restore(w, 1, 0));
-    for (int t = 1; t <= 32; ++t) {
-        for (int y = 4; y < TILE; y += 8)
-            sim_write(w, 24, y, t % 2 ? AIR : BLOOD);
-        assert(sim_step(w, &(Frame){.tick = t}, false));
-    }
+    for (int y = 4; y < TILE; y += 8)
+        sim_write(w, 24, y, BLOOD);
+    assert(sim_step(w, &(Frame){.tick = 1}, false));
     for (int y = 4; y < TILE; y += 8)
         assert(art_read(&w->wall, 0)[sim_index(24, y + 1)] == BLOOD_INK);
 }
@@ -753,8 +743,8 @@ int main(void) {
     balanced_pool(w);
     busy_pool(w, other);
     stain_pattern(w, other);
-    stain_budget(w);
-    periodic_stains(w);
+    stain_contacts(w);
+    simultaneous_stains(w);
     fixed_wood(w, other);
     rigid_close(w);
     rigid_close(other);

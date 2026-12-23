@@ -6,6 +6,11 @@ return function(config, map, station)
   assert(not pcall(game.seed_mod, 0, 0))
   return function(c,x,y,seed,w,h,id)
     assert(seed==game.seed_xy(map,x,y))
+    if id==3 then
+      assert(w==64 and h==1025*64)
+      c:fill('rock',0,h-1,1,1)
+      return
+    end
     if id==0 then assert(w==64 and h==64) return end
     assert(w==128 and h==128)
     assert((id==1 and x==896 and y==0) or (id==2 and x==-128 and y==-64))
