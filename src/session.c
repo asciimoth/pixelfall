@@ -606,8 +606,10 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
     *size = 0;
     if (script_busy(s))
         return NULL;
-    size_t prefix =
-        SCRIPT_HEADER + state->size + state->replica.size + EVENT_BYTES * state->events.count;
+    size_t prefix = SCRIPT_HEADER + state->size + EVENT_BYTES * state->events.count;
+    if (state->replica.size > SIZE_MAX - prefix)
+        return NULL;
+    prefix += state->replica.size;
     if (state->zones.count > UINT32_MAX || state->zones.count > (SIZE_MAX - prefix) / ZONE_BYTES)
         return NULL;
     prefix += ZONE_BYTES * state->zones.count;
@@ -677,11 +679,14 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
         replica = frame_get(data + 23, 4);
         zones.serial = frame_get(data + 27, 8);
         zones.count = frame_get(data + 35, 4);
-        if (replica > REPLICA_BYTES || length > SCRIPT_BYTES || count > RIGID_EVENTS ||
-            zones.serial > ZONE_ID_MAX || zones.count > zones.serial)
+        if (length > SCRIPT_BYTES || count > RIGID_EVENTS || zones.serial > ZONE_ID_MAX ||
+            zones.count > zones.serial)
             return false;
-        size_t offset = SCRIPT_HEADER + length + replica + EVENT_BYTES * count;
-        if (offset > size || zones.count > (size - offset) / ZONE_BYTES)
+        size_t offset = SCRIPT_HEADER + length + EVENT_BYTES * count;
+        if (offset > size || replica > size - offset)
+            return false;
+        offset += replica;
+        if (zones.count > (size - offset) / ZONE_BYTES)
             return false;
         size_t prefix = offset + zones.count * ZONE_BYTES;
         payload = data + SCRIPT_HEADER;
@@ -699,8 +704,8 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
         return false;
     Replica restored = {0};
     if (staged->tick == UINT64_MAX ||
-        (state && (!replica_read(&restored, NULL, (MessageSpan){payload + length, replica}) ||
-                   !read_zones(&zones, payload + length + replica + EVENT_BYTES * count)))) {
+        (payload && (!replica_read(&restored, NULL, (MessageSpan){payload + length, replica}) ||
+                     !read_zones(&zones, payload + length + replica + EVENT_BYTES * count)))) {
         replica_close(&restored);
         sim_close(staged);
         free(staged);

@@ -40,7 +40,6 @@ typedef struct {
     GameRole role;
     int root;                 // Open through worker shutdown and Lua finalization.
     TextureCatalog *textures; // Owned until game_close. Clients receive images from the host.
-    uint8_t *image_buffer;    // Reusable native RGBA scratch, allocated on first PNG read.
     TextureSet wanted;        // Client pulls. Requests can precede transport startup.
     // Optional network host binding. Queue an image for a slot or all current viewers (zero).
     bool (*push_texture)(void *transport, int slot, TextureId id);

@@ -8,9 +8,11 @@ static void storage(void) {
     assert(!skin_add(cache, pixels, 63));
     assert(!skin_add(cache, pixels, SKIN_PIXELS + 1));
     // The hash samples eight positions. Distinct images that collide must
-    // compare in full. Fall back to inline once this probe chain is full.
-    for (int i = 0; i < 8; ++i) {
-        pixels[1] = "BbwRoYgS"[i];
+    // compare in full and can use every slot, including across wraparound.
+    pixels[0] = 'P';
+    for (int i = 0; i < TEXTURE_DYNAMIC_COUNT; ++i) {
+        for (int bit = 0; bit < 8; ++bit)
+            pixels[1 + bit] = (i & (1 << bit)) ? 'B' : 'R';
         TextureId id = skin_add(cache, pixels, SKIN_PIXELS);
         assert(texture_dynamic(id) && skin_add(cache, pixels, SKIN_PIXELS) == id);
         assert(cache->count == (unsigned)i + 1);

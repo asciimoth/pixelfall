@@ -395,7 +395,7 @@ static int write_topic(lua_State *L) {
     const Replica *base = a->replicating ? NULL : &a->state.replica;
     ReplicaChange change = replica_set(&a->pending_replica, base, topic, value);
     if (change == REPLICA_ERROR)
-        return luaL_error(L, "public topic store exceeds 24 MiB or is out of memory");
+        return luaL_error(L, "public topic store exceeds its 32-bit length or is out of memory");
     if (change == REPLICA_CHANGED)
         a->replicating = true;
     return 0;

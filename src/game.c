@@ -494,7 +494,6 @@ void game_close(Game *game) {
         game_map_close(game);
         game_play_close(game);
         game_assets_close(game);
-        free(game->image_buffer);
         texture_destroy(game->textures);
         close(game->root);
         *game = (Game){0};

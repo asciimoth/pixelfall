@@ -200,6 +200,8 @@ static void write_name(uint8_t *p, MessageSpan topic, size_t size) {
 }
 
 static Entry *create(MessageSpan topic, MessageSpan value) {
+    if (value.size > SIZE_MAX - sizeof(Entry) - HEADER - topic.size)
+        return NULL;
     Entry *item = malloc(sizeof *item + HEADER + topic.size + value.size);
     if (!item)
         return NULL;
@@ -290,7 +292,8 @@ ReplicaChange replica_set(Replica *dst, const Replica *base, MessageSpan topic, 
     size_t remaining = base->size - (old ? length(old) : 0);
     Entry *item = NULL;
     if (value.size) {
-        if (HEADER + topic.size + value.size > REPLICA_BYTES - remaining)
+        if (value.size > REPLICA_BYTES - remaining ||
+            HEADER + topic.size > REPLICA_BYTES - remaining - value.size)
             return REPLICA_ERROR;
         item = create(topic, value);
         if (!item)

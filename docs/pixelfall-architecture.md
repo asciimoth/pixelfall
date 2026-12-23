@@ -695,8 +695,10 @@ It holds up to 4,096 images of at most 65,536 indexed pixels each. The
 [demo](../demos/default/assets/init.lua) loads seven PNG files in `game.on_role` and
 generates grain, sky and explosion frames in `game.on_world`.
 [PNG decoding](../src/game_image.c) walks relative to the open game
-directory without following symbolic links. It bounds dimensions before
-decoding RGBA and maps colors to palette indices in native storage.
+directory without following symbolic links. Each read owns its RGBA scratch
+in Lua and compacts it to palette indices in place. Standalone reads use
+byte grid dimensions so a game can crop a sprite sheet. Loading directly
+into an image checks the 16-bit dimensions and texel offsets before decoding.
 Automatic 16-bit IDs identify immutable shared images on the wire.
 The host binds backdrop tiles, avatar, spray stencil and animation frames
 explicitly. The host publishes the presentation parameters and compiled
@@ -727,9 +729,9 @@ placement. Fragments, sleeping pieces and checkpoints retain the pixels,
 so queued and delayed views never need to resolve a recycled handle. The
 compositor samples paint first. A private image with 64–2,048 pixels can
 occupy one [skin slot](../src/skin.h) in the snapshot. The compositor
-probes up to eight slots and compares the complete byte sequence to share
-identical art across props and fragments. A smaller image or a failed
-probe uses inline ink. No lookup touches the Lua store during rendering.
+probes until it finds identical art, an empty slot or the end of a full
+turn through the cache. A smaller image or a miss in a full cache uses
+inline ink. No lookup touches the Lua store during rendering.
 
 The [demo](../demos/default/assets/flash.lua) builds 15 explosion frames of 97 × 97
 pixels. All solvers share the same images in the host catalog. The host clips
@@ -1373,8 +1375,13 @@ its existing records for those topics. On receipt it reuses unchanged
 pages that are at least half full and repacks smaller runs as it merges the
 sorted records. Page boundaries are local to each snapshot and have no effect
 on wire bytes or replay digests. The first view sends all topics.
-If deletions would push a delta past the 24 MiB store limit, a full snapshot
-always fits. The transport preallocates scratch space for this bound. A local
+If deletions make a delta larger than a full snapshot, send the snapshot.
+Checkpoints and views encode the public store length in four bytes. The host
+grows its scratch buffer to fit the snapshot alongside the world and messages.
+The client grows its buffer using the uncompressed length in the Zstandard
+frame after checking it against the field widths. Each compressed view must
+still fit a single reliable packet. The fragment payload at the negotiated MTU
+and ENet's reliable sequence window determine the packet capacity. A local
 checkpoint allocates enough space for the full snapshot and the rest of the
 session. Checkpoints and replay digests use topic order independent of
 insertion order.

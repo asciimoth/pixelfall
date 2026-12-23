@@ -204,15 +204,10 @@ static int push_image(lua_State *L, const uint8_t *pixels, size_t count, int w, 
 
 static int image_load(lua_State *L) {
     Game *game = host(L);
-    size_t length;
-    luaL_checktype(L, 1, LUA_TSTRING);
-    const char *path = lua_tolstring(L, 1, &length);
-    luaL_argcheck(L, length && !memchr(path, 0, length), 1, "expected a path without NUL");
+    lua_settop(L, 3); // Keep optional name and sharing flag below the PNG scratch.
     int width, height;
-    const char *error = game_image_read(game, path, &width, &height);
-    if (error)
-        return luaL_error(L, "cannot load image '%s': %s", path, error);
-    return push_image(L, game->image_buffer, (size_t)width * height, width, height, 2);
+    const uint8_t *pixels = game_image_read(L, game, 1, true, &width, &height);
+    return push_image(L, pixels, (size_t)width * height, width, height, 2);
 }
 
 static int publish(lua_State *L) {

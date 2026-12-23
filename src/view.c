@@ -173,18 +173,33 @@ static int window_result(lua_State *L, bool ok) {
     return ok ? 0 : luaL_error(L, "window: %s", SDL_GetError());
 }
 
+static int coordinate(lua_State *L, int i) {
+    return game_play_integer(L, i, INT32_MIN, INT32_MAX);
+}
+
+static SDL_Rect rectangle(lua_State *L, int minimum) {
+    return (SDL_Rect){coordinate(L, 1), coordinate(L, 2),
+                      game_play_integer(L, 3, minimum, INT32_MAX),
+                      game_play_integer(L, 4, minimum, INT32_MAX)};
+}
+
+static bool fits_int(float value) {
+    return value >= INT32_MIN && (double)value <= INT32_MAX;
+}
+
 // SDL expects window coordinates, including letterboxing and display scaling.
 static bool position_ime(View *v, SDL_Rect area, int offset) {
     if (!area.w)
         return SDL_SetTextInputArea(v->window, NULL, 0);
     float left, top, right, bottom, cursor, cursor_y;
     if (!SDL_RenderCoordinatesToWindow(v->renderer, area.x, area.y, &left, &top) ||
-        !SDL_RenderCoordinatesToWindow(v->renderer, area.x + area.w, area.y + area.h, &right,
-                                       &bottom) ||
-        !SDL_RenderCoordinatesToWindow(v->renderer, area.x + offset, area.y, &cursor, &cursor_y))
+        !SDL_RenderCoordinatesToWindow(v->renderer, (int64_t)area.x + area.w,
+                                       (int64_t)area.y + area.h, &right, &bottom) ||
+        !SDL_RenderCoordinatesToWindow(v->renderer, (int64_t)area.x + offset, area.y, &cursor,
+                                       &cursor_y))
         return false;
-    if (!(SDL_fabsf(left) < 1e9f && SDL_fabsf(top) < 1e9f && SDL_fabsf(right) < 1e9f &&
-          SDL_fabsf(bottom) < 1e9f && SDL_fabsf(cursor) < 1e9f))
+    if (!fits_int(left) || !fits_int(top) || !fits_int(right) || !fits_int(bottom) ||
+        !fits_int(right - left) || !fits_int(bottom - top) || !fits_int(cursor - left))
         return SDL_SetError("text input area out of range");
     SDL_Rect rect = {SDL_roundf(left), SDL_roundf(top), SDL_max(1, SDL_roundf(right - left)),
                      SDL_max(1, SDL_roundf(bottom - top))};
@@ -198,10 +213,7 @@ static int text_area(lua_State *L) {
     if (lua_gettop(L)) {
         if (lua_gettop(L) != 5)
             return luaL_error(L, "expected x, y, width, height and cursor offset");
-        area.x = game_play_integer(L, 1, -32768, 32767);
-        area.y = game_play_integer(L, 2, -32768, 32767);
-        area.w = game_play_integer(L, 3, 1, 32767);
-        area.h = game_play_integer(L, 4, 1, 32767);
+        area = rectangle(L, 1);
         offset = game_play_integer(L, 5, 0, area.w);
     }
     if (SDL_RectsEqual(&v->ime_area, &area) && v->ime_cursor == offset)
@@ -1288,10 +1300,6 @@ static ViewDraw *drawing(lua_State *L, bool before_upload) {
     return game->draw;
 }
 
-static int coordinate(lua_State *L, int i) {
-    return game_play_integer(L, i, -32768, 32767);
-}
-
 static uint32_t rgb(lua_State *L, int i) {
     return game_play_integer(L, i, 0, 0xffffff);
 }
@@ -1305,18 +1313,49 @@ static int render_result(lua_State *L, bool ok) {
     return ok ? 0 : luaL_error(L, "draw failed: %s", SDL_GetError());
 }
 
-static SDL_Rect rectangle(lua_State *L) {
-    return (SDL_Rect){coordinate(L, 1), coordinate(L, 2), game_play_integer(L, 3, 0, 32767),
-                      game_play_integer(L, 4, 0, 32767)};
+static SDL_Rect draw_area(const ViewDraw *d) {
+    const View *v = d->view;
+    if (d->clip_count)
+        return v->clips[d->clip_count - 1];
+    return (SDL_Rect){0, 0, v->size.width, v->game->top + v->size.height + v->game->bottom};
+}
+
+// An input rectangle's exclusive end can exceed INT32_MAX. Only pass the
+// intersection with the logical canvas to SDL's integer clip operations.
+static SDL_Rect clipped(const ViewDraw *d, SDL_Rect b) {
+    SDL_Rect area = draw_area(d);
+    int left = SDL_max(area.x, b.x), top = SDL_max(area.y, b.y);
+    int right = SDL_min(area.x + area.w, (int64_t)b.x + b.w);
+    int bottom = SDL_min(area.y + area.h, (int64_t)b.y + b.h);
+    if (right <= left || bottom <= top)
+        return (SDL_Rect){0};
+    return (SDL_Rect){left, top, right - left, bottom - top};
 }
 
 static int ui_rect(lua_State *L) {
-    SDL_Renderer *r = drawing(L, false)->view->renderer;
-    SDL_Rect b = rectangle(L);
-    SDL_FRect area = {b.x, b.y, b.w, b.h};
+    ViewDraw *d = drawing(L, false);
+    SDL_Renderer *r = d->view->renderer;
+    SDL_Rect b = rectangle(L, 0);
     color(r, rgb(L, 5));
     bool outline = !lua_isnoneornil(L, 6) && boolean(L, 6);
-    return render_result(L, outline ? SDL_RenderRect(r, &area) : SDL_RenderFillRect(r, &area));
+    SDL_Rect a = clipped(d, b);
+    if (!a.w)
+        return 0;
+    SDL_FRect area = {a.x, a.y, a.w, a.h};
+    if (!outline)
+        return render_result(L, SDL_RenderFillRect(r, &area));
+    // Only draw original edges. A clip boundary is not part of the outline.
+    SDL_FRect edges[4];
+    int count = 0;
+    if (b.x == a.x)
+        edges[count++] = (SDL_FRect){a.x, a.y, 1, a.h};
+    if (b.y == a.y)
+        edges[count++] = (SDL_FRect){a.x, a.y, a.w, 1};
+    if ((int64_t)b.x + b.w == a.x + a.w)
+        edges[count++] = (SDL_FRect){a.x + a.w - 1, a.y, 1, a.h};
+    if ((int64_t)b.y + b.h == a.y + a.h)
+        edges[count++] = (SDL_FRect){a.x, a.y + a.h - 1, a.w, 1};
+    return render_result(L, !count || SDL_RenderFillRects(r, edges, count));
 }
 
 static int ui_push_clip(lua_State *L) {
@@ -1324,9 +1363,7 @@ static int ui_push_clip(lua_State *L) {
     View *v = d->view;
     if (d->clip_count == SDL_arraysize(v->clips))
         return luaL_error(L, "too many nested clips");
-    SDL_Rect clip = rectangle(L);
-    if (d->clip_count && !SDL_GetRectIntersection(&v->clips[d->clip_count - 1], &clip, &clip))
-        clip = (SDL_Rect){0};
+    SDL_Rect clip = clipped(d, rectangle(L, 0));
     if (!SDL_SetRenderClipRect(v->renderer, &clip))
         return render_result(L, false);
     v->clips[d->clip_count++] = clip;
@@ -1348,21 +1385,19 @@ static int ui_pop_clip(lua_State *L) {
 static int ui_grid(lua_State *L) {
     ViewDraw *d = drawing(L, false);
     View *v = d->view;
-    SDL_Rect b = rectangle(L);
-    int step = game_play_integer(L, 5, 1, 32767);
+    SDL_Rect b = rectangle(L, 0);
+    int step = game_play_integer(L, 5, 1, INT32_MAX);
     uint32_t ink = rgb(L, 6);
-    // Bound the work by the visible canvas, preserving the requested grid alignment.
-    SDL_Rect area = {0, 0, v->size.width, v->game->top + v->size.height + v->game->bottom};
-    if (!SDL_GetRectIntersection(&b, &area, &area) ||
-        (d->clip_count && !SDL_GetRectIntersection(&v->clips[d->clip_count - 1], &area, &area)))
+    SDL_Rect area = clipped(d, b);
+    if (!area.w)
         return 0;
-    int left = area.x + (step - (area.x - b.x) % step) % step;
-    int top = area.y + (step - (area.y - b.y) % step) % step;
+    int64_t left = area.x + (step - ((int64_t)area.x - b.x) % step) % step;
+    int64_t top = area.y + (step - ((int64_t)area.y - b.y) % step) % step;
     color(v->renderer, ink);
     SDL_FPoint points[256];
     int count = 0;
-    for (int y = top; y < area.y + area.h; y += step)
-        for (int x = left; x < area.x + area.w; x += step) {
+    for (int64_t y = top; y < area.y + area.h; y += step)
+        for (int64_t x = left; x < area.x + area.w; x += step) {
             points[count++] = (SDL_FPoint){x, y};
             if (count == (int)SDL_arraysize(points)) {
                 if (!SDL_RenderPoints(v->renderer, points, count))
@@ -1374,10 +1409,16 @@ static int ui_grid(lua_State *L) {
 }
 
 static int ui_line(lua_State *L) {
-    SDL_Renderer *r = drawing(L, false)->view->renderer;
+    ViewDraw *d = drawing(L, false);
+    SDL_Renderer *r = d->view->renderer;
+    float x1 = coordinate(L, 1), y1 = coordinate(L, 2);
+    float x2 = coordinate(L, 3), y2 = coordinate(L, 4);
     color(r, rgb(L, 5));
-    return render_result(L, SDL_RenderLine(r, coordinate(L, 1), coordinate(L, 2), coordinate(L, 3),
-                                           coordinate(L, 4)));
+    SDL_Rect area = draw_area(d);
+    SDL_FRect clip = {area.x, area.y, area.w, area.h};
+    if (!SDL_GetRectAndLineIntersectionFloat(&clip, &x1, &y1, &x2, &y2))
+        return 0;
+    return render_result(L, SDL_RenderLine(r, x1, y1, x2, y2));
 }
 
 static int ui_point(lua_State *L) {
@@ -1386,31 +1427,44 @@ static int ui_point(lua_State *L) {
     return render_result(L, SDL_RenderPoint(r, coordinate(L, 1), coordinate(L, 2)));
 }
 
-// Emit eight symmetric points per step in bounded batches. Stay inside
-// the requested disk so a second ring one pixel wider can serve as a rim.
+// Visit the visible columns for the top and bottom arcs, then rows for
+// the sides. Give the diagonals to the first pass. Even a very large ring
+// costs at most one pass along each axis of the clip.
 static int ui_ring(lua_State *L) {
-    SDL_Renderer *r = drawing(L, false)->view->renderer;
-    int x = coordinate(L, 1), y = coordinate(L, 2);
-    int radius = game_play_integer(L, 3, 0, 32767);
+    ViewDraw *d = drawing(L, false);
+    SDL_Renderer *r = d->view->renderer;
+    int64_t x = coordinate(L, 1), y = coordinate(L, 2);
+    int64_t radius = game_play_integer(L, 3, 0, INT32_MAX);
     color(r, rgb(L, 4));
+    SDL_Rect area = draw_area(d);
     SDL_FPoint points[256];
     int count = 0;
-    for (int a = 0, b = radius; a <= b; ++a) {
-        while (a * a + b * b > radius * radius)
-            --b;
-        if (a > b)
-            break;
-        for (int i = -1; i <= 1; i += 2)
-            for (int j = -1; j <= 1; j += 2) {
-                if ((a || i > 0) && (b || j > 0))
-                    points[count++] = (SDL_FPoint){x + i * a, y + j * b};
-                if (a != b && (a || j > 0))
-                    points[count++] = (SDL_FPoint){x + i * b, y + j * a};
+    for (int side = 0; side < 2; ++side) {
+        int64_t center = side ? y : x, other = side ? x : y;
+        int start = side ? area.y : area.x, end = start + (side ? area.h : area.w);
+        int low = side ? area.x : area.y, high = low + (side ? area.w : area.h);
+        for (int64_t u = SDL_max(start, center - radius); u < end && u <= center + radius; ++u) {
+            int64_t a = u - center;
+            int64_t square = radius * radius - a * a;
+            if (square < a * a)
+                continue;
+            int64_t b = SDL_sqrt((double)square);
+            // Near a perfect square the double can round up to the next integer.
+            if (b * b > square)
+                --b;
+            if (side && b == llabs(a))
+                continue;
+            for (int sign = -1; sign <= 1; sign += 2) {
+                int64_t v = other + sign * b;
+                if (v < low || v >= high || (!b && sign > 0))
+                    continue;
+                points[count++] = side ? (SDL_FPoint){v, u} : (SDL_FPoint){u, v};
+                if (count == (int)SDL_arraysize(points)) {
+                    if (!SDL_RenderPoints(r, points, count))
+                        return render_result(L, false);
+                    count = 0;
+                }
             }
-        if (count > (int)SDL_arraysize(points) - 8) {
-            if (!SDL_RenderPoints(r, points, count))
-                return render_result(L, false);
-            count = 0;
         }
     }
     return render_result(L, !count || SDL_RenderPoints(r, points, count));
@@ -1478,14 +1532,21 @@ static int ui_minimap(lua_State *L) {
         return 0;
     SDL_FRect panel = {coordinate(L, 1), coordinate(L, 2), MAP_W + 2 * MAP_PAD,
                        MAP_H + 2 * MAP_PAD};
+    if (panel.x + panel.w <= 0 || panel.x >= v->size.width || panel.y + panel.h <= 0 ||
+        panel.y >= v->game->top + v->size.height + v->game->bottom)
+        return 0;
     Camera camera = v->camera;
     MapPlayers m = positions(v, s, &camera);
     return render_result(L, draw_minimap(v, &m, camera, d->stats, panel));
 }
 
 static Input target(lua_State *L, const View *v) {
-    return (Input){.x = coordinate(L, 1) + v->camera.left,
-                   .y = coordinate(L, 2) - v->game->top + v->camera.top};
+    // A placement or brush farther than a room outside both the canvas and
+    // the grid cannot touch either. Leave space for its pivot and footprint.
+    int64_t x = (int64_t)coordinate(L, 1) + v->camera.left;
+    int64_t y = (int64_t)coordinate(L, 2) - v->game->top + v->camera.top;
+    return (Input){.x = SDL_clamp(x, -ROOM_W, 2 * ROOM_W),
+                   .y = SDL_clamp(y, -v->game->top - ROOM_H, 2 * ROOM_H + v->game->bottom)};
 }
 
 static PropShape placement(lua_State *L, View *v, const Texture **mask) {
@@ -1537,18 +1598,17 @@ static int fx_paint(lua_State *L) {
 static int fx_tint(lua_State *L) {
     ViewDraw *d = drawing(L, true);
     View *v = d->view;
-    Input in = target(L, v);
-    int radius = game_play_integer(L, 3, 0, INT32_MAX);
+    int64_t cx = coordinate(L, 1), cy = (int64_t)coordinate(L, 2) - v->game->top;
+    int64_t radius = game_play_integer(L, 3, 0, INT32_MAX);
     uint32_t tint = rgb(L, 4);
     bool empty = boolean(L, 5);
-    int cx = in.x - v->camera.left, cy = in.y - v->camera.top;
     int left = cx > radius ? cx - radius : 0;
     int top = cy > radius ? cy - radius : 0;
     for (int w = top; w < v->size.height && w - cy <= radius; ++w)
         for (int u = left; u < v->size.width && u - cx <= radius; ++u) {
             int x = u + v->camera.left, y = w + v->camera.top;
             int64_t i = u - cx, j = w - cy;
-            if (i * i + j * j > (int64_t)radius * radius || !in_world(x, y))
+            if (i * i + j * j > radius * radius || !in_world(x, y))
                 continue;
             Pixel cell = sample(d->picture, x, y);
             if (cell.texel != LOADING_INK && (!empty || cell.material == AIR))

@@ -190,33 +190,24 @@ static void paged_views(void) {
 
 static void capacity(void) {
     Replica store = {0};
-    size_t size = REPLICA_BYTES - 6;
-    uint8_t *bytes = calloc(size, 1);
-    assert(bytes);
-    assert(binary_header(bytes, BINARY_BYTES, size - 5) == 5);
-    assert(binary_valid((MessageSpan){bytes, size}));
-    assert(replica_set(&store, NULL, SPAN("x"), (MessageSpan){bytes, size}) == REPLICA_CHANGED);
-    assert(store.size == REPLICA_BYTES);
-    assert(replica_set(&store, NULL, SPAN("y"), SPAN("\xf4")) == REPLICA_ERROR);
-    assert(replica_get(&store, SPAN("x")).size == size);
+    // Exercise the four-byte length boundary without allocating a 4 GiB record.
+    MessageSpan oversized = {(const uint8_t *)"x", REPLICA_BYTES - 5};
+    assert(replica_set(&store, NULL, SPAN("x"), oversized) == REPLICA_ERROR);
+    assert(!store.single && !store.pages && !store.size);
+    assert(replica_set(&store, NULL, SPAN("x"), SPAN("\xa1!")) == REPLICA_CHANGED);
 
     Replica peer = {0}, next = {0};
-    assert(replica_set(&peer, &store, SPAN("y"), SPAN("\xf4")) == REPLICA_ERROR);
-    assert(!peer.single && !peer.pages && !peer.size);
     assert(replica_copy(&peer, &store));
-    // Even a valid record can overflow the receiver's merged snapshot.
-    assert(!replica_read(&next, &peer, SPAN("\1\1\0\0\0y\xf4")));
-    assert(!next.single && !next.pages && peer.size == REPLICA_BYTES);
     // A sorted delta can add a topic before shrinking the old value.
+    uint8_t bytes[14];
     assert(replica_set(&store, NULL, SPAN("x"), SPAN("\xf4")) == REPLICA_CHANGED);
     assert(replica_set(&store, NULL, SPAN("a"), SPAN("\xf6")) == REPLICA_CHANGED);
-    size_t n = replica_write(&store, &peer, bytes, size);
+    size_t n = replica_write(&store, &peer, bytes, sizeof bytes);
     assert(n == 14 && replica_read(&next, &peer, (MessageSpan){bytes, n}));
     assert(replica_digest(&next) == replica_digest(&store));
     replica_close(&next);
     replica_close(&peer);
     replica_close(&store);
-    free(bytes);
 }
 
 int main(void) {

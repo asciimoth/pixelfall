@@ -63,6 +63,9 @@ static void presentation_only(void) {
     assert(game_load("tests/assets", GAME_HOST, &bare));
     assert(game_load("tests/assets", GAME_HOST, &window));
     assert(bare.render_world && !bare.frame_details && !bare.refresh_on_draw);
+    run(&window, "game.margins(1024, 2^30-1-384-1024)\n"
+                 "assert(not pcall(game.margins,1024,2^30-384-1024))");
+    assert(window.top == 1024 && window.top + window.bottom == INT32_MAX / 2 - VIEW_H);
     run(&window, "game.margins(20,28)\n"
                  "for _, k in ipairs{'render_world','frame_details','refresh_on_draw'} do\n"
                  "  assert(not pcall(function() game[k] = 1 end))\n"

@@ -3,8 +3,8 @@
 
 #include "messages.h"
 
-// One bounded view can carry every topic. Allocate storage only as values arrive.
-enum { REPLICA_BYTES = 24 * 1024 * 1024 };
+// Both checkpoints and initial views encode the snapshot length in four bytes.
+#define REPLICA_BYTES UINT32_MAX
 
 typedef struct ReplicaEntry ReplicaEntry;
 typedef struct ReplicaPage ReplicaPage;

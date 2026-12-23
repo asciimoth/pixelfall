@@ -62,6 +62,7 @@ typedef struct {
     uint32_t *wire_bytes; // Host only, keyed by stable ID.
     Snapshot *crop;
     uint8_t *raw, *compressed;
+    size_t raw_capacity; // Reused across views, grows with public state.
     unsigned outstanding[PLAYERS];
     unsigned request_views; // Client views remaining before the host has processed local requests.
     uint64_t limits[PLAYERS];

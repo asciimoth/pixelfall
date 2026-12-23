@@ -37,8 +37,10 @@ static int margins(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
     if (game->frozen)
         return luaL_error(L, "window margins are frozen");
-    int top = game_play_integer(L, 1, 0, VIEW_H);
-    int bottom = game_play_integer(L, 2, 0, VIEW_H);
+    // The initial SDL window is twice the logical height, including both bars.
+    int available = INT32_MAX / 2 - VIEW_H;
+    int top = game_play_integer(L, 1, 0, available);
+    int bottom = game_play_integer(L, 2, 0, available - top);
     game->top = top;
     game->bottom = bottom;
     return 0;

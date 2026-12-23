@@ -1104,8 +1104,7 @@ static void large_messages(Session *s) {
                  "if t=='3' then game.topic.round = nil end "
                  "if t=='5' then "
                  "game.topic.other = nil; "
-                 "game.topic.round = ('z'):rep(24*1024*1024-15); "
-                 "assert(not pcall(function() game.topic.other = false end)) end "
+                 "game.topic.round = ('z'):rep(33*1024*1024-15) end "
                  "if t=='7' then game.topic.round = false; game.broadcast('null',nil) end "
                  "if tonumber(t)<=2 then for i=1,2 do game.broadcast('b',t:rep(4089)) end end end");
     assert(game_start_world(host.game, ROOM_SEED));
@@ -1148,17 +1147,17 @@ static void large_messages(Session *s) {
     check_script(&peer, "assert(latest==nil and other==42 and history:sub(-3)=='/4,')");
 
     // The five-byte topic, record header and binary header use 15 bytes.
-    // The deletion would overflow a delta, so the peer needs a full snapshot.
+    // The deletion makes a full snapshot cheaper. Both ends must grow their buffers.
     for (int tick = 5; tick <= 8; ++tick) {
         assert(session_seal(s));
         net_broadcast(&host, s);
         if (tick == 6) {
             follow(&host, s, &peer);
-            assert(game_play_replica(peer.game)->size == REPLICA_BYTES);
-            check_script(&peer, "assert(other==nil and latest==('z'):rep(24*1024*1024-15))");
+            assert(game_play_replica(peer.game)->size == 33 * 1024 * 1024);
+            check_script(&peer, "assert(other==nil and latest==('z'):rep(33*1024*1024-15))");
             size_t size;
             uint8_t *checkpoint = session_checkpoint(s, &size);
-            assert(checkpoint && size > REPLICA_BYTES);
+            assert(checkpoint && size > 33 * 1024 * 1024);
             free(checkpoint);
         }
     }

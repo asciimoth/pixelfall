@@ -3,10 +3,10 @@
 #include "game_image.h"
 
 #include <errno.h>
+#include <lauxlib.h>
 #include <limits.h>
 #include <png.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 uint8_t game_image_index(uint32_t rgb) {
@@ -49,34 +49,50 @@ static void index_pixels(uint8_t *pixels, size_t count) {
     }
 }
 
-const char *game_image_read(Game *game, const char *path, int *width, int *height) {
+// Keep the scratch pixels rooted across Lua allocations, including finalizers
+// that load another image. The caller closes the file even on a Lua error.
+static int decode(lua_State *L) {
+    png_image *png = lua_touserdata(L, 1);
+    size_t count = (size_t)png->width * png->height;
+    uint8_t *pixels = lua_newuserdata(L, 4 * count);
+    png->format = PNG_FORMAT_RGBA;
+    if (!png_image_finish_read(png, NULL, pixels, 0, NULL))
+        return luaL_error(L, "invalid PNG");
+    index_pixels(pixels, count);
+    return 1;
+}
+
+const uint8_t *game_image_read(lua_State *L, const Game *game, int index, bool texture, int *width,
+                               int *height) {
+    size_t length;
+    luaL_checktype(L, index, LUA_TSTRING);
+    const char *path = lua_tolstring(L, index, &length);
+    luaL_argcheck(L, length && !memchr(path, 0, length), index, "expected a path without NUL");
+    lua_pushcfunction(L, decode);
     FILE *file = game_open_file(game->root, path);
     if (!file)
-        return strerror(errno);
+        luaL_error(L, "cannot load image '%s': %s", path, strerror(errno));
     png_image png = {.version = PNG_IMAGE_VERSION};
-    const char *error = "invalid PNG";
+    const char *error = NULL;
+    int status = 0;
     if (!png_image_begin_read_from_stdio(&png, file))
-        goto done;
-    if (!png.width || png.width > UINT16_MAX || !png.height || png.height > UINT16_MAX ||
-        png.height > TEXTURE_PIXELS / png.width) {
-        error = "invalid texture dimensions";
-        goto done;
+        error = "invalid PNG";
+    else if (!png.width || !png.height || png.height > INT_MAX / png.width ||
+             png.height > SIZE_MAX / 4 / png.width ||
+             (texture && (png.width > UINT16_MAX || png.height > UINT16_MAX ||
+                          png.height > TEXTURE_PIXELS / png.width)))
+        error = "invalid image dimensions";
+    else {
+        *width = png.width;
+        *height = png.height;
+        lua_pushlightuserdata(L, &png);
+        status = lua_pcall(L, 1, 1, 0);
     }
-    if (!game->image_buffer)
-        game->image_buffer = malloc(4 * TEXTURE_PIXELS);
-    if (!game->image_buffer) {
-        error = "cannot allocate PNG buffer";
-        goto done;
-    }
-    png.format = PNG_FORMAT_RGBA;
-    if (!png_image_finish_read(&png, NULL, game->image_buffer, 0, NULL))
-        goto done;
-    *width = png.width;
-    *height = png.height;
-    index_pixels(game->image_buffer, png.width * png.height);
-    error = NULL;
-done:
     png_image_free(&png);
     fclose(file);
-    return error;
+    if (error)
+        luaL_error(L, "cannot load image '%s': %s", path, error);
+    if (status)
+        lua_error(L);
+    return lua_touserdata(L, -1);
 }

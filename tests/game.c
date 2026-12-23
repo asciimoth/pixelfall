@@ -178,6 +178,21 @@ static void check_runtime(const char *dir, const char *path, const char *module)
     game_close(&host);
 }
 
+typedef struct {
+    lua_Alloc base;
+    void *context;
+    bool failed;
+} PngAllocator;
+
+static void *reject_png_scratch(void *context, void *ptr, size_t old, size_t size) {
+    PngAllocator *a = context;
+    if (!ptr && size >= 4 * TEXTURE_PIXELS) {
+        a->failed = true;
+        return NULL;
+    }
+    return a->base(a->context, ptr, old, size);
+}
+
 // Use a real RGBA image with both sides of the transparency threshold and
 // a color one step away from the nearest palette entry.
 static void check_textures(const char *dir, const char *path) {
@@ -195,6 +210,11 @@ static void check_textures(const char *dir, const char *path) {
     image.format = PNG_FORMAT_GRAY;
     uint8_t *pixels = calloc(image.width, image.height);
     assert(pixels && png_image_write_to_file(&image, large, 0, pixels, 0, NULL));
+    image.width = 65536;
+    image.height = 1;
+    char wide[256];
+    snprintf(wide, sizeof wide, "%s/wide.png", dir);
+    assert(png_image_write_to_file(&image, wide, 0, pixels, 0, NULL));
     free(pixels);
     assert(!symlink("../../demos/default/assets", link));
     write_file(path, "game.name = 'Test'\n"
@@ -209,7 +229,13 @@ static void check_textures(const char *dir, const char *path) {
                      "    assert(game.texture_request(7))\n"
                      "    return\n"
                      "  end\n"
-                     "  for _, file in ipairs({'', 'init.lua', 'large.png', 'missing.png',\n"
+                     "  local pixels, w, h = game.texture_read('large.png')\n"
+                     "  assert(w == 257 and h == 256 and #pixels == w * h)\n"
+                     "  local corner = game.texture_crop(pixels, w, h, 256, 255, 1, 1)\n"
+                     "  assert(corner:byte() == game.texture_index(0))\n"
+                     "  assert(not pcall(game.texture_load, 'a', 'large.png'))\n"
+                     "  assert(not pcall(game.image_load, 'large.png'))\n"
+                     "  for _, file in ipairs({'', 'init.lua', 'missing.png',\n"
                      "    'stamp.png\\0', 'link/fir.png',\n"
                      "    '../../demos/default/assets/fir.png'}) do\n"
                      "    assert(not pcall(game.texture_read, file))\n"
@@ -229,7 +255,19 @@ static void check_textures(const char *dir, const char *path) {
     Game host = {0}, client = {0};
     assert(game_load(dir, GAME_HOST, &host));
     assert(game_load(dir, GAME_CLIENT, &client));
-    assert(!texture_count(client.textures) && !client.image_buffer);
+    // An allocation failure while the decoder owns the file must allow a retry.
+    PngAllocator allocator = {0};
+    lua_State *L = client.lua;
+    allocator.base = lua_getallocf(L, &allocator.context);
+    lua_setallocf(L, reject_png_scratch, &allocator);
+    int status = luaL_dostring(L, "game.texture_read('wide.png')");
+    lua_setallocf(L, allocator.base, allocator.context);
+    assert(status && allocator.failed);
+    lua_pop(L, 1);
+    assert(!luaL_dostring(L, "local p,w,h = game.texture_read('wide.png'); "
+                             "assert(w==65536 and h==1 and #p==w)"));
+    assert(!luaL_dostring(host.lua, "assert(not pcall(game.image_load, 'wide.png'))"));
+    assert(!texture_count(client.textures));
     assert(texture_marked(&client.wanted, 7));
     assert(texture_count(host.textures) == 1 && texture_find(host.textures, "stamp") == 1);
     // Call outside the startup directory, as a later handler might.
@@ -263,11 +301,11 @@ static void check_textures(const char *dir, const char *path) {
     write_file(path, "game.name='Test'\n"
                      "game.texture_load('first', 'stamp.png')\n"
                      "game.texture_load('second', 'init.lua')");
-    assert(!game_load(dir, GAME_HOST, &host) && !host.textures && !host.image_buffer);
+    assert(!game_load(dir, GAME_HOST, &host) && !host.textures);
     write_file(path, "game.name='Test'\nassert(game.texture_load('first', 'stamp.png') == 1)");
     assert(game_load(dir, GAME_HOST, &host));
     game_close(&host);
-    assert(!unlink(asset) && !unlink(link) && !unlink(large));
+    assert(!unlink(asset) && !unlink(link) && !unlink(large) && !unlink(wide));
 }
 
 // Register after the world starts. The server uses the same scaled mask

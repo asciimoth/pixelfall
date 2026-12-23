@@ -672,10 +672,18 @@ function game.on_draw(f, ui)
     if frames < 3 then return end
     assert(not pcall(ui.pop_clip))
     assert(not pcall(ui.grid, 0, 0, 10, 10, 0, 0))
-    assert(not pcall(ui.grid, 0, 0, 10, 10, 32768, 0))
+    assert(not pcall(ui.grid, 0, 0, 10, 10, 2^31, 0))
+    local max = 2^31-1
+    ui.push_clip(80, 10, max, max)
+    ui.grid(-65536+90, 10, max, max, 65536, 0xff0000)
+    ui.ring(max, 40, max-100, 0x00ff00)
+    ui.rect(-65536, 60, 65647, 1, 0x0000ff)
+    ui.line(-2^31, 70, max, 70, 0xff0000)
+    ui.rect(-2^30, -2^30, max, max, 0xffffff, true)
+    ui.pop_clip()
     ui.push_clip(10, 10, 30, 30)
     ui.push_clip(15, 15, 40, 40)
-    ui.grid(-1, -1, 32767, 32767, 8, 0xff0000)
+    ui.grid(-65537, -65537, max, max, 8, 0xff0000)
     ui.pop_clip()
     ui.rect(0, 0, 50, 12, 0x00ff00)
     ui.push_clip(50, 50, 10, 10)
@@ -696,7 +704,10 @@ xdotool windowfocus "$window"
 wait_for_frame "$pid" "$window" build/overlay.png '
     p{30,30}.r == 1 && p{78,78}.r == 1 && p{32,32}.r == 0 && p{94,94}.r == 0 &&
     p{20,20}.g == 1 && p{18,20}.g == 0 && p{80,20}.g == 0 && p{100,100}.r == 0 &&
-    p{52,132}.b == 1 && p{54,132}.b == 0 && p{0,0}.r == 0'
+    p{52,132}.b == 1 && p{54,132}.b == 0 && p{0,0}.r == 0 &&
+    p{180,20}.r == 1 && p{200,80}.g == 1 && p{202,82}.g == 1 &&
+    p{220,120}.b == 1 && p{222,120}.b == 0 &&
+    p{160,140}.r == 1 && p{158,140}.r == 0 && p{160,100}.r == 0'
 xdotool key Escape
 wait "$pid"
 

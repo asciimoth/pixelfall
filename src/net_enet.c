@@ -28,15 +28,14 @@ enum Message {
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
 enum {
-    PROTOCOL = 46,
+    PROTOCOL = 47,
     ACK_HEADER = 3 + STREAM_CAMERA_BYTES,
     VIEW_WINDOW = 3,
     HELLO_HEADER = 20 + STREAM_CAMERA_BYTES,
     WINDOW_PREFIX = 10,
     GAME_HEADER = 7,
     ACK_COMPRESSION_MIN = 256,
-    FIRST_WINDOW_HEADER = WINDOW_PREFIX + STREAM_MANIFEST_BYTES,
-    WINDOW_BYTES = GAME_HEADER + MESSAGE_BACKLOG_BYTES + REPLICA_BYTES + STREAM_BYTES
+    WINDOW_FIXED_BYTES = GAME_HEADER + MESSAGE_BACKLOG_BYTES + STREAM_BYTES
 };
 enum { PING_INTERVAL_MS = 1000, PEER_TIMEOUT_MIN_MS = 20000 };
 _Static_assert(STREAM_BYTES >= (size_t)TEXTURE_BYTES, "reuse the stream scratch buffers");
@@ -66,6 +65,14 @@ static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *da
     }
     net->bytes += size;
     return true;
+}
+
+// Each reliable fragment consumes a sequence number. Keep a compressed
+// view inside ENet's receive window even when it starts mid-window.
+static size_t packet_capacity(size_t mtu) {
+    size_t payload = mtu - sizeof(ENetProtocolHeader) - sizeof(ENetProtocolSendFragment) -
+                     sizeof(enet_uint32); // CRC
+    return payload * (ENET_PEER_FREE_RELIABLE_WINDOWS - 1) * ENET_PEER_RELIABLE_WINDOW_SIZE;
 }
 
 bool net_open(Net *net, const char *address, uint16_t port, bool local) {
@@ -99,7 +106,7 @@ bool net_open(Net *net, const char *address, uint16_t port, bool local) {
     if (!net->host)
         goto fail;
     net->host->checksum = packet_crc;
-    net->host->maximumPacketSize = FIRST_WINDOW_HEADER + ZSTD_compressBound(WINDOW_BYTES);
+    net->host->maximumPacketSize = packet_capacity(net->host->mtu);
     net->host->maximumWaitingData = 4 * net->host->maximumPacketSize + TEXTURE_WINDOW_BYTES;
     if (join) {
         net->server = enet_host_connect(net->host, &endpoint, CHANNELS, PROTOCOL);
@@ -126,7 +133,8 @@ bool net_start(Net *net, Game *game, bool loss_test, NetScript script) {
     net->widths[0] = VIEW_W;
     bool join = net->server != NULL;
     net->textures = game->textures;
-    net->raw = malloc(WINDOW_BYTES);
+    net->raw = malloc(WINDOW_FIXED_BYTES);
+    net->raw_capacity = WINDOW_FIXED_BYTES;
     if (join)
         net->view = calloc(1, sizeof(StreamView));
     else {
@@ -487,18 +495,32 @@ static bool deliver_textures(Net *net, int slot, BatchCache *cache) {
     return true;
 }
 
+static bool reserve_window(Net *net, size_t size) {
+    if (size <= net->raw_capacity)
+        return true;
+    size_t capacity = size;
+    if (net->raw_capacity <= SIZE_MAX / 2 && size < 2 * net->raw_capacity)
+        capacity = 2 * net->raw_capacity;
+    uint8_t *raw = realloc(net->raw, capacity);
+    if (!raw)
+        return false;
+    net->raw = raw;
+    net->raw_capacity = capacity;
+    return true;
+}
+
 // A mass replacement can cost more than a full snapshot once deletions
-// are included. Fall back to a fresh baseline to keep one bounded frame.
+// are included. Send the snapshot if it is smaller.
 static size_t write_game(uint8_t *data, StreamSender *base, const ScriptState *state,
                          bool initial) {
     const MessageQueue *events = &base->messages;
     const Replica empty = {0};
     const Replica *current = state ? &state->replica : &empty;
     uint8_t *records = data + GAME_HEADER + events->size;
-    size_t size = replica_write(current, initial ? NULL : &base->replica, records, REPLICA_BYTES);
+    size_t size = replica_write(current, initial ? NULL : &base->replica, records, current->size);
     bool full = initial || size == SIZE_MAX;
     if (size == SIZE_MAX)
-        size = replica_write(current, NULL, records, REPLICA_BYTES);
+        size = replica_write(current, NULL, records, current->size);
     // A value can change back between views. Even an empty delta confirms
     // equality, so share the current pages and avoid comparing the bytes again.
     if (size == SIZE_MAX || !replica_copy(&base->replica, current))
@@ -565,6 +587,10 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     view = frontier_camera(s, view, base->camera);
     memcpy(base->widths, net->widths, sizeof base->widths);
     // Prefix the delta in scratch so game data shares its compression frame.
+    size_t topics = s->script_state ? s->script_state->replica.size : 0;
+    size_t fixed = GAME_HEADER + base->messages.size + STREAM_BYTES;
+    if (topics > SIZE_MAX - fixed || !reserve_window(net, fixed + topics))
+        return false;
     size_t game = write_game(net->raw, base, s->script_state, initial);
     if (game == SIZE_MAX)
         return false;
@@ -585,10 +611,13 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
         for (int id = PLACEMENT_FIRST; id <= PLACEMENT_LAST; ++id)
             texture_mark(&net->priority, manifest->placements[id].mask);
     }
-    size_t n = ZSTD_compress(net->compressed + header, ZSTD_compressBound(WINDOW_BYTES), net->raw,
-                             game + size, STREAM_COMPRESSION);
-    if (ZSTD_isError(n) ||
-        !send_packet(net, &net->host->peers[slot - 1], CONTROL, net->compressed, n + header))
+    ENetPeer *peer = &net->host->peers[slot - 1];
+    size_t capacity = packet_capacity(peer->mtu);
+    if (capacity > net->host->maximumPacketSize)
+        capacity = net->host->maximumPacketSize;
+    size_t n = ZSTD_compress(net->compressed + header, capacity - header, net->raw, game + size,
+                             STREAM_COMPRESSION);
+    if (ZSTD_isError(n) || !send_packet(net, peer, CONTROL, net->compressed, n + header))
         return false;
     base->messages.size = base->messages.count = 0;
     if (base->live.changed || base->prefetch.changed)
@@ -640,8 +669,14 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
             return false;
         header += used;
     }
-    size_t size = ZSTD_decompress(net->raw, WINDOW_BYTES, data + header, n - header);
-    if (ZSTD_isError(size))
+    // The sender writes one frame with a known size. Check the length against
+    // the wire fields before growing the buffer or applying any part of the view.
+    uint64_t expected = ZSTD_getFrameContentSize(data + header, n - header);
+    uint64_t maximum = game ? (uint64_t)REPLICA_BYTES + WINDOW_FIXED_BYTES : STREAM_BYTES;
+    if (expected > maximum || expected > SIZE_MAX || !reserve_window(net, expected))
+        return false;
+    size_t size = ZSTD_decompress(net->raw, expected, data + header, n - header);
+    if (ZSTD_isError(size) || size != expected)
         return false;
     GameUpdate update = {0};
     Replica staged = {0};

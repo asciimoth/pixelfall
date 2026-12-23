@@ -10,12 +10,12 @@ void skin_reset(SkinCache *cache) {
 TextureId skin_add(SkinCache *cache, const uint8_t *pixels, unsigned length) {
     if (!pixels || length < 64 || length > SKIN_PIXELS)
         return 0;
-    // Several fragments often use the same private art. Probe a small
-    // fixed number of slots to bound work even when the cache is full.
+    // Several fragments often use the same private art. Probe until the first
+    // empty slot or a full turn, including matches in a full cache.
     unsigned hash = length;
     for (unsigned i = 0; i < 8; ++i)
         hash = hash * 31 + pixels[i * length / 8];
-    for (unsigned i = 0; i < 8; ++i) {
+    for (unsigned i = 0; i < TEXTURE_DYNAMIC_COUNT; ++i) {
         unsigned slot = (hash + i) % TEXTURE_DYNAMIC_COUNT;
         if (!cache->length[slot]) {
             memcpy(cache->pixels[slot], pixels, length);

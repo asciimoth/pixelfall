@@ -10,6 +10,10 @@ their local window settings. Pixelfall keeps the LuaJIT state until the session
 ends. Callbacks share globals, loaded modules and captured local variables with
 the startup script.
 
+Game authors manage CPU time, memory and network use. Size your workloads for
+the machines running the game. A valid call can still run out of memory or take
+longer than one tick.
+
 Only run games you trust. Scripts have access to the LuaJIT standard libraries
 and [bundled Lua libraries](#bundled-lua-libraries). In startup scripts and the
 role, world and window callbacks, relative paths in `io.open` and `dofile` start
@@ -219,8 +223,10 @@ end
 ### Geometry and events
 
 Call `game.margins(top, bottom)` by the end of `game.on_world` on the host or
-`game.on_role` on a client. Each argument reserves 0 to 384 logical pixels
-(default 0) outside the world. It returns nothing. Late calls and invalid
+`game.on_role` on a client. Each argument reserves a nonnegative integer number
+of logical pixels (default 0) outside the world. The initial window height,
+`2 * (top + 384 + bottom)`, must fit a signed 32-bit integer. The window system
+may reject large windows. The function returns nothing. Late calls and invalid
 arguments raise errors.
 
 Events and draw frames use logical pixels from the upper left, with Y increasing
@@ -297,10 +303,10 @@ failures.
   this setting can bring up the system keyboard.
 - `game.window.text_area(x, y, width, height, cursor)` positions the input
   method near a field or the active line of a multiline editor. Supply logical
-  integer coordinates from −32,768 to 32,767, sizes from 1 to 32,767, and the
-  horizontal caret offset from the left edge in pixels from 0 through `width`.
-  Pixelfall converts to window coordinates and reapplies the area on resize.
-  Call `game.window.text_area()` to clear it.
+  coordinates and positive sizes as signed 32-bit integers. The horizontal caret
+  offset in pixels ranges from 0 through `width`. Pixelfall converts to window
+  coordinates and reapplies the area on resize. The converted area must also fit
+  signed 32-bit integers. Call `game.window.text_area()` to clear it.
 - `game.window.clear_composition()` asks SDL to cancel the current composition.
   Clear the field's temporary text when cancelling or changing focus.
 - `game.window.clipboard()` returns the system clipboard text as a UTF-8 string,
@@ -614,17 +620,18 @@ Try the [sketchpad](demos/drawing/init.lua) for local shapes and clipping, the
 [preview tools](demos/previews/init.lua) for effects on world pixels.
 
 Call these functions with dot syntax during the corresponding callback. Unless
-specified, coordinates are integers from −32,768 to 32,767, sizes from 0 to
-32,767 and colors from 0 to `0xffffff` in RGB order. Functions return nothing
-unless specified. Invalid arguments and calls outside the corresponding drawing
-phase raise errors. A saved function cannot access an expired frame.
+specified, coordinates and nonnegative sizes are signed 32-bit integers. Colors
+range from 0 to `0xffffff` in RGB order. Functions return nothing unless
+specified. Invalid arguments and calls outside the corresponding drawing phase
+raise errors. A saved function cannot access an expired frame.
 
 - `ui.rect(x, y, width, height, color [, outline])` fills a rectangle. Set
   `outline` to true for just its border.
 - `ui.line(x1, y1, x2, y2, color)` and `ui.point(x, y, color)` draw a line or
   pixel. `ui.text(x, y, text, color)` uses SDL's 8 × 8 debug font. Text must be
   a string without embedded NUL. Use `ui.label(x, y, layout, color)` for
-  [Unicode text](#unicode-text-and-fields).
+  [Unicode text](#unicode-text-and-fields). Both `ui.label` and `ui.highlight`
+  use layout coordinates from −2,097,152 to 2,097,151.
 - `ui.highlight(x, y, layout, first, last, color [, underline])` fills the
   selection behind a label. Call it before `ui.label` with the same origin and
   layout. For a one-pixel underline, pass `true` and call it after the label.
@@ -633,11 +640,11 @@ phase raise errors. A saved function cannot access an expired frame.
   layout caches its latest fill and underline separately.
 - `ui.ring(x, y, radius, color)` draws a one-pixel circular outline centered at
   `x, y` in native batches. The integer radius ranges from 0 (one point) through
-  32,767. The current clip applies.
+  2,147,483,647. The current clip applies.
 - `ui.grid(x, y, width, height, spacing, color)` draws a grid of single pixels
   in native batches. Dots start at `x, y` and repeat every `spacing` pixels to
   the right and down, excluding the right and bottom edges. Integer spacing
-  ranges from 1 to 32,767. Clipping preserves the grid alignment.
+  ranges from 1 to 2,147,483,647. Clipping preserves the grid alignment.
 - `ui.push_clip(x, y, width, height)` intersects the current clip with the
   rectangle for subsequent drawing. `ui.pop_clip()` restores the previous clip.
   Each frame starts unclipped. Pushing beyond 32 nested clips or popping an
@@ -1046,7 +1053,8 @@ files, generated images, placements and map exports.
   [paint color](#byte-arrays-and-indexed-textures). Each dimension is 1 to
   65,535 and the image holds up to 65,536 pixels.
 - `game.image_load(path [, name [, shared]])` creates a handle from a PNG with
-  the same path and decoding rules as `game.texture_read`.
+  the same path and decoding rules as `game.texture_read`. The dimensions must
+  fit `game.image`.
 - `game.publish(name, handle)` assigns a free name to a live anonymous image or
   prop. It returns nothing. Release the name with `game.unpublish` before
   assigning a new one.
@@ -1377,12 +1385,16 @@ affect other readers or the public store. Use `game.topic[name]` for an
 independent copy. Each reader keeps its latest encoded record and decoded value
 alive until it refreshes or Lua collects the reader.
 
-A topic can use the available space in the **24 MiB** public store. Count five
-header bytes per topic plus the name and encoded value. This store fits in the
-network buffer for a single view. A [session checkpoint](#script-state)
-allocates space for the world and private state in addition to the public store.
-Invalid names, unsupported values, excess size, client writes, writes from
-finalizers during a pending read and access in the wrong phase raise Lua errors.
+The public store grows with your data. Its snapshot length must fit an unsigned
+32-bit integer. Count five header bytes per topic plus the name and encoded
+value. Invalid names, unsupported values, excess size, client writes, writes
+from finalizers during a pending read and access in the wrong phase raise Lua
+errors.
+
+In multiplayer, each compressed view must fit one reliable ENet packet. Allow
+space for the world and messages as well as the topics. A large snapshot can fit
+in memory but fail to compress enough for delivery, disconnecting the viewer.
+Check the first view with all topics present when testing large games.
 
 Later host callbacks in the same tick see pending writes immediately. The host
 commits all topics together after a successful tick. Each client gets every
@@ -2121,9 +2133,11 @@ These functions work locally on either role. They use the same
 - `game.texture_read(path)` returns `pixels, width, height` without changing the
   catalog. Pass a nonempty relative path to a regular PNG file inside the game
   directory, for example `"assets/fir.png"`. Absolute paths, NUL bytes, empty
-  components, `..` and symbolic links are rejected. Invalid paths, read
-  failures, invalid PNG files and images exceeding the `game.image` dimensions
-  raise Lua errors.
+  components, `..` and symbolic links are rejected. The result uses
+  [byte grid dimensions](#byte-arrays-and-indexed-textures). You can crop or
+  resize a large PNG before registering an image. Allow four bytes per pixel for
+  temporary RGBA storage in Lua. Invalid paths, read failures, invalid PNG files
+  and allocation failures raise Lua errors.
 - `game.texture_index(rgb [, alpha])` maps an integer `0xRRGGBB` and optional
   integer alpha from 0 to 255 (default 255) to one palette byte as a number. PNG
   decoding uses the same rule. Alpha below 128 maps to transparent zero.
@@ -2141,7 +2155,7 @@ binding. IDs have no gameplay meaning.
 
 - `game.texture_add(name, pixels, width, height)` copies indexed pixels.
 - `game.texture_load(name, path)` loads a PNG directly from native memory using
-  the same rules as `game.texture_read`.
+  the same rules as `game.texture_read`. The dimensions must fit the catalog.
 - `game.texture_remove(key)` removes a startup image by name or ID and clears
   its role bindings. It returns false if absent and true on removal. A name can
   be reused. A retired ID stays reserved for this session. Removal fails if a

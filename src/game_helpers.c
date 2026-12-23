@@ -390,17 +390,6 @@ static TextureId lookup(lua_State *L, const TextureCatalog *catalog) {
     return integer(L, 1, 1, UINT16_MAX);
 }
 
-static Size read_png(lua_State *L, Game *game, int index) {
-    size_t length;
-    const char *path = (const char *)bytes(L, index, &length);
-    luaL_argcheck(L, length && !memchr(path, 0, length), index, "expected a path without NUL");
-    Size size;
-    const char *error = game_image_read(game, path, &size.width, &size.height);
-    if (error)
-        luaL_error(L, "cannot load texture '%s': %s", path, error);
-    return size;
-}
-
 static int push_image(lua_State *L, const uint8_t *pixels, Size size) {
     push_bytes(L, pixels, size.width * size.height);
     lua_pushinteger(L, size.width);
@@ -443,8 +432,9 @@ static int texture_rows(lua_State *L) {
 
 static int read_texture(lua_State *L) {
     Game *game = current_game(L);
-    Size size = read_png(L, game, 1);
-    return push_image(L, game->image_buffer, size);
+    Size size;
+    const uint8_t *pixels = game_image_read(L, game, 1, false, &size.width, &size.height);
+    return push_image(L, pixels, size);
 }
 
 static int add_image(lua_State *L, bool from_file) {
@@ -464,8 +454,7 @@ static int add_image(lua_State *L, bool from_file) {
     Size size;
     const uint8_t *pixels;
     if (from_file) {
-        size = read_png(L, game, 2);
-        pixels = game->image_buffer;
+        pixels = game_image_read(L, game, 2, true, &size.width, &size.height);
     } else {
         size = dimensions(L, 3);
         luaL_argcheck(L,
