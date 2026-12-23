@@ -307,24 +307,28 @@ static yyjson_mut_val *encode(lua_State *L, Encoder *e, int index, int depth) {
     return NULL;
 }
 
-MessageSpan game_data_encode(lua_State *L, int index, size_t limit) {
+MessageSpan game_data_encode_into(lua_State *L, int index, size_t limit, GameDataBuffer *scratch) {
     luaL_checkany(L, index);
     lua_pushnil(L);
-    uint8_t local[256];
     Encoder e = {.remaining = limit,
                  .limit = limit,
                  .buffer = lua_gettop(L),
-                 .bytes = local,
-                 .capacity = sizeof local};
+                 .bytes = scratch->bytes,
+                 .capacity = sizeof scratch->bytes};
     encode(L, &e, index, 0);
-    // Small results need to outlive the stack buffer. Larger ones are already
-    // rooted in userdata, so peer sends and replica writes can copy them directly.
-    if (e.bytes == local) {
-        lua_pushlstring(L, (const char *)local, e.size);
-        lua_replace(L, e.buffer);
-        return (MessageSpan){(const uint8_t *)lua_tostring(L, -1), e.size};
-    }
     return (MessageSpan){e.bytes, e.size};
+}
+
+MessageSpan game_data_encode(lua_State *L, int index, size_t limit) {
+    GameDataBuffer scratch;
+    MessageSpan encoded = game_data_encode_into(L, index, limit, &scratch);
+    // A returned message must outlive scratch. Large results are already rooted.
+    if (encoded.data == scratch.bytes) {
+        lua_pushlstring(L, (const char *)encoded.data, encoded.size);
+        lua_replace(L, -2);
+        encoded.data = (const uint8_t *)lua_tostring(L, -1);
+    }
+    return encoded;
 }
 
 static int cbor_encode(lua_State *L) {

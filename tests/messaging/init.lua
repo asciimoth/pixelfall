@@ -2,7 +2,9 @@ game.name = "Messaging tests"
 
 assert(not pcall(game.send_host, "hello", ""))
 assert(not pcall(game.send_map, "hello", ""))
-assert(not pcall(game.replica, "round"))
+assert(not pcall(function() return game.topic.round end))
+assert(not pcall(function() game.topic.round = 1 end))
+assert(not pcall(function() game.topic = {} end))
 
 history = ""
 function game.on_role(role)
@@ -11,8 +13,8 @@ function game.on_role(role)
             assert(not pcall(game.send_client, 1, "test", ""))
             assert(not pcall(game.send_map, "test", ""))
             assert(not pcall(game.broadcast, "test", ""))
-            assert(not pcall(game.replica, "round", "edit"))
-            initial = game.replica("round")
+            assert(not pcall(function() game.topic.round = "edit" end))
+            initial = game.topic.round
             game.send_host("ask", "x\0" .. game.lobby().slot)
             game.send_host("empty", {flag=false})
         end
@@ -24,7 +26,7 @@ function game.on_role(role)
         assert(not pcall(game.on_message, "reply", error))
 
         game.on_message("null", function(value)
-            assert(value == game.null and game.replica("round") == false)
+            assert(value == game.null and game.topic.round == false)
             received_null = true
         end)
 
@@ -38,8 +40,8 @@ function game.on_role(role)
         end
 
         function game.on_view(tick)
-            latest = game.replica("round")
-            other = game.replica("other")
+            latest = game.topic.round
+            other = game.topic.other
             history = history .. "/" .. tick .. ","
         end
         return
@@ -54,14 +56,14 @@ function game.on_role(role)
         assert(not pcall(game.broadcast, "", ""))
         assert(not pcall(game.broadcast, "t", error))
         assert(not pcall(game.send_map, "t", ("a"):rep(4097)))
-        assert(not pcall(game.replica, ("a"):rep(64), true))
-        assert(not pcall(game.replica, "", 1))
-        assert(not pcall(game.replica, "a\0b", 1))
-        assert(not pcall(game.replica))
+        for _, key in ipairs({("a"):rep(64), "", "a\0b", 1, false, {}}) do
+            assert(not pcall(function() game.topic[key] = true end))
+            assert(not pcall(function() return game.topic[key] end))
+        end
         assert(not pcall(game.on_message, "late", error))
-        assert(game.replica("round") == nil)
-        game.replica("round", "round\0one")
-        assert(game.replica("round") == "round\0one")
+        assert(game.topic.round == nil)
+        game.topic.round = "round\0one"
+        assert(game.topic.round == "round\0one")
         game.send_map("echo", "a\0b")
         assert(game.chunk_request(960, 64))
     end
@@ -101,7 +103,7 @@ function game.on_role(role)
         if tick == "2" then
             game.send_map("idle", "")
         elseif tick == "5" then
-            game.replica("round", nil)
+            game.topic.round = nil
         end
         game.broadcast("t", {tick=tick, confirmed=true, marker=game.null})
     end

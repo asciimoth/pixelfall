@@ -293,25 +293,15 @@ static int send_map(lua_State *L) {
     return 0;
 }
 
-static int read_topic(lua_State *L) {
-    const Replica *store = lua_touserdata(L, 2);
-    MessageSpan value = replica_get(store, game_messages_topic(L, 1));
-    if (value.size)
-        game_data_decode(L, value);
-    else
-        lua_pushnil(L);
-    return 1;
-}
-
 typedef struct {
     Game *game;
     MessageSpan topic; // The closure also holds the Lua topic string.
     ReplicaEntry *entry;
     bool initialized;
-} ReplicaReader;
+} TopicReader;
 
 static int release_reader(lua_State *L) {
-    ReplicaReader *reader = luaL_checkudata(L, 1, "pixelfall.replica_reader");
+    TopicReader *reader = luaL_checkudata(L, 1, "pixelfall.topic_reader");
     replica_hold(&reader->entry, NULL);
     reader->initialized = false;
     return 0;
@@ -319,13 +309,13 @@ static int release_reader(lua_State *L) {
 
 // Only local readers opt into sharing a decoded table across frames. Holding
 // the previous entry prevents address reuse from looking like a cache hit.
-static int read_replica(lua_State *L) {
-    ReplicaReader *reader = lua_touserdata(L, lua_upvalueindex(1));
+static int read_cached_topic(lua_State *L) {
+    TopicReader *reader = lua_touserdata(L, lua_upvalueindex(1));
     Game *game = reader->game;
     if (!game->local && !game->draw)
         return luaL_error(L, "expected an input or drawing callback");
     if (lua_gettop(L))
-        return luaL_error(L, "replica reader takes no arguments");
+        return luaL_error(L, "topic reader takes no arguments");
     ReplicaEntry *entry = replica_lookup(&game->play->state.replica, reader->topic);
     bool changed = !reader->initialized || reader->entry != entry;
     if (changed) {
@@ -342,60 +332,97 @@ static int read_replica(lua_State *L) {
     return 2;
 }
 
-static int replica_reader(lua_State *L) {
+static int topic_reader(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
     if (lua_gettop(L) != 1)
-        return luaL_error(L, "expected one replica topic");
+        return luaL_error(L, "expected one topic");
     MessageSpan topic = game_messages_topic(L, 1);
-    ReplicaReader *reader = lua_newuserdata(L, sizeof *reader);
-    *reader = (ReplicaReader){.game = game, .topic = topic};
-    if (luaL_newmetatable(L, "pixelfall.replica_reader")) {
+    TopicReader *reader = lua_newuserdata(L, sizeof *reader);
+    *reader = (TopicReader){.game = game, .topic = topic};
+    if (luaL_newmetatable(L, "pixelfall.topic_reader")) {
         lua_pushcfunction(L, release_reader);
         lua_setfield(L, -2, "__gc");
     }
     lua_setmetatable(L, -2);
     lua_pushvalue(L, 1);
     lua_pushnil(L);
-    lua_pushcclosure(L, read_replica, 3);
+    lua_pushcclosure(L, read_cached_topic, 3);
     return 1;
 }
 
-static int replica(lua_State *L) {
+static int decode_pending(lua_State *L) {
+    game_data_decode(L, replica_value(lua_touserdata(L, 1)));
+    return 1;
+}
+
+static int read_topic(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
     GamePlay *a = game->play;
     bool live = a->context || a->damage_world;
-    if (lua_gettop(L) == 1) {
-        if (!live && !game->local && !game->draw)
-            return luaL_error(L, "expected a gameplay, input or drawing callback");
-        if (!live || !a->replicating) {
-            lua_pushlightuserdata(L, &a->state.replica);
-            return read_topic(L);
-        }
-        // A finalizer can run while decoding a table. Keep the borrowed
-        // pending entry alive, including across nested reads and Lua errors.
-        lua_pushcfunction(L, read_topic);
-        lua_insert(L, 1);
-        lua_pushlightuserdata(L, &a->pending_replica);
-        bool previous = a->decoding;
-        a->decoding = true;
-        int status = lua_pcall(L, 2, 1, 0);
-        a->decoding = previous;
-        return status ? lua_error(L) : 1;
+    if (!live && !game->local && !game->draw)
+        return luaL_error(L, "expected a gameplay, input or drawing callback");
+    // Validate here so errors point to the indexing expression in the script.
+    MessageSpan topic = game_messages_topic(L, 2);
+    bool pending = live && a->replicating;
+    const Replica *store = pending ? &a->pending_replica : &a->state.replica;
+    ReplicaEntry *entry = replica_lookup(store, topic);
+    if (!entry) {
+        lua_pushnil(L);
+        return 1;
     }
-    if (!live || game->role != GAME_HOST || lua_gettop(L) != 2)
-        return luaL_error(L, "expected a host replica topic and value");
+    if (!pending) {
+        game_data_decode(L, replica_value(entry));
+        return 1;
+    }
+
+    // Finalizers can run during decoding. Protect the borrowed pending entry
+    // from replacement and restore the guard on nested reads and Lua errors.
+    lua_pushvalue(L, lua_upvalueindex(2));
+    lua_pushlightuserdata(L, entry);
+    bool previous = a->decoding;
+    a->decoding = true;
+    int status = lua_pcall(L, 1, 1, 0);
+    a->decoding = previous;
+    return status ? lua_error(L) : 1;
+}
+
+static int write_topic(lua_State *L) {
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    GamePlay *a = game->play;
+    if (game->role != GAME_HOST || (!a->context && !a->damage_world))
+        return luaL_error(L, "expected a host gameplay or damage callback");
     if (a->decoding)
-        return luaL_error(L, "cannot write while decoding a replica");
-    MessageSpan topic = game_messages_topic(L, 1);
+        return luaL_error(L, "cannot write while decoding a topic");
+    MessageSpan topic = game_messages_topic(L, 2);
     MessageSpan value = {0};
-    if (!lua_isnil(L, 2))
-        value = game_data_encode(L, 2, REPLICA_BYTES);
-    if (!a->replicating && !replica_copy(&a->pending_replica, &a->state.replica))
-        return luaL_error(L, "cannot stage replica");
-    if (!replica_set(&a->pending_replica, topic, value))
-        return luaL_error(L, "replica too large or out of memory");
-    a->replicating = true;
+    GameDataBuffer scratch;
+    if (!lua_isnil(L, 3))
+        value = game_data_encode_into(L, 3, REPLICA_BYTES, &scratch);
+    const Replica *base = a->replicating ? NULL : &a->state.replica;
+    ReplicaChange change = replica_set(&a->pending_replica, base, topic, value);
+    if (change == REPLICA_ERROR)
+        return luaL_error(L, "public topic store exceeds 24 MiB or is out of memory");
+    if (change == REPLICA_CHANGED)
+        a->replicating = true;
     return 0;
+}
+
+static void register_topics(lua_State *L, Game *game) {
+    // A userdata has no raw fields that could shadow a topic or bypass writes.
+    lua_newuserdata(L, 0);
+    lua_newtable(L);
+    lua_pushboolean(L, 0);
+    lua_setfield(L, -2, "__metatable");
+    // Bind the protected decoder once so pending reads need no new closure.
+    lua_pushlightuserdata(L, game);
+    lua_pushcfunction(L, decode_pending);
+    lua_pushcclosure(L, read_topic, 2);
+    lua_setfield(L, -2, "__index");
+    lua_pushlightuserdata(L, game);
+    lua_pushcclosure(L, write_topic, 1);
+    lua_setfield(L, -2, "__newindex");
+    lua_setmetatable(L, -2);
+    lua_setfield(L, -2, "topic");
 }
 
 static int material(lua_State *L) {
@@ -887,8 +914,7 @@ void game_play_register(lua_State *L, Game *game) {
                                          {"send_client", send_client},
                                          {"broadcast", broadcast},
                                          {"send_map", send_map},
-                                         {"replica", replica},
-                                         {"replica_reader", replica_reader},
+                                         {"topic_reader", topic_reader},
                                          {"spawn_material", material},
                                          {"cut", cut},
                                          {"apply_force", force},
@@ -905,6 +931,7 @@ void game_play_register(lua_State *L, Game *game) {
     game->play->handlers = LUA_REFNIL;
     lua_pushlightuserdata(L, game);
     luaL_setfuncs(L, functions, 1);
+    register_topics(L, game);
     game->play->rules = game_damage_register(L, game);
     game_play_queries(L, game);
 }

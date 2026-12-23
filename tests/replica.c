@@ -11,13 +11,16 @@ static void deltas(void) {
     Replica base = {0}, current = {0}, peer = {0};
     MessageSpan a = SPAN("a"), b = SPAN("b"), c = SPAN("c"), d = SPAN("d");
     MessageSpan one = SPAN("\x01"), two = SPAN("\x02"), empty = SPAN("\x40");
-    assert(replica_set(&base, d, empty));
-    assert(replica_set(&base, b, two));
-    assert(replica_set(&base, a, one));
-    assert(replica_copy(&current, &base));
-    assert(replica_set(&current, b, one));
-    assert(replica_set(&current, a, (MessageSpan){0}));
-    assert(replica_set(&current, c, two));
+    assert(replica_set(&base, NULL, d, empty) == REPLICA_CHANGED);
+    assert(replica_set(&base, NULL, b, two) == REPLICA_CHANGED);
+    assert(replica_set(&base, NULL, a, one) == REPLICA_CHANGED);
+    assert(replica_set(&current, &base, b, two) == REPLICA_UNCHANGED);
+    assert(replica_set(&current, &base, c, (MessageSpan){0}) == REPLICA_UNCHANGED);
+    assert(!current.items && !current.count && !current.size);
+    assert(replica_set(&current, &base, b, one) == REPLICA_CHANGED);
+    assert(replica_set(&current, NULL, b, one) == REPLICA_UNCHANGED);
+    assert(replica_set(&current, NULL, a, (MessageSpan){0}) == REPLICA_CHANGED);
+    assert(replica_set(&current, NULL, c, two) == REPLICA_CHANGED);
     assert(!messages_compare(replica_get(&base, a), one));
     assert(!replica_get(&current, a).size);
     assert(!messages_compare(replica_get(&base, b), two));
@@ -50,6 +53,56 @@ static void deltas(void) {
     replica_close(&peer);
 }
 
+// A peer can skip multiple ticks. One entry is shared, one changed back
+// to its original bytes, and one was deleted at the end of the index.
+static void skipped_views(void) {
+    Replica base = {0}, current = {0}, peer = {0};
+    MessageSpan a = SPAN("a"), b = SPAN("b"), c = SPAN("c"), d = SPAN("d");
+    MessageSpan one = SPAN("\x01"), two = SPAN("\x02");
+    assert(replica_set(&base, NULL, b, one) == REPLICA_CHANGED);
+    assert(replica_set(&base, NULL, c, one) == REPLICA_CHANGED);
+    assert(replica_set(&base, NULL, d, one) == REPLICA_CHANGED);
+    assert(replica_set(&current, &base, a, two) == REPLICA_CHANGED);
+    assert(replica_set(&current, NULL, c, two) == REPLICA_CHANGED);
+    assert(replica_set(&current, NULL, c, one) == REPLICA_CHANGED);
+    assert(replica_set(&current, NULL, d, (MessageSpan){0}) == REPLICA_CHANGED);
+    assert(replica_lookup(&current, b) == replica_lookup(&base, b));
+    assert(replica_lookup(&current, c) != replica_lookup(&base, c));
+
+    MessageSpan expected = SPAN("\1\1\0\0\0a\2\1\0\0\0\0d");
+    uint8_t bytes[32];
+    size_t n = replica_write(&current, &base, bytes, sizeof bytes);
+    assert(n == expected.size && !memcmp(bytes, expected.data, n));
+    assert(replica_read(&peer, &base, (MessageSpan){bytes, n}));
+    assert(replica_digest(&peer) == replica_digest(&current));
+    replica_close(&peer);
+    replica_close(&current);
+    replica_close(&base);
+}
+
+// Refresh a peer's baseline as insertions and deletions shift shared entries.
+static void refresh(void) {
+    Replica host = {0}, peer = {0};
+    MessageSpan a = SPAN("a"), b = SPAN("b"), c = SPAN("c");
+    MessageSpan one = SPAN("\x01"), two = SPAN("\x02");
+    assert(replica_set(&host, NULL, a, one) == REPLICA_CHANGED);
+    assert(replica_set(&host, NULL, c, one) == REPLICA_CHANGED);
+    assert(replica_copy(&peer, &host));
+    assert(replica_set(&host, NULL, b, two) == REPLICA_CHANGED);
+    assert(replica_copy(&peer, &host));
+    assert(replica_digest(&peer) == replica_digest(&host));
+    assert(replica_set(&host, NULL, c, two) == REPLICA_CHANGED);
+    assert(replica_copy(&peer, &host));
+    assert(replica_set(&host, NULL, a, (MessageSpan){0}) == REPLICA_CHANGED);
+    assert(replica_copy(&peer, &host));
+    replica_close(&host);
+    assert(peer.count == 2 && !replica_get(&peer, a).size);
+    assert(!messages_compare(replica_get(&peer, b), two));
+    assert(!messages_compare(replica_get(&peer, c), two));
+    assert(replica_copy(&peer, &host) && !peer.count && !peer.size);
+    replica_close(&peer);
+}
+
 static void capacity(void) {
     Replica store = {0};
     size_t size = REPLICA_BYTES - 6;
@@ -59,19 +112,21 @@ static void capacity(void) {
     for (int i = 0; i < 4; ++i)
         bytes[4 - i] = (size - 5) >> (8 * i);
     assert(cbor_valid((MessageSpan){bytes, size}));
-    assert(replica_set(&store, SPAN("x"), (MessageSpan){bytes, size}));
+    assert(replica_set(&store, NULL, SPAN("x"), (MessageSpan){bytes, size}) == REPLICA_CHANGED);
     assert(store.size == REPLICA_BYTES);
-    assert(!replica_set(&store, SPAN("y"), SPAN("\xf4")));
+    assert(replica_set(&store, NULL, SPAN("y"), SPAN("\xf4")) == REPLICA_ERROR);
     assert(replica_get(&store, SPAN("x")).size == size);
 
     Replica peer = {0}, next = {0};
+    assert(replica_set(&peer, &store, SPAN("y"), SPAN("\xf4")) == REPLICA_ERROR);
+    assert(!peer.items && !peer.size);
     assert(replica_copy(&peer, &store));
     // Even a valid record can overflow the receiver's merged snapshot.
     assert(!replica_read(&next, &peer, SPAN("\1\1\0\0\0y\xf4")));
     assert(!next.items && peer.size == REPLICA_BYTES);
     // A sorted delta can add a topic before shrinking the old value.
-    assert(replica_set(&store, SPAN("x"), SPAN("\xf4")));
-    assert(replica_set(&store, SPAN("a"), SPAN("\xf6")));
+    assert(replica_set(&store, NULL, SPAN("x"), SPAN("\xf4")) == REPLICA_CHANGED);
+    assert(replica_set(&store, NULL, SPAN("a"), SPAN("\xf6")) == REPLICA_CHANGED);
     size_t n = replica_write(&store, &peer, bytes, size);
     assert(n == 14 && replica_read(&next, &peer, (MessageSpan){bytes, n}));
     assert(replica_digest(&next) == replica_digest(&store));
@@ -96,6 +151,8 @@ static void wire_values(void) {
 
 int main(void) {
     deltas();
+    skipped_views();
+    refresh();
     capacity();
     wire_values();
 }

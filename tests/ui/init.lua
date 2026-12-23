@@ -77,7 +77,7 @@ function game.on_sample(s)
 end
 
 function game.on_tick(tick)
-  game.replica("clock", {tick=tonumber(tick)})
+  game.topic.clock = {tick=tonumber(tick)}
   for _, p in ipairs(game.players()) do
     if not p.x and p.input then
       game.place_player(p.slot, 317, 571)
@@ -87,7 +87,7 @@ function game.on_tick(tick)
 end
 
 function game.on_preview(f, fx)
-  local clock = game.replica("clock")
+  local clock = game.topic.clock
   if f.tick > 0 then
     assert(clock.tick == f.tick)
     clock.tick = -1
@@ -103,8 +103,8 @@ function game.on_draw(f, ui)
   assert(type(f.time_ms) == "number" and type(f.focused) == "boolean")
   if f.connecting then return end
   -- Preview and draw share the frame, but each read gets a fresh value.
-  if f.tick > 0 then assert(game.replica("clock").tick == f.tick) end
-  assert(not pcall(game.replica, "clock", nil))
+  if f.tick > 0 then assert(game.topic.clock.tick == f.tick) end
+  assert(not pcall(function() game.topic.clock = nil end))
   assert(f.top == 0 and f.bottom == 0 and f.slot == 1)
   assert(not pcall(f.preview, 10, 10, 1))
   assert(ui.size(64) == nil and not pcall(f.preview_size, 64))

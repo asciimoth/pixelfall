@@ -43,10 +43,10 @@ function game.on_role(role)
 
     function game.on_tick()
         if #received == 0 then return end
-        local history = game.replica(transcript) or {}
+        local history = game.topic[transcript] or {}
         for _, line in ipairs(received) do history[#history + 1] = line end
         while #history > max_history do table.remove(history, 1) end
-        game.replica(transcript, history)
+        game.topic[transcript] = history
         received = {}
     end
 end
@@ -142,7 +142,7 @@ function game.on_event(e)
 end
 
 -- Reuse the decoded transcript and positioned rows until data or geometry changes.
-local read_history = game.replica_reader(transcript)
+local read_history = game.topic_reader(transcript)
 local cached, rows = {}, {}
 local wrap, panel_bottom, viewer
 local function arrange(history, slot, width, bottom)

@@ -148,8 +148,8 @@ static void checkpoint(void) {
     assert(session_seal(s));
     uint8_t *data = session_checkpoint(s, &size);
     assert(data && size);
-    Session *peer = start(
-        &restored, "function game.on_tick() assert(game.replica('round')=='round\\0one') end");
+    Session *peer =
+        start(&restored, "function game.on_tick() assert(game.topic.round=='round\\0one') end");
     assert(session_join(peer, data, size) && session_seal(peer));
     check(&restored, "assert(history=='', history)");
     close_game(peer, &restored);
@@ -235,24 +235,38 @@ static void only_handler(void) {
     close_game(s, &game);
 }
 
+static void topic_fields(void) {
+    Game game = {0};
+    Session *s = start(&game, "dofile('tests/messaging/topics.lua')");
+    assert(session_seal(s));
+    const Replica *store = &s->script_state->replica;
+    assert(store->count == 3);
+
+    // Reordering fields and deleting a missing topic should keep the index itself.
+    ReplicaEntry **index = store->items;
+    uint64_t digest = replica_digest(store);
+    assert(session_seal(s) && store->items == index && replica_digest(store) == digest);
+    assert(session_seal(s) && store->count == 2);
+    close_game(s, &game);
+}
+
 static void topics(void) {
     Game game = {0};
     Session *s = start(
-        &game,
-        "game.on_start=nil; game.on_map_message=nil; game.on_client_message=nil; "
-        "game.on_message('ask',function(slot, data) "
-        "assert(slot==1 and data=='x\\0'..'1'); game.replica('asked',true) end); "
-        "function game.on_tick(t) "
-        "if t=='1' then "
-        "assert(game.replica('asked')); "
-        "local data={values={true, 2.25, game.null}, text=string.rep('x', 1100000)}; "
-        "game.replica('inventory',data); data.values[1]=false; "
-        "game.replica('round',false); game.replica('nullable',game.null); "
-        "local copy=game.replica('inventory'); assert(copy.values[1]); copy.values[2]=0; "
-        "assert(not pcall(game.replica,'inventory',function() end)); "
-        "assert(game.replica('inventory').values[2]==2.25); "
-        "assert(game.replica('round')==false and game.replica('nullable')==game.null); "
-        "else game.replica('round',nil); game.replica('inventory',{}); error('rollback') end end");
+        &game, "game.on_start=nil; game.on_map_message=nil; game.on_client_message=nil; "
+               "game.on_message('ask',function(slot, data) "
+               "assert(slot==1 and data=='x\\0'..'1'); game.topic.asked = true end); "
+               "function game.on_tick(t) "
+               "if t=='1' then "
+               "assert(game.topic.asked); "
+               "local data={values={true, 2.25, game.null}, text=string.rep('x', 1100000)}; "
+               "game.topic.inventory = data; data.values[1]=false; "
+               "game.topic.round = false; game.topic.nullable = game.null; "
+               "local copy=game.topic.inventory; assert(copy.values[1]); copy.values[2]=0; "
+               "assert(not pcall(function() game.topic.inventory = error end)); "
+               "assert(game.topic.inventory.values[2]==2.25); "
+               "assert(game.topic.round==false and game.topic.nullable==game.null); "
+               "else game.topic.round = nil; game.topic.inventory = {}; error('rollback') end end");
     request(s, 1);
     assert(session_seal(s));
     const Replica *store = &s->script_state->replica;
@@ -265,10 +279,10 @@ static void topics(void) {
     close_game(s, &game);
     s = start(&game, "game.on_start=nil; game.on_client_message=nil; game.on_map_message=nil; "
                      "game.on_message('ask',error); "
-                     "function game.on_tick() local d=game.replica('inventory'); "
+                     "function game.on_tick() local d=game.topic.inventory; "
                      "assert(#d.text==1100000 and d.values[3]==game.null); "
-                     "assert(game.replica('round')==false); game.replica('round',nil); "
-                     "assert(game.replica('round')==nil and game.replica('asked')) end");
+                     "assert(game.topic.round==false); game.topic.round = nil; "
+                     "assert(game.topic.round==nil and game.topic.asked) end");
     assert(session_join(s, data, size) && replica_digest(&s->script_state->replica) == digest);
     assert(session_seal(s) && s->script_state->replica.count == 3);
     free(data);
@@ -305,6 +319,7 @@ int main(void) {
     checkpoint();
     worker_batches();
     only_handler();
+    topic_fields();
     topics();
     limits();
 }

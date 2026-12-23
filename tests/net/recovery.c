@@ -1099,14 +1099,14 @@ static void large_messages(Session *s) {
     check_script(&host,
                  "game.on_start=nil; game.on_client_message=nil; "
                  "function game.on_tick(t) "
-                 "if t=='1' then game.replica('round',{name=('r'):rep(1100000)}); "
-                 "game.replica('other',42) end "
-                 "if t=='3' then game.replica('round',nil) end "
+                 "if t=='1' then game.topic.round = {name=('r'):rep(1100000)}; "
+                 "game.topic.other = 42 end "
+                 "if t=='3' then game.topic.round = nil end "
                  "if t=='5' then "
-                 "game.replica('other',nil); "
-                 "game.replica('round',('z'):rep(24*1024*1024-15)); "
-                 "assert(not pcall(game.replica,'other',false)) end "
-                 "if t=='7' then game.replica('round',false); game.broadcast('null',nil) end "
+                 "game.topic.other = nil; "
+                 "game.topic.round = ('z'):rep(24*1024*1024-15); "
+                 "assert(not pcall(function() game.topic.other = false end)) end "
+                 "if t=='7' then game.topic.round = false; game.broadcast('null',nil) end "
                  "if tonumber(t)<=2 then for i=1,2 do game.broadcast('b',t:rep(4089)) end end end");
     assert(game_start_world(host.game, ROOM_SEED));
     assert(session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, host.textures));

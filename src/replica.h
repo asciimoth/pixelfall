@@ -7,6 +7,7 @@
 enum { REPLICA_BYTES = 24 * 1024 * 1024 };
 
 typedef struct ReplicaEntry ReplicaEntry;
+typedef enum { REPLICA_ERROR, REPLICA_UNCHANGED, REPLICA_CHANGED } ReplicaChange;
 
 // Zero-initialize. A snapshot owns its sorted index and shares immutable
 // entries with pending writes and per-connection baselines on the main thread.
@@ -26,8 +27,10 @@ ReplicaEntry *replica_lookup(const Replica *store, MessageSpan topic);
 MessageSpan replica_value(const ReplicaEntry *entry);
 // Replace a reference initialized to NULL. Pass NULL as entry to release it.
 void replica_hold(ReplicaEntry **held, ReplicaEntry *entry);
-// Copy an encoded value, or delete with an empty span. False leaves values intact.
-bool replica_set(Replica *store, MessageSpan topic, MessageSpan value);
+// Set an encoded value or delete with an empty span. Compare against base (NULL
+// for an in-place edit). Only REPLICA_CHANGED replaces dst with the edited snapshot.
+// Invalid spans, a full store or allocation failure return REPLICA_ERROR.
+ReplicaChange replica_set(Replica *dst, const Replica *base, MessageSpan topic, MessageSpan value);
 // Hash the canonical records in topic order.
 uint64_t replica_digest(const Replica *store);
 // Write changes since base, or the whole store for NULL. Return SIZE_MAX

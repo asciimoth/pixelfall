@@ -200,8 +200,8 @@ static void requests(void) {
     StreamView *view = calloc(1, sizeof *view);
     Replica snapshot = {0};
     uint8_t number = 17;
-    assert(replica_set(&snapshot, (MessageSpan){(const uint8_t *)"test", 4},
-                       (MessageSpan){&number, 1}));
+    assert(replica_set(&snapshot, NULL, (MessageSpan){(const uint8_t *)"test", 4},
+                       (MessageSpan){&number, 1}) == REPLICA_CHANGED);
     GameUpdate update = {.replica = &snapshot};
     assert(view && game_play_view(&game, view, 1, 3, &update));
     assert(!update.replica && !snapshot.items);
@@ -211,7 +211,8 @@ static void requests(void) {
     Input held;
     run(&game, "assert(not pcall(game.send_host, 'outside', ''))\n"
                "function game.on_event(e)\n"
-               "  assert(game.replica('test') == 17 and not pcall(game.replica, 'test', 18))\n"
+               "  assert(game.topic.test == 17)\n"
+               "  assert(not pcall(function() game.topic.test = 18 end))\n"
                "  assert(not pcall(game.send_host, '', ''))\n"
                "  assert(not pcall(game.send_host, 'k', string.rep('x', 4097)))\n"
                "  game.send_host('k', e.key)\n"
@@ -247,7 +248,7 @@ static void requests(void) {
 }
 
 // A reader retains only its own decoded value, even if the rest of a snapshot changes.
-static void replica_reader(void) {
+static void topic_reader(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_CLIENT, &game));
     StreamView *view = calloc(1, sizeof *view);
@@ -255,10 +256,10 @@ static void replica_reader(void) {
     GameLocal local = {.game = &game};
     GameEvent event = {.kind = "refresh"};
     bool quit = false;
-    run(&game, "assert(not pcall(game.replica_reader, ''))\n"
-               "assert(not pcall(game.replica_reader, 't', 'extra'))\n"
-               "local read = game.replica_reader('scores')\n"
-               "local another = game.replica_reader('scores')\n"
+    run(&game, "assert(not pcall(game.topic_reader, ''))\n"
+               "assert(not pcall(game.topic_reader, 't', 'extra'))\n"
+               "local read = game.topic_reader('scores')\n"
+               "local another = game.topic_reader('scores')\n"
                "assert(not pcall(read))\n"
                "local step, previous = 0\n"
                "function game.on_event()\n"
@@ -270,7 +271,7 @@ static void replica_reader(void) {
                "  elseif step == 2 then\n"
                "    assert(value[1] == 42)\n"
                "    value[1] = 99\n"
-               "    assert(another()[1] == 42 and game.replica('scores')[1] == 42)\n"
+               "    assert(another()[1] == 42 and game.topic.scores[1] == 42)\n"
                "  elseif step == 3 then assert(value == previous and value[1] == 99)\n"
                "  else assert(value[1] == 43 and value ~= previous) end\n"
                "  previous = value\n"
@@ -284,12 +285,12 @@ static void replica_reader(void) {
     MessageSpan value = {bytes, sizeof bytes};
     for (int step = 2; step <= 5; ++step) {
         Replica snapshot = {0};
-        assert(replica_copy(&snapshot, game_play_replica(&game)));
         if (step == 4)
             ++bytes[2];
-        assert(replica_set(&snapshot, scores, step == 5 ? (MessageSpan){0} : value));
-        if (step == 3)
-            assert(replica_set(&snapshot, other, value));
+        MessageSpan topic = step == 3 ? other : scores;
+        MessageSpan update_value = step == 5 ? (MessageSpan){0} : value;
+        assert(replica_set(&snapshot, game_play_replica(&game), topic, update_value) ==
+               REPLICA_CHANGED);
         GameUpdate update = {.replica = &snapshot};
         assert(game_play_view(&game, view, 1, 3, &update));
         assert(game_local_event(&local, &event, &quit));
@@ -634,7 +635,7 @@ static void chat(void) {
         run(&game, "local function noop() end\n"
                    "game.window.cursor = noop\n"
                    "function game.on_event()\n"
-                   "  local h = game.replica('chat.history')\n"
+                   "  local h = game.topic['chat.history']\n"
                    "  assert(#h == 6 and h[1].notice and h[1].text == 'Peer 1 joined')\n"
                    "  assert(h[2].slot == 0 and h[2].text == '**Hello!**')\n"
                    "  assert(h[3].slot == 1 and h[3].text == 'é')\n"
@@ -722,7 +723,7 @@ int main(void) {
     controller(GAME_HOST);
     controller(GAME_CLIENT);
     requests();
-    replica_reader();
+    topic_reader();
     text_events(GAME_HOST);
     text_events(GAME_CLIENT);
     field();

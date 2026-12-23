@@ -542,7 +542,7 @@ The optional window callback `game.on_characters(slot, spawned)` runs on the
 first available world view and when the viewer slot or set of spawned characters
 changes. It skips fixed region stations. The viewer's `slot` is −1 for
 observers. `spawned` contains five booleans indexed by slot + 1, including
-distant characters. The callback can read `game.replica` to choose a target. Its
+distant characters. The callback can read `game.topic` to choose a target. Its
 return values are ignored.
 
 For example, press F to follow slot 2, use the arrow keys to pan, or press Home
@@ -1312,25 +1312,45 @@ the batch.
 
 ### Public state
 
-Each topic holds one public value for the session. Use a string of 1 to 63 bytes
-without NUL. Modules can choose names such as `"round.score"` or `"damage.2"`
-independently. Publishing a value never calls a message handler, even when the
-message and replica topics have the same name.
+The host publishes a value to all clients by assigning a field on `game.topic`.
+For example, a host gameplay callback can publish two players' health and read
+one player's value immediately.
 
-- `game.replica(topic)` returns a fresh copy of the current value, or `nil` for
-  an absent topic. The store starts empty. Read from live gameplay callbacks,
-  host damage handlers, `on_event`, `on_motion`, `on_sample`, `on_characters`,
-  `on_preview` or `on_draw`. Input and drawing see the latest committed state on
-  the host and the latest confirmed view on a client.
-- `game.replica(topic, value)` replaces a topic in host gameplay callbacks and
-  damage handlers. Use any [CBOR-compatible value](#data-serialization). The
-  engine copies it immediately. To publish edits to a table, write the updated
-  table back to its topic.
-- `game.replica(topic, nil)` deletes the topic. Use `game.null` for a stored
-  null. Both writes and deletions return nothing.
+```lua
+game.topic.hp = {A = 10, B = 100}
+local health = game.topic.hp.A
+```
 
-For UI that reads the same topic each frame, call `game.replica_reader(topic)`
-once to create a local reader. Call the returned function without arguments in
+Here `hp` is the topic and `A` is a field of its value. Use `game.topic[name]`
+for dynamic names or names containing punctuation. For example,
+`game.topic["hp.A"]` addresses a separate topic named `"hp.A"`. Names are
+strings of 1 to 63 bytes without NUL. You can save `local topics = game.topic`
+during setup and use `topics.hp` inside callbacks. Assigning to `game.topic`
+itself or iterating over it with `pairs` raises an error.
+
+- Read topics in live gameplay callbacks, host damage handlers, `on_event`,
+  `on_motion`, `on_sample`, `on_characters`, `on_preview` or `on_draw`. The
+  store starts empty. A missing topic returns `nil`. Input and drawing see the
+  latest committed state on the host and the latest confirmed view on a client.
+- Assign a [CBOR-compatible value](#data-serialization) in host gameplay
+  callbacks and damage handlers. The engine copies the value immediately. Assign
+  `nil` to delete a topic or `game.null` to store a null.
+- Each read decodes an independent value. An assignment such as
+  `game.topic.hp.A = 9` only edits a temporary copy. Read the table once, update
+  the fields you need and assign the whole table back.
+
+```lua
+local hp = game.topic.hp
+hp.A = hp.A - 1
+game.topic.hp = hp
+```
+
+An update sends the whole changed topic. Group fields that change together. For
+values that change independently, consider one topic per player, such as
+`game.topic["hp." .. slot]`.
+
+For UI that reads the same topic each frame, call `game.topic_reader(name)` once
+to create a local reader. Call the returned function without arguments in
 `on_event`, `on_motion`, `on_sample`, `on_characters`, `on_preview` or
 `on_draw`. It returns the value (or `nil` if absent) and a boolean. The boolean
 is true on the first call and whenever the underlying record changes, including
@@ -1338,7 +1358,7 @@ deletion. Receiving a full snapshot can also refresh an identical value. Invalid
 topics, unexpected arguments and reads outside these callbacks raise errors.
 
 ```lua
-local read_score = game.replica_reader("score")
+local read_score = game.topic_reader("score")
 local label
 
 function game.on_draw(f, ui)
@@ -1350,23 +1370,24 @@ end
 
 An unchanged read skips decoding and returns the same Lua object. Treat it as
 read-only. Local edits persist in that reader until it refreshes and never
-affect other readers or the public store. Use `game.replica(topic)` for an
+affect other readers or the public store. Use `game.topic[name]` for an
 independent copy. Each reader keeps its latest encoded record and decoded value
 alive until it refreshes or Lua collects the reader.
 
 A topic can use the available space in the **24 MiB** public store. Count five
 header bytes per topic plus the name and encoded value. The
 [session checkpoint](#script-state) also has a 24 MiB total limit including the
-world and private state. Invalid arguments, unsupported values, excess size,
-client writes, writes from finalizers during a pending read and calls in the
-wrong phase raise Lua errors.
+world and private state. Invalid names, unsupported values, excess size, client
+writes, writes from finalizers during a pending read and access in the wrong
+phase raise Lua errors.
 
 Later host callbacks in the same tick see pending writes immediately. The host
 commits all topics together after a successful tick. Each client gets every
 topic with its first view, including late joiners. Subsequent views deliver
 changed topics and deletions before any callbacks for that view. Several writes
-may collapse into one update. Use [messages](#client-and-host-messages) for
-individual events and [script state](#script-state) for private data.
+may collapse into one update. Publishing a topic never calls a message handler,
+even if a message uses the same name. Use [messages](#client-and-host-messages)
+for individual events and [script state](#script-state) for private data.
 
 For example, a team module can handle votes and publish the selected color for
 the HUD. Other modules can use their own topics.
@@ -1379,7 +1400,7 @@ function game.on_role(role)
         game.on_message("team.vote", function(slot, vote)
             if type(vote) ~= "table" then return end
             if vote.color ~= "blue" and vote.color ~= "gold" then return end
-            game.replica("team", {color = vote.color, chosen_by = slot})
+            game.topic.team = {color = vote.color, chosen_by = slot}
         end)
     else
         function game.on_start()
@@ -1389,13 +1410,15 @@ function game.on_role(role)
 end
 
 function game.on_draw(f, ui)
-    local team = game.replica("team")
+    local team = game.topic.team
     if team then ui.text(8, 8, "Team " .. team.color, 0xffffff) end
 end
 ```
 
 The [default damage module](demos/default/damage.lua) stores damage and respawn
-time by player slot. The HUD reads these values directly.
+time in one topic per player. The HUD uses a separate `game.topic_reader` for
+each slot. The [chat demo](demos/chat/init.lua) uses a single reader for the
+shared transcript.
 
 ### Map worker messages
 
@@ -1880,12 +1903,12 @@ callbacks and runs in command order before character removals and placements. It
 can target a prop spawned earlier in the same command pass.
 
 Damage handlers run synchronously on the host, including during replay. They can
-read and write `game.state` and `game.replica` and use pure helpers. Live
-queries, timers, rule changes, recursive hits and other world commands are
-unavailable during a handler. Save decisions for `game.on_tick` to act on.
-Invalid arguments, scopes, source names, handler return types and calls in the
-wrong phase or role raise Lua errors. Uncaught errors stop the session before
-the tick is published.
+read and write `game.state` and `game.topic` and use pure helpers. Live queries,
+timers, rule changes, recursive hits and other world commands are unavailable
+during a handler. Save decisions for `game.on_tick` to act on. Invalid
+arguments, scopes, source names, handler return types and calls in the wrong
+phase or role raise Lua errors. Uncaught errors stop the session before the tick
+is published.
 
 Only in a damage handler, `game.particle(material, x, y, vx, vy)` creates a
 single airborne unit of `"sand"`, `"water"`, `"blood"` or `"oil"`. Use signed

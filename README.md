@@ -680,6 +680,11 @@ times five simultaneous explosion flashes and hashes the visible art. It then
 measures creating and releasing 100,000 anonymous image and prop pairs in Lua
 and checks that the shared catalog stays the same size.
 
+`make bench-topics` measures Lua reads and writes in host callbacks. With 4,096
+extra topics, it times one assignment per tick and reports the cost of encoding
+one changed topic per view, with and without updating the peer's baseline. The
+benchmark skips physics and transport.
+
 `make bench-timers` compares C scheduling costs for a timing wheel and deadline
 heap without executing Lua callbacks.
 

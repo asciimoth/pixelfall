@@ -2,14 +2,14 @@ local damage = {}
 local limit, hz = 100, 60
 
 local function status(slot)
-  local hit = game.replica("damage." .. slot)
+  local hit = game.topic["damage." .. slot]
   if hit then return hit.points, hit.ticks, hit.x, hit.y end
   return 0, 0
 end
 
 -- Local callbacks can share a decoded value. Host gameplay must see pending writes.
 local readers = {}
-for slot = 0, 4 do readers[slot] = game.replica_reader("damage." .. slot) end
+for slot = 0, 4 do readers[slot] = game.topic_reader("damage." .. slot) end
 
 function damage.shown(slot)
   local hit = readers[slot]()
@@ -44,11 +44,11 @@ function game.on_characters(viewer, spawned)
 end
 
 local function update(slot, points, ticks, x, y)
-  game.replica("damage." .. slot, {points=points, ticks=ticks, x=x, y=y})
+  game.topic["damage." .. slot] = {points=points, ticks=ticks, x=x, y=y}
 end
 
 local function reset(slot)
-  game.replica("damage." .. slot, nil)
+  game.topic["damage." .. slot] = nil
 end
 
 function damage.tick(spawn)

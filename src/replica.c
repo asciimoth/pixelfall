@@ -53,9 +53,15 @@ bool replica_copy(Replica *dst, const Replica *src) {
         return true;
     if (!reserve(dst, src->count))
         return false;
-    for (size_t i = 0; i < dst->count; ++i)
+    // Consecutive views usually share most entries at the same sorted index.
+    // Leave their references untouched when refreshing the peer's baseline.
+    size_t common = dst->count < src->count ? dst->count : src->count;
+    for (size_t i = 0; i < common; ++i)
+        if (dst->items[i] != src->items[i])
+            replica_hold(&dst->items[i], src->items[i]);
+    for (size_t i = common; i < dst->count; ++i)
         release(dst->items[i]);
-    for (size_t i = 0; i < src->count; ++i) {
+    for (size_t i = common; i < src->count; ++i) {
         dst->items[i] = src->items[i];
         ++dst->items[i]->references;
     }
@@ -121,39 +127,50 @@ static Entry *create(MessageSpan topic, MessageSpan value) {
     return item;
 }
 
-bool replica_set(Replica *store, MessageSpan topic, MessageSpan value) {
+static bool equal_value(MessageSpan a, MessageSpan b) {
+    return a.size == b.size && (!a.size || !memcmp(a.data, b.data, a.size));
+}
+
+ReplicaChange replica_set(Replica *dst, const Replica *base, MessageSpan topic, MessageSpan value) {
     if (!messages_topic(topic) || value.size > REPLICA_BYTES || (value.size && !value.data))
-        return false;
-    size_t i = find(store, topic);
-    Entry *old = match(store, i, topic);
-    size_t remaining = store->size - (old ? length(old) : 0);
-    if (!value.size) {
-        if (old) {
-            release(old);
-            --store->count;
-            memmove(store->items + i, store->items + i + 1,
-                    (store->count - i) * sizeof *store->items);
-            store->size = remaining;
-        }
-        return true;
+        return REPLICA_ERROR;
+    if (!base)
+        base = dst;
+    size_t i = find(base, topic);
+    Entry *old = match(base, i, topic);
+    if (equal_value(replica_value(old), value))
+        return REPLICA_UNCHANGED;
+
+    size_t remaining = base->size - (old ? length(old) : 0);
+    Entry *item = NULL;
+    if (value.size) {
+        if (HEADER + topic.size + value.size > REPLICA_BYTES - remaining)
+            return REPLICA_ERROR;
+        item = create(topic, value);
+        if (!item)
+            return REPLICA_ERROR;
     }
-    if (old && !messages_compare(old->value, value))
-        return true;
-    if (HEADER + topic.size + value.size > REPLICA_BYTES - remaining ||
-        (!old && !reserve(store, store->count + 1)))
-        return false;
-    Entry *item = create(topic, value);
-    if (!item)
-        return false;
+    // Copy only on the first real edit. The sorted position and old entry
+    // survive the copy, so even a large replacement needs just one comparison.
+    if ((!old && !reserve(dst, base->count + 1)) || !replica_copy(dst, base)) {
+        if (item)
+            release(item);
+        return REPLICA_ERROR;
+    }
+    if (!item) {
+        --dst->count;
+        memmove(dst->items + i, dst->items + i + 1, (dst->count - i) * sizeof *dst->items);
+    } else {
+        if (!old) {
+            memmove(dst->items + i + 1, dst->items + i, (dst->count - i) * sizeof *dst->items);
+            ++dst->count;
+        }
+        dst->items[i] = item;
+    }
     if (old)
         release(old);
-    else {
-        memmove(store->items + i + 1, store->items + i, (store->count - i) * sizeof *store->items);
-        ++store->count;
-    }
-    store->items[i] = item;
-    store->size = remaining + length(item);
-    return true;
+    dst->size = remaining + (item ? length(item) : 0);
+    return REPLICA_CHANGED;
 }
 
 uint64_t replica_digest(const Replica *store) {
@@ -175,7 +192,14 @@ size_t replica_write(const Replica *store, const Replica *base, uint8_t *data, s
     while (i < store->count || (base && j < base->count)) {
         const Entry *item = i < store->count ? store->items[i] : NULL;
         const Entry *old = base && j < base->count ? base->items[j] : NULL;
-        if (old && (!item || messages_compare(old->topic, item->topic) < 0)) {
+        // Unchanged topics share an immutable entry with the peer's baseline.
+        if (item == old) {
+            ++i;
+            ++j;
+            continue;
+        }
+        int order = !old ? 1 : !item ? -1 : messages_compare(old->topic, item->topic);
+        if (order < 0) {
             size_t size = HEADER + old->topic.size;
             if (size > capacity - used)
                 return SIZE_MAX;
@@ -185,9 +209,9 @@ size_t replica_write(const Replica *store, const Replica *base, uint8_t *data, s
             continue;
         }
         ++i;
-        if (old && !messages_compare(old->topic, item->topic)) {
+        if (!order) {
             ++j;
-            if (item == old || !messages_compare(item->value, old->value))
+            if (equal_value(item->value, old->value))
                 continue;
         }
         if (length(item) > capacity - used)

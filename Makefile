@@ -20,7 +20,7 @@ SOURCES := $(wildcard src/*.c tests/*.c tests/ui/*.c tests/net/*.c tests/net/*.h
 NIX_SOURCES := flake.nix
 MARKDOWN := README.md LUA.md
 
-.PHONY: bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures
+.PHONY: bench-topics bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures
 .PHONY: demos test-demos check fmt fmt-check lint typos hooks commit clean coverage
 
 help: ## List available commands
@@ -41,7 +41,7 @@ build/:
 GAME_TESTS := game_damage game_local game_data messaging game_play map_worker seed barrel damage particle player travel session frontier beam gate regions vertical oil stream replay assets generator activity arrow bomb checkpoint game link map props regression rigid sim texture
 LUA_TESTS := $(addprefix build/test-,$(GAME_TESTS))
 LUA_COVER := $(addprefix build/coverage/test-,$(GAME_TESTS))
-LUA_TARGETS := build/pixelfall build/recovery build/assets build/textures build/room build/stream $(LUA_TESTS) $(LUA_COVER)
+LUA_TARGETS := build/pixelfall build/recovery build/assets build/textures build/room build/stream build/topics $(LUA_TESTS) $(LUA_COVER)
 LUA_MODULE_DIR ?= $(shell pkg-config --variable=libdir luajit)/lua/5.1
 LUA_UTF8_LIB ?= $(LUA_MODULE_DIR)/lua-utf8.so
 LUA_LPEG_LIB ?= $(LUA_MODULE_DIR)/lpeg.so
@@ -56,7 +56,7 @@ build/test-timers: src/timers.c
 build/coverage/test-timers: build/coverage/timers.o
 build/test-motion: src/motion.c
 build/test-minimap: src/minimap.c
-$(LUA_TESTS) build/recovery build/assets build/textures build/room build/stream: $(GAME)
+$(LUA_TESTS) build/recovery build/assets build/textures build/room build/stream build/topics: $(GAME)
 $(LUA_COVER): $(GAME_OBJECTS)
 
 build/test-link build/coverage/test-link: tests/net/link.c tests/net/link.h
@@ -74,8 +74,11 @@ build/assets build/recovery: src/net_enet.c $(CORE) $(HEADERS) Makefile | build/
 build/test-%: tests/%.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(RIGID_LIBS) $(LDLIBS) -o $@
 
-build/room build/textures build/stream: build/%: experiments/%.c $(CORE) $(HEADERS) Makefile | build/
+build/room build/textures build/stream build/topics: build/%: experiments/%.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) -lzstd $(RIGID_LIBS) $(LDLIBS) -o $@
+
+bench-topics: build/topics ## Measure Lua topic reads, writes and per-view delta encoding
+	./$<
 
 bench-timers: build/timers ## Compare timer scheduling costs without Lua
 	./$<

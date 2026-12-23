@@ -1344,15 +1344,36 @@ events, replica records and the world view. Each record carries an 8-bit
 topic length and 32-bit value length, the topic and its CBOR value. Zero
 value length deletes a topic in a delta.
 
+Lua accesses [public topics](../LUA.md#public-state) through one `game.topic`
+userdata per game. Its C metamethods validate each read and assignment. A Lua
+table with raw fields could bypass those checks on later assignments. The host
+encodes each assigned value immediately, using 256 bytes of stack space for
+small results and Lua-owned storage for larger ones. The first actual change
+in a tick stages the index. Reassigning an identical value or deleting an
+absent topic skips that copy. Only a successful tick publishes the staged index.
+
 The [replica store](../src/replica.c) keeps a sorted index of immutable
 records. The committed state, tentative host writes and last queued view
 for each peer share unchanged records. The host compares each peer's index
-with the current state to send only changed topics and deletions. The first
-view sends all topics. If deletions would push a delta past the 24 MiB
-store limit, a full snapshot always fits. This bound also limits the
-transport's scratch space. A local checkpoint must fit both the full
-snapshot and the rest of the session in 24 MiB. Checkpoints and replay
-digests use topic order independent of insertion order.
+with the current state to send only changed topics and deletions. Shared
+entries skip both name and value comparisons. Distinct entries with the
+same name still need a byte comparison because a topic can change back
+between views. When the host refreshes a peer's baseline, shared entries
+at the same index keep their references. The first view sends all topics.
+If deletions would push a delta past the 24 MiB store limit, a full snapshot
+always fits. This bound also limits the transport's scratch space. A local
+checkpoint must fit both the full snapshot and the rest of the session in
+24 MiB. Checkpoints and replay digests use topic order independent of
+insertion order.
+
+On an i7-12800H with GCC 16.2 at `-O2` and LuaJIT 2.1, `make bench-topics`
+measured 158 ns to read `game.topic.hp.A` from a committed two-number table
+and 342 ns to assign the table after changing one number. With 4,096
+additional topics, one callback and commit took 0.31 µs when reassigning
+the same number and 7.84 µs when changing it. Encoding the delta for one
+changed topic took 1.80 µs per view, or 3.32 µs including the baseline
+update. These are median CPU times across nine runs of the
+[benchmark](../experiments/topics.c) without physics or transport.
 
 The client stages the update against its previous view and installs it
 before callbacks, including startup. Input and drawing callbacks can read
