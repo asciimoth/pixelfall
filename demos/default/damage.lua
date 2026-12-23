@@ -27,7 +27,7 @@ function game.on_characters(viewer, spawned)
   if viewer < 0 then return end
   local hit = readers[viewer]()
   if not hit or hit.points <= limit then
-    if spectating then game.camera("default") end
+    if spectating then game.camera.follow = nil end
     spectating = false
     return
   end
@@ -36,11 +36,11 @@ function game.on_characters(viewer, spawned)
   for i, present in ipairs(spawned) do
     local slot = i - 1
     if present and slot ~= viewer and not damage.respawn_seconds(slot) then
-      game.camera("follow", slot)
+      game.camera.follow = slot
       return
     end
   end
-  game.camera("fixed", hit.x, hit.y)
+  game.camera.x, game.camera.y = hit.x, hit.y
 end
 
 local function update(slot, points, ticks, x, y)
@@ -57,7 +57,7 @@ function damage.tick(spawn)
     if points > limit then
       if p.x then game.remove_player(p.slot) end
       -- Consume controls queued before this player saw the countdown.
-      game.input(p.slot, {hide_cursor=true})
+      game.input[p.slot] = {hide_cursor=true}
       if ticks > 1 then
         update(p.slot, points, ticks - 1, x, y)
       elseif spawn(p.slot, true) then

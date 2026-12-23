@@ -51,6 +51,8 @@ struct View {
     Viewport requested, size; // Desired crop and the one available for presentation.
     Game *game;
     SDL_Keymod mods;
+    const bool *keys; // SDL updates this array in place until SDL_Quit.
+    int key_count;
     SDL_Cursor *cursors[SDL_SYSTEM_CURSOR_COUNT];
     int cursor;
     size_t clip_capacity;
@@ -255,19 +257,17 @@ static int read_clipboard(lua_State *L) {
 
 static int key_down(lua_State *L) {
     View *v = local_view(L);
-    int count;
-    const bool *keys = SDL_GetKeyboardState(&count);
-    SDL_Scancode key = SDL_GetScancodeFromName(game_text_string(L, 1, SIZE_MAX));
-    luaL_argcheck(L, key != SDL_SCANCODE_UNKNOWN && (int)key < count, 1, "unknown scancode");
-    lua_pushboolean(L, SDL_GetKeyboardFocus() == v->window && keys[key]);
+    SDL_Scancode key = SDL_GetScancodeFromName(game_text_string(L, 2, SIZE_MAX));
+    luaL_argcheck(L, key != SDL_SCANCODE_UNKNOWN && (int)key < v->key_count, 2, "unknown scancode");
+    lua_pushboolean(L, v->keys[key] && SDL_GetKeyboardFocus() == v->window);
     return 1;
 }
 
 static int mouse_down(lua_State *L) {
     View *v = local_view(L);
-    int button = game_play_integer(L, 1, 1, 32);
-    lua_pushboolean(L, SDL_GetMouseFocus() == v->window &&
-                           (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_MASK(button)));
+    int button = game_play_integer(L, 2, 1, 32);
+    SDL_MouseButtonFlags buttons = SDL_GetMouseState(NULL, NULL);
+    lua_pushboolean(L, (buttons & SDL_BUTTON_MASK(button)) && SDL_GetMouseFocus() == v->window);
     return 1;
 }
 
@@ -328,20 +328,25 @@ static int write_window(lua_State *L) {
 }
 
 static int register_window(lua_State *L) {
-    static const luaL_Reg functions[] = {{"text_area", text_area},
-                                         {"clear_composition", clear_composition},
-                                         {"key_down", key_down},
-                                         {"mouse_down", mouse_down},
-                                         {NULL, NULL}};
+    Game *game = lua_touserdata(L, 1);
+    static const luaL_Reg keys[] = {{"__index", key_down}, {NULL, NULL}};
+    static const luaL_Reg buttons[] = {{"__index", mouse_down}, {NULL, NULL}};
+    static const luaL_Reg functions[] = {
+        {"text_area", text_area}, {"clear_composition", clear_composition}, {NULL, NULL}};
     lua_getglobal(L, "game");
     lua_getfield(L, -1, "window");
-    lua_pushnil(L);
-    lua_setmetatable(L, -2);
+    lua_newtable(L);
+    // Keep the public table empty so scripts cannot replace the input bindings.
+    lua_newtable(L);
+    game_helpers_indexed(L, game, "key_down", keys);
+    game_helpers_indexed(L, game, "mouse_down", buttons);
     lua_pushvalue(L, 1);
     luaL_setfuncs(L, functions, 1);
     lua_newtable(L);
     lua_pushvalue(L, 1);
     lua_pushcclosure(L, read_window, 1);
+    lua_setfield(L, -2, "__index");
+    lua_setmetatable(L, -2);
     lua_setfield(L, -2, "__index");
     lua_pushvalue(L, 1);
     lua_pushcclosure(L, write_window, 1);
@@ -410,6 +415,7 @@ View *view_open(Game *game) {
     if (!v->map_texture || !SDL_SetTextureScaleMode(v->map_texture, SDL_SCALEMODE_NEAREST) ||
         !SDL_GetRenderOutputSize(v->renderer, &width, &height))
         goto fail;
+    v->keys = SDL_GetKeyboardState(&v->key_count);
     v->camera.top = SURFACE_Y;
     v->pointer = (SDL_FPoint){-1, -1};
     v->requested = motion_viewport(width, height, game->top + game->bottom);

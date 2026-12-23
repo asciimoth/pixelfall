@@ -79,14 +79,14 @@ function game.on_role(role)
     function game.on_map_message(topic, bytes)
         if topic == "answer" then
             local reply = game.binary_decode(bytes)
-            if game.player(reply.slot) then game.send_client(reply.slot, "reply", reply) end
+            if game.player[reply.slot] then game.send_client(reply.slot, "reply", reply) end
         else
             history = history .. topic .. bytes
         end
     end
 
     function game.on_client_message(slot, topic, bytes)
-        assert(game.player(slot))
+        assert(game.player[slot])
         if topic == "ask" then
             assert(bytes == "x\0" .. slot)
             game.send_map("answer", game.json_encode({slot = slot, data = bytes}))

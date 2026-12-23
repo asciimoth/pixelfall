@@ -30,7 +30,7 @@ function game.on_world(seed)
             assert(e.x == 53 + 30 * e.slot and e.y == 65)
             assert((game.topic.hits or "") == game.state)
             assert(#game.state == (tonumber(e.tick) - 1) * 2 + e.slot)
-            assert(not pcall(game.player, 0))
+            assert(not pcall(function() return game.player[0] end))
             assert(not pcall(game.damage_sources, 0, "fall"))
             assert(not pcall(game.damage, 1, {kind="fire"}))
             assert(not pcall(game.particle, "rock", 1, 2, 0, 0))
@@ -101,7 +101,7 @@ function game.on_world(seed)
             game.damage(p.ref, {kind="chip"})
             game.damage(0, {kind=("cold"):rep(64), amount=2.5, source=id})
             -- Handler selection by itself must leave this physical kick silent.
-            game.input(0, {op="kick"})
+            game.input[0] = {op="kick"}
         elseif tick == "3" then
             assert(not pcall(game.damage, saved, {kind="stale"}))
             assert(game.state == "IGIGACXSP" and game.topic.health == 7.5)
@@ -112,7 +112,7 @@ function game.on_world(seed)
             game.damage_sources(id, "kick")
             assert(not pcall(game.damage_sources, id, "impact", "invalid"))
             assert(not pcall(game.damage_handlers, id, "invalid"))
-            game.input(0, {op="kick"})
+            game.input[0] = {op="kick"}
         elseif tick == "4" then
             assert(game.props()[1].pixels == 33)
             game.damage_sources(id, nil)

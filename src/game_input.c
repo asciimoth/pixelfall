@@ -40,9 +40,11 @@ static int field(lua_State *L, int index, const char *key, int fallback, int min
 
 static bool boolean(lua_State *L, int index, const char *key, bool fallback) {
     lua_getfield(L, index, key);
-    if (!lua_isnil(L, -1))
+    bool result = fallback;
+    if (!lua_isnil(L, -1)) {
         luaL_checktype(L, -1, LUA_TBOOLEAN);
-    bool result = lua_isnil(L, -1) ? fallback : lua_toboolean(L, -1);
+        result = lua_toboolean(L, -1);
+    }
     lua_pop(L, 1);
     return result;
 }

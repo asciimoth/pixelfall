@@ -12,9 +12,15 @@ assert(not pcall(function() window.cursor = "pointer" end))
 function game.on_window()
   selection = game.layout("Sample")
   long_line = game.layout(string.rep("W", 8192), 20)
-  assert(type(window.key_down("A")) == "boolean")
-  assert(type(window.mouse_down(1)) == "boolean")
-  assert(not pcall(window.key_down, "bad key") and not pcall(window.mouse_down, 0))
+  assert(type(window.key_down.A) == "boolean")
+  assert(type(window.key_down["Left Shift"]) == "boolean")
+  assert(type(window.mouse_down[1]) == "boolean" and type(window.mouse_down[32]) == "boolean")
+  assert(not pcall(function() return window.key_down["bad key"] end))
+  assert(not pcall(function() return window.mouse_down[0] end))
+  assert(not pcall(function() return window.mouse_down[33] end))
+  assert(not pcall(function() window.key_down.A = true end))
+  assert(not pcall(function() window.mouse_down[1] = false end))
+  assert(not pcall(function() window.key_down = {} end))
   assert(not pcall(window.text_area, 10, 10, 40, 10, 41))
   assert(window.cursor == "default")
   window.cursor = "pointer"
@@ -40,14 +46,15 @@ function game.on_window()
 end
 
 function game.on_view()
-  assert(not pcall(game.window.key_down, "A"))
+  assert(not pcall(function() return window.key_down.A end))
+  assert(not pcall(function() return window.mouse_down[1] end))
   if window.key_down then
     assert(not pcall(function() return window.clipboard end))
   else
     assert(window.clipboard == nil)
   end
   assert(not pcall(function() window.cursor = "text" end))
-  confirmed = game.player(game.lobby.slot).input
+  confirmed = game.input[game.lobby.slot]
 end
 
 -- A key requests the team view. Only the host's reply switches the UI.
@@ -100,7 +107,7 @@ function game.on_tick(tick)
   for _, p in ipairs(game.players()) do
     if not p.x and p.input then
       game.place_player(p.slot, 317, 571)
-      game.input(p.slot, {op="toggle_flight"})
+      game.input[p.slot] = {op="toggle_flight"}
     end
   end
 end

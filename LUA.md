@@ -325,11 +325,12 @@ end
   empty when no text is available. Assign a NUL-free UTF-8 string to replace it.
   The read-only boolean `game.window.has_clipboard_text` reports whether
   nonempty text is available. Read the clipboard in response to a paste action.
-- `game.window.key_down(name)` and `game.window.mouse_down(button)` return
-  booleans for the latest polled keyboard and mouse state. Use an SDL scancode
-  name such as `"Left Shift"` or a button from 1 through 32. They return false
-  without the corresponding window focus. Use the individual key and button
-  events to preserve press order within a poll.
+- Read `game.window.key_down[name]` and `game.window.mouse_down[button]` for the
+  latest polled keyboard and mouse state. These read-only booleans are false
+  without the corresponding window focus. Use an SDL scancode name such as
+  `game.window.key_down.A` or `game.window.key_down["Left Shift"]` and integer
+  buttons from 1 through 32. Unknown names and invalid buttons raise errors. Use
+  individual events to preserve press order within a poll.
 - Assign `game.window.capture_mouse = true` to request pointer capture or
   `false` to release it. Reading this boolean reports actual capture, including
   automatic capture during a drag. End any drag on blur.
@@ -520,7 +521,7 @@ slot 0.
   request. `s.left` is the world X of the player's reference 640-cell view, or
   zero before spawning. It stays tied to your character when the camera moves
   elsewhere. Replay and built-in benchmark scripts skip sampling. A client
-  sample already supplied by `game.input` in a gameplay callback takes
+  sample already assigned to `game.input[s.slot]` in a gameplay callback takes
   precedence for the next send.
 - `game.press(sample)` queues one action in an editable event or sample
   callback. It defaults `tap` to true and returns nothing. The oldest press
@@ -535,26 +536,29 @@ slot 0.
 
 ### Camera
 
-Use `game.camera` to set the local view while playing, spectating or watching a
-replay. Call it once at setup or whenever the mode or target changes. C keeps
-the setting until the next call. Following a character and holding a fixed
-position need no Lua updates.
+On either role, set the local view through `game.camera` at startup or in
+callbacks. The camera keeps its target between updates. You can save
+`local camera = game.camera` and read its fields to see the requested target,
+even while waiting for a client view.
 
-- `game.camera("follow", slot)` tracks a character by integer slot (0 through
+- Assign `camera.follow = slot` to track a character by integer slot (0 through
   4), including a player outside your view. While that slot is empty the default
   view applies. Tracking resumes when a character spawns in the same slot, even
-  if a different player has joined.
-- `game.camera("fixed", x, y)` centers the view at signed 32-bit integer world
-  cell coordinates. For free flight, change the center from an input handler.
-- `game.camera("default")` restores the initial behavior. The camera follows
-  your character or uses the starting view before spawn. Observers follow an
-  available character.
+  if a different player has joined. Reading `follow` gives the selected slot or
+  `nil` when no slot was selected.
+- Assign `camera.x, camera.y = x, y` to center the view at signed 32-bit integer
+  world cell coordinates. Writing either field selects a fixed center and
+  preserves the other coordinate, which starts at zero. Both fields read as
+  `nil` outside fixed mode.
+- Assign `camera.follow = nil` to clear either target and restore the initial
+  behavior. The camera follows your character or uses the starting view before
+  spawn. Observers follow an available character.
 
-Each call returns nothing. An unknown mode, wrong argument count or invalid slot
-or coordinate raises a Lua error and leaves the setting unchanged. The camera is
-local to the window and does not change who receives input. Headless sessions
-have no display and scripted region stations keep their fixed crop. The center
-is limited to available grids. Moving the camera does not activate simulation or
+Each field is validated separately. An unknown field, invalid slot or invalid
+coordinate raises a Lua error without applying that write. The camera is local
+to the window and does not change who receives input. Headless sessions have no
+display and scripted region stations keep their fixed crop. The center is
+limited to available grids. Moving the camera does not activate simulation or
 generate terrain. A joining client displays the confirmed crop until the new one
 arrives.
 
@@ -569,17 +573,18 @@ For example, press F to follow slot 2, use the arrow keys to pan, or press Home
 to return to your character.
 
 ```lua
-local x, y = 320, 500
+local camera = game.camera
 function game.on_event(e)
   if e.kind ~= "key_down" then return end
-  if e.key == "F" then return game.camera("follow", 2) end
-  if e.key == "Home" then return game.camera("default") end
+  if e.key == "F" then camera.follow = 2 return end
+  if e.key == "Home" then camera.follow = nil return end
+  local x, y = camera.x or 320, camera.y or 500
   if e.key == "Left" then x = x - 8
   elseif e.key == "Right" then x = x + 8
   elseif e.key == "Up" then y = y - 8
   elseif e.key == "Down" then y = y + 8
   else return end
-  game.camera("fixed", x, y)
+  camera.x, camera.y = x, y
 end
 ```
 
@@ -1585,33 +1590,38 @@ when read. Assigning fields or iterating with `pairs` raises an error.
   gameplay callbacks. Reading these fields outside live callbacks raises an
   error.
 
-The following functions run in live callbacks on either role. Slots are integers
-from 0 (host, including a headless host) to 4. Arrays start at 1. Returned
-tables are copies. Invalid arguments, calls outside live callbacks and attempts
-to control unavailable slots raise errors.
+Use the following fields and function in live gameplay callbacks on either role.
+Slots are integers from 0 (host, including a headless host) to 4. You can save
+`local player, input = game.player, game.input` at startup and index them by
+slot during callbacks. Invalid slots, access outside live callbacks and attempts
+to control unavailable slots raise errors. Each read returns a fresh copy.
+Editing the copy has no effect on the game.
 
-- `game.players()` returns all members in slot order, including spectators.
-  `game.player(slot)` returns one member or `nil` for a vacant slot. Every
-  member has `slot`. A spawned character known to this process also has top-left
-  world coordinates `x`, `y` in cells, `vx`, `vy` in cells per tick and booleans
+- `game.players()` returns a one-based array of all members in slot order,
+  including spectators. Read `game.player[slot]` for one member or `nil` for a
+  vacant slot. Assigning to a player slot raises an error. Every member has
+  `slot`. A spawned character known to this process also has top-left world
+  coordinates `x`, `y` in cells, `vx`, `vy` in cells per tick and booleans
   `grounded`, `burning`, `flying`, `swimming`, `facing_left`. Positive Y points
   down. A client always receives its own spawned character's position, even when
   the camera is elsewhere. Other members may lack a position if their character
   is absent or outside the view.
-- A member's optional `input` table has the fields accepted by `game.input`.
-  Host reads see the current sealed sample including any Lua replacements.
-  Client reads see only the confirmed sample fields sent for this view. A hidden
-  cursor omits coordinates on clients.
-- `game.input(slot, sample)` returns nothing. On the host this replaces the
-  member's entire sample for the upcoming step. The last call wins, including
-  over human actions. Send movement each tick to sustain it. Input alone never
-  creates a character. On an interactive client only the local slot is allowed.
-  The last held sample supplies the next send. Each tap enters the numbered
-  action queue in call order, with retries and host validation. An unavailable
-  controller or a full queue (32 unconfirmed taps) raises a Lua error.
+- Read `game.input[slot]` for just the member's `input` table, or `nil` if the
+  slot is vacant or has no sample. The host sees the current sealed sample
+  including any Lua replacements. Clients see only the confirmed sample fields
+  sent for this view. A hidden cursor omits coordinates on clients.
+- Assign `game.input[slot] = sample` to supply controls. On the host this
+  replaces the member's entire sample for the upcoming step. The last assignment
+  wins, including over human actions. Send movement each tick to sustain it.
+  Input alone never creates a character. An interactive client can write only
+  its local slot. The last held sample supplies the next send. Each tap enters
+  the numbered action queue in assignment order, with retries and host
+  validation. An unavailable controller or a full queue (32 unconfirmed taps)
+  raises a Lua error.
 
-Supply a plain table. Omitted controls are false. Coordinates are signed 32-bit
-world cells, restricted to the room in fixed-grid host sessions.
+Supply a plain table. Invalid samples, including `nil`, raise errors. Omitted
+controls are false. Coordinates are signed 32-bit world cells, restricted to the
+room in fixed-grid host sessions.
 
 - `left`, `right`, `up`, `down` and `hide_cursor` are booleans. Opposite
   directions conflict. `x` and `y` set the pointer (default 0, 0). Integer
@@ -1633,12 +1643,12 @@ world cells, restricted to the room in fixed-grid host sessions.
 
 ```lua
 function game.on_tick(tick)
-    local p = game.player(0)
+    local p = game.player[0]
     if tick == "1" then
         game.place_player(0, 317, 571)
-        game.input(0, {op = "toggle_flight"})
+        game.input[0] = {op = "toggle_flight"}
     elseif p and p.flying then
-        game.input(0, {right = true, up = true})
+        game.input[0] = {right = true, up = true}
     end
 end
 ```
@@ -1654,7 +1664,7 @@ automatically.
   Use the top-left cell of its 6 × 10 body. Moving releases grips and clears
   velocity, grounding and swimming. It preserves facing, flight and burning. The
   character can act and move during that tick. Placement activates the area even
-  without input. Send a sample such as `game.input(slot, {})` each tick to keep
+  without input. Send a sample such as `game.input[slot] = {}` each tick to keep
   the area active beyond the two-second grace period. Placement does not require
   loaded or clear terrain.
 - `game.remove_player(slot)` removes the character and leaves the member in the
@@ -1680,7 +1690,7 @@ tick if the map worker is still loading them.
 
 ```lua
 function game.on_tick()
-    if game.player(0).x then return end
+    if game.player[0].x then return end
     local x = 900 + game.random_int(game.lobby.seed, 0, 64)
     for y = 512, 448, -1 do
         local fits = game.player_fits(x, y)

@@ -818,7 +818,7 @@ static void resize_views(Session *s) {
     uint16_t port = host.host->address.port;
     assert(open_peer(&tall, "127.0.0.1", port, INTERACTIVE));
     tall.widths[0] = VIEW_MIN_W;
-    assert(!luaL_dostring(tall.game->lua, "game.camera('follow', 0)"));
+    assert(!luaL_dostring(tall.game->lua, "game.camera.follow = 0"));
     follow(&host, s, &tall);
     assert(open_peer(&wide, "127.0.0.1", port, INTERACTIVE));
     wide.widths[0] = VIEW_MAX_W;
@@ -841,8 +841,8 @@ static void resize_views(Session *s) {
         assert(b->widths[tall.slot] == a->widths[tall.slot]);
     }
     // Each acknowledgment changes only its own next crop.
-    assert(!luaL_dostring(tall.game->lua, "game.camera('fixed', -40, 128)"));
-    assert(!luaL_dostring(wide.game->lua, "game.camera('follow', 1)"));
+    assert(!luaL_dostring(tall.game->lua, "game.camera.x, game.camera.y = -40, 128"));
+    assert(!luaL_dostring(wide.game->lua, "game.camera.follow = 1"));
     for (int i = 0; i < 2; ++i) {
         assert(session_seal(s) && session_seal(s));
         net_broadcast(&host, s);
@@ -1220,7 +1220,7 @@ static void message_pressure(Session *s, bool final) {
     const char *dir = "tests/messaging";
     assert(open_game(&host, NULL, 0, INTERACTIVE, dir));
     check_script(&host, "game.on_client_message=nil; function game.on_tick(t) "
-                        "if game.player(1) then game.send_client(1,'a',('x'):rep(7993)) end "
+                        "if game.player[1] then game.send_client(1,'a',('x'):rep(7993)) end "
                         "game.send_client(2,'ok',t) end");
     assert(game_start_world(host.game, ROOM_SEED));
     assert(session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, host.textures));

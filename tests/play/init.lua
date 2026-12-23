@@ -1,6 +1,11 @@
 game.name = "Gameplay tests"
 
-local lobby = game.lobby
+local lobby, player, input = game.lobby, game.player, game.input
+assert(not pcall(function() return player[0] end))
+assert(not pcall(function() return input[0] end))
+assert(not pcall(function() input[0] = {} end))
+assert(not pcall(function() game.player = {} end))
+assert(not pcall(function() game.input = {} end))
 assert(lobby.capacity == 5 and lobby.hz == 60 and lobby.chunk_size == 64)
 assert(not pcall(function() lobby.hz = 30 end))
 assert(not pcall(function() return lobby.count end))
@@ -16,13 +21,13 @@ function history()
 end
 
 function game.on_player_join(slot)
-    assert(game.player(slot).slot == slot)
+    assert(game.player[slot].slot == slot)
     event("+" .. slot)
 end
 
 function game.on_player_leave(slot)
-    assert(game.player(slot) == nil)
-    assert(not pcall(game.input, slot, {}))
+    assert(player[slot] == nil and input[slot] == nil)
+    assert(not pcall(function() game.input[slot] = {} end))
     assert(not pcall(game.place_player, slot, 10, 20))
     assert(not pcall(game.remove_player, slot))
     event("-" .. slot)
@@ -71,10 +76,14 @@ function game.on_role(role)
             assert(not pcall(function() return game.state end))
             assert(not pcall(function() game.state = "client" end))
             assert(lobby.role == "client" and not lobby.seed and lobby.tick == tick)
-            assert(lobby.count == #game.players() and not game.player(0).x)
-            assert(game.player(2).x == -63.5)
-            if tick == "80" then assert(game.player(2).input.x == -54) end
-            assert(not pcall(game.input, 0, {}))
+            assert(lobby.count == #game.players() and not game.player[0].x)
+            assert(game.player[2].x == -63.5)
+            if tick == "80" then
+                assert(player[2].input.x == -54 and input[2].x == -54)
+            else
+                assert(input[2] == nil)
+            end
+            assert(not pcall(function() game.input[0] = {} end))
             assert(not pcall(game.place_player, 2, 10, 20))
             assert(not pcall(game.remove_player, 2))
             assert(not pcall(game.add_active_zone, 0, 0, 1, 1))
@@ -96,7 +105,8 @@ function game.on_role(role)
             local props = game.props()
             assert(#props == 1 and props[1].x == -64 and props[1].mask:byte(2) == 5)
             assert(not props[1].ref and not props[1].instance)
-            game.input(2, {op="kick", left=true})
+            game.input[2] = {op="kick", left=true}
+            assert(input[2] == nil or input[2].op == "idle")
             event(tick)
         end
         return
@@ -114,11 +124,20 @@ function game.on_role(role)
         assert(game.cancel(game.every(2^32, error)))
         assert(not pcall(game.after, 2^53, error) and not pcall(game.every, "1", error))
         assert(not pcall(game.after, 1, 0) and not pcall(game.cancel, -1))
-        assert(not pcall(game.input, 0, {left=true, right=true}))
-        assert(not pcall(game.input, 0, {op="place", prop=95}))
-        assert(not pcall(game.input, 0, {op="despawn"}))
-        assert(not pcall(game.input, 0, {unknown=true}))
-        assert(not pcall(game.input, 4, {}))
+        for _, slot in ipairs{-1, 5, 1.5, "0", false} do
+            assert(not pcall(function() return player[slot] end))
+            assert(not pcall(function() return input[slot] end))
+            assert(not pcall(function() input[slot] = {} end))
+        end
+        assert(not pcall(function() player[0] = {} end))
+        assert(not pcall(function() input[0] = nil end))
+        assert(not pcall(function() input[0] = {left=1} end))
+        assert(not pcall(function() input[0] = {tap="true"} end))
+        assert(not pcall(function() game.input[0] = {left=true, right=true} end))
+        assert(not pcall(function() game.input[0] = {op="place", prop=95} end))
+        assert(not pcall(function() game.input[0] = {op="despawn"} end))
+        assert(not pcall(function() game.input[0] = {unknown=true} end))
+        assert(not pcall(function() game.input[4] = {} end))
         assert(not pcall(game.place_player, 4, 10, 20))
         assert(not pcall(game.remove_player, 4))
         assert(not pcall(game.place_player, 0, 1.5, 0))
@@ -148,7 +167,13 @@ function game.on_role(role)
         game.spawn_material("rock", 200, 400)
         game.apply_force(instance, 10, 0)
         game.place_player(0, 317, 571)
-        game.input(0, {op="toggle_flight", right=true})
+        input[0] = {left=true}
+        local first = input[0]
+        game.input[0] = {op="toggle_flight", right=true}
+        assert(first.left and input[0].right and not input[0].left)
+        input[0].right = false
+        assert(not pcall(function() input[0] = {radius=0} end))
+        assert(player[0].input.right and input[0].op == "toggle_flight")
         event("start")
 
         local cancelled
@@ -177,7 +202,7 @@ function game.on_role(role)
         local jobs = game.work_slice(ready, 2)
         assert(table.concat(jobs, ",") == expected[tonumber(tick) % 3 + 1])
         assert(table.concat(game.work_slice(ready, 2, tick), ",") == table.concat(jobs, ","))
-        local p = game.player(0)
+        local p = game.player[0]
         assert(lobby.tick == tick and #game.players() == lobby.count)
         assert(not pcall(function() lobby.count = 4 end))
         assert(lobby["tick\0extra"] == nil)
@@ -189,9 +214,9 @@ function game.on_role(role)
             assert(game.cell(200, 400) == "air")
             assert(game.chunk(100, 400) ~= saved)
             assert(p.flying and p.x and p.damage == nil)
-            assert(not game.player(1).x and game.player(1).input)
+            assert(not game.player[1].x and game.player[1].input)
             game.place_player(1, 400, 450)
-            game.input(1, {op="toggle_flight", left=true})
+            game.input[1] = {op="toggle_flight", left=true}
             assert(game.player_fits(100, 400) == false)
             assert(game.player_fits(200, 400) == false)
             assert(game.player_fits(220, 400))
@@ -199,35 +224,35 @@ function game.on_role(role)
             assert(piece.instance == instance and piece.vx > 0)
             old = piece.ref
             game.apply_force(piece.ref, 0, -5)
-            game.input(0, {op="place", prop=id, x=260, y=410})
+            game.input[0] = {op="place", prop=id, x=260, y=410}
         elseif tick == "3" then
-            assert(game.player(1).flying and game.player(1).facing_left)
+            assert(game.player[1].flying and game.player[1].facing_left)
             game.remove_player(1)
             game.place_player(1, 420, 450)
             assert(not pcall(game.apply_force, old, 1, 1))
             local pieces = game.props()
             assert(#pieces == 2 and not pieces[2].instance)
             game.apply_force(pieces[2].ref, 10, 0)
-            game.input(0, {op="fill", material="water", x=170, y=430, radius=3})
+            game.input[0] = {op="fill", material="water", x=170, y=430, radius=3}
         elseif tick == "4" then
-            local fresh = game.player(1)
+            local fresh = game.player[1]
             assert(fresh.x == 420 and not fresh.flying and not fresh.facing_left)
             assert(game.props()[2].vx > 0)
             assert(game.cell(170, 430) == "water" and game.player_fits(170, 430))
             game.place_player(0, 400, 500)
             game.place_player(0, 350, 470)
-            assert(game.player(0).x == p.x)
+            assert(game.player[0].x == p.x)
         elseif tick == "5" then
             assert(p.x == 350 and p.y == 470 and p.flying and p.vx == 0 and p.vy == 0)
             game.place_player(0, 400, 500)
             game.remove_player(0)
-            game.input(0, {right=true})
+            game.input[0] = {right=true}
         elseif tick == "6" then
             assert(not p.x and game.lobby.count == 2)
             game.remove_player(0)
             game.place_player(0, 310, 475)
             assert(game.cell(120, 410) == "wood")
-            assert(game.player(1).input.op == "kick" and not game.player(1).x)
+            assert(game.player[1].input.op == "kick" and not game.player[1].x)
         end
         event(tick)
         game.state = history()

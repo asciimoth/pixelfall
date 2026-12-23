@@ -57,13 +57,28 @@ static int read_lobby(lua_State *L) {
     return 1;
 }
 
-static int input(lua_State *L) {
+static int push_input(lua_State *L, const GameContext *c, int slot) {
+    const StreamState *view = c->view ? &c->view->state : NULL;
+    Input in = view ? view->frame.slots[slot] : c->frame->slots[slot];
+    if (!in.radius)
+        return 0;
+    game_input_push(L, in, view ? view->origin : (Origin){0}, !view);
+    return 1;
+}
+
+static int read_input(lua_State *L) {
+    GameContext *c = game_play_context(L);
+    int slot = game_play_integer(L, 2, 0, PLAYERS - 1);
+    return c->members & (1u << slot) ? push_input(L, c, slot) : 0;
+}
+
+static int write_input(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
     GameContext *c = game_play_context(L);
-    int slot = game_play_integer(L, 1, 0, PLAYERS - 1);
+    int slot = game_play_integer(L, 2, 0, PLAYERS - 1);
     if (!(c->members & (1u << slot)) || (c->view && slot != c->slot))
         return luaL_error(L, "unavailable player slot");
-    Input in = game_input_read(L, 2, game, c->view ? &c->view->manifest : NULL, false);
+    Input in = game_input_read(L, 3, game, c->view ? &c->view->manifest : NULL, false);
     if (c->session && !c->session->frontier && !frame_local_slot(in))
         return luaL_error(L, "invalid player input");
     if (c->view) {
@@ -197,11 +212,8 @@ static int remove_player(lua_State *L) {
 }
 
 static void push_player(lua_State *L, const GameContext *c, int slot) {
-    lua_newtable(L);
-    number(L, "slot", slot);
     const Player *p = NULL;
     Origin origin = {0};
-    Input in;
     if (c->view) {
         const StreamState *s = &c->view->state;
         if (slot == c->slot && s->remote.player.spawned) {
@@ -211,9 +223,7 @@ static void push_player(lua_State *L, const GameContext *c, int slot) {
             origin = s->origin;
             p = &s->players[slot];
         }
-        in = s->frame.slots[slot];
     } else {
-        in = c->frame->slots[slot];
         for (int i = 0; i < c->count; ++i)
             if (c->worlds[i]->players[slot].spawned) {
                 p = &c->worlds[i]->players[slot];
@@ -221,6 +231,8 @@ static void push_player(lua_State *L, const GameContext *c, int slot) {
                 break;
             }
     }
+    lua_createtable(L, 0, p && p->spawned ? 11 : 2);
+    number(L, "slot", slot);
     if (p && p->spawned) {
         position(L, origin.x + p->x / (double)SUBCELL, origin.y + p->y / (double)SUBCELL);
         number(L, "vx", p->vx / (double)SUBCELL);
@@ -231,15 +243,13 @@ static void push_player(lua_State *L, const GameContext *c, int slot) {
         flag(L, "swimming", p->swimming);
         flag(L, "facing_left", p->facing_left);
     }
-    if (in.radius) {
-        game_input_push(L, in, c->view ? c->view->state.origin : (Origin){0}, !c->view);
+    if (push_input(L, c, slot))
         lua_setfield(L, -2, "input");
-    }
 }
 
 static int player(lua_State *L) {
     GameContext *c = game_play_context(L);
-    int slot = game_play_integer(L, 1, 0, PLAYERS - 1);
+    int slot = game_play_integer(L, 2, 0, PLAYERS - 1);
     if (c->members & (1u << slot))
         push_player(L, c, slot);
     else
@@ -556,9 +566,10 @@ static int props(lua_State *L) {
 }
 
 void game_play_queries(lua_State *L, Game *game) {
-    static const luaL_Reg functions[] = {{"player", player},
-                                         {"players", players},
-                                         {"input", input},
+    static const luaL_Reg members[] = {{"__index", player}, {NULL, NULL}};
+    static const luaL_Reg controls[] = {
+        {"__index", read_input}, {"__newindex", write_input}, {NULL, NULL}};
+    static const luaL_Reg functions[] = {{"players", players},
                                          {"place_player", place_player},
                                          {"remove_player", remove_player},
                                          {"add_active_zone", add_active_zone},
@@ -571,6 +582,8 @@ void game_play_queries(lua_State *L, Game *game) {
                                          {"material_name", material_name},
                                          {"props", props},
                                          {NULL, NULL}};
+    game_helpers_indexed(L, game, "player", members);
+    game_helpers_indexed(L, game, "input", controls);
     lua_newuserdata(L, 0);
     lua_newtable(L);
     // Role and protocol constants never change. Only live fields need a callback.

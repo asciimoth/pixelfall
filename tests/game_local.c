@@ -80,7 +80,7 @@ static void presentation_only(void) {
                  "game.refresh_on_draw = true\n"
                  "function game.on_event() return true end\n"
                  "function game.on_sample() return {} end\n"
-                 "game.camera('fixed', 0, 0)\n"
+                 "game.camera.x, game.camera.y = 0, 0\n"
                  "function game.on_characters() end\n"
                  "function game.on_preview() end\n"
                  "function game.on_draw() end");
@@ -105,32 +105,43 @@ static void camera(GameRole role) {
     if (role == GAME_HOST)
         assert(game_start_world(&game, 1));
     assert(!game.camera.mode);
-    run(&game, "calls = 0\n"
+    run(&game, "local camera = game.camera\n"
+               "assert(camera.follow == nil and camera.x == nil and camera.y == nil)\n"
+               "calls = 0\n"
                "function game.on_characters(slot, spawned)\n"
                "  calls = calls + 1\n"
-               "  if slot == -1 and spawned[5] then game.camera('follow', 4) end\n"
+               "  if slot == -1 and spawned[5] then game.camera.follow = 4 end\n"
                "end");
     assert(game_local_characters(&game, -1, 16) && game.camera.mode == 5);
     for (int i = 0; i < 100; ++i)
         assert(game_local_characters(&game, -1, 16));
-    run(&game, "assert(calls == 1)\n"
-               "game.camera('fixed', -2147483648, 2147483647)\n"
-               "assert(not pcall(game.camera, 'fixed', 1, 1.5))\n"
-               "assert(not pcall(game.camera, 'fixed', -2147483649, 0))\n"
-               "assert(not pcall(game.camera, 'follow', 5))\n"
-               "assert(not pcall(game.camera, 'follow', -1))\n"
-               "assert(not pcall(game.camera, 'default', 0))\n"
-               "assert(not pcall(game.camera, 'fixed\\0extra', 2, 3))\n"
-               "assert(not pcall(game.camera, 'unknown'))");
+    run(&game, "local camera = game.camera\n"
+               "assert(calls == 1 and camera.follow == 4 and camera.x == nil)\n"
+               "camera.x = -2147483648\n"
+               "assert(camera.follow == nil and camera.y == 0)\n"
+               "camera.y = 2147483647\n"
+               "for _, v in ipairs{1.5, -2147483649, 2147483648, '1', false} do\n"
+               "  assert(not pcall(function() camera.x = v end))\n"
+               "  assert(not pcall(function() camera.y = v end))\n"
+               "end\n"
+               "for _, v in ipairs{5, -1, 0.5, '1', false} do\n"
+               "  assert(not pcall(function() camera.follow = v end))\n"
+               "end\n"
+               "assert(not pcall(function() camera['x\\0extra'] = 42 end))\n"
+               "assert(not pcall(function() camera[{}] = 42 end))\n"
+               "assert(not pcall(function() game.camera = {} end))\n"
+               "assert(camera.x == -2147483648 and camera.y == 2147483647)");
     for (int i = 0; i < 100; ++i)
         assert(game_local_characters(&game, -1, 16));
     assert(game.camera.mode == CAMERA_FREE && game.camera.center.x == INT32_MIN &&
            game.camera.center.y == INT32_MAX);
     assert(game_local_characters(&game, 2, 16));
     assert(game_local_characters(&game, 2, 0));
-    run(&game, "assert(calls == 3) game.on_characters = nil game.camera('follow', 0)");
+    run(&game, "assert(calls == 3) game.on_characters = nil game.camera.follow = 0");
     assert(game_local_characters(&game, -1, 16) && game.camera.mode == 1);
-    run(&game, "game.camera('default')");
+    run(&game, "assert(game.camera.follow == 0 and game.camera.y == nil)\n"
+               "game.camera.follow = nil\n"
+               "assert(game.camera.follow == nil and game.camera.x == nil)");
     assert(!game.camera.mode);
     game_close(&game);
 }
@@ -166,7 +177,7 @@ static void controller(GameRole role) {
                "function game.on_event(e)\n"
                "  assert(e.key=='Escape' and e.left==-440 and e.world_top==-240)\n"
                "  assert(e.repeated == false and e.button == nil and e.dx == nil)\n"
-               "  assert(not pcall(game.input, 1, {}))\n"
+               "  assert(not pcall(function() game.input[1] = {} end))\n"
                "  if not e.editable then assert(not pcall(game.press,{op='kick'})) return end\n"
                "  assert(not pcall(game.press,{op='place',prop=253}))\n"
                "  assert(not pcall(game.press,{op='place',prop=254,background=true}))\n"

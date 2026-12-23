@@ -661,6 +661,18 @@ void game_helpers_pure(lua_State *L) {
     open_extras(L);
 }
 
+void game_helpers_indexed(lua_State *L, Game *game, const char *name, const luaL_Reg methods[]) {
+    // Userdata has no raw fields that could shadow a live value or bypass validation.
+    lua_newuserdata(L, 0);
+    lua_newtable(L);
+    lua_pushboolean(L, 0);
+    lua_setfield(L, -2, "__metatable");
+    lua_pushlightuserdata(L, game);
+    luaL_setfuncs(L, methods, 1);
+    lua_setmetatable(L, -2);
+    lua_setfield(L, -2, name);
+}
+
 void game_helpers_register(lua_State *L, Game *game) {
     static const luaL_Reg textures[] = {
         {"texture_read", read_texture},    {"texture_add", add_texture},

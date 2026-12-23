@@ -2,6 +2,7 @@
 #define PIXELFALL_GAME_HELPERS_H
 
 #include "game.h"
+#include <lauxlib.h>
 #include <lua.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -21,6 +22,10 @@ void game_helpers_pure(lua_State *L);
 
 // Add helpers bound to game to the function table on top of the Lua stack.
 void game_helpers_register(lua_State *L, Game *game);
+
+// Add an indexed field to the table on top of the stack. Each metamethod
+// borrows game as its first upvalue for the lifetime of the Lua state.
+void game_helpers_indexed(lua_State *L, Game *game, const char *name, const luaL_Reg methods[]);
 
 // Read an exact Lua seed or unsigned decimal string without changing the stack.
 // Return false and leave seed unchanged for invalid input.

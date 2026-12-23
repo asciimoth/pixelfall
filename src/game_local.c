@@ -1,4 +1,5 @@
 #include "game_local.h"
+#include "game_helpers.h"
 #include "game_input.h"
 #include "game_play.h"
 #include "log.h"
@@ -33,31 +34,62 @@ static int press(lua_State *L) {
     return 0;
 }
 
-static int set_camera(lua_State *L) {
-    static const char *const modes[] = {"default", "follow", "fixed", NULL};
-    enum { DEFAULT, FOLLOW, FIXED };
-    Game *game = lua_touserdata(L, lua_upvalueindex(1));
-    luaL_checktype(L, 1, LUA_TSTRING);
-    luaL_argcheck(L, strlen(lua_tostring(L, 1)) == lua_objlen(L, 1), 1, "invalid camera mode");
-    int mode = luaL_checkoption(L, 1, NULL, modes);
-    CameraRequest request = {0};
-    if (mode == FOLLOW) {
-        request.mode = 1 + game_play_integer(L, 2, 0, PLAYERS - 1);
-    } else if (mode == FIXED) {
-        request.mode = CAMERA_FREE;
-        request.center.x = game_play_integer(L, 2, INT32_MIN, INT32_MAX);
-        request.center.y = game_play_integer(L, 3, INT32_MIN, INT32_MAX);
+typedef enum { CAMERA_UNKNOWN, CAMERA_X, CAMERA_Y, CAMERA_FOLLOW } CameraField;
+
+static CameraField camera_field(lua_State *L) {
+    size_t length;
+    const char *key = lua_tolstring(L, 2, &length);
+    if (key && length == 1) {
+        if (*key == 'x')
+            return CAMERA_X;
+        if (*key == 'y')
+            return CAMERA_Y;
     }
-    if (lua_gettop(L) != (mode == DEFAULT ? 1 : mode == FOLLOW ? 2 : 3))
-        return luaL_error(L, "unexpected arguments to game.camera");
-    game->camera = request;
+    if (key && length == 6 && !memcmp(key, "follow", 6))
+        return CAMERA_FOLLOW;
+    return CAMERA_UNKNOWN;
+}
+
+static int read_camera(lua_State *L) {
+    const Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    CameraRequest request = game->camera;
+    CameraField field = camera_field(L);
+    if (field == CAMERA_FOLLOW && request.mode && request.mode != CAMERA_FREE)
+        lua_pushinteger(L, request.mode - 1);
+    else if (field == CAMERA_X && request.mode == CAMERA_FREE)
+        lua_pushinteger(L, request.center.x);
+    else if (field == CAMERA_Y && request.mode == CAMERA_FREE)
+        lua_pushinteger(L, request.center.y);
+    else
+        return 0;
+    return 1;
+}
+
+static int write_camera(lua_State *L) {
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    CameraField field = camera_field(L);
+    if (field == CAMERA_X || field == CAMERA_Y) {
+        int value = game_play_integer(L, 3, INT32_MIN, INT32_MAX);
+        game->camera.mode = CAMERA_FREE;
+        if (field == CAMERA_X)
+            game->camera.center.x = value;
+        else
+            game->camera.center.y = value;
+    } else if (field == CAMERA_FOLLOW) {
+        int mode = lua_isnil(L, 3) ? 0 : 1 + game_play_integer(L, 3, 0, PLAYERS - 1);
+        game->camera = (CameraRequest){.mode = mode};
+    } else
+        return luaL_error(L, "expected camera field x, y or follow");
     return 0;
 }
 
 void game_local_register(lua_State *L, Game *game) {
-    static const luaL_Reg functions[] = {{"camera", set_camera}, {"press", press}, {NULL, NULL}};
+    static const luaL_Reg camera[] = {
+        {"__index", read_camera}, {"__newindex", write_camera}, {NULL, NULL}};
+    game_helpers_indexed(L, game, "camera", camera);
     lua_pushlightuserdata(L, game);
-    luaL_setfuncs(L, functions, 1);
+    lua_pushcclosure(L, press, 1);
+    lua_setfield(L, -2, "press");
 }
 
 bool game_local_call(Game *game, lua_CFunction call, void *context) {
