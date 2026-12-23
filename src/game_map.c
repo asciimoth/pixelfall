@@ -7,6 +7,7 @@
 #include "map_worker.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <lauxlib.h>
 #include <lualib.h>
 #include <stdio.h>
@@ -15,17 +16,20 @@
 
 // Export names are local to the generator. A copied PropDef borrows only the
 // immutable payloads retained by the export. No worker reads a Lua host handle.
-enum { EXPORTS = 128, LOCALS = 64 };
 typedef struct {
-    char name[TEXTURE_NAME + 1];
+    char *name;
     const Texture *image;
     PropDef prop;
 } Asset;
 
+typedef struct {
+    size_t count, capacity;
+    Asset *items;
+} Assets;
+
 typedef struct GameMap {
     MapSource source; // First member, also the context passed into open.
-    size_t count;
-    Asset exports[EXPORTS];
+    Assets exports;
     int root; // Borrowed from Game through the last worker shutdown.
     GameConfig config;
     char module[];
@@ -41,17 +45,40 @@ typedef struct {
     int callback, on_message;
     Messages *replies;
     MessageSpan requests;
-    size_t count;
-    Asset locals[LOCALS];
+    Assets locals;
 } Generator;
 
 static const char *asset_name(lua_State *L, int index) {
     luaL_checktype(L, index, LUA_TSTRING);
     size_t size;
     const char *name = lua_tolstring(L, index, &size);
-    if (!size || size > TEXTURE_NAME || memchr(name, 0, size))
+    if (!size || memchr(name, 0, size))
         luaL_error(L, "invalid map asset name");
     return name;
+}
+
+static Asset *append_asset(lua_State *L, Assets *assets, const char *name) {
+    if (assets->count == assets->capacity)
+        assets->items =
+            game_helpers_grow(L, assets->items, &assets->capacity, sizeof *assets->items);
+    char *copy = game_helpers_copy(L, name);
+    Asset *a = &assets->items[assets->count++];
+    *a = (Asset){.name = copy};
+    return a;
+}
+
+static void free_map(GameMap *map) {
+    for (size_t i = 0; i < map->exports.count; ++i) {
+        Asset *a = &map->exports.items[i];
+        texture_release(a->image);
+        texture_release(a->prop.image);
+        texture_release(a->prop.mask);
+        free(a->name);
+    }
+    free(map->exports.items);
+    free(map->source.groups);
+    game_config_free(&map->config);
+    free(map);
 }
 
 static int compare_assets(const void *a, const void *b) {
@@ -78,9 +105,17 @@ static void read_groups(lua_State *L, MapSource *out) {
     if (lua_isnil(L, -1))
         return;
     luaL_checktype(L, -1, LUA_TTABLE);
+    size_t count = lua_objlen(L, -1);
+    if (count > INT_MAX || count > SIZE_MAX / sizeof *out->groups)
+        luaL_error(L, "too many map groups");
+    if (count) {
+        out->groups = calloc(count, sizeof *out->groups);
+        if (!out->groups)
+            luaL_error(L, "cannot allocate map groups");
+    }
     lua_pushnil(L);
     while (lua_next(L, -2)) {
-        int index = integer(L, -2, 1, MAP_GROUPS);
+        int index = integer(L, -2, 1, (int)count);
         luaL_checktype(L, -1, LUA_TTABLE);
         MapGroup *g = &out->groups[index - 1];
         g->origin.x = field(L, "x");
@@ -90,8 +125,7 @@ static void read_groups(lua_State *L, MapSource *out) {
         ++out->count;
         lua_pop(L, 1);
     }
-    // A hole in the array leaves a zero-sized rectangle.
-    if (!map_worker_groups(out->groups, out->count))
+    if (out->count != count || !map_worker_groups(out->groups, count))
         luaL_error(L, "invalid or overlapping map groups");
 }
 
@@ -129,10 +163,7 @@ static int read_options(lua_State *L) {
     luaL_checktype(L, -1, LUA_TTABLE);
     lua_pushnil(L);
     while (lua_next(L, -2)) {
-        if (map->count == EXPORTS)
-            return luaL_error(L, "too many map exports");
-        Asset *a = &map->exports[map->count++];
-        strcpy(a->name, asset_name(L, -2));
+        Asset *a = append_asset(L, &map->exports, asset_name(L, -2));
         a->image = game_texture_handle(L, -1);
         if (lua_type(L, -1) == LUA_TSTRING) {
             TextureId id = texture_find(game->textures, asset_name(L, -1));
@@ -144,6 +175,9 @@ static int read_options(lua_State *L) {
                 return luaL_error(L, "map export '%s' must be a live image or prop", a->name);
             a->prop = *prop;
         }
+        texture_retain(a->image);
+        texture_retain(a->prop.image);
+        texture_retain(a->prop.mask);
         lua_pop(L, 1);
     }
     return 0;
@@ -170,8 +204,7 @@ static int set_generator(lua_State *L) {
     lua_pushvalue(L, 2);
     int error = lua_pcall(L, 3, 0, 0);
     if (error || game->map) {
-        game_config_free(&map->config);
-        free(map);
+        free_map(map);
         if (error)
             return lua_error(L);
         return luaL_error(L, "map generator already registered");
@@ -179,13 +212,8 @@ static int set_generator(lua_State *L) {
     map->root = game->root;
     memcpy(map->module, module, length + 1);
     // Lua table iteration order varies between states.
-    qsort(map->exports, map->count, sizeof *map->exports, compare_assets);
-    for (size_t i = 0; i < map->count; ++i) {
-        const Asset *a = &map->exports[i];
-        texture_retain(a->image);
-        texture_retain(a->prop.image);
-        texture_retain(a->prop.mask);
-    }
+    if (map->exports.count)
+        qsort(map->exports.items, map->exports.count, sizeof(Asset), compare_assets);
     game->map = map;
     return 0;
 }
@@ -206,13 +234,13 @@ static Generator *job(lua_State *L) {
 }
 
 static const Asset *lookup(const Generator *g, const char *name) {
-    for (size_t i = 0; i < g->count; ++i)
-        if (!strcmp(g->locals[i].name, name))
-            return &g->locals[i];
-    size_t begin = 0, end = g->map->count;
+    for (size_t i = 0; i < g->locals.count; ++i)
+        if (!strcmp(g->locals.items[i].name, name))
+            return &g->locals.items[i];
+    size_t begin = 0, end = g->map->exports.count;
     while (begin < end) {
         size_t mid = begin + (end - begin) / 2;
-        const Asset *a = &g->map->exports[mid];
+        const Asset *a = &g->map->exports.items[mid];
         int cmp = strcmp(name, a->name);
         if (!cmp)
             return a;
@@ -234,26 +262,25 @@ static const Texture *image(lua_State *L, const Generator *g, int index) {
 
 static Asset *new_asset(lua_State *L, Generator *g, int index) {
     const char *name = asset_name(L, index);
-    if (g->count == LOCALS || lookup(g, name))
-        luaL_error(L, "duplicate name or too many assets in a chunk");
-    Asset *a = &g->locals[g->count];
-    *a = (Asset){0};
-    strcpy(a->name, name);
-    return a;
+    if (lookup(g, name))
+        luaL_error(L, "duplicate map asset name");
+    return append_asset(L, &g->locals, name);
 }
 
 static int make_image(lua_State *L) {
     Generator *g = job(L);
-    Asset *a = new_asset(L, g, 2);
     luaL_checktype(L, 3, LUA_TSTRING);
     size_t length;
     const uint8_t *pixels = (const uint8_t *)lua_tolstring(L, 3, &length);
     int width = integer(L, 4, 1, UINT16_MAX);
     int height = integer(L, 5, 1, UINT16_MAX);
+    Asset *a = new_asset(L, g, 2);
     a->image = texture_image(width, height, pixels, length);
-    if (!a->image)
+    if (!a->image) {
+        free(a->name);
+        --g->locals.count;
         return luaL_error(L, "cannot create map image");
-    ++g->count;
+    }
     return 0;
 }
 
@@ -277,7 +304,6 @@ static int make_prop(lua_State *L) {
     lua_getfield(L, 2, "name");
     Asset *a = new_asset(L, g, -1);
     a->prop = def;
-    ++g->count;
     return 0;
 }
 
@@ -575,6 +601,7 @@ static bool call(Generator *g, lua_CFunction function) {
 static void shutdown(void *state) {
     Generator *g = state;
     lua_close(g->lua);
+    free(g->locals.items);
     free(g);
 }
 
@@ -644,8 +671,11 @@ static bool generate(void *state, MapChunk **chunks, int group, Messages *replie
     bool ok = call(g, invoke);
     g->replies = NULL;
     g->chunks = NULL;
-    while (g->count)
-        texture_release(g->locals[--g->count].image);
+    while (g->locals.count) {
+        Asset *a = &g->locals.items[--g->locals.count];
+        texture_release(a->image);
+        free(a->name);
+    }
     return ok;
 }
 
@@ -668,14 +698,7 @@ void game_map_close(Game *game) {
     if (!map)
         return;
     texture_set_map(game->textures, NULL);
-    for (size_t i = 0; i < map->count; ++i) {
-        const Asset *a = &map->exports[i];
-        texture_release(a->image);
-        texture_release(a->prop.image);
-        texture_release(a->prop.mask);
-    }
-    game_config_free(&map->config);
-    free(map);
+    free_map(map);
     game->map = NULL;
 }
 
@@ -705,8 +728,8 @@ uint64_t game_map_hash(const Game *game) {
         h = sim_mix(sim_mix(h, (uint32_t)g->origin.x), (uint32_t)g->origin.y);
         h = sim_mix(sim_mix(h, g->columns), g->rows);
     }
-    for (size_t i = 0; i < map->count; ++i) {
-        const Asset *a = &map->exports[i];
+    for (size_t i = 0; i < map->exports.count; ++i) {
+        const Asset *a = &map->exports.items[i];
         h = hash_bytes(h, a->name, strlen(a->name));
         h = hash_image(h, a->image);
         if (!a->image)

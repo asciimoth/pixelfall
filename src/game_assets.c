@@ -14,8 +14,8 @@ enum { BUCKETS = 256 };
 typedef enum { IMAGE, PROP } Kind;
 typedef struct {
     uint64_t generation;
-    unsigned owners, next;
-    char name[TEXTURE_NAME + 1];
+    size_t owners, next;
+    char *name;
     Kind kind;
     union {
         const Texture *image;
@@ -24,15 +24,15 @@ typedef struct {
 } Slot;
 
 typedef struct GameAssets {
-    Slot slots[TEXTURE_LIMIT + 1];
-    unsigned free_slot, used, names[BUCKETS];
+    Slot *slots; // Index zero denotes an empty name or free list.
+    size_t capacity, free_slot, used, names[BUCKETS];
     uint64_t rules;
 } GameAssets;
 
 typedef struct {
     GameAssets *store;
     uint64_t generation;
-    unsigned index;
+    size_t index;
 } Handle;
 
 static const char *const types[] = {"pixelfall.image", "pixelfall.prop"};
@@ -48,7 +48,7 @@ static const char *string(lua_State *L, int i) {
     size_t n;
     luaL_checktype(L, i, LUA_TSTRING);
     const char *s = lua_tolstring(L, i, &n);
-    luaL_argcheck(L, n && n <= TEXTURE_NAME && !memchr(s, 0, n), i, "invalid name");
+    luaL_argcheck(L, n && !memchr(s, 0, n), i, "invalid name");
     return s;
 }
 
@@ -85,6 +85,7 @@ const PropDef *game_prop_handle(lua_State *L, int i) {
 static void drop(Slot *s) {
     if (--s->owners)
         return;
+    free(s->name);
     if (s->kind == IMAGE)
         texture_release(s->image);
     else {
@@ -93,7 +94,7 @@ static void drop(Slot *s) {
     }
 }
 
-static void release(GameAssets *store, unsigned index) {
+static void release(GameAssets *store, size_t index) {
     Slot *slot = &store->slots[index];
     drop(slot);
     if (!slot->owners && slot->generation != UINT64_MAX) {
@@ -123,11 +124,11 @@ static int pixels(lua_State *L) {
     return 3;
 }
 
-static unsigned *find(GameAssets *store, const char *name) {
+static size_t *find(GameAssets *store, const char *name) {
     unsigned hash = 0;
     for (const char *s = name; *s; ++s)
         hash = hash * 31 + (uint8_t)*s;
-    unsigned *link = &store->names[hash % BUCKETS];
+    size_t *link = &store->names[hash % BUCKETS];
     while (*link && strcmp(store->slots[*link].name, name))
         link = &store->slots[*link].next;
     return link;
@@ -145,25 +146,24 @@ static Handle *handle(lua_State *L, GameAssets *store, Kind kind) {
 static Slot *create(lua_State *L, Kind kind, const char *name) {
     GameAssets *store = host(L)->assets;
     Handle *h = handle(L, store, kind);
-    // Reclaim unreachable userdata before reporting a live capacity error.
-    if (!store->free_slot && store->used == TEXTURE_LIMIT)
-        lua_gc(L, LUA_GCCOLLECT, 0);
-    unsigned *link = name ? find(store, name) : NULL;
+    if (!store->free_slot && store->used + 1 >= store->capacity)
+        store->slots = game_helpers_grow(L, store->slots, &store->capacity, sizeof *store->slots);
+    size_t *link = name ? find(store, name) : NULL;
     if (link && *link)
         luaL_error(L, "duplicate asset '%s'", name);
-    if (!store->free_slot && store->used == TEXTURE_LIMIT)
-        luaL_error(L, "asset pool full");
-    unsigned i = store->free_slot;
-    if (i)
+    char *copy = name ? game_helpers_copy(L, name) : NULL;
+    size_t i = store->free_slot;
+    uint64_t generation = 1;
+    if (i) {
         store->free_slot = store->slots[i].next;
-    else
+        generation += store->slots[i].generation;
+    } else
         i = ++store->used;
     Slot *slot = &store->slots[i];
-    *slot = (Slot){.kind = kind, .owners = 1, .generation = slot->generation + 1};
+    *slot = (Slot){.kind = kind, .owners = 1, .generation = generation, .name = copy};
     h->generation = slot->generation;
     h->index = i;
     if (link) {
-        strcpy(slot->name, name);
         *link = i;
         ++slot->owners;
     }
@@ -191,7 +191,7 @@ static int push_image(lua_State *L, const uint8_t *pixels, size_t count, int w, 
         slot->image = texture_image(w, h, pixels, count);
     if (!slot->image) {
         GameAssets *store = game->assets;
-        unsigned index = slot - store->slots;
+        size_t index = slot - store->slots;
         if (name) {
             *find(store, name) = 0;
             drop(slot);
@@ -217,10 +217,10 @@ static int publish(lua_State *L) {
     Slot *s = get(L, 2, IMAGE);
     if (!s)
         s = get(L, 2, PROP);
-    unsigned *link = find(store, name);
-    if (!s || *link || s->name[0])
+    size_t *link = find(store, name);
+    if (!s || *link || s->name)
         return luaL_error(L, "expected an unused name and an anonymous live asset");
-    strcpy(s->name, name);
+    s->name = game_helpers_copy(L, name);
     s->next = 0;
     *link = s - store->slots;
     ++s->owners;
@@ -239,7 +239,7 @@ static int lookup(lua_State *L, Kind kind) {
     GameAssets *store = host(L)->assets;
     const char *name = string(L, 1);
     Handle *h = handle(L, store, kind);
-    unsigned index = *find(store, name);
+    size_t index = *find(store, name);
     if (!index || store->slots[index].kind != kind) {
         lua_pushnil(L);
         return 1;
@@ -259,11 +259,12 @@ static int find_prop(lua_State *L) {
 
 static int unpublish(lua_State *L) {
     GameAssets *store = host(L)->assets;
-    unsigned *link = find(store, string(L, 1)), index = *link;
+    size_t *link = find(store, string(L, 1)), index = *link;
     if (index) {
         Slot *s = &store->slots[index];
         *link = s->next;
-        s->name[0] = 0;
+        free(s->name);
+        s->name = NULL;
         release(store, index);
     }
     lua_pushboolean(L, index != 0);
@@ -660,12 +661,13 @@ void game_assets_close(Game *game) {
     if (!store)
         return;
 
-    for (unsigned i = 1; i <= store->used; ++i) {
+    for (size_t i = 1; i <= store->used; ++i) {
         Slot *s = &store->slots[i];
         if (s->owners) {
             s->owners = 1;
             drop(s);
         }
     }
+    free(store->slots);
     free(store);
 }

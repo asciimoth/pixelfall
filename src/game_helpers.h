@@ -6,6 +6,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+// Grow a full heap array (initially NULL) and return its new address. Capacity
+// counts elements. Allocation failure raises a Lua error and leaves the array intact.
+void *game_helpers_grow(lua_State *L, void *items, size_t *capacity, size_t width);
+
+// Copy a NUL-terminated string for the caller to free. Raise on allocation failure.
+char *game_helpers_copy(lua_State *L, const char *text);
+
 // Register stateless helpers in the table on top of the stack and open shared Lua libraries.
 void game_helpers_pure(lua_State *L);
 

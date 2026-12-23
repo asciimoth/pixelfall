@@ -29,7 +29,7 @@ typedef struct {
     PropDef def;
     DamageEvent damage;
     bool positioned;
-    char name[64];
+    char *name; // Owned until the manual damage command is discarded.
 } Command;
 
 enum Callback {
@@ -71,7 +71,7 @@ typedef struct GamePlay {
     bool writing, replicating, decoding;
     Replica pending_replica;
     size_t pending_size;
-    uint8_t pending[SCRIPT_BYTES];
+    uint8_t *pending;
 } GamePlay;
 
 bool game_play_callback(const char *name) {
@@ -182,6 +182,7 @@ static int destroy(lua_State *L) {
 
 static void clear(GamePlay *a) {
     for (unsigned i = 0; i < a->count; ++i) {
+        free(a->commands[i].name);
         texture_release(a->commands[i].def.mask);
         texture_release(a->commands[i].def.image);
     }
@@ -197,15 +198,22 @@ static int script_state(lua_State *L) {
     if (!lua_gettop(L)) {
         const uint8_t *data = a->writing ? a->pending : a->state.bytes;
         size_t size = a->writing ? a->pending_size : a->state.size;
-        lua_pushlstring(L, (const char *)data, size);
+        lua_pushlstring(L, size ? (const char *)data : "", size);
         return 1;
     }
     luaL_checktype(L, 1, LUA_TSTRING);
     size_t n;
     const char *data = lua_tolstring(L, 1, &n);
-    if (n > SCRIPT_BYTES)
+    if (n > UINT32_MAX)
         return luaL_error(L, "script state too large");
-    memcpy(a->pending, data, n);
+    if (n > a->pending_size) {
+        uint8_t *bytes = realloc(a->pending, n);
+        if (!bytes)
+            return luaL_error(L, "cannot allocate script state");
+        a->pending = bytes;
+    }
+    if (n)
+        memcpy(a->pending, data, n);
     a->pending_size = n;
     a->writing = true;
     return 0;
@@ -479,9 +487,8 @@ static int damage(lua_State *L) {
     luaL_checktype(L, -1, LUA_TSTRING);
     size_t size;
     const char *name = lua_tolstring(L, -1, &size);
-    if (!size || size >= sizeof cmd.name || strlen(name) != size)
-        return luaL_error(L, "expected a damage kind of 1 to 63 bytes without NUL");
-    memcpy(cmd.name, name, size + 1);
+    if (!size || strlen(name) != size)
+        return luaL_error(L, "expected a nonempty damage kind without NUL");
     lua_getfield(L, 2, "amount");
     if (!lua_isnil(L, -1)) {
         luaL_checktype(L, -1, LUA_TNUMBER);
@@ -503,8 +510,10 @@ static int damage(lua_State *L) {
         cmd.y = game_play_integer(L, -1, INT32_MIN, INT32_MAX);
     }
     // Departing characters can still be present in the pre-step grid.
-    if (event->slot < 0 || (a->context->members & (1u << event->slot)))
+    if (event->slot < 0 || (a->context->members & (1u << event->slot))) {
+        cmd.name = game_helpers_copy(L, name);
         a->commands[a->count++] = cmd;
+    }
     return 0;
 }
 
@@ -763,8 +772,13 @@ static void commit_state(void *context) {
         a->pending_replica = (Replica){0};
     }
     if (a->writing) {
-        memcpy(a->state.bytes, a->pending, a->pending_size);
+        // Keep the previous buffer for the next tick's first write.
+        uint8_t *old = a->state.bytes;
+        size_t size = a->state.size;
+        a->state.bytes = a->pending;
         a->state.size = a->pending_size;
+        a->pending = old;
+        a->pending_size = size;
     }
     a->writing = a->replicating = false;
 }
@@ -934,6 +948,8 @@ void game_play_close(Game *game) {
     if (!game->play)
         return;
     clear(game->play);
+    free(game->play->pending);
+    free(game->play->state.bytes);
     free(game->play->state.pending_zones.items);
     free(game->play->state.zones.items);
     timers_close(&game->play->state.timers);

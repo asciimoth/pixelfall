@@ -1,4 +1,5 @@
 #include "game_play.h"
+#include "checkpoint.h"
 #include <assert.h>
 #include <lauxlib.h>
 #include <stdlib.h>
@@ -131,11 +132,14 @@ static void callbacks(void) {
     bool ok = game_load("tests/assets", GAME_HOST, &game);
     assert(ok);
     run(&game, "local batch = {}\n"
-               "for i=1,4096 do batch[i]=game.image('C',1,1) end\n"
-               "assert(not pcall(game.image,'J',1,1,'retry'))\n"
-               "batch[1]:release()\n"
-               "local skin=game.image('J',1,1,'retry')\n"
-               "for i=2,4096 do batch[i]:release() end\n"
+               "local name = ('asset'):rep(100)\n"
+               "assert(not pcall(game.image,'J',1,1,name,true))\n"
+               "local skin=game.image('J',1,1,name)\n"
+               "for i=1,8192 do batch[i]=game.image('C',1,1) end\n"
+               "assert(game.find_image(name):pixels()=='J' and game.unpublish(name))\n"
+               "game.publish(name,batch[1])\n"
+               "for i=1,#batch do batch[i]:release() end\n"
+               "assert(game.find_image(name):pixels()=='C' and game.unpublish(name))\n"
                "local charge=game.prop{image=skin,width=4,height=3,fuse=2}\n"
                "local plant=game.prop{image=skin,width=4,height=3,anchor='bottom'}\n"
                "local fuse, tree\n"
@@ -195,15 +199,17 @@ static void configure(Game *game, Session *s, bool reordered, bool changed) {
               "assert(not pcall(game.publish,'alias',post))\n"
               "assert(game.bind_placement(64,tall,true)==64)\n"
               "local fuse=game.prop{width=3,height=3,fuse=2}\n"
+              "local suffix=('\\0state'):rep(20000)\n"
               "assert(not pcall(game.state))\n"
               "function game.on_prop(id,event,count)\n"
-              " assert(event=='exploded' and count==0 and game.state()==id..'\\0state')\n"
+              " assert(event=='exploded' and count==0 and game.state()==id..suffix)\n"
               " game.state('handled')\n"
               "end\n"
               "function game.on_tick(tick)\n"
               " if tick=='1' then\n"
-              "  assert(game.state()=='' and not pcall(game.state,('X'):rep(65537)))\n"
-              "  game.place_player(0,97,95); game.state(game.spawn(fuse,300,40)..'\\0state')\n"
+              "  assert(game.state()=='') game.state(suffix) assert(game.state()==suffix)\n"
+              "  game.state('') assert(game.state()=='')\n"
+              "  game.place_player(0,97,95); game.state(game.spawn(fuse,300,40)..suffix)\n"
               " elseif tick=='3' then\n"
               "  assert(game.state()=='handled')\n"
               "  game.spawn(game.find_prop('post'),250,60)\n"
@@ -221,7 +227,7 @@ static void checkpoint(void) {
     configure(&first, s, false, false);
     assert(session_input(s, 0, (Input){180, 60, PLACEMENT_FIRST, 2, 1, BACKGROUND_PROP}));
     assert(session_seal(s) && session_seal(s));
-    assert(s->script_state->events.count == 1 && s->script_state->size > 6);
+    assert(s->script_state->events.count == 1 && s->script_state->size > 65536);
     size_t size;
     uint8_t *bytes = session_checkpoint(s, &size);
     assert(bytes && size);
@@ -235,6 +241,13 @@ static void checkpoint(void) {
     assert(!session_join(peer, bytes, size));
     assert(!peer->world.tick && !peer->script_state->size);
     bytes[14] ^= 1;
+    // A valid checksum cannot make a truncated script payload fit.
+    frame_put(bytes + 8, UINT32_MAX, 4);
+    frame_put(bytes, checkpoint_checksum(bytes + 8, size - 8), 8);
+    assert(!session_join(peer, bytes, size));
+    assert(!peer->world.tick && !peer->script_state->bytes);
+    frame_put(bytes + 8, s->script_state->size, 4);
+    frame_put(bytes, checkpoint_checksum(bytes + 8, size - 8), 8);
     assert(session_join(peer, bytes, size));
     assert(peer->script_state->events.count == 1);
     free(bytes);

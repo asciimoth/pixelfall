@@ -47,9 +47,9 @@ optional setting or assign `nil` to use its default.
 - `game.name` identifies the game built on Pixelfall and is required. Supply a
   string of 1 to 255 bytes without a zero byte. The host disconnects joining
   clients whose game name differs. The comparison is case-sensitive.
-- `game.title` sets the local window title. Supply a string of 1 to 255 bytes
-  without a zero byte. Before the window opens, the last assignment sets its
-  initial title. Once the window opens, each assignment updates it immediately.
+- `game.title` sets the local window title. Supply a nonempty string without a
+  zero byte. Before the window opens, the last assignment sets its initial
+  title. Once the window opens, each assignment updates it immediately.
   Assigning `nil` restores the game name and leaves `game.title` as `nil`.
   Invalid values and window update failures raise a Lua error at the assignment
   and leave the previous value intact. Headless processes store the setting
@@ -647,8 +647,8 @@ raise errors. A saved function cannot access an expired frame.
   ranges from 1 to 2,147,483,647. Clipping preserves the grid alignment.
 - `ui.push_clip(x, y, width, height)` intersects the current clip with the
   rectangle for subsequent drawing. `ui.pop_clip()` restores the previous clip.
-  Each frame starts unclipped. Pushing beyond 32 nested clips or popping an
-  empty stack raises an error.
+  Each frame starts unclipped. The stack grows as needed. Allocation failure or
+  popping an empty stack raises an error.
 - `ui.pointer(visible)` sets system pointer visibility to a boolean.
 - `ui.minimap(x, y)` updates the local chart and draws it at the given upper
   left. `ui.minimap()` updates exploration while hidden. Both require a world.
@@ -1068,26 +1068,25 @@ files, generated images, placements and map exports.
   harmless. Using a released handle raises a Lua error. Lua also releases
   unreachable handles during garbage collection.
 
-Images and prop definitions share 4,096 reusable slots and a namespace separate
-from the shared texture catalog. Names are unique case-sensitive strings of 1 to
-63 bytes without NUL. Omit a name for an anonymous asset. A name owns a
-reference until unpublished. A slot becomes reusable when its name and last
-handle are gone. Definitions, queued commands, placements and worker exports
-keep their own copies or references. Releasing a handle leaves placed props
-intact.
+Images and prop definitions share a growing pool of reusable slots and a
+namespace separate from the shared texture catalog. Names are unique,
+case-sensitive, nonempty strings without NUL. Omit a name for an anonymous
+asset. A name owns a reference until unpublished. A slot becomes reusable when
+its name and last handle are gone. Definitions, queued commands, placements and
+worker exports keep their own copies or references. Releasing a handle leaves
+placed props intact.
 
 Set the optional boolean `shared` to true to also register a named image in the
-[presentation catalog](#texture-catalog) at startup. The catalog then owns a
-reference for the session. A handle and its published name can be released
-independently of that reference. Pass handles directly to props and world
-bindings. The default is a private image. For moving props with at least 64
-cells the engine can transmit private art once per viewer and reuse a versioned
-slot. Smaller images and overflow travel as inline ink. Both forms permit
-immediate handle reuse.
+[presentation catalog](#texture-catalog) at startup. Shared names must fit the
+catalog's 63-byte name field. The catalog then owns a reference for the session.
+A handle and its published name can be released independently of that reference.
+Pass handles directly to props and world bindings. The default is a private
+image. For moving props with at least 64 cells the engine can transmit private
+art once per viewer and reuse a versioned slot. Smaller images and overflow
+travel as inline ink. Both forms permit immediate handle reuse.
 
-Release temporary handles explicitly in loops. A full pool triggers a garbage
-collection before reporting an error. Invalid data, duplicate names, allocation
-failure and attempts to manage assets on clients raise Lua errors.
+Release temporary handles explicitly in loops. Invalid data, duplicate names,
+allocation failure and attempts to manage assets on clients raise Lua errors.
 
 ### Defining a prop
 
@@ -1913,8 +1912,8 @@ In a live host gameplay callback, `game.damage(target, event)` queues a
 [world command](#host-world-commands) and returns nothing. For example,
 `game.damage(0, {kind="cold", amount=2, source=1})` dispatches to slot 0 even
 when all built-in sources are disabled. Pass a numeric slot, decimal prop
-instance string or current piece `ref`. The plain event table requires a `kind`
-string of 1 to 63 bytes without NUL. Optional fields are finite nonnegative
+instance string or current piece `ref`. The plain event table requires a
+nonempty `kind` string without NUL. Optional fields are finite nonnegative
 `amount` (default 1), `source` (slot or instance) and a pair of signed 32-bit
 world cell coordinates `x`, `y`. By default the hit uses the player center or
 the occupied pixel nearest the prop's center of mass. An explicit cell outside
@@ -1941,9 +1940,10 @@ grid cannot accept the particle, including an unavailable cell or full queue.
 ### Script state
 
 In host gameplay callbacks and damage handlers, `game.state()` returns the
-current binary string, initially empty. `game.state(bytes)` replaces it with up
-to 65,536 bytes and returns nothing. Subsequent callbacks in the same tick can
-read the pending value. Invalid data, excess length and calls outside these
+current binary string, initially empty. `game.state(bytes)` replaces it and
+returns nothing. The string must fit in Lua and its byte count must fit the
+unsigned 32-bit checkpoint field. Subsequent callbacks in the same tick can read
+the pending value. Invalid data, allocation failure and calls outside these
 callbacks raise errors. The host commits the final state and replica once all
 grids complete the tick. An uncaught callback error discards both pending
 values.
@@ -1981,16 +1981,16 @@ empty table.
   Registration copies the data and preserves repeated references within it. Each
   worker starts with its own copy. Later edits stay local to that Lua state.
   Cycles, metatables, functions and handles raise errors.
-- `assets` maps up to 128 names to live image or prop handles or shared texture
-  names. A name is a unique string of 1 to 63 bytes without NUL. Registration
+- `assets` maps export names to live image or prop handles or shared texture
+  names. Export names are unique nonempty strings without NUL. Registration
   retains the selected versions, even if the game releases its handles or reuses
   the names.
-- `groups` is an array of up to 64 disjoint rectangles. Each entry gives `x` and
-  `y` in world cells, both multiples of 64, and positive `columns` and `rows` in
-  tiles. Group dimensions in cells and all world cell coordinates must fit
-  signed 32-bit integers. Requesting a member generates the whole group in one
-  call. The first member due completes every pending member. Existing edits
-  survive duplicate arrivals.
+- `groups` is a dense array of disjoint rectangles. Group indices must fit a
+  signed 32-bit integer. Each entry gives `x` and `y` in world cells, both
+  multiples of 64, and positive `columns` and `rows` in tiles. Group dimensions
+  in cells and all world cell coordinates must fit signed 32-bit integers.
+  Requesting a member generates the whole group in one call. The first member
+  due completes every pending member. Existing edits survive duplicate arrivals.
 
 Registration returns no values. Wrong roles, repeated or late registration,
 malformed module names, unknown options and invalid field values raise Lua
@@ -2059,9 +2059,9 @@ The callback receives empty terrain, its signed top-left world cell coordinates,
 `game.seed_xy(map_seed, x, y)`, width and height in cells and the group's
 one-based index. Independent tiles have size 64 × 64 and group zero. The
 callback's return values are ignored. Methods take integer cell coordinates
-relative to the top left, starting at zero. The chunk and up to 64 additional
-local assets expire when the call returns. Local names follow the export rules
-and cannot shadow exports.
+relative to the top left, starting at zero. The chunk and all its local assets
+expire when the call returns. Local names follow the export rules and cannot
+shadow exports.
 
 - `chunk:fill(material, x, y, width, height)` replaces a nonempty rectangle
   inside the chunk and clears its paint. Use `"air"`, `"rock"`, `"wood"`,
@@ -2156,8 +2156,9 @@ These functions work locally on either role. They use the same
 
 The host registers shared images during startup through the end of
 `game.on_world`. The catalog holds 4,096 live images with up to 65,536 pixels
-each. Dimensions and names follow the same rules as
-[dynamic assets](#managing-texture-lifetimes). Registration returns an
+each. Dimensions follow the same rules as
+[dynamic assets](#managing-texture-lifetimes). Shared names are unique,
+case-sensitive strings of 1 to 63 bytes without NUL. Registration returns an
 automatically assigned presentation ID. Use the name for lookup and binding. IDs
 have no gameplay meaning.
 

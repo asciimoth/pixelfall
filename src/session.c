@@ -605,7 +605,10 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
     *size = 0;
     if (script_busy(s))
         return NULL;
-    size_t prefix = SCRIPT_HEADER + state->size + EVENT_BYTES * state->events.count;
+    size_t prefix = SCRIPT_HEADER + EVENT_BYTES * state->events.count;
+    if (state->size > SIZE_MAX - prefix)
+        return NULL;
+    prefix += state->size;
     if (state->replica.size > SIZE_MAX - prefix)
         return NULL;
     prefix += state->replica.size;
@@ -629,7 +632,8 @@ uint8_t *session_checkpoint(const Session *s, size_t *size) {
     frame_put(data + 23, state->replica.size, 4);
     frame_put(data + 27, state->zones.serial, 8);
     frame_put(data + 35, state->zones.count, 4);
-    memcpy(data + SCRIPT_HEADER, state->bytes, state->size);
+    if (state->size)
+        memcpy(data + SCRIPT_HEADER, state->bytes, state->size);
     uint8_t *p = data + SCRIPT_HEADER + state->size;
     if (replica_write(&state->replica, NULL, p, state->replica.size) != state->replica.size) {
         free(data);
@@ -678,11 +682,14 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
         replica = frame_get(data + 23, 4);
         zones.serial = frame_get(data + 27, 8);
         zones.count = frame_get(data + 35, 4);
-        if (length > SCRIPT_BYTES || count > RIGID_EVENTS || zones.serial > ZONE_ID_MAX ||
+        if (length > size - SCRIPT_HEADER || count > RIGID_EVENTS || zones.serial > ZONE_ID_MAX ||
             zones.count > zones.serial)
             return false;
-        size_t offset = SCRIPT_HEADER + length + EVENT_BYTES * count;
-        if (offset > size || replica > size - offset)
+        size_t offset = SCRIPT_HEADER + length;
+        if (count > (size - offset) / EVENT_BYTES)
+            return false;
+        offset += EVENT_BYTES * count;
+        if (replica > size - offset)
             return false;
         offset += replica;
         if (zones.count > (size - offset) / ZONE_BYTES)
@@ -702,9 +709,11 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
     if (!staged)
         return false;
     Replica restored = {0};
-    if (staged->tick == UINT64_MAX ||
+    uint8_t *bytes = length ? malloc(length) : NULL;
+    if ((length && !bytes) || staged->tick == UINT64_MAX ||
         (payload && (!replica_read(&restored, NULL, (MessageSpan){payload + length, replica}) ||
                      !read_zones(&zones, payload + length + replica + EVENT_BYTES * count)))) {
+        free(bytes);
         replica_close(&restored);
         sim_close(staged);
         free(staged);
@@ -716,8 +725,11 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
         state->timers.serial = serial;
         free(state->zones.items);
         state->zones = zones;
+        if (length)
+            memcpy(bytes, payload, length);
+        free(state->bytes);
+        state->bytes = bytes;
         state->size = length;
-        memcpy(state->bytes, payload, length);
         replica_close(&state->replica);
         state->replica = restored;
         state->events.count = count;

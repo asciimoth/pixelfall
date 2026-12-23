@@ -9,7 +9,31 @@
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+void *game_helpers_grow(lua_State *L, void *items, size_t *capacity, size_t width) {
+    size_t max = SIZE_MAX / width;
+    if (*capacity == max)
+        luaL_error(L, "array too large");
+    size_t next = *capacity > max / 2 ? max : 2 * *capacity;
+    if (!next)
+        next = max < 16 ? max : 16;
+    void *grown = realloc(items, next * width);
+    if (!grown)
+        luaL_error(L, "cannot grow array");
+    *capacity = next;
+    return grown;
+}
+
+char *game_helpers_copy(lua_State *L, const char *text) {
+    size_t length = strlen(text) + 1;
+    char *copy = malloc(length);
+    if (!copy)
+        luaL_error(L, "cannot copy string");
+    memcpy(copy, text, length);
+    return copy;
+}
 
 // These modules export their Lua loaders without C headers.
 int luaopen_utf8(lua_State *L);

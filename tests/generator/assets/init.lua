@@ -38,7 +38,12 @@ local config = {
   [true] = {["a\0b"] = "x\0y"},
   [-0.5] = "",
 }
-game.map_generator("map.generate", {assets = {tree = tree, moss = moss}, config = config})
+local assets = {tree = tree, moss = moss}
+for i = 1, 256 do assets[("alias"):rep(20) .. i] = moss end
+assets.invalid = 42
+invalid("map", {assets = assets, config = config})
+assets.invalid = nil
+game.map_generator("map.generate", {assets = assets, config = config})
 config.seed = "changed"
 list[1] = 99
 moss:release() mask:release() tree:release()

@@ -8,4 +8,9 @@ bad({{x=0,y=0,columns=1,rows=33554432}})
 bad({{x=2147483584,y=0,columns=2,rows=1}})
 assert(not pcall(game.map_generator,'map',{assets={im='missing'}}))
 game.texture_add('trim','wJ',2,1)
-game.map_generator("map", {assets={stripe='trim'}, groups={east,west,{x=1280,y=0,columns=1,rows=1025}}})
+local groups = {east, west}
+for i=3,128 do groups[i]={x=i*64,y=-640,columns=1,rows=1} end
+groups[129] = east
+bad(groups)
+groups[129] = {x=1280,y=0,columns=1,rows=1025}
+game.map_generator("map", {assets={stripe='trim'}, groups=groups})

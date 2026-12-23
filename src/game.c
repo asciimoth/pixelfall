@@ -264,15 +264,19 @@ static int set_setting(lua_State *L) {
         const char *title = game->name;
         if (!lua_isnil(L, 3)) {
             title = string_at(L, 3);
-            if (!title || !*title || strlen(title) >= sizeof game->title)
-                return luaL_error(L, "game.title must be a string of 1 to 255 bytes without NUL");
+            if (!title || !*title)
+                return luaL_error(L, "game.title must be a nonempty string without NUL");
         }
+        char *copy = game_helpers_copy(L, title);
         if (game->set_title) {
             const char *error = game->set_title(game->window, title);
-            if (error)
+            if (error) {
+                free(copy);
                 return luaL_error(L, "cannot set game.title: %s", error);
+            }
         }
-        strcpy(game->title, title);
+        free(game->title);
+        game->title = copy;
     } else if (!strcmp(key, "text_input")) {
         if (!lua_isnil(L, 3))
             luaL_checktype(L, 3, LUA_TBOOLEAN);
@@ -398,8 +402,11 @@ static int run_init(lua_State *L) {
     strcpy(game->name, name);
     lua_pop(L, 1);
 
-    if (!*game->title)
-        strcpy(game->title, game->name);
+    if (!game->title || !*game->title) {
+        char *title = game_helpers_copy(L, game->name);
+        free(game->title);
+        game->title = title;
+    }
     lua_pushliteral(L, "seed");
     lua_rawget(L, settings);
     if (!lua_isnil(L, -1)) {
@@ -534,6 +541,7 @@ void game_close(Game *game) {
         lua_close(game->lua);
         if (cwd >= 0)
             restore_directory(cwd);
+        free(game->title);
         game_map_close(game);
         game_play_close(game);
         game_assets_close(game);

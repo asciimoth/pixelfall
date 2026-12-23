@@ -1,6 +1,7 @@
 #include "view.h"
 #include "view_text.h"
 #include "game_input.h"
+#include "game_helpers.h"
 #include "game_play.h"
 #include "log.h"
 #include "minimap.h"
@@ -51,7 +52,8 @@ struct View {
     SDL_Keymod mods;
     SDL_Cursor *cursors[SDL_SYSTEM_CURSOR_COUNT];
     int cursor;
-    SDL_Rect clips[32]; // Active prefix belongs to the current draw callback.
+    size_t clip_capacity;
+    SDL_Rect *clips; // Active prefix belongs to the current draw callback.
     SDL_Rect ime_area;
     int ime_cursor;
     ViewText text;
@@ -410,6 +412,7 @@ void view_close(View *v) {
     v->game->set_title = NULL;
     v->game->set_text_input = NULL;
     v->game->window = NULL;
+    free(v->clips);
     view_text_close(&v->text);
     if (v->cursors[v->cursor])
         SDL_SetCursor(SDL_GetDefaultCursor());
@@ -1361,9 +1364,9 @@ static int ui_rect(lua_State *L) {
 static int ui_push_clip(lua_State *L) {
     ViewDraw *d = drawing(L, false);
     View *v = d->view;
-    if (d->clip_count == SDL_arraysize(v->clips))
-        return luaL_error(L, "too many nested clips");
     SDL_Rect clip = clipped(d, rectangle(L, 0));
+    if (d->clip_count == v->clip_capacity)
+        v->clips = game_helpers_grow(L, v->clips, &v->clip_capacity, sizeof *v->clips);
     if (!SDL_SetRenderClipRect(v->renderer, &clip))
         return render_result(L, false);
     v->clips[d->clip_count++] = clip;

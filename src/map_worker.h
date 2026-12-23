@@ -21,13 +21,12 @@ typedef struct {
 
 // Each declared group is one rectangle of tiles. All members share a delay
 // deadline and arrive as one row-major array, starting at the signed origin.
-enum { MAP_GROUPS = 64 };
 typedef struct {
     Origin origin;
     int columns, rows;
 } MapGroup;
 
-// Check dimensions, signed bounds, tile alignment and pairwise disjointness.
+// Check that group IDs fit int and validate dimensions, bounds, alignment and disjointness.
 bool map_worker_groups(const MapGroup *groups, size_t count);
 
 // Immutable generator configuration. Its owner outlives all workers. Open,
@@ -35,7 +34,7 @@ bool map_worker_groups(const MapGroup *groups, size_t count);
 // groups 1..count use the corresponding rectangle. False discards the batch.
 typedef struct MapSource {
     size_t count;
-    MapGroup groups[MAP_GROUPS];
+    MapGroup *groups; // Owned by the source and immutable while workers run.
     void *(*open)(const struct MapSource *source, uint64_t seed, bool station);
     // Borrow buffers for each call. Receive runs before generation. A NULL
     // reply buffer suppresses events during checkpoint reconstruction.

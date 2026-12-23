@@ -681,7 +681,7 @@ components and material mask separate from its numeric texture ID. The host
 determines the physical silhouette when it creates the prop. Changing a
 prop's image leaves its shape and solver state intact.
 
-The host [asset store](../src/game_assets.c) owns 4,096 reusable slots for
+The host [asset store](../src/game_assets.c) grows an array of reusable slots for
 [images and prop definitions](../LUA.md#assets-and-props). Lua gets typed
 userdata containing the store, slot and 64-bit generation. The free list
 reuses a slot in constant time. A generation at its maximum retires that
@@ -796,8 +796,9 @@ each referenced shared image. Before committing a restored solver, check the
 gameplay rules and translate those IDs to the new catalog. Reject missing
 or changed dependencies. Session checkpoints also retain lobby membership,
 active zones, the last zone and timer IDs, pending script events, all public
-topics and up to 64 KiB of explicit
-[game state](../LUA.md#script-state). Capture and restore require drained
+topics and the explicit [game state](../LUA.md#script-state). The host
+swaps the staged and committed byte buffers after a successful tick.
+The checkpoint stores the byte count in an unsigned 32-bit field. Capture and restore require drained
 client inputs, map messages and Lua timers. A fresh restore replaces the
 startup terrain and its events.
 The game reconstructs any long-lived Lua objects from these bytes.
@@ -2259,7 +2260,7 @@ Registration [copies plain Lua data](../src/game_config.c) in sorted key
 order so equivalent configurations hash identically across Lua states.
 The host and worker can use the same [layout](../demos/default/map/layout.lua) and
 derived seeds without sharing a Lua heap or locking during generation.
-Up to 128 named image and prop exports retain their immutable payloads.
+Named image and prop exports retain their immutable payloads.
 
 The worker loads [Lua modules](../LUA.md#map-generation) on first use
 through the game's open directory descriptor. This keeps file resolution
@@ -2275,7 +2276,7 @@ starting area and releases the batch. The worker keeps no full terrain
 copy. Resident test fixtures load the whole grid or station through the
 same interface, keep the terrain only and immediately close the worker.
 
-Each callback may define 64 local assets using the same prop parser as
+Each callback can define local assets using the same prop parser as
 the host. The worker prepares material and wall planes and grows each tile’s
 list of detached placements as needed. The [demo](../demos/default/map/terrain.lua) samples
 barrel contents by map seed and world anchor, including the 15 barrels
@@ -2313,7 +2314,7 @@ and signed worlds and compare playback with live dispatch.
 
 Responses identify individual 64 × 64 chunks by signed cell origin. The
 worker combines due requests, including disjoint positions. A game can
-declare up to 64 disjoint rectangular groups. Cell dimensions and coordinates
+declare disjoint rectangular groups. Group indices, cell dimensions and coordinates
 must fit signed 32-bit integers.
 The earliest member due satisfies all pending requests in its footprint.
 Independent tiles keep request order. Groups follow in declaration order,

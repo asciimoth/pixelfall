@@ -16,7 +16,7 @@ typedef const char *(*GameSetTitle)(void *window, const char *title);
 
 typedef struct {
     char name[GAME_NAME_MAX + 1];
-    char title[256];
+    char *title; // Owned until replacement or game_close.
     bool seeded, text_input, draw_composition, draw_candidates;
     uint64_t seed;
 
@@ -52,6 +52,7 @@ typedef struct {
 } Game;
 
 // Borrow from a live asset handle on this stack. NULL for invalid or released handles.
+// Copy a prop definition before creating another asset, which can relocate the slots.
 const Texture *game_texture_handle(struct lua_State *L, int index);
 const PropDef *game_prop_handle(struct lua_State *L, int index);
 

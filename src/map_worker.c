@@ -2,6 +2,7 @@
 #include "texture.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <semaphore.h>
 #include <stdatomic.h>
@@ -52,6 +53,7 @@ struct MapWorker {
     LoadMode mode;
     Pending *pending;
     size_t count, capacity;
+    bool due[]; // One flag per group plus the independent tile sentinel at zero.
 };
 
 static void enqueue(Queue *queue, Packet *packet) {
@@ -114,7 +116,7 @@ static void discard(Queue *queue) {
 }
 
 bool map_worker_groups(const MapGroup *groups, size_t count) {
-    if (count > MAP_GROUPS || (count && !groups))
+    if (count > INT_MAX || (count && !groups))
         return false;
     for (size_t i = 0; i < count; ++i) {
         const MapGroup *g = &groups[i];
@@ -174,7 +176,9 @@ static bool schedule(MapWorker *worker, const Packet *packet) {
 
 static bool generate(MapWorker *worker, MapBatch *batch) {
     Messages *replies = worker->start && worker->start->restoring ? NULL : &worker->replies;
-    bool due[MAP_GROUPS + 1] = {0};
+    size_t groups = worker->source ? worker->source->count : 0;
+    bool *due = worker->due;
+    memset(due, 0, (groups + 1) * sizeof *due);
     size_t count = 0;
     for (size_t i = 0; i < worker->count; ++i) {
         const Pending *item = &worker->pending[i];
@@ -222,7 +226,7 @@ static bool generate(MapWorker *worker, MapBatch *batch) {
     }
     worker->count = kept;
     // Independent tiles keep request order. Groups follow in declaration order.
-    for (int id = 1; id <= MAP_GROUPS; ++id) {
+    for (size_t id = 1; id <= groups; ++id) {
         if (!due[id])
             continue;
         const MapGroup *g = &worker->source->groups[id - 1];
@@ -336,7 +340,10 @@ MapWorker *map_worker_open(uint64_t seed, LoadMode mode, MapStart *start) {
     if (source && (!source->open || !source->generate || !source->close ||
                    !map_worker_groups(source->groups, source->count)))
         return NULL;
-    MapWorker *worker = calloc(1, sizeof *worker);
+    size_t flags = source ? source->count + 1 : 1;
+    if (flags > (SIZE_MAX - sizeof(MapWorker)) / sizeof(bool))
+        return NULL;
+    MapWorker *worker = calloc(1, sizeof *worker + flags * sizeof(bool));
     if (!worker)
         return NULL;
     worker->seed = seed;

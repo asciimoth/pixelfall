@@ -102,7 +102,7 @@ static void check_logs(const char *directory, const char *path) {
 
 typedef struct {
     int changes;
-    char title[256];
+    char title[1025];
 } Window;
 
 static const char *set_title(void *context, const char *title) {
@@ -110,6 +110,7 @@ static const char *set_title(void *context, const char *title) {
     if (!strcmp(title, "Rejected"))
         return "window error";
     ++window->changes;
+    assert(strlen(title) < sizeof window->title);
     strcpy(window->title, title);
     return NULL;
 }
@@ -175,8 +176,9 @@ static void check_runtime(const char *dir, const char *path, const char *module)
     Window host_window = {0};
     assert(game_bind_window(&host, set_title, &host_window));
     assert(host_window.changes == 1 && !strcmp(host_window.title, "Playing host"));
-    result = luaL_dostring(host.lua, "game.title = string.rep('x', 255)");
-    assert(!result && strlen(host.title) == 255 && window.changes == 3);
+    result = luaL_dostring(host.lua, "game.title = string.rep('x', 1024); collectgarbage()");
+    assert(!result && strlen(host.title) == 1024 && !strcmp(host.title, host_window.title));
+    assert(host_window.changes == 2 && window.changes == 3);
     game_close(&host);
 
     write_file(path, "game.name = 'Test'\n"
@@ -401,7 +403,6 @@ int main(void) {
         "game.name = 'Test'; game.title = 5",
         "game.name = 'Test'; game.title = ''",
         "game.name = 'Test'; game.title = 'test\\0'",
-        "game.name = 'Test'; game.title = string.rep('x', 256)",
         "game.name = 'Test'; game.title = 'Custom'; game.seed = -1",
         "game.name = 'Test'; game.seed = 1.5",
         "game.name = 'Test'; game.seed = 0/0",

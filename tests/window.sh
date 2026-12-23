@@ -682,9 +682,9 @@ function game.on_draw(f, ui)
     ui.rect(-2^30, -2^30, max, max, 0xffffff, true)
     ui.pop_clip()
     ui.push_clip(10, 10, 30, 30)
-    ui.push_clip(15, 15, 40, 40)
+    for i = 1, 128 do ui.push_clip(15, 15, 40, 40) end
     ui.grid(-65537, -65537, max, max, 8, 0xff0000)
-    ui.pop_clip()
+    for i = 1, 128 do ui.pop_clip() end
     ui.rect(0, 0, 50, 12, 0x00ff00)
     ui.push_clip(50, 50, 10, 10)
     ui.rect(0, 0, 100, 100, 0xffffff)
@@ -692,9 +692,8 @@ function game.on_draw(f, ui)
     ui.pop_clip()
     ui.grid(10, 50, 17, 17, 1, 0x0000ff)
     ui.grid(0, 0, 0, 100, 1, 0xffffff)
-    for i = 1, 32 do ui.push_clip(0, 0, 1, 1) end
-    assert(not pcall(ui.push_clip, 0, 0, 1, 1))
     -- The next frame must start with an empty stack.
+    ui.push_clip(0, 0, 1, 1)
 end
 LUA
 "$1" build/overlay --solo >"$log" 2>&1 &

@@ -83,7 +83,7 @@ typedef struct {
 
 // Explicit game-owned bytes and undelivered events. Opaque Lua VM objects
 // never cross a checkpoint boundary. Only attached games allocate this state.
-enum { SCRIPT_BYTES = 65536, WORLD_COMMANDS = 256 };
+enum { WORLD_COMMANDS = 256 };
 typedef struct {
     RigidEvents events;
     DamageSink damage; // Borrow the host policy across grid rearrangement.
@@ -96,7 +96,7 @@ typedef struct {
     ActiveZones zones;
     ActiveZones pending_zones; // An owned copy only on ticks that edit zones.
     uint32_t size;
-    uint8_t bytes[SCRIPT_BYTES];
+    uint8_t *bytes; // Owned by the game. Checkpoints store a 32-bit byte count.
 } ScriptState;
 
 // Discard this tick's events without clearing the last public snapshot.

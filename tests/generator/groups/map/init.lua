@@ -8,7 +8,7 @@ return function(config, map, station)
   assert(not pcall(game.seed_mod, 0, 0))
   return function(c,x,y,seed,w,h,id)
     assert(seed==game.seed_xy(map,x,y))
-    if id==3 then
+    if id==129 then
       assert(w==64 and h==1025*64)
       c:fill('rock',0,h-1,1,1)
       return
