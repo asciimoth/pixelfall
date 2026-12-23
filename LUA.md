@@ -1276,12 +1276,13 @@ and returns nothing. An explicit `nil` arrives as `game.null`.
 - The host calls `game.send_client(slot, topic, value)` to reach one client, or
   `game.broadcast(topic, value)` to reach all current remote members.
 
-Register a handler with `game.on_message(topic, handler)` during setup, through
-`game.on_world` on the host or `game.on_role` on a client. Each module can
-register its own topics. The host calls `handler(slot, value)` and a client
-calls `handler(value)`. Registration returns nothing. Each Lua state allows one
-handler per topic. Duplicate registrations, late calls, invalid topics and
-non-function handlers raise errors.
+Assign `game.on_message[topic] = handler` during setup, through `game.on_world`
+on the host or `game.on_role` on a client. Each module can register its own
+topics. For simple names you can write `game.on_message.hello = greet`. The host
+calls `handler(slot, value)` and a client calls `handler(value)`. Read the same
+field at any time for the registered function or `nil` if absent. Each Lua state
+allows one handler per topic. Duplicate registrations, late assignments, invalid
+topics and non-function handlers (including `nil`) raise errors.
 
 For topics without a registered handler, the host calls
 `game.on_client_message(slot, topic, value)` and clients call
@@ -1439,11 +1440,11 @@ game.name = "Team colors"
 
 function game.on_role(role)
     if role == "host" then
-        game.on_message("team.vote", function(slot, vote)
+        game.on_message["team.vote"] = function(slot, vote)
             if type(vote) ~= "table" then return end
             if vote.color ~= "blue" and vote.color ~= "gold" then return end
             game.topic.team = {color = vote.color, chosen_by = slot}
-        end)
+        end
     else
         function game.on_start()
             game.send_host("team.vote", {color = "blue"})
@@ -1865,18 +1866,18 @@ function game.on_world(seed)
         game.place_player(slot, 50 + 12 * slot, 60)
     end
 
-    game.damage_sources("players", "fall", "kick", "impact")
-    game.damage_handlers("players", function(e)
+    game.damage_sources.players = {"fall", "kick", "impact"}
+    function game.damage_handlers.players(e)
         local hp = game.state:byte(e.slot + 1)
         set_hp(e.slot, math.max(0, hp - math.ceil(e.amount)))
         game.particle("blood", e.x, e.y, 2, -3)
-    end)
+    end
 
-    game.damage_sources("props", "impact", "arrow")
-    game.damage_handlers({group=7}, function(e)
+    game.damage_sources.props = {"impact", "arrow"}
+    game.damage_handlers[{group=7}] = function(e)
         if e.kind == "arrow" then return false end
-    end)
-    game.damage_handlers("props", "carve")
+    end
+    game.damage_handlers.props = "carve"
 
     function game.on_tick()
         local hp = game.state
@@ -1889,8 +1890,8 @@ function game.on_world(seed)
 end
 ```
 
-Configure rules during host setup through `game.on_world` or from live host
-gameplay callbacks. Both setters return nothing. A scope is `"players"`,
+Read and assign damage rules during host setup through `game.on_world` or from
+live host gameplay callbacks. Index each field by scope. A scope is `"players"`,
 `"props"`, a numeric slot from 0 to 4, a nonzero decimal instance string from
 `game.spawn`, or a table `{group=N}` matching a prop's `damage_group` from 1 to
 255\. A slot rule lasts across connections. Clear it on leave if appropriate.
@@ -1898,28 +1899,37 @@ Instance rules follow the principal fragment. Clear unused rules when removing
 instances. As with other Lua objects, rebuild runtime rules and private data
 from [script state](#script-state) when using checkpoints.
 
-- `game.damage_sources(scope, ...)` replaces the scope's built-in sources. The
-  most specific list wins. Omit the names to disable all sources at that scope.
-  Pass a single `nil` to inherit again.
-- `game.damage_handlers(scope, ...)` replaces that scope's ordered list of
-  functions and native handlers. An empty list or a single `nil` clears it. For
-  players the slot runs before `"players"`. For props the instance runs first,
-  followed by the group and then `"props"`. Each function receives the same
-  event table. Return `false` to stop the remaining chain, or `true` or nothing
-  to continue. Changes to the table are visible to later functions.
+- Assign one name or a dense array of names to `game.damage_sources[scope]`. The
+  most specific list wins. Assign `{}` to disable all built-in sources at that
+  scope or `nil` to inherit again. A read returns `nil` for inheritance or a
+  fresh array of the selected names in the order shown below, without
+  duplicates.
+- Assign one function, a native handler or a dense array of handlers to
+  `game.damage_handlers[scope]`. Assign `{}` or `nil` to clear the chain. A read
+  returns `nil` for no handlers, the handler itself for one, or a fresh array in
+  execution order for several. A chain consisting only of `"carve"` reads as
+  `"carve"`.
+- For players the slot runs before `"players"`. For props the instance runs
+  first, followed by the group and then `"props"`. Each function receives the
+  same event table. Return `false` to stop the remaining chain, or `true` or
+  nothing to continue. Changes to the table are visible to later functions.
 - The native prop handler `"carve"` requests removal of one occupied pixel from
   the target after the chain succeeds. It respects `resistant` and uses the
   original hit, regardless of table edits or amount. Repeating it on the same
   pixel has no extra effect. Returning `false` after it keeps the request.
+
+Use plain arrays without metatables. Assignments copy the array. Editing a
+source or handler list in Lua has no effect until you assign it back. Invalid
+assignments raise errors and preserve the previous rule.
 
 Choose built-in sources by what the target experiences.
 
 | Source     | Player                 | Prop                              |
 | ---------- | ---------------------- | --------------------------------- |
 | `"kick"`   | Kicked by a player     | Kicked on either layer            |
+| `"fall"`   | Hard landing           | Unavailable                       |
 | `"arrow"`  | Struck by an arrow     | Foreground hit                    |
 | `"impact"` | Hit by a fast prop     | Hard collision                    |
-| `"fall"`   | Hard landing           | Unavailable                       |
 | `"burn"`   | Per tick while burning | Per expiring fire pixel           |
 | `"blast"`  | Unavailable            | Per pixel center in a bomb crater |
 
@@ -2152,7 +2162,7 @@ function game.on_role(role)
     if role ~= "host" then return end
 
     game.texture_load("spray", "assets/spray.png")
-    game.bind_texture("spray", "spray")
+    game.texture_binding.spray = "spray"
 
     local pixels, w, h = game.texture_read("assets/spray.png")
     local small = game.texture_resize(pixels, w, h, 6, 5)
@@ -2245,18 +2255,21 @@ explicit prefetch. Invalid arguments or use on the wrong role raise Lua errors.
 
 ### World texture bindings
 
-`game.bind_texture(role, key [, index])` assigns a shared image by handle, name
-or ID during host startup. Use a role string below. Supply a one-based index for
-sky tiles and flash frames. The function returns nothing. Unknown roles, missing
-images and invalid sizes or indices raise a Lua error. See the
+During host startup through `game.on_world`, assign a shared image handle, name
+or ID to a field of `game.texture_binding`. For example, use
+`game.texture_binding.robe = "cloak"` or `game.texture_binding.sky[1] = tile`.
+Assign `nil` to clear a binding. On either role, reading a binding returns its
+ID or `nil` when unbound. A client can know the ID before the image arrives.
+Unknown roles, missing images, invalid sizes or indices, late assignments and
+writes on clients raise Lua errors. See the
 [demo bindings](demos/default/assets/init.lua).
 
-| Role      | Use           | Sampling                              |
-| --------- | ------------- | ------------------------------------- |
-| `"spray"` | Spray stencil | Scales to the configured stencil size |
-| `"sky"`   | Sky           | Requires 240 × 240 per tile           |
-| `"robe"`  | Player robe   | Scales to 11 × 12, facing right       |
-| `"flash"` | Explosion     | Requires 97 × 97 per frame            |
+| Field      | Use           | Sampling                              |
+| ---------- | ------------- | ------------------------------------- |
+| `spray`    | Spray stencil | Scales to the configured stencil size |
+| `sky[i]`   | Sky           | Requires 240 × 240 per tile           |
+| `robe`     | Player robe   | Scales to 11 × 12, facing right       |
+| `flash[i]` | Explosion     | Requires 97 × 97 per frame            |
 
 Sky tiles 1 through 18 fill six columns by three rows, left to right from the
 top. Scaling samples the nearest source pixel at each destination cell center.

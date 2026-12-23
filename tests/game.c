@@ -254,6 +254,8 @@ static void check_textures(const char *dir, const char *path) {
                      "    assert(not pcall(game.texture_load, 'a', 'stamp.png'))\n"
                      "    assert(not pcall(game.texture_remove, 7))\n"
                      "    assert(not pcall(game.texture_push, 7))\n"
+                     "    assert(game.texture_binding.spray == nil)\n"
+                     "    assert(not pcall(function() game.texture_binding.robe=nil end))\n"
                      "    assert(game.texture_request(7))\n"
                      "    return\n"
                      "  end\n"
@@ -340,7 +342,13 @@ static void check_world_textures(const char *dir, const char *path) {
                      "function game.on_window()\n"
                      "  game.texture_add('mask', 'P\\0', 2, 1)\n"
                      "  game.bind_placement(64,game.prop{mask='mask',width=11,height=11})\n"
-                     "  game.bind_texture('spray', game.texture_add('ink', 'J', 1, 1))\n"
+                     "  local b = game.texture_binding\n"
+                     "  local id = game.texture_add('ink', 'J', 1, 1)\n"
+                     "  b.spray = id b.robe = 'ink'\n"
+                     "  assert(b.spray == id and b.robe == id)\n"
+                     "  b.robe = nil assert(b.robe == nil)\n"
+                     "  assert(not pcall(function() b.spray = 'absent' end))\n"
+                     "  assert(b.spray == id)\n"
                      "end");
     Game game = {0};
     assert(game_load(dir, GAME_HOST, &game));
@@ -360,6 +368,7 @@ static void check_world_textures(const char *dir, const char *path) {
     assert(art_read(&w->wall, sim_tile(x, y))[sim_index(x, y)] == 'J');
     assert(!luaL_dostring(
         game.lua, "assert(not pcall(game.texture_remove,'mask') and game.texture_remove('ink'))"));
+    assert(!luaL_dostring(game.lua, "assert(game.texture_binding.spray == nil)"));
     bomb.x += 50;
     assert(rigid_spawn(w, bomb) && rigid_stats(w).bodies == 2);
     sim_write(w, x + 1, y, ROCK);

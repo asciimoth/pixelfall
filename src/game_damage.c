@@ -5,6 +5,7 @@
 #include "log.h"
 
 #include <lauxlib.h>
+#include <limits.h>
 #include <string.h>
 
 static const char *const names[] = {
@@ -76,82 +77,170 @@ static void reserve(lua_State *L, GameDamage *rules) {
     rules->storage = ref;
 }
 
-static bool named(lua_State *L, int index, const char *name) {
-    return lua_type(L, index) == LUA_TSTRING && lua_objlen(L, index) == strlen(name) &&
-           !strcmp(lua_tostring(L, index), name);
-}
-
 static Rule *scope(lua_State *L, GameDamage *rules, bool *player, uint64_t *instance) {
     *player = true;
-    if (lua_type(L, 1) == LUA_TNUMBER)
-        return &rules->players[game_play_integer(L, 1, 0, PLAYERS - 1)];
-    if (named(L, 1, "players"))
+    if (lua_type(L, 2) == LUA_TNUMBER)
+        return &rules->players[game_play_integer(L, 2, 0, PLAYERS - 1)];
+    const char *name = game_helpers_string(L, 2);
+    if (name && !strcmp(name, "players"))
         return &rules->players[PLAYERS];
     *player = false;
-    if (named(L, 1, "props"))
+    if (name && !strcmp(name, "props"))
         return &rules->props[0];
-    if (lua_istable(L, 1)) {
+    if (lua_istable(L, 2)) {
         static const char *const fields[] = {"group", NULL};
-        game_validate_fields(L, 1, fields);
-        lua_getfield(L, 1, "group");
+        game_validate_fields(L, 2, fields);
+        lua_getfield(L, 2, "group");
         int group = game_play_integer(L, -1, 1, UINT8_MAX);
         lua_pop(L, 1);
         return &rules->props[group];
     }
-    if (!game_helpers_read_seed(L, 1, instance) || !*instance)
+    if (!game_helpers_read_seed(L, 2, instance) || !*instance)
         luaL_error(L, "invalid damage scope");
     return NULL;
 }
 
-static unsigned read_sources(lua_State *L, bool player, int top) {
-    unsigned mask = 0;
-    for (int i = 2; i <= top; ++i) {
-        luaL_checktype(L, i, LUA_TSTRING);
-        int kind = luaL_checkoption(L, i, NULL, names);
-        luaL_argcheck(L, named(L, i, names[kind]) && kind != (player ? DAMAGE_BLAST : DAMAGE_FALL),
-                      i, "invalid source for damage scope");
-        mask |= 1u << kind;
-    }
-    return mask;
+static unsigned source_bit(lua_State *L, bool player) {
+    // The private lookup maps each exact Lua string to a single source bit.
+    lua_rawget(L, lua_upvalueindex(2));
+    unsigned bit = (unsigned)lua_tointeger(L, -1);
+    if (!bit || bit == (1u << (player ? DAMAGE_BLAST : DAMAGE_FALL)))
+        luaL_error(L, "invalid source for damage scope");
+    return bit;
 }
 
-// Validate the whole replacement before releasing any previous callback.
-static int read_handlers(lua_State *L, bool player, int top) {
-    if (top == 1)
-        return 0;
-    bool custom = false;
-    for (int i = 2; i <= top; ++i) {
-        if (lua_isfunction(L, i))
-            custom = true;
-        else if (player || !named(L, i, "carve"))
-            return luaL_argerror(L, i, "invalid damage handler");
+// Count every key, including keys past gaps. Reading indices 1..count below
+// rejects any missing entry, so a sparse or mixed table cannot pass validation.
+static int rule_length(lua_State *L) {
+    if (lua_getmetatable(L, 3))
+        luaL_error(L, "expected a plain array");
+    int count = 0;
+    lua_pushnil(L);
+    while (lua_next(L, 3)) {
+        if (count == INT_MAX)
+            luaL_error(L, "too many damage rule entries");
+        ++count;
+        lua_pop(L, 1);
     }
-    if (!custom)
-        return CARVE_ONLY;
-    lua_createtable(L, top - 1, 0);
-    for (int i = 2; i <= top; ++i) {
-        lua_pushvalue(L, i);
-        lua_rawseti(L, -2, i - 1);
+    return count;
+}
+
+static bool custom_handler(lua_State *L, bool player) {
+    if (lua_isfunction(L, -1))
+        return true;
+    const char *name = game_helpers_string(L, -1);
+    if (player || !name || strcmp(name, "carve"))
+        luaL_error(L, "invalid damage handler");
+    return false;
+}
+
+// Validate and copy before replacing a rule. Never retain the caller's mutable array.
+static int parse_handlers(lua_State *L, bool player) {
+    if (!lua_istable(L, 3)) {
+        if (!custom_handler(L, player))
+            return CARVE_ONLY;
+        lua_createtable(L, 1, 0);
+        lua_pushvalue(L, 3);
+        lua_rawseti(L, -2, 1);
+    } else {
+        int count = rule_length(L);
+        if (!count)
+            return 0;
+        bool custom = false;
+        lua_createtable(L, count, 0);
+        for (int i = 0; i < count; ++i) {
+            lua_rawgeti(L, 3, i + 1);
+            custom |= custom_handler(L, player);
+            lua_rawseti(L, -2, i + 1);
+        }
+        if (!custom)
+            return CARVE_ONLY;
     }
     return luaL_ref(L, LUA_REGISTRYINDEX);
 }
 
-static int configure(lua_State *L, bool sources) {
+static unsigned parse_sources(lua_State *L, bool player) {
+    if (!lua_istable(L, 3))
+        return source_bit(L, player);
+    int count = rule_length(L);
+    unsigned mask = 0;
+    for (int i = 0; i < count; ++i) {
+        lua_rawgeti(L, 3, i + 1);
+        mask |= source_bit(L, player);
+        lua_pop(L, 1);
+    }
+    return mask;
+}
+
+static GameDamage *damage_rules(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
     if (game->role != GAME_HOST)
-        return luaL_error(L, "only the host can configure damage");
+        luaL_error(L, "damage rules require the host");
     if (game->frozen)
         game_play_context(L);
-    GameDamage *rules = lua_touserdata(L, lua_upvalueindex(2));
+    return game_play_damage(game);
+}
+
+static Rule read_rule(lua_State *L) {
+    GameDamage *rules = damage_rules(L);
     uint64_t id = 0;
     bool player;
     Rule *rule = scope(L, rules, &player, &id);
-    int top = lua_gettop(L);
-    bool reset = top == 2 && lua_isnil(L, 2);
-    if (id && !reset && (sources || top > 1))
+    if (rule)
+        return *rule;
+    size_t index = lower_bound(rules, id);
+    if (index < rules->count && rules->instances[index].id == id)
+        return rules->instances[index].rule;
+    return (Rule){0};
+}
+
+static int read_sources(lua_State *L) {
+    Rule rule = read_rule(L);
+    if (!rule.override)
+        return 0;
+    lua_createtable(L, DAMAGE_MANUAL, 0);
+    int count = 0;
+    for (int i = 0; i < DAMAGE_MANUAL; ++i) {
+        if (rule.sources & (1u << i)) {
+            lua_pushstring(L, names[i]);
+            lua_rawseti(L, -2, ++count);
+        }
+    }
+    return 1;
+}
+
+static int read_handlers(lua_State *L) {
+    int ref = read_rule(L).handlers;
+    if (!ref)
+        return 0;
+    if (ref == CARVE_ONLY) {
+        lua_pushliteral(L, "carve");
+        return 1;
+    }
+    lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
+    int count = (int)lua_objlen(L, -1);
+    if (count == 1) {
+        lua_rawgeti(L, -1, 1);
+        return 1;
+    }
+    lua_createtable(L, count, 0);
+    for (int i = 0; i < count; ++i) {
+        lua_rawgeti(L, -2, i + 1);
+        lua_rawseti(L, -2, i + 1);
+    }
+    return 1;
+}
+
+static int configure(lua_State *L, bool sources) {
+    GameDamage *rules = damage_rules(L);
+    uint64_t id = 0;
+    bool player;
+    Rule *rule = scope(L, rules, &player, &id);
+    bool reset = lua_isnil(L, 3);
+    if (id && !reset)
         reserve(L, rules);
-    unsigned mask = sources && !reset ? read_sources(L, player, top) : 0;
-    int handlers = !sources && !reset ? read_handlers(L, player, top) : 0;
+    unsigned mask = sources && !reset ? parse_sources(L, player) : 0;
+    int handlers = !sources && !reset ? parse_handlers(L, player) : 0;
     size_t index = 0;
     if (id) {
         index = lower_bound(rules, id);
@@ -194,24 +283,30 @@ static int configure(lua_State *L, bool sources) {
     return 0;
 }
 
-static int damage_sources(lua_State *L) {
+static int write_sources(lua_State *L) {
     return configure(L, true);
 }
 
-static int damage_handlers(lua_State *L) {
+static int write_handlers(lua_State *L) {
     return configure(L, false);
 }
 
 GameDamage *game_damage_register(lua_State *L, Game *game) {
-    static const luaL_Reg functions[] = {
-        {"damage_sources", damage_sources}, {"damage_handlers", damage_handlers}, {NULL, NULL}};
-    lua_pushlightuserdata(L, game);
+    static const luaL_Reg sources[] = {
+        {"__index", read_sources}, {"__newindex", write_sources}, {NULL, NULL}};
+    static const luaL_Reg handlers[] = {
+        {"__index", read_handlers}, {"__newindex", write_handlers}, {NULL, NULL}};
     GameDamage *rules = lua_newuserdata(L, sizeof *rules);
     memset(rules, 0, sizeof *rules);
     // Host dispatch retains this pointer even if Lua replaces its global game table.
-    lua_pushvalue(L, -1);
     luaL_ref(L, LUA_REGISTRYINDEX);
-    luaL_setfuncs(L, functions, 2);
+    lua_createtable(L, 0, DAMAGE_MANUAL);
+    for (int i = 0; i < DAMAGE_MANUAL; ++i) {
+        lua_pushinteger(L, 1u << i);
+        lua_setfield(L, -2, names[i]);
+    }
+    game_helpers_indexed_value(L, game, "damage_sources", sources);
+    game_helpers_indexed(L, game, "damage_handlers", handlers);
     return rules;
 }
 

@@ -107,10 +107,11 @@ return function(art)
   local heights = ridges(game.seed_word(art, 2), game.seed_word(art, 3))
   local stars_seed = game.seed_word(art, 4)
   local branches = forest(game.seed_word(art, 5), heights[4])
+  local sky = game.texture_binding.sky
   for tile = 0, columns * rows - 1 do
     local left = tile % columns * side
     local top = floor(tile / columns) * side - origin
     local pixels = sky_tile(stars_seed, left, top, heights, branches)
-    game.bind_texture("sky", game.image(pixels, side, side, "sky-" .. tile, true), tile + 1)
+    sky[tile + 1] = game.image(pixels, side, side, "sky-" .. tile, true)
   end
 end

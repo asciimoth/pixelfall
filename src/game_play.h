@@ -52,6 +52,8 @@ typedef struct {
     unsigned grid, id;
 } GamePiece;
 
+// Borrow the registered damage rules until game_close.
+struct GameDamage *game_play_damage(Game *game);
 // Require a live callback. The returned context expires when it returns.
 GameContext *game_play_context(lua_State *L);
 // Handle game.state with the private settings table at the given index.

@@ -6,10 +6,19 @@ assert(not pcall(function() return game.topic.round end))
 assert(not pcall(function() game.topic.round = 1 end))
 assert(not pcall(function() game.topic = {} end))
 
+local handlers = game.on_message
+assert(handlers.unknown == nil)
+assert(not pcall(function() game.on_message = {} end))
+assert(not pcall(function() handlers.invalid = nil end))
+assert(not pcall(function() return handlers["a\0b"] end))
+assert(not pcall(rawset, handlers, "x", error))
+assert(not pcall(pairs, handlers))
+
 history = ""
 function game.on_role(role)
     if role == "client" then
         function game.on_start()
+            assert(type(handlers.reply) == "function")
             assert(not pcall(game.send_client, 1, "test", ""))
             assert(not pcall(game.send_map, "test", ""))
             assert(not pcall(game.broadcast, "test", ""))
@@ -19,16 +28,19 @@ function game.on_role(role)
             game.send_host("empty", {flag=false})
         end
 
-        game.on_message("reply", function(reply)
+        function game.on_message.reply(reply)
             assert(reply.slot == game.lobby.slot)
             history = history .. "reply" .. reply.data .. ","
-        end)
-        assert(not pcall(game.on_message, "reply", error))
+        end
+        local reply = game.on_message.reply
+        assert(type(reply) == "function")
+        assert(not pcall(function() game.on_message.reply = error end))
+        assert(game.on_message.reply == reply)
 
-        game.on_message("null", function(value)
+        function game.on_message.null(value)
             assert(value == game.null and game.topic.round == false)
             received_null = true
-        end)
+        end
 
         function game.on_host_message(topic, bytes)
             assert(game.lobby.role == "client")
@@ -60,7 +72,8 @@ function game.on_role(role)
             assert(not pcall(function() game.topic[key] = true end))
             assert(not pcall(function() return game.topic[key] end))
         end
-        assert(not pcall(game.on_message, "late", error))
+        assert(not pcall(function() game.on_message.late = error end))
+        assert(game.on_message.late == nil)
         assert(game.topic.round == nil)
         game.topic.round = "round\0one"
         assert(game.topic.round == "round\0one")

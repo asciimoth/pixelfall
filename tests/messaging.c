@@ -223,10 +223,10 @@ static void only_handler(void) {
     Session *s = start(
         &game, "game.on_start=nil; game.on_tick=nil; game.on_map_message=nil; "
                "game.on_player_join=nil; game.on_player_leave=nil; game.on_client_message=nil; "
-               "assert(not pcall(game.on_message,'',error)); "
-               "assert(not pcall(game.on_message,'ask',false)); "
-               "game.on_message('ask',function(slot,data) "
-               "assert(slot==1 and data=='x\\0'..'1'); history=history..'!' end)");
+               "assert(not pcall(function() game.on_message['']=error end)); "
+               "assert(not pcall(function() game.on_message.ask=false end)); "
+               "function game.on_message.ask(slot,data) "
+               "assert(slot==1 and data=='x\\0'..'1'); history=history..'!' end");
     // No startup, tick or membership callback can wake the host on tick two.
     s->members = 3;
     assert(s->script_state && session_seal(s));
@@ -255,8 +255,8 @@ static void topics(void) {
     Game game = {0};
     Session *s = start(
         &game, "game.on_start=nil; game.on_map_message=nil; game.on_client_message=nil; "
-               "game.on_message('ask',function(slot, data) "
-               "assert(slot==1 and data=='x\\0'..'1'); game.topic.asked = true end); "
+               "function game.on_message.ask(slot, data) "
+               "assert(slot==1 and data=='x\\0'..'1'); game.topic.asked = true end; "
                "function game.on_tick(t) "
                "if t=='1' then "
                "assert(game.topic.asked); "
@@ -279,7 +279,7 @@ static void topics(void) {
     assert(!session_seal(s) && replica_digest(store) == digest);
     close_game(s, &game);
     s = start(&game, "game.on_start=nil; game.on_client_message=nil; game.on_map_message=nil; "
-                     "game.on_message('ask',error); "
+                     "game.on_message.ask=error; "
                      "function game.on_tick() local d=game.topic.inventory; "
                      "assert(#d.text==25*1024*1024 and d.values[3]==game.null); "
                      "assert(game.topic.round==false); game.topic.round = nil; "

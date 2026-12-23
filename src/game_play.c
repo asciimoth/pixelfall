@@ -111,6 +111,10 @@ unsigned game_play_freeze(Game *game) {
     return a->mask;
 }
 
+GameDamage *game_play_damage(Game *game) {
+    return game->play->rules;
+}
+
 GameContext *game_play_context(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
     if (!game->play->context)
@@ -233,26 +237,29 @@ int game_play_state(lua_State *L, Game *game, int settings, bool write) {
     return 0;
 }
 
-static int on_message(lua_State *L) {
+static int read_handler(lua_State *L) {
+    game_messages_topic(L, 2);
+    lua_rawget(L, lua_upvalueindex(2));
+    return 1;
+}
+
+static int write_handler(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
-    GamePlay *a = game->play;
-    if (game->frozen || lua_gettop(L) != 2)
-        return luaL_error(L, "register a topic and handler during setup");
-    game_messages_topic(L, 1);
-    luaL_checktype(L, 2, LUA_TFUNCTION);
-    if (a->handlers == LUA_REFNIL) {
-        lua_newtable(L);
-        a->handlers = luaL_ref(L, LUA_REGISTRYINDEX);
-    }
-    lua_rawgeti(L, LUA_REGISTRYINDEX, a->handlers);
-    lua_pushvalue(L, 1);
-    lua_rawget(L, -2);
+    if (game->frozen)
+        return luaL_error(L, "message handlers are frozen");
+    game_messages_topic(L, 2);
+    luaL_checktype(L, 3, LUA_TFUNCTION);
+    lua_pushvalue(L, 2);
+    lua_rawget(L, lua_upvalueindex(2));
     if (!lua_isnil(L, -1))
         return luaL_error(L, "duplicate message handler");
     lua_pop(L, 1);
-    lua_pushvalue(L, 1);
-    lua_pushvalue(L, 2);
-    lua_rawset(L, -3);
+    // Keep delivery disabled until a script registers its first handler.
+    if (game->play->handlers == LUA_REFNIL) {
+        lua_pushvalue(L, lua_upvalueindex(2));
+        game->play->handlers = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    lua_rawset(L, lua_upvalueindex(2));
     return 0;
 }
 
@@ -944,10 +951,11 @@ bool game_play_stop(Game *game) {
 }
 
 void game_play_register(lua_State *L, Game *game) {
+    static const luaL_Reg handlers[] = {
+        {"__index", read_handler}, {"__newindex", write_handler}, {NULL, NULL}};
     static const luaL_Reg functions[] = {{"spawn", spawn},
                                          {"destroy", destroy},
                                          {"send_host", send_host},
-                                         {"on_message", on_message},
                                          {"send_client", send_client},
                                          {"broadcast", broadcast},
                                          {"send_map", send_map},
@@ -972,6 +980,8 @@ void game_play_register(lua_State *L, Game *game) {
     game->play->state_key = luaL_ref(L, LUA_REGISTRYINDEX);
     lua_pushlightuserdata(L, game);
     luaL_setfuncs(L, functions, 1);
+    lua_newtable(L);
+    game_helpers_indexed_value(L, game, "on_message", handlers);
     register_topics(L, game);
     game->play->rules = game_damage_register(L, game);
     game_play_queries(L, game);

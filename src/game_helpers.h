@@ -27,6 +27,10 @@ void game_helpers_register(lua_State *L, Game *game);
 // borrows game as its first upvalue for the lifetime of the Lua state.
 void game_helpers_indexed(lua_State *L, Game *game, const char *name, const luaL_Reg methods[]);
 
+// As above, consuming an extra value above the table as the second upvalue.
+void game_helpers_indexed_value(lua_State *L, Game *game, const char *name,
+                                const luaL_Reg methods[]);
+
 // Read an exact Lua seed or unsigned decimal string without changing the stack.
 // Return false and leave seed unchanged for invalid input.
 bool game_helpers_read_seed(lua_State *L, int index, uint64_t *seed);

@@ -72,12 +72,12 @@ function damage.tick(spawn)
 end
 
 function damage.setup(seed)
-  game.damage_sources("props", "impact", "kick", "arrow", "burn", "blast")
-  game.damage_handlers("props", "carve")
+  game.damage_sources.props = {"impact", "kick", "arrow", "burn", "blast"}
+  game.damage_handlers.props = "carve"
 
   local blood = game.seed_word(game.seed_word(seed, 3), 1)
-  game.damage_sources("players", "fall", "impact", "kick", "burn", "arrow")
-  game.damage_handlers("players", function(e)
+  game.damage_sources.players = {"fall", "impact", "kick", "burn", "arrow"}
+  function game.damage_handlers.players(e)
     -- A burning arrow already puts the player into the heat pass.
     if e.kind == "arrow" and e.burning then return end
     local points = status(e.slot)
@@ -95,7 +95,7 @@ function damage.setup(seed)
       local vy = -1 - math.floor(sample / 3) % 4
       game.particle("blood", e.x, e.y, vx, vy)
     end
-  end)
+  end
 
   game.on_player_leave = reset
 end

@@ -517,35 +517,82 @@ void game_assets_set_presentation(lua_State *L, Game *game, int value) {
     texture_set_presentation(game->textures, v);
 }
 
-static int bind_texture(lua_State *L) {
+// The second upvalue is either the table of indexed roles or the first role in a series.
+static int binding_role(lua_State *L) {
+    if (lua_istable(L, lua_upvalueindex(2))) {
+        const char *key = string(L, 2);
+        if (!strcmp(key, "spray"))
+            return TEXTURE_SPRAY;
+        if (!strcmp(key, "robe"))
+            return TEXTURE_ROBE;
+        return 0;
+    }
+    int base = (int)lua_tointeger(L, lua_upvalueindex(2));
+    return base + number(L, 2, 1, base == TEXTURE_SKY ? SKY_TILES : FLASH_CELS) - 1;
+}
+
+static int read_binding(lua_State *L) {
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    int role = binding_role(L);
+    if (!role) {
+        lua_rawget(L, lua_upvalueindex(2));
+        if (lua_isnil(L, -1))
+            return luaL_error(L, "unknown texture role");
+        return 1;
+    }
+    TextureId id = texture_binding(game->textures, role);
+    if (!id)
+        return 0;
+    lua_pushinteger(L, id);
+    return 1;
+}
+
+static int write_binding(lua_State *L) {
     Game *game = host(L);
     if (game->frozen)
         return luaL_error(L, "bindings are frozen");
-    const char *key = string(L, 1);
-    int role = 0;
-    if (!strcmp(key, "spray"))
-        role = TEXTURE_SPRAY;
-    if (!strcmp(key, "robe"))
-        role = TEXTURE_ROBE;
-    if (!strcmp(key, "sky"))
-        role = TEXTURE_SKY + number(L, 3, 1, SKY_TILES) - 1;
-    if (!strcmp(key, "flash"))
-        role = TEXTURE_FLASH + number(L, 3, 1, FLASH_CELS) - 1;
+    int role = binding_role(L);
+    if (!role)
+        return luaL_error(L, "expected spray, robe or an indexed sky or flash texture");
     TextureCatalog *c = game->textures;
-    const Texture *handle_image = game_texture_handle(L, 2);
-    TextureId id = handle_image                    ? handle_image->id
-                   : lua_type(L, 2) == LUA_TNUMBER ? number(L, 2, 1, UINT16_MAX)
-                                                   : texture_find(c, string(L, 2));
+    TextureId id;
+    switch (lua_type(L, 3)) {
+    case LUA_TNIL:
+        texture_bind(c, role, 0);
+        return 0;
+    case LUA_TNUMBER:
+        id = number(L, 3, 1, UINT16_MAX);
+        break;
+    case LUA_TSTRING:
+        id = texture_find(c, string(L, 3));
+        break;
+    default: {
+        const Texture *handle = game_texture_handle(L, 3);
+        id = handle ? handle->id : 0;
+        break;
+    }
+    }
     const Texture *image = texture_get(c, id);
-    if (!role || !image)
-        return luaL_error(L, "unknown role or shared image");
+    if (!image)
+        return luaL_error(L, "expected a shared image");
     int side = role >= TEXTURE_FLASH                             ? FLASH_SIDE
                : role >= TEXTURE_SKY && role <= TEXTURE_SKY_LAST ? SKY_TILE
                                                                  : 0;
     if (side && (image->width != side || image->height != side))
-        return luaL_error(L, "wrong image dimensions for %s", key);
+        return luaL_error(L, "wrong image dimensions for texture role");
     texture_bind(c, role, id);
     return 0;
+}
+
+static void register_bindings(lua_State *L, Game *game) {
+    static const luaL_Reg methods[] = {
+        {"__index", read_binding}, {"__newindex", write_binding}, {NULL, NULL}};
+    lua_newtable(L);
+    lua_pushinteger(L, TEXTURE_SKY);
+    game_helpers_indexed_value(L, game, "sky", methods);
+    lua_pushinteger(L, TEXTURE_FLASH);
+    game_helpers_indexed_value(L, game, "flash", methods);
+    game_helpers_indexed_value(L, game, "texture_binding", methods);
 }
 
 static int bind_placement(lua_State *L) {
@@ -618,9 +665,9 @@ void game_assets_register(lua_State *L, Game *game) {
                                          {"find_image", find_image},
                                          {"find_prop", find_prop},
                                          {"unpublish", unpublish},
-                                         {"bind_texture", bind_texture},
                                          {"bind_placement", bind_placement},
                                          {NULL, NULL}};
+    register_bindings(L, game);
     if (game->role == GAME_HOST) {
         game->assets = calloc(1, sizeof(GameAssets));
         if (!game->assets)

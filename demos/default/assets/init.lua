@@ -3,6 +3,6 @@ for _, name in ipairs({"barrel", "fir", "bomb", "arrow", "house", "spray", "robe
   assets[name] = game.image_load("assets/" .. name .. ".png", name, true)
 end
 
-game.bind_texture("spray", assets.spray)
-game.bind_texture("robe", assets.robe)
+game.texture_binding.spray = assets.spray
+game.texture_binding.robe = assets.robe
 return assets

@@ -1,9 +1,12 @@
 game.name = "Damage tests"
+local sources, handlers = game.damage_sources, game.damage_handlers
 
 function game.on_role(role)
     if role == "client" then
-        assert(not pcall(game.damage_sources, "props", "impact"))
-        assert(not pcall(game.damage_handlers, "players", error))
+        assert(not pcall(function() sources.props = "impact" end))
+        assert(not pcall(function() handlers.players = error end))
+        assert(not pcall(function() return sources.props end))
+        assert(not pcall(function() return handlers[0] end))
     end
 end
 
@@ -13,25 +16,46 @@ end
 
 function game.on_world(seed)
     assert(not pcall(game.damage, 0, {kind="cold"}))
-    assert(not pcall(game.damage_handlers, "players", "carve"))
-    assert(not pcall(game.damage_sources, 0, "blast"))
-    assert(not pcall(game.damage_sources, "props", "fall"))
-    assert(not pcall(game.damage_sources, {group=256}, "kick"))
-    assert(not pcall(game.damage_sources, "0", "impact"))
+    assert(not pcall(function() handlers.players = "carve" end))
+    assert(not pcall(function() sources[0] = "blast" end))
+    assert(not pcall(function() sources.props = "fall" end))
+    assert(not pcall(function() sources[{group=256}] = "kick" end))
+    assert(not pcall(function() sources["0"] = "impact" end))
     assert(not pcall(game.prop, {width=4, height=4, damage_group=256}))
+
+    assert(sources.players == nil and handlers.props == nil)
+    assert(not pcall(function() game.damage_handlers = {} end))
+    assert(not pcall(function() return sources[5] end))
+    assert(not pcall(function() return handlers[{group=0}] end))
+    assert(not pcall(function() sources.players = {"burn", [3]="arrow"} end))
+    assert(not pcall(function() sources.players = {"burn", extra=true} end))
+    assert(not pcall(function() handlers.props = setmetatable({}, {}) end))
+    assert(not pcall(function() handlers.props = {[2]=error} end))
+    assert(not pcall(function() sources.players = "burn\0x" end))
+    local list = {"kick", "kick", "impact"}
+    sources[0] = list
+    list[1] = "burn"
+    local copy = sources[0]
+    assert(#copy == 2 and copy[1] == "kick" and copy[2] == "impact")
+    copy[1] = "arrow"
+    assert(sources[0][1] == "kick")
+    sources[0] = nil
+    assert(sources[0] == nil)
 
     -- No lifecycle callbacks. A disabled slot overrides the global selection.
     if seed ~= "1" then
-        game.damage_sources("players", "burn")
-        game.damage_sources(1)
-        if seed ~= "2" then game.damage_sources(1, nil) end
-        game.damage_handlers("players", function(e)
+        sources.players = "burn"
+        sources[1] = {}
+        assert(#sources[1] == 0 and sources.players[1] == "burn")
+        if seed ~= "2" then sources[1] = nil end
+        handlers.players = function(e)
             assert(e.kind == "burn" and not e.manual)
             assert(e.x == 53 + 30 * e.slot and e.y == 65)
             assert((game.topic.hits or "") == game.state)
             assert(#game.state == (tonumber(e.tick) - 1) * 2 + e.slot)
             assert(not pcall(function() return game.player[0] end))
-            assert(not pcall(game.damage_sources, 0, "fall"))
+            assert(not pcall(function() sources[0] = "fall" end))
+            assert(not pcall(function() return handlers.players end))
             assert(not pcall(game.damage, 1, {kind="fire"}))
             assert(not pcall(game.particle, "rock", 1, 2, 0, 0))
             assert(not pcall(game.particle, "oil", 1, 2, -129, 0))
@@ -41,46 +65,53 @@ function game.on_world(seed)
             append("B")
             game.topic.hits = game.state
             if seed == "3" and e.slot == 1 then return "invalid" end
-        end)
+        end
         return
     end
 
     local box = game.prop {width=6, height=6, damage_group=7}
     local group = {group=7}
     local id, saved
-    game.damage_handlers("players", function(e)
+    handlers.players = function(e)
         assert(e.target == "player" and e.slot == 0 and e.source_instance == id)
         assert(e.kind == ("cold"):rep(64) and e.manual and e.amount == 2.5)
         game.topic.health = 10 - e.amount
         append("P")
-    end)
-    game.damage_handlers(0, function() append("S") return true end)
-    game.damage_handlers("props", function(e)
+    end
+    handlers[0] = function() append("S") return true end
+    local chain = {function(e)
         assert(e.piece and e.target == "prop" and e.group == 7 and e.instance == id)
         append("A")
-    end, "carve", function() append("C") end)
-    game.damage_handlers(group, function(e)
+    end, "carve", function() append("C") end}
+    handlers.props = chain
+    local saved_chain = handlers.props
+    assert(saved_chain[1] == chain[1] and saved_chain[2] == "carve" and #saved_chain == 3)
+    chain[1], saved_chain[1] = error, error
+    handlers[group] = function(e)
         append("G")
         if e.kind == "shield" then return false end
-    end)
+    end
     function game.on_tick(tick)
         if tick == "1" then
             game.place_player(0, 50, 60)
             id = game.spawn(box, 60, 65)
-            game.damage_handlers(id, function(e)
+            handlers[id] = function(e)
                 assert(e.source_slot == 0 and e.amount == 1)
                 append("I")
-            end)
+            end
             -- Grow and compact the instance list around a live callback.
             for i = 200, 101, -1 do
-                game.damage_sources(tostring(i), "impact")
-                game.damage_handlers(tostring(i), error)
+                sources[tostring(i)] = "impact"
+                handlers[tostring(i)] = error
             end
             for i = 101, 200 do
-                game.damage_handlers(tostring(i))
-                game.damage_sources(tostring(i), nil)
+                handlers[tostring(i)] = nil
+                sources[tostring(i)] = nil
             end
-            assert(not pcall(game.damage_handlers, id, "carve", "invalid"))
+            local instance_handler = handlers[id]
+            assert(type(instance_handler) == "function")
+            assert(not pcall(function() handlers[id] = {"carve", "invalid"} end))
+            assert(handlers[id] == instance_handler)
             game.damage(id, {kind="shield", source=0})
             game.damage(id, {kind="pick", x=60, y=65, source=0})
             game.damage("999", {kind="missing"})
@@ -96,8 +127,8 @@ function game.on_world(seed)
             assert(p.pixels == 35 and p.damage_group == 7)
             saved = p.ref
             assert(game.state == "IGIGAC")
-            game.damage_handlers(id, nil)
-            game.damage_handlers(group, "carve", function() append("X") return false end)
+            handlers[id] = nil
+            handlers[group] = {"carve", function() append("X") return false end}
             game.damage(p.ref, {kind="chip"})
             game.damage(0, {kind=("cold"):rep(64), amount=2.5, source=id})
             -- Handler selection by itself must leave this physical kick silent.
@@ -106,22 +137,25 @@ function game.on_world(seed)
             assert(not pcall(game.damage, saved, {kind="stale"}))
             assert(game.state == "IGIGACXSP" and game.topic.health == 7.5)
             assert(game.props()[1].pixels == 34)
-            game.damage_handlers(group)
-            game.damage_sources("props", "kick")
-            game.damage_sources(group)
-            game.damage_sources(id, "kick")
-            assert(not pcall(game.damage_sources, id, "impact", "invalid"))
-            assert(not pcall(game.damage_handlers, id, "invalid"))
+            handlers[group] = {}
+            assert(handlers[{group=7}] == nil)
+            sources.props = "kick"
+            sources[group] = {}
+            sources[id] = "kick"
+            assert(not pcall(function() sources[id] = {"impact", "invalid"} end))
+            assert(not pcall(function() handlers[id] = "invalid" end))
             game.input[0] = {op="kick"}
         elseif tick == "4" then
             assert(game.props()[1].pixels == 33)
-            game.damage_sources(id, nil)
-            game.damage_sources(group, nil)
-            game.damage_handlers("props", "carve")
+            sources[id] = nil
+            sources[group] = nil
+            assert(sources[group] == nil and sources[id] == nil)
+            handlers.props = "carve"
+            assert(handlers.props == "carve")
             game.damage(id, {kind="native"})
         elseif tick == "5" then
             assert(game.props()[1].pixels == 32)
-            game.damage_handlers("props")
+            handlers.props = nil
             game.damage(id, {kind="unhandled"})
         end
     end

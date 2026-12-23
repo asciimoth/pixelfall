@@ -79,9 +79,10 @@ return function(seed)
   end
   local edge, gaps, noise = field(85), field(8), field(13)
   local pixels = table.new(side * side, 0)
+  local frames = game.texture_binding.flash
   for t = 0, 14 do
     local bytes = frame(pixels, t, edge, gaps, noise)
     local image = game.image(bytes, side, side, "flash-" .. t, true)
-    game.bind_texture("flash", image, t + 1)
+    frames[t + 1] = image
   end
 end

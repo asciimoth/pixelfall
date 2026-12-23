@@ -25,7 +25,7 @@ function game.on_world(seed)
     "...#SCddd#.",
     "...#######.",
   }, "."))
-  game.bind_texture("robe", robe)
+  game.texture_binding.robe = robe
 
   local tree = game.image(game.texture_rows({
     "...g...",

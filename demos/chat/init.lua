@@ -34,12 +34,12 @@ function game.on_role(role)
     end
 
     -- Use the slot supplied by the engine. The request contains only text.
-    game.on_message(request, function(slot, text)
+    game.on_message[request] = function(slot, text)
         if type(text) ~= "string" or #text > max_line or not game.valid_utf8(text) then return end
         if Field.single_line(text) ~= text then return end
         text = utf8.match(text, "^%s*(.-)%s*$")
         if text ~= "" then append({slot = slot, text = text}) end
-    end)
+    end
 
     function game.on_tick()
         if #received == 0 then return end

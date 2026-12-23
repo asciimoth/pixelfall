@@ -62,6 +62,31 @@ static void bootstrap(Game *game) {
               "assert(not pcall(function() game.world_layout={initial={0,0,1,1}} end))");
 }
 
+static void texture_bindings(void) {
+    Game game = {0};
+    assert(game_load("tests/assets", GAME_HOST, &game));
+    run(&game, "local a=game.image('J',1,1)\n"
+               "local b=game.texture_binding\n"
+               "assert(not pcall(function() b.robe=a end))\n"
+               "assert(not pcall(function() b.sky={} end))\n"
+               "assert(not pcall(function() return b.missing end))\n"
+               "assert(not pcall(function() b.sky[0]=nil end))\n"
+               "assert(not pcall(function() return b.sky[19] end))\n"
+               "assert(not pcall(function() b.flash[16]=nil end))\n"
+               "local sky=game.image(('J'):rep(240*240),240,240,'tile',true)\n"
+               "b.sky[18]=sky sky:release()\n"
+               "local id=game.texture_add('frame',('J'):rep(97*97),97,97)\n"
+               "b.flash[15]='frame'\n"
+               "assert(not pcall(function() b.sky[18]=id end))\n"
+               "assert(b.sky[18]==game.texture_find('tile') and b.flash[15]==id)\n"
+               "assert(b.sky[1]==nil and b.flash[1]==nil)");
+    assert(game_start_world(&game, ROOM_SEED));
+    run(&game, "assert(game.texture_binding.sky[18]==game.texture_find('tile'))\n"
+               "assert(not pcall(function() game.texture_binding.robe=nil end))\n"
+               "assert(not pcall(function() game.texture_binding.sky[1]=nil end))");
+    game_close(&game);
+}
+
 static void large_mask(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
@@ -295,6 +320,7 @@ static void checkpoint(void) {
 }
 
 int main(void) {
+    texture_bindings();
     large_mask();
     layout();
     checkpoint();
