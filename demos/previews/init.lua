@@ -1,5 +1,6 @@
 game.name = "Previews"
-game.margins(24, 0)
+game.margin_top = 24
+game.margin_bottom = 0
 local box, radius = 64, 9
 local painting = false
 

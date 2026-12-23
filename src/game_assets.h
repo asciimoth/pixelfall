@@ -16,6 +16,10 @@ uint64_t game_prop_hash(uint64_t hash, const PropDef *def);
 
 // Register host asset functions in the table on top of the stack.
 void game_assets_register(lua_State *L, Game *game);
+// Validate and apply the host presentation options from the given stack index.
+void game_assets_set_presentation(lua_State *L, Game *game, int value);
+// Validate and hash the host's revision string before startup finishes.
+void game_assets_rules_version(lua_State *L, Game *game, int value);
 // Under a protected Lua call after on_world, retain the callbacks, freeze
 // placements and compute replay rules. False on invalid bindings.
 bool game_assets_freeze(Game *game);

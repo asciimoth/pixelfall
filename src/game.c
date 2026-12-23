@@ -329,6 +329,24 @@ static int set_setting(lua_State *L) {
             game->watch_characters = !lua_isnil(L, 3);
             game->viewer_slot = PLAYERS;
         }
+    } else if (!strcmp(key, "rules_version")) {
+        game_assets_rules_version(L, game, 3);
+    } else if (!strcmp(key, "presentation")) {
+        game_assets_set_presentation(L, game, 3);
+        return 0;
+    } else if (!strcmp(key, "margin_top") || !strcmp(key, "margin_bottom")) {
+        if (game->frozen)
+            return luaL_error(L, "window margins are frozen");
+        bool top = !strcmp(key, "margin_top");
+        // The initial SDL window is twice the logical height, including both bars.
+        int available = INT32_MAX / 2 - VIEW_H - (top ? game->bottom : game->top);
+        int value = lua_isnil(L, 3) ? 0 : game_play_integer(L, 3, 0, available);
+        if (top)
+            game->top = value;
+        else
+            game->bottom = value;
+        lua_pushinteger(L, value);
+        lua_replace(L, 3);
     } else {
         lua_pushvalue(L, 2);
         lua_rawget(L, lua_upvalueindex(2));
@@ -353,6 +371,8 @@ static int run_init(lua_State *L) {
 
     lua_newtable(L);
     int settings = lua_gettop(L);
+    game_local_number(L, "margin_top", 0);
+    game_local_number(L, "margin_bottom", 0);
     lua_pushcfunction(L, game_log);
     lua_setfield(L, settings, "log");
     game_helpers_register(L, game);

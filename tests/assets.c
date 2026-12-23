@@ -188,9 +188,19 @@ static void configure(Game *game, Session *s, bool reordered, bool changed) {
     if (reordered)
         run(game, "game.image('L',1,1,'extra',true)");
     run(game, changed ? "ink='C'" : "ink='J'");
-    run(game, "assert(not pcall(game.rules_version,''))\n"
-              "assert(not pcall(game.rules_version,'a\\0b'))\n"
-              "game.rules_version(('v'):rep(1024))\n"
+    run(game, "assert(not pcall(function() game.rules_version = '' end))\n"
+              "assert(not pcall(function() game.rules_version = 'a\\0b' end))\n"
+              "game.rules_version = ('v'):rep(1024)\n"
+              "assert(game.rules_version == ('v'):rep(1024))\n"
+              "assert(game.presentation.flash_hold == 2)\n"
+              "assert(not pcall(function() game.presentation.flash_hold = 3 end))\n"
+              "local options = {flash_hold = 3, spray_width = 15}\n"
+              "game.presentation = options\n"
+              "options.flash_hold = 4\n"
+              "game.presentation = {parallax_x = 6}\n"
+              "assert(not pcall(function() game.presentation = {spray_width = 2} end))\n"
+              "assert(game.presentation.flash_hold == 3 and game.presentation.spray_width == 15)\n"
+              "assert(game.presentation.parallax_x == 6 and game.presentation.parallax_y == 2)\n"
               "game.world_layout({0,0,640,384})\n"
               "local shared=game.image(ink,1,1,'skin',true)\n"
               "local post=game.prop{image=shared,width=6,height=7,anchor='bottom'}\n"
@@ -218,6 +228,8 @@ static void configure(Game *game, Session *s, bool reordered, bool changed) {
     assert(game_start_world(game, ROOM_SEED));
     assert(session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, game->textures));
     game_play_attach(game, s);
+    run(game, "assert(not pcall(function() game.rules_version = 'late' end))\n"
+              "assert(not pcall(function() game.presentation = {} end))");
 }
 
 static void checkpoint(void) {

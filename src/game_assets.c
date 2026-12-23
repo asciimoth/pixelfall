@@ -37,10 +37,14 @@ typedef struct {
 
 static const char *const types[] = {"pixelfall.image", "pixelfall.prop"};
 
-static Game *host(lua_State *L) {
-    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+static void require_host(lua_State *L, const Game *game) {
     if (game->role != GAME_HOST)
         luaL_error(L, "host assets are unavailable on clients");
+}
+
+static Game *host(lua_State *L) {
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    require_host(L, game);
     return game;
 }
 
@@ -452,23 +456,41 @@ static int world_layout(lua_State *L) {
     return 0;
 }
 
-static int presentation(lua_State *L) {
-    Game *game = host(L);
-    if (game->frozen)
-        return luaL_error(L, "presentation is frozen");
-    static const char *const fields[] = {"spray_width", "spray_height", "parallax_x",
-                                         "parallax_y",  "flash_hold",   NULL};
-    game_validate_fields(L, 1, fields);
+static const char *const presentation_fields[] = {"spray_width", "spray_height", "parallax_x",
+                                                  "parallax_y",  "flash_hold",   NULL};
+
+static int read_presentation(lua_State *L) {
+    if (lua_type(L, 2) != LUA_TSTRING)
+        return 0;
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
     Presentation v = texture_presentation(game->textures);
-    v.spray_w = field(L, 1, "spray_width", v.spray_w, UINT8_MAX);
-    v.spray_h = field(L, 1, "spray_height", v.spray_h, UINT8_MAX);
-    v.parallax_x = field(L, 1, "parallax_x", v.parallax_x, UINT8_MAX);
-    v.parallax_y = field(L, 1, "parallax_y", v.parallax_y, UINT8_MAX);
-    v.flash_hold = field(L, 1, "flash_hold", v.flash_hold, UINT8_MAX);
-    if (!texture_valid_presentation(v))
-        return luaL_error(L, "invalid stencil size, parallax or flash duration");
-    texture_set_presentation(game->textures, v);
+    const int values[] = {v.spray_w, v.spray_h, v.parallax_x, v.parallax_y, v.flash_hold};
+    size_t length;
+    const char *key = lua_tolstring(L, 2, &length);
+    for (size_t i = 0; i < sizeof values / sizeof *values; ++i) {
+        if (strlen(presentation_fields[i]) == length &&
+            !memcmp(key, presentation_fields[i], length)) {
+            lua_pushinteger(L, values[i]);
+            return 1;
+        }
+    }
     return 0;
+}
+
+void game_assets_set_presentation(lua_State *L, Game *game, int value) {
+    require_host(L, game);
+    if (game->frozen)
+        luaL_error(L, "presentation is frozen");
+    Presentation v = texture_presentation(game->textures);
+    game_validate_fields(L, value, presentation_fields);
+    v.spray_w = field(L, value, "spray_width", v.spray_w, UINT8_MAX);
+    v.spray_h = field(L, value, "spray_height", v.spray_h, UINT8_MAX);
+    v.parallax_x = field(L, value, "parallax_x", v.parallax_x, UINT8_MAX);
+    v.parallax_y = field(L, value, "parallax_y", v.parallax_y, UINT8_MAX);
+    v.flash_hold = field(L, value, "flash_hold", v.flash_hold, UINT8_MAX);
+    if (!texture_valid_presentation(v))
+        luaL_error(L, "invalid stencil size, parallax or flash duration");
+    texture_set_presentation(game->textures, v);
 }
 
 static int bind_texture(lua_State *L) {
@@ -549,25 +571,22 @@ static int bind_placement(lua_State *L) {
     return 1;
 }
 
-static int rules_version(lua_State *L) {
-    Game *game = host(L);
+void game_assets_rules_version(lua_State *L, Game *game, int value) {
+    require_host(L, game);
     if (game->frozen)
-        return luaL_error(L, "game rules are frozen");
-    luaL_checktype(L, 1, LUA_TSTRING);
+        luaL_error(L, "game rules are frozen");
+    luaL_checktype(L, value, LUA_TSTRING);
     size_t length;
-    const char *version = lua_tolstring(L, 1, &length);
-    luaL_argcheck(L, length && !memchr(version, 0, length), 1, "invalid rules version");
+    const char *version = lua_tolstring(L, value, &length);
+    luaL_argcheck(L, length && !memchr(version, 0, length), value, "invalid rules version");
     uint64_t hash = length;
     for (size_t i = 0; i < length; ++i)
         hash = sim_mix(hash, (uint8_t)version[i]);
     game->assets->rules = hash;
-    return 0;
 }
 
 void game_assets_register(lua_State *L, Game *game) {
-    static const luaL_Reg functions[] = {{"rules_version", rules_version},
-                                         {"presentation", presentation},
-                                         {"world_layout", world_layout},
+    static const luaL_Reg functions[] = {{"world_layout", world_layout},
                                          {"image_load", image_load},
                                          {"publish", publish},
                                          {"bind_projectile", bind_projectile},
@@ -583,6 +602,15 @@ void game_assets_register(lua_State *L, Game *game) {
         game->assets = calloc(1, sizeof(GameAssets));
         if (!game->assets)
             luaL_error(L, "cannot allocate asset store");
+        lua_newuserdata(L, 0);
+        lua_newtable(L);
+        lua_pushlightuserdata(L, game);
+        lua_pushcclosure(L, read_presentation, 1);
+        lua_setfield(L, -2, "__index");
+        lua_pushboolean(L, 0);
+        lua_setfield(L, -2, "__metatable");
+        lua_setmetatable(L, -2);
+        lua_setfield(L, -2, "presentation");
     }
     for (int i = IMAGE; i <= PROP; ++i) {
         luaL_newmetatable(L, types[i]);

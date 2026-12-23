@@ -8,7 +8,7 @@ local sapling
 local ground = 507
 
 function game.on_world(seed)
-  game.rules_version('grove-2')
+  game.rules_version = 'grove-2'
   game.world_layout({0, 0, 832, 896}, {192, 384, 448, 192})
   -- The hood and scarf pick up each player's suit color.
   local robe = game.texture_add("ranger", game.texture_rows({

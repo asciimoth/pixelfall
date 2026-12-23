@@ -63,10 +63,13 @@ static void presentation_only(void) {
     assert(game_load("tests/assets", GAME_HOST, &bare));
     assert(game_load("tests/assets", GAME_HOST, &window));
     assert(bare.render_world && !bare.frame_details && !bare.refresh_on_draw);
-    run(&window, "game.margins(1024, 2^30-1-384-1024)\n"
-                 "assert(not pcall(game.margins,1024,2^30-384-1024))");
+    run(&window, "assert(game.margin_top == 0 and game.margin_bottom == 0)\n"
+                 "game.margin_top = 1024; game.margin_bottom = 2^30-1-384-1024\n"
+                 "assert(not pcall(function() game.margin_bottom = game.margin_bottom + 1 end))\n"
+                 "assert(not pcall(function() game.margin_top = 1025 end))");
     assert(window.top == 1024 && window.top + window.bottom == INT32_MAX / 2 - VIEW_H);
-    run(&window, "game.margins(20,28)\n"
+    run(&window, "game.margin_top = nil; assert(game.margin_top == 0)\n"
+                 "game.margin_top = 20; game.margin_bottom = 28\n"
                  "for _, k in ipairs{'render_world','frame_details','refresh_on_draw'} do\n"
                  "  assert(not pcall(function() game[k] = 1 end))\n"
                  "  game[k] = true; game[k] = nil\n"
@@ -136,8 +139,8 @@ static void controller(GameRole role) {
     Game game = {0};
     assert(game_load("tests/assets", role, &game));
     if (role == GAME_HOST) {
-        run(&game, "assert(not pcall(game.margins, 2, -1))\n"
-                   "game.margins(12, 4)\n"
+        run(&game, "assert(not pcall(function() game.margin_bottom = -1 end))\n"
+                   "game.margin_top = 12; game.margin_bottom = 4\n"
                    "game.bind_placement(254, game.prop{width=3, height=2})");
         assert(game_start_world(&game, 1));
         assert(game.top == 12 && game.bottom == 4);
@@ -158,7 +161,8 @@ static void controller(GameRole role) {
     bool quit = false;
     assert(game_local_event(&local, &event, &quit) && !quit);
     assert(game_local_sample(&local, 1, 0, false, true, &held) && !held.radius);
-    run(&game, "assert(not pcall(game.margins, 0, 0) and not pcall(game.press, {}))\n"
+    run(&game, "assert(not pcall(function() game.margin_top = 0 end))\n"
+               "assert(not pcall(game.press, {}))\n"
                "function game.on_event(e)\n"
                "  assert(e.key=='Escape' and e.left==-440 and e.world_top==-240)\n"
                "  assert(e.repeated == false and e.button == nil and e.dx == nil)\n"

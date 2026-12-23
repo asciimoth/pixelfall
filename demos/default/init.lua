@@ -1,6 +1,7 @@
 game.name = "Pixelfall"
 game.seed = 57017
-game.margins(20, 28)
+game.margin_top = 20
+game.margin_bottom = 28
 local damage = require("damage")
 require("hud")
 
@@ -16,7 +17,7 @@ end
 
 function game.on_world(seed)
   damage.setup(seed)
-  game.presentation {
+  game.presentation = {
     spray_width = 13, spray_height = 11,
     parallax_x = 4, parallax_y = 2, flash_hold = 2,
   }

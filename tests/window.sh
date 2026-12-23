@@ -429,7 +429,8 @@ cat >build/scroll/init.lua <<'LUA'
 game.name = "Westward"
 game.seed = 57017
 game.map_generator("terrain")
-game.margins(20, 28)
+game.margin_top = 20
+game.margin_bottom = 28
 local tools = require("tools")
 for i = #tools, 1, -1 do
     if tools[i].first then table.remove(tools, i) end

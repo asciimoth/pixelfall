@@ -1,6 +1,7 @@
 -- Both roles use the same placement ID. Only the host needs the tree asset.
 return function(sapling)
-  game.margins(20, 0)
+  game.margin_top = 20
+  game.margin_bottom = 0
   local keys, planting = {}, false
 
   local function inside(f)

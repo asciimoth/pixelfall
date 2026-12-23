@@ -222,12 +222,13 @@ end
 
 ### Geometry and events
 
-Call `game.margins(top, bottom)` by the end of `game.on_world` on the host or
-`game.on_role` on a client. Each argument reserves a nonnegative integer number
-of logical pixels (default 0) outside the world. The initial window height,
-`2 * (top + 384 + bottom)`, must fit a signed 32-bit integer. The window system
-may reject large windows. The function returns nothing. Late calls and invalid
-arguments raise errors.
+Assign `game.margin_top` and `game.margin_bottom` by the end of `game.on_world`
+on the host or `game.on_role` on a client. Each setting reserves a nonnegative
+integer number of logical pixels outside the world. Both default to 0, and
+assigning `nil` restores 0. The initial window height,
+`2 * (game.margin_top + 384 + game.margin_bottom)`, must fit a signed 32-bit
+integer. The window system may reject large windows. Late assignments and
+invalid values raise errors and preserve the previous setting.
 
 Events and draw frames use logical pixels from the upper left, with Y increasing
 downwards. One world cell fills one logical pixel. `width` and `height` describe
@@ -1157,25 +1158,29 @@ Lua errors. Bindings retain their images.
 
 ### World setup
 
-The host may call these functions through the end of `game.on_world`. They
-return nothing and raise Lua errors for invalid arguments or late calls.
+The host can configure these options through the end of `game.on_world`. Invalid
+values and late changes raise Lua errors.
 
-- `game.world_layout(initial [, delayed])` sets the starting area once. Each
-  area is a plain array `{x, y, width, height}` in cells inside the 3,200 ×
-  1,152 starting grid. Loading covers whole intersecting chunks. The default is
-  `{0, 0, 832, 896}`. The optional second area applies with `--slow-chunks` and
-  defaults to the first. Neither area requires a character.
-- `game.presentation(options)` accepts a plain table. `spray_width` and
-  `spray_height` are odd integers from 1 to 255 (defaults 13 and 11).
-  `parallax_x` and `parallax_y` divide camera motion by integers from 2 to 255
-  (defaults 4 and 2). `flash_hold` is 1 to 255 ticks per frame (default 2).
-  Omitted values retain the current settings.
-- `game.rules_version(version)` sets a nonempty gameplay revision string without
-  NUL. Change it when changing callback behavior, map generation or the format
-  of persistent script data. The recording and checkpoint rules include this
-  revision, the callback set, world layout, placement physics, projectile
-  definitions, generator module name, configuration, map groups and exported
-  assets.
+- `game.world_layout(initial [, delayed])` sets the starting area once and
+  returns nothing. Each area is a plain array `{x, y, width, height}` in cells
+  inside the 3,200 × 1,152 starting grid. Loading covers whole intersecting
+  chunks. The default is `{0, 0, 832, 896}`. The optional second area applies
+  with `--slow-chunks` and defaults to the first. Neither area requires a
+  character.
+- Assign a plain table to `game.presentation` to update the presentation
+  options. `spray_width` and `spray_height` are odd integers from 1 to 255
+  (defaults 13 and 11). `parallax_x` and `parallax_y` divide camera motion by
+  integers from 2 to 255 (defaults 4 and 2). `flash_hold` is 1 to 255 ticks per
+  frame (default 2). Omitted values retain the current settings. On the host,
+  read the effective values through fields such as
+  `game.presentation.flash_hold`. The fields are read-only. Joining clients read
+  `nil` for `game.presentation` and cannot assign it.
+- Assign a nonempty gameplay revision string to `game.rules_version` without
+  NUL. The field is initially `nil`. Change it when changing callback behavior,
+  map generation or the format of persistent script data. The recording and
+  checkpoint rules include this revision, the callback set, world layout,
+  placement physics, projectile definitions, generator module name,
+  configuration, map groups and exported assets.
 
 ### Gameplay callbacks
 

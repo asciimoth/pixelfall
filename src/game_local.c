@@ -33,19 +33,6 @@ static int press(lua_State *L) {
     return 0;
 }
 
-static int margins(lua_State *L) {
-    Game *game = lua_touserdata(L, lua_upvalueindex(1));
-    if (game->frozen)
-        return luaL_error(L, "window margins are frozen");
-    // The initial SDL window is twice the logical height, including both bars.
-    int available = INT32_MAX / 2 - VIEW_H;
-    int top = game_play_integer(L, 1, 0, available);
-    int bottom = game_play_integer(L, 2, 0, available - top);
-    game->top = top;
-    game->bottom = bottom;
-    return 0;
-}
-
 static int set_camera(lua_State *L) {
     static const char *const modes[] = {"default", "follow", "fixed", NULL};
     enum { DEFAULT, FOLLOW, FIXED };
@@ -68,8 +55,7 @@ static int set_camera(lua_State *L) {
 }
 
 void game_local_register(lua_State *L, Game *game) {
-    static const luaL_Reg functions[] = {
-        {"camera", set_camera}, {"press", press}, {"margins", margins}, {NULL, NULL}};
+    static const luaL_Reg functions[] = {{"camera", set_camera}, {"press", press}, {NULL, NULL}};
     lua_pushlightuserdata(L, game);
     luaL_setfuncs(L, functions, 1);
 }

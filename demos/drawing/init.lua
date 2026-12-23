@@ -1,6 +1,7 @@
 game.name = "Drawing"
 game.render_world = false
-game.margins(30, 24)
+game.margin_top = 30
+game.margin_bottom = 24
 
 -- Store shapes in canvas cells relative to the center, so resizing just crops.
 local shapes, draft = require("example"), nil

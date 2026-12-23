@@ -1,5 +1,6 @@
 game.name = "HUD"
-game.margins(20, 20)
+game.margin_top = 20
+game.margin_bottom = 20
 local widgets = require("widgets")
 
 -- Give the minimap a shoreline to chart.
