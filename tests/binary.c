@@ -13,11 +13,16 @@ static void wire_values(void) {
     assert(!binary_valid(SPAN("\xd2\xa1x\x01\xa0\x02")));
     assert(!binary_valid(SPAN("\x01\x02")));
     assert(!binary_valid(SPAN("\xcf\xff\xff\xff\xff")));
-    uint8_t nested[BINARY_DEPTH + 2];
+    uint8_t nested[100001];
     memset(nested, 0xc1, sizeof nested);
     nested[sizeof nested - 1] = 0xf6;
-    assert(!binary_valid((MessageSpan){nested, sizeof nested}));
-    assert(binary_valid((MessageSpan){nested + 1, sizeof nested - 1}));
+    assert(binary_valid((MessageSpan){nested, sizeof nested}));
+    assert(!binary_valid((MessageSpan){nested, sizeof nested - 1}));
+    // Each parent still needs its second child after validation returns.
+    memset(nested, 0xc2, sizeof nested / 2);
+    memset(nested + sizeof nested / 2, 0, sizeof nested - sizeof nested / 2);
+    assert(binary_valid((MessageSpan){nested, sizeof nested}));
+    assert(!binary_valid((MessageSpan){nested, sizeof nested - 1}));
 }
 
 // Include every two-byte integer and both transitions to wider payloads.

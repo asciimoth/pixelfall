@@ -41,6 +41,8 @@ static void check_logs(const char *directory, const char *path) {
                      "log('warn', {child}, child)\n"
                      "local cycle = {}; cycle.self = cycle\n"
                      "log('error', cycle)\n"
+                     "local key = {}; key[key] = true\n"
+                     "log('info', {[key] = key})\n"
                      "local deep = {}; for i=1,100 do deep = {deep} end\n"
                      "log('info', deep)\n"
                      "log('info', string.rep('x', 4095))\n"
@@ -61,15 +63,27 @@ static void check_logs(const char *directory, const char *path) {
     ok = game_load(directory, GAME_HOST, &game);
     assert(!ok);
     rewind(logs);
-    char line[4200];
+    char deep[1024] = " INFO ";
+    for (int i = 0; i < 100; ++i)
+        strcat(deep, "{[1] = ");
+    strcat(deep, "{}");
+    for (int i = 0; i < 100; ++i)
+        strcat(deep, "}");
+    strcat(deep, "\n");
+
+    char long_line[10100] = " INFO ";
+    memset(long_line + 6, 'x', 10000);
+    strcpy(long_line + 10006, "\n");
+    char line[sizeof long_line];
     const char *expected[] = {
         " INFO 100% %s true 1.25 nil false\n",
         " WARN {[1] = {[\"key\"] = \"a\\n\\\"b\\000c\"}} {[\"key\"] = \"a\\n\\\"b\\000c\"}\n",
         " ERROR {[\"self\"] = <cycle>}\n",
-        "...}}}}}}}}\n",
+        " INFO {[{[<cycle>] = true}] = {[<cycle>] = true}}\n",
+        deep,
         "xxxxxx\n",
-        "xxx...\n",
-        "xxx...\n",
+        "xxx€€\n",
+        long_line,
         " INFO after\\nlong line\n",
         " INFO Closing\n",
         "/init.lua:1: bad setting\n",

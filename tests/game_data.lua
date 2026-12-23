@@ -66,9 +66,18 @@ local function check(encode, decode, overhead)
     assert(decode(encode({sparse}))[1][2] == game.null)
 
     local nested = true
-    for _ = 1, 64 do nested = {child = nested} end
+    for i = 1, 1024 do
+        nested = i % 2 == 0 and {a = i, child = nested, z = true} or {i, nested, false}
+    end
     assert(encode(decode(encode(nested))) == encode(nested))
-    rejects(encode, {nested})
+    local deep_cycle = {}
+    local tail = deep_cycle
+    for _ = 1, 256 do
+        tail.next = {}
+        tail = tail.next
+    end
+    tail.next = deep_cycle
+    rejects(encode, deep_cycle)
     local cycle = {}
     cycle.next = {cycle}
     rejects(encode, cycle)
@@ -114,7 +123,7 @@ assert(from_json("  -2.5e2\n") == -250)
 rejects(json, byte(255))
 for _, bad in ipairs({'[1,]', '[,1]', '{"a":1,"a":2}', [[{"a":false,"\u0061":0}]],
                        "NaN", "1e999", "01", "true\0", '"\n"', '"' .. byte(255) .. '"',
-                       [["\uD800"]], ("["):rep(65) .. ("]"):rep(65)}) do
+                       [["\uD800"]], ("["):rep(256) .. ("]"):rep(255)}) do
     rejects(from_json, bad)
 end
 
@@ -155,7 +164,7 @@ for i = 0, #bytes - 1 do rejects(from_binary, bytes:sub(1, i)) end
 for _, bad in ipairs({byte(0xff), byte(0xd1, 1, 2), byte(0xd2, 0xa0, 0, 0xa0, 1),
                        byte(0xd2, 0xa1, 97, 0, 0xa0, 1), byte(0xf8), byte(0xbd), byte(0xbe, 1),
                        byte(0xf7) .. ("\0"):rep(6) .. byte(0xf0, 0x7f),
-                       byte(0xf7) .. byte(255):rep(8), byte(0xc1):rep(65) .. byte(0),
+                       byte(0xf7) .. byte(255):rep(8), byte(0xc1):rep(256),
                        byte(0xbf) .. byte(255):rep(4), byte(0xcf) .. byte(255):rep(4),
                        byte(0xdf) .. byte(255):rep(4)}) do
     rejects(from_binary, bad)

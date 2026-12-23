@@ -720,10 +720,10 @@ game.log("info", "Starting", { spawn = { x = 12, y = 30 }, ready = true })
 
 The logger separates values with spaces, escapes control characters and quotes
 strings inside tables. It prints each table entry as `[key] = value` in Lua's
-iteration order. It expands tables up to eight levels deep, marks cycles with
-`<cycle>` and uses `...` for deeper tables. Functions, threads, userdata and
-LuaJIT cdata appear as type names such as `<function>`. Messages over 4,095
-bytes end with `...` at a UTF-8 character boundary.
+iteration order and marks cycles with `<cycle>`. Functions, threads, userdata
+and LuaJIT cdata appear as type names such as `<function>`. The logger formats
+the whole line in memory before writing it. Repeated references expand each
+time. Running out of Lua stack space or memory raises a Lua error.
 
 ## Bundled Lua libraries
 
@@ -915,10 +915,10 @@ assert(game.json_decode(text).winner == game.null)
 
 The explicit helpers use Lua strings for encoded data. Size your inputs and
 outputs to fit available memory. Repeated references to a table encode its
-contents each time. All codecs allow up to 64 nested tables. Invalid arguments,
-unsupported values, cycles, custom metatables, sparse or mixed tables and
-exceeded limits raise Lua errors. Decoders reject malformed input, duplicate
-keys and trailing data.
+contents each time. Nested tables use Lua stack space for their entries and
+iterators. Invalid arguments, unsupported values, cycles, custom metatables,
+sparse or mixed tables and insufficient stack space or memory raise Lua errors.
+Decoders reject malformed input, duplicate keys and trailing data.
 
 ## Math and image helpers
 

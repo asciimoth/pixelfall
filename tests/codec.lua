@@ -76,8 +76,14 @@ for i = 1, 64 do
     child = child.child
 end
 assert(child == game.null)
-check(byte(0xc1) .. deep, false)
-assert(not pcall(encode, {fields}))
+assert(encode({fields}) == byte(0xc1) .. deep)
+check(byte(0xc1) .. deep, true)
+
+-- Every parent has an outstanding key after the nested child.
+local prefix = (byte(0xd2, 0xa1) .. "a"):rep(256)
+local suffix = (byte(0xa1) .. "b" .. byte(1)):rep(256)
+check(prefix .. byte(0xc0) .. suffix, true)
+check(prefix .. byte(0xc0) .. suffix:sub(1, -4) .. byte(0xa1) .. "a" .. byte(1), false)
 
 -- A nested object has its own key order. Resume the parent's order after it.
 local outer = byte(0xd2, 0xa1) .. "b" .. byte(0xd1, 0xa1) .. "z" .. byte(1, 0xa1)

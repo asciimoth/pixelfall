@@ -1448,9 +1448,11 @@ one byte per key length. An array of 4,093 one-byte numbers therefore
 spills directly into a single 4,096-byte allocation. Numbers go straight
 into the buffer when there is room for the widest encoding. A send
 copies the encoded bytes directly into the outgoing batch without
-interning a temporary Lua string. The validator
-and decoder handle scalars in the current table's loop and recurse only
-for nested tables. Short lengths come directly from the tag. Separate
+interning a temporary Lua string. The JSON and binary codecs walk nested
+tables iteratively. Small traversal stacks stay local and grow into Lua-owned
+storage as needed. The wire validator saves a parent only when more entries
+follow the child, including the previous key for an object. Short lengths
+come directly from the tag. Separate
 16-bit and 32-bit integer paths let the compiler specialize the shared
 little-endian reads and writes.
 

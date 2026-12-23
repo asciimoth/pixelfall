@@ -3,8 +3,6 @@
 
 #include "messages.h"
 
-enum { BINARY_DEPTH = 64 };
-
 // Tags below 0xa0 encode 0..127 and -1..-32 directly. For each string or
 // container range the final three tags introduce an 8, 16 or 32-bit length.
 typedef enum {
@@ -50,7 +48,7 @@ static inline size_t binary_header(uint8_t out[5], BinaryType type, uint32_t cou
 bool binary_next(MessageSpan *input, BinaryToken *token);
 // Consume a string key in strictly increasing byte order. Start with {0}.
 bool binary_key(MessageSpan *input, MessageSpan *previous);
-// Validate one complete wire value without allocating.
+// Validate one complete wire value. Return false on invalid input or allocation failure.
 bool binary_valid(MessageSpan input);
 
 #endif

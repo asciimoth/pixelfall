@@ -73,28 +73,31 @@ FILE *game_open_file(int root, const char *path) {
     return NULL;
 }
 
-enum { LOG_DEPTH = 8 };
 typedef struct {
-    char text[4096];
-    size_t used;
-    int ancestors[LOG_DEPTH];
+    lua_State *lua;
+    int storage;
+    char *text;
+    size_t used, capacity;
 } Message;
 
-static void append(Message *m, const char *s) {
-    while (*s && m->used < sizeof m->text)
-        m->text[m->used++] = *s++;
+// Keep the growing buffer below the iterator slots. Lua owns it even if
+// formatting fails while visiting a table.
+static void put(Message *m, char c) {
+    if (m->used == m->capacity) {
+        if (m->capacity > SIZE_MAX / 2)
+            luaL_error(m->lua, "log message too large");
+        char *grown = lua_newuserdata(m->lua, 2 * m->capacity);
+        memcpy(grown, m->text, m->used);
+        lua_replace(m->lua, m->storage);
+        m->text = grown;
+        m->capacity *= 2;
+    }
+    m->text[m->used++] = c;
 }
 
-static const char *finish(Message *m) {
-    if (m->used == sizeof m->text) {
-        // Keep the last complete UTF-8 character before the truncation marker.
-        size_t end = sizeof m->text - sizeof "...";
-        while (end && ((unsigned char)m->text[end] & 0xc0) == 0x80)
-            --end;
-        memcpy(m->text + end, "...", sizeof "...");
-    } else
-        m->text[m->used] = '\0';
-    return m->text;
+static void append(Message *m, const char *s) {
+    while (*s)
+        put(m, *s++);
 }
 
 // Keep binary strings on one log line. Quote strings inside tables so that
@@ -102,7 +105,7 @@ static const char *finish(Message *m) {
 static void format_string(Message *m, const char *s, size_t size, bool quote) {
     if (quote)
         append(m, "\"");
-    for (size_t i = 0; i < size && m->used < sizeof m->text; ++i) {
+    for (size_t i = 0; i < size; ++i) {
         unsigned char c = s[i];
         if (c == '\n')
             append(m, "\\n");
@@ -117,17 +120,14 @@ static void format_string(Message *m, const char *s, size_t size, bool quote) {
         } else {
             if (c == '\\' || (quote && c == '"'))
                 append(m, "\\");
-            if (m->used < sizeof m->text)
-                m->text[m->used++] = (char)c;
+            put(m, (char)c);
         }
     }
     if (quote)
         append(m, "\"");
 }
 
-// Use positive stack indices and leave both keys and values untouched for
-// lua_next. Only ancestors indicate cycles. Siblings may share a table.
-static void format_value(lua_State *L, Message *m, int index, int depth) {
+static void format_scalar(lua_State *L, Message *m, int index, bool quote) {
     int type = lua_type(L, index);
     switch (type) {
     case LUA_TNIL:
@@ -145,43 +145,91 @@ static void format_value(lua_State *L, Message *m, int index, int depth) {
     case LUA_TSTRING: {
         size_t size;
         const char *s = lua_tolstring(L, index, &size);
-        format_string(m, s, size, depth != 0);
+        format_string(m, s, size, quote);
         break;
     }
-    case LUA_TTABLE:
-        for (int i = 0; i < depth; ++i)
-            if (lua_rawequal(L, index, m->ancestors[i])) {
-                append(m, "<cycle>");
-                return;
-            }
-        if (depth == LOG_DEPTH) {
-            append(m, "...");
-            return;
-        }
-        m->ancestors[depth] = index;
-        append(m, "{");
-        lua_pushnil(L);
-        bool first = true;
-        while (lua_next(L, index)) {
-            if (m->used == sizeof m->text) {
-                lua_pop(L, 2);
-                break;
-            }
-            append(m, first ? "[" : ", [");
-            first = false;
-            format_value(L, m, lua_gettop(L) - 1, depth + 1);
-            append(m, "] = ");
-            format_value(L, m, lua_gettop(L), depth + 1);
-            lua_pop(L, 1);
-        }
-        append(m, "}");
-        break;
     default:
         append(m, "<");
         append(m, lua_typename(L, type));
         append(m, ">");
         break;
     }
+}
+
+// Leave the next key and value on the stack, or close this table.
+static bool next_entry(lua_State *L, Message *m, int index, int active) {
+    if (lua_next(L, index))
+        return true;
+    lua_pop(L, 1); // Saved table index.
+    lua_pushvalue(L, index);
+    lua_pushnil(L);
+    lua_rawset(L, active);
+    append(m, "}");
+    return false;
+}
+
+// Each open table leaves its absolute index, iterator key and value on
+// the Lua stack. Keep both operands intact until lua_next needs the key.
+static void format_value(lua_State *L, Message *m, int root, int active) {
+    int index = root;
+    for (;;) {
+        if (lua_istable(L, index)) {
+            luaL_checkstack(L, 5, "logging a table");
+            lua_pushvalue(L, index);
+            lua_rawget(L, active);
+            bool cycle = lua_toboolean(L, -1);
+            lua_pop(L, 1);
+            if (!cycle) {
+                lua_pushvalue(L, index);
+                lua_pushboolean(L, 1);
+                lua_rawset(L, active);
+                append(m, "{");
+                lua_pushinteger(L, index);
+                lua_pushnil(L);
+                if (next_entry(L, m, index, active)) {
+                    append(m, "[");
+                    index = lua_gettop(L) - 1;
+                    continue;
+                }
+            } else {
+                append(m, "<cycle>");
+            }
+        } else {
+            format_scalar(L, m, index, index != root);
+        }
+        while (index != root) {
+            if (index == lua_gettop(L) - 1) {
+                append(m, "] = ");
+                ++index;
+                break;
+            }
+            lua_pop(L, 1);
+            index = (int)lua_tointeger(L, -2);
+            if (next_entry(L, m, index, active)) {
+                append(m, ", [");
+                index = lua_gettop(L) - 1;
+                break;
+            }
+        }
+        if (index == root)
+            return;
+    }
+}
+
+static int format_message(lua_State *L) {
+    int count = lua_gettop(L);
+    char local[1024];
+    lua_pushnil(L);
+    Message message = {.lua = L, .storage = count + 1, .text = local, .capacity = sizeof local};
+    lua_newtable(L);
+    int active = lua_gettop(L);
+    for (int i = 1; i <= count; ++i) {
+        if (i > 1)
+            append(&message, " ");
+        format_value(L, &message, i, active);
+    }
+    lua_pushlstring(L, message.text, message.used);
+    return 1;
 }
 
 // Lua strings may contain embedded zeros, unlike paths, option names and SDL titles.
@@ -201,14 +249,9 @@ static int game_log(lua_State *L) {
     luaL_checkany(L, 2);
     if (!log_enabled(level))
         return 0;
-    luaL_checkstack(L, 2 * LOG_DEPTH, "logging a table");
-    Message message = {0};
-    for (int i = 2; i <= lua_gettop(L) && message.used < sizeof message.text; ++i) {
-        if (i > 2)
-            append(&message, " ");
-        format_value(L, &message, i, 0);
-    }
-    log_write(level, "%s", finish(&message));
+    lua_remove(L, 1);
+    format_message(L);
+    log_write(level, "%s", lua_tostring(L, -1));
     return 0;
 }
 
@@ -428,17 +471,17 @@ static bool run_callback(Game *game, lua_CFunction call, void *context) {
     lua_State *L = game->lua;
     bool ok = lua_cpcall(L, call, context) == 0;
     if (!ok) {
-        Message error = {0};
-        if (lua_checkstack(L, 2 * LOG_DEPTH))
-            format_value(L, &error, lua_gettop(L), 0);
-        else
-            append(&error, luaL_typename(L, -1));
-        const char *detail = finish(&error);
+        // Error objects can be arbitrary tables. Protect formatting itself
+        // so a second failure still reports the original error's type.
+        lua_pushcfunction(L, format_message);
+        lua_pushvalue(L, -2);
+        int status = lua_pcall(L, 1, 1, 0);
+        const char *detail = status ? luaL_typename(L, -2) : lua_tostring(L, -1);
         if (!strncmp(detail, "init.lua:", sizeof "init.lua:" - 1))
             log_write(LOG_ERROR, "%s/%s", directory, detail);
         else
             log_write(LOG_ERROR, "%s/init.lua: %s", directory, detail);
-        lua_pop(L, 1);
+        lua_pop(L, 2);
     }
     return restore_directory(cwd) && ok;
 }

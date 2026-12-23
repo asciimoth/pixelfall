@@ -2,6 +2,7 @@
 #include "frame.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 _Static_assert(sizeof(double) == sizeof(uint64_t), "binary numbers need 64-bit doubles");
@@ -180,24 +181,51 @@ bool binary_key(MessageSpan *input, MessageSpan *previous) {
     return true;
 }
 
-// Scalars share the loop for their container. Only nested tables recurse.
-static bool validate_values(MessageSpan *input, size_t count, bool map, int depth) {
-    MessageSpan key = {0};
-    for (size_t i = 0; i < count; ++i) {
-        if (map && !binary_key(input, &key))
-            return false;
+typedef struct {
+    size_t remaining;
+    bool map;
+    MessageSpan key;
+} Container;
+
+// Save a parent only when siblings follow the nested value. Even a very
+// long chain of single-child containers needs no extra storage.
+bool binary_valid(MessageSpan input) {
+    Container local[16], *parents = local, current = {.remaining = 1};
+    size_t depth = 0, capacity = sizeof local / sizeof *local;
+    bool valid = false;
+    for (;;) {
+        if (current.map && !binary_key(&input, &current.key))
+            break;
         BinaryToken token;
-        if (!next_token(input, &token))
-            return false;
-        if (token.type == BINARY_ARRAY || token.type == BINARY_MAP) {
-            if (depth >= BINARY_DEPTH ||
-                !validate_values(input, token.count, token.type == BINARY_MAP, depth + 1))
-                return false;
+        if (!next_token(&input, &token))
+            break;
+        --current.remaining;
+        if ((token.type == BINARY_ARRAY || token.type == BINARY_MAP) && token.count) {
+            if (current.remaining) {
+                if (depth == capacity) {
+                    if (capacity > SIZE_MAX / 2 / sizeof *parents)
+                        break;
+                    Container *grown = malloc(2 * capacity * sizeof *parents);
+                    if (!grown)
+                        break;
+                    memcpy(grown, parents, depth * sizeof *parents);
+                    if (parents != local)
+                        free(parents);
+                    parents = grown;
+                    capacity *= 2;
+                }
+                parents[depth++] = current;
+            }
+            current = (Container){.remaining = token.count, .map = token.type == BINARY_MAP};
+        } else if (!current.remaining) {
+            if (!depth) {
+                valid = !input.size;
+                break;
+            }
+            current = parents[--depth];
         }
     }
-    return true;
-}
-
-bool binary_valid(MessageSpan input) {
-    return validate_values(&input, 1, false, 0) && !input.size;
+    if (parents != local)
+        free(parents);
+    return valid;
 }

@@ -49,9 +49,7 @@ static int new_array(lua_State *L) {
     return 1;
 }
 
-static void push_table(lua_State *L, bool array, size_t count, int depth) {
-    if (depth >= BINARY_DEPTH)
-        luaL_error(L, "data nested too deeply");
+static void push_table(lua_State *L, bool array, size_t count) {
     if (count > INT_MAX)
         luaL_error(L, "table too large");
     luaL_checkstack(L, 4, "decoding data");
@@ -196,7 +194,6 @@ static Key *sorted_keys(lua_State *L, int index, size_t count, size_t long_bytes
 }
 
 typedef struct {
-    int *parents; // Only slots below the current depth have been written.
     size_t remaining, limit;
     int buffer;
     yyjson_mut_doc *json;
@@ -265,13 +262,7 @@ static yyjson_mut_val *encode_string(lua_State *L, Encoder *e, const char *bytes
     return NULL;
 }
 
-static yyjson_mut_val *encode_other(lua_State *L, Encoder *e, int index, int depth, int type);
-
-// Keep the common number path out of the recursive table call.
-static inline yyjson_mut_val *encode(lua_State *L, Encoder *e, int index, int depth) {
-    int type = lua_type(L, index);
-    if (type != LUA_TNUMBER)
-        return encode_other(L, e, index, depth, type);
+static yyjson_mut_val *encode_number(lua_State *L, Encoder *e, int index) {
     yyjson_mut_doc *doc = e->json;
     double n = lua_tonumber(L, index);
     if (!isfinite(n))
@@ -290,36 +281,6 @@ static inline yyjson_mut_val *encode(lua_State *L, Encoder *e, int index, int de
     size_t size = binary_number(buf, n);
     memcpy(reserve(L, e, size), buf, size);
     return NULL;
-}
-
-// Use lua_next only to count entries. A raw lookup in index order costs
-// less than checking the type and number of each iterator key. If all
-// indices 1..count exist and there are count entries, no other keys fit.
-static yyjson_mut_val *encode_array(lua_State *L, Encoder *e, int index, int depth, int count) {
-    charge(L, e, count);
-    yyjson_mut_val *out = NULL;
-    if (e->json) {
-        out = yyjson_mut_arr(e->json);
-        if (!out)
-            luaL_error(L, "cannot allocate JSON container");
-    } else {
-        binary_head(L, e, BINARY_ARRAY, count, count);
-    }
-    int value = lua_gettop(L) + 3; // Iterator key, iterator value, indexed value.
-    int i = 0;
-    lua_pushnil(L);
-    while (lua_next(L, index)) {
-        if (i == count)
-            luaL_error(L, "expected a dense array");
-        lua_rawgeti(L, index, ++i); // encode rejects nil below the root.
-        yyjson_mut_val *v = encode(L, e, value, depth + 1);
-        if (e->json && !yyjson_mut_arr_append(out, v))
-            luaL_error(L, "cannot allocate JSON value");
-        lua_pop(L, 2);
-    }
-    if (i != count)
-        luaL_error(L, "expected a dense array");
-    return out;
 }
 
 // Root pairs on the Lua stack while sorting an index into their value slots.
@@ -376,62 +337,85 @@ static Key *object_keys(lua_State *L, Encoder *e, int index, int top, Key local[
     return local;
 }
 
-static yyjson_mut_val *encode_object(lua_State *L, Encoder *e, int index, int depth) {
-    int top = lua_gettop(L);
-    size_t count, before_keys = e->remaining;
-    Key local[LOCAL_KEYS];
-    Key *keys = object_keys(L, e, index, top, local, &count);
-    yyjson_mut_val *out = NULL;
-    if (e->json) {
-        out = yyjson_mut_obj(e->json);
-        if (!out)
-            luaL_error(L, "cannot allocate JSON container");
-    } else {
-        binary_head(L, e, BINARY_MAP, count, before_keys - e->remaining);
-    }
-    for (size_t i = 0; i < count; ++i) {
-        Key k = keys[i];
-        yyjson_mut_val *key = encode_string(L, e, key_data(&k), k.length);
-        int value = k.value;
-        if (!value) {
-            lua_pushlstring(L, key_data(&k), k.length);
-            lua_rawget(L, index);
-            if (lua_isnil(L, -1))
-                luaL_error(L, "table changed while encoding");
-            value = lua_gettop(L);
-        }
-        yyjson_mut_val *v = encode(L, e, value, depth + 1);
-        if (e->json && !yyjson_mut_obj_add(out, key, v))
-            luaL_error(L, "cannot allocate JSON value");
-        if (!k.value)
-            lua_pop(L, 1);
-    }
-    lua_settop(L, top);
-    return out;
+// Keep shallow walks local. Deeper walks use one rooted userdata so a Lua
+// error also releases the traversal stack. Frames must survive relocation.
+static void *grow_frames(lua_State *L, int slot, void *frames, size_t *capacity, size_t width) {
+    if (*capacity > SIZE_MAX / 2 / width)
+        luaL_error(L, "table stack too large");
+    void *grown = lua_newuserdata(L, 2 * *capacity * width);
+    memcpy(grown, frames, *capacity * width);
+    lua_replace(L, slot);
+    *capacity *= 2;
+    return grown;
 }
 
-// JSON builds a document for yyjson. The binary encoder writes directly into the output
-// buffer and returns NULL throughout the same traversal.
-static yyjson_mut_val *encode_table(lua_State *L, Encoder *e, int index, int depth) {
-    if (depth >= BINARY_DEPTH)
-        luaL_error(L, "data nested too deeply");
-    for (int i = 0; i < depth; ++i)
-        if (lua_rawequal(L, index, e->parents[i]))
-            luaL_error(L, "cycle in data");
-    e->parents[depth] = index;
-    luaL_checkstack(L, 2 * LOCAL_KEYS + 4, "encoding data");
+typedef struct {
+    int index, top;
+    const void *identity;
+    size_t count, cursor;
+    bool array;
+    yyjson_mut_val *out, *key;
+    Key *keys; // NULL for the inline index.
+    Key local[LOCAL_KEYS];
+} WriteFrame;
+
+static void begin_table(lua_State *L, Encoder *e, WriteFrame *f, int index) {
     if (lua_getmetatable(L, index))
         luaL_error(L, "expected a plain table");
-
-    size_t length = lua_objlen(L, index);
-    if (length > INT_MAX)
+    f->index = index;
+    f->top = lua_gettop(L);
+    f->cursor = 0;
+    f->count = lua_objlen(L, index);
+    if (f->count > INT_MAX)
         luaL_error(L, "array too large");
-    if (length || marked_array(L, index))
-        return encode_array(L, e, index, depth, (int)length);
-    return encode_object(L, e, index, depth);
+    f->array = f->count || marked_array(L, index);
+    size_t before = e->remaining;
+    if (f->array) {
+        charge(L, e, f->count);
+        lua_pushnil(L);
+    } else {
+        Key *keys = object_keys(L, e, index, f->top, f->local, &f->count);
+        f->keys = keys == f->local ? NULL : keys;
+    }
+    f->out = NULL;
+    if (e->json) {
+        f->out = f->array ? yyjson_mut_arr(e->json) : yyjson_mut_obj(e->json);
+        if (!f->out)
+            luaL_error(L, "cannot allocate JSON container");
+    } else {
+        binary_head(L, e, f->array ? BINARY_ARRAY : BINARY_MAP, f->count, before - e->remaining);
+    }
 }
 
-static yyjson_mut_val *encode_other(lua_State *L, Encoder *e, int index, int depth, int type) {
+// Return the next value's absolute stack slot, or zero at the end of the table.
+static int next_value(lua_State *L, Encoder *e, WriteFrame *f) {
+    if (f->array) {
+        // Count every entry with lua_next but read values in index order.
+        // Missing indices yield nil, which is invalid below the root.
+        if (lua_next(L, f->index)) {
+            if (f->cursor == f->count)
+                luaL_error(L, "expected a dense array");
+            lua_rawgeti(L, f->index, (int)++f->cursor);
+            return f->top + 3;
+        }
+        if (f->cursor != f->count)
+            luaL_error(L, "expected a dense array");
+    } else if (f->cursor < f->count) {
+        Key k = (f->keys ? f->keys : f->local)[f->cursor++];
+        f->key = encode_string(L, e, key_data(&k), k.length);
+        if (k.value)
+            return k.value;
+        lua_pushlstring(L, key_data(&k), k.length);
+        lua_rawget(L, f->index);
+        if (lua_isnil(L, -1))
+            luaL_error(L, "table changed while encoding");
+        return lua_gettop(L);
+    }
+    lua_settop(L, f->top);
+    return 0;
+}
+
+static yyjson_mut_val *encode_scalar(lua_State *L, Encoder *e, int index, size_t depth, int type) {
     yyjson_mut_doc *doc = e->json;
     switch (type) {
     case LUA_TNIL:
@@ -458,11 +442,59 @@ static yyjson_mut_val *encode_other(lua_State *L, Encoder *e, int index, int dep
         charge(L, e, size);
         return encode_string(L, e, s, size);
     }
-    case LUA_TTABLE:
-        return encode_table(L, e, index, depth);
+    case LUA_TNUMBER:
+        return encode_number(L, e, index);
     }
     luaL_error(L, "cannot encode %s", luaL_typename(L, index));
     return NULL;
+}
+
+// Both formats visit the same values in canonical order. JSON links a finished
+// child into its parent, while binary writes the child directly to the buffer.
+static yyjson_mut_val *encode(lua_State *L, Encoder *e, int index) {
+    WriteFrame local[8], *frames = local;
+    size_t depth = 0, capacity = sizeof local / sizeof *local;
+    lua_pushnil(L);
+    int storage = lua_gettop(L);
+    for (;;) {
+        yyjson_mut_val *value = NULL;
+        int type = lua_type(L, index);
+        if (type == LUA_TTABLE) {
+            luaL_checkstack(L, 2 * LOCAL_KEYS + 4, "encoding data");
+            const void *identity = lua_topointer(L, index);
+            for (size_t i = 0; i < depth; ++i)
+                if (identity == frames[i].identity)
+                    luaL_error(L, "cycle in data");
+            if (depth == capacity)
+                frames = grow_frames(L, storage, frames, &capacity, sizeof *frames);
+            WriteFrame *f = &frames[depth++];
+            f->identity = identity;
+            begin_table(L, e, f, index);
+        } else {
+            value = encode_scalar(L, e, index, depth, type);
+        }
+        while (depth) {
+            WriteFrame *f = &frames[depth - 1];
+            if (f->cursor) {
+                if (e->json && !(f->array ? yyjson_mut_arr_append(f->out, value)
+                                          : yyjson_mut_obj_add(f->out, f->key, value)))
+                    luaL_error(L, "cannot allocate JSON value");
+                if (f->array)
+                    lua_pop(L, 2);
+                else if (f->keys && !f->keys[f->cursor - 1].value)
+                    lua_pop(L, 1);
+            }
+            index = next_value(L, e, f);
+            if (index)
+                break;
+            value = f->out;
+            --depth;
+        }
+        if (!depth) {
+            lua_pop(L, 1); // Traversal storage.
+            return value;
+        }
+    }
 }
 
 MessageSpan game_data_encode_into(lua_State *L, int index, size_t limit, GameDataBuffer *scratch) {
@@ -470,14 +502,12 @@ MessageSpan game_data_encode_into(lua_State *L, int index, size_t limit, GameDat
     if (index <= 0 || index > top)
         luaL_argerror(L, index, "value expected");
     lua_pushnil(L);
-    int parents[BINARY_DEPTH];
-    Encoder e = {.parents = parents,
-                 .remaining = limit,
+    Encoder e = {.remaining = limit,
                  .limit = limit,
                  .buffer = top + 1,
                  .bytes = scratch->bytes,
                  .capacity = limit < sizeof scratch->bytes ? limit : sizeof scratch->bytes};
-    encode(L, &e, index, 0);
+    encode(L, &e, index);
     return (MessageSpan){e.bytes, e.size};
 }
 
@@ -488,60 +518,130 @@ static int binary_encode(lua_State *L) {
     return 1;
 }
 
-static void read_binary_table(lua_State *L, MessageSpan *input, size_t *slots, int depth,
-                              bool array, size_t count);
+typedef struct {
+    bool array;
+    size_t count, cursor;
+    union {
+        MessageSpan key;
+        yyjson_arr_iter elements;
+        yyjson_obj_iter fields;
+    };
+} ReadFrame;
 
-static inline void read_binary(lua_State *L, MessageSpan *input, size_t *slots, int depth) {
-    BinaryToken token;
-    if (!binary_next(input, &token))
-        luaL_error(L, "invalid binary value");
-    switch (token.type) {
-    case BINARY_NUMBER:
-        lua_pushnumber(L, token.number);
-        break;
-    case BINARY_BYTES:
-        lua_pushlstring(L, (const char *)token.bytes.data, token.bytes.size);
-        break;
-    case BINARY_ARRAY:
-    case BINARY_MAP:
-        read_binary_table(L, input, slots, depth, token.type == BINARY_ARRAY, token.count);
-        break;
-    case BINARY_NULL:
-        lua_pushlightuserdata(L, &null_token);
-        break;
-    case BINARY_FALSE:
-    case BINARY_TRUE:
-        lua_pushboolean(L, token.type == BINARY_TRUE);
-        break;
+// The two formats share table construction and stack management. A JSON
+// iterator supplies children, while binary children follow their header.
+static BinaryToken json_token(yyjson_val *v) {
+    switch (yyjson_get_type(v)) {
+    case YYJSON_TYPE_BOOL:
+        return (BinaryToken){.type = yyjson_get_bool(v) ? BINARY_TRUE : BINARY_FALSE};
+    case YYJSON_TYPE_NUM:
+        return (BinaryToken){.type = BINARY_NUMBER, .number = yyjson_get_num(v)};
+    case YYJSON_TYPE_STR:
+        return (BinaryToken){.type = BINARY_BYTES,
+                             .bytes = {(const uint8_t *)yyjson_get_str(v), yyjson_get_len(v)}};
+    case YYJSON_TYPE_ARR:
+        return (BinaryToken){.type = BINARY_ARRAY, .count = yyjson_arr_size(v)};
+    case YYJSON_TYPE_OBJ:
+        return (BinaryToken){.type = BINARY_MAP, .count = yyjson_obj_size(v)};
+    default:
+        return (BinaryToken){.type = BINARY_NULL};
     }
 }
 
-static void read_binary_table(lua_State *L, MessageSpan *input, size_t *slots, int depth,
-                              bool array, size_t count) {
-    // Nested tables cannot all reserve the same remaining bytes.
-    size_t width = array ? 1 : 2;
-    if (count > *slots / width)
-        luaL_error(L, "truncated binary table");
-    *slots -= count * width;
-    push_table(L, array, count, depth);
-    MessageSpan key = {0};
-    for (size_t i = 1; i <= count; ++i) {
-        if (!array) {
-            if (!binary_key(input, &key))
-                luaL_error(L, "invalid binary object key");
-            lua_pushlstring(L, (const char *)key.data, key.size);
+static void decode(lua_State *L, MessageSpan *input, yyjson_val *json) {
+    size_t slots = input ? input->size : 0;
+    ReadFrame local[16], *frames = local;
+    size_t depth = 0, capacity = sizeof local / sizeof *local;
+    lua_pushnil(L);
+    int storage = lua_gettop(L);
+    for (;;) {
+        BinaryToken token;
+        if (input) {
+            if (!binary_next(input, &token))
+                luaL_error(L, "invalid binary value");
+        } else {
+            token = json_token(json);
         }
-        read_binary(L, input, slots, depth + 1);
-        if (array)
-            lua_rawseti(L, -2, (int)i);
-        else
-            lua_rawset(L, -3);
+        switch (token.type) {
+        case BINARY_NUMBER:
+            lua_pushnumber(L, token.number);
+            break;
+        case BINARY_BYTES:
+            lua_pushlstring(L, (const char *)token.bytes.data, token.bytes.size);
+            break;
+        case BINARY_NULL:
+            lua_pushlightuserdata(L, &null_token);
+            break;
+        case BINARY_FALSE:
+        case BINARY_TRUE:
+            lua_pushboolean(L, token.type == BINARY_TRUE);
+            break;
+        case BINARY_ARRAY:
+        case BINARY_MAP: {
+            bool array = token.type == BINARY_ARRAY;
+            if (input) {
+                // Nested tables cannot all reserve the same remaining bytes.
+                size_t width = array ? 1 : 2;
+                if (token.count > slots / width)
+                    luaL_error(L, "truncated binary table");
+                slots -= token.count * width;
+            }
+            push_table(L, array, token.count);
+            if (!token.count)
+                break;
+            if (depth == capacity)
+                frames = grow_frames(L, storage, frames, &capacity, sizeof *frames);
+            ReadFrame *f = &frames[depth++];
+            *f = (ReadFrame){.array = array, .count = token.count};
+            if (!input) {
+                if (array)
+                    f->elements = yyjson_arr_iter_with(json);
+                else
+                    f->fields = yyjson_obj_iter_with(json);
+            }
+        } break;
+        }
+
+        // A fresh frame has no value to insert. A finished child leaves
+        // exactly one value above its parent (and the pending object key).
+        while (depth) {
+            ReadFrame *f = &frames[depth - 1];
+            if (f->cursor) {
+                if (f->array)
+                    lua_rawseti(L, -2, (int)f->cursor);
+                else
+                    lua_rawset(L, -3);
+            }
+            if (f->cursor == f->count) {
+                --depth;
+                continue;
+            }
+            ++f->cursor;
+            if (input) {
+                if (!f->array) {
+                    if (!binary_key(input, &f->key))
+                        luaL_error(L, "invalid binary object key");
+                    lua_pushlstring(L, (const char *)f->key.data, f->key.size);
+                }
+            } else if (f->array) {
+                json = yyjson_arr_iter_next(&f->elements);
+            } else {
+                yyjson_val *key = yyjson_obj_iter_next(&f->fields);
+                lua_pushlstring(L, yyjson_get_str(key), yyjson_get_len(key));
+                check_key(L);
+                json = yyjson_obj_iter_get_val(key);
+            }
+            break;
+        }
+        if (!depth) {
+            lua_replace(L, storage);
+            return;
+        }
     }
 }
 
 void game_data_decode(lua_State *L, MessageSpan bytes) {
-    size_t slots = bytes.size;
-    read_binary(L, &bytes, &slots, 0);
+    decode(L, &bytes, NULL);
     if (bytes.size)
         luaL_error(L, "trailing binary data");
 }
@@ -551,41 +651,6 @@ static int binary_decode(lua_State *L) {
     const char *data = input(L, &size);
     game_data_decode(L, (MessageSpan){(const uint8_t *)data, size});
     return 1;
-}
-
-static void read_json(lua_State *L, yyjson_val *v, int depth) {
-    size_t i, count;
-    yyjson_val *key, *value;
-    switch (yyjson_get_type(v)) {
-    case YYJSON_TYPE_NULL:
-        lua_pushlightuserdata(L, &null_token);
-        break;
-    case YYJSON_TYPE_BOOL:
-        lua_pushboolean(L, yyjson_get_bool(v));
-        break;
-    case YYJSON_TYPE_NUM:
-        lua_pushnumber(L, yyjson_get_num(v));
-        break;
-    case YYJSON_TYPE_STR:
-        lua_pushlstring(L, yyjson_get_str(v), yyjson_get_len(v));
-        break;
-    case YYJSON_TYPE_ARR:
-        push_table(L, true, yyjson_arr_size(v), depth);
-        yyjson_arr_foreach(v, i, count, value) {
-            read_json(L, value, depth + 1);
-            lua_rawseti(L, -2, (int)i + 1);
-        }
-        break;
-    case YYJSON_TYPE_OBJ:
-        push_table(L, false, yyjson_obj_size(v), depth);
-        yyjson_obj_foreach(v, i, count, key, value) {
-            lua_pushlstring(L, yyjson_get_str(key), yyjson_get_len(key));
-            check_key(L);
-            read_json(L, value, depth + 1);
-            lua_rawset(L, -3);
-        }
-        break;
-    }
 }
 
 typedef struct {
@@ -599,9 +664,8 @@ static int write_json(lua_State *L) {
     j->output = yyjson_mut_doc_new(NULL);
     if (!j->output)
         return luaL_error(L, "cannot allocate JSON document");
-    int parents[BINARY_DEPTH];
-    Encoder e = {.parents = parents, .limit = SIZE_MAX, .remaining = SIZE_MAX, .json = j->output};
-    yyjson_mut_val *root = encode(L, &e, 1, 0);
+    Encoder e = {.limit = SIZE_MAX, .remaining = SIZE_MAX, .json = j->output};
+    yyjson_mut_val *root = encode(L, &e, 1);
     if (!root)
         return luaL_error(L, "cannot allocate JSON value");
     yyjson_mut_doc_set_root(j->output, root);
@@ -623,7 +687,7 @@ static int parse_json(lua_State *L) {
     j->input = yyjson_read_opts((char *)text, size, 0, NULL, &error);
     if (!j->input)
         return luaL_error(L, "invalid JSON at byte %d: %s", (int)error.pos + 1, error.msg);
-    read_json(L, yyjson_doc_get_root(j->input), 0);
+    decode(L, NULL, yyjson_doc_get_root(j->input));
     return 1;
 }
 

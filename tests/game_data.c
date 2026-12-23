@@ -25,7 +25,7 @@ static void *limited(void *context, void *ptr, size_t old, size_t size) {
 }
 
 // The function and its argument are on top of the stack.
-static void fail_and_retry(lua_State *L) {
+static void fail_and_retry(lua_State *L, int result_type) {
     lua_pushvalue(L, -2);
     lua_pushvalue(L, -2);
     Allocator a = {.limit = 1024};
@@ -36,7 +36,7 @@ static void fail_and_retry(lua_State *L) {
     assert(status && a.failed);
     lua_pop(L, 1);
     status = lua_pcall(L, 1, 1, 0);
-    assert(!status && lua_type(L, -1) == LUA_TSTRING);
+    assert(!status && lua_type(L, -1) == result_type);
     lua_pop(L, 1);
 }
 
@@ -64,7 +64,7 @@ static void fail_output(lua_State *L, const char *name, const char *input, size_
     lua_getglobal(L, "game");
     lua_getfield(L, -1, name);
     lua_pushlstring(L, input, size);
-    fail_and_retry(L);
+    fail_and_retry(L, LUA_TSTRING);
     lua_pop(L, 1);
 }
 
@@ -79,7 +79,28 @@ static void fail_index(lua_State *L, int count) {
         lua_pushinteger(L, i);
         lua_rawset(L, -3);
     }
-    fail_and_retry(L);
+    fail_and_retry(L, LUA_TSTRING);
+    lua_pop(L, 1);
+}
+
+// The value and output fit in scratch. Only the traversal grows.
+static void fail_traversal(lua_State *L, const char *encode, const char *decode) {
+    luaL_checkstack(L, 512, "preparing nested tables");
+    lua_getglobal(L, "game");
+    lua_getfield(L, -1, encode);
+    lua_pushboolean(L, 1);
+    for (int i = 0; i < 64; ++i) {
+        lua_createtable(L, 1, 0);
+        lua_insert(L, -2);
+        lua_rawseti(L, -2, 1);
+    }
+    lua_pushvalue(L, -2);
+    lua_pushvalue(L, -2);
+    fail_and_retry(L, LUA_TSTRING);
+    lua_call(L, 1, 1);
+    lua_getfield(L, -2, decode);
+    lua_insert(L, -2);
+    fail_and_retry(L, LUA_TTABLE);
     lua_pop(L, 1);
 }
 
@@ -115,6 +136,8 @@ int main(void) {
     fail_index(L, 128);
     fail_index(L, 1024);
     fail_index(L, 1025);
+    fail_traversal(L, "binary_encode", "binary_decode");
+    fail_traversal(L, "json_encode", "json_decode");
 
     int status = luaL_dofile(L, "tests/game_data.lua");
     if (status)
