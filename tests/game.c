@@ -100,6 +100,24 @@ static const char *set_title(void *context, const char *title) {
     return NULL;
 }
 
+static void check_client_libraries(const char *dir, const char *path) {
+    // All bundled modules must already be cached before the first game file runs.
+    write_file(path, "game.name = 'Libraries'\n"
+                     "package.loaders = {}\n"
+                     "assert(require('utf8') == utf8 and require('lpeg') == lpeg)\n"
+                     "assert(require('table.new') == table.new)\n"
+                     "assert(require('table.clear') == table.clear)\n"
+                     "local buffer = require('string.buffer')\n"
+                     "function game.on_role(role)\n"
+                     "  local text = buffer.new():put(role):get()\n"
+                     "  assert(lpeg.P('client'):match(text) == 7)\n"
+                     "end");
+    Game client = {0};
+    bool ok = game_load(dir, GAME_CLIENT, &client);
+    assert(ok && !lua_gettop(client.lua));
+    game_close(&client);
+}
+
 static void check_runtime(const char *dir, const char *path, const char *module) {
     write_file(module, "return 'Playing'");
     write_file(path, "game.name = 'Test'\n"
@@ -391,6 +409,7 @@ int main(void) {
     assert(game_load(dir, GAME_HOST, &game));
     assert(!game_start_world(&game, 0) && !lua_gettop(game.lua));
     game_close(&game);
+    check_client_libraries(dir, path);
     check_runtime(dir, path, module);
     check_textures(dir, path);
     check_world_textures(dir, path);

@@ -142,11 +142,14 @@ The `--demo` flag requests automatic controls in games that implement them.
 ## Configure a game
 
 Each launch runs the game's `init.lua` once with LuaJIT. Only run games you
-trust. Scripts have access to the LuaJIT standard libraries. Set the required
-game name in `init.lua`. Multiplayer requires the same name on the host and
-client. The window title defaults to the game name. Scripts can update it
-whenever the window is open by assigning `game.title`. The default world seed is
-optional.
+trust. Scripts have access to the LuaJIT standard libraries. Pixelfall also
+[bundles UTF-8, LPeg, table and buffer helpers](LUA.md#bundled-lua-libraries)
+for game scripts and map workers.
+
+Set the required game name in `init.lua`. Multiplayer requires the same name on
+the host and client. The window title defaults to the game name. Scripts can
+update it whenever the window is open by assigning `game.title`. The default
+world seed is optional.
 
 ```lua
 game.name = "My game"
@@ -595,8 +598,8 @@ Add `--loss-test` to the host to skip individual views and bursts of views.
 Outside the shell, `nix build` produces `result/bin/pixelfall` and
 `nix run . -- demos/default` launches the demo. For direnv, put `use flake` in a
 local `.envrc` and run `direnv allow`. The shell supplies GCC, LuaJIT, luautf8,
-yyjson, libpng, SDL3, Pango, Cairo, Fontconfig, Vulkan headers, the loader and
-validation layers, ENet, zlib, Zstandard and the pinned scalar Box2D 3.2.0
+LPeg, yyjson, libpng, SDL3, Pango, Cairo, Fontconfig, Vulkan headers, the loader
+and validation layers, ENet, zlib, Zstandard and the pinned scalar Box2D 3.2.0
 build. Entering it installs Git hooks. Use `make commit` for the Commitizen
 prompt.
 

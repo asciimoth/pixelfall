@@ -1,3 +1,5 @@
+local buffer = require("string.buffer")
+
 -- The complete ruin occupies a 640 by 320 group. All drawing uses the
 -- group's own coordinate system, so a saved seed also works at a new site.
 return function(chunk, seed)
@@ -23,17 +25,17 @@ return function(chunk, seed)
   end
   local light = string.rep(string.rep("l", 13) .. "d", 47)
   local dark = string.rep("d", 658)
+  local rows = buffer.new()
   local function masonry(left, top, width, height, material)
     chunk:fill(material or "rock", left, top, width, height)
     if material then return end
-    local rows = {}
     for y = top, top + height - 1 do
       local row = floor(y / 7)
       local base = y % 7 == 6 and dark or y % 7 == 0 and light or course(row)
       local x = left + (row % 2) * 7
-      rows[#rows + 1] = base:sub(x + 1, x + width)
+      rows:put(base:sub(x + 1, x + width))
     end
-    chunk:paint(table.concat(rows), left, top, width, height)
+    chunk:paint(rows:get(), left, top, width, height)
     local top_row = game.random_grid(moss, left, top, width, 1, "\0gg", nil, 6)
     local underside = top_row:gsub("g", "V")
     chunk:paint(top_row .. underside, left, top, width, 2)

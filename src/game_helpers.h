@@ -6,7 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Register stateless helpers in the table on top of the stack and open global utf8.
+// Register stateless helpers in the table on top of the stack and open shared Lua libraries.
 void game_helpers_pure(lua_State *L);
 
 // Add helpers bound to game to the function table on top of the Lua stack.

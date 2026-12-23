@@ -47,8 +47,8 @@ local function spark(pixels, t, i, a, b)
   end
 end
 
-local function frame(t, edge, gaps, noise)
-  local pixels = {}
+local function frame(pixels, t, edge, gaps, noise)
+  table.clear(pixels)
   for n, ray in ipairs(rays) do
     puff(pixels, noise, t, n - 1, ray[1], ray[2])
     if t < 8 then spark(pixels, t, n - 1, ray[1], ray[2]) end
@@ -78,8 +78,10 @@ return function(seed)
     return game.random_grid(seed, 0, 0, side, side, count, 32, 2, 2)
   end
   local edge, gaps, noise = field(85), field(8), field(13)
+  local pixels = table.new(side * side, 0)
   for t = 0, 14 do
-    local image = game.image(frame(t, edge, gaps, noise), side, side, "flash-" .. t, true)
+    local bytes = frame(pixels, t, edge, gaps, noise)
+    local image = game.image(bytes, side, side, "flash-" .. t, true)
     game.bind_texture("flash", image, t + 1)
   end
 end

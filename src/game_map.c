@@ -494,7 +494,7 @@ static void open_modules(lua_State *L, Generator *g) {
     lua_pushnil(L);
     lua_setfield(L, -2, "loadlib");
     lua_pop(L, 1);
-    // Keep require from returning the package table or built-in modules by name.
+    // Start with an empty cache. Only the shared extras and game modules go into it.
     lua_newtable(L);
     lua_setfield(L, LUA_REGISTRYINDEX, "_LOADED");
     lua_pushnil(L);
@@ -531,6 +531,7 @@ static int compile(lua_State *L) {
     lua_setfield(L, -2, "randomseed");
     lua_pop(L, 1);
 
+    open_modules(L, g);
     lua_newtable(L);
     game_helpers_pure(L);
     lua_pushcfunction(L, seed_mod);
@@ -550,7 +551,6 @@ static int compile(lua_State *L) {
     luaL_register(L, NULL, methods);
     lua_setfield(L, -2, "__index");
     lua_pop(L, 1);
-    open_modules(L, g);
     lua_getglobal(L, "require");
     lua_pushstring(L, g->map->module);
     lua_call(L, 1, 1);

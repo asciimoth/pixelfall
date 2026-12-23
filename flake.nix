@@ -59,6 +59,7 @@
             };
             nativeBuildInputs = [ pkgs.pkg-config ];
             LUA_UTF8_LIB = "${pkgs.luajitPackages.luautf8}/lib/lua/${pkgs.luajit.luaversion}/lua-utf8.so";
+            LUA_LPEG_LIB = "${pkgs.luajitPackages.lpeg}/lib/lua/${pkgs.luajit.luaversion}/lpeg.so";
             buildInputs = with pkgs; [
               self.packages.${system}.box2d
               sdl3
@@ -142,7 +143,12 @@
         {
           default = pkgs.mkShell {
             inputsFrom = [ pixelfall ];
-            inherit (pixelfall) VK_LAYER_PATH LAVAPIPE_ICD LUA_UTF8_LIB;
+            inherit (pixelfall)
+              VK_LAYER_PATH
+              LAVAPIPE_ICD
+              LUA_UTF8_LIB
+              LUA_LPEG_LIB
+              ;
             packages =
               with pkgs;
               [

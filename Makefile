@@ -42,9 +42,11 @@ GAME_TESTS := game_damage game_local game_data messaging game_play map_worker se
 LUA_TESTS := $(addprefix build/test-,$(GAME_TESTS))
 LUA_COVER := $(addprefix build/coverage/test-,$(GAME_TESTS))
 LUA_TARGETS := build/pixelfall build/recovery build/assets build/textures build/room build/stream $(LUA_TESTS) $(LUA_COVER)
-LUA_UTF8_LIB ?= $(shell pkg-config --variable=libdir luajit)/lua/5.1/lua-utf8.so
+LUA_MODULE_DIR ?= $(shell pkg-config --variable=libdir luajit)/lua/5.1
+LUA_UTF8_LIB ?= $(LUA_MODULE_DIR)/lua-utf8.so
+LUA_LPEG_LIB ?= $(LUA_MODULE_DIR)/lpeg.so
 $(LUA_TARGETS) $(GAME_OBJECTS): CPPFLAGS += $(shell pkg-config --cflags luajit libpng yyjson pangocairo pangoft2 fontconfig)
-$(LUA_TARGETS): LDLIBS += $(LUA_UTF8_LIB) $(shell pkg-config --libs luajit libpng yyjson pangocairo pangoft2 fontconfig)
+$(LUA_TARGETS): LDLIBS += $(LUA_UTF8_LIB) $(LUA_LPEG_LIB) $(shell pkg-config --libs luajit libpng yyjson pangocairo pangoft2 fontconfig)
 
 build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags sdl3 vulkan libenet zlib libzstd) \

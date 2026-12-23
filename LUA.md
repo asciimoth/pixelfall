@@ -11,9 +11,9 @@ ends. Callbacks share globals, loaded modules and captured local variables with
 the startup script.
 
 Only run games you trust. Scripts have access to the LuaJIT standard libraries
-and the [UTF-8 library](#utf-8-library). In startup scripts and the role, world
-and window callbacks, relative paths in `io.open` and `dofile` start in the game
-directory. `require("settings")` looks for `settings.lua` and then
+and [bundled Lua libraries](#bundled-lua-libraries). In startup scripts and the
+role, world and window callbacks, relative paths in `io.open` and `dofile` start
+in the game directory. `require("settings")` looks for `settings.lua` and then
 `settings/init.lua` there. Pixelfall sets `package.path` to
 `./?.lua;./?/init.lua` and clears `package.cpath`. Paths passed to `--record`
 and `--replay` use the launch directory.
@@ -716,13 +716,80 @@ iteration order. It expands tables up to eight levels deep, marks cycles with
 LuaJIT cdata appear as type names such as `<function>`. Messages over 4,095
 bytes end with `...` at a UTF-8 character boundary.
 
-## UTF-8 library
+## Bundled Lua libraries
 
-The global `utf8` table is available at startup and in callbacks on hosts,
-clients and map workers, including headless games and replays. Pixelfall links
+Pixelfall loads these libraries before running game code on hosts, clients and
+map workers, including headless games and replays. Each Lua state has its own
+module cache. The bundled names take precedence over game files.
+
+Use `utf8`, `lpeg`, `table.new` and `table.clear` directly or load them with
+`require`. Use `local buffer = require("string.buffer")` for byte buffers. If
+the LuaJIT build lacks a required table or buffer module, startup fails and the
+log names the missing module.
+
+### Patterns with LPeg
+
+Use the global `lpeg` table to parse commands or map data. Build a pattern once
+and reuse it. This example reads a lowercase material name and a decimal count
+and rejects trailing text.
+
+```lua
+local name = lpeg.C(lpeg.R("az")^1)
+local amount = lpeg.R("09")^1 / tonumber
+local give = lpeg.P("/give ") * name * " " * amount * -lpeg.P(1)
+local material, count = give:match("/give sand 12")
+assert(material == "sand" and count == 12)
+assert(give:match("/give sand 12x") == nil)
+```
+
+`lpeg.P` matches a literal string or a specified number of bytes, `lpeg.R`
+matches a byte range and `lpeg.C` captures the matched string. The example uses
+`*` for sequence, `^1` for one or more repetitions and `/ tonumber` to convert
+the digits to a number. The final `-lpeg.P(1)` requires the end of the input.
+
+`pattern:match(text [, start])` starts at a one-based byte position (default 1).
+It returns the captures, the position after a match without captures, or `nil`
+on failure. Invalid patterns and capture errors raise Lua errors. See the
+[LPeg 1.1 manual](https://www.inf.puc-rio.br/~roberto/lpeg/lpeg.html) for
+grammars, captures and other operators. Use explicit ranges for replayable rules
+because `lpeg.locale()` depends on the process locale.
+
+### Reusing tables and byte buffers
+
+- `table.new(array, hash)` returns an empty table with space for the expected
+  number of array elements and other keys. Pass nonnegative integer counts.
+  `table.clear(t)` removes every entry in place, keeps the allocated space and
+  returns nothing. The [flash generator](demos/default/assets/flash.lua) reuses
+  a pixel table across frames. See
+  [LuaJIT extensions](https://luajit.org/extensions.html).
+- `buffer.new([size])` returns a growable byte buffer with an optional initial
+  capacity in bytes. `buf:put(...)` appends strings or numbers. `buf:get([n])`
+  removes and returns up to `n` bytes from the front, or all remaining bytes if
+  omitted. `#buf` counts unread bytes. `buf:reset()` discards them and keeps the
+  storage. Both `put` and `reset` return the buffer. The
+  [castle generator](demos/default/map/castle.lua) uses one buffer for
+  successive walls.
+
+```lua
+local buffer = require("string.buffer")
+local rows = buffer.new(4)
+rows:put("w\0", "gg")
+local pixels = rows:get()
+assert(pixels == "w\0gg" and #rows == 0)
+assert(game.texture_crop(pixels, 2, 2, 0, 1, 2, 1) == "gg")
+```
+
+Wrong argument types and allocation failures raise Lua errors. See the
+[LuaJIT buffer manual](https://luajit.org/ext_buffer.html) for additional
+methods. Use [Pixelfall serialization](#data-serialization) for messages and
+saved state that need stable key ordering.
+
+### UTF-8 library
+
+The global `utf8` table comes from
 [luautf8 0.2.1](https://github.com/starwing/luautf8/blob/0.2.1/README.md#usage)
-for LuaJIT. Use it directly without installing a module. The linked manual
-describes optional arguments and error cases for all functions.
+for LuaJIT. The linked manual describes optional arguments and error cases for
+all functions.
 
 Lua strings still contain bytes. `#s` counts bytes, `utf8.len(s)` counts code
 points and `utf8.grapheme_indices(s)` groups code points into graphemes such as
@@ -1902,8 +1969,9 @@ uncaught errors during setup abort worker startup. See the
 [Grove](demos/grove/terrain.lua).
 
 The worker provides basic Lua, string, table, math and bit operations, the
-[UTF-8 library](#utf-8-library), [data serialization](#data-serialization) and
-the [math and image helpers](#math-and-image-helpers). The worker also provides
+[bundled Lua libraries](#bundled-lua-libraries),
+[data serialization](#data-serialization) and the
+[math and image helpers](#math-and-image-helpers). The worker also provides
 `game.seed_mod(seed, divisor [, shift])` for exact integer draws. It returns the
 remainder after shifting an unsigned seed right by 0 to 63 bits and dividing by
 a positive signed 32-bit integer. The shift defaults to zero. Invalid arguments

@@ -11,8 +11,9 @@
 #include <stdio.h>
 #include <string.h>
 
-// The luautf8 module exports its Lua loader without a C header.
+// These modules export their Lua loaders without C headers.
 int luaopen_utf8(lua_State *L);
+int luaopen_lpeg(lua_State *L);
 
 bool game_helpers_read_seed(lua_State *L, int index, uint64_t *seed) {
     if (lua_type(L, index) == LUA_TNUMBER) {
@@ -515,6 +516,30 @@ static int at_texture(lua_State *L) {
     return push_info(L, texture_at(current_game(L)->textures, position - 1));
 }
 
+static void open_extras(lua_State *L) {
+    // Link native modules directly. Neither state needs a native search path.
+    lua_pushcfunction(L, luaopen_utf8);
+    lua_call(L, 0, 1);
+    lua_setglobal(L, "utf8");
+    lua_pushcfunction(L, luaopen_lpeg);
+    lua_call(L, 0, 1);
+    lua_setglobal(L, "lpeg");
+
+    // Cache just these LuaJIT extensions without enabling the preload searcher on workers.
+    static const char *const modules[] = {"table.new", "table.clear", "string.buffer"};
+    lua_getfield(L, LUA_REGISTRYINDEX, "_LOADED");
+    lua_getfield(L, LUA_REGISTRYINDEX, "_PRELOAD");
+    for (size_t i = 0; i < sizeof modules / sizeof modules[0]; i++) {
+        lua_getfield(L, -1, modules[i]);
+        if (!lua_isfunction(L, -1))
+            luaL_error(L, "LuaJIT build is missing the '%s' module", modules[i]);
+        lua_pushstring(L, modules[i]);
+        lua_call(L, 1, 1);
+        lua_setfield(L, -3, modules[i]);
+    }
+    lua_pop(L, 2);
+}
+
 void game_helpers_pure(lua_State *L) {
     static const luaL_Reg helpers[] = {
         {"clamp", clamp},
@@ -541,10 +566,7 @@ void game_helpers_pure(lua_State *L) {
     };
     luaL_register(L, NULL, helpers);
     game_data_register(L);
-    // Link the module directly so neither Lua state needs a native search path.
-    lua_pushcfunction(L, luaopen_utf8);
-    lua_call(L, 0, 1);
-    lua_setglobal(L, "utf8");
+    open_extras(L);
 }
 
 void game_helpers_register(lua_State *L, Game *game) {

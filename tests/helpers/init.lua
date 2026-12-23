@@ -4,7 +4,7 @@ local function rejects(fn, ...)
     assert(not pcall(fn, ...))
 end
 
--- The linked library is ready at startup with native module lookup disabled.
+-- The linked libraries are ready at startup with native module lookup disabled.
 assert(package.cpath == "" and require("utf8") == utf8)
 local accent = "e" .. utf8.char(0x301)
 local text = "猫" .. accent .. "!"
@@ -19,6 +19,17 @@ for first, last in utf8.grapheme_indices(text) do
     clusters[#clusters + 1] = text:sub(first, last)
 end
 assert(#clusters == 3 and clusters[2] == accent)
+
+local name = lpeg.C(lpeg.R("az")^1)
+local amount = lpeg.R("09")^1 / tonumber
+local give = lpeg.P("/give ") * name * " " * amount * -lpeg.P(1)
+local material, count = give:match("/give sand 12")
+assert(material == "sand" and count == 12)
+assert(give:match("/give sand 12x") == nil)
+rejects(lpeg.R, "abc")
+rejects(table.new, {}, 0)
+rejects(table.clear, false)
+rejects(require("string.buffer").new, false)
 
 rejects(function() game.random = nil end)
 assert(game.clamp(-5, -1, 3) == -1 and game.clamp(7, 1, 2) == 2)
