@@ -32,11 +32,11 @@ static void close_game(Session *s, Game *game) {
 }
 
 static void request(Session *s, int slot) {
-    uint8_t data[] = {3,   4,   0,   'a', 's', 'k',  0x43, 'x', 0,   '0' + slot, 5,   7,   0,
-                      'e', 'm', 'p', 't', 'y', 0xa1, 0x44, 'f', 'l', 'a',        'g', 0xf4};
+    uint8_t data[] = {3,   4,   0,   'a', 's', 'k',  0xa3, 'x', 0,   '0' + slot, 5,   7,   0,
+                      'e', 'm', 'p', 't', 'y', 0xd1, 0xa4, 'f', 'l', 'a',        'g', 0xf4};
     s->members |= 1u << slot;
     assert(messages_append(&s->script_state->incoming[slot], (MessageSpan){data, sizeof data},
-                           MESSAGE_CBOR));
+                           MESSAGE_BINARY));
 }
 
 static void seek(FILE *file, long offset) {
@@ -83,7 +83,7 @@ static void replay(bool signed_world) {
             corrupt(&game, s, file, mask, 8);        // Absent slot.
             corrupt(&game, s, file, mask + 1, 16);   // Truncated final event.
             corrupt(&game, s, file, mask + 3, 0);    // Empty topic.
-            corrupt(&game, s, file, mask + 9, 0xff); // Invalid CBOR.
+            corrupt(&game, s, file, mask + 9, 0xff); // Invalid binary tag.
         }
         bool done;
         for (int tick = 1; tick <= 6; ++tick) {

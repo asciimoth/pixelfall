@@ -870,20 +870,20 @@ These helpers run locally on the host, client and map worker, including during
 startup. Use them for [map worker messages](#map-worker-messages) and
 [private script state](#script-state).
 [Peer messages](#client-and-host-messages) and [public topics](#public-state)
-encode and decode Lua values automatically using the CBOR rules below. Each API
-applies its own byte limit.
+encode and decode Lua values automatically using the binary format below. Each
+API applies its own byte limit.
 
 - `game.json_encode(value)` returns compact JSON text. `game.json_decode(text)`
   reads one JSON value from a string. Strings and object keys must be valid
   UTF-8. Numbers decode to Lua doubles, so use decimal strings for large IDs and
   seeds that must stay exact.
-- `game.cbor_encode(value)` returns a binary string. `game.cbor_decode(bytes)`
-  reads one value in the same CBOR subset. All strings, including map keys, are
-  CBOR byte strings and can contain arbitrary bytes. Containers have definite
-  lengths. The encoder uses compact integers for whole numbers from −2^53
-  through 2^53 and 64-bit floats otherwise, including negative zero. The decoder
-  rejects integers outside that range, tags, text strings, shorter floats and
-  indefinite lengths.
+- `game.binary_encode(value)` returns a string in Pixelfall's binary format.
+  `game.binary_decode(bytes)` reads one such value. Strings and object keys can
+  contain arbitrary bytes. Whole numbers from −2^32 through 2^32 − 1 use compact
+  integers. All other numbers, including negative zero, use 64-bit floats. The
+  decoder requires the shortest encoding of each number and length, with object
+  keys in strictly increasing byte order. Use JSON for interchange with other
+  applications.
 
 Both formats accept booleans, finite numbers, strings, nulls and tables. Use
 `game.null` to keep a null field or array element. Encoding `nil` also writes
@@ -901,12 +901,12 @@ independently.
 local round = {scores = {3, 0}, winner = game.null, events = game.array()}
 local text = game.json_encode(round)
 -- {"events":[],"scores":[3,0],"winner":null}
-local bytes = game.cbor_encode(round)
-assert(game.cbor_decode(bytes).scores[1] == 3)
+local bytes = game.binary_encode(round)
+assert(game.binary_decode(bytes).scores[1] == 3)
 assert(game.json_decode(text).winner == game.null)
 ```
 
-The explicit JSON and CBOR helpers accept up to 1 MiB of encoded data. All
+The explicit JSON and binary helpers accept up to 1 MiB of encoded data. All
 codecs allow up to 64 nested tables. Invalid arguments, unsupported values,
 cycles, custom metatables, sparse or mixed tables and exceeded limits raise Lua
 errors. Decoders reject malformed input, duplicate keys and trailing data.
@@ -1231,9 +1231,9 @@ replies. With one window the host exchanges messages with its
 
 Send named events from live gameplay callbacks, including start, membership,
 messages and host timers. A topic is a string of 1 to 63 bytes without NUL. Each
-send immediately copies one [CBOR-compatible Lua value](#data-serialization) and
-returns nothing. A payload may use up to 4,096 bytes including CBOR headers. For
-example, a binary string can contain up to 4,093 bytes. An explicit `nil`
+send immediately copies one [serializable Lua value](#data-serialization) and
+returns nothing. A payload may use up to 4,096 bytes including binary headers.
+For example, a binary string can contain up to 4,093 bytes. An explicit `nil`
 arrives as `game.null`.
 
 - A client calls `game.send_host(topic, value)`.
@@ -1332,9 +1332,9 @@ itself or iterating over it with `pairs` raises an error.
   `on_motion`, `on_sample`, `on_characters`, `on_preview` or `on_draw`. The
   store starts empty. A missing topic returns `nil`. Input and drawing see the
   latest committed state on the host and the latest confirmed view on a client.
-- Assign a [CBOR-compatible value](#data-serialization) in host gameplay
-  callbacks and damage handlers. The engine copies the value immediately. Assign
-  `nil` to delete a topic or `game.null` to store a null.
+- Assign a [serializable value](#data-serialization) in host gameplay callbacks
+  and damage handlers. The engine copies the value immediately. Assign `nil` to
+  delete a topic or `game.null` to store a null.
 - Each read decodes an independent value. An assignment such as
   `game.topic.hp.A = 9` only edits a temporary copy. Read the table once, update
   the fields you need and assign the whole table back.

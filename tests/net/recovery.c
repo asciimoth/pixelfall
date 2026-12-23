@@ -1138,7 +1138,7 @@ static void large_messages(Session *s) {
                 MessageEvent e;
                 assert(messages_next(&input, &e) && e.topic.data[0] == 'x' &&
                        e.payload.size == 4092);
-                assert(e.payload.data[0] == 0x59);
+                assert(e.payload.data[0] == 0xbe);
                 for (size_t j = 3; j < e.payload.size; ++j)
                     assert(e.payload.data[j] == 'y');
             }
@@ -1147,7 +1147,7 @@ static void large_messages(Session *s) {
     follow(&host, s, &peer);
     check_script(&peer, "assert(latest==nil and other==42 and history:sub(-3)=='/4,')");
 
-    // The five-byte topic, record header and CBOR header use 15 bytes.
+    // The five-byte topic, record header and binary header use 15 bytes.
     // The deletion would overflow a delta, so the peer needs a full snapshot.
     for (int tick = 5; tick <= 8; ++tick) {
         assert(session_seal(s));

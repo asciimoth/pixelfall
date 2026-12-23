@@ -1,13 +1,13 @@
 #ifndef PIXELFALL_GAME_MESSAGES_H
 #define PIXELFALL_GAME_MESSAGES_H
 
-#include "messages.h"
-#include <lua.h>
+#include "game_data.h"
 
 // Require a nonempty, bounded topic string. Borrow until Lua returns.
 MessageSpan game_messages_topic(lua_State *L, int index);
-// Encode peer messages or borrow raw map bytes. The payload stays rooted on the stack.
-MessageEvent game_messages_event(lua_State *L, int index, MessageFormat format);
+// Encode a peer message into scratch, or pass NULL to borrow raw map bytes.
+// Copy the event before reusing scratch or popping Lua stack slots.
+MessageEvent game_messages_event(lua_State *L, int index, GameDataBuffer *scratch);
 // Deliver validated events under the caller's protected call. Map handlers
 // receive the raw topic and payload. LUA_REFNIL ignores the batch.
 void game_messages_deliver_map(lua_State *L, int ref, MessageSpan input);

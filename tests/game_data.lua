@@ -1,5 +1,5 @@
 local json, from_json = game.json_encode, game.json_decode
-local cbor, from_cbor = game.cbor_encode, game.cbor_decode
+local binary, from_binary = game.binary_encode, game.binary_decode
 local byte = string.char
 local function rejects(fn, ...)
     local ok, message = pcall(fn, ...)
@@ -90,27 +90,45 @@ for _, bad in ipairs({'[1,]', '[,1]', '{"a":1,"a":2}', [[{"a":false,"\u0061":0}]
     rejects(from_json, bad)
 end
 
-check(cbor, from_cbor, 5)
+check(binary, from_binary, 5)
 local raw = byte(0, 255, 128)
-assert(from_cbor(cbor({[raw] = raw}))[raw] == raw)
+assert(from_binary(binary({[raw] = raw}))[raw] == raw)
 local sample = {x = {-25, 24, 256, false, true, game.null, raw}}
-local bytes = byte(0xa1, 0x41, 120, 0x87, 0x38, 24, 0x18, 24, 0x19, 1, 0,
-                   0xf4, 0xf5, 0xf6, 0x43) .. raw
-assert(cbor(sample) == bytes)
-assert(cbor(1.5) == byte(0xfb, 0x3f, 0xf8) .. ("\0"):rep(6))
-local limit = byte(0, 32) .. ("\0"):rep(6)
-local below = byte(0, 31) .. byte(255):rep(6)
-assert(cbor(2^53) == byte(0x1b) .. limit)
-assert(cbor(-2^53) == byte(0x3b) .. below)
-assert(from_cbor(byte(0x1b) .. limit) == 2^53)
-assert(from_cbor(byte(0x3b) .. below) == -2^53)
-rejects(from_cbor, byte(0x1b) .. limit:sub(1, -2) .. byte(1))
-rejects(from_cbor, byte(0x3b) .. limit)
-for i = 0, #bytes - 1 do rejects(from_cbor, bytes:sub(1, i)) end
-for _, bad in ipairs({byte(0x9f), byte(0xff), byte(0xa1, 1, 2), byte(0xa2, 64, 0, 64, 1),
-                       byte(0x61, 65), byte(0xc0, 0), byte(0xf9, 0, 0), byte(0xfa, 0, 0, 0, 0),
-                       byte(0xfb, 0x7f, 0xf0) .. ("\0"):rep(6),
-                       byte(0x81):rep(65) .. byte(0), byte(0x1b) .. byte(255):rep(8),
-                       byte(0x5b) .. byte(255):rep(8), byte(0x9a) .. byte(255):rep(4)}) do
-    rejects(from_cbor, bad)
+local bytes = byte(0xd1, 0xa1, 120, 0xc7, 0x98, 24, 0xe1, 0,
+                   0xf4, 0xf5, 0xf6, 0xa3) .. raw
+assert(binary(sample) == bytes)
+assert(binary(1.5) == byte(0xf7) .. ("\0"):rep(6) .. byte(0xf8, 0x3f))
+assert(binary(2048) == byte(0xf0, 0, 8))
+assert(binary(-65537) == byte(0xf3, 0, 0, 1, 0))
+for _, case in ipairs({{0,1}, {127,1}, {128,2}, {-32,1}, {-33,2}, {2047,2}, {-2048,2},
+                       {2048,3}, {-2049,3}, {65535,3}, {-65536,3}, {65536,5}, {-65537,5},
+                       {2^32-1,5}, {-2^32,5}, {2^32,9}, {-2^32-1,9}, {1.25,9}}) do
+    local encoded = binary(case[1])
+    assert(#encoded == case[2] and from_binary(encoded) == case[1])
+    for i = 0, #encoded - 1 do rejects(from_binary, encoded:sub(1, i)) end
+end
+
+local array, object = {}, {}
+for _, n in ipairs({8, 9, 12, 13, 28, 29, 255, 256, 65535, 65536}) do
+    local s = ("z"):rep(n)
+    local extra = n <= 255 and 2 or n <= 65535 and 3 or 5
+    assert(#binary(s) == n + (n <= 28 and 1 or extra) and from_binary(binary(s)) == s)
+    for i = #array + 1, n do array[i] = true end
+    local encoded = binary(array)
+    assert(#encoded == n + (n <= 12 and 1 or extra) and #from_binary(encoded) == n)
+    if n <= 256 then
+        for i = 1, n do object["k" .. i] = {child = i} end
+        local copy = from_binary(binary(object))
+        assert(copy["k" .. n].child == n and binary(copy) == binary(object))
+        assert(json(from_json(json(object))) == json(object))
+    end
+end
+for i = 0, #bytes - 1 do rejects(from_binary, bytes:sub(1, i)) end
+for _, bad in ipairs({byte(0xff), byte(0xd1, 1, 2), byte(0xd2, 0xa0, 0, 0xa0, 1),
+                       byte(0xd2, 0xa1, 97, 0, 0xa0, 1), byte(0xf8), byte(0xbd), byte(0xbe, 1),
+                       byte(0xf7) .. ("\0"):rep(6) .. byte(0xf0, 0x7f),
+                       byte(0xf7) .. byte(255):rep(8), byte(0xc1):rep(65) .. byte(0),
+                       byte(0xbf) .. byte(255):rep(4), byte(0xcf) .. byte(255):rep(4),
+                       byte(0xdf) .. byte(255):rep(4)}) do
+    rejects(from_binary, bad)
 end

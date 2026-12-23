@@ -1300,14 +1300,14 @@ The [Lua API](../LUA.md#client-and-host-messages) delivers ordered events and
 needs the current score but should never replay prior score notifications.
 An event uses an 8-bit topic length, a little-endian 16-bit payload length
 and the two byte strings in order. Each topic has 1–63 nonzero bytes. Each
-peer payload holds one CBOR value of up to 4,096 bytes. Each sender has
+peer payload holds one binary value of up to 4,096 bytes. Each sender has
 32 events and 8 KiB per destination per tick or view. A combined backlog
 holds up to 256 events and 65,535 bytes.
 
 The [Lua codec](../src/game_data.c) automatically encodes peer messages and
 public values. Both use the same data model as the explicit
 [serialization helpers](../LUA.md#data-serialization). Object keys are sorted
-by byte value for replay. The [CBOR reader](../src/cbor.c) checks wire
+by byte value for replay. The [binary reader](../src/binary.c) checks wire
 values, including key order, before admitting a request or publishing a
 view. The recipient decodes a fresh value for the registered topic handler
 or the general callback. Map worker messages carry raw bytes.
@@ -1341,7 +1341,7 @@ retires just that connection, including during shutdown. Each WINDOW_GAME
 starts its compressed contents with a 16-bit event byte count, a 32-bit
 replica byte count and a one-byte full snapshot flag, followed by ordered
 events, replica records and the world view. Each record carries an 8-bit
-topic length and 32-bit value length, the topic and its CBOR value. Zero
+topic length and 32-bit value length, the topic and its binary value. Zero
 value length deletes a topic in a delta.
 
 Lua accesses [public topics](../LUA.md#public-state) through one `game.topic`
@@ -1366,15 +1366,6 @@ checkpoint must fit both the full snapshot and the rest of the session in
 24 MiB. Checkpoints and replay digests use topic order independent of
 insertion order.
 
-On an i7-12800H with GCC 16.2 at `-O2` and LuaJIT 2.1, `make bench-topics`
-measured 158 ns to read `game.topic.hp.A` from a committed two-number table
-and 342 ns to assign the table after changing one number. With 4,096
-additional topics, one callback and commit took 0.31 µs when reassigning
-the same number and 7.84 µs when changing it. Encoding the delta for one
-changed topic took 1.80 µs per view, or 3.32 µs including the baseline
-update. These are median CPU times across nine runs of the
-[benchmark](../experiments/topics.c) without physics or transport.
-
 The client stages the update against its previous view and installs it
 before callbacks, including startup. Input and drawing callbacks can read
 the installed state directly. A [local reader](../LUA.md#public-state) holds
@@ -1383,6 +1374,61 @@ on unchanged frames. Holding a reference prevents address reuse after updates.
 Ordinary reads still decode independent copies. The [loopback test](../tests/net/recovery.c)
 checks two clients, large values, private replies, skipped views, reuse and
 a final odd tick.
+
+#### Binary Lua values
+
+One tag holds an integer from −32 to 127, a string length up to 28 bytes,
+an array or object count up to 12, a boolean or a null. Integers from
+−2,048 to 2,047 that need a second byte put the sign and three high bits
+in the tag. For a negative integer `n`, the unsigned argument is
+`-1 - n`, so −1 stores zero. Wider integer arguments use 16 or 32 bits.
+All remaining finite numbers, including negative zero, use a 64-bit double.
+Longer lengths use 8, 16 or 32 bits. Multibyte fields use little-endian
+order. Both readers reject redundant encodings and unsorted or duplicate
+keys. This gives each supported value a single byte representation for
+replica comparisons.
+
+The encoder keeps up to eight key-value pairs rooted on the Lua stack
+and sorts a local index. Larger objects use a Lua-owned copy of their
+keys. Peer sends and topic assignments share the same 256-byte scratch
+buffer design. A send copies the encoded bytes directly into the outgoing
+batch without interning a temporary Lua string.
+
+`make bench-codec` measures [one value at a time](../experiments/codec.c).
+The message path encodes, frames, validates, reads and decodes one event.
+The replica path encodes a value, creates a one-topic store, writes and
+reads a full snapshot, decodes the topic and releases both stores. The
+table shows medians of seven runs pinned to one logical CPU on an i7-12800H
+with GCC 16.2 at `-O2` and LuaJIT 2.1. Bytes exclude framing. Times exclude
+callbacks, compression and transport.
+
+| Value | CBOR bytes | Binary bytes | CBOR message (ns) | Binary message (ns) | CBOR replica (ns) | Binary replica (ns) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Score of 100 | 2 | 1 | 98 | 73 | 113 | 110 |
+| Six-byte ping | 7 | 7 | 104 | 87 | 119 | 124 |
+| Ready flag in an object | 8 | 8 | 356 | 261 | 382 | 303 |
+| Four damage fields | 28 | 24 | 836 | 565 | 859 | 604 |
+| 128 integer coordinates | 306 | 235 | 7,337 | 6,700 | 7,354 | 6,726 |
+| 128 fractional coordinates | 1,154 | 1,154 | 8,273 | 7,142 | 8,387 | 7,243 |
+| 24 chat lines | 578 | 578 | 11,339 | 8,756 | 11,371 | 8,755 |
+
+A prototype with 32-bit lengths and doubles for all numbers used 74 bytes
+and 872 ns for the damage message. Giving CBOR the same small-object and
+send-buffer optimizations brought that message to 653 ns and its replica
+to 695 ns. The compact format still reduced both costs and saved four
+bytes. The benefit depends on the data. The six-byte ping took 5 ns longer
+to replicate, and validating the chat batch alone took 587 ns against
+493 ns for CBOR. Containers with 13 to 23 items also need one extra byte.
+
+In nine alternating runs of [`make bench-topics`](../experiments/topics.c)
+on the same machine, median CPU time to read `game.topic.hp.A` from a
+committed two-number table fell from 160 to 136 ns. Assigning the table
+after changing one number fell from 346 to 248 ns. With 4,096 additional
+topics, one callback and commit took 361 ns for an unchanged score
+(315 ns with CBOR) and 7.99 µs for a changed score with either codec.
+Writing a delta for one changed topic took about 1.8 µs per view, or
+3.4 µs including the baseline update, with either codec. That step
+copies values already encoded by the host.
 
 #### Texture delivery
 

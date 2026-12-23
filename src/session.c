@@ -463,7 +463,7 @@ static bool read_requests(ScriptState *state, unsigned members, FILE *file) {
             return false;
         MessageSpan batch = {queue->data, n};
         int count =
-            i ? messages_count(batch, MESSAGE_CBOR) : messages_batch_count(batch, MESSAGE_CBOR);
+            i ? messages_count(batch, MESSAGE_BINARY) : messages_batch_count(batch, MESSAGE_BINARY);
         if (count < 0)
             return false;
         queue->size = n;
@@ -732,10 +732,14 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
     return true;
 }
 
+// Recordings contain encoded peer requests. Reject incompatible bytes before
+// executing any script callbacks.
+#define RECORDING_MAGIC "PF2"
+
 bool session_read_seed(FILE *file, uint64_t *seed) {
     uint8_t header[28];
-    if (fread(header, 1, sizeof header, file) != sizeof header || memcmp(header, "PFR", 3) ||
-        fseek(file, 0, SEEK_SET))
+    if (fread(header, 1, sizeof header, file) != sizeof header ||
+        memcmp(header, RECORDING_MAGIC, 3) || fseek(file, 0, SEEK_SET))
         return false;
     *seed = frame_get(header + 12, 8);
     return true;
@@ -748,7 +752,7 @@ bool session_header(Session *s, FILE *file, bool write) {
     if (write) {
         if (!s->world.hash_state || s->world.tick)
             return false;
-        memcpy(header, "PFR", 3);
+        memcpy(header, RECORDING_MAGIC, 3);
         // Bit 7 selects signed world coordinates, bit 0 the beam, bits 1-6 the load schedule.
         header[3] = 2 * s->world.activity.mode + s->beam + (s->frontier ? 128 : 0);
         frame_put(header + 4, (sim_fingerprint() ^ texture_rules(s->world.textures)), 8);
@@ -756,8 +760,8 @@ bool session_header(Session *s, FILE *file, bool write) {
         frame_put(header + 20, world_digest(&s->world), 8);
         return fwrite(header, 1, sizeof header, file) == sizeof header;
     }
-    if (fread(header, 1, sizeof header, file) != sizeof header || memcmp(header, "PFR", 3) ||
-        (header[3] & 127) / 2 > SLOW_CHUNKS ||
+    if (fread(header, 1, sizeof header, file) != sizeof header ||
+        memcmp(header, RECORDING_MAGIC, 3) || (header[3] & 127) / 2 > SLOW_CHUNKS ||
         frame_get(header + 4, 8) != (sim_fingerprint() ^ texture_rules(s->world.textures)))
         return false;
     const TextureCatalog *textures = s->world.textures;

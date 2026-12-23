@@ -236,6 +236,7 @@ static int on_message(lua_State *L) {
 static int send_host(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
     GameContext *c = game->play->context;
+    GameDataBuffer scratch;
     Messages *batch;
     if (c && c->view && !c->view->station)
         batch = &c->update->reply;
@@ -244,13 +245,13 @@ static int send_host(lua_State *L) {
     else if (game->role == GAME_HOST && game->local && game->local->press &&
              game->local->slot == 0 && (game->play->mask & (1u << CLIENT_MESSAGE))) {
         if (!messages_push_local(&game->play->state.incoming[0],
-                                 game_messages_event(L, 1, MESSAGE_CBOR)))
+                                 game_messages_event(L, 1, &scratch)))
             return luaL_error(L, "host message buffer full");
         return 0;
     } else
         return luaL_error(
             L, "expected a playable client view or editable local input with a host handler");
-    if (!messages_push(batch, game_messages_event(L, 1, MESSAGE_CBOR)))
+    if (!messages_push(batch, game_messages_event(L, 1, &scratch)))
         return luaL_error(L, "host message buffer full");
     return 0;
 }
@@ -264,7 +265,8 @@ static int send_clients(lua_State *L, bool all) {
             return luaL_error(L, "expected a remote lobby member");
         recipients = 1u << slot;
     }
-    MessageEvent event = game_messages_event(L, all ? 1 : 2, MESSAGE_CBOR);
+    GameDataBuffer scratch;
+    MessageEvent event = game_messages_event(L, all ? 1 : 2, &scratch);
     // A caught broadcast error must leave every destination unchanged.
     for (int i = 1; i < PLAYERS; ++i)
         if ((recipients & (1u << i)) && !messages_fits(&a->state.outgoing[i], event))
@@ -288,7 +290,7 @@ static int send_map(lua_State *L) {
     const World *w = &a->context->session->world;
     if (!w->map || !map_source(w->textures))
         return luaL_error(L, "expected a live map generator");
-    if (!messages_push(&a->state.to_map, game_messages_event(L, 1, MESSAGE_RAW)))
+    if (!messages_push(&a->state.to_map, game_messages_event(L, 1, NULL)))
         return luaL_error(L, "map message buffer full");
     return 0;
 }

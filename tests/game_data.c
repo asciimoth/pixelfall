@@ -51,12 +51,12 @@ int main(void) {
     char data[4099];
     memset(data, 'x', sizeof data);
     fail_output(L, "json_encode", data, sizeof data);
-    fail_output(L, "cbor_encode", data, sizeof data);
+    fail_output(L, "binary_encode", data, sizeof data);
     data[0] = data[sizeof data - 1] = '"';
     fail_output(L, "json_decode", data, sizeof data);
     memset(data, 'y', sizeof data);
-    memcpy(data, "\x59\x10\0", 3); // CBOR byte string of length 4096.
-    fail_output(L, "cbor_decode", data, sizeof data);
+    memcpy(data, "\xbe\x00\x10", 3); // Binary byte string of length 4096.
+    fail_output(L, "binary_decode", data, sizeof data);
 
     int status = luaL_dofile(L, "tests/game_data.lua");
     if (status)

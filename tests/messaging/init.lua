@@ -78,7 +78,7 @@ function game.on_role(role)
 
     function game.on_map_message(topic, bytes)
         if topic == "answer" then
-            local reply = game.cbor_decode(bytes)
+            local reply = game.binary_decode(bytes)
             if game.player(reply.slot) then game.send_client(reply.slot, "reply", reply) end
         else
             history = history .. topic .. bytes

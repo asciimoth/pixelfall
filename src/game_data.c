@@ -1,5 +1,5 @@
 #include "game_data.h"
-#include "cbor.h"
+#include "binary.h"
 
 #include <lauxlib.h>
 #include <math.h>
@@ -34,7 +34,7 @@ static int new_array(lua_State *L) {
 }
 
 static void push_table(lua_State *L, bool array, size_t count, int depth) {
-    if (depth >= CBOR_DEPTH)
+    if (depth >= BINARY_DEPTH)
         luaL_error(L, "data nested too deeply");
     luaL_checkstack(L, 4, "decoding data");
     if (array)
@@ -59,9 +59,12 @@ static const char *input(lua_State *L, size_t *size) {
     return data;
 }
 
+enum { LOCAL_KEYS = 8 };
+
 typedef struct {
     const char *bytes;
     size_t length;
+    int value;
 } Key;
 
 static int compare_keys(const void *left, const void *right) {
@@ -87,7 +90,7 @@ static Key *sorted_keys(lua_State *L, int index, size_t count, size_t bytes) {
         if (size > bytes)
             luaL_error(L, "table changed while encoding");
         memcpy(dst, key, size);
-        keys[i++] = (Key){dst, size};
+        keys[i++] = (Key){dst, size, 0};
         dst += size;
         bytes -= size;
         lua_pop(L, 1);
@@ -99,7 +102,7 @@ static Key *sorted_keys(lua_State *L, int index, size_t count, size_t bytes) {
 }
 
 typedef struct {
-    int parents[CBOR_DEPTH];
+    int parents[BINARY_DEPTH];
     size_t remaining, limit;
     int buffer;
     yyjson_mut_doc *json;
@@ -121,14 +124,14 @@ typedef struct {
     Key *keys;
 } Table;
 
-static Table describe(lua_State *L, Encoder *e, int index, int depth) {
-    if (depth >= CBOR_DEPTH)
+static Table describe(lua_State *L, Encoder *e, int index, int depth, Key local[LOCAL_KEYS]) {
+    if (depth >= BINARY_DEPTH)
         luaL_error(L, "data nested too deeply");
     for (int i = 0; i < depth; ++i)
         if (lua_rawequal(L, index, e->parents[i]))
             luaL_error(L, "cycle in data");
     e->parents[depth] = index;
-    luaL_checkstack(L, 4, "encoding data");
+    luaL_checkstack(L, 2 * LOCAL_KEYS + 4, "encoding data");
     Table t = {0};
     if (lua_getmetatable(L, index))
         luaL_error(L, "expected a plain table");
@@ -140,10 +143,17 @@ static Table describe(lua_State *L, Encoder *e, int index, int depth) {
         charge(L, e, 1);
         ++t.count;
         if (lua_type(L, -2) == LUA_TSTRING) {
-            ++strings;
-            size_t length = lua_objlen(L, -2);
+            size_t length;
+            const char *name = lua_tolstring(L, -2, &length);
             charge(L, e, length);
             key_bytes += length;
+            // Keep small objects on the Lua stack. A duplicate key advances
+            // lua_next while the original pair stays rooted across recursion.
+            if (++strings <= LOCAL_KEYS) {
+                local[strings - 1] = (Key){name, length, lua_gettop(L)};
+                lua_pushvalue(L, -2);
+                continue;
+            }
         } else if (lua_type(L, -2) == LUA_TNUMBER) {
             double key = lua_tonumber(L, -2);
             if (!(key >= 1 && key <= e->limit && (int)key == key))
@@ -165,12 +175,25 @@ static Table describe(lua_State *L, Encoder *e, int index, int depth) {
     }
     if (t.array && (strings || last != t.count))
         luaL_error(L, "expected a dense array");
-    if (strings)
+    if (strings > LOCAL_KEYS) {
+        lua_pop(L, 2 * LOCAL_KEYS);
         t.keys = sorted_keys(L, index, strings, key_bytes);
+    } else if (strings) {
+        t.keys = local;
+        for (int i = 1; i < strings; ++i) {
+            Key key = local[i];
+            int j = i;
+            while (j && compare_keys(&local[j - 1], &key) > 0) {
+                local[j] = local[j - 1];
+                --j;
+            }
+            local[j] = key;
+        }
+    }
     return t;
 }
 
-// Keep the growing CBOR buffer on the stack so Lua owns it on every error.
+// Keep the growing binary buffer on the stack so Lua owns it on every error.
 static void append(lua_State *L, Encoder *e, const void *bytes, size_t size) {
     if (size > e->limit - e->size)
         luaL_error(L, "encoded data too large");
@@ -188,53 +211,37 @@ static void append(lua_State *L, Encoder *e, const void *bytes, size_t size) {
     e->size += size;
 }
 
-// CBOR stores small arguments in the initial byte and larger ones big-endian.
-// The only simple value written here is a double, always eight bytes.
-static void cbor_head(lua_State *L, Encoder *e, int type, uint64_t n) {
-    uint8_t buf[9];
-    if (n < 24 && type != CBOR_SIMPLE) {
-        buf[0] = (type << 5) | n;
-        append(L, e, buf, 1);
-        return;
-    }
-    int extra = 24;
-    if (type == CBOR_SIMPLE || n > UINT32_MAX)
-        extra = 27;
-    else if (n > UINT16_MAX)
-        extra = 26;
-    else if (n > UINT8_MAX)
-        extra = 25;
-    int width = 1 << (extra - 24);
-    buf[0] = (type << 5) | extra;
-    for (int i = width; i > 0; --i) {
-        buf[i] = (uint8_t)n;
-        n >>= 8;
-    }
-    append(L, e, buf, width + 1);
+static void binary_head(lua_State *L, Encoder *e, BinaryType type, size_t count) {
+    uint8_t buf[5];
+    if (count > UINT32_MAX)
+        luaL_error(L, "encoded data too large");
+    size_t size = binary_header(buf, type, count);
+    append(L, e, buf, size);
 }
 
 static yyjson_mut_val *encode_string(lua_State *L, Encoder *e, const char *bytes, size_t size) {
     if (e->json)
         return yyjson_mut_strncpy(e->json, bytes, size);
-    cbor_head(L, e, CBOR_BYTES, size);
+    binary_head(L, e, BINARY_BYTES, size);
     append(L, e, bytes, size);
     return NULL;
 }
 
 static yyjson_mut_val *encode(lua_State *L, Encoder *e, int index, int depth);
 
-// JSON builds a document for yyjson. CBOR writes directly into the output
+// JSON builds a document for yyjson. The binary encoder writes directly into the output
 // buffer and returns NULL throughout the same traversal.
 static yyjson_mut_val *encode_table(lua_State *L, Encoder *e, int index, int depth) {
     yyjson_mut_doc *doc = e->json;
-    Table t = describe(L, e, index, depth);
+    Key local[LOCAL_KEYS];
+    Table t = describe(L, e, index, depth, local);
     yyjson_mut_val *out = NULL;
     if (doc) {
         out = t.array ? yyjson_mut_arr(doc) : yyjson_mut_obj(doc);
         if (!out)
             luaL_error(L, "cannot allocate JSON container");
     } else {
-        cbor_head(L, e, t.array ? CBOR_ARRAY : CBOR_MAP, t.count);
+        binary_head(L, e, t.array ? BINARY_ARRAY : BINARY_MAP, t.count);
     }
     for (int i = 0; i < t.count; ++i) {
         yyjson_mut_val *key = NULL;
@@ -243,8 +250,12 @@ static yyjson_mut_val *encode_table(lua_State *L, Encoder *e, int index, int dep
         } else {
             Key k = t.keys[i];
             key = encode_string(L, e, k.bytes, k.length);
-            lua_pushlstring(L, k.bytes, k.length);
-            lua_rawget(L, index);
+            if (k.value)
+                lua_pushvalue(L, k.value);
+            else {
+                lua_pushlstring(L, k.bytes, k.length);
+                lua_rawget(L, index);
+            }
         }
         if (lua_isnil(L, -1))
             luaL_error(L, "table changed while encoding");
@@ -254,7 +265,7 @@ static yyjson_mut_val *encode_table(lua_State *L, Encoder *e, int index, int dep
         lua_pop(L, 1);
     }
     if (t.keys)
-        lua_pop(L, 1);
+        lua_pop(L, t.keys == local ? 2 * t.count : 1);
     return out;
 }
 
@@ -267,31 +278,30 @@ static yyjson_mut_val *encode(lua_State *L, Encoder *e, int index, int depth) {
             break;
         if (doc)
             return yyjson_mut_null(doc);
-        append(L, e, "\xf6", 1);
+        uint8_t tag = BINARY_NULL;
+        append(L, e, &tag, 1);
         return NULL;
     }
     case LUA_TBOOLEAN: {
         bool b = lua_toboolean(L, index);
         if (doc)
             return yyjson_mut_bool(doc, b);
-        append(L, e, b ? "\xf5" : "\xf4", 1);
+        uint8_t tag = b ? BINARY_TRUE : BINARY_FALSE;
+        append(L, e, &tag, 1);
         return NULL;
     }
     case LUA_TNUMBER: {
         double n = lua_tonumber(L, index);
         if (!isfinite(n))
             luaL_error(L, "expected a finite number");
-        if (fabs(n) <= CBOR_INTEGER_LIMIT && trunc(n) == n && !(n == 0 && signbit(n))) {
-            if (doc)
+        if (doc) {
+            if (fabs(n) <= 0x1p53 && trunc(n) == n && !(n == 0 && signbit(n)))
                 return yyjson_mut_sint(doc, (int64_t)n);
-            cbor_head(L, e, n < 0 ? CBOR_NEG : CBOR_UINT, (uint64_t)(n < 0 ? -1 - n : n));
-        } else {
-            if (doc)
-                return yyjson_mut_real(doc, n);
-            uint64_t bits;
-            memcpy(&bits, &n, sizeof bits);
-            cbor_head(L, e, CBOR_SIMPLE, bits);
+            return yyjson_mut_real(doc, n);
         }
+        uint8_t buf[9];
+        size_t size = binary_number(buf, n);
+        append(L, e, buf, size);
         return NULL;
     }
     case LUA_TSTRING: {
@@ -319,54 +329,41 @@ MessageSpan game_data_encode_into(lua_State *L, int index, size_t limit, GameDat
     return (MessageSpan){e.bytes, e.size};
 }
 
-MessageSpan game_data_encode(lua_State *L, int index, size_t limit) {
+static int binary_encode(lua_State *L) {
     GameDataBuffer scratch;
-    MessageSpan encoded = game_data_encode_into(L, index, limit, &scratch);
-    // A returned message must outlive scratch. Large results are already rooted.
-    if (encoded.data == scratch.bytes) {
-        lua_pushlstring(L, (const char *)encoded.data, encoded.size);
-        lua_replace(L, -2);
-        encoded.data = (const uint8_t *)lua_tostring(L, -1);
-    }
-    return encoded;
-}
-
-static int cbor_encode(lua_State *L) {
-    MessageSpan encoded = game_data_encode(L, 1, MAX_BYTES);
-    if (lua_type(L, -1) != LUA_TSTRING)
-        lua_pushlstring(L, (const char *)encoded.data, encoded.size);
+    MessageSpan encoded = game_data_encode_into(L, 1, MAX_BYTES, &scratch);
+    lua_pushlstring(L, (const char *)encoded.data, encoded.size);
     return 1;
 }
 
-static void read_cbor(lua_State *L, MessageSpan *input, size_t *slots, int depth) {
-    CborToken token;
-    if (!cbor_next(input, &token))
-        luaL_error(L, "invalid CBOR value");
+static void read_binary(lua_State *L, MessageSpan *input, size_t *slots, int depth) {
+    BinaryToken token;
+    if (!binary_next(input, &token))
+        luaL_error(L, "invalid binary value");
     switch (token.type) {
-    case CBOR_UINT:
-    case CBOR_NEG:
+    case BINARY_NUMBER:
         lua_pushnumber(L, token.number);
         break;
-    case CBOR_BYTES:
+    case BINARY_BYTES:
         lua_pushlstring(L, (const char *)token.bytes.data, token.bytes.size);
         break;
-    case CBOR_ARRAY:
-    case CBOR_MAP: {
-        bool array = token.type == CBOR_ARRAY;
+    case BINARY_ARRAY:
+    case BINARY_MAP: {
+        bool array = token.type == BINARY_ARRAY;
         // Nested tables cannot all reserve the same remaining bytes.
         size_t width = array ? 1 : 2;
-        if (token.argument > *slots / width)
-            luaL_error(L, "truncated CBOR table");
-        *slots -= token.argument * width;
-        push_table(L, array, token.argument, depth);
-        for (int i = 1; i <= (int)token.argument; ++i) {
+        if (token.count > *slots / width)
+            luaL_error(L, "truncated binary table");
+        *slots -= token.count * width;
+        push_table(L, array, token.count, depth);
+        MessageSpan key = {0};
+        for (int i = 1; i <= (int)token.count; ++i) {
             if (!array) {
-                if (!input->size || *input->data >> 5 != CBOR_BYTES)
-                    luaL_error(L, "expected CBOR byte string key");
-                read_cbor(L, input, slots, depth + 1);
-                check_key(L);
+                if (!binary_key(input, &key))
+                    luaL_error(L, "invalid binary object key");
+                lua_pushlstring(L, (const char *)key.data, key.size);
             }
-            read_cbor(L, input, slots, depth + 1);
+            read_binary(L, input, slots, depth + 1);
             if (array)
                 lua_rawseti(L, -2, i);
             else
@@ -374,25 +371,24 @@ static void read_cbor(lua_State *L, MessageSpan *input, size_t *slots, int depth
         }
         break;
     }
-    case CBOR_SIMPLE:
-        if (token.argument == 27)
-            lua_pushnumber(L, token.number);
-        else if (token.argument == 22)
-            lua_pushlightuserdata(L, &null_token);
-        else
-            lua_pushboolean(L, token.argument == 21);
+    case BINARY_NULL:
+        lua_pushlightuserdata(L, &null_token);
+        break;
+    case BINARY_FALSE:
+    case BINARY_TRUE:
+        lua_pushboolean(L, token.type == BINARY_TRUE);
         break;
     }
 }
 
 void game_data_decode(lua_State *L, MessageSpan bytes) {
     size_t slots = bytes.size;
-    read_cbor(L, &bytes, &slots, 0);
+    read_binary(L, &bytes, &slots, 0);
     if (bytes.size)
-        luaL_error(L, "trailing CBOR data");
+        luaL_error(L, "trailing binary data");
 }
 
-static int cbor_decode(lua_State *L) {
+static int binary_decode(lua_State *L) {
     size_t size;
     const char *data = input(L, &size);
     game_data_decode(L, (MessageSpan){(const uint8_t *)data, size});
@@ -498,8 +494,12 @@ static int json_decode(lua_State *L) {
 
 void game_data_register(lua_State *L) {
     static const luaL_Reg functions[] = {
-        {"json_encode", json_encode}, {"json_decode", json_decode}, {"cbor_encode", cbor_encode},
-        {"cbor_decode", cbor_decode}, {"array", new_array},         {NULL, NULL},
+        {"json_encode", json_encode},
+        {"json_decode", json_decode},
+        {"binary_encode", binary_encode},
+        {"binary_decode", binary_decode},
+        {"array", new_array},
+        {NULL, NULL},
     };
     luaL_register(L, NULL, functions);
     lua_pushlightuserdata(L, &null_token);

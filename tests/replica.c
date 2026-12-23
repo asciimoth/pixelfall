@@ -1,5 +1,5 @@
 #include "replica.h"
-#include "cbor.h"
+#include "binary.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -10,7 +10,7 @@
 static void deltas(void) {
     Replica base = {0}, current = {0}, peer = {0};
     MessageSpan a = SPAN("a"), b = SPAN("b"), c = SPAN("c"), d = SPAN("d");
-    MessageSpan one = SPAN("\x01"), two = SPAN("\x02"), empty = SPAN("\x40");
+    MessageSpan one = SPAN("\x01"), two = SPAN("\x02"), empty = SPAN("\xa0");
     assert(replica_set(&base, NULL, d, empty) == REPLICA_CHANGED);
     assert(replica_set(&base, NULL, b, two) == REPLICA_CHANGED);
     assert(replica_set(&base, NULL, a, one) == REPLICA_CHANGED);
@@ -46,7 +46,7 @@ static void deltas(void) {
     data[12] = 'a'; // Out of order.
     assert(!replica_read(&current, NULL, (MessageSpan){data, n}));
     data[12] = 'c';
-    data[n - 1] = 0xff; // Invalid CBOR after valid records.
+    data[n - 1] = 0xff; // Invalid binary after valid records.
     assert(!replica_read(&current, NULL, (MessageSpan){data, n}));
     assert(!current.items);
     replica_close(&base);
@@ -108,10 +108,8 @@ static void capacity(void) {
     size_t size = REPLICA_BYTES - 6;
     uint8_t *bytes = calloc(size, 1);
     assert(bytes);
-    bytes[0] = 0x5a;
-    for (int i = 0; i < 4; ++i)
-        bytes[4 - i] = (size - 5) >> (8 * i);
-    assert(cbor_valid((MessageSpan){bytes, size}));
+    assert(binary_header(bytes, BINARY_BYTES, size - 5) == 5);
+    assert(binary_valid((MessageSpan){bytes, size}));
     assert(replica_set(&store, NULL, SPAN("x"), (MessageSpan){bytes, size}) == REPLICA_CHANGED);
     assert(store.size == REPLICA_BYTES);
     assert(replica_set(&store, NULL, SPAN("y"), SPAN("\xf4")) == REPLICA_ERROR);
@@ -136,23 +134,9 @@ static void capacity(void) {
     free(bytes);
 }
 
-static void wire_values(void) {
-    assert(cbor_valid(SPAN("\xa2\x40\xf6\x41x\x02")));
-    assert(!cbor_valid(SPAN("\xa2\x41x\x01\x41x\x02")));
-    assert(!cbor_valid(SPAN("\xa2\x41x\x01\x40\x02")));
-    assert(!cbor_valid(SPAN("\x01\x02")));
-    assert(!cbor_valid(SPAN("\x9a\xff\xff\xff\xff")));
-    uint8_t nested[CBOR_DEPTH + 2];
-    memset(nested, 0x81, sizeof nested);
-    nested[sizeof nested - 1] = 0xf6;
-    assert(!cbor_valid((MessageSpan){nested, sizeof nested}));
-    assert(cbor_valid((MessageSpan){nested + 1, sizeof nested - 1}));
-}
-
 int main(void) {
     deltas();
     skipped_views();
     refresh();
     capacity();
-    wire_values();
 }

@@ -28,7 +28,7 @@ enum Message {
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
 enum {
-    PROTOCOL = 45,
+    PROTOCOL = 46,
     ACK_HEADER = 3 + STREAM_CAMERA_BYTES,
     VIEW_WINDOW = 3,
     HELLO_HEADER = 20 + STREAM_CAMERA_BYTES,
@@ -518,7 +518,7 @@ static size_t read_game(GameUpdate *update, Replica *staged, const Replica *base
     if (events > size - GAME_HEADER || bytes > size - GAME_HEADER - events)
         return 0;
     update->events = (MessageSpan){data + GAME_HEADER, events};
-    if (messages_count(update->events, MESSAGE_CBOR) < 0)
+    if (messages_count(update->events, MESSAGE_BINARY) < 0)
         return 0;
     size_t n = GAME_HEADER + events;
     if (data[6] || bytes) {
@@ -706,7 +706,8 @@ static bool collect_messages(Net *net, Session *s, int slot) {
         (net->limits[slot] && s->verified > net->limits[slot]))
         return true;
     const Messages *batch = &s->script_state->outgoing[slot];
-    if (!messages_append(&base->messages, (MessageSpan){batch->data, batch->size}, MESSAGE_CBOR)) {
+    if (!messages_append(&base->messages, (MessageSpan){batch->data, batch->size},
+                         MESSAGE_BINARY)) {
         log_write(LOG_WARN, "Message backlog full for player %d", slot + 1);
         release_slot(net, s, slot);
         enet_peer_disconnect_now(&net->host->peers[slot - 1], NO_VIEW);
@@ -768,9 +769,9 @@ static bool accept_messages(Net *net, Session *s, int slot, MessageSpan batch, b
     if (s->regions || s->controls[slot].departing || !(s->members & (1u << slot)))
         return false;
     if (s->script_state)
-        return messages_append(&s->script_state->incoming[slot], batch, MESSAGE_CBOR);
+        return messages_append(&s->script_state->incoming[slot], batch, MESSAGE_BINARY);
     // An absent host handler still requires a well-formed acknowledgment.
-    return messages_batch_count(batch, MESSAGE_CBOR) >= 0;
+    return messages_batch_count(batch, MESSAGE_BINARY) >= 0;
 }
 
 static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, size_t n,

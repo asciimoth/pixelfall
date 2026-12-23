@@ -1,5 +1,5 @@
 #include "messages.h"
-#include "cbor.h"
+#include "binary.h"
 #include "frame.h"
 
 #include <string.h>
@@ -76,7 +76,7 @@ int messages_count(MessageSpan input, MessageFormat format) {
     MessageEvent event;
     while (input.size)
         if (++count > MESSAGE_BACKLOG || !messages_next(&input, &event) ||
-            (format == MESSAGE_CBOR && !cbor_valid(event.payload)))
+            (format == MESSAGE_BINARY && !binary_valid(event.payload)))
             return -1;
     return count;
 }

@@ -25,7 +25,7 @@ function game.on_start()
     topic.hp = hp
     check_error_location()
 
-    -- Two bytes of CBOR framing put these on opposite sides of the scratch limit.
+    -- Two bytes of binary framing put these on opposite sides of the scratch limit.
     for n = 254, 255 do
         local value = ("x"):rep(n)
         topic[key] = value

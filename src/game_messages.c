@@ -1,5 +1,4 @@
 #include "game_messages.h"
-#include "game_data.h"
 
 #include <lauxlib.h>
 
@@ -12,12 +11,12 @@ MessageSpan game_messages_topic(lua_State *L, int index) {
     return topic;
 }
 
-MessageEvent game_messages_event(lua_State *L, int index, MessageFormat format) {
+MessageEvent game_messages_event(lua_State *L, int index, GameDataBuffer *scratch) {
     if (lua_gettop(L) != index + 1)
         luaL_error(L, "expected a message topic and payload");
     MessageEvent event = {.topic = game_messages_topic(L, index)};
-    if (format == MESSAGE_CBOR)
-        event.payload = game_data_encode(L, index + 1, MESSAGE_PAYLOAD);
+    if (scratch)
+        event.payload = game_data_encode_into(L, index + 1, MESSAGE_PAYLOAD, scratch);
     else {
         luaL_checktype(L, index + 1, LUA_TSTRING);
         event.payload.data = (const uint8_t *)lua_tolstring(L, index + 1, &event.payload.size);

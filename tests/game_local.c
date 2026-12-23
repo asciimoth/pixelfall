@@ -223,8 +223,8 @@ static void requests(void) {
     assert(!local.pending && !quit);
     view->state.frame.tick += 10;
     assert(game_play_view(&game, view, 1, 3, &update));
-    const uint8_t expected[] = {1,   6, 0, 'k', 0x45, 'S',  'p', 'a', 'c',
-                                'e', 1, 4, 0,   's',  0x43, 'a', 0,   'b'};
+    const uint8_t expected[] = {1,   6, 0, 'k', 0xa5, 'S',  'p', 'a', 'c',
+                                'e', 1, 4, 0,   's',  0xa3, 'a', 0,   'b'};
     assert(update.reply.count == 2 && update.reply.size == sizeof expected);
     assert(!memcmp(update.reply.data, expected, sizeof expected));
 
@@ -281,12 +281,12 @@ static void topic_reader(void) {
                "end");
     assert(game_local_event(&local, &event, &quit));
     MessageSpan scores = {(const uint8_t *)"scores", 6}, other = {(const uint8_t *)"other", 5};
-    uint8_t bytes[] = {0x81, 0x18, 42};
+    uint8_t bytes[] = {0xc1, 42};
     MessageSpan value = {bytes, sizeof bytes};
     for (int step = 2; step <= 5; ++step) {
         Replica snapshot = {0};
         if (step == 4)
-            ++bytes[2];
+            ++bytes[1];
         MessageSpan topic = step == 3 ? other : scores;
         MessageSpan update_value = step == 5 ? (MessageSpan){0} : value;
         assert(replica_set(&snapshot, game_play_replica(&game), topic, update_value) ==
@@ -605,17 +605,17 @@ static void chat(void) {
             assert(session_input(s, 1, (Input){.radius = 1}));
             Messages batch = {0};
             MessageSpan topic = {(const uint8_t *)"chat.submit", 11};
-            const uint8_t invalid[] = {0x42, 'x', '\n'};
-            const uint8_t malformed[] = {0x41, 0xff};
-            const uint8_t separator[] = {0x44, 'x', 0xe2, 0x80, 0xa8};
+            const uint8_t invalid[] = {0xa2, 'x', '\n'};
+            const uint8_t malformed[] = {0xa1, 0xff};
+            const uint8_t separator[] = {0xa4, 'x', 0xe2, 0x80, 0xa8};
             // Nonbreaking and ideographic spaces surrounding é.
-            const uint8_t valid[] = {0x47, 0xc2, 0xa0, 0xc3, 0xa9, 0xe3, 0x80, 0x80};
+            const uint8_t valid[] = {0xa7, 0xc2, 0xa0, 0xc3, 0xa9, 0xe3, 0x80, 0x80};
             assert(messages_push(&batch, (MessageEvent){topic, {invalid, sizeof invalid}}));
             assert(messages_push(&batch, (MessageEvent){topic, {malformed, sizeof malformed}}));
             assert(messages_push(&batch, (MessageEvent){topic, {separator, sizeof separator}}));
             assert(messages_push(&batch, (MessageEvent){topic, {valid, sizeof valid}}));
             assert(messages_append(&s->script_state->incoming[1],
-                                   (MessageSpan){batch.data, batch.size}, MESSAGE_CBOR));
+                                   (MessageSpan){batch.data, batch.size}, MESSAGE_BINARY));
             assert(session_record(s, file) && !game_play_pending(&game));
             assert(session_record(s, file)); // A quiet tick must not repeat the join notice.
             session_depart(s, 1);
@@ -623,7 +623,7 @@ static void chat(void) {
             // A different peer can inherit the same slot and see the old transcript.
             assert(session_input(s, 1, (Input){.radius = 1}));
             assert(messages_append(&s->script_state->incoming[1],
-                                   (MessageSpan){batch.data, batch.size}, MESSAGE_CBOR));
+                                   (MessageSpan){batch.data, batch.size}, MESSAGE_BINARY));
             assert(session_record(s, file));
             assert(session_finish(file));
             rewind(file);

@@ -41,16 +41,16 @@ static void payloads(void) {
     uint8_t data[] = {1, 1, 0, 'x', 0xf6, 1, 1, 0, 'y', 0xff};
     MessageSpan batch = {data, sizeof data};
     assert(messages_batch_count(batch, MESSAGE_RAW) == 2);
-    assert(!messages_append(&queue, batch, MESSAGE_CBOR));
+    assert(!messages_append(&queue, batch, MESSAGE_BINARY));
     assert(!queue.count && !queue.size);
     data[9] = 0xf4;
-    assert(messages_append(&queue, batch, MESSAGE_CBOR));
+    assert(messages_append(&queue, batch, MESSAGE_BINARY));
     assert(queue.count == 2 && queue.size == sizeof data);
     // A raw empty string is valid only for map messages.
     batch.size = 4;
     data[1] = 0;
     assert(messages_count(batch, MESSAGE_RAW) == 1);
-    assert(messages_count(batch, MESSAGE_CBOR) == -1);
+    assert(messages_count(batch, MESSAGE_BINARY) == -1);
 }
 
 int main(void) {

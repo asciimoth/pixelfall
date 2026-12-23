@@ -196,9 +196,10 @@ and apply forces to props. Joining clients can inspect confirmed views, submit
 local inputs and
 [exchange events with the host](LUA.md#client-and-host-messages). Use
 [public topics](LUA.md#public-state) for values that late joiners need. Both
-peer messages and public topics carry Lua values with automatic CBOR
-serialization. Scripts can [encode and decode data](LUA.md#data-serialization)
-as JSON or compact binary CBOR on the host, client and map worker.
+peer messages and public topics carry Lua values in Pixelfall's compact binary
+format. Scripts on the host, client and map worker can also
+[encode and decode data](LUA.md#data-serialization) in this format or use JSON
+to exchange data with other applications.
 
 [Grove](demos/grove/init.lua) pairs a [map generator](demos/grove/terrain.lua)
 with a [placement tool](demos/grove/controls.lua). Use **A** and **D** to walk,
@@ -657,6 +658,19 @@ hooks, and runs these tests without a physical display or GPU.
 - `make test-probe` compares the standalone
   [replication probe](docs/pixelfall-probe.c) with its expected digests.
 
+The binary codec tests in `make test-unit` classify all one- and two-byte
+inputs, check number and length boundaries and run 512 randomized cases. Each
+case generates a Lua value, checks its round trip and tests truncated, extended,
+modified and random bytes. The Lua decoder, wire validator and replica reader
+must agree. The message reader also participates for payloads up to 4,096 bytes.
+Every accepted value must encode back to the same bytes.
+
+Run `make fuzz-codec` for 50,000 cases with AddressSanitizer and
+UndefinedBehaviorSanitizer. Each case has its own seed. To repeat one case, use
+the seed printed on a failed check, for example
+`make fuzz-codec FUZZ_SEED=8123 FUZZ_CASES=1`. Increase `FUZZ_CASES` to run
+consecutive seeds starting there.
+
 For a quick refactoring check, run `make build/test-regression` and
 `./build/test-regression`. The five-player trace compares each delayed view with
 a fresh draw from a full simulation scan. It checks all 32 ticks against fixed
@@ -679,6 +693,11 @@ reports tick time, live prop paint bytes and checkpoint sizes. A final scene
 times five simultaneous explosion flashes and hashes the visible art. It then
 measures creating and releasing 100,000 anonymous image and prop pairs in Lua
 and checks that the shared catalog stays the same size.
+
+`make bench-codec` reports payload bytes and CPU time for Lua encoding, batch
+validation and decoding. It also times a message from encoding through receipt
+and a single-topic snapshot from assignment through a peer read. These tests
+exclude callbacks, compression and network I/O.
 
 `make bench-topics` measures Lua reads and writes in host callbacks. With 4,096
 extra topics, it times one assignment per tick and reports the cost of encoding

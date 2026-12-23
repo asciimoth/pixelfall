@@ -21,7 +21,7 @@ typedef struct {
 } MessageSpan;
 
 // Map workers exchange arbitrary bytes. Peer messages carry one encoded value.
-typedef enum { MESSAGE_RAW, MESSAGE_CBOR } MessageFormat;
+typedef enum { MESSAGE_RAW, MESSAGE_BINARY } MessageFormat;
 
 typedef struct {
     MessageSpan topic, payload;

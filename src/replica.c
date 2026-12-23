@@ -1,5 +1,5 @@
 #include "replica.h"
-#include "cbor.h"
+#include "binary.h"
 #include "checkpoint.h"
 #include "frame.h"
 
@@ -257,7 +257,7 @@ bool replica_read(Replica *dst, const Replica *base, MessageSpan input) {
         else if (!size)
             goto fail;
         if (size) {
-            if (!cbor_valid(value))
+            if (!binary_valid(value))
                 goto fail;
             Entry *item = create(topic, value);
             if (!item)
