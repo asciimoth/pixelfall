@@ -80,7 +80,7 @@ static int write_input(lua_State *L) {
         return luaL_error(L, "unavailable player slot");
     Input in = game_input_read(L, 3, game, c->view ? &c->view->manifest : NULL, false);
     if (c->session && !c->session->frontier && !frame_local_slot(in))
-        return luaL_error(L, "invalid player input");
+        return luaL_error(L, "input.x and input.y must be inside the room");
     if (c->view) {
         if (!game->submit || !game->submit(game->controller, in, c->view->state.accepted))
             return luaL_error(L, "client controls unavailable or queue full");
@@ -259,7 +259,7 @@ static int player(lua_State *L) {
 
 static int players(lua_State *L) {
     GameContext *c = game_play_context(L);
-    lua_newtable(L);
+    lua_createtable(L, work_count(c->members), 0);
     int n = 0;
     for (int i = 0; i < PLAYERS; ++i)
         if (c->members & (1u << i)) {
@@ -446,6 +446,99 @@ static int chunk(lua_State *L) {
     return terrain(L, false);
 }
 
+// Smoke and fire encode their remaining lifetime in the material byte.
+static int count_span(const uint8_t *cells, int length, uint8_t material) {
+    uint8_t first = material == NEW_FIRE ? FIRE : material == NEW_SMOKE ? SMOKE : material;
+    int count = 0;
+    for (int i = 0; i < length; ++i)
+        count += cells[i] >= first && cells[i] <= material;
+    return count;
+}
+
+// Check large copies before reserving Lua memory. A distant or partially
+// loaded rectangle can be much larger than the whole resident world.
+static bool rectangle_loaded(const GameContext *c, GameGridBounds r) {
+    Position first = regions_tile(r.x, r.y);
+    Position last = regions_tile(r.x + (r.width - 1), r.y + (r.height - 1));
+    for (int row = first.y; row <= last.y; ++row)
+        for (int col = first.x; col <= last.x; ++col) {
+            const uint8_t *cells;
+            uint8_t uniform;
+            Origin origin = {col * TILE, row * TILE};
+            if (read_chunk(c, origin, &cells, &uniform) != CHUNK_READY)
+                return false;
+        }
+    return true;
+}
+
+// Copy into out or, when out is NULL, count material. Return -1 for any
+// missing chunk. Advance offsets so a rectangle can end at INT32_MAX.
+static int scan_rectangle(const GameContext *c, GameGridBounds r, uint8_t *out, uint8_t material) {
+    int total = 0;
+    Origin first = chunk_origin(r.x, r.y);
+    for (int row = 0, rows; row < r.height; row += rows) {
+        int top = row ? 0 : r.y - first.y;
+        rows = TILE - top < r.height - row ? TILE - top : r.height - row;
+        for (int col = 0, cols; col < r.width; col += cols) {
+            int left = col ? 0 : r.x - first.x;
+            cols = TILE - left < r.width - col ? TILE - left : r.width - col;
+            Origin origin = {r.x + col - left, r.y + row - top};
+            const uint8_t *cells;
+            uint8_t uniform = 0;
+            if (read_chunk(c, origin, &cells, &uniform) != CHUNK_READY)
+                return -1;
+            if (!out && !cells) {
+                total += rows * cols * count_span(&uniform, 1, material);
+                continue;
+            }
+            // Combine whole rows when both source and destination are contiguous.
+            bool contiguous = cols == TILE && (!out || r.width == TILE);
+            int length = contiguous ? rows * TILE : cols;
+            int lines = contiguous ? 1 : rows;
+            for (int i = 0; i < lines; ++i) {
+                int src = (top + i) * TILE + left;
+                int dst = (row + i) * r.width + col;
+                if (!out)
+                    total += count_span(cells + src, length, material);
+                else if (cells)
+                    memcpy(out + dst, cells + src, length);
+                else
+                    memset(out + dst, uniform, length);
+            }
+        }
+    }
+    return total;
+}
+
+static int cells(lua_State *L) {
+    const GameContext *c = game_play_context(L);
+    GameGridBounds r = game_helpers_grid_bounds(L, 1);
+    uint8_t local[TILE * TILE];
+    size_t size = r.width * r.height;
+    if (size > sizeof local && !rectangle_loaded(c, r)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    uint8_t *out = size <= sizeof local ? local : lua_newuserdata(L, size);
+    if (scan_rectangle(c, r, out, AIR) < 0)
+        lua_pushnil(L);
+    else
+        lua_pushlstring(L, (const char *)out, size);
+    return 1;
+}
+
+static int count_material(lua_State *L) {
+    const GameContext *c = game_play_context(L);
+    uint8_t material = game_play_material(L, 1);
+    GameGridBounds r = game_helpers_grid_bounds(L, 2);
+    int count = scan_rectangle(c, r, NULL, material);
+    if (count < 0)
+        lua_pushnil(L);
+    else
+        lua_pushinteger(L, count);
+    return 1;
+}
+
 static int request_chunk(lua_State *L) {
     GameContext *c = game_play_context(L);
     int x = game_play_integer(L, 1, INT32_MIN, INT32_MAX);
@@ -472,10 +565,15 @@ static int material_name(lua_State *L) {
     return 1;
 }
 
+static int material_byte(lua_State *L) {
+    lua_pushinteger(L, game_play_material(L, 1));
+    return 1;
+}
+
 static void add_piece(void *context, Origin o, const PieceInfo *p) {
     List *list = context;
     lua_State *L = list->L;
-    lua_newtable(L);
+    lua_createtable(L, 0, 23);
     position(L, o.x + (double)p->x, o.y + (double)p->y);
     number(L, "vx", p->vx);
     number(L, "vy", p->vy);
@@ -522,20 +620,23 @@ static void client_props(lua_State *L, const StreamView *v) {
             const StreamTile *t = live_tile(v, x, y);
             if (!t)
                 continue;
-            uint8_t mask[TILE * TILE] = {0};
+            uint8_t mask[TILE * TILE];
             bool any = false;
             for (int i = 0; i < TILE; ++i) {
                 WorkSet row = t->foreground[i] | t->background[i];
+                if (row && !any) {
+                    memset(mask, 0, sizeof mask);
+                    any = true;
+                }
                 while (row) {
                     int bit = work_pop(&row);
                     mask[i * TILE + bit] = ((t->foreground[i] >> bit) & 1) |
                                            (((t->background[i] >> bit) & 1) << 1) |
                                            (((t->pickable[i] >> bit) & 1) << 2);
-                    any = true;
                 }
             }
             if (any) {
-                lua_newtable(L);
+                lua_createtable(L, 0, 3);
                 position(L, o.x + x * TILE, o.y + y * TILE);
                 lua_pushlstring(L, (const char *)mask, sizeof mask);
                 lua_setfield(L, -2, "mask");
@@ -546,6 +647,12 @@ static void client_props(lua_State *L, const StreamView *v) {
 
 static int props(lua_State *L) {
     GameContext *c = game_play_context(L);
+    uint8_t group = 0;
+    if (!lua_isnoneornil(L, 1)) {
+        if (c->view)
+            return luaL_error(L, "prop groups require a host gameplay callback");
+        group = game_play_group(L, 1);
+    }
     lua_newtable(L);
     if (c->view)
         client_props(L, c->view);
@@ -553,14 +660,11 @@ static int props(lua_State *L) {
         List list = {.L = L, .tick = c->frame->tick};
         for (int i = 0; i < c->count; ++i) {
             list.grid = i;
-            const World *w = c->worlds[i];
-            PieceInfo p;
-            for (int j = 0; rigid_piece(w, j, &p); ++j)
-                add_piece(&list, w->origin, &p);
+            rigid_visit(c->worlds[i], group, add_piece, &list);
         }
         list.tick = 0;
         if (c->cold)
-            rigid_frozen(c->cold, add_piece, &list);
+            rigid_frozen(c->cold, group, add_piece, &list);
     }
     return 1;
 }
@@ -576,10 +680,13 @@ void game_play_queries(lua_State *L, Game *game) {
                                          {"remove_active_zone", remove_active_zone},
                                          {"player_fits", player_fits},
                                          {"cell", cell},
+                                         {"cells", cells},
+                                         {"count_material", count_material},
                                          {"chunk", chunk},
                                          {"chunks", chunks},
                                          {"chunk_request", request_chunk},
                                          {"material_name", material_name},
+                                         {"material_byte", material_byte},
                                          {"props", props},
                                          {NULL, NULL}};
     game_helpers_indexed(L, game, "player", members);

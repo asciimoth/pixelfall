@@ -139,6 +139,10 @@ static void client(void) {
     v->state.frame.tick = 77;
     v->state.players[2] = (Player){.spawned = true, .x = 64 * SUBCELL + SUBCELL / 2};
     v->tiles[1].cells[63] = WATER;
+    v->tiles[1].cells[0] = SMOKE;
+    v->tiles[1].cells[1] = NEW_SMOKE;
+    v->tiles[1].cells[2] = FIRE;
+    v->tiles[1].cells[3] = NEW_FIRE;
     v->tiles[1].foreground[0] = v->tiles[1].pickable[0] = 2;
     v->tiles[2].art = LOADING_INK;
     int count = 0;
@@ -151,6 +155,17 @@ static void client(void) {
     v->state.players[2] = (Player){0};
     v->state.frame.slots[2] = (Input){.x = 74, .radius = 1};
     v->state.accepted = 1;
+    // Add six patterned tiles below the loading tile. Vary both the material
+    // and its age across rows, columns and tile boundaries.
+    v->state.live = (TileRect){1, 0, 4, 3};
+    v->state.cached = (TileRect){0, 0, 4, 3};
+    for (int row = 1; row < 3; ++row)
+        for (int col = 1; col < 4; ++col) {
+            StreamTile *tile = &v->tiles[stream_index(col, row)];
+            for (int i = 0; i < TILE * TILE; ++i)
+                tile->cells[i] = (i + 7 * col + 13 * row) % (NEW_FIRE + 1);
+        }
+    v->tiles[stream_index(3, 2)].background[TILE - 1] = UINT64_C(1) << (TILE - 1);
     assert(game_play_view(&game, v, 2, 5, &update));
     assert(game_play_stop(&game) && count == 2);
     check(&game, "assert(history()=='start,+0,+1,+2,77,-1,80,stop',history()); assert(not "
@@ -186,6 +201,8 @@ static void prefetch(bool signed_world) {
                      "function game.on_tick(t)\n"
                      " if t=='1' or t=='2' then\n"
                      "  assert(not world.chunk(960, 64) and not world.chunk(-65, -1))\n"
+                     "  assert(not world.cells(959,63,2,2))\n"
+                     "  assert(not world.count_material('wood',959,63,2,2))\n"
                      "  if t=='2' then\n"
                      "   for i=1,256 do world.destroy('1') end\n"
                      "   assert(not pcall(world.chunk_request, 1600, 64))\n"
@@ -195,11 +212,18 @@ static void prefetch(bool signed_world) {
                      " elseif t=='3' then\n"
                      "  assert(world.player_fits(958,63) == false and world.player_fits(958,50))\n"
                      "  assert(world.cell(959, 63)=='wood' and world.cell(960, 64)=='wood')\n"
+                     "  local patch=string.char(0,2,2,0,2,2,0,0,0)\n"
+                     "  assert(world.cells(958,63,3,3)==patch)\n"
+                     "  assert(world.count_material('wood',896,0,128,128)==4)\n"
+                     "  assert(data.bytes_count(world.cells(896,0,128,128),2)==4)\n"
                      "  assert(world.player_fits(960,90)) -- background prop\n"
                      "  if signed_world then\n"
                      "   local b,x,y=world.chunk(-65, -1)\n"
                      "   assert(b:byte(4096)==2 and x==-128 and y==-64)\n"
                      "   assert(world.cell(-64, 0)=='wood' and world.chunk_request(-64, 0))\n"
+                     "   assert(world.cells(-66,-1,3,3)==patch)\n"
+                     "   assert(world.count_material('air',-66,-1,3,3)==5)\n"
+                     "   assert(world.cells(2147483647,-2147483648,1,1)==string.char(0))\n"
                      "   assert(world.player_fits(-66,-2)==false and world.player_fits(-66,-20))\n"
                      "   assert(world.player_fits(-64,25)) -- sleeping background prop\n"
                      "   assert(world.player_fits(2147483642,-2147483648))\n"
@@ -545,6 +569,10 @@ static void distant_zones(void) {
                  "function game.on_tick(t)\n"
                  " if t=='4' then\n"
                  "  assert(world.cell(low,low)=='air' and world.cell(high,high)=='air')\n"
+                 "  local empty=string.rep(string.char(0),4096)\n"
+                 "  assert(world.cells(low,low,64,64)==empty)\n"
+                 "  assert(world.cells(high-63,high-63,64,64)==empty)\n"
+                 "  assert(world.count_material('rock',high-63,high-63,64,64)==0)\n"
                  "  for i=1,12 do assert(world.cell(i*5000,0)=='air') end\n"
                  " end\n"
                  "end");
@@ -575,6 +603,10 @@ static void large_zone(void) {
                  "   world.spawn_material('sand',x,y)\n"
                  "  end end\n"
                  " elseif t=='5' then\n"
+                 "  local row=world.cells(-1,-1,9410,1)\n"
+                 "  local sand=string.char(world.material_byte('sand'))\n"
+                 "  assert(row==sand..string.rep(string.char(0),9408)..sand)\n"
+                 "  assert(world.count_material('sand',-1,-1,9410,2179)==4)\n"
                  "  for _,x in ipairs({-1,9408}) do for _,y in ipairs({-1,2177}) do\n"
                  "   assert(world.cell(x,y)=='sand')\n"
                  "  end end\n"
@@ -695,12 +727,14 @@ static void sleeping(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
     check(&game,
-          "local block=asset.prop{width=6,height=6}; local id; function game.on_tick(t) "
+          "local block=asset.prop{width=6,height=6,damage_group=3}; local id; function "
+          "game.on_tick(t) "
           "if t=='1' then id=world.spawn(block,110,400);world.spawn_material('rock',100,400); "
           "assert(world.chunk_request(4000,400)) world.place_player(0,317,571) "
           "elseif t=='2' then world.place_player(0,3180,500) "
           "elseif t=='3' then "
-          "local p=world.props()[1];assert(p.frozen and not p.ref and p.instance==id); "
+          "assert(#world.props{group=2}==0); local p=world.props{group=3}[1]; "
+          "assert(p.frozen and not p.ref and p.instance==id); "
           "assert(world.player_fits(110,400)==false and world.player_fits(120,400)) "
           "assert(world.cell(100,400)=='rock' and world.cell(10,10)=='air'); "
           "local found=0; for _,o in ipairs(world.chunks()) do "
@@ -720,20 +754,23 @@ static void split(void) {
     assert(game_load("tests/assets", GAME_HOST, &game));
     check(&game, "world.layout = {initial={0,384,3200,256}}\n"
                  "local block=asset.prop{width=6,height=6}\n"
+                 "local target=asset.prop{width=6,height=6,damage_group=255}\n"
                  "function game.on_start() "
                  "world.place_player(0,297,495);world.place_player(1,2997,495) end\n"
                  "function game.on_tick(t)\n"
                  " if t=='2' then\n"
                  "  assert(world.player[0].x==297 and world.player[1].x==2997)\n"
                  "  world.spawn_material('rock',200,450);world.spawn_material('wood',2900,450)\n"
-                 "  world.spawn(block,220,450);world.spawn(block,2920,450)\n"
+                 "  world.spawn(block,220,450);world.spawn(target,2920,450)\n"
                  " elseif t=='3' then\n"
                  "  assert(world.cell(200,450)=='rock' and world.cell(2900,450)=='wood')\n"
                  "  local seen={}; for _,o in ipairs(world.chunks()) do\n"
                  "   local k=o.x..','..o.y;assert(not seen[k]);seen[k]=true\n"
                  "  end\n"
                  "  local p=world.props(); assert(#p==2 and p[1].x<300 and p[2].x>2900)\n"
-                 "  world.apply_force(p[2].ref,10,0)\n"
+                 "  local selected=world.props{group=255}\n"
+                 "  assert(#selected==1 and selected[1].instance==p[2].instance)\n"
+                 "  world.apply_force(selected[1].ref,10,0)\n"
                  " elseif t=='4' then\n"
                  "  local p=world.props(); assert(p[1].vx==0 and p[2].vx>0)\n"
                  " end\n"

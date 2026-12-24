@@ -10,6 +10,11 @@ assert(lobby.capacity == 5 and lobby.hz == 60 and lobby.chunk_size == 64)
 assert(not pcall(function() lobby.hz = 30 end))
 assert(not pcall(function() return lobby.count end))
 assert(not pcall(function() game.state = "early" end))
+assert(not pcall(world.cells, 0, 0, 1, 1))
+assert(not pcall(world.count_material, "air", 0, 0, 1, 1))
+for byte = 0, 8 do assert(world.material_byte(world.material_name(byte)) == byte) end
+assert(world.material_byte("smoke") == 38 and world.material_byte("fire") == 98)
+assert(not pcall(world.material_byte, "water\0") and not pcall(world.material_byte, "fog"))
 
 local events = {}
 local function event(value)
@@ -63,6 +68,23 @@ local function check_work()
     assert(not pcall(slice, ready, 1, "18446744073709551616"))
 end
 
+-- Compare an unaligned rectangle spanning six tiles with individual reads.
+local function check_rectangle()
+    local x, y, w, h = -5, 71, 81, 89
+    local bytes, counts = world.cells(x, y, w, h), {}
+    assert(#bytes == w * h)
+    for dy = 0, h - 1 do
+        for dx = 0, w - 1 do
+            local name, byte = world.cell(x + dx, y + dy)
+            assert(bytes:byte(1 + dy * w + dx) == byte)
+            counts[name] = (counts[name] or 0) + 1
+        end
+    end
+    for name, count in pairs(counts) do
+        assert(world.count_material(name, x, y, w, h) == count)
+    end
+end
+
 function game.on_role(role)
     assert(lobby.role == role)
     if role == "client" then
@@ -107,13 +129,30 @@ function game.on_role(role)
             assert(not world.chunk_request(0, 0) and not world.chunk_request(-65, 0))
             assert(not world.chunk_request(2147483647, -2147483648))
             local list = world.chunks()
-            assert(#list == 1 and list[1].x == -64 and list[1].y == 0)
+            assert(#list == (tick == "80" and 8 or 1) and list[1].x == -64 and list[1].y == 0)
             local bytes, x, y = world.chunk(-1, 0)
             assert(#bytes == 4096 and x == -64 and y == 0)
             assert(world.cell(-1, 0) == "water" and world.material_name(bytes:byte(64)) == "water")
+            assert(world.cells(-64, 0, 64, 64) == bytes)
+            assert(world.cells(-2, 0, 2, 2) == string.char(0, 4, 0, 0))
+            assert(world.count_material("water", -2, 0, 2, 2) == 1)
+            assert(world.count_material("smoke", -64, 0, 64, 64) == 2)
+            assert(world.count_material("fire", -64, 0, 5, 1) == 2)
+            -- The next tile is loading and the preceding tile is only cached.
+            assert(world.cells(-1, 0, 2, 1) == nil)
+            assert(world.cells(-1, 0, 2^31-1, 1) == nil)
+            assert(world.count_material("air", -65, 0, 2, 1) == nil)
             local props = world.props()
-            assert(#props == 1 and props[1].x == -64 and props[1].mask:byte(2) == 5)
+            assert(props[1].x == -64 and props[1].mask:byte(2) == 5)
             assert(not props[1].ref and not props[1].instance)
+            if tick == "80" then
+                check_rectangle()
+                assert(#props == 2 and props[2].x == 64 and props[2].y == 128)
+                assert(props[2].mask == string.rep("\0", 4095) .. string.char(2))
+            else
+                assert(#props == 1)
+            end
+            assert(not pcall(world.props, {group=1}))
             world.input[2] = {op="kick", left=true}
             assert(input[2] == nil or input[2].op == "idle")
             event(tick)
@@ -121,7 +160,7 @@ function game.on_role(role)
         return
     end
 
-    local block = asset.prop {width=6, height=6}
+    local block = asset.prop {width=6, height=6, damage_group=255}
     local id = asset.bind_placement(64, block)
     local instance, old, saved
     function game.on_start()
@@ -143,12 +182,34 @@ function game.on_role(role)
         end
         assert(not pcall(function() player[0] = {} end))
         assert(not pcall(function() input[0] = nil end))
-        assert(not pcall(function() input[0] = {left=1} end))
-        assert(not pcall(function() input[0] = {tap="true"} end))
-        assert(not pcall(function() world.input[0] = {left=true, right=true} end))
-        assert(not pcall(function() world.input[0] = {op="place", prop=95} end))
-        assert(not pcall(function() world.input[0] = {op="despawn"} end))
-        assert(not pcall(function() world.input[0] = {unknown=true} end))
+        local function invalid(sample, reason)
+            local ok, message = pcall(function() input[0] = sample end)
+            assert(not ok and message:find(reason, 1, true), message)
+        end
+        -- A caught error can become part of the recording. The same invalid
+        -- sample must report the same field regardless of Lua hash order.
+        invalid({left=1, y="1", tap="1"}, "input.left")
+        invalid({tap="1", y="1", left=1}, "input.left")
+        invalid({zz=3, unknown=2}, "unknown input field 'unknown'")
+        invalid({left=1}, "input.left")
+        invalid({tap="true"}, "input.tap")
+        invalid({left=true, right=true}, "input.right")
+        invalid({up=true, down=true}, "input.down")
+        invalid({background=true}, "input.background")
+        invalid({op="place", prop=95}, "unavailable placement")
+        invalid({op="despawn"}, "despawn")
+        invalid({unknown=true}, "unknown input field")
+        invalid({[1]=true}, "field name")
+        invalid({["op\0"]=true}, "field name")
+        invalid({op="place"}, "input.prop")
+        invalid({op="fill"}, "input.material")
+        invalid({op="jump", tap=false}, "tap=true")
+        invalid({op="drag", tap=true}, "tap=false")
+        invalid({x=0/0}, "input.x")
+        invalid({y="0"}, "input.y")
+        invalid({radius=256}, "input.radius")
+        invalid({prop=id}, "op='place'")
+        invalid({material="wood"}, "op='fill'")
         assert(not pcall(function() world.input[4] = {} end))
         assert(not pcall(world.place_player, 4, 10, 20))
         assert(not pcall(world.remove_player, 4))
@@ -168,6 +229,17 @@ function game.on_role(role)
         assert(world.material_name(9) == "smoke" and world.material_name(38) == "smoke")
         assert(world.material_name(39) == "fire" and world.material_name(98) == "fire")
         assert(not pcall(world.material_name, 99))
+        for _, filter in ipairs{false, 1, {}, {group=0}, {group=256}, {group=1.5},
+                                {group="1"}, {group=1, extra=true}, setmetatable({group=1}, {})} do
+            local ok, message = pcall(world.props, filter)
+            assert(not ok and message:find("group", 1, true), message)
+        end
+        assert(not pcall(world.count_material, "fog", 0, 0, 1, 1))
+        for _, rect in ipairs{{0,0,0,1}, {1,2,3,-1}, {0,0,65536,65536}, {0,0,1,1.5},
+                              {2^31-1,0,2,1}, {0,2^31-1,1,2}, {-2^31-1,0,1,1}} do
+            assert(not pcall(world.cells, unpack(rect)))
+            assert(not pcall(world.count_material, "air", unpack(rect)))
+        end
         assert(not pcall(world.apply_force, "1", 0/0, 1))
         assert(not pcall(world.apply_force, "1", math.huge, 1))
         assert(not pcall(world.apply_force, "1", 1, -2^128))
@@ -248,7 +320,8 @@ function game.on_role(role)
             world.remove_player(1)
             world.place_player(1, 420, 450)
             assert(not pcall(world.apply_force, old, 1, 1))
-            local pieces = world.props()
+            assert(#world.props() == 2 and #world.props{group=1} == 0)
+            local pieces = world.props{group=255}
             assert(#pieces == 2 and not pieces[2].instance)
             world.apply_force(pieces[2].ref, 10, 0)
             world.input[0] = {op="fill", material="water", x=170, y=430, radius=3}

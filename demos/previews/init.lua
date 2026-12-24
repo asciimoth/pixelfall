@@ -22,17 +22,13 @@ function window.on_sample()
   return {}
 end
 
-local function inside(f)
-  return f.x >= 0 and f.x < f.width and f.y >= f.top and f.y < f.top + f.height
-end
-
 function window.on_event(e)
   if e.kind == "key_down" and not e.repeated then
     if e.key == "Escape" then return true end
     if e.key == "Tab" then painting = not painting end
   end
-  if not e.editable or e.kind ~= "button_down" or e.button ~= 1 or not inside(e) then return end
-  local x, y = e.left + math.floor(e.x), e.world_top + math.floor(e.y) - e.top
+  if not e.editable or e.kind ~= "button_down" or e.button ~= 1 or not e.in_view then return end
+  local x, y = e.world_x, e.world_y
   if painting then
     window.press {op="paint", radius=radius, x=x, y=y}
   else
@@ -42,7 +38,7 @@ end
 
 -- Preview only affects the displayed pixels. Pass the result to the overlay.
 function window.on_preview(f, fx)
-  if not inside(f) or f.slot < 0 then return end
+  if not f.in_view or f.slot < 0 then return end
   local x, y = math.floor(f.x), math.floor(f.y)
   if painting then
     fx.paint(x, y, radius)
@@ -59,7 +55,7 @@ function window.on_draw(f, ui)
   ui.rect(0, 0, f.width, f.top, 0x10162c)
   ui.text(8, 8, label, color)
   ui.text(112, 8, "TAB Switch  Click Apply  ESC Exit", 0xc4d2e8)
-  if not inside(f) or f.slot < 0 then return end
+  if not f.in_view or f.slot < 0 then return end
   local x, y = math.floor(f.x), math.floor(f.y)
   ui.push_clip(0, f.top, f.width, f.height)
   if painting then

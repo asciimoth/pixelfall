@@ -196,9 +196,12 @@ static void controller(GameRole role) {
                "  assert(not pcall(window.press,{op='jump\\0extra'}))\n"
                "  assert(not pcall(window.press,{op='place',prop=254,material='sand'}))\n"
                "  assert(not pcall(window.press,setmetatable({op='kick'},{})))\n"
-               "  assert(not pcall(window.press,{op='idle'}))\n"
+               "  for _,op in ipairs{'idle','drag'} do\n"
+               "    local ok,err=pcall(window.press,{op=op})\n"
+               "    assert(not ok and err:find('window.on_sample',1,true),err)\n"
+               "  end\n"
                "  assert(not pcall(window.press,{op='cut',tap=false}))\n"
-               "  window.press{op='place',prop=254,x=e.left+math.floor(e.x),y=19}\n"
+               "  window.press{op='place',prop=254,x=e.world_x,y=19}\n"
                "  assert(not pcall(window.press,{op='kick'}))\n"
                "end\n"
                "function window.on_sample(s)\n"
@@ -212,6 +215,28 @@ static void controller(GameRole role) {
     assert(game_local_sample(&local, 11, -640, false, true, &held));
     assert(held.op == POUR_WATER && !held.action && held.x == -22 && held.y == 42);
     assert(held.controls == (WALK_RIGHT | HIDE_CURSOR));
+    run(&game,
+        "function window.on_event(e)\n"
+        "  assert(e.world_x == -440 + math.floor(e.x))\n"
+        "  assert(e.world_y == -240 + math.floor(e.y) - e.top)\n"
+        "  assert(e.in_view == (e.x >= 0 and e.x < 640 and e.y >= e.top and e.y < e.top+384))\n"
+        "end");
+    event.size = (Viewport){VIEW_W, VIEW_H};
+    event.x = -0.25f;
+    event.y = game.top;
+    assert(game_local_event(&local, &event, &quit));
+    event.x = 0;
+    assert(game_local_event(&local, &event, &quit));
+    event.y = game.top - 0.25f;
+    assert(game_local_event(&local, &event, &quit));
+    event.y = game.top + VIEW_H - 0.25f;
+    event.x = VIEW_W - 0.25f;
+    assert(game_local_event(&local, &event, &quit));
+    event.x = VIEW_W;
+    assert(game_local_event(&local, &event, &quit));
+    event.x = 0;
+    event.y = game.top + VIEW_H;
+    assert(game_local_event(&local, &event, &quit));
     run(&game, "window.on_sample=function() return {op='kick'} end");
     assert(!game_local_sample(&local, 1, 0, false, true, &held));
     assert(!game.local && !held.radius && !lua_gettop(game.lua));

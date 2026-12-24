@@ -20,13 +20,13 @@ end
 
 function state.inside(f)
   local x, y = f.x, f.y
-  local u, v = x + f.left - f.origin_x, y - f.top + f.world_top - f.origin_y
+  local u, v = f.world_x - f.origin_x, f.world_y - f.origin_y
   local covered = state.show_map and state.map and palette.contains(state.map, x, y)
                or state.panel and palette.contains(state.panel, x, y)
-  local inside = x >= 0 and x < f.width and y >= f.top and y < f.top + f.height
+  local inside = f.in_view
       and u >= 0 and u < f.grid_width and v >= 0 and v < f.grid_height and not covered
-  return inside, f.origin_x + floor(max(0, min(f.grid_width - 1, u))),
-                 f.origin_y + floor(max(0, min(f.grid_height - 1, v)))
+  return inside, f.origin_x + max(0, min(f.grid_width - 1, u)),
+                 f.origin_y + max(0, min(f.grid_height - 1, v))
 end
 
 local function sample(t)

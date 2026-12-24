@@ -1933,13 +1933,12 @@ static void push_frame(lua_State *L, ViewDraw *d) {
     const View *v = d->view;
     const Picture *s = d->picture;
     const Stats *stats = d->stats;
-    lua_createtable(L, 0, !s ? 11 : v->game->frame_metrics ? 36 : 29);
-    game_local_number(L, "width", v->size.width);
-    game_local_number(L, "height", v->size.height);
-    game_local_number(L, "top", v->game->top);
-    game_local_number(L, "bottom", v->game->bottom);
-    game_local_number(L, "x", v->pointer.x);
-    game_local_number(L, "y", v->pointer.y);
+    int fields = 30 + (stats->debug_render ? 2 : 0) + (v->game->frame_metrics ? 7 : 0);
+    if (v->game->frame_details)
+        fields += stats->footprint ? 4 : 2;
+    lua_createtable(L, 0, s ? fields : 11);
+    game_local_geometry(L, v->game, v->size, v->pointer.x, v->pointer.y, v->origin,
+                        s ? &v->camera : NULL);
     game_local_flag(L, "connecting", !s);
     game_local_number(L, "time_ms", SDL_GetTicks());
     game_local_flag(L, "focused", !v->game->console_open && SDL_GetKeyboardFocus() == v->window);
@@ -1947,12 +1946,6 @@ static void push_frame(lua_State *L, ViewDraw *d) {
     game_local_number(L, "slot", s ? stats->slot : -1);
     if (!s)
         return;
-    game_local_number(L, "left", (double)v->origin.x + v->camera.left);
-    game_local_number(L, "world_top", (double)v->origin.y + v->camera.top);
-    game_local_number(L, "origin_x", v->origin.x);
-    game_local_number(L, "origin_y", v->origin.y);
-    game_local_number(L, "grid_width", ROOM_W);
-    game_local_number(L, "grid_height", ROOM_H);
     game_local_number(L, "map_width", MAP_W + 2 * MAP_PAD);
     game_local_number(L, "map_height", MAP_H + 2 * MAP_PAD);
     game_local_number(L, "map_scale", MAP_SCALE);

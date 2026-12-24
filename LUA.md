@@ -263,20 +263,21 @@ mouse. A click pours water once. The target is private to this window.
 
 ```lua
 game.name = "Water"
-local x, y
+
 function window.on_event(e)
     if e.kind == "key_down" and e.key == "Escape" then return true end
-    x, y = math.floor(e.x), math.floor(e.y)
-    if e.editable and e.kind == "button_down" and e.button == 1 then
+    if e.editable and e.in_view and e.kind == "button_down" and e.button == 1 then
         window.press {
             op="fill", material="water", hide_cursor=true,
-            x=x + e.left, y=y - e.top + e.world_top,
+            x=e.world_x, y=e.world_y,
         }
     end
 end
 
 function window.on_draw(f, ui)
-    if x then ui.rect(x-2, y-2, 5, 5, 0xffdd33, true) end
+    if f.in_view then
+        ui.rect(math.floor(f.x)-2, math.floor(f.y)-2, 5, 5, 0xffdd33, true)
+    end
 end
 ```
 
@@ -295,10 +296,15 @@ downwards. One world cell fills one logical pixel. `width` and `height` describe
 the visible world. The whole canvas is `width` by `top + height + bottom`. The
 pointer `x`, `y` can be fractional or outside this area. Leaving the window
 resets it to (−1, −1). With a world present, `left` and `world_top` locate the
-first visible cell. Convert to world cells with `left + math.floor(x)` and
-`world_top + math.floor(y) - top`. The current grid starts at signed world
-coordinates `origin_x`, `origin_y` and spans `grid_width` by `grid_height`.
-During resize, events use the displayed crop until the new view arrives.
+first visible cell. The current grid starts at signed world coordinates
+`origin_x`, `origin_y` and spans `grid_width` by `grid_height`. During resize,
+events use the displayed crop until the new view arrives.
+
+Events and connected frames include the pointer's world cell. `world_x` is
+`left + math.floor(x)` and `world_y` is `world_top + math.floor(y) - top`. These
+coordinates are not clamped. The boolean `in_view` is true inside the world
+viewport, excluding the margins. It does not account for overlays or edit
+permissions. Check `e.editable` separately before sending input.
 
 `window.on_event(e)` handles window events in order, even in replay. Return
 `true` to request exit, or `false` or `nil` to keep playing. Any other result
@@ -1552,10 +1558,10 @@ The special `--regions` benchmark runs its own station simulation without host
 gameplay callbacks. The read-only benchmark clients cannot submit controls or
 send messages.
 
-In [Halves](demos/halves/init.lua), `world.cut` removes one row from a vase. The
-host waits for `world.on_prop` to report a fracture before measuring both pieces
-with `world.props()`. Each vase has its own damage group, so the host can
-identify both pieces even though only one keeps the instance ID.
+In [Halves](demos/halves/init.lua), `world.cut` removes one row from vase `i`.
+The host waits for `world.on_prop` to report a fracture, then measures both
+pieces with `world.props{group=i}`. Both fragments inherit the vase's damage
+group, though only one keeps its instance ID.
 
 ### Client and host messages
 
@@ -1789,10 +1795,9 @@ capture Lua closures. Capture and restore fail while timers are live.
 
 ### Low-priority work
 
-In [Reservoirs](demos/reservoirs/init.lua) each pump samples two chunks. The
-host spreads those reads across ticks while an
-[active zone](#keeping-world-zones-active) keeps the water moving in all four
-tanks.
+In [Reservoirs](demos/reservoirs/init.lua) the host calls `world.count_material`
+for one tank per tick. An [active zone](#keeping-world-zones-active) keeps the
+water moving in all four tanks.
 
 Use `timer.work_slice(ready, limit [, round])` in a live host gameplay callback
 to spread recurring work across ticks. Pass a dense array of integer job IDs
@@ -1875,9 +1880,14 @@ Editing the copy has no effect on the game.
   validation. An unavailable controller or a full queue (32 unconfirmed taps)
   raises a Lua error.
 
-Supply a plain table. Invalid samples, including `nil`, raise errors. Omitted
-controls are false. Coordinates are signed 32-bit world cells, restricted to the
-room in fixed-grid host sessions.
+Assign a plain table. Invalid assignments, including `nil`, unknown fields and
+conflicting controls, raise an error and leave the previous sample intact.
+`window.press` and `window.on_sample` use the same fields. Use `window.press`
+for taps and return held controls from `window.on_sample`. Return `nil` from
+`window.on_sample` to send only queued presses.
+
+Omitted controls are false. Coordinates are signed 32-bit world cells,
+restricted to the room in fixed-grid host sessions.
 
 - `left`, `right`, `up`, `down` and `hide_cursor` are booleans. Opposite
   directions conflict. `x` and `y` set the pointer (default 0, 0). Integer
@@ -2013,13 +2023,28 @@ end
 
 ### Reading the loaded world
 
-These queries run on demand during live callbacks. Hosts read the last completed
+Read terrain and props during live callbacks. Hosts read the last completed
 simulation state across all grids and completed chunks in sleeping storage.
 Clients read the current confirmed live area, excluding loading placeholders,
 the stale prefetch ring and local predictions. Queries never request terrain or
 wake a solver. World cell coordinates must be signed 32-bit integers. Invalid
-inputs and calls outside live callbacks raise errors.
+inputs and reads outside live callbacks raise errors.
 
+Two local conversions also work during setup on either role.
+
+- `world.material_name(byte)` decodes a raw byte. Values 0 through 8 mean air,
+  rock, wood, sand, water, blood, oil, fuse and ember. Values 9 through 38 are
+  smoke and 39 through 98 are fire, including their remaining lifetimes. Other
+  values raise errors.
+- `world.material_byte(name)` returns the byte used to create that material.
+  Smoke and fire start at full lifetime (38 and 98). Unknown names raise errors.
+  [Survey](demos/survey/init.lua) uses these bytes to count oil and water in a
+  single `world.cells` result.
+
+Use the following queries to read the loaded world.
+
+- `world.cell(x, y)` returns the material name and raw byte, or `nil` if
+  unavailable.
 - `world.chunks()` returns an array of loaded chunk origins as `{x=..., y=...}`
   in world cells. Use the coordinates as keys if retaining a list. Order can
   change as the grids move.
@@ -2029,11 +2054,20 @@ inputs and calls outside live callbacks raise errors.
   `bytes:byte(1 + (y - top) * 64 + x - left)`. The host sees terrain with props
   separate. The client sees the composite material plane, including foreground
   props and visible airborne drops.
-- `world.cell(x, y)` returns the material name and raw byte, or `nil` if
-  unavailable. `world.material_name(byte)` decodes a raw byte locally, even
-  during setup. Values 0 through 8 mean air, rock, wood, sand, water, blood,
-  oil, fuse and ember. Values 9 through 38 are smoke and 39 through 98 are fire,
-  including their remaining lifetimes. Other values raise errors.
+- `world.cells(x, y, width, height)` copies a rectangle starting at its top-left
+  cell, even across chunk boundaries. It returns a row-major string of material
+  bytes with the same contents as `world.chunk`. Read the cell at offset
+  `dx, dy` with `bytes:byte(1 + dy * width + dx)`.
+- `world.count_material(name, x, y, width, height)` counts matching cells in
+  that rectangle without copying the bytes into Lua. For example,
+  `world.count_material("water", x, y, 64, 128)` measures a tank in
+  [Reservoirs](demos/reservoirs/init.lua). The names `"smoke"` and `"fire"`
+  match all remaining lifetimes. Unknown names raise errors.
+- Both rectangle queries return `nil` if any chunk is unavailable. A count of
+  zero means the entire area was available and no cells matched. Width and
+  height must be positive integers, the area must fit a signed 32-bit integer
+  and the last cell must fit the world coordinate range. Invalid rectangles
+  raise errors.
 - On the host `world.props()` returns an array of pieces, including generated,
   player-placed and frozen pieces. Each has world origin `x`, `y`, original
   `width` and `height` in cells, `pixels`, `material`, `damage_group`, rotation
@@ -2042,6 +2076,11 @@ inputs and calls outside live callbacks raise errors.
   `enabled`, `frozen`, `anchored`, `background` and `temporary`. Scripted pieces
   have an `instance` string. Pieces in a solver also have an opaque `ref` valid
   for that tick's callbacks only.
+- On the host, use `world.props{group=1}` to return only pieces with
+  `damage_group = 1`, including frozen pieces and fragments. The filter uses the
+  same plain `{group=N}` table as [damage handlers](#damage-events). Groups must
+  be integers from 1 through 255. Invalid filters and filtering on a client
+  raise errors.
 - On clients `world.props()` returns only visible prop coverage, grouped by
   chunk. Each entry contains the origin `x`, `y` and a 4,096-byte `mask` indexed
   like `world.chunk`. Bits 0, 1 and 2 indicate foreground, background and
@@ -2072,10 +2111,10 @@ On clients it returns true if the chunk is available in the confirmed live view
 and false otherwise. The network protocol streams chunks around the player's
 view and has no explicit chunk request.
 
-[Survey](demos/survey/init.lua) requests a vertical stack of chunks without
-moving a character or camera. A timer checks `world.chunk` until every chunk is
-available, then uses `texture.crop` on the material bytes to assemble a core
-sample and cancels itself.
+[Survey](demos/survey/init.lua) requests a vertical stack of four chunks without
+moving a character or camera. A timer calls `world.cells(x, top, 8, 256)` each
+tick. Once all four chunks are available, the timer publishes the core sample
+and cancels itself.
 
 ### Host world commands
 

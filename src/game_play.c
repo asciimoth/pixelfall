@@ -140,6 +140,24 @@ int game_play_integer(lua_State *L, int i, int min, int max) {
     return (int)value;
 }
 
+uint8_t game_play_group(lua_State *L, int index) {
+    // A scope contains exactly one field. Reject extra keys in any iteration order.
+    if (lua_istable(L, index) && !lua_getmetatable(L, index)) {
+        lua_pushnil(L);
+        if (lua_next(L, index)) {
+            const char *key = game_helpers_string(L, -2);
+            bool number = lua_type(L, -1) == LUA_TNUMBER;
+            double group = lua_tonumber(L, -1);
+            lua_pop(L, 1);
+            if (key && !strcmp(key, "group") && number && group >= 1 && group <= UINT8_MAX &&
+                (int)group == group && !lua_next(L, index))
+                return (uint8_t)group;
+        }
+    }
+    return luaL_error(L, "expected a plain {group=N} table with one integer from 1 to %d",
+                      UINT8_MAX);
+}
+
 static GamePlay *queue(lua_State *L) {
     GamePlay *store = host_play(L);
     if (store->count == WORLD_COMMANDS)

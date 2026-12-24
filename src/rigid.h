@@ -254,8 +254,11 @@ bool rigid_frozen_blocks(const RigidStore *store, Origin position);
 // Pending foreground props reserve their full bounds. x and y are relative
 // to the anchor tile and may lie just outside it.
 bool rigid_pending_blocks(const MapProps *props, int x, int y, bool endless);
-// Iterate suspended prop poses relative to their saved origins, without waking them.
-void rigid_frozen(const RigidStore *store, RigidVisit visit, void *context);
+// Visit pieces in storage order, optionally restricted to a damage group (zero
+// selects all). Borrow each description during the callback. Do not edit the solver.
+void rigid_visit(const World *world, uint8_t group, RigidVisit visit, void *context);
+// Same for suspended pieces relative to their saved origins, without waking them.
+void rigid_frozen(const RigidStore *store, uint8_t group, RigidVisit visit, void *context);
 bool rigid_unload(World *world, RigidStore *store);
 bool rigid_reload(World *world, RigidStore *store);
 // End a window move. Temporary props and flights outside the installed grids expire.

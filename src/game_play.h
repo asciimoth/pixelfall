@@ -77,6 +77,8 @@ void game_play_queue_chunk(lua_State *L, Origin origin);
 // Require an exact integer in the inclusive range or a known material name.
 int game_play_integer(lua_State *L, int index, int min, int max);
 uint8_t game_play_material(lua_State *L, int index);
+// Read a plain {group=N} table at a positive index. Raise unless N is 1 through 255.
+uint8_t game_play_group(lua_State *L, int index);
 // Borrow the script name for a material, including any fire or smoke age.
 const char *game_play_cell_name(uint8_t cell);
 

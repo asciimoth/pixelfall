@@ -15,15 +15,11 @@ function game.on_world()
   world.layout = {initial={0, 0, 64, 64}}
 
   -- Chunks may finish on different ticks. Only publish a complete column.
+  local oil, water = world.material_byte("oil"), world.material_byte("water")
   local function sample(x)
-    local slices = {}
-    for y = top, top + 255, 64 do
-      local bytes, origin = world.chunk(x, y)
-      if not bytes then return end
-      slices[#slices + 1] = texture.crop(bytes, 64, 64, x - origin, 0, 8, 64)
-    end
-    local cells = table.concat(slices)
-    return {cells=cells, oil=data.bytes_count(cells, 6), water=data.bytes_count(cells, 4)}
+    local cells = world.cells(x, top, 8, 256)
+    if not cells then return end
+    return {cells=cells, oil=data.bytes_count(cells, oil), water=data.bytes_count(cells, water)}
   end
 
   local function request(i)

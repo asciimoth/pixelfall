@@ -4,10 +4,6 @@ return function(sapling)
   window.margin_bottom = 0
   local keys, planting = {}, false
 
-  local function inside(f)
-    return f.x >= 0 and f.x < f.width and f.y >= f.top and f.y < f.top + f.height
-  end
-
   function window.on_event(e)
     if e.kind == "blur" or not e.editable then keys = {} end
     if e.kind == "key_up" then keys[e.key] = nil end
@@ -19,9 +15,8 @@ return function(sapling)
       if e.key == "Tab" then planting = not planting end
       if e.key == "W" then window.press {op = "jump"} end
       if e.key == "R" then window.press {op = "custom"} end
-    elseif e.kind == "button_down" and inside(e) then
-      local x = e.left + math.floor(e.x)
-      local y = e.world_top + math.floor(e.y) - e.top
+    elseif e.kind == "button_down" and e.in_view then
+      local x, y = e.world_x, e.world_y
       if e.button == 3 then
         window.press {op = "cut", x = x, y = y}
       elseif e.button == 1 and planting then
@@ -43,7 +38,7 @@ return function(sapling)
     ui.rect(0, 0, f.width, f.top, 0x10162c)
     ui.text(8, 6, planting and "SAPLING" or "SAND", planting and 0x89df91 or 0xffcc72)
     ui.text(84, 6, "TAB switch   Left click use   Right click cut", 0xc2cae0)
-    if not inside(f) or f.slot < 0 then return end
+    if not f.in_view or f.slot < 0 then return end
     local x, y = math.floor(f.x), math.floor(f.y)
     if planting then
       ui.outline(x, y, sapling, false, 0x89df91, 0x111827)

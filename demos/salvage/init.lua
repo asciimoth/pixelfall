@@ -86,9 +86,9 @@ function window.on_event(e)
   if e.kind == "key_down" and e.key == "R" and not e.repeated and e.pending == 0 then
     window.press {op="custom"}
   end
-  if e.kind == "button_down" and e.button == 1 then held = true end
+  if e.kind == "button_down" and e.button == 1 then held = e.in_view end
   if e.kind == "button_up" and e.button == 1 then held = false end
-  x, y = math.floor(e.x) + e.left, math.floor(e.y) - e.top + e.world_top
+  x, y = e.world_x, e.world_y
 end
 
 function window.on_sample(s)

@@ -44,6 +44,10 @@ bool game_local_sample(GameLocal *local, uint64_t step, int64_t left, bool demo,
 bool game_local_characters(Game *game, int slot, unsigned spawned);
 // Run a Lua adapter with borrowed context, logging and popping any error.
 bool game_local_call(Game *game, lua_CFunction call, void *context);
+// Set pointer and viewport fields on an event or frame. Pass NULL for camera
+// on a connecting frame to omit the world coordinates and grid geometry.
+void game_local_geometry(lua_State *L, const Game *game, Viewport size, double x, double y,
+                         Origin origin, const Camera *camera);
 // Set named fields on the table on top of the stack.
 void game_local_number(lua_State *L, const char *key, double value);
 void game_local_flag(lua_State *L, const char *key, bool value);

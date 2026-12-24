@@ -45,9 +45,8 @@ function game.on_world()
     -- in the grid, so waves at the surface don't switch the pump on and off.
     local i = timer.work_slice(jobs, 1)[1]
     local x = tank_x(i)
-    local upper, lower = world.chunk(x, top), world.chunk(x, top + 64)
-    if not upper or not lower then return end
-    local water = data.bytes_count(upper, 4) + data.bytes_count(lower, 4)
+    local water = world.count_material("water", x, top, 64, 128)
+    if not water then return end
     local depth = math.floor(water / 56 + 0.5)
     local target = net.topic.targets[i]
     -- A radius-six pulse moves up to 113 cells, about two rows.
@@ -61,8 +60,8 @@ function game.on_world()
 end
 
 local function selection(f)
-  local x = f.left + math.floor(f.x)
-  local y = f.world_top + math.floor(f.y) - f.top
+  if not f.in_view then return end
+  local x, y = f.world_x, f.world_y
   if y < top or y >= bottom then return end
   for _, i in ipairs(jobs) do
     if x >= tank_x(i) and x < tank_x(i) + 64 then

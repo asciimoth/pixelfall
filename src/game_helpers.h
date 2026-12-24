@@ -35,6 +35,14 @@ bool game_helpers_read_seed(lua_State *L, int index, uint64_t *seed);
 // Require a numeric integer from minimum through Lua's largest safe integer.
 uint64_t game_helpers_count(lua_State *L, int index, uint64_t minimum);
 
+typedef struct {
+    int x, y, width, height;
+} GameGridBounds;
+
+// Read x, y, width, height from consecutive arguments. Raise unless dimensions
+// are positive and the area and all coordinates fit signed 32-bit integers.
+GameGridBounds game_helpers_grid_bounds(lua_State *L, int index);
+
 // Return a finite Lua number or raise for any other value, including strings.
 double game_helpers_number(lua_State *L, int index);
 

@@ -74,8 +74,9 @@ local function editor(f)
 end
 
 local function square(f, x, y, length, count)
-  local col = math.floor((f.x + f.left - x) / length)
-  local row = math.floor((f.y - f.top + f.world_top - y) / length)
+  if not f.in_view then return end
+  local col = math.floor((f.world_x - x) / length)
+  local row = math.floor((f.world_y - y) / length)
   if col >= 0 and col < count and row >= 0 and row < count then
     return row * count + col + 1
   end

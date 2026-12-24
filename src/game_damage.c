@@ -1,5 +1,4 @@
 #include "game_damage.h"
-#include "game_assets.h"
 #include "game_helpers.h"
 #include "game_play.h"
 #include "log.h"
@@ -87,14 +86,8 @@ static Rule *scope(lua_State *L, GameDamage *rules, bool *player, uint64_t *inst
     *player = false;
     if (name && !strcmp(name, "props"))
         return &rules->props[0];
-    if (lua_istable(L, 2)) {
-        static const char *const fields[] = {"group", NULL};
-        game_validate_fields(L, 2, fields);
-        lua_getfield(L, 2, "group");
-        int group = game_play_integer(L, -1, 1, UINT8_MAX);
-        lua_pop(L, 1);
-        return &rules->props[group];
-    }
+    if (lua_istable(L, 2))
+        return &rules->props[game_play_group(L, 2)];
     if (!game_helpers_read_seed(L, 2, instance) || !*instance)
         luaL_error(L, "invalid damage scope");
     return NULL;

@@ -65,10 +65,7 @@ local read_round = net.topic_reader("round")
 function window.on_event(e)
   if e.kind == "key_down" and e.key == "Escape" then return true end
   if not e.editable or e.kind ~= "button_down" or e.button ~= 1 or e.pending >= 32 then return end
-  if e.y < e.top or e.y >= e.top + e.height then return end
-  window.press {
-    op="shoot_arrow", x=e.left + math.floor(e.x), y=e.world_top + math.floor(e.y) - e.top,
-  }
+  if e.in_view then window.press {op="shoot_arrow", x=e.world_x, y=e.world_y} end
 end
 
 function window.on_sample(s)
@@ -115,7 +112,7 @@ function window.on_draw(f, ui)
       ui.text(x - 20, cy - 4, label, color)
     end
   end
-  if f.slot >= 0 and f.y >= f.top then
+  if f.slot >= 0 and f.in_view then
     ui.ring(math.floor(f.x), math.floor(f.y), 6, 0xffffff)
   end
 end

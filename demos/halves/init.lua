@@ -66,10 +66,8 @@ function game.on_world(seed)
     for i, item in ipairs(round.vases) do
       if item.id == id then
         -- Only the principal fragment keeps the ID. Both inherit the group.
-        for _, piece in ipairs(world.props()) do
-          if piece.damage_group == i then
-            if piece.anchored then item.base = piece.pixels else item.lid = piece.pixels end
-          end
+        for _, piece in ipairs(world.props{group=i}) do
+          if piece.anchored then item.base = piece.pixels else item.lid = piece.pixels end
         end
         round.done = round.done + 1
         net.topic.round = round
@@ -87,8 +85,8 @@ function window.on_event(e)
   if not round then return end
   if e.kind == "key_down" and e.key == "R" and not e.repeated then
     net.send_host("slice", {round=round.number, next=true})
-  elseif e.kind == "button_down" and e.button == 1 then
-    local x, y = e.left + math.floor(e.x), e.world_top + math.floor(e.y) - e.top
+  elseif e.kind == "button_down" and e.button == 1 and e.in_view then
+    local x, y = e.world_x, e.world_y
     if target(x, y) then net.send_host("slice", {round=round.number, x=x, y=y}) end
   end
 end
@@ -133,7 +131,7 @@ function window.on_draw(f, ui)
   if not round then return end
   local y = top - f.world_top + f.top
   local mouse = math.floor(f.y)
-  local hover = target(f.left + math.floor(f.x), mouse - f.top + f.world_top)
+  local hover = f.in_view and target(f.world_x, f.world_y)
   local dark, cream, mint = 0x111a30, 0xffebba, 0x86ecc4
   local left = centers[1] - f.left - 62
   ui.rect(left, y - 94, 376, 40, dark)

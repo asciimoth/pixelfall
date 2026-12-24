@@ -63,13 +63,11 @@ function game.on_world()
 
   function game.on_tick()
     local tanks = {}
-    for _, piece in ipairs(world.props()) do
-      if piece.damage_group == 1 then
-        local i = tank_at(piece.x + 32, bottom)
-        tanks[i] = piece
-        local key = "level." .. i
-        if net.topic[key] ~= piece.volume then net.topic[key] = piece.volume end
-      end
+    for _, piece in ipairs(world.props{group=1}) do
+      local i = tank_at(piece.x + 32, bottom)
+      tanks[i] = piece
+      local key = "level." .. i
+      if net.topic[key] ~= piece.volume then net.topic[key] = piece.volume end
     end
 
     for _, p in ipairs(world.players()) do
@@ -97,8 +95,8 @@ function window.on_event(e)
   if not e.editable or e.pending >= 32 then return end
   if e.kind == "key_down" and e.key == "R" and not e.repeated then
     window.press {op="custom", down=true}
-  elseif e.kind == "button_down" and e.button == 1 and e.y >= e.top then
-    local x, y = e.left + math.floor(e.x), e.world_top + math.floor(e.y) - e.top
+  elseif e.kind == "button_down" and e.button == 1 and e.in_view then
+    local x, y = e.world_x, e.world_y
     if tank_at(x, y) then window.press {op="custom", x=x, y=y} end
   end
 end
@@ -128,8 +126,7 @@ function window.on_draw(f, ui)
     ui.text(x - 44, meter + 5, string.format("%-5s %5d", label, level), color)
     ui.rect(x - 44, meter + 17, math.floor(88 * level / capacity), 4, color)
   end
-  local x = math.floor(f.x)
-  if tank_at(x + f.left, math.floor(f.y) - f.top + f.world_top) then
-    ui.rect(x - 5, y - 4, 11, 7, 0xffffff, true)
+  if f.in_view and tank_at(f.world_x, f.world_y) then
+    ui.rect(math.floor(f.x) - 5, y - 4, 11, 7, 0xffffff, true)
   end
 end

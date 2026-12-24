@@ -69,7 +69,7 @@ function window.on_preview(f, fx)
   if widgets.captured() or widgets.contains(panel, f) then return end
   if cursor.map and widgets.contains(chart, f) then return end
   local x, y = math.floor(f.x), math.floor(f.y)
-  if x < 0 or x >= f.width or y < f.top or y >= f.top+f.height then return end
+  if not f.in_view then return end
   f.aim_x, f.aim_y = x, y
   if cursor.tint then fx.tint(x, y, cursor.radius, cursor.color, false) end
 end
@@ -117,7 +117,7 @@ function window.on_draw(f, ui)
   window.cursor_visible = not f.aim_x
   if f.aim_x then
     local x, y = f.aim_x, f.aim_y
-    ui.text(142, 6, string.format("Cell %d, %d", f.left+x, f.world_top+y-f.top), cursor.color)
+    ui.text(142, 6, string.format("Cell %d, %d", f.world_x, f.world_y), cursor.color)
     ui.push_clip(0, f.top, f.width, f.height)
     reticle(ui, x, y)
     ui.pop_clip()

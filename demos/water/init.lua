@@ -19,11 +19,10 @@ end
 -- Convert a left click from the displayed view to a single world edit.
 function window.on_event(e)
   if e.kind == "key_down" and e.key == "Escape" then return true end
-  if e.editable and e.kind == "button_down" and e.button == 1 then
+  if e.editable and e.in_view and e.kind == "button_down" and e.button == 1 then
     window.press {
       op = "fill", material = "water", radius = 12,
-      x = e.left + math.floor(e.x),
-      y = e.world_top + math.floor(e.y) - e.top,
+      x = e.world_x, y = e.world_y,
     }
   end
 end

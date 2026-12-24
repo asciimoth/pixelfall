@@ -223,23 +223,23 @@ static Size dimensions(lua_State *L, int index) {
     return (Size){width, height};
 }
 
-static Size grid_bounds(lua_State *L, int *x, int *y) {
-    Size size = dimensions(L, 4);
-    *x = integer(L, 2, INT32_MIN, INT32_MAX - (size.width - 1));
-    *y = integer(L, 3, INT32_MIN, INT32_MAX - (size.height - 1));
-    return size;
+GameGridBounds game_helpers_grid_bounds(lua_State *L, int index) {
+    Size size = dimensions(L, index + 2);
+    int x = integer(L, index, INT32_MIN, INT32_MAX - (size.width - 1));
+    int y = integer(L, index + 1, INT32_MIN, INT32_MAX - (size.height - 1));
+    return (GameGridBounds){x, y, size.width, size.height};
 }
 
 static int noise_grid(lua_State *L) {
     uint64_t seed = check_seed(L, 1);
-    int x, y;
-    Size size = grid_bounds(L, &x, &y);
+    GameGridBounds grid = game_helpers_grid_bounds(L, 2);
     double spacing = game_helpers_count(L, 6, 1);
-    size_t count = size.width * size.height;
+    size_t count = grid.width * grid.height;
     uint8_t *out = lua_newuserdata(L, count);
-    for (int j = 0; j < size.height; ++j)
-        for (int i = 0; i < size.width; ++i)
-            out[j * size.width + i] = value_noise(seed, (x + i) / spacing, (y + j) / spacing) * 256;
+    for (int j = 0; j < grid.height; ++j)
+        for (int i = 0; i < grid.width; ++i)
+            out[j * grid.width + i] =
+                value_noise(seed, (grid.x + i) / spacing, (grid.y + j) / spacing) * 256;
     return push_bytes(L, out, count);
 }
 
@@ -256,8 +256,7 @@ static int floor_divide(int value, int64_t divisor) {
 // rectangles sample the same field even when their coordinates are negative.
 static int random_grid(lua_State *L) {
     uint64_t seed = check_seed(L, 1);
-    int x, y;
-    Size size = grid_bounds(L, &x, &y);
+    GameGridBounds grid = game_helpers_grid_bounds(L, 2);
     size_t length;
     const uint8_t *choices = NULL;
     if (lua_type(L, 6) == LUA_TNUMBER) {
@@ -270,14 +269,14 @@ static int random_grid(lua_State *L) {
     int64_t step_x = lua_isnoneornil(L, 8) ? 1 : game_helpers_count(L, 8, 1);
     int64_t step_y = lua_isnoneornil(L, 9) ? 1 : game_helpers_count(L, 9, 1);
     uint64_t mask = UINT64_MAX >> (64 - bits);
-    size_t count = size.width * size.height;
+    size_t count = grid.width * grid.height;
     uint8_t *out = lua_newuserdata(L, count);
-    for (int j = 0; j < size.height; ++j) {
-        int row = floor_divide(y + j, step_y);
-        for (int i = 0; i < size.width; ++i) {
-            int col = floor_divide(x + i, step_x);
+    for (int j = 0; j < grid.height; ++j) {
+        int row = floor_divide(grid.y + j, step_y);
+        for (int i = 0; i < grid.width; ++i) {
+            int col = floor_divide(grid.x + i, step_x);
             size_t value = (seed_xy(seed, col, row) & mask) % length;
-            out[j * size.width + i] = choices ? choices[value] : (uint8_t)value;
+            out[j * grid.width + i] = choices ? choices[value] : (uint8_t)value;
         }
     }
     return push_bytes(L, out, count);

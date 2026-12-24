@@ -822,6 +822,11 @@ canvas operations, including gradients, alpha composition, layered noise, blur
 at two radii, ordered dithering and indexed export. It excludes rendering and
 GPU uploads.
 
+`make bench-queries` times Lua calls in a single host tick. It measures an 8 ×
+256 terrain read, copying and counting water in a 64 × 128 tank, listing all 24
+props and selecting three by damage group. It also times idle, movement and fill
+input assignments using the same sample tables for every iteration.
+
 `make bench-codec` reports payload bytes and CPU time for Lua encoding, batch
 validation and decoding. It times a message from encoding through receipt, a
 single-topic snapshot from assignment through a peer read and the cost of

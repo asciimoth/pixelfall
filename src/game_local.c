@@ -5,6 +5,7 @@
 #include "log.h"
 
 #include <lauxlib.h>
+#include <math.h>
 #include <string.h>
 
 void game_local_number(lua_State *L, const char *key, double value) {
@@ -20,6 +21,30 @@ void game_local_flag(lua_State *L, const char *key, bool value) {
 void game_local_string(lua_State *L, const char *key, const char *value) {
     lua_pushstring(L, value);
     lua_setfield(L, -2, key);
+}
+
+void game_local_geometry(lua_State *L, const Game *game, Viewport size, double x, double y,
+                         Origin origin, const Camera *camera) {
+    game_local_number(L, "width", size.width);
+    game_local_number(L, "height", size.height);
+    game_local_number(L, "top", game->top);
+    game_local_number(L, "bottom", game->bottom);
+    game_local_number(L, "x", x);
+    game_local_number(L, "y", y);
+    if (!camera)
+        return;
+    double left = (double)origin.x + camera->left;
+    double top = (double)origin.y + camera->top;
+    game_local_number(L, "left", left);
+    game_local_number(L, "world_top", top);
+    game_local_number(L, "world_x", left + floor(x));
+    game_local_number(L, "world_y", top + floor(y) - game->top);
+    game_local_flag(L, "in_view",
+                    x >= 0 && x < size.width && y >= game->top && y < game->top + size.height);
+    game_local_number(L, "origin_x", origin.x);
+    game_local_number(L, "origin_y", origin.y);
+    game_local_number(L, "grid_width", ROOM_W);
+    game_local_number(L, "grid_height", ROOM_H);
 }
 
 static int press(lua_State *L) {
@@ -154,8 +179,8 @@ static int deliver(lua_State *L) {
     lua_getfield(L, -1, e ? "on_event" : "on_sample");
     if (lua_isnil(L, -1))
         return 0;
-    // The 25 shared fields plus one event payload fit in a 32-slot LuaJIT table.
-    lua_createtable(L, 0, e ? 29 : 10);
+    // The 28 shared fields plus one event payload fit in a 32-slot LuaJIT table.
+    lua_createtable(L, 0, e ? 32 : 9);
     game_local_number(L, "slot", local->slot);
     game_local_number(L, "pending", local->pending);
     game_local_flag(L, "editable", local->press != NULL);
@@ -197,18 +222,7 @@ static int deliver(lua_State *L) {
         game_local_flag(L, "ctrl", e->ctrl);
         game_local_flag(L, "alt", e->alt);
         game_local_flag(L, "gui", e->gui);
-        game_local_number(L, "x", e->x);
-        game_local_number(L, "y", e->y);
-        game_local_number(L, "width", e->size.width);
-        game_local_number(L, "height", e->size.height);
-        game_local_number(L, "top", local->game->top);
-        game_local_number(L, "bottom", local->game->bottom);
-        game_local_number(L, "left", (double)e->origin.x + e->camera.left);
-        game_local_number(L, "world_top", (double)e->origin.y + e->camera.top);
-        game_local_number(L, "origin_x", e->origin.x);
-        game_local_number(L, "origin_y", e->origin.y);
-        game_local_number(L, "grid_width", ROOM_W);
-        game_local_number(L, "grid_height", ROOM_H);
+        game_local_geometry(L, local->game, e->size, e->x, e->y, e->origin, &e->camera);
         lua_call(L, 1, 1);
         if (!lua_isnil(L, -1))
             luaL_checktype(L, -1, LUA_TBOOLEAN);

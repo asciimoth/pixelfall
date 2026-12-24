@@ -20,7 +20,7 @@ SOURCES := $(wildcard src/*.c tests/*.c tests/ui/*.c tests/net/*.c tests/net/*.h
 NIX_SOURCES := flake.nix
 MARKDOWN := README.md LUA.md
 
-.PHONY: bench-map bench-codec bench-topics bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures bench-canvas
+.PHONY: bench-queries bench-map bench-codec bench-topics bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures bench-canvas
 .PHONY: fuzz-codec demos test-demos check fmt fmt-check lint typos hooks commit clean coverage
 
 help: ## List available commands
@@ -91,6 +91,9 @@ build/timers: experiments/timers.c src/timers.c src/timers.h Makefile | build/
 
 bench-stream: build/stream ## Compare per-client traffic near and far from a breaking beam
 	./$<
+
+bench-queries: build/pixelfall ## Measure Lua terrain and prop queries and input assignments
+	./$< experiments/queries --headless --ticks 2 --seed 42
 
 bench-map: build/map ## Time cold terrain batches for the default and Depths demos
 	./$<

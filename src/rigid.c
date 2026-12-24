@@ -4542,8 +4542,23 @@ bool rigid_frozen_blocks(const RigidStore *store, Origin position) {
     return false;
 }
 
-void rigid_frozen(const RigidStore *store, RigidVisit visit, void *context) {
+void rigid_visit(const World *w, uint8_t group, RigidVisit visit, void *context) {
+    if (!w->rigid)
+        return;
+    for (int i = 0; i < w->rigid->state.count; ++i) {
+        const Piece *piece = w->rigid->pieces[i];
+        if (group && piece->damage_group != group)
+            continue;
+        PieceInfo info;
+        describe_piece(piece, false, &info);
+        visit(context, w->origin, &info);
+    }
+}
+
+void rigid_frozen(const RigidStore *store, uint8_t group, RigidVisit visit, void *context) {
     for (const FrozenPiece *item = store->pieces; item; item = item->next) {
+        if (group && item->piece->damage_group != group)
+            continue;
         PieceInfo info;
         describe_piece(item->piece, true, &info);
         visit(context, item->origin, &info);

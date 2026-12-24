@@ -94,7 +94,7 @@ function window.on_event(e)
     mode = "follow"
   end
   if mode == "follow" then
-    x, y = math.floor(e.x) + e.left, math.floor(e.y) + e.world_top
+    x, y = e.world_x, e.world_y
   end
 end
 
@@ -133,7 +133,13 @@ end
 
 function window.on_draw(f, ui)
   assert(type(f.time_ms) == "number" and type(f.focused) == "boolean")
-  if f.connecting then return end
+  if f.connecting then
+    assert(f.world_x == nil and f.world_y == nil and f.in_view == nil)
+    return
+  end
+  assert(f.world_x == f.left + math.floor(f.x))
+  assert(f.world_y == f.world_top + math.floor(f.y) - f.top)
+  assert(f.in_view == (f.x >= 0 and f.x < f.width and f.y >= f.top and f.y < f.top + f.height))
   assert(f.players and f.pending)
   if window.frame_metrics then
     assert(f.live and f.cached and f.unconfirmed and f.bytes_sec and f.rtt)

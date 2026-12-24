@@ -42,14 +42,14 @@ function window.on_event(e)
         if gates[index] then window.press {op="custom", radius=index} end
     elseif e.kind == "key_up" then
         keys[e.key] = nil
-    elseif e.kind == "button_down" then
+    elseif e.kind == "button_down" and e.in_view then
         button = e.button
     elseif e.kind == "button_up" then
         button = nil
     end
     x, y = nil, nil
-    if e.x >= 0 and e.x < e.width and e.y >= e.top and e.y < e.top + e.height then
-        x, y = e.left + math.floor(e.x), e.world_top + math.floor(e.y) - e.top
+    if e.in_view then
+        x, y = e.world_x, e.world_y
     end
 end
 

@@ -80,6 +80,11 @@ static void salvage(void) {
     Session *s = start(&game, "demos/salvage");
     GameLocal local = {.game = &game, .press = press, .queue = s};
     assert(rigid_stats(&s->world).bodies == 3);
+    // Pressing the title bar must not activate the magnet.
+    click(s, &game, 320, 319);
+    Input sample;
+    assert(game_local_sample(&local, 1, 0, false, true, &sample));
+    assert(!(sample.controls & MOVE_UP));
     for (int step = 2; step < 360; ++step) {
         Input held;
         assert(game_local_sample(&local, step, 0, true, false, &held));
@@ -96,6 +101,8 @@ static void salvage(void) {
 static void gallery(void) {
     Game game = {0};
     Session *s = start(&game, "demos/gallery");
+    click(s, &game, VIEW_W, 492);
+    assert(!s->controls[0].latest.action);
     click(s, &game, 456, 492);
     for (int i = 0; i < HZ; ++i)
         assert(session_seal(s));
