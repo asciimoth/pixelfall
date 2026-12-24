@@ -60,13 +60,18 @@ struct GameDamage *game_play_damage(Game *game);
 GameContext *game_play_context(lua_State *L);
 // Handle game.state with the private settings table at the given index.
 // Key in slot 2. Return one string on read or consume the value in slot 3 on write.
-// Raise outside host gameplay and damage callbacks.
+// Raise outside host gameplay, map and damage callbacks.
 int game_play_state(lua_State *L, Game *game, int settings, bool write);
+// Bracket one protected generation callback. Pass its status on exit. Outside
+// an active tick, publish that callback's writes immediately on success.
+void game_play_generating(Game *game, bool active, bool ok);
 void game_play_queries(lua_State *L, Game *game);
 // Queue a validated, tile-aligned host request with the other world commands.
 void game_play_queue_chunk(lua_State *L, Origin origin);
 // Require an exact integer in the inclusive range or a known material name.
 int game_play_integer(lua_State *L, int index, int min, int max);
 uint8_t game_play_material(lua_State *L, int index);
+// Borrow the script name for a material, including any fire or smoke age.
+const char *game_play_cell_name(uint8_t cell);
 
 #endif

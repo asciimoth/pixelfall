@@ -89,7 +89,7 @@ typedef struct {
     DamageSink damage; // Borrow the host policy across grid rearrangement.
     // Client inputs live through recording. Outputs expire at the next seal.
     MessageQueue incoming[PLAYERS];
-    Messages outgoing[PLAYERS], to_map;
+    Messages outgoing[PLAYERS];
     Replica replica;  // Public bytes, independent of the private checkpoint string.
     unsigned members; // Last lobby delivered to gameplay callbacks.
     Timers timers;    // Only the serial of an empty scheduler can cross a checkpoint.
@@ -114,8 +114,7 @@ typedef struct Session {
     struct Frontier *frontier;
     struct Regions *regions;
     bool headless;
-    bool beam;     // The replay fixture is independent of map-generated rigid bodies.
-    bool poll_map; // Live signed worlds keep stepping if the map worker falls behind.
+    bool beam; // The replay fixture is independent of map-generated rigid bodies.
     // Optional deterministic host commands, emitted once before stepping the grids.
     bool (*script)(void *context, struct Session *session, World *const grids[], int count,
                    RigidStore *cold, Frame *frame, CharacterEdit edits[PLAYERS]);
@@ -150,9 +149,9 @@ static inline bool session_valid_members(unsigned members) {
 void session_capture(const World *world, Snapshot *view, const Snapshot *previous,
                      TileSet *pending);
 
-// Release workers, solvers, grids and sleeping chunks before resetting or freeing s.
+// Release loaders, solvers, grids and sleeping chunks before resetting or freeing s.
 void session_close(Session *s);
-// Initialization defaults to ON_DEMAND. False on worker startup failure.
+// Initialization defaults to ON_DEMAND. False on map initialization failure.
 bool session_init_assets(Session *s, uint64_t seed, bool headless, LoadMode mode, bool hash_state,
                          const TextureCatalog *textures);
 bool session_init_room(Session *s, uint64_t seed, bool headless, LoadMode mode, bool hash_state);
@@ -168,7 +167,7 @@ bool session_beam(Session *s);
 bool session_beam_demo(Session *s);
 
 // Capture a verified tick after tick zero. Requires state hashing, no live Lua
-// timers and no pending requests or map replies. Caller frees the uncompressed
+// timers and no pending client requests. Caller frees the uncompressed
 // bytes. Returns NULL and sets *size to zero on failure.
 uint8_t *session_checkpoint(const Session *s, size_t *size);
 // Restore a local checkpoint from the same build and initial room. The

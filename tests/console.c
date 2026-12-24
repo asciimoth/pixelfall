@@ -245,6 +245,14 @@ static void live(void) {
     assert(session_seal(s) && s->script_state && !s->script_state->replica.count);
     assert(!strcmp(last(host.console, CONSOLE_RESULT), "hello"));
     assert(session_seal(s) && !s->script && !s->script_state);
+    // A console-installed map callback can publish after the command queue empties.
+    submit(&host, "game.map_generator {{kind='lua',generate=function() "
+                  "game.topic.generated = game.state end}}; assert(game.chunk_request(960,0))");
+    game_play_attach(&host, s);
+    assert(session_seal(s) && session_seal(s));
+    assert(s->script_state && s->script_state->replica.count == 1);
+    submit(&host, "game.map_generator({}); game.topic.generated = nil");
+    assert(session_seal(s) && session_seal(s) && !s->script_state);
     StreamView *view = calloc(1, sizeof *view);
     assert(view);
     view->state.frame.tick = 77;

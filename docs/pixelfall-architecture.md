@@ -119,8 +119,7 @@ Install the Zstandard development headers and library for the build. With unchan
 
 ### Shared room experiment
 
-The host seals commands and runs the simulation on one CPU thread. A separate
-worker generates terrain for the playable world.
+The host seals commands, generates terrain and runs the simulation on one CPU thread.
 Run `make bench-room` in the development shell to compare implementations on
 the actual room. Both worlds receive the same 600 decoded frames with five
 moving brushes. The harness alternates execution order, compares the material
@@ -476,7 +475,7 @@ maps brush sizes to placement IDs in Lua. The server and the placement
 preview sample the silhouette at local cell centers. The host checks the
 chosen layer, the occupied cells and player positions in frame order. A
 clipped or occupied placement consumes the action without adding matter.
-The map worker uses the same definitions to prepare detached pieces.
+The map generator uses the same definitions to prepare detached pieces.
 
 The [demo definitions](../demos/default/props.lua) include solid beams and boxes,
 open hulls and tapered containers. All use the same solver path. A piece
@@ -737,7 +736,7 @@ table of valid bytes from the palette for incoming images.
 A 32-bit `Texel` holds the image ID in the high half and a row-major source
 offset in the low half. ID zero carries inline ink, including dynamic art,
 stains, arrows, flashes and loading stripes. Bit 9 marks bare prop material
-where coverage matters. The map worker copies the house skin onto its
+where coverage matters. The map generator copies the house skin onto its
 wooden cells. Erasing a cell or burning its wood clears the ink. Rebuilding
 the wall cannot bring back a window.
 
@@ -812,7 +811,7 @@ active zones, the last zone and timer IDs, pending script events, all public
 topics and the explicit [game state](../LUA.md#script-state). The host
 swaps the staged and committed byte buffers after a successful tick.
 The checkpoint stores the byte count in an unsigned 32-bit field. Capture and restore require drained
-client inputs, map messages and Lua timers. A fresh restore replaces the
+client inputs and Lua timers. A fresh restore replaces the
 startup terrain and its events.
 The game reconstructs any long-lived Lua objects from these bytes.
 The existing slot order decides overlapping edits. Simulation hashes exclude
@@ -1156,15 +1155,13 @@ cursor visibility and prop layer. A host departure uses the same slot layout
 with the departure tag in the operation byte and zero in all other fields. The
 simulation removes the avatar, its body, and its grips before applying that
 tick's inputs. A recording stores a one-byte length, the frame before any
-Lua replacements and an eight-byte post-step digest. Signed worlds append
-the last accepted map completion tick. Sessions with host gameplay callbacks
+Lua replacements and an eight-byte post-step digest. Sessions with host gameplay callbacks
 then append a one-byte lobby mask with bit zero set for the host, followed by
 a one-byte mask of remote senders. Each set sender bit contributes a nonempty
 [message batch](#lua-messages) prefixed with a 16-bit byte count in ascending
 slot order. Reject senders outside the lobby or the remote slot range. Replay
-runs the same callbacks with these inputs and the recorded map progress.
-The post-step digest includes requests, outgoing messages per slot, worker
-requests, completed replies and the public replica alongside private script
+runs the same callbacks with these inputs.
+The post-step digest includes requests, outgoing messages per slot and the public replica alongside private script
 state. The primary grid's tile hashes follow for diagnostics. An explicit
 end marker closes the recording.
 
@@ -1330,7 +1327,7 @@ public values. Both use the same data model as the explicit
 by byte value for replay. The [binary reader](../src/binary.c) checks wire
 values, including key order, before admitting a request or publishing a
 view. The recipient decodes a fresh value for the registered topic handler
-or the general callback. Map worker messages carry raw bytes.
+or the general callback.
 
 Each client stages requests from editable input callbacks in the outgoing
 batch for slot zero. The next confirmed view takes these requests before
@@ -1867,7 +1864,7 @@ byte each for live images
 only, up to 256 MiB if all 4,096 images have 65,536 pixels. The host
 caches wire sizes by ID in 256 KiB shared across
 viewers. The host `Session` reserves about 97 MiB of address
-space before separate allocations for solvers, workers and additional grids.
+space before separate allocations for solvers and additional grids.
 Resident memory depends on the number of art pages touched. In 840-tick
 split runs with four remote viewers, the headless host peaked at 97 MiB
 with sparse art and cropped station views, down from 203 MiB with dense
@@ -2018,7 +2015,7 @@ state. Pixelfall fixes the game name and seed setting at this point and restores
 the launch directory before opening recordings or replays.
 
 Once the host knows the seed, it invokes
-[`game.on_world`](../LUA.md#world-callback) before creating the worker or opening a window. This also covers a replay's recorded seed. The argument
+[`game.on_world`](../LUA.md#world-callback) before generating the starting area or opening a window. This also covers a replay's recorded seed. The argument
 is a decimal string so scripts can derive child seeds without losing bits.
 Joining clients skip this callback and receive generated pixels on demand.
 
@@ -2026,7 +2023,7 @@ The main thread connects title changes to the local SDL window before calling
 [`game.on_window`](../LUA.md#window-callback). The game module also runs
 headlessly without SDL. Window titles stay outside the digest.
 
-The main and map worker Lua states each open the linked
+The game Lua state opens the linked
 [luautf8 library](../LUA.md#utf-8-library) as `utf8`. This keeps native module
 search disabled and gives headless scripts the same Unicode tables as the
 viewer. Chat limits messages by byte count and truncates pasted text at
@@ -2070,7 +2067,7 @@ loading flag, composite cells and visible prop masks. Keep prefetched tiles out
 of queries because they can be stale. Invoke client callbacks after decoding
 each view, independently of rendering and prediction.
 
-Explicit Lua chunk requests use the map worker's regular tick batches. Route
+Explicit Lua chunk requests use the regular load schedule. Route
 completed terrain to its grid or sleeping storage, where Lua can read it before
 a grid moves over it. The client receives terrain through its camera stream.
 
@@ -2080,7 +2077,7 @@ consecutive masks in slot order. A lost control sample or a change in camera
 cannot disconnect a member. Clients submit only local actions through the
 regular movement sampler and numbered tap queue.
 
-Deliver startup, membership changes, map and client messages, pending prop
+Deliver startup, membership changes, client messages, pending prop
 events, due timers and the tick callback in that order. Lua edits the working
 frame, stages zone edits and queues one final character change per slot.
 Partition the grids using the requested positions and active zones. Record
@@ -2132,8 +2129,8 @@ future timer IDs identical after restore and prevents reuse of stale IDs.
 
 Replay requires the same engine build and exactly the same Lua code as
 the recording, including all generator modules. The recording header checks
-the declared rules revision, generator module name and configuration, map
-groups, exported inputs and placement rules.
+the declared rules revision, initial layer parameters, selected image pixels,
+map groups and placement rules.
 Lua source lives in the game directory. Frame verification includes explicit
 script state, the public replica, lobby membership, active zones, zone and
 timer serials, live timer count, pending prop events and
@@ -2264,90 +2261,117 @@ applies the part of a brush stroke that falls on its own installed cells.
 A rigid prop must fit in one grid. A grab follows its prop across transfers
 at the tick boundary and expires if the prop goes into cold storage.
 
-**Loading the map.** Each playable world shares one
-[map worker](../src/map_worker.c) across all grids. After host setup, the
-worker requires the registered [generator module](../demos/default/map/terrain.lua)
-in a private Lua state. It calls the module's factory once with its own copy
-of the configuration, the map seed and the station benchmark flag.
-Registration [copies plain Lua data](../src/game_config.c) in sorted key
-order so equivalent configurations hash identically across Lua states.
-The host and worker can use the same [layout](../demos/default/map/layout.lua) and
-derived seeds without sharing a Lua heap or locking during generation.
-Named image and prop exports retain their immutable payloads.
+**Loading the map.** Each world owns a synchronous [loader](../src/map_loader.c)
+on the simulation thread. Lua configures an [ordered plan](../src/game_map.c)
+on the host. A second interpreter would need copies of game state, asset
+bindings and messages. The main thread can instead retain native images and
+invoke a closure only for an explicitly scripted layer. The tradeoff is a
+synchronous burst when many tiles come due. Large landmarks must fit the
+game's tick and memory budgets.
 
-The worker loads [Lua modules](../LUA.md#map-generation) on first use
-through the game's open directory descriptor. This keeps file resolution
-independent of the process working directory. Each worker has its own module cache.
-Checkpoint restore starts a fresh worker, so the game files must stay
-available and unchanged throughout the session.
-Games without a generator receive empty chunks.
+The design draws on these references.
 
-The starting area, later requests and bounded checkpoint restore all use
-the same callbacks. The [demo room](../demos/default/map/room.lua) compiles brush
-strokes into per-tile lists once per worker. The simulation copies the
-starting area and releases the batch. The worker keeps no full terrain
-copy. Resident test fixtures load the whole grid or station through the
-same interface, keep the terrain only and immediately close the worker.
+- The [Noita custom environment guide](https://noita.wiki.gg/wiki/Modding%3A_Making_a_custom_environment)
+  and [world generation notes](https://noita.wiki.gg/wiki/World_generation)
+  describe spatial biome selection and authored pixel scenes. Here the game
+  selects regions with layer bounds, stamps a material palette from an image
+  and can reserve a whole group for a special structure. One PNG also works
+  as a complete level without a biome definition.
+- [Noita's biome settings](https://noita.wiki.gg/wiki/Documentation%3A_Biome)
+  describe noisy borders and terrain that extends into a neighboring biome.
+  In Depths, overlapping regions taper their noise thresholds near the edges.
+  Apply both regions' rock and ore layers before carving either set of caves
+  so a tunnel can cross the boundary. Two [passage stencils](../demos/depths/landmarks.lua)
+  join the Mint to the reef and foundry even when noise would seal the exits.
+  The [demo test](../tests/demos.c) checks that the player fits along an open
+  route between all four landmarks.
+- Henrik Kniberg's [Minecraft terrain generation talk](https://www.youtube.com/watch?v=CSa5O6knuwI)
+  illustrates combining continuous fields to shape surfaces and caves.
+  [Depths](../demos/depths/world.lua) reuses a field at multiple thresholds
+  to form mineral bands around cavities and uses separate seeds for deposits.
+- The [PCG textbook chapter on constructive generation](https://www.pcgbook.com/chapter03.pdf)
+  discusses connected rooms and reusable local layouts. Here each room
+  derives its own dimensions and shares the shaft decision with its vertical
+  neighbor. Horizontal passages meet at the same height in every column.
+  This gives random access without having to construct a global dungeon graph.
 
-Each callback can define local assets using the same prop parser as
-the host. The worker prepares material and wall planes and grows each tile’s
-list of detached placements as needed. The [demo](../demos/default/map/terrain.lua) samples
-barrel contents by map seed and world anchor, including the 15 barrels
-in the quarry pyramid. Its catch basin boat has endless scope and appears
-only in the signed streaming world. Empty chunks allocate no prop storage. Local images
-expire on return. Each placement owns its mask and baked art or references
-a shared image retained through the session. Generator errors discard the
-whole batch and propagate to the host.
+[Native generators](../src/terrain.c) sample signed world coordinates with
+floor division. Integer smoothstep weights interpolate heights per column
+and cave noise per lattice square. A building samples one plot seed for
+its width, floors and chimney. Clip writes to each 64 × 64 chunk. Use
+64-bit exclusive ends so a region can include the last signed cell.
+A chunk starts empty. Each layer sees the preceding results. The native
+image path reads only intersecting spans from an immutable indexed image
+and maps each nonzero byte to a material. A Lua layer's filter selects a
+whole chunk or group. Its [borrowed handle](../src/game_chunk.c) expires
+even if a script saves it and raises an error.
 
-Only the simulation thread mutates grids and solvers. It checks live
-occupancy, assigns IDs and attaches accepted pieces to Box2D. Each new
-mask participates in the next overlap check. Rebuild foreground-first
-coverage once after the batch.
+A reservoir samples the bed at the current column and its two neighbors,
+even across a tile seam. Extending the rock below all three elevations
+closes diagonal paths through steep banks. Sand replaces the bottom part
+of the fill. Both sand and water enter the usual simulation on installation.
+[Depths](../demos/depths/world.lua) surrounds the lining with local stone
+and uses nested noise thresholds to enclose dry sand veins in sandstone.
 
-Each direction uses a single-producer, single-consumer ring with 64 slots.
-A slot publishes a pointer to an owned batch with an explicit count.
-The worker generates all due tiles together. Startup loads the full initial
-area at once. Fixed rooms reconstruct deadlines from request ages on restore.
-Each sender keeps a FIFO list of unpublished batches while its ring is full.
-Releasing a completion slot wakes the worker to retry. The simulation
-retries on both submission and collection. Shutdown signals the worker,
-joins it and frees all outstanding packets and staged images.
+The native scatter layer samples at most twelve columns per selected tile
+and checks the full footprint only at potential floors. Keeping the prop
+and its support in one tile avoids generating neighbors to check clearance.
+An accepted placement uses the same detached piece queue and installation
+checks as a scripted spawn. The plan owns a copy of each definition and
+retains its images until the plan is replaced or closed.
 
-[Worker messages](../LUA.md#map-worker-messages) travel in those same batches.
-A host message forces submission even when there are no tile requests. The
-generator receives the events before generating tiles, then returns copied
-bytes in the same packet. Each direction uses the same fixed batch buffer
-as a network sender.
-The first terrain batch publishes its events at startup. Checkpoint reconstruction
-suppresses event output. A polling host stops collecting when the inbox lacks
-space for a complete reply batch. Scripts consume the resulting messages at
-the next gameplay boundary. Recording the last accepted map tick also records
-this cutoff. The [messaging tests](../tests/messaging.c) exercise both fixed
-and signed worlds and compare playback with live dispatch.
+Registration builds a temporary plan, validates it under a protected call
+and publishes it only on success. Loaders borrow a stable source. Group
+boundaries stay fixed after setup, so a scheduled group retains its identity
+across replacements. The plan in force on the due tick supplies every new
+tile. Loaded and sleeping chunks retain their cells, paint and placements.
+For fixed-room checkpoints save the pending pieces with their masks and
+art. Restore deadlines from elapsed ages without calling the generator.
+The VM and active layer plan remain local to the game instance.
 
-Responses identify individual 64 × 64 chunks by signed cell origin. The
-worker combines due requests, including disjoint positions. A game can
-declare disjoint rectangular groups. Group indices, cell dimensions and coordinates
-must fit signed 32-bit integers.
-The earliest member due satisfies all pending requests in its footprint.
-Independent tiles keep request order. Groups follow in declaration order,
-each emitted in row-major order after one call spanning the full rectangle.
-At startup and restore, the simulation claims only the loaded members.
+**Performance review.** The design review identified per-pixel sampling,
+idle allocation, repeated callbacks on restore and the order of grid moves
+as the main risks. The loader retains its pending array, skips idle work
+and allocates only due chunks. The implementation review found unnecessary
+noise passes where one biome covered another. Depths limits overlap to the
+transition zones. A cave layer with `fade` computes one threshold per row and
+column in edge tiles. Use the smaller value for each cell. Interior tiles
+keep the uniform threshold and the fast fill for entire lattice squares.
+The default game's
+[authored strokes](../demos/default/map/room.lua) compile to native fills.
+Bounding boxes for runs of 32 consecutive layers let the engine skip distant
+strokes while keeping drawing order. The initial rules hash reads only the
+selected pixels of an atlas crop. A game with no layers or groups skips
+the initial batch allocation.
 
-The demo groups columns −24 through −15 and rows 5 through 9 into the
-western castle. Its masonry, arches and ivy cross all 50 chunks using
-local coordinates. The group takes the place of ordinary western terrain
-and firs there. The [generator tests](../tests/generator.c) cover
-simultaneous groups, local props, seam paint and invalid declarations.
+Run `make bench-map` to repeat the same batches 101 times. On an i7-12800H
+with GCC `-O2 -g`, one local run measured p50/p99 of 0.52/0.56 ms for a
+14-tile deep cave strip, 0.46/0.57 ms for the 12-tile dungeon landmark and
+0.98/1.56 ms for the 50-tile western castle. The 182-tile starting area took
+1.07/1.44 ms in the default game and 2.30/2.56 ms in Depths. These timings
+include generation, allocation and disposal. Configuration, installation,
+simulation, networking and rendering are outside the measurement.
 
-Before moving any grids, submit the previous tick's new requests for delivery
-one tick ahead. Then poll for complete batches through the current tick.
-Route them by current ownership and install missing chunks in grid order.
+Capture new requests before moving grids, then generate due chunks and route
+by current ownership. The earliest member due satisfies all pending requests
+for a disjoint group. Independent tiles keep request order. Groups follow
+in declaration order, with row-major tiles and one call per matching Lua
+layer. Startup installs all in-grid members and retains outliers for sleeping
+storage. A failure discards the batch and stops the session. The
+[loader tests](../tests/map_loader.c) cover groups and delayed delivery.
+The [generator tests](../tests/generator.c) exercise replacement, image
+crops, prop ownership and failures.
+
 An edited chunk takes precedence over any duplicate. Off-grid arrivals wait
-in the sleeping table until their first installation. Store evicted material
-as one byte for a uniform chunk or a full plane otherwise. Store a wall
-plane only if the chunk contains art. Both planes can be restored without
-generation.
+in the sleeping table until their first installation. Lua can query them there,
+so replay verification includes their coordinates, materials and pending props
+on arrival. Mixing each accepted chunk into the history once in delivery order
+keeps the cost independent of how much terrain is already asleep.
+
+Store evicted material as one byte for a uniform chunk or a full plane
+otherwise. Store a wall plane only if the chunk contains art. Both planes
+can be restored without generation.
+
 Detached prop masks, poses, velocities, grip targets and drops travel between
 local solvers through the same session. The host rebuilds collision geometry
 on transfer.
@@ -2360,25 +2384,11 @@ limit even after a turn. Prefetching alone does not advance a tile's simulation.
 
 One byte per tile tracks loading independently of activity. A value of 255
 means unrequested, zero means installed and values 1 through 254 count the
-age of a pending request starting at one and saturating at 254. The worker
-schedules normal arrivals two ticks after request. With `--slow-chunks`
-only the tanks start loaded and the worker samples 180 through 240 ticks
-from the map delay seed and stable chunk position. Each subsequent
-submission advances this schedule by one tick, including empty submissions. After the last
-request completes and the worker reports no pending loads, the sender
-tracks consecutive idle ticks as a single interval. It acknowledges them
-in order without allocating batches or waking the worker.
-
-The live host continues stepping with closed boundaries when the worker
-falls behind. Signed world recordings (scene bit 7) store the last accepted
-completion tick as an eight-byte little-endian field after each frame digest.
-The digest includes this tick even when the batch only updates sleeping
-chunks. Playback waits for the same sequence, including empty batches, so thread
-scheduling during replay cannot change an arrival. Bounded grid tests wait
-for each due batch. Their digests and checkpoints include load ages and mode.
-Restore starts a new worker and resubmits pending requests with elapsed ages.
-The [worker tests](../tests/map_worker.c) cover oversized batches and FIFO
-delivery after 1,025 submissions without draining the completion ring.
+age of a pending request starting at one and saturating at 254. Normal requests
+arrive after two ticks. With `--slow-chunks` the default game starts with
+only the tanks and the loader samples a delay of 180 through 240 ticks
+from the map delay seed and stable tile position. Live play and replay
+advance the same schedule once per simulation tick.
 
 Until installation, the host closes the tile to movement, transfers and
 editing. A temporary solid collider holds props. The streamed view uses rock
@@ -2394,9 +2404,7 @@ when its whole footprint is available in a single grid. Unresolved pieces
 travel with the anchor tile through sleep and grid splits. Consume the
 piece on the first attempt, including occupied placements. This lets a
 boat spanning two grids appear on reunion and keeps a removed boat from
-reappearing. On bounded checkpoint restore, the worker rebuilds the loaded
-anchors and the simulation discards pieces whose entire footprint was
-already loaded. The [map tests](../tests/map.c) exercise these cases,
+reappearing. The [map tests](../tests/map.c) exercise these cases,
 including a stopped body resuming after the boundary opens.
 
 Before each tick, build a 640 × 384 simulation area from each participating

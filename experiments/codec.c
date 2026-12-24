@@ -20,7 +20,7 @@ static bool measure(lua_State *L, const char *name, const char *source, int runs
         return false;
     }
     GameDataBuffer scratch;
-    MessageEvent event = game_messages_event(L, 1, &scratch);
+    MessageEvent event = game_messages_event(L, 1, MESSAGE_BYTES, &scratch);
     Messages batch = {0};
     MessageQueue queue = {0};
     if (!messages_push(&batch, event))
@@ -43,7 +43,7 @@ static bool measure(lua_State *L, const char *name, const char *source, int runs
     }
     clock_t encoded = clock();
     for (int i = 0; i < runs; ++i)
-        if (messages_batch_count(input, MESSAGE_BINARY) != 1)
+        if (messages_batch_count(input) != 1)
             return false;
     clock_t checked = clock();
     for (int i = 0; i < runs; ++i) {
@@ -53,12 +53,12 @@ static bool measure(lua_State *L, const char *name, const char *source, int runs
     clock_t decoded = clock();
     for (int i = 0; i < runs; ++i) {
         batch.count = batch.size = 0;
-        if (!messages_push(&batch, game_messages_event(L, 1, &scratch)))
+        if (!messages_push(&batch, game_messages_event(L, 1, MESSAGE_BYTES, &scratch)))
             return false;
         lua_pop(L, 1);
         MessageSpan bytes = {batch.data, batch.size};
         MessageEvent received;
-        if (messages_batch_count(bytes, MESSAGE_BINARY) != 1 || !messages_next(&bytes, &received))
+        if (messages_batch_count(bytes) != 1 || !messages_next(&bytes, &received))
             return false;
         game_data_decode(L, received.payload);
         lua_pop(L, 1);

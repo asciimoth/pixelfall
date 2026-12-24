@@ -2,7 +2,6 @@
 #include "checkpoint.h"
 #include "frontier.h"
 #include "log.h"
-#include "map_worker.h"
 #include "regions.h"
 #include "rigid.h"
 
@@ -97,7 +96,6 @@ bool session_init_assets(Session *s, uint64_t seed, bool headless, LoadMode mode
     for (int i = 0; i <= DELAY; ++i)
         art_reset(&s->views[i].overlay.texel);
     s->headless = headless;
-    s->poll_map = false;
     s->beam = false;
     s->frontier = NULL;
     s->regions = NULL;
@@ -324,11 +322,11 @@ TileSet session_zone_tiles(const Session *s, const World *w) {
     return tiles;
 }
 
-static bool simulate(Session *s, Frame *frame, uint64_t map_tick, bool poll) {
+static bool simulate(Session *s, Frame *frame) {
     if (s->regions)
         return regions_step(s, frame, false);
     if (s->frontier)
-        return frontier_step(s, frame, map_tick, poll);
+        return frontier_step(s, frame);
     World *world = &s->world;
     CharacterEdit edits[PLAYERS] = {0};
     if (s->script && !s->script(s->script_context, s, &world, 1, NULL, frame, edits))
@@ -346,8 +344,8 @@ static bool simulate(Session *s, Frame *frame, uint64_t map_tick, bool poll) {
     return sim_step_room(world, frame, false, &area);
 }
 
-static bool advance(Session *s, Frame *frame, uint64_t map_tick, bool poll) {
-    bool ok = simulate(s, frame, map_tick, poll);
+static bool advance(Session *s, Frame *frame) {
+    bool ok = simulate(s, frame);
     ScriptState *state = s->script_state;
     if (state && state->pending_zones.items) {
         ActiveZones edits = state->pending_zones;
@@ -366,18 +364,9 @@ static bool advance(Session *s, Frame *frame, uint64_t map_tick, bool poll) {
 
 enum { RECORD_BYTES = 1 + FRAME_BYTES + 8 };
 
-// The inbox belongs to the completed view. Include startup messages in the
-// header because the first tick consumes them before its digest is written.
-static uint64_t world_digest(const World *world) {
-    const MessageQueue *inbox = map_worker_inbox(world->map);
-    if (inbox && inbox->size)
-        return sim_mix(world->digest, checkpoint_checksum(inbox->data, inbox->size));
-    return world->digest;
-}
-
 // Verify game decisions that have not yet produced a visible edit.
 static uint64_t record_digest(const Session *s) {
-    uint64_t hash = world_digest(&s->world);
+    uint64_t hash = s->world.digest;
     const ScriptState *state = s->script_state;
     if (!state)
         return hash;
@@ -392,7 +381,6 @@ static uint64_t record_digest(const Session *s) {
         const Messages *out = &state->outgoing[slot];
         hash = sim_mix(hash, checkpoint_checksum(out->data, out->size));
     }
-    hash = sim_mix(hash, checkpoint_checksum(state->to_map.data, state->to_map.size));
     hash = sim_mix(hash, state->members);
     hash = sim_mix(hash, state->timers.serial);
     hash = sim_mix(hash, state->timers.count);
@@ -417,7 +405,6 @@ static uint64_t record_digest(const Session *s) {
 void session_clear_output(ScriptState *state) {
     for (int i = 1; i < PLAYERS; ++i)
         state->outgoing[i].count = state->outgoing[i].size = 0;
-    state->to_map.count = state->to_map.size = 0;
 }
 
 static void clear_requests(ScriptState *state) {
@@ -462,7 +449,7 @@ static bool read_requests(ScriptState *state, unsigned members, FILE *file) {
         if (!n || n > sizeof queue->data || fread(queue->data, 1, n, file) != n)
             return false;
         MessageSpan batch = {queue->data, n};
-        int count = messages_count(batch, MESSAGE_BINARY);
+        int count = messages_count(batch);
         if (count < 0)
             return false;
         queue->size = n;
@@ -476,12 +463,6 @@ static bool write_record(const Session *s, uint8_t data[RECORD_BYTES], FILE *fil
     size_t n = data[0] + 9;
     if (fwrite(data, 1, n, file) != n)
         return false;
-    if (s->frontier) {
-        uint8_t progress[8];
-        frame_put(progress, s->world.map_tick, 8);
-        if (fwrite(progress, 1, sizeof progress, file) != sizeof progress)
-            return false;
-    }
     if (s->script_state && !write_requests(s->script_state, file))
         return false;
     uint8_t hashes[TILES * 8];
@@ -505,7 +486,7 @@ static bool seal(Session *s, uint8_t data[RECORD_BYTES]) {
         if (!data[0] || !frame_decode(&frame, data + 1, data[0]))
             return false;
     }
-    if (!advance(s, &frame, frame.tick, s->poll_map))
+    if (!advance(s, &frame))
         return false;
     publish(s, frame.slots);
     // A keyboard action can interrupt a drag for one frame. Resume it only
@@ -586,7 +567,7 @@ static bool read_zones(ActiveZones *zones, const uint8_t *p) {
 }
 
 static bool script_busy(const Session *s) {
-    if (s->script_state->timers.count || (s->world.tick && map_worker_pending(s->world.map)))
+    if (s->script_state->timers.count)
         return true;
     for (int i = 0; i < PLAYERS; ++i)
         if (s->script_state->incoming[i].size)
@@ -750,7 +731,7 @@ bool session_join(Session *s, const uint8_t *data, size_t size) {
 
 // Recordings contain encoded peer requests. Reject incompatible bytes before
 // executing any script callbacks.
-#define RECORDING_MAGIC "PF2"
+#define RECORDING_MAGIC "PF3"
 
 bool session_read_seed(FILE *file, uint64_t *seed) {
     uint8_t header[28];
@@ -773,7 +754,7 @@ bool session_header(Session *s, FILE *file, bool write) {
         header[3] = 2 * s->world.activity.mode + s->beam + (s->frontier ? 128 : 0);
         frame_put(header + 4, (sim_fingerprint() ^ texture_rules(s->world.textures)), 8);
         frame_put(header + 12, s->world.seeds.game, 8);
-        frame_put(header + 20, world_digest(&s->world), 8);
+        frame_put(header + 20, s->world.digest, 8);
         return fwrite(header, 1, sizeof header, file) == sizeof header;
     }
     if (fread(header, 1, sizeof header, file) != sizeof header ||
@@ -789,7 +770,7 @@ bool session_header(Session *s, FILE *file, bool write) {
         return false;
     if ((header[3] & 128) && !frontier_open(s))
         return false;
-    return world_digest(&s->world) == frame_get(header + 20, 8);
+    return s->world.digest == frame_get(header + 20, 8);
 }
 
 bool session_finish(FILE *file) {
@@ -810,15 +791,6 @@ bool session_load(Session *s, FILE *file, bool *done) {
     size_t frame_size = data[0], n = frame_size + 8;
     if (frame_size > FRAME_BYTES || fread(data + 1, 1, n, file) != n)
         return false;
-    uint64_t map_tick = next;
-    if (s->frontier) {
-        uint8_t progress[8];
-        if (fread(progress, 1, sizeof progress, file) != sizeof progress)
-            return false;
-        map_tick = frame_get(progress, 8);
-        if (map_tick < s->world.map_tick || map_tick > next)
-            return false;
-    }
     int members = s->script_state ? fgetc(file) : 0;
     Frame frame;
     if (!frame_decode(&frame, data + 1, frame_size) || frame.tick != next)
@@ -843,7 +815,7 @@ bool session_load(Session *s, FILE *file, bool *done) {
     }
     if (s->script_state)
         s->members = members;
-    if (!advance(s, &frame, map_tick, false))
+    if (!advance(s, &frame))
         return false;
     uint64_t actual = record_digest(s);
     clear_requests(s->script_state);

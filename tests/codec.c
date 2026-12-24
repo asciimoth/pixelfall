@@ -22,8 +22,7 @@ static int check_wire(lua_State *L) {
     if (size <= MESSAGE_PAYLOAD) {
         Messages batch = {0};
         if (!messages_push(&batch, (MessageEvent){topic, bytes}) ||
-            messages_batch_count((MessageSpan){batch.data, batch.size}, MESSAGE_BINARY) !=
-                (valid ? 1 : -1))
+            messages_batch_count((MessageSpan){batch.data, batch.size}) != (valid ? 1 : -1))
             return luaL_error(L, "message reader disagrees with Lua");
     }
 

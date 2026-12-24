@@ -329,8 +329,7 @@ void game_validate_fields(lua_State *L, int table, const char *const fields[]) {
     }
 }
 
-PropDef game_parse_prop(lua_State *L, int table,
-                        const Texture *(*resolve_image)(lua_State *, int, void *), void *context) {
+static PropDef parse_prop(lua_State *L, int table) {
     static const char *const fields[] = {
         "name",     "image", "mask",      "width",        "height", "pivot",    "anchor",  "sample",
         "layer",    "fuse",  "volume",    "liquid",       "fill",   "material", "radius",  "reach",
@@ -339,10 +338,10 @@ PropDef game_parse_prop(lua_State *L, int table,
     PropDef def = {0};
     lua_getfield(L, table, "image");
     if (!lua_isnil(L, -1))
-        def.image = resolve_image(L, -1, context);
+        def.image = game_assets_source(L, -1);
     lua_getfield(L, table, "mask");
     if (!lua_isnil(L, -1))
-        def.mask = resolve_image(L, -1, context);
+        def.mask = game_assets_source(L, -1);
     lua_pop(L, 2);
     const Texture *base = def.mask ? def.mask : def.image;
     def.width = field(L, table, "width", base ? base->width : 0, UINT16_MAX);
@@ -381,13 +380,8 @@ PropDef game_parse_prop(lua_State *L, int table,
     return def;
 }
 
-static const Texture *host_source(lua_State *L, int index, void *context) {
-    (void)context;
-    return game_assets_source(L, index);
-}
-
 static int new_prop(lua_State *L) {
-    PropDef def = game_parse_prop(L, 1, host_source, NULL);
+    PropDef def = parse_prop(L, 1);
     lua_getfield(L, 1, "name");
     Slot *s = create(L, PROP, lua_isnil(L, -1) ? NULL : string(L, -1));
     texture_retain(def.image);
@@ -711,7 +705,7 @@ static uint64_t mask_digest(uint64_t h, const Texture *t) {
     return h;
 }
 
-uint64_t game_prop_hash(uint64_t h, const PropDef *p) {
+uint64_t game_assets_prop_hash(uint64_t h, const PropDef *p) {
     h = sim_mix(sim_mix(h, p->width), p->height);
     const uint8_t fields[] = {p->bottom,        p->rooted,       p->background, p->allow_background,
                               p->circle,        p->spin,         p->radius,     p->reach,
@@ -734,12 +728,12 @@ bool game_assets_freeze(Game *game) {
     for (int i = 0; i < 2; ++i) {
         const PropDef *p = prop_projectile(c, i);
         if (p)
-            hash = game_prop_hash(sim_mix(hash, i), p);
+            hash = game_assets_prop_hash(sim_mix(hash, i), p);
     }
     for (int id = PLACEMENT_FIRST; id <= PLACEMENT_LAST; ++id) {
         const PropDef *def = prop_placement(c, id);
         if (def)
-            hash = game_prop_hash(sim_mix(hash, id), def);
+            hash = game_assets_prop_hash(sim_mix(hash, id), def);
     }
     const WorldLayout *layout = texture_layout(c);
     if (layout) {

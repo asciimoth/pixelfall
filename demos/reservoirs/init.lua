@@ -11,9 +11,18 @@ end
 
 function game.on_world()
   game.rules_version = "reservoirs-1"
-  game.map_generator("tanks", {
-    groups = {{x=left, y=top, columns=7, rows=2}},
-  })
+  local layers = {}
+  local function box(x, y, width, height, material)
+    layers[#layers + 1] = {kind="fill", x=left+x, y=top+y, width=width, height=height,
+                           material=material}
+  end
+  for x = 0, 384, 128 do
+    box(x, 0, 4, 128)
+    box(x + 60, 0, 4, 128)
+    box(x + 4, 124, 56, 4)
+    box(x + 4, 56, 56, 68, "water")
+  end
+  game.map_generator(layers)
 
   function game.on_start()
     -- No characters are needed to keep the pumps and water running.

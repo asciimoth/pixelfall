@@ -1,695 +1,532 @@
 #include "game_map.h"
 #include "game_assets.h"
-#include "game_config.h"
+#include "game_chunk.h"
 #include "game_helpers.h"
-#include "game_messages.h"
-#include "log.h"
-#include "map_worker.h"
+#include "game_image.h"
+#include "game_play.h"
+#include "map_loader.h"
+#include "terrain.h"
 
-#include <errno.h>
-#include <limits.h>
 #include <lauxlib.h>
-#include <lualib.h>
-#include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
-// Export names are local to the generator. A copied PropDef borrows only the
-// immutable payloads retained by the export. No worker reads a Lua host handle.
 typedef struct {
-    char *name;
-    const Texture *image;
-    PropDef prop;
-} Asset;
+    const Texture *source;
+    int u, v;
+    uint8_t materials[256];
+} Stamp;
+
+typedef enum {
+    FILL,
+    IMAGE,
+    CALLBACK,
+    LANDSCAPE,
+    CAVES,
+    DUNGEON,
+    BUILDING,
+    RESERVOIR,
+    SCATTER
+} LayerKind;
 
 typedef struct {
-    size_t count, capacity;
-    Asset *items;
-} Assets;
+    TerrainBounds bounds;
+    LayerKind kind;
+    enum { ANY, STATION, WORLD } target;
+    uint64_t salt;
+    Terrain terrain;
+    union {
+        Stamp *stamp;
+        PropDef *prop;
+        int callback;
+    };
+    int chance;
+} Layer;
+
+// Adjacent brush strokes often describe one feature. Skip whole runs while
+// preserving the author's ordering, even for overlapping layers and callbacks.
+enum { BLOCK = 32 };
+typedef struct {
+    TerrainBounds *blocks;
+    Layer *items;
+    size_t count;
+    bool scripted;
+} Plan;
 
 typedef struct GameMap {
-    MapSource source; // First member, also the context passed into open.
-    Assets exports;
-    int root; // Borrowed from Game through the last worker shutdown.
-    GameConfig config;
-    char module[];
+    MapSource source; // Stable for every loader borrowing this game's catalog.
+    Game *game;
+    Plan plan;
+    bool configuring;
 } GameMap;
 
-typedef struct {
-    lua_State *lua;
-    const GameMap *map;
-    MapChunk **chunks;
-    uint64_t map_seed;
-    bool station;
-    int width, height, group;
-    int callback, on_message;
-    Messages *replies;
-    MessageSpan requests;
-    Assets locals;
-} Generator;
-
-static const char *asset_name(lua_State *L, int index) {
-    luaL_checktype(L, index, LUA_TSTRING);
-    size_t size;
-    const char *name = lua_tolstring(L, index, &size);
-    if (!size || memchr(name, 0, size))
-        luaL_error(L, "invalid map asset name");
-    return name;
-}
-
-static Asset *append_asset(lua_State *L, Assets *assets, const char *name) {
-    if (assets->count == assets->capacity)
-        assets->items =
-            game_helpers_grow(L, assets->items, &assets->capacity, sizeof *assets->items);
-    char *copy = game_helpers_copy(L, name);
-    Asset *a = &assets->items[assets->count++];
-    *a = (Asset){.name = copy};
-    return a;
-}
-
-static void free_map(GameMap *map) {
-    for (size_t i = 0; i < map->exports.count; ++i) {
-        Asset *a = &map->exports.items[i];
-        texture_release(a->image);
-        texture_release(a->prop.image);
-        texture_release(a->prop.mask);
-        free(a->name);
+static void release_plan(lua_State *L, Plan plan) {
+    for (size_t i = 0; i < plan.count; ++i) {
+        Layer *layer = &plan.items[i];
+        if (layer->kind == IMAGE && layer->stamp) {
+            texture_release(layer->stamp->source);
+            free(layer->stamp);
+        }
+        if (layer->kind == SCATTER && layer->prop) {
+            texture_release(layer->prop->image);
+            texture_release(layer->prop->mask);
+            free(layer->prop);
+        }
+        if (L && layer->kind == CALLBACK && layer->callback > 0)
+            luaL_unref(L, LUA_REGISTRYINDEX, layer->callback);
     }
-    free(map->exports.items);
-    free(map->source.groups);
-    game_config_free(&map->config);
-    free(map);
+    free(plan.blocks);
+    free(plan.items);
 }
 
-static int compare_assets(const void *a, const void *b) {
-    return strcmp(((const Asset *)a)->name, ((const Asset *)b)->name);
-}
-
-static int integer(lua_State *L, int index, int low, int high) {
-    luaL_checktype(L, index, LUA_TNUMBER);
-    double value = lua_tonumber(L, index);
-    luaL_argcheck(L, value >= low && value <= high && (int)value == value, index,
-                  "expected an integer in range");
-    return (int)value;
-}
-
-static int field(lua_State *L, const char *name) {
-    lua_pushstring(L, name);
-    lua_rawget(L, -2);
-    int value = integer(L, -1, INT32_MIN, INT32_MAX);
-    lua_pop(L, 1);
-    return value;
-}
-
-static void read_groups(lua_State *L, MapSource *out) {
-    if (lua_isnil(L, -1))
-        return;
-    luaL_checktype(L, -1, LUA_TTABLE);
-    size_t count = lua_objlen(L, -1);
-    if (count > INT_MAX || count > SIZE_MAX / sizeof *out->groups)
-        luaL_error(L, "too many map groups");
-    if (count) {
-        out->groups = calloc(count, sizeof *out->groups);
-        if (!out->groups)
-            luaL_error(L, "cannot allocate map groups");
-    }
+static int array_length(lua_State *L, int table) {
+    luaL_checktype(L, table, LUA_TTABLE);
+    size_t count = lua_objlen(L, table);
+    if (count > INT_MAX || lua_getmetatable(L, table))
+        luaL_error(L, "expected a plain array");
+    size_t seen = 0;
     lua_pushnil(L);
-    while (lua_next(L, -2)) {
-        int index = integer(L, -2, 1, (int)count);
-        luaL_checktype(L, -1, LUA_TTABLE);
-        MapGroup *g = &out->groups[index - 1];
-        g->origin.x = field(L, "x");
-        g->origin.y = field(L, "y");
-        g->columns = field(L, "columns");
-        g->rows = field(L, "rows");
-        ++out->count;
+    while (lua_next(L, table)) {
+        game_play_integer(L, -2, 1, (int)count);
+        ++seen;
         lua_pop(L, 1);
     }
-    if (out->count != count || !map_worker_groups(out->groups, count))
+    if (seen != count)
+        luaL_error(L, "expected a dense array");
+    return (int)count;
+}
+
+static int field(lua_State *L, int table, const char *name, int fallback, int low, int high) {
+    lua_getfield(L, table, name);
+    int result = lua_isnil(L, -1) ? fallback : game_play_integer(L, -1, low, high);
+    lua_pop(L, 1);
+    return result;
+}
+
+static int coordinate(lua_State *L, int table, const char *name, int fallback) {
+    return field(L, table, name, fallback, INT32_MIN, INT32_MAX);
+}
+
+static void read_groups(lua_State *L, MapSource *source) {
+    static const char *const fields[] = {"x", "y", "columns", "rows", NULL};
+    size_t count = array_length(L, 3);
+    if (!count)
+        return;
+    if (count > SIZE_MAX / sizeof *source->groups ||
+        !(source->groups = calloc(count, sizeof *source->groups)))
+        luaL_error(L, "cannot allocate map groups");
+    source->count = count;
+    for (size_t i = 0; i < count; ++i) {
+        lua_rawgeti(L, 3, i + 1);
+        int table = lua_gettop(L);
+        game_validate_fields(L, table, fields);
+        MapGroup *g = &source->groups[i];
+        g->origin.x = coordinate(L, table, "x", 0);
+        g->origin.y = coordinate(L, table, "y", 0);
+        g->columns = field(L, table, "columns", 1, 1, INT32_MAX / TILE);
+        g->rows = field(L, table, "rows", 1, 1, INT32_MAX / TILE);
+        lua_pop(L, 1);
+    }
+    if (!map_loader_groups(source->groups, count))
         luaL_error(L, "invalid or overlapping map groups");
 }
 
-static const char *module_name(lua_State *L, size_t *length) {
-    luaL_checktype(L, 1, LUA_TSTRING);
-    const char *name = lua_tolstring(L, 1, length);
-    if (!*length || memchr(name, 0, *length) || strchr(name, '/') || name[0] == '.' ||
-        name[*length - 1] == '.' || strstr(name, ".."))
-        luaL_error(L, "invalid map module name");
-    return name;
+static uint8_t ink(lua_State *L, int index) {
+    const char *byte = game_helpers_string(L, index);
+    if (!byte || lua_objlen(L, index) != 1 || !texture_is_paint((uint8_t)*byte))
+        luaL_error(L, "expected a single paint byte");
+    return (uint8_t)*byte;
 }
 
-// Run under lua_pcall so an error at any depth releases partial configuration.
-// Resolve the assets last, after all allocation and script work in the host VM.
-static int read_options(lua_State *L) {
-    Game *game = lua_touserdata(L, 1);
-    GameMap *map = lua_touserdata(L, 2);
-    static const char *const fields[] = {"config", "assets", "groups", NULL};
-    game_validate_fields(L, 3, fields);
-    lua_getfield(L, 3, "groups");
-    read_groups(L, &map->source);
+static uint8_t material(lua_State *L, int table, uint8_t fallback) {
+    lua_getfield(L, table, "material");
+    uint8_t result = lua_isnil(L, -1) ? fallback : game_play_material(L, -1);
     lua_pop(L, 1);
+    return result;
+}
 
-    lua_getfield(L, 3, "config");
-    if (lua_isnil(L, -1)) {
+// A missing axis covers the entire signed world. A size alone starts at zero.
+// Images have a finite natural extent and default to the world origin.
+static void axis(lua_State *L, int table, const char *pos, const char *size, int available,
+                 int64_t *first, int64_t *end) {
+    const int64_t limit = (int64_t)INT32_MAX + 1;
+    lua_getfield(L, table, size);
+    bool given = !lua_isnil(L, -1);
+    *first = coordinate(L, table, pos, given || available ? 0 : INT32_MIN);
+    int64_t length = available ? available : limit - *first;
+    if (given)
+        length = game_helpers_count(L, -1, 1);
+    lua_pop(L, 1);
+    if (*first + length > limit || (available && length > available))
+        luaL_error(L, "map extent out of range");
+    *end = *first + length;
+}
+
+static void read_stamp(lua_State *L, Game *game, Layer *layer, int index) {
+    Stamp *stamp = calloc(1, sizeof *stamp);
+    if (!stamp)
+        luaL_error(L, "cannot allocate map image");
+    layer->stamp = stamp;
+    if (lua_type(L, index) == LUA_TSTRING) {
+        int w, h;
+        const uint8_t *pixels = game_image_read(L, game, index, IMAGE_PRIVATE, &w, &h);
+        stamp->source = texture_image(w, h, pixels, (size_t)w * h);
         lua_pop(L, 1);
-        lua_newtable(L);
+    } else {
+        stamp->source = game_texture_handle(L, index);
+        texture_retain(stamp->source);
     }
-    game_config_read(L, &map->config);
-    lua_pop(L, 1);
+    if (!stamp->source)
+        luaL_error(L, "expected map PNG or live image");
+}
 
-    lua_getfield(L, 3, "assets");
-    if (lua_isnil(L, -1))
-        return 0;
-    luaL_checktype(L, -1, LUA_TTABLE);
-    lua_pushnil(L);
-    while (lua_next(L, -2)) {
-        Asset *a = append_asset(L, &map->exports, asset_name(L, -2));
-        a->image = game_texture_handle(L, -1);
-        if (lua_type(L, -1) == LUA_TSTRING) {
-            TextureId id = texture_find(game->textures, asset_name(L, -1));
-            a->image = texture_get(game->textures, id);
+static void read_image(lua_State *L, Game *game, Layer *layer, int table) {
+    layer->kind = IMAGE;
+    if (table)
+        lua_getfield(L, table, "source");
+    read_stamp(L, game, layer, lua_gettop(L));
+    Stamp *stamp = layer->stamp;
+    const Texture *image = stamp->source;
+    memset(stamp->materials, table ? material(L, table, ROCK) : ROCK, sizeof stamp->materials);
+    if (!table) {
+        layer->bounds.right = image->width;
+        layer->bounds.bottom = image->height;
+        return;
+    }
+    lua_pop(L, 1);
+    stamp->u = field(L, table, "src_x", 0, 0, image->width - 1);
+    stamp->v = field(L, table, "src_y", 0, 0, image->height - 1);
+    axis(L, table, "x", "width", image->width - stamp->u, &layer->bounds.left,
+         &layer->bounds.right);
+    axis(L, table, "y", "height", image->height - stamp->v, &layer->bounds.top,
+         &layer->bounds.bottom);
+    lua_getfield(L, table, "palette");
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TTABLE);
+        if (lua_getmetatable(L, -1))
+            luaL_error(L, "expected a plain palette");
+        lua_pushnil(L);
+        while (lua_next(L, -2)) {
+            stamp->materials[ink(L, -2)] = game_play_material(L, -1);
+            lua_pop(L, 1);
         }
-        if (!a->image) {
-            const PropDef *prop = game_prop_handle(L, -1);
-            if (!prop)
-                return luaL_error(L, "map export '%s' must be a live image or prop", a->name);
-            a->prop = *prop;
-        }
-        texture_retain(a->image);
-        texture_retain(a->prop.image);
-        texture_retain(a->prop.mask);
+    }
+    lua_pop(L, 1);
+}
+
+static void read_layer(lua_State *L, Game *game, Layer *layer) {
+    static const char *const names[] = {"fill",    "image",    "lua",       "landscape", "caves",
+                                        "dungeon", "building", "reservoir", "scatter",   NULL};
+    static const char *const fields[][13] = {
+        {"kind", "station", "x", "y", "width", "height", "material", "ink", NULL},
+        {"kind", "station", "x", "y", "width", "height", "source", "material", "palette", "src_x",
+         "src_y"},
+        {"kind", "station", "x", "y", "width", "height", "generate", NULL},
+
+        {"kind", "station", "x", "y", "width", "height", "material", "ink", "seed", "scale",
+         "surface", "amplitude", NULL},
+        {"kind", "station", "x", "y", "width", "height", "material", "ink", "seed", "scale",
+         "threshold", "fade", NULL},
+        {"kind", "station", "x", "y", "width", "height", "material", "ink", "seed", "scale",
+         "passage", NULL},
+        {"kind", "station", "x", "y", "width", "height", "material", "ink", "seed", "scale",
+         "surface", "floors", NULL},
+        {"kind", "station", "x", "y", "width", "height", "material", "ink", "seed", "sand", NULL},
+        {"kind", "station", "x", "y", "width", "height", "prop", "chance", "seed", NULL},
+    };
+    int table = lua_gettop(L);
+    luaL_checktype(L, table, LUA_TTABLE);
+    lua_pushliteral(L, "kind");
+    lua_rawget(L, table);
+    if (!game_helpers_string(L, -1))
+        luaL_error(L, "missing or invalid map layer kind");
+    layer->kind = luaL_checkoption(L, -1, NULL, names);
+    lua_pop(L, 1);
+    game_validate_fields(L, table, fields[layer->kind]);
+    lua_getfield(L, table, "station");
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TBOOLEAN);
+        layer->target = lua_toboolean(L, -1) ? STATION : WORLD;
+    }
+    lua_pop(L, 1);
+    if (layer->kind == IMAGE) {
+        read_image(L, game, layer, table);
+        return;
+    }
+    TerrainBounds *bounds = &layer->bounds;
+    if (layer->kind == RESERVOIR) {
+        bounds->left = coordinate(L, table, "x", 0);
+        bounds->top = coordinate(L, table, "y", 0);
+        bounds->right = bounds->left + field(L, table, "width", 128, 16, 65535);
+        bounds->bottom = bounds->top + field(L, table, "height", 64, 24, 65535);
+        if (bounds->right - 1 > INT32_MAX || bounds->bottom - 1 > INT32_MAX)
+            luaL_error(L, "reservoir extent out of range");
+    } else {
+        axis(L, table, "x", "width", 0, &bounds->left, &bounds->right);
+        axis(L, table, "y", "height", 0, &bounds->top, &bounds->bottom);
+    }
+    if (layer->kind == CALLBACK) {
+        lua_getfield(L, table, "generate");
+        luaL_checktype(L, -1, LUA_TFUNCTION);
+        layer->callback = luaL_ref(L, LUA_REGISTRYINDEX);
+        return;
+    }
+    Terrain *t = &layer->terrain;
+    if (layer->kind != FILL) {
+        static const TerrainKind generators[] = {
+            [LANDSCAPE] = TERRAIN_LANDSCAPE, [CAVES] = TERRAIN_CAVES,
+            [DUNGEON] = TERRAIN_DUNGEON,     [BUILDING] = TERRAIN_BUILDING,
+            [RESERVOIR] = TERRAIN_RESERVOIR,
+        };
+        lua_getfield(L, table, "seed");
+        if (!lua_isnil(L, -1) && !game_helpers_read_seed(L, -1, &layer->salt))
+            luaL_error(L, "invalid map seed");
         lua_pop(L, 1);
+        if (layer->kind == SCATTER) {
+            layer->chance = field(L, table, "chance", 100, 0, 100);
+            lua_getfield(L, table, "prop");
+            const PropDef *prop = game_prop_handle(L, -1);
+            if (!prop || prop->width > TILE || prop->height >= TILE)
+                luaL_error(L, "expected a live prop fitting above a floor in one tile");
+            layer->prop = malloc(sizeof *layer->prop);
+            if (!layer->prop)
+                luaL_error(L, "cannot allocate scatter definition");
+            *layer->prop = *prop;
+            texture_retain(prop->image);
+            texture_retain(prop->mask);
+            lua_pop(L, 1);
+            return;
+        }
+        t->kind = generators[layer->kind];
+        switch (t->kind) {
+        case TERRAIN_LANDSCAPE:
+            t->scale = field(L, table, "scale", 128, 4, 65535);
+            t->surface = coordinate(L, table, "surface", 512);
+            t->amplitude = field(L, table, "amplitude", 48, 0, 65535);
+            break;
+        case TERRAIN_CAVES:
+            t->scale = field(L, table, "scale", 48, 4, 65535);
+            t->threshold = field(L, table, "threshold", 128, 0, 256);
+            t->fade = field(L, table, "fade", 0, 0, 65535);
+            break;
+        case TERRAIN_DUNGEON:
+            t->scale = field(L, table, "scale", 96, 48, 1024);
+            t->passage = field(L, table, "passage", 14, 4, t->scale / 3);
+            break;
+        case TERRAIN_BUILDING:
+            t->scale = field(L, table, "scale", 96, 48, 1024);
+            t->surface = coordinate(L, table, "surface", 512);
+            t->floors = field(L, table, "floors", 3, 1, 32);
+            break;
+        case TERRAIN_RESERVOIR:
+            t->sand = field(L, table, "sand", 0, 0, (int)(bounds->bottom - bounds->top) / 2);
+            break;
+        }
+    }
+    t->material = material(L, table,
+                           t->kind == TERRAIN_CAVES       ? AIR
+                           : t->kind == TERRAIN_BUILDING  ? WOOD
+                           : t->kind == TERRAIN_RESERVOIR ? WATER
+                                                          : ROCK);
+    if (layer->kind == RESERVOIR && !sim_is_liquid(t->material) && t->material != GRAIN)
+        luaL_error(L, "expected a liquid or sand in a reservoir");
+    lua_getfield(L, table, "ink");
+    if (!lua_isnil(L, -1)) {
+        if (layer->kind != RESERVOIR && !sim_is_solid(t->material))
+            luaL_error(L, "only rock and wood can be painted");
+        t->ink = ink(L, -1);
+    }
+    lua_pop(L, 1);
+}
+
+static int compile(lua_State *L) {
+    GameMap *draft = lua_touserdata(L, 1);
+    if (!lua_isnil(L, 3))
+        read_groups(L, &draft->source);
+    lua_settop(L, 2);
+    bool array = lua_istable(L, 2);
+    size_t count = array ? (size_t)array_length(L, 2) : 1;
+    Plan *plan = &draft->plan;
+    if (!count)
+        return 0;
+    if (count > SIZE_MAX / sizeof *plan->items ||
+        !(plan->items = calloc(count, sizeof *plan->items)))
+        return luaL_error(L, "cannot allocate map layers");
+    if (count >= BLOCK) {
+        size_t blocks = (count - 1) / BLOCK + 1;
+        if (blocks > SIZE_MAX / sizeof *plan->blocks ||
+            !(plan->blocks = malloc(blocks * sizeof *plan->blocks)))
+            return luaL_error(L, "cannot allocate map index");
+    }
+    if (!array) {
+        plan->count = 1;
+        read_image(L, draft->game, plan->items, 0);
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            lua_rawgeti(L, 2, i + 1);
+            read_layer(L, draft->game, &plan->items[plan->count++]);
+            plan->scripted |= plan->items[i].kind == CALLBACK;
+            lua_pop(L, 1);
+            if (plan->blocks) {
+                TerrainBounds *block = &plan->blocks[i / BLOCK];
+                TerrainBounds b = plan->items[i].bounds;
+                if (i % BLOCK == 0)
+                    *block = b;
+                else {
+                    if (b.left < block->left)
+                        block->left = b.left;
+                    if (b.top < block->top)
+                        block->top = b.top;
+                    if (b.right > block->right)
+                        block->right = b.right;
+                    if (b.bottom > block->bottom)
+                        block->bottom = b.bottom;
+                }
+            }
+        }
     }
     return 0;
 }
 
+static bool generate(const MapSource *source, uint64_t seed, bool station, MapChunk **chunks,
+                     int group);
+
+// Compile into a temporary owner so even a caught error leaves the live plan intact.
 static int set_generator(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
-    if (game->role != GAME_HOST || game->map || game->frozen)
-        return luaL_error(L, "set the map generator once before host startup finishes");
-    size_t length;
-    const char *module = module_name(L, &length);
-    if (length > SIZE_MAX - sizeof(GameMap) - 1 || lua_gettop(L) > 2)
-        return luaL_error(L, "expected map module and optional settings table");
-    if (lua_isnoneornil(L, 2)) {
-        lua_settop(L, 1);
-        lua_newtable(L);
-    }
-    lua_pushcfunction(L, read_options);
-    lua_pushlightuserdata(L, game);
-    GameMap *map = calloc(1, sizeof *map + length + 1);
-    if (!map)
-        return luaL_error(L, "cannot allocate map source");
-    lua_pushlightuserdata(L, map);
+    GameMap *map = game->map;
+    if (game->role != GAME_HOST || !map || map->configuring)
+        return luaL_error(L, "expected host map setup");
+    if (lua_gettop(L) > 2 || lua_isnoneornil(L, 1))
+        return luaL_error(L, "expected a PNG, image or layer array and optional groups");
+    if (game->frozen && (!game_play_context(L)->session || !lua_isnoneornil(L, 2)))
+        return luaL_error(L, "map groups are fixed at startup");
+    GameMap draft = {.game = game};
+    lua_settop(L, 2);
+    lua_pushcfunction(L, compile);
+    lua_pushlightuserdata(L, &draft);
+    lua_pushvalue(L, 1);
     lua_pushvalue(L, 2);
+    map->configuring = true;
     int error = lua_pcall(L, 3, 0, 0);
-    if (error || game->map) {
-        free_map(map);
-        if (error)
-            return lua_error(L);
-        return luaL_error(L, "map generator already registered");
+    map->configuring = false;
+    if (error) {
+        release_plan(L, draft.plan);
+        free(draft.source.groups);
+        return lua_error(L);
     }
-    map->root = game->root;
-    memcpy(map->module, module, length + 1);
-    // Lua table iteration order varies between states.
-    if (map->exports.count)
-        qsort(map->exports.items, map->exports.count, sizeof(Asset), compare_assets);
-    game->map = map;
+    if (!game->frozen) {
+        free(map->source.groups);
+        map->source = draft.source;
+    }
+    release_plan(L, map->plan);
+    map->plan = draft.plan;
+    map->source.generate = map->plan.count ? generate : NULL;
     return 0;
+}
+
+static int clip(int64_t value, int limit) {
+    return value <= 0 ? 0 : value >= limit ? limit : (int)value;
+}
+
+static void apply(const Layer *layer, MapChunk *chunk, uint64_t seed) {
+    if (layer->kind != FILL && layer->kind != IMAGE) {
+        terrain_generate(&layer->terrain, seed, chunk, layer->bounds);
+        return;
+    }
+    Origin o = chunk->origin;
+    TileRect area = terrain_clip(layer->bounds, o);
+    int left = area.left, right = area.right, top = area.top, bottom = area.bottom;
+    if (left >= right || top >= bottom)
+        return;
+    for (int y = top; y < bottom; ++y) {
+        int k = y * TILE + left;
+        if (layer->kind == FILL) {
+            memset(chunk->cells + k, layer->terrain.material, right - left);
+            for (int i = 0; i < right - left; ++i)
+                chunk->wall[k + i] = layer->terrain.ink;
+            continue;
+        }
+        const Stamp *stamp = layer->stamp;
+        const Texture *image = stamp->source;
+        size_t row = o.y + y - layer->bounds.top + stamp->v;
+        size_t col = o.x + left - layer->bounds.left + stamp->u;
+        const uint8_t *pixels = image->pixels + row * image->width + col;
+        for (int i = 0; i < right - left; ++i) {
+            uint8_t pixel = pixels[i];
+            if (!pixel)
+                continue;
+            uint8_t cell = stamp->materials[pixel];
+            chunk->cells[k + i] = cell;
+            chunk->wall[k + i] = sim_is_solid(cell) ? pixel : 0;
+        }
+    }
+}
+
+static bool intersects(TerrainBounds a, TerrainBounds b) {
+    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
+static bool generate(const MapSource *source, uint64_t seed, bool station, MapChunk **chunks,
+                     int group) {
+    const GameMap *map = (const GameMap *)source;
+    const MapGroup *rect = group ? &source->groups[group - 1] : NULL;
+    int cols = rect ? rect->columns : 1, rows = rect ? rect->rows : 1;
+    int64_t x = chunks[0]->origin.x, y = chunks[0]->origin.y;
+    int width = cols * TILE, height = rows * TILE;
+    TerrainBounds area = {x, y, x + width, y + height};
+    for (size_t i = 0; i < map->plan.count; ++i) {
+        if (map->plan.blocks && i % BLOCK == 0 && !intersects(area, map->plan.blocks[i / BLOCK])) {
+            i += BLOCK - 1;
+            continue;
+        }
+        const Layer *layer = &map->plan.items[i];
+        if (!intersects(area, layer->bounds) ||
+            (layer->target != ANY && (layer->target == STATION) != station))
+            continue;
+        if (layer->kind == CALLBACK) {
+            if (!game_chunk_generate(map->game, layer->callback, seed, station, chunks, width,
+                                     height, group))
+                return false;
+            continue;
+        }
+        // Visit only the intersecting rows and columns of a large landmark.
+        int first = clip(layer->bounds.left - x, width) / TILE;
+        int last = (clip(layer->bounds.right - x, width) - 1) / TILE;
+        int bottom = (clip(layer->bounds.bottom - y, height) - 1) / TILE;
+        uint64_t sample = seed_word(seed, layer->salt);
+        for (int row = clip(layer->bounds.top - y, height) / TILE; row <= bottom; ++row)
+            for (int col = first; col <= last; ++col) {
+                MapChunk *chunk = chunks[(size_t)row * cols + col];
+                if (layer->kind == SCATTER) {
+                    if (!terrain_scatter(chunk, layer->bounds, layer->prop, layer->chance, sample))
+                        return false;
+                } else {
+                    apply(layer, chunk, sample);
+                }
+            }
+    }
+    return true;
 }
 
 void game_map_register(lua_State *L, Game *game) {
+    if (game->role == GAME_HOST) {
+        game->map = calloc(1, sizeof *game->map);
+        if (!game->map)
+            luaL_error(L, "cannot allocate map");
+        game->map->game = game;
+    }
+    game_chunk_register(game);
     lua_pushlightuserdata(L, game);
     lua_pushcclosure(L, set_generator, 1);
     lua_setfield(L, -2, "map_generator");
 }
 
-// Keep the userdata alive on the protected call's stack until Lua returns.
-// A retained chunk must never refer to a later job at the same native address.
-static Generator *job(lua_State *L) {
-    Generator **borrow = luaL_checkudata(L, 1, "pixelfall.chunk");
-    if (!*borrow || !(*borrow)->chunks)
-        luaL_error(L, "expired map chunk");
-    return *borrow;
-}
-
-static const Asset *lookup(const Generator *g, const char *name) {
-    for (size_t i = 0; i < g->locals.count; ++i)
-        if (!strcmp(g->locals.items[i].name, name))
-            return &g->locals.items[i];
-    size_t begin = 0, end = g->map->exports.count;
-    while (begin < end) {
-        size_t mid = begin + (end - begin) / 2;
-        const Asset *a = &g->map->exports.items[mid];
-        int cmp = strcmp(name, a->name);
-        if (!cmp)
-            return a;
-        if (cmp < 0)
-            end = mid;
-        else
-            begin = mid + 1;
-    }
-    return NULL;
-}
-
-static const Texture *image(lua_State *L, const Generator *g, int index) {
-    const char *name = asset_name(L, index);
-    const Asset *a = lookup(g, name);
-    if (!a || !a->image)
-        luaL_error(L, "unknown map image '%s'", name);
-    return a->image;
-}
-
-static Asset *new_asset(lua_State *L, Generator *g, int index) {
-    const char *name = asset_name(L, index);
-    if (lookup(g, name))
-        luaL_error(L, "duplicate map asset name");
-    return append_asset(L, &g->locals, name);
-}
-
-static int make_image(lua_State *L) {
-    Generator *g = job(L);
-    luaL_checktype(L, 3, LUA_TSTRING);
-    size_t length;
-    const uint8_t *pixels = (const uint8_t *)lua_tolstring(L, 3, &length);
-    int width = integer(L, 4, 1, UINT16_MAX);
-    int height = integer(L, 5, 1, UINT16_MAX);
-    Asset *a = new_asset(L, g, 2);
-    a->image = texture_image(width, height, pixels, length);
-    if (!a->image) {
-        free(a->name);
-        --g->locals.count;
-        return luaL_error(L, "cannot create map image");
-    }
-    return 0;
-}
-
-static int pixels(lua_State *L) {
-    const Texture *t = image(L, job(L), 2);
-    lua_pushlstring(L, (const char *)t->pixels, (size_t)t->width * t->height);
-    lua_pushinteger(L, t->width);
-    lua_pushinteger(L, t->height);
-    return 3;
-}
-
-static const Texture *resolve_image(lua_State *L, int index, void *context) {
-    return image(L, context, index);
-}
-
-static int make_prop(lua_State *L) {
-    Generator *g = job(L);
-    // Local types borrow images only until callback return. Each detached
-    // piece takes its own copy or reference when materializing the mask.
-    PropDef def = game_parse_prop(L, 2, resolve_image, g);
-    lua_getfield(L, 2, "name");
-    Asset *a = new_asset(L, g, -1);
-    a->prop = def;
-    return 0;
-}
-
-static MapChunk *tile(const Generator *g, int x, int y) {
-    return g->chunks[(size_t)(y / TILE) * (g->width / TILE) + x / TILE];
-}
-
-static int spawn(lua_State *L) {
-    Generator *g = job(L);
-    const char *name = asset_name(L, 2);
-    const Asset *a = lookup(g, name);
-    if (!a || a->image)
-        return luaL_error(L, "unknown map prop '%s'", name);
-    PropDef def = a->prop;
-    int x = integer(L, 3, 0, g->width - 1);
-    int y = integer(L, 4, 0, g->height - 1);
-    if (!lua_isnoneornil(L, 5))
-        def.image = image(L, g, 5);
-    MapChunk *chunk = tile(g, x, y);
-    MapProps **list = &chunk->props;
-    uint64_t sample;
-    if (lua_isnoneornil(L, 6)) {
-        uint64_t seed = seed_xy(g->map_seed, chunk->origin.x, chunk->origin.y);
-        sample = seed_word(seed, *list ? (*list)->count : 0);
-    } else if (!game_helpers_read_seed(L, 6, &sample)) {
-        return luaL_error(L, "expected a prop sample");
-    }
-    MapProp prop = {0};
-    if (!lua_isnoneornil(L, 7)) {
-        const char *scope = asset_name(L, 7);
-        if (strcmp(scope, "endless"))
-            return luaL_error(L, "invalid placement scope");
-        prop.endless = true;
-    }
-    prop.piece = rigid_make_prop(&def, x % TILE, y % TILE, sample, &prop.bounds);
-    if (!map_append_prop(list, prop))
-        return luaL_error(L, "cannot queue map prop '%s'", name);
-    return 0;
-}
-
-static const char *const names[] = {"air", "rock",  "wood",  "sand", "water", "blood",
-                                    "oil", "ember", "smoke", "fire", NULL};
-static const uint8_t types[] = {AIR,   ROCK, WOOD,  GRAIN,     WATER,
-                                BLOOD, OIL,  EMBER, NEW_SMOKE, NEW_FIRE};
-
-static int material(lua_State *L) {
-    Generator *g = job(L);
-    int x = integer(L, 2, 0, g->width - 1);
-    int y = integer(L, 3, 0, g->height - 1);
-    uint8_t cell = tile(g, x, y)->cells[sim_index(x, y)];
-    for (size_t i = 0; i < sizeof types; ++i)
-        if (types[i] == cell) {
-            lua_pushstring(L, names[i]);
-            return 1;
-        }
-    return luaL_error(L, "unknown material");
-}
-
-static int fill(lua_State *L) {
-    Generator *g = job(L);
-    const char *name = luaL_checkstring(L, 2);
-    luaL_argcheck(L, strlen(name) == lua_objlen(L, 2), 2, "invalid material");
-    uint8_t type = types[luaL_checkoption(L, 2, NULL, names)];
-    int x = integer(L, 3, 0, g->width - 1);
-    int y = integer(L, 4, 0, g->height - 1);
-    int width = integer(L, 5, 1, g->width - x);
-    int height = integer(L, 6, 1, g->height - y);
-    for (int row = y; row < y + height; ++row)
-        for (int col = x; col < x + width;) {
-            int start = sim_index(col, row);
-            int count = TILE - col % TILE;
-            if (count > x + width - col)
-                count = x + width - col;
-            MapChunk *chunk = tile(g, col, row);
-            memset(chunk->cells + start, type, count);
-            memset(chunk->wall + start, 0, count * sizeof(Texel));
-            col += count;
-        }
-    return 0;
-}
-
-static void draw(Generator *g, const uint8_t *pixels, int left, int top, int width, int height) {
-    int right = width > g->width - (int64_t)left ? g->width : left + width;
-    int bottom = height > g->height - (int64_t)top ? g->height : top + height;
-    // Traverse one tile span at a time, including for clipped image stamps.
-    // Inside a span both planes are contiguous and the tile stays fixed.
-    for (int y = top < 0 ? 0 : top; y < bottom; ++y)
-        for (int x = left < 0 ? 0 : left; x < right;) {
-            MapChunk *chunk = tile(g, x, y);
-            int k = sim_index(x, y);
-            const uint8_t *ink = pixels + (size_t)(y - top) * width + (x - left);
-            int count = TILE - x % TILE;
-            if (count > right - x)
-                count = right - x;
-            for (int i = 0; i < count; ++i)
-                if (ink[i] && sim_is_solid(chunk->cells[k + i]))
-                    chunk->wall[k + i] = ink[i];
-            x += count;
-        }
-}
-
-static int stamp(lua_State *L) {
-    Generator *g = job(L);
-    const Texture *art = image(L, g, 2);
-    int x = integer(L, 3, 1 - art->width, g->width - 1);
-    int y = integer(L, 4, 1 - art->height, g->height - 1);
-    draw(g, art->pixels, x, y, art->width, art->height);
-    return 0;
-}
-
-static int paint(lua_State *L) {
-    Generator *g = job(L);
-    luaL_checktype(L, 2, LUA_TSTRING);
-    size_t length;
-    const uint8_t *pixels = (const uint8_t *)lua_tolstring(L, 2, &length);
-    int x = integer(L, 3, 0, g->width - 1);
-    int y = integer(L, 4, 0, g->height - 1);
-    int width = integer(L, 5, 1, g->width - x);
-    int height = integer(L, 6, 1, g->height - y);
-    if ((size_t)width > SIZE_MAX / height || length != (size_t)width * height)
-        return luaL_error(L, "wrong map paint size");
-    for (size_t i = 0; i < length; ++i)
-        if (pixels[i] && !texture_is_paint(pixels[i]))
-            return luaL_error(L, "invalid map paint");
-    draw(g, pixels, x, y, width, height);
-    return 0;
-}
-
-// Avoid rounding a 64-bit seed through a Lua number.
-static int seed_mod(lua_State *L) {
-    uint64_t seed;
-    if (!game_helpers_read_seed(L, 1, &seed))
-        return luaL_error(L, "invalid seed");
-    uint64_t divisor = game_helpers_count(L, 2, 1);
-    unsigned shift = lua_isnoneornil(L, 3) ? 0 : integer(L, 3, 0, 63);
-    lua_pushnumber(L, (seed >> shift) % divisor);
-    return 1;
-}
-
-static void open_library(lua_State *L, lua_CFunction open, const char *name) {
-    lua_pushcfunction(L, open);
-    lua_pushstring(L, name);
-    lua_call(L, 1, 0);
-}
-
-typedef struct {
-    FILE *file;
-    char bytes[BUFSIZ];
-} ScriptReader;
-
-static const char *read_script(lua_State *L, void *context, size_t *size) {
-    (void)L;
-    ScriptReader *reader = context;
-    *size = fread(reader->bytes, 1, sizeof reader->bytes, reader->file);
-    return *size ? reader->bytes : NULL;
-}
-
-// The host may change the process working directory during a callback.
-// Stream Lua source from the game's open directory directly into this VM.
-static bool load_script(lua_State *L, const GameMap *map, const char *base, const char *suffix) {
-    const char *name = lua_pushfstring(L, "@%s%s", base, suffix);
-    const char *path = name + 1; // Lua uses the leading @ for file and line diagnostics.
-    ScriptReader reader;
-    reader.file = game_open_file(map->root, path);
-    if (!reader.file) {
-        if (errno != ENOENT)
-            luaL_error(L, "cannot open '%s': %s", path, strerror(errno));
-        lua_pop(L, 1);
-        return false;
-    }
-    int status = lua_loadx(L, read_script, &reader, name, "t");
-    bool failed = ferror(reader.file);
-    fclose(reader.file);
-    if (failed)
-        luaL_error(L, "cannot read '%s'", path);
-    if (status)
-        lua_error(L);
-    lua_remove(L, -2);
-    return true;
-}
-
-// Lua handles caching and cycles. Resolve dotted names beneath the game root.
-static int search_module(lua_State *L) {
-    const Generator *g = lua_touserdata(L, lua_upvalueindex(1));
-    const GameMap *map = g->map;
-    size_t length;
-    const char *name = module_name(L, &length);
-    const char *path = luaL_gsub(L, name, ".", "/");
-    if (!load_script(L, map, path, ".lua") && !load_script(L, map, path, "/init.lua"))
-        return luaL_error(L, "unknown map module '%s'", name);
-    return 1;
-}
-
-static void open_modules(lua_State *L, Generator *g) {
-    open_library(L, luaopen_package, LUA_LOADLIBNAME);
-    lua_getglobal(L, "package");
-    lua_newtable(L);
-    lua_pushlightuserdata(L, g);
-    lua_pushcclosure(L, search_module, 1);
-    lua_rawseti(L, -2, 1);
-    lua_setfield(L, -2, "loaders");
-    lua_pushnil(L);
-    lua_setfield(L, -2, "loadlib");
-    lua_pop(L, 1);
-    // Start with an empty cache. Only the shared extras and game modules go into it.
-    lua_newtable(L);
-    lua_setfield(L, LUA_REGISTRYINDEX, "_LOADED");
-    lua_pushnil(L);
-    lua_setglobal(L, "package");
-    lua_pushnil(L);
-    lua_setglobal(L, "module");
-}
-
-static int send_main(lua_State *L) {
-    Generator *g = lua_touserdata(L, lua_upvalueindex(1));
-    if (!g->chunks && !g->requests.size)
-        return luaL_error(L, "expected a map callback");
-    MessageEvent event = game_messages_event(L, 1, MESSAGE_BYTES, NULL);
-    if (g->replies && !messages_push(g->replies, event))
-        return luaL_error(L, "main thread message buffer full");
-    return 0;
-}
-
-static int compile(lua_State *L) {
-    Generator *g = lua_touserdata(L, 1);
-    open_library(L, luaopen_base, "");
-    open_library(L, luaopen_string, LUA_STRLIBNAME);
-    open_library(L, luaopen_table, LUA_TABLIBNAME);
-    open_library(L, luaopen_math, LUA_MATHLIBNAME);
-    open_library(L, luaopen_bit, LUA_BITLIBNAME);
-    lua_pushnil(L);
-    lua_setglobal(L, "dofile");
-    lua_pushnil(L);
-    lua_setglobal(L, "loadfile");
-    lua_getglobal(L, "math");
-    lua_pushnil(L);
-    lua_setfield(L, -2, "random");
-    lua_pushnil(L);
-    lua_setfield(L, -2, "randomseed");
-    lua_pop(L, 1);
-
-    open_modules(L, g);
-    lua_newtable(L);
-    game_helpers_pure(L);
-    lua_pushcfunction(L, seed_mod);
-    lua_setfield(L, -2, "seed_mod");
-    lua_pushlightuserdata(L, g);
-    lua_pushcclosure(L, send_main, 1);
-    lua_setfield(L, -2, "send_main");
-    lua_setglobal(L, "game");
-    static const luaL_Reg methods[] = {
-        {"material", material}, {"fill", fill},        {"paint", paint},
-        {"stamp", stamp},       {"image", make_image}, {"pixels", pixels},
-        {"prop", make_prop},    {"spawn", spawn},      {NULL, NULL}};
-    luaL_newmetatable(L, "pixelfall.chunk");
-    lua_pushliteral(L, "chunk");
-    lua_setfield(L, -2, "__metatable");
-    lua_newtable(L);
-    luaL_register(L, NULL, methods);
-    lua_setfield(L, -2, "__index");
-    lua_pop(L, 1);
-    lua_getglobal(L, "require");
-    lua_pushstring(L, g->map->module);
-    lua_call(L, 1, 1);
-    if (!lua_isfunction(L, -1))
-        return luaL_error(L, "map module '%s' must return a function", g->map->module);
-    game_config_push(L, &g->map->config);
-    game_helpers_push_seed(L, g->map_seed);
-    lua_pushboolean(L, g->station);
-    lua_call(L, 3, 1);
-    if (!lua_isfunction(L, -1))
-        return luaL_error(L, "map generator must return a function");
-    g->callback = luaL_ref(L, LUA_REGISTRYINDEX);
-    lua_getglobal(L, "game");
-    lua_getfield(L, -1, "on_main_message");
-    if (!lua_isnil(L, -1) && !lua_isfunction(L, -1))
-        return luaL_error(L, "game.on_main_message must be a function or nil");
-    g->on_message = luaL_ref(L, LUA_REGISTRYINDEX);
-    return 0;
-}
-
-static bool call(Generator *g, lua_CFunction function) {
-    if (!lua_cpcall(g->lua, function, g))
-        return true;
-    const char *why =
-        lua_type(g->lua, -1) == LUA_TSTRING ? lua_tostring(g->lua, -1) : luaL_typename(g->lua, -1);
-    if (g->chunks)
-        log_write(LOG_ERROR, "Map generator failed at (%d,%d): %s", g->chunks[0]->origin.x,
-                  g->chunks[0]->origin.y, why);
-    else
-        log_write(LOG_ERROR, "Map generator failed: %s", why);
-    return false;
-}
-
-static void shutdown(void *state) {
-    Generator *g = state;
-    lua_close(g->lua);
-    free(g->locals.items);
-    free(g);
-}
-
-static void *startup(const MapSource *source, uint64_t seed, bool station) {
-    Generator *g = calloc(1, sizeof *g);
-    if (!g)
-        return NULL;
-    g->map = (const GameMap *)source;
-    g->map_seed = seed;
-    g->station = station;
-    g->lua = luaL_newstate();
-    if (!g->lua) {
-        free(g);
-        return NULL;
-    }
-    if (!call(g, compile)) {
-        shutdown(g);
-        return NULL;
-    }
-    return g;
-}
-
-static int deliver(lua_State *L) {
-    Generator *g = lua_touserdata(L, 1);
-    game_messages_deliver_map(L, g->on_message, g->requests);
-    return 0;
-}
-
-static bool receive(void *state, MessageSpan requests, Messages *replies) {
-    Generator *g = state;
-    g->replies = replies;
-    g->requests = requests;
-    bool ok = call(g, deliver);
-    g->replies = NULL;
-    g->requests = (MessageSpan){0};
-    return ok;
-}
-
-static int invoke(lua_State *L) {
-    Generator *g = lua_touserdata(L, 1);
-    Generator **borrow = lua_newuserdata(L, sizeof *borrow);
-    *borrow = g;
-    luaL_getmetatable(L, "pixelfall.chunk");
-    lua_setmetatable(L, -2);
-    lua_rawgeti(L, LUA_REGISTRYINDEX, g->callback);
-    lua_pushvalue(L, 2);
-    Origin origin = g->chunks[0]->origin;
-    lua_pushinteger(L, origin.x);
-    lua_pushinteger(L, origin.y);
-    game_helpers_push_seed(L, seed_xy(g->map_seed, origin.x, origin.y));
-    lua_pushinteger(L, g->width);
-    lua_pushinteger(L, g->height);
-    lua_pushinteger(L, g->group);
-    lua_call(L, 7, 0);
-    *borrow = NULL;
-    return 0;
-}
-
-static bool generate(void *state, MapChunk **chunks, int group, Messages *replies) {
-    Generator *g = state;
-    g->replies = replies;
-    g->chunks = chunks;
-    g->group = group;
-    const MapGroup *rect = group ? &g->map->source.groups[group - 1] : NULL;
-    g->width = rect ? rect->columns * TILE : TILE;
-    g->height = rect ? rect->rows * TILE : TILE;
-    bool ok = call(g, invoke);
-    g->replies = NULL;
-    g->chunks = NULL;
-    while (g->locals.count) {
-        Asset *a = &g->locals.items[--g->locals.count];
-        texture_release(a->image);
-        free(a->name);
-    }
-    return ok;
-}
-
 bool game_map_freeze(Game *game) {
-    if (map_source(game->textures))
+    if (!game->map || map_source(game->textures))
         return false;
-    if (!game->map)
-        return true;
-    MapSource *source = &game->map->source;
-    source->open = startup;
-    source->receive = receive;
-    source->generate = generate;
-    source->close = shutdown;
-    texture_set_map(game->textures, source);
+    texture_set_map(game->textures, &game->map->source);
     return true;
 }
 
@@ -698,42 +535,53 @@ void game_map_close(Game *game) {
     if (!map)
         return;
     texture_set_map(game->textures, NULL);
-    free_map(map);
+    release_plan(NULL, map->plan);
+    free(map->source.groups);
+    free(map);
     game->map = NULL;
 }
 
-static uint64_t hash_bytes(uint64_t h, const void *data, size_t length) {
-    const uint8_t *bytes = data;
-    h = sim_mix(h, length);
-    for (size_t i = 0; i < length; ++i)
-        h = sim_mix(h, bytes[i]);
-    return h;
-}
-
-static uint64_t hash_image(uint64_t h, const Texture *t) {
-    if (!t)
-        return sim_mix(h, 0);
-    return hash_bytes(sim_mix(h, t->width), t->pixels, (size_t)t->width * t->height);
+bool game_map_scripted(const Game *game) {
+    return game->map && game->map->plan.scripted;
 }
 
 uint64_t game_map_hash(const Game *game) {
     const GameMap *map = game->map;
-    if (!map)
+    if (!map || (!map->source.count && !map->plan.count))
         return 0;
-    uint64_t h = hash_bytes(1, map->module, strlen(map->module));
-    h = sim_mix(h, game_config_hash(&map->config));
-    h = sim_mix(h, map->source.count);
+    uint64_t h = sim_mix(1, map->source.count);
     for (size_t i = 0; i < map->source.count; ++i) {
         const MapGroup *g = &map->source.groups[i];
         h = sim_mix(sim_mix(h, (uint32_t)g->origin.x), (uint32_t)g->origin.y);
         h = sim_mix(sim_mix(h, g->columns), g->rows);
     }
-    for (size_t i = 0; i < map->exports.count; ++i) {
-        const Asset *a = &map->exports.items[i];
-        h = hash_bytes(h, a->name, strlen(a->name));
-        h = hash_image(h, a->image);
-        if (!a->image)
-            h = game_prop_hash(h, &a->prop);
+    h = sim_mix(h, map->plan.count);
+    for (size_t i = 0; i < map->plan.count; ++i) {
+        const Layer *l = &map->plan.items[i];
+        const Terrain *t = &l->terrain;
+        uint64_t threshold = (uint64_t)t->fade << 32 | (unsigned)t->threshold;
+        const uint64_t fields[] = {l->kind,         l->target,        l->bounds.left, l->bounds.top,
+                                   l->bounds.right, l->bounds.bottom, l->salt,        t->kind,
+                                   t->material,     t->ink,           t->scale,       t->surface,
+                                   t->amplitude,    threshold,        t->passage,     t->floors};
+        for (size_t j = 0; j < sizeof fields / sizeof fields[0]; ++j)
+            h = sim_mix(h, fields[j]);
+        if (l->kind == RESERVOIR)
+            h = sim_mix(h, t->sand);
+        if (l->kind == SCATTER)
+            h = game_assets_prop_hash(sim_mix(h, l->chance), l->prop);
+        if (l->kind == IMAGE) {
+            const Stamp *s = l->stamp;
+            const Texture *image = s->source;
+            for (size_t j = 0; j < sizeof s->materials; ++j)
+                h = sim_mix(h, s->materials[j]);
+            // Hash only the selected rectangle. Large atlases can supply many small stamps.
+            for (int row = 0; row < l->bounds.bottom - l->bounds.top; ++row) {
+                const uint8_t *pixels = image->pixels + (size_t)(s->v + row) * image->width + s->u;
+                for (int col = 0; col < l->bounds.right - l->bounds.left; ++col)
+                    h = sim_mix(h, pixels[col]);
+            }
+        }
     }
     return h;
 }

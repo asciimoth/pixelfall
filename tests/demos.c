@@ -1,6 +1,7 @@
 #include "game_data.h"
 #include "game_local.h"
 #include "game_play.h"
+#include "map_loader.h"
 #include "rigid.h"
 
 #include <assert.h>
@@ -309,7 +310,89 @@ static void halves(void) {
     finish(s, &game);
 }
 
+// Flood the air with a player-sized rectangle. Reaching the landmarks by
+// flight must not depend on the travel shortcuts, digging or moving water.
+static void depths(uint64_t seed) {
+    enum { LEFT = -832, TOP = 512, WIDTH = 2048, HEIGHT = 1152, COUNT = WIDTH * HEIGHT };
+    Game game = {0};
+    assert(game_load("demos/depths", GAME_HOST, &game) && game_start_world(&game, seed));
+    MapStart init = {.source = map_source(game.textures)};
+    MapLoader *loader = map_loader_open(seed_systems(seed).map, ON_DEMAND, &init);
+    assert(loader);
+    for (int y = TOP; y < TOP + HEIGHT; y += TILE)
+        for (int x = LEFT; x < LEFT + WIDTH; x += TILE)
+            assert(map_loader_queue(loader, (MapRequest){.origin = {x, y}, .age = LOAD_TICKS}));
+    MapBatch batch;
+    assert(map_loader_step(loader, NULL, 0, &batch) && batch.count == COUNT / (TILE * TILE));
+
+    // Each obstacle excludes the top-left positions that would overlap it.
+    enum { CLEAR, BLOCKED, REACHED };
+    uint8_t *cells = calloc(COUNT, 1);
+    int *queue = malloc(COUNT * sizeof *queue);
+    assert(cells && queue);
+    int gardens = 0, chests = 0, crystals = 0, carts = 0, water = 0, sand = 0;
+    for (size_t i = 0; i < batch.count; ++i) {
+        const MapChunk *c = batch.chunks[i];
+        if (c->props) {
+            for (size_t j = 0; j < c->props->count; ++j) {
+                PropRect b = c->props->items[j].bounds;
+                int x = c->origin.x + b.x, y = c->origin.y + b.y;
+                gardens += y < 864;
+                chests += y >= 864 && y < 1248 && x >= -192 && x < 960;
+                crystals += x < 0 && y >= 1248;
+                carts += x >= 768 && y >= 1440;
+            }
+        }
+        for (int k = 0; k < TILE * TILE; ++k) {
+            // Count only the new pool west of the shaft, excluding the reef.
+            int wx = c->origin.x + k % TILE, wy = c->origin.y + k / TILE;
+            if (wx >= 6 && wx < 208 && wy >= 704 && wy < 796) {
+                water += c->cells[k] == WATER;
+                sand += c->cells[k] == GRAIN;
+            }
+            if (c->cells[k] == AIR)
+                continue;
+            int x = wx - LEFT, y = wy - TOP;
+            int width = x < PLAYER_W ? x + 1 : PLAYER_W;
+            for (int j = 0; j < PLAYER_H && j <= y; ++j)
+                memset(cells + (y - j) * WIDTH + (x + 1 - width), BLOCKED, width);
+        }
+    }
+    assert(gardens && chests && crystals && carts && water && sand);
+    map_loader_dispose(&batch);
+    map_loader_close(loader);
+    game_close(&game);
+
+    static const Origin gates[] = {{320, 627}, {336, 1008}, {-608, 1370}, {1056, 1570}};
+    int count = 1;
+    queue[0] = (gates[0].y - TOP - PLAYER_H / 2) * WIDTH + gates[0].x - LEFT - PLAYER_W / 2;
+    assert(cells[queue[0]] == CLEAR);
+    cells[queue[0]] = REACHED;
+    for (int i = 0; i < count; ++i) {
+        int x = queue[i] % WIDTH, y = queue[i] / WIDTH;
+        static const Origin moves[] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        for (int d = 0; d < 4; ++d) {
+            int nx = x + moves[d].x, ny = y + moves[d].y;
+            if ((unsigned)nx > WIDTH - PLAYER_W || (unsigned)ny > HEIGHT - PLAYER_H)
+                continue;
+            int next = ny * WIDTH + nx;
+            if (cells[next] == CLEAR) {
+                cells[next] = REACHED;
+                queue[count++] = next;
+            }
+        }
+    }
+    for (int i = 1; i < 4; ++i) {
+        int x = gates[i].x - LEFT - PLAYER_W / 2, y = gates[i].y - TOP - PLAYER_H / 2;
+        assert(cells[y * WIDTH + x] == REACHED);
+    }
+    free(queue);
+    free(cells);
+}
+
 int main(void) {
+    depths(713);
+    depths(7);
     reservoirs();
     salvage();
     gallery();

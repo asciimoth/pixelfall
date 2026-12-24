@@ -710,10 +710,9 @@ int main(int argc, char **argv) {
     } else {
         if (!game_start_world(&game, options.seed) ||
             !session_init_assets(s, options.seed, headless, mode, hash_state, game.textures)) {
-            log_write(LOG_ERROR, "Cannot start map worker");
+            log_write(LOG_ERROR, "Cannot initialize world");
             goto done;
         }
-        s->poll_map = true;
     }
     game_play_attach(&game, s);
     if (options.route && (!regions_open(s, options.route) || !(costs = calloc(1, sizeof *costs))))

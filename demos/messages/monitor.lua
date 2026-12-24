@@ -1,11 +1,11 @@
 local monitor = {}
 local mint, gold, white, muted = 0x58edc6, 0xffbd60, 0xe5f2ff, 0x91a6c7
-local history, frozen = {}, nil
+local history, frozen, displayed = {}, nil, "0"
 local floor = math.floor
 
 -- Each entry records a real callback. Pausing only holds the displayed copy.
-local function record(direction, peer, topic, payload, color)
-  local tick = game.lobby.tick
+local function record(direction, peer, topic, payload, color, tick)
+  tick = tick or game.lobby.tick
   if topic == "hello" then payload = "ready=" .. tostring(payload.ready) end
   if topic == "welcome" then payload = "player=" .. payload.player end
   table.insert(history, 1, {tick=tick, direction=direction, peer=peer,
@@ -24,6 +24,10 @@ end
 function game.on_event(e)
   if e.kind ~= "key_down" or e.repeated then return end
   if e.key == "Escape" then return true end
+  if e.key == "P" and e.editable and e.slot == 0 then
+    game.send_host("ping", displayed)
+    record("TO", "HOST", "ping", displayed, mint, displayed)
+  end
   if e.key == "Space" then
     if frozen then frozen = nil else frozen = {unpack(history)} end
   end
@@ -56,6 +60,7 @@ function game.on_draw(f, ui)
     return
   end
 
+  displayed = tostring(f.tick)
   local rows = frozen or history
   local role = f.slot > 0 and "CLIENT P" .. (f.slot + 1) or f.mode
   local status = frozen and "PAUSED" or "LIVE"
@@ -88,7 +93,9 @@ function game.on_draw(f, ui)
   end
 
   local hint = "Ping carries the host tick. Pong echoes it."
-  if f.mode == "HOST" then hint = "Join with   make run DEMO=messages" end
+  if f.slot == 0 then
+    hint = f.mode == "SOLO" and "P  Ping local host" or "P  Ping    Join with make run DEMO=messages"
+  end
   ui.text(16, h-38, hint, white)
   ui.text(16, h-19, frozen and "SPACE  Resume log" or "SPACE  Pause log", mint)
   ui.text(w-80, h-19, "ESC Exit", muted)

@@ -80,7 +80,7 @@ for seed in 0 18446744073709551615; do
     grep -q " INFO Game seed=$seed$" "$dir/seed.log"
     "$game" "$demo" --headless --seed 1 --ticks 18446744073709551615 --replay "$dir/seed.pfr" >"$dir/seed-replay.log"
     grep -q " INFO Game seed=$seed$" "$dir/seed-replay.log"
-    # The recorded seed must reach the callback before worker startup. A game
+    # The recorded seed must reach the callback before terrain generation. A game
     # with different physical masks must reject the recording at the header.
     if "$game" "$dir/custom" --headless --replay "$dir/seed.pfr" >"$dir/wrong-mask.log"; then
         exit 1

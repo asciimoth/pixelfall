@@ -738,7 +738,7 @@ static void chat(void) {
             assert(messages_push(&batch, (MessageEvent){topic, {separator, sizeof separator}}));
             assert(messages_push(&batch, (MessageEvent){topic, {valid, sizeof valid}}));
             assert(messages_append(&s->script_state->incoming[1],
-                                   (MessageSpan){batch.data, batch.size}, MESSAGE_BINARY));
+                                   (MessageSpan){batch.data, batch.size}));
             assert(session_record(s, file) && !game_play_pending(&game));
             assert(session_record(s, file)); // A quiet tick must not repeat the join notice.
             session_depart(s, 1);
@@ -746,7 +746,7 @@ static void chat(void) {
             // A different peer can inherit the same slot and see the old transcript.
             assert(session_input(s, 1, (Input){.radius = 1}));
             assert(messages_append(&s->script_state->incoming[1],
-                                   (MessageSpan){batch.data, batch.size}, MESSAGE_BINARY));
+                                   (MessageSpan){batch.data, batch.size}));
             assert(session_record(s, file));
             assert(session_finish(file));
             rewind(file);
@@ -779,6 +779,26 @@ static void chat(void) {
     }
     fclose(file);
     free(s);
+}
+
+// The debug font advances eight pixels per character. Check every line at
+// the narrowest viewport and on both sides of the compact layout.
+static void demo_labels(const char *path) {
+    Game game = {0};
+    assert(game_load(path, GAME_HOST, &game) && game_start_world(&game, 713));
+    run(&game,
+        "local function noop() end\n"
+        "for _, w in ipairs{384, 425, 479, 480, 540, 640, 896} do\n"
+        "  local ends = {}\n"
+        "  local ui = {rect=noop, line=noop, text=function(x,y,s)\n"
+        "    assert(x >= (ends[y] or 0) and x + #s*8 <= w, s)\n"
+        "    ends[y] = x + #s*8\n"
+        "  end}\n"
+        "  game.on_draw({width=w, height=384, top=22, bottom=20, y=-1, slot=0,\n"
+        "    mode='HOST', tick=1, players={{world_x=-2147483648, world_y=-2147483648}}}, ui)\n"
+        "  assert(next(ends))\n"
+        "end");
+    game_close(&game);
 }
 
 static void circles(void) {
@@ -867,6 +887,8 @@ int main(void) {
     text_events(GAME_CLIENT);
     field();
     chat();
+    demo_labels("demos/depths");
+    demo_labels("demos/messages");
     circles();
     demo_controls();
     grove_controls();

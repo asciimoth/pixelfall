@@ -105,7 +105,7 @@ static inline bool sim_is_liquid(uint8_t c) {
 
 typedef uint8_t Grid[TILES][TILE * TILE];
 
-typedef struct MapWorker MapWorker;
+typedef struct MapLoader MapLoader;
 typedef struct MapChunk MapChunk;
 typedef struct MapProps MapProps;
 
@@ -220,7 +220,7 @@ struct World {
     Player players[PLAYERS];
     unsigned placed; // Activate newly placed characters even without a control sample.
     GameSeeds seeds;
-    // Optional game catalog. Bind before starting the worker.
+    // Optional game catalog. Bind before starting the loader.
     // Borrow through sim_close. Only the simulation thread reads the catalog.
     const TextureCatalog *textures;
     uint64_t tick, digest;
@@ -243,8 +243,7 @@ struct World {
     TileSet redraw; // Material or wall changes accumulated until the next view publication.
     ScratchBlocks visits;
     uint8_t visited[CELLS];
-    MapWorker *map;    // Owned by the primary grid. Additional grids receive routed chunks.
-    uint64_t map_tick; // Last completion consumed, including empty batches.
+    MapLoader *map; // Owned by the primary grid. Additional grids receive routed chunks.
     MapProps *pending_props[TILES]; // Owned by the anchor tile until the footprint arrives.
     MapChunk *incoming[TILES];      // Owned until installation or shutdown.
     ArtGrid wall; // Texture references or inline ink on solid terrain. Zero for plain cells.
@@ -334,7 +333,7 @@ void sim_despawn(World *w, int slot);
 // Load a guarded starting area from the separate room map, or the full terrain
 // without map props (RESIDENT) for isolated grid experiments.
 // Enable state hashing for recordings, checkpoints and verification.
-// False if the map worker cannot start. Release resources with sim_close before reuse.
+// False if the map loader cannot start. Release resources with sim_close before reuse.
 bool sim_init_assets(World *world, uint64_t seed, LoadMode mode, bool hash_state,
                      const TextureCatalog *textures);
 bool sim_init_room(World *world, uint64_t seed, LoadMode mode, bool hash_state);
@@ -345,7 +344,7 @@ bool sim_init_station(World *world, uint64_t seed, const TextureCatalog *texture
 // Use fresh storage or call sim_close first. Initialize cells and players (zero for absent
 // slots). Clears wall textures and rebuilds caches. False for unknown material bytes.
 bool sim_restore(World *world, uint64_t seed, uint64_t tick);
-// Restore with saved player activity and load ages. False on invalid data or worker failure.
+// Restore with saved player activity and load ages. False on invalid data or loader failure.
 bool sim_resume_assets(World *world, uint64_t seed, uint64_t tick, Activity activity,
                        const TextureCatalog *textures);
 bool sim_resume(World *world, uint64_t seed, uint64_t tick, Activity activity);

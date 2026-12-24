@@ -2,5 +2,5 @@ game.name = "Terraces"
 game.seed = 42
 
 function game.on_world()
-  game.map_generator("terrain")
+  game.map_generator {{kind="landscape", surface=576, amplitude=36, scale=80}}
 end

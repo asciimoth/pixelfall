@@ -13,7 +13,7 @@
 static const char *const materials[] = {"air", "rock", "wood",  "sand",  "water", "blood",
                                         "oil", "fuse", "ember", "smoke", "fire",  NULL};
 
-static const char *cell_name(uint8_t cell) {
+const char *game_play_cell_name(uint8_t cell) {
     return materials[cell >= FIRE ? SMOKE + 1 : cell >= SMOKE ? SMOKE : cell];
 }
 
@@ -427,7 +427,7 @@ static int terrain(lua_State *L, bool single) {
     }
     if (single) {
         uint8_t v = cells ? cells[sim_index(x - o.x, y - o.y)] : uniform;
-        lua_pushstring(L, cell_name(v));
+        lua_pushstring(L, game_play_cell_name(v));
         lua_pushinteger(L, v);
         return 2;
     }
@@ -468,7 +468,7 @@ static int cell(lua_State *L) {
 }
 
 static int material_name(lua_State *L) {
-    lua_pushstring(L, cell_name(game_play_integer(L, 1, 0, NEW_FIRE)));
+    lua_pushstring(L, game_play_cell_name(game_play_integer(L, 1, 0, NEW_FIRE)));
     return 1;
 }
 
@@ -487,11 +487,11 @@ static void add_piece(void *context, Origin o, const PieceInfo *p) {
     number(L, "damage_group", p->damage_group);
     number(L, "fuse", p->fuse);
     flag(L, "enabled", p->enabled);
-    lua_pushstring(L, cell_name(p->material));
+    lua_pushstring(L, game_play_cell_name(p->material));
     lua_setfield(L, -2, "material");
     number(L, "pixels", p->pixels);
     number(L, "volume", p->volume);
-    lua_pushstring(L, cell_name(p->liquid));
+    lua_pushstring(L, game_play_cell_name(p->liquid));
     lua_setfield(L, -2, "liquid");
     flag(L, "background", p->background);
     flag(L, "anchored", p->anchored);

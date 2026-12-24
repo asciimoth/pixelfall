@@ -1,7 +1,7 @@
 #include "checkpoint.h"
 #include "demo.h"
 #include "map.h"
-#include "map_worker.h"
+#include "map_loader.h"
 #include "stream_check.h"
 
 #include <assert.h>

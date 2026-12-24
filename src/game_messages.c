@@ -19,14 +19,7 @@ MessageEvent game_messages_event(lua_State *L, int index, size_t capacity,
     if (capacity < MESSAGE_HEADER + event.topic.size)
         luaL_error(L, "message too large");
     size_t available = capacity - MESSAGE_HEADER - event.topic.size;
-    if (scratch)
-        event.payload = game_data_encode_into(L, index + 1, available, scratch);
-    else {
-        luaL_checktype(L, index + 1, LUA_TSTRING);
-        event.payload.data = (const uint8_t *)lua_tolstring(L, index + 1, &event.payload.size);
-        if (event.payload.size > available)
-            luaL_error(L, "message too large");
-    }
+    event.payload = game_data_encode_into(L, index + 1, available, scratch);
     return event;
 }
 
@@ -35,18 +28,6 @@ static MessageEvent next_event(lua_State *L, MessageSpan *input) {
     if (!messages_next(input, &event))
         luaL_error(L, "invalid message batch");
     return event;
-}
-
-void game_messages_deliver_map(lua_State *L, int ref, MessageSpan input) {
-    if (ref == LUA_REFNIL)
-        return;
-    while (input.size) {
-        MessageEvent event = next_event(L, &input);
-        lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
-        lua_pushlstring(L, (const char *)event.topic.data, event.topic.size);
-        lua_pushlstring(L, (const char *)event.payload.data, event.payload.size);
-        lua_call(L, 2, 0);
-    }
 }
 
 void game_messages_deliver(lua_State *L, int fallback, int handlers, int slot, MessageSpan input) {

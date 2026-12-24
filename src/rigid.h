@@ -224,6 +224,12 @@ size_t rigid_checkpoint_size(const World *w);
 bool rigid_encode(const World *w, uint8_t *data, size_t size);
 bool rigid_decode(World *w, const uint8_t *data, size_t size);
 
+// Pending map props have no solver bodies. Return bytes used, or zero on error.
+// Pass NULL output to measure. Decode into a fresh staging world, with the shared
+// texture ID remap (NULL for the same catalog). Call sim_close even after failure.
+size_t rigid_encode_pending(const World *w, uint8_t *out, size_t capacity);
+size_t rigid_decode_pending(World *w, const uint8_t *data, size_t size, const TextureId *remap);
+
 // Trusted local tick boundary with state hashing enabled. Restore into the same live solver.
 // Caller owns the returned image and releases it with free. On failure stop.
 typedef struct RigidSave RigidSave;
@@ -258,7 +264,7 @@ void rigid_discard_transients(RigidStore *store);
 void rigid_destroy_frozen(RigidStore *store, uint64_t instance);
 void rigid_discard(RigidStore *store);
 
-// Mark shared images referenced by live pieces for a checkpoint manifest.
+// Mark shared images referenced by live and pending pieces for a checkpoint manifest.
 void rigid_collect_textures(const World *w, TextureSet *used);
 
 #endif

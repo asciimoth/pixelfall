@@ -13,10 +13,10 @@ function game.on_world(seed)
   for i = 1, 4 do
     gaps[i] = {x=120 * i + game.random_int(seed, i, 30), width=18 + 3 * i}
   end
-  game.map_generator("roofs", {
-    config={lanes=lanes, gaps=gaps},
-    groups={{x=0, y=320, columns=10, rows=6}},
-  })
+  local roofs = require("roofs")({lanes=lanes, gaps=gaps})
+  game.map_generator({
+    {kind="lua", x=0, y=320, width=640, height=384, generate=roofs},
+  }, {{x=0, y=320, columns=10, rows=6}})
 
   function game.on_player_join(slot)
     game.topic["route." .. slot] = {deliveries=0, falls=0}

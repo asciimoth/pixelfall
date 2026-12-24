@@ -2,6 +2,7 @@
 #include "demo.h"
 #include "checkpoint.h"
 #include "player.h"
+#include "map_loader.h"
 #include "rigid.h"
 #include "texture.h"
 
@@ -716,9 +717,69 @@ static void breaking_beam(Session *host, Session *peer) {
     session_close(host);
 }
 
+// A checkpoint owns pending props, even with no generator and a new
+// catalog that assigns a different ID to a shared image. Include private art,
+// a liquid payload and a malformed pending record.
+static void pending_props(World *w) {
+    TextureCatalog *first = texture_create(), *second = texture_create();
+    uint8_t ink = 'J';
+    assert(first && second && texture_register(first, 7, "jar", 1, 1, &ink, 1));
+    assert(texture_register(second, 9, "jar", 1, 1, &ink, 1));
+    texture_set_layout(first, &(WorldLayout){.initial = {0, 0, TILE, TILE}});
+    assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, true, first) && rigid_open(w));
+    Texture *art = texture_image(1, 1, &ink, 1);
+    assert(art);
+    PropDef jar = {.width = 8, .height = 8, .volume = 8, .liquid = WATER};
+    for (int i = 0; i < 2; ++i) {
+        MapProp prop = {0};
+        jar.image = i ? art : texture_get(first, 7);
+        prop.piece = rigid_make_prop(&jar, 63, 12 + 20 * i, 0, &prop.bounds);
+        assert(map_append_prop(&w->pending_props[0], prop));
+    }
+    texture_release(art);
+    assert(sim_step(w, &(Frame){.tick = 1}, false));
+    assert(w->pending_props[0] && w->pending_props[0]->count == 2);
+    size_t size;
+    uint8_t *data = checkpoint_encode(w, SIZE_MAX, &size);
+    assert(data);
+    World *restored = checkpoint_decode(data, size, ROOM_SEED, 1, true, second);
+    free(data);
+    assert(restored && restored->pending_props[0] && restored->pending_props[0]->count == 2);
+    RigidSave *save = rigid_save(w);
+    assert(save && rigid_restore(w, save));
+    free(save);
+    size_t n = rigid_encode_pending(w, NULL, SIZE_MAX);
+    uint8_t *encoded = malloc(n);
+    assert(n && encoded && !rigid_encode_pending(w, encoded, n - 1));
+    assert(rigid_encode_pending(w, encoded, n) == n);
+    assert(map_request_chunk(&w, 1, (Origin){TILE, 0}));
+    assert(map_request_chunk(&restored, 1, (Origin){TILE, 0}));
+    for (int i = 1; i <= LOAD_TICKS; ++i) {
+        Frame frame = {.tick = 1 + i};
+        assert(sim_step(w, &frame, false) && sim_step(restored, &frame, false));
+        assert(w->digest == restored->digest);
+    }
+    PieceInfo piece;
+    assert(rigid_piece(restored, 0, &piece) && piece.texture == 9 && piece.volume == 8);
+    assert(rigid_piece(restored, 1, &piece) && !piece.texture && piece.volume == 8);
+    assert(!rigid_decode_pending(restored, encoded, n - 1, NULL));
+    // Corrupt the second jar's stored capacity. The first jar must remain
+    // owned by the staging world even when decoding the second fails.
+    encoded[n - 1] ^= 1;
+    assert(!rigid_decode_pending(restored, encoded, n, NULL));
+    assert(restored->pending_props[0] && restored->pending_props[0]->count == 1);
+    free(encoded);
+    sim_close(restored);
+    free(restored);
+    sim_close(w);
+    texture_destroy(first);
+    texture_destroy(second);
+}
+
 int main(void) {
     Session *host = malloc(sizeof *host), *peer = malloc(sizeof *peer);
     assert(host && peer);
+    pending_props(&host->world);
     join_boundaries(host, peer);
     solver_requirement(host, peer);
     dense_paint(host, peer);

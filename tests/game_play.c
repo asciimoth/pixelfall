@@ -255,6 +255,121 @@ static void close_game(Game *game, Session *s) {
     free(s);
 }
 
+// Map callbacks share state with gameplay even when no on_tick handler exists.
+// One extra read exercises the settings cache, cleared on both exit paths.
+static void map_state(void) {
+    Game game = {0};
+    const char *init =
+        "local function start()\n"
+        " assert(game.state=='' and game.state=='' and game.topic.count==nil)\n"
+        " game.state='start'; game.topic.count=1\n"
+        "end\n"
+        "local function extend()\n"
+        " assert(game.state=='tick' and game.state=='tick' and game.topic.count==2)\n"
+        " game.state='map'; game.topic.count=3\n"
+        " if fail then error('map rollback') end\n"
+        "end\n"
+        "game.map_generator {\n"
+        " {kind='lua',x=0,y=0,width=64,height=64,generate=start},\n"
+        " {kind='lua',x=960,y=64,width=64,height=64,generate=extend},\n"
+        "}\n";
+    assert(game_load("tests/assets", GAME_HOST, &game));
+    check(&game, init);
+    Session *s = open_game(&game, false, true);
+    assert(s->script_state && session_seal(s));
+    assert(s->script_state->size == 5 && !memcmp(s->script_state->bytes, "start", 5));
+    assert(s->script_state->replica.count == 1);
+    check(&game, "assert(not pcall(function() return game.state end))");
+    close_game(&game, s);
+    for (int fail = 0; fail < 2; ++fail) {
+        assert(game_load("tests/assets", GAME_HOST, &game));
+        check(&game, init);
+        if (fail)
+            check(&game, "fail=true");
+        check(&game, "function game.on_tick(t)\n"
+                     " if t=='1' then\n"
+                     "  assert(game.state=='start' and game.topic.count==1)\n"
+                     "  assert(game.chunk_request(960,64))\n"
+                     " elseif t=='2' then game.state='tick'; game.topic.count=2\n"
+                     " elseif t=='3' then assert(game.state=='map' and game.topic.count==3) end\n"
+                     "end");
+        s = open_game(&game, false, true);
+        assert(session_seal(s));
+        uint64_t before = replica_digest(&s->script_state->replica);
+        assert(session_seal(s) == !fail);
+        check(&game, "assert(not pcall(function() return game.state end))");
+        if (fail) {
+            assert(s->script_state->size == 5 && !memcmp(s->script_state->bytes, "start", 5));
+            assert(replica_digest(&s->script_state->replica) == before);
+        } else {
+            assert(session_seal(s));
+        }
+        close_game(&game, s);
+    }
+}
+
+// A remote chunk is readable before a player visits it. Replay must notice
+// different material or pending props on the delivery tick, even with no player.
+static void sleeping_map_digest(void) {
+    uint64_t pending = 0, delivered[3];
+    for (int i = 0; i < 3; ++i) {
+        Game game = {0};
+        assert(game_load("tests/assets", GAME_HOST, &game));
+        lua_pushinteger(game.lua, i);
+        lua_setglobal(game.lua, "variant");
+        check(&game, "local box=game.prop{width=2,height=2}\n"
+                     "game.map_generator {{kind='lua', x=6400, width=1, generate=function(c)\n"
+                     "  c:fill(variant==1 and 'wood' or 'rock',0,0,1,1)\n"
+                     "  if variant==2 then c:spawn(box,20,20) end\n"
+                     "end}}\n"
+                     "function game.on_start() assert(game.chunk_request(6400,0)) end");
+        Session *s = open_game(&game, true, true);
+        assert(session_seal(s));
+        if (i)
+            assert(s->world.digest == pending);
+        pending = s->world.digest;
+        assert(session_seal(s));
+        delivered[i] = s->world.digest;
+        close_game(&game, s);
+    }
+    assert(delivered[0] != delivered[1] && delivered[0] != delivered[2]);
+}
+
+// Under ROOM_SEED the east tile takes 198 ticks and the west tile 197.
+// Both arrive together. A checkpoint must preserve the older request's
+// priority even though the younger one has a lower row-major index.
+static void map_deadlines(void) {
+    Game games[2] = {0};
+    Session *rooms[2];
+    for (int i = 0; i < 2; ++i) {
+        Game *game = &games[i];
+        assert(game_load("tests/assets", GAME_HOST, game));
+        check(game, "game.map_generator {{kind='lua', x=896, y=0, height=1,\n"
+                    "  generate=function(c,x) game.state=game.state..x..',' end}}\n"
+                    "function game.on_tick(t)\n"
+                    "  if t=='1' then assert(game.chunk_request(2816,0)) end\n"
+                    "  if t=='2' then assert(game.chunk_request(896,0)) end\n"
+                    "end");
+        assert(game_start_world(game, ROOM_SEED));
+        rooms[i] = calloc(1, sizeof *rooms[i]);
+        assert(rooms[i] &&
+               session_init_assets(rooms[i], ROOM_SEED, true, SLOW_CHUNKS, true, game->textures));
+        game_play_attach(game, rooms[i]);
+    }
+    for (int i = 0; i < 197; ++i)
+        assert(session_seal(rooms[0]));
+    size_t size;
+    uint8_t *bytes = session_checkpoint(rooms[0], &size);
+    assert(bytes && session_join(rooms[1], bytes, size));
+    free(bytes);
+    for (int i = 0; i < 2; ++i) {
+        const ScriptState *state = rooms[i]->script_state;
+        assert(!state->size && session_seal(rooms[i]));
+        assert(state->size == 9 && !memcmp(state->bytes, "2816,896,", 9));
+        close_game(&games[i], rooms[i]);
+    }
+}
+
 // The farm stays in a separate solver when the player travels. A second,
 // initially cold zone loads without a character and survives the last despawn.
 static void zone_travel(void) {
@@ -745,6 +860,9 @@ static void timers(void) {
 }
 
 int main(void) {
+    map_state();
+    sleeping_map_digest();
+    map_deadlines();
     large_zone();
     distant_zones();
     zone_travel();

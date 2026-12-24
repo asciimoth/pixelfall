@@ -106,7 +106,7 @@ experiment with its scripts and assets. For a new game, start with
   character. Click inside a tank to set its target depth. The numbers below each
   tank show measured and requested depth in cells. The host uses
   [work slices](LUA.md#low-priority-work) to check one tank per tick and counts
-  water in both chunks of the [tank](demos/reservoirs/tanks.lua).
+  water in both chunks of the tank.
 - [spillway](demos/spillway/init.lua) lets you drill holes in water and oil
   tanks. Click above a gold strip to pierce it. Drill at different positions to
   speed up the flow. A [damage handler](LUA.md#damage-events) protects the
@@ -160,7 +160,16 @@ experiment with its scripts and assets. For a new game, start with
   to apply it.
 - [timers](demos/timers/init.lua) drops sand on a repeating timer. A second
   timer stops the stream after five seconds.
-- [terrain](demos/terrain/terrain.lua) generates cliffs from a seed. Try
+- [depths](demos/depths/init.lua) layers seeded hills, caves, dungeons and
+  buildings with water reservoirs, loose sand and
+  [biome props](demos/depths/props.lua). Break the rock under the pond west of
+  Pinebridge to drain it. Fly down through the bridge to the Mint. Follow its
+  lowest gallery west to the reef or east to the foundry. Run
+  `make run DEMO=depths ARGS="--solo"`. Press **1–4** to jump between
+  Pinebridge, the Mint, Glass Reef and Red Foundry. Fly with **WASD**, hold the
+  left mouse button to dig or the right button to pour water. Add `--demo` for a
+  tour.
+- [terrain](demos/terrain/init.lua) generates rolling hills from a seed. Try
   `make run DEMO=terrain ARGS="--solo --seed 7"` to change their heights.
 - [survey](demos/survey/init.lua) samples underground
   [oil and water layers](demos/survey/strata.lua). Click a site to load four
@@ -192,10 +201,11 @@ experiment with its scripts and assets. For a new game, start with
   [script state](LUA.md#script-state) and publishes the clues on one topic. Try
   `--demo` to see how two corners pinpoint the beacon.
 - [messages](demos/messages/init.lua) shows requests and replies in a
-  [live log](demos/messages/monitor.lua). The host pings its map worker every
-  two seconds. Run `make run DEMO=messages` again to see a client greet the
-  host, get a private reply and respond to broadcasts. Press **Space** to pause
-  or resume the display while messages keep flowing.
+  [live log](demos/messages/monitor.lua). Press **P** in the host window for a
+  local ping. The host pings connected clients every two seconds. Run
+  `make run DEMO=messages` again to see a client greet the host, get a private
+  reply and respond to broadcasts. Press **Space** to pause or resume the
+  display while messages keep flowing.
 
 Close the window to exit any demo. Use the same demo in each window of a shared
 session. Pass `ARGS="--solo"` to try a different game while a host is running.
@@ -206,7 +216,7 @@ The `--demo` flag requests automatic controls in games that implement them.
 Each launch runs the game's `init.lua` once with LuaJIT. Only run games you
 trust. Scripts have access to the LuaJIT standard libraries. Pixelfall also
 [bundles UTF-8, LPeg, table and buffer helpers](LUA.md#bundled-lua-libraries)
-for game scripts and map workers.
+for game scripts.
 
 Set the required game name in `init.lua`. Multiplayer requires the same name on
 the host and client. The window title defaults to the game name. Scripts can
@@ -231,12 +241,13 @@ images and props during play.
 
 The default game defines [props and projectiles](demos/default/props.lua),
 [toolbar positions and size variants](demos/default/tools.lua), and
-[the map](demos/default/map/terrain.lua) in Lua. The main thread compiles the
-definitions at startup and passes the
-[world layout](demos/default/map/layout.lua) to the
-[generator module](LUA.md#map-generation). The map worker loads that module in a
-private Lua state and sends complete terrain, paint and prop batches to the
-simulation. A game without a generator starts with empty terrain.
+[the map](demos/default/map/terrain.lua) in Lua. The host compiles
+[map layers](LUA.md#map-generation) into C operations on the main thread. Games
+can start with one PNG by calling `game.map_generator("map.png")` in
+`game.on_world`. Omit the call for empty terrain.
+[Depths](demos/depths/world.lua) combines procedural layers with images drawn in
+Lua and a single scripted landmark. Map callbacks share the host's modules and
+state. Replacing the plan during play affects only future generation.
 
 Each game owns its [controls and drawing](LUA.md#local-controls-and-drawing).
 The demo handles
@@ -252,14 +263,13 @@ control players and respond to lobby changes. Hosts can
 [request terrain](LUA.md#requesting-chunks) before anyone enters the world,
 check for obstacles and
 [place, move or remove characters](LUA.md#placing-and-removing-characters). They
-can also exchange [messages with the generator](LUA.md#map-worker-messages),
-schedule [tick timers](LUA.md#tick-timers), place and cut materials and props,
-and apply forces to props. Joining clients can inspect confirmed views, submit
-local inputs and
+can also schedule [tick timers](LUA.md#tick-timers), place and cut materials and
+props, and apply forces to props. Joining clients can inspect confirmed views,
+submit local inputs and
 [exchange events with the host](LUA.md#client-and-host-messages). Use
 [public topics](LUA.md#public-state) for values that late joiners need. Both
 peer messages and public topics carry Lua values in Pixelfall's compact binary
-format. Scripts on the host, client and map worker can also
+format. Scripts on the host and client can also
 [encode and decode data](LUA.md#data-serialization) in this format or use JSON
 to exchange data with other applications.
 
@@ -369,14 +379,14 @@ still see and edit across the boundary, including painting and grabbing props.
 Water and moving props stop at the boundary until the grids reunite. A new prop
 must fit entirely on one side.
 
-A background map worker loads 64 × 64 chunks ahead of players. Play continues
-while it prepares terrain. A single request can bring in an entire structure.
-Look for a large wooden boat in the left catch basin below spawn, another boat
-under the bridge and a fir on the bridge. A pyramid of 15 barrels sits on a
-wooden shelf just east of the quarry house. Cut through the shelf to drop them
-onto the path. There's also a barrel by the cistern, a box on the marsh walkway
-and a fir on the eastern island. Props appear as their chunks load. Your changes
-persist when you leave and return.
+The host generates 64 × 64 chunks ahead of players on scheduled ticks. A single
+request can bring in an entire structure. Look for a large wooden boat in the
+left catch basin below spawn, another boat under the bridge and a fir on the
+bridge. A pyramid of 15 barrels sits on a wooden shelf just east of the quarry
+house. Cut through the shelf to drop them onto the path. There's also a barrel
+by the cistern, a box on the marsh walkway and a fir on the eastern island.
+Props appear as their chunks load. Your changes persist when you leave and
+return.
 
 Start with `make run ARGS="--slow-chunks"`, then run `make run` in another
 terminal to see late arrivals as the second player. The first window sets the
@@ -784,6 +794,9 @@ For a quick refactoring check, run `make build/test-regression` and
 a fresh draw from a full simulation scan. It checks all 32 ticks against fixed
 world digests in `tests/regression.c`. Investigate the first differing tick and
 field before updating those values for an intentional rules change.
+
+Run `make bench-map` to measure generation of cold batches in the default and
+Depths demos. It excludes grid installation and simulation.
 
 Run `make coverage` for GCC line and branch coverage of the CPU modules and
 camera motion. It runs the unit suite with separate binaries, resets counters on

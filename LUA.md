@@ -74,9 +74,8 @@ optional setting or assign `nil` to use its default.
 - `game.debug` is a read-only boolean. It is `true` when this process starts
   with `--debug` and `false` by default. Read it in `init.lua`, its modules and
   callbacks on hosts and clients. Assignments raise a Lua error. The flag is
-  local to each process and is unavailable in map generator workers. If it
-  affects simulation behavior, use the same flag setting to record and replay
-  the session.
+  local to each process. If it affects simulation behavior, use the same flag
+  setting to record and replay the session.
 - `game.debug_render` toggles the local
   [collision and chunk overlay](README.md#lua-console). Read or assign this
   boolean in startup scripts, callbacks or the Lua console on hosts and clients.
@@ -86,13 +85,12 @@ optional setting or assign `nil` to use its default.
   and contact normals. Joining clients show their movement prediction field.
   Changes made after the viewer selects a snapshot apply to the next frame.
   Headless games and windows with `game.render_world = false` skip the overlay.
-  The setting is local and unavailable to map workers.
 - `game.frame_metrics` adds diagnostics to the local [displayed frame][frame]
   independently of `game.frame_details` and `game.debug_render`. It defaults to
   `false`. Hosts and clients can set it in startup scripts, callbacks or the
   console. Set it to `true` while displaying a metrics panel and `false` or
   `nil` to stop. Other values raise an error without changing it. Changes apply
-  to newly created frames. Map workers have no window or metrics.
+  to newly created frames.
 
 The following boolean settings control each local window. Set them by the end of
 `game.on_world` on hosts or `game.on_role` on clients. Late assignments and
@@ -133,8 +131,7 @@ Pixelfall logs the error.
 | [`game.on_start()`](#gameplay-callbacks)    | Host and client at start       |
 | `game.on_player_join(slot)`                 | Host and client                |
 | `game.on_player_leave(slot)`                | Host and client                |
-| [`game.on_map_message`][map-events]         | Host after map completion      |
-| [`game.on_main_message`][map-events]        | Map worker before generation   |
+| [Map layer callbacks](#scripted-landmarks)  | Host when generating terrain   |
 | [`game.on_message` handlers][net-events]    | Host or client on delivery     |
 | [`game.on_client_message`][net-events]      | Host at the next tick          |
 | [`game.on_host_message`][net-events]        | Client on confirmed views      |
@@ -798,8 +795,8 @@ input setting and area when closed.
 `print(...)` writes one entry to the local console, even while closed, starting
 in `init.lua`. It calls `tostring` for each argument, separates values with tabs
 and returns no values. Conversion errors propagate to the caller. A call with no
-arguments writes a blank line. Headless games and map workers retain Lua's
-standard output. The engine log level has no effect on `print`.
+arguments writes a blank line. Headless games retain Lua's standard output. The
+engine log level has no effect on `print`.
 
 The first `print` or **F8** allocates console storage. Closing the console
 releases its text layouts and textures. Already submitted commands still run.
@@ -832,9 +829,9 @@ time. Running out of Lua stack space or memory raises a Lua error.
 
 ## Bundled Lua libraries
 
-Pixelfall loads these libraries before running game code on hosts, clients and
-map workers, including headless games and replays. Each Lua state has its own
-module cache. The bundled names take precedence over game files.
+Pixelfall loads these libraries before running game code on hosts and clients,
+including headless games and replays. Each Lua state has its own module cache.
+The bundled names take precedence over game files.
 
 Use `utf8`, `lpeg`, `table.new` and `table.clear` directly or load them with
 `require`. Use `local buffer = require("string.buffer")` for byte buffers. If
@@ -953,8 +950,8 @@ assert(#clusters == 2)
 ## Text templates
 
 `game.template(text, values)` returns a string with each `{name}` replaced by
-the matching field in the `values` table. It runs locally on hosts, clients and
-map workers, including during startup and headless play.
+the matching field in the `values` table. It runs locally on hosts and clients,
+including during startup and headless play.
 
 ```lua
 local player = {name = "Zoë", score = 12}
@@ -978,9 +975,8 @@ field values raise Lua errors.
 
 ## Data serialization
 
-These helpers run locally on the host, client and map worker, including during
-startup. Use them for [map worker messages](#map-worker-messages) and
-[private script state](#script-state).
+These helpers run locally on the host and client, including during startup. Use
+them for [private script state](#script-state).
 [Peer messages](#client-and-host-messages) and [public topics](#public-state)
 encode and decode Lua values automatically using the binary format below. Each
 API applies its own byte limit.
@@ -1054,6 +1050,9 @@ index always gives the same result, regardless of call order.
 - `game.seed_word(seed, index)` returns the full 64-bit draw as a decimal
   string. Pass it to another helper or assign it to `game.seed` without losing
   precision.
+- `game.seed_mod(seed, divisor [, shift])` returns the seed shifted right by
+  `shift` bits (0–63, default zero) modulo the positive integer `divisor` below
+  2^53. It preserves all seed bits before shifting.
 - `game.seed_xy(seed, x, y)` returns a decimal seed for two signed 32-bit
   integer coordinates. The draw index packs `y` in the high 32 bits and `x` in
   the low 32 bits.
@@ -1155,12 +1154,12 @@ local. Export indexed bytes to make immutable world assets. See
 reflection and [Magic Circles](demos/circles/seal.lua) for animated arcs with
 separate glow layers.
 
-Both roles and the map worker can create and edit canvases, including at startup
-and headlessly. The worker has no file loader. Shaped text and `ui.image`
-require the local window as described below. Lua releases canvases when unused.
-Allow four bytes per pixel, plus scratch space for filters, flood fill and byte
-conversions. Invalid types, ranges, data or allocation failures raise Lua
-errors. Edits return nothing. Methods use colon syntax.
+Both roles can create and edit canvases, including at startup and headlessly.
+Shaped text and `ui.image` require the local window as described below. Lua
+releases canvases when unused. Allow four bytes per pixel, plus scratch space
+for filters, flood fill and byte conversions. Invalid types, ranges, data or
+allocation failures raise Lua errors. Edits return nothing. Methods use colon
+syntax.
 
 ### Creating and exporting
 
@@ -1306,7 +1305,7 @@ end
 The host can create immutable images and prop definitions throughout play. See
 [the Grove game](demos/grove/init.lua) for a working example. The
 [default demo](demos/default/init.lua) uses these same handles for shared PNG
-files, generated images, placements and map exports.
+files, generated images, placements and map layers.
 
 ### Managing texture lifetimes
 
@@ -1336,8 +1335,8 @@ namespace separate from the shared texture catalog. Names are unique,
 case-sensitive, nonempty strings without NUL. Omit a name for an anonymous
 asset. A name owns a reference until unpublished. A slot becomes reusable when
 its name and last handle are gone. Definitions, queued commands, placements and
-worker exports keep their own copies or references. Releasing a handle leaves
-placed props intact.
+map layers keep their own copies or references. Releasing a handle leaves placed
+props intact.
 
 Set the optional boolean `shared` to true to also register a named image in the
 [presentation catalog](#texture-catalog) at startup. Shared names must fit the
@@ -1448,8 +1447,8 @@ values and late changes raise Lua errors.
   NUL. The field is initially `nil`. Change it when changing callback behavior,
   map generation or the format of persistent script data. The recording and
   checkpoint rules include this revision, the callback set, world layout,
-  placement physics, projectile definitions, generator module name,
-  configuration, map groups and exported assets.
+  placement physics, projectile definitions, the initial map layers, their
+  source pixels and map groups.
 
 ### Gameplay callbacks
 
@@ -1488,10 +1487,9 @@ The following callbacks run in order, including in headless processes.
    can be reused. Hosts compare membership at tick boundaries. Clients compare
    consecutive views, which may skip short connections. Losing sight of a
    character or receiving no movement samples leaves membership unchanged.
-1. The host delivers [map messages](#map-worker-messages), then
-   [input requests](#client-and-host-messages) in ascending sender slot order,
-   starting with local requests from slot zero. The client delivers host
-   messages. Each source preserves send order.
+1. The host delivers [input requests](#client-and-host-messages) in ascending
+   sender slot order, starting with local requests from slot zero. The client
+   delivers host messages. Each source preserves send order.
 1. On the host, `game.on_prop(instance, event, fragments)` delivers the previous
    tick's scripted prop events in simulation order. The event is `"fractured"`
    or `"exploded"`. The count gives the number of surviving fragments. The
@@ -1519,8 +1517,7 @@ identify both pieces even though only one keeps the instance ID.
 
 Run `make run DEMO=messages` in two terminals to see the
 [host and client](demos/messages/init.lua) exchange greetings, broadcasts and
-replies. With one window the host exchanges messages with its
-[map worker](demos/messages/worker.lua).
+replies. Press **P** to send a local request with one window.
 
 Send named events from live gameplay callbacks, including start, membership,
 messages and host timers. A topic is a string of 1 to 255 bytes without NUL.
@@ -1622,13 +1619,14 @@ strings of 1 to 255 bytes without NUL. You can save `local topics = game.topic`
 during setup and use `topics.hp` inside callbacks. Assigning to `game.topic`
 itself or iterating over it with `pairs` raises an error.
 
-- Read topics in live gameplay callbacks, host damage handlers, `on_event`,
-  `on_motion`, `on_sample`, `on_characters`, `on_preview` or `on_draw`. The
-  store starts empty. A missing topic returns `nil`. Input and drawing see the
-  latest committed state on the host and the latest confirmed view on a client.
-- Assign a [serializable value](#data-serialization) in host gameplay callbacks
-  and damage handlers. The engine copies the value immediately. Assign `nil` to
-  delete a topic or `game.null` to store a null.
+- Read topics in live gameplay callbacks, host damage and map handlers,
+  `on_event`, `on_motion`, `on_sample`, `on_characters`, `on_preview` or
+  `on_draw`. The store starts empty. A missing topic returns `nil`. Input and
+  drawing see the latest committed state on the host and the latest confirmed
+  view on a client.
+- Assign a [serializable value](#data-serialization) in host gameplay callbacks,
+  map callbacks and damage handlers. The engine copies the value immediately.
+  Assign `nil` to delete a topic or `game.null` to store a null.
 - Each read decodes an independent value. An assignment such as
   `game.topic.hp.A = 9` only edits a temporary copy. Read the table once, update
   the fields you need and assign the whole table back.
@@ -1717,58 +1715,6 @@ The [default damage module](demos/default/damage.lua) stores damage and respawn
 time in one topic per player. The HUD uses a separate `game.topic_reader` for
 each slot. The [chat demo](demos/chat/init.lua) uses a single reader for the
 shared transcript.
-
-### Map worker messages
-
-The host and its [map generator](#map-generation) have separate Lua states. Use
-a topic of 1 to 255 bytes without NUL and a raw byte string, which can be empty.
-Choose the encoding in the script. Each direction has an 8,192-byte buffer per
-host tick or worker batch, including all generated chunks in that batch. Count
-three header bytes per message plus the topic and payload.
-
-- In a host gameplay callback, `game.send_map(topic, bytes)` queues a message
-  for the persistent generator. It works even when no tiles are requested. A
-  missing generator or worker raises an error.
-- In the worker, assign `game.on_main_message(topic, bytes)` by the time the
-  module's factory returns. The worker captures this optional function once. An
-  invalid callback type fails startup. It runs before generation for the
-  associated batch.
-- In that handler or a chunk callback, the worker can call
-  `game.send_main(topic, bytes)`. The host receives
-  `game.on_map_message(topic, bytes)` in completion order. Messages from
-  generating the starting terrain arrive on the first tick. Regenerating loaded
-  terrain during checkpoint restore suppresses those events.
-
-Sends return nothing. Invalid arguments, calls outside the specified callbacks
-and exceeding a send budget raise Lua errors. Unhandled events are ignored.
-Uncaught worker errors fail the batch and stop the session. Outstanding batches
-queue in order until the worker and host process them. Shutdown discards
-outstanding work.
-
-A send at host tick N travels with map batch N+1. The host handles replies on
-the first tick after accepting that batch, at the earliest N+2. Live worlds can
-lag, and replay follows the recorded completion ticks. Keep generation
-reproducible from configuration and coordinates. A restored worker starts with a
-fresh Lua state.
-
-For example, register `game.map_generator("terrain")` on the host. Send
-`game.send_map("sample", "32")` from `game.on_start` and read the answer in
-`game.on_map_message`. In `terrain.lua` the worker can use its map seed without
-sharing a Lua table with the host.
-
-```lua
-return function(config, map_seed)
-    function game.on_main_message(topic, bytes)
-        if topic == "sample" then
-            local x = tonumber(bytes)
-            if x then game.send_main("sampled", game.seed_xy(map_seed, x, 0)) end
-        end
-    end
-    return function(chunk, x, y)
-        if x == 0 and y == 0 then game.send_main("origin", "") end
-    end
-end
-```
 
 ### Tick timers
 
@@ -1951,7 +1897,7 @@ callbacks still see the previous state, including for terrain and props.
 
 For example, try a seeded starting column for the host and search upward for
 space. Request the chunks at the four corners of the body and retry on a later
-tick if the map worker is still loading them.
+tick if they are still loading.
 
 ```lua
 function game.on_tick()
@@ -2063,14 +2009,19 @@ inputs and calls outside live callbacks raise errors.
 live gameplay callback. It targets the 64 × 64 chunk containing that cell.
 Invalid coordinates and calls outside live callbacks raise Lua errors.
 
-On the host it returns true for an available or pending chunk, or queues a
-request for the map worker and returns true. Requests use the normal load
-schedule. Only a new request counts toward the host world command limit.
-Repeating a request for the same chunk costs no extra commands. A bounded room
-returns false for coordinates outside the room. In a signed world a chunk can
-finish in sleeping storage. Its terrain can be read there, and generated props
-wait for a grid to own their footprint. Use `game.chunk(x, y)` in a later
-callback to check availability.
+On the host it returns true for an available or pending chunk, or queues a load
+and returns true. Requests use the normal load schedule. Only a new request
+counts toward the host world command limit. Repeating a request for the same
+chunk costs no extra commands. A bounded room returns false for coordinates
+outside the room. In a signed world a chunk can finish in sleeping storage. Its
+terrain can be read there, and generated props wait for a grid to own their
+footprint. Use `game.chunk(x, y)` in a later callback to check availability.
+
+For a new request in `game.on_tick` at tick 1, the host normally generates and
+installs the chunk during tick 2. The first `on_tick` that can read it is tick
+3\. With `--slow-chunks`, the delay is 180–240 ticks. For a
+[group](#scripted-landmarks), the earliest due request brings in all its
+members.
 
 On clients it returns true if the chunk is available in the confirmed live view
 and false otherwise. The network protocol streams chunks around the player's
@@ -2263,13 +2214,13 @@ grid cannot accept the particle, including an unavailable cell or full queue.
 
 ### Script state
 
-In host gameplay callbacks and damage handlers, read `game.state` for the
-current binary string, initially empty. Assign `game.state = bytes` to replace
-it or `game.state = ""` to clear it. The string must fit in Lua and its byte
-count must fit the unsigned 32-bit checkpoint field. Subsequent callbacks in the
-same tick can read the pending value. Invalid data, allocation failure and
-access outside these callbacks raise errors. The host commits the final state
-and replica once all grids complete the tick. An uncaught callback error
+In host gameplay callbacks, map callbacks and damage handlers, read `game.state`
+for the current binary string, initially empty. Assign `game.state = bytes` to
+replace it or `game.state = ""` to clear it. The string must fit in Lua and its
+byte count must fit the unsigned 32-bit checkpoint field. Subsequent callbacks
+in the same tick can read the pending value. Invalid data, allocation failure
+and access outside these callbacks raise errors. The host commits the final
+state and replica once all grids complete the tick. An uncaught callback error
 discards both pending values.
 
 Use this string for state that must survive an in-memory session checkpoint.
@@ -2279,147 +2230,238 @@ Use this string for state that must survive an in-memory session checkpoint.
 
 Checkpoints carry these bytes, the public replica, lobby membership, active
 zones, the zone and timer ID sequences and pending prop events. Restore resumes
-after startup. It discards the previous tick's outgoing events. Live timers,
-queued input requests and pending map messages prevent checkpoint capture and
-restore. Recreate private Lua objects from your own data as needed. The VM,
-arbitrary globals and Lua handles have process-local lifetimes. Recordings check
-the checkpointed script state, messages and live timer count on every tick.
+after startup. It discards the previous tick's outgoing events. Live timers and
+queued input requests prevent checkpoint capture and restore. Recreate private
+Lua objects from your own data as needed. The VM, arbitrary globals and Lua
+handles have process-local lifetimes. Recordings check the checkpointed script
+state, messages and live timer count on every tick.
 
 ## Map generation
 
-Register `game.map_generator(module [, options])` once on the host, through the
-end of `game.on_world`. The generator supplies the starting area and future
-chunks. Omitting registration gives an empty world. Clients receive the host's
-views and never run a generator.
-
-`module` is an ordinary Lua module name relative to the game root. Use nonempty
-dot-separated components without slashes or NUL. For example, `"map.terrain"`
-resolves to `map/terrain.lua` or `map/terrain/init.lua`, in that order. The
-worker loads regular Lua source files through the game root. Use files and
-directories without symbolic links.
-
-`options` is a plain table with three optional fields, each defaulting to an
-empty table.
-
-- `config` holds the values the host prepares once. Use booleans, finite numbers
-  or strings as keys and values. Strings can contain arbitrary bytes. Values can
-  also be nested plain tables. Nesting uses one Lua stack slot per level.
-  Registration copies the data and preserves repeated references within it. Each
-  worker starts with its own copy. Later edits stay local to that Lua state.
-  Cycles, metatables, functions and handles raise errors.
-- `assets` maps export names to live image or prop handles or shared texture
-  names. Export names are unique nonempty strings without NUL. Registration
-  retains the selected versions, even if the game releases its handles or reuses
-  the names.
-- `groups` is a dense array of disjoint rectangles. Group indices must fit a
-  signed 32-bit integer. Each entry gives `x` and `y` in world cells, both
-  multiples of 64, and positive `columns` and `rows` in tiles. Group dimensions
-  in cells and all world cell coordinates must fit signed 32-bit integers.
-  Requesting a member generates the whole group in one call. The first member
-  due completes every pending member. Existing edits survive duplicate arrivals.
-
-Registration returns no values. Wrong roles, repeated or late registration,
-malformed module names, unknown options and invalid field values raise Lua
-errors.
+The host generates terrain on the main thread. Clients receive the resulting
+world through their views. Omit the generator for empty terrain. For a fixed
+map, put a PNG beside `init.lua` and load it in one call.
 
 ```lua
-function game.on_world(seed)
-    local config = { moss_seed = game.seed_word(seed, 10), colors = "ggJ" }
-    local pixels = game.random_grid(config.moss_seed, 0, 0, 4, 1, config.colors)
-    local moss = game.image(pixels, 4, 1)
-    local slab = game.prop { image = moss, width = 8, height = 3 }
-    game.map_generator("terrain", {
-        config = config,
-        assets = { moss = moss, slab = slab },
-        groups = {{ x = -128, y = 640, columns = 2, rows = 1 }},
-    })
-    moss:release()
-    slab:release()
+game.name = "Grotto"
+
+function game.on_world()
+    game.map_generator("grotto.png")
 end
 ```
 
-Each worker calls `require("terrain")` in its own Lua state. The module returns
-a function that the worker calls once at startup with the configuration table,
-the decimal map seed and a boolean that is true for the station benchmark. This
-function returns the callback for each chunk or group. For example,
-`terrain.lua` can reuse the host's moss seed and palette.
+The top left pixel lands at world cell (0, 0). Each pixel with alpha 128 or
+higher makes one rock cell painted with the nearest palette color. Lower alpha
+leaves the underlying terrain unchanged. The rest of the world stays empty, and
+players can move beyond the image edges. To use pixels drawn in Lua, pass a live
+[image handle](#managing-texture-lifetimes).
+
+### Layer order and replacement
+
+`game.map_generator(source [, groups])` accepts a game-relative PNG path, a live
+image handle or a dense array of plain layer tables. It returns nothing. The
+host can call it during setup through `game.on_world`, then from live host
+[gameplay callbacks](#gameplay-callbacks). Each call replaces the whole plan.
+Use an empty array to generate air. All layers are optional.
 
 ```lua
-return function(config, map_seed, station)
-    local moss = config.moss_seed
-    return function(chunk, x, y, seed, width, height, group)
-        if group == 1 then
-            chunk:fill("rock", 0, 52, width, 12)
-            chunk:stamp("moss", 62, 52)
-            local sample = game.seed_xy(moss, x, y)
-            local ink = game.random_grid(sample, 0, 0, 8, 3, config.colors)
-            chunk:image("variant", ink, 8, 3)
-            chunk:spawn("slab", 64, 50, "variant")
-        end
-    end
+local function configure(deep)
+    local bridge = game.image(game.texture_rows({"wwwwww", "w....w"}, "."))
+    game.map_generator {
+        {kind="landscape", surface=530, amplitude=36, scale=100, ink="m"},
+        {kind="caves", y=600, scale=42, threshold=deep and 155 or 105},
+        {kind="dungeon", x=-384, y=768, width=768, height=384, passage=16},
+        {kind="fill", x=96, y=480, width=192, height=32, material="air"},
+        {kind="image", x=98, y=510, source=bridge, material="wood"},
+    }
+    bridge:release()
+end
+
+function game.on_world()
+    configure(false)
+end
+
+function game.on_start()
+    game.after(600, function() configure(true) end)
 end
 ```
 
-The host and worker can both require the same modules. Each state runs and
-caches modules independently. Load dependencies at the top of the module to keep
-file reads out of chunk generation. Missing modules, invalid return types or
-uncaught errors during setup abort worker startup. See the
-[demo generator](demos/default/map/terrain.lua) and
-[Grove](demos/grove/terrain.lua).
+The engine validates and copies the plan immediately, retains images and prop
+definitions and keeps references to Lua functions. Editing the source tables
+later has no effect. Invalid fields, arguments, groups, files, roles or phases
+and allocation failures raise Lua errors and leave the previous plan in place.
 
-The worker provides basic Lua, string, table, math and bit operations, the
-[bundled Lua libraries](#bundled-lua-libraries),
-[text templates](#text-templates), [data serialization](#data-serialization) and
-the [math and image helpers](#math-and-image-helpers). It can use
-[editable canvases](#editable-canvases) except for PNG loading and shaped
-labels. The worker also provides `game.seed_mod(seed, divisor [, shift])` for
-exact integer draws. It returns the remainder after shifting an unsigned seed
-right by 0 to 63 bits and dividing by an integer from 1 through 2^53 − 1. The
-shift defaults to zero. Invalid arguments raise a Lua error.
+Generation starts with empty cells and applies intersecting layers in array
+order. Later writes win. Replacement affects only chunks generated afterward,
+including requests still waiting for their due tick. Installed chunks, edits and
+sleeping terrain keep their contents. A checkpoint saves terrain and pending
+props. The active plan belongs to the game. To restore a dynamic plan in another
+game instance, save its parameters in [script state](#script-state) and reapply
+them in the first gameplay callback. Bump `game.rules_version` when changing Lua
+logic or captured data.
 
-Direct file access, host globals, asset registration and `math.random` are
-unavailable on the worker. Use trusted, deterministic code. A chunk may be
-requested again or in a different order during replay or checkpoint restore.
-Avoid shared counters and iteration orders that depend on table layout.
+### Layer fields
 
-The callback receives empty terrain, its signed top-left world cell coordinates,
-`game.seed_xy(map_seed, x, y)`, width and height in cells and the group's
-one-based index. Independent tiles have size 64 × 64 and group zero. The
-callback's return values are ignored. Methods take integer cell coordinates
-relative to the top left, starting at zero. The chunk and all its local assets
-expire when the call returns. Local names follow the export rules and cannot
-shadow exports.
+Each layer needs a `kind`. Optional bounds use signed 32-bit world cell origins
+`x`, `y` and positive integer sizes `width`, `height`. The last cell must also
+fit a signed 32-bit coordinate. Native writes clip to this rectangle. An omitted
+axis spans the world. A size alone starts at zero and an origin alone extends to
+the positive limit. Images and reservoirs use the defaults below. The optional
+boolean `station` selects only the scripted `--regions` benchmark stations when
+true or only ordinary worlds when false. Omit it for both.
+
+Material names are `"air"`, `"rock"`, `"wood"`, `"sand"`, `"water"`, `"blood"`,
+`"oil"`, `"fuse"`, `"ember"`, `"smoke"` and `"fire"`. A fill or procedural layer
+can set `material` and an optional single
+[paint byte](#byte-arrays-and-indexed-textures) `ink` for rock or wood.
+Replacing a cell clears its previous paint.
+
+- `"fill"` writes a solid rectangle of the chosen material, default rock.
+- `"image"` requires `source`, a PNG path or image handle. PNG files use
+  [the image loader](#reading-and-processing-images) and private image size
+  limits. Source offsets `src_x`, `src_y` are nonnegative integers. Both offsets
+  and both destination coordinates default to zero. The size defaults to the
+  remaining image and must fit it. One source pixel covers one cell. Nonzero
+  bytes select `material` (default rock) unless overridden by `palette`, a plain
+  table mapping single paint bytes to material names. For example,
+  `palette={g="wood", C="water", N="air"}` sets timber, pools and cutouts. Rock
+  and wood keep the pixel's paint.
+- `"landscape"` fills rock at and below a smooth seeded height line. Set the
+  signed world `surface` (512), displacement `amplitude` (48, range 0–65535) and
+  horizontal noise spacing `scale` (128, range 4–65535).
+- `"caves"` replaces cells with air where smooth two-dimensional noise falls
+  below `threshold` (128, range 0–256). Set lattice spacing `scale` (48, range
+  4–65535). Choose a different material to deposit pockets of ore or liquid. The
+  optional `fade` distance (0–65535 cells, default 0) tapers the threshold
+  linearly from zero at the outermost cells of the layer to its full value that
+  many cells inward. The nearest edge controls the taper, even across chunk
+  boundaries. A narrow region may never reach full strength. With no fade,
+  threshold zero writes nothing and 256 writes everywhere. To join biomes,
+  overlap their regions, deposit both sets of minerals, then carve both sets of
+  caves through the result.
+- `"dungeon"` builds rock vaults with open rooms, horizontal passages and
+  vertical shafts. Set the square room spacing `scale` (96, range 48–1024) and
+  `passage` width (14, range 4 through the integer part of `scale / 3`).
+- `"building"` places a wooden house with a pitched roof in each plot above the
+  signed world baseline `surface` (512). Set plot width `scale` (96, range
+  48–1024) and maximum `floors` (3, range 1–32). Each floor is 26 cells high.
+- `"reservoir"` cuts an arched clearing and a rock-lined basin into the previous
+  layers. The top-left corner defaults to (0, 0). Set `width` (128, range
+  16–65535) and `height` (64, range 24–65535). The fill starts one third of the
+  way down, rounded down. Its `material` can be water (default), blood, oil or
+  sand. The optional `ink` paints the rock lining. Set `sand` to replace up to
+  that many cells of fill at the foot of each column with loose grains (default
+  0, maximum half the height, rounded down). Later layers can breach the lining.
+- `"scatter"` takes a live [prop](#defining-a-prop) handle in `prop` and tries
+  to place at most one copy per intersecting 64 × 64 tile. Set `chance` to the
+  percentage of tiles to try (0–100, default 100). The prop must fit in 64 × 63
+  cells. Each attempt samples up to 12 columns for a rock or wood floor under
+  the center, with air throughout the bounding box and support beneath at least
+  one occupied bottom pixel. The box and floor must fit inside both the layer
+  and tile. Unsuitable sites are skipped. The engine checks for conflicts again
+  at installation, as for `chunk:spawn`. Put this layer after the terrain it
+  depends on.
+
+All numeric fields above are integers in cells unless noted. Procedural layers
+take an optional `seed` in the same format as `game.seed` (default 0). Each
+samples `game.seed_word(map_seed, seed)`. The landscape, cave, dungeon and
+building grids align to world zero. A reservoir uses its own bounds. Scatter
+samples by world tile origin. Use matching seeds and scales for related strata
+or different seeds to vary features.
+
+For example, add a pond with a sandy bed and scatter ferns on the surrounding
+ground. [Depths](demos/depths/world.lua) also scatters
+[biome props](demos/depths/props.lua) in caves and buildings.
+
+```lua
+local leaves = game.image(game.texture_rows({"g.g.g", ".VgV.", "..v.."}, "."))
+local fern = game.prop {image=leaves, mask=leaves, anchor="bottom", layer="background"}
+game.map_generator {
+    {kind="landscape", surface=538, amplitude=10, ink="g"},
+    {kind="reservoir", x=180, y=510, width=210, height=90, sand=6, ink="d"},
+    {kind="scatter", prop=fern, y=480, height=96, chance=60},
+}
+fern:release()
+leaves:release()
+```
+
+### Scripted landmarks
+
+A `"lua"` layer requires a `generate` function. Its bounds select which chunks
+or groups trigger the function. It can edit the **entire** matching chunk or
+group, including cells outside those bounds. Without bounds it runs on every
+generation. Native layers never need a Lua call.
+
+```lua
+local visits = 0
+local function hall(chunk, x, y, seed, width, height, group, map_seed, station)
+    visits = visits + 1
+    chunk:fill("air", 4, 4, width - 8, height - 8)
+    chunk:fill("wood", 32, 48, 64, 4)
+end
+
+function game.on_world()
+    game.map_generator({
+        {kind="fill", y=512},
+        {kind="lua", x=128, y=640, width=128, height=64, generate=hall},
+    }, {{x=128, y=640, columns=2, rows=1}})
+end
+```
+
+Optional `groups` are a dense array of disjoint rectangles declared during
+setup. Each has tile-aligned signed cell coordinates `x`, `y` (default zero) and
+positive integer tile counts `columns`, `rows` (default one). Dimensions in
+cells and all coordinates must fit signed 32-bit integers. Groups stay fixed
+during play, so omit the second argument on runtime replacement. Requesting any
+member generates the whole rectangle together, including at startup. Budget
+roughly 20 KiB per tile plus props and callback work.
+
+The host generates independent chunks before groups. Among chunks due on the
+same tick, older requests take priority. For requests from the same tick, the
+host visits each simulation grid in turn, scanning tiles row by row from the top
+left, then handles requests outside the grids. Groups follow in declaration
+order. Within each chunk or group, each matching Lua layer runs once in layer
+order.
+
+The function receives the chunk, its top left world coordinates, the decimal
+string `game.seed_xy(map_seed, x, y)`, width and height in cells, one-based
+group index, decimal map seed and a station benchmark boolean. Independent
+chunks have size 64 × 64 and group zero. The engine ignores return values. See
+the [castle](demos/default/map/castle.lua) for cross-tile drawing.
+
+Generation shares the host's Lua state, globals, closures, assets and module
+cache. Require modules during setup. The starting area runs before
+`game.on_start`. Later generation runs after host gameplay callbacks and before
+simulation on the due tick. Use [script state](#script-state),
+[public topics](#public-state), helpers and asset APIs in either phase. Live
+world queries, gameplay commands, timers and plan changes require a gameplay
+callback. Avoid display timing and shared random streams in generation.
+
+Chunk methods use integer cell coordinates relative to the top left, starting at
+zero. The handle expires when the callback returns, even on error.
 
 - `chunk:fill(material, x, y, width, height)` replaces a nonempty rectangle
-  inside the chunk and clears its paint. Use `"air"`, `"rock"`, `"wood"`,
-  `"sand"`, `"water"`, `"blood"`, `"oil"`, `"ember"`, `"smoke"` or `"fire"`.
-- `chunk:material(x, y)` returns the material name of an in-bounds cell.
-- `chunk:image(name, pixels, width, height)` creates a local indexed image with
-  the same dimensions and pixel rules as a private `game.image`.
-- `chunk:pixels(name)` returns a copy of an image as `pixels, width, height`.
-- `chunk:stamp(image, x, y)` copies nonzero paint from the named image onto rock
-  and wood. The image may extend outside the chunk if it overlaps it.
-- `chunk:paint(pixels, x, y, width, height)` applies indexed paint bytes
-  directly in row-major order. The rectangle must be nonempty and fit inside the
-  chunk. Zero bytes and cells other than rock and wood are skipped.
-- `chunk:prop { name = "block", image = "brick", ... }` accepts the same
-  [definition fields](#defining-a-prop) as `game.prop`. A local name is
-  required. Use exported or local image names for the skin and mask.
-- `chunk:spawn(prop, x, y [, image [, sample [, scope]]])` queues a named prop
-  with an optional replacement image name. Its pivot must lie inside the chunk.
-  The optional unsigned sample controls randomized contents. By default it uses
-  the pivot tile's seed and the zero-based placement index in that tile. Leave
-  `scope` unset to place the prop in all playable worlds or use `"endless"` to
-  restrict placement to signed streaming worlds. The host attempts them in order
-  once each footprint is loaded. Live edits and earlier occupied placements win.
+  inside the chunk and clears its paint.
+- `chunk:material(x, y)` returns the material name at an in-bounds cell.
+- `chunk:stamp(image, x, y)` copies nonzero paint from an image handle or shared
+  texture name onto rock and wood. The image may extend outside the chunk if it
+  overlaps it.
+- `chunk:paint(pixels, x, y, width, height)` applies indexed paint in row-major
+  order. The nonempty rectangle must fit in the chunk. It skips zero bytes and
+  cells other than rock and wood.
+- `chunk:spawn(prop, x, y [, image [, sample [, scope]]])` queues a live prop
+  handle with an optional replacement image handle or shared texture name. Its
+  pivot must be inside the chunk. The optional unsigned seed sample controls
+  randomized contents. It defaults to a draw using the pivot tile's seed and
+  zero-based placement index there. Leave `scope` unset for all playable worlds
+  or use `"endless"` for signed streaming worlds. The host tries each placement
+  in order when its whole footprint is loaded. Live edits and earlier occupied
+  placements win.
 
-The worker generates every chunk due in a batch, with one call per group. Size
-groups and placement lists for the memory and time available to your game.
-
-Only `material` and `pixels` return values among the chunk methods. Bad
-arguments, expired chunks and allocation failures raise Lua errors. An uncaught
-generator error stops startup or play. Generated walls and detached props retain
-the necessary paint and masks after local images expire.
+Only `material` returns a value. Invalid arguments, expired chunks and
+allocation failures raise Lua errors. Uncaught errors discard the batch and stop
+startup or play. Generated paint and detached props survive the release of their
+source handles.
 
 ## Texture catalog
 
@@ -2500,8 +2542,8 @@ have no gameplay meaning.
 
 Invalid arguments, duplicate names, exhausted capacity, loading or allocation
 failures, late changes and changes on clients raise Lua errors. The shared
-catalog freezes before the worker starts. For repeated creation and removal
-during play use [image handles](#managing-texture-lifetimes).
+catalog freezes after `game.on_world`. For repeated creation and removal during
+play use [image handles](#managing-texture-lifetimes).
 
 ### Inspecting images
 
@@ -2574,6 +2616,5 @@ image is missing.
 
 [events]: #geometry-and-events
 [frame]: #displayed-frame
-[map-events]: #map-worker-messages
 [net-events]: #client-and-host-messages
 [sample]: #sampling-player-controls

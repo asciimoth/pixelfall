@@ -20,14 +20,11 @@ typedef struct {
     size_t size;
 } MessageSpan;
 
-// Map workers exchange arbitrary bytes. Peer messages carry one encoded value.
-typedef enum { MESSAGE_RAW, MESSAGE_BINARY } MessageFormat;
-
 typedef struct {
     MessageSpan topic, payload;
 } MessageEvent;
 
-// One sender's output per destination per tick, client view or worker batch.
+// One sender's output per destination per tick or client view.
 // A backlog combines multiple such batches without changing event order.
 typedef struct {
     size_t count, size;
@@ -56,12 +53,13 @@ bool messages_broadcast(Messages out[], size_t count, unsigned recipients, Messa
 bool messages_push_local(MessageQueue *out, MessageEvent event);
 // Consume one complete event. False on empty or malformed input.
 bool messages_next(MessageSpan *input, MessageEvent *event);
-// Validate a whole backlog. Return the event count, or -1 for invalid data.
-int messages_count(MessageSpan input, MessageFormat format);
+// Validate one encoded value per event in the backlog. Return the event count, or -1 for invalid
+// data.
+int messages_count(MessageSpan input);
 // Apply one sender's byte capacity. Return the count or -1.
-int messages_batch_count(MessageSpan batch, MessageFormat format);
+int messages_batch_count(MessageSpan batch);
 // Validate and append a single sender batch. False leaves the queue intact.
-bool messages_append(MessageQueue *queue, MessageSpan batch, MessageFormat format);
+bool messages_append(MessageQueue *queue, MessageSpan batch);
 // Append a locally built sender batch without reparsing it. Never use for
 // network or replay input. False on overflow, leaving the queue intact.
 bool messages_collect(MessageQueue *queue, const Messages *batch);

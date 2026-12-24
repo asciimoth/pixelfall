@@ -34,7 +34,9 @@ end
 
 function game.on_world()
   game.rules_version = "salvage-1"
-  game.map_generator("hold", {groups={{x=0, y=320, columns=10, rows=6}}})
+  game.map_generator({
+    {kind="lua", x=0, y=320, width=640, height=384, generate=require("hold")},
+  }, {{x=0, y=320, columns=10, rows=6}})
   local skin = game.image(game.texture_rows {
     "########",
     "#Yhhhhb#",

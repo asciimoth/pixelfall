@@ -5,7 +5,12 @@ local widgets = require("widgets")
 
 -- Give the minimap a shoreline to chart.
 function game.on_world()
-  game.map_generator("coast")
+  local coast = {{kind="fill", y=520}}
+  for x = 128, 512, 64 do
+    coast[#coast + 1] = {kind="fill", material="water", x=x, y=520, width=64,
+                          height=56 - math.abs(x - 320) / 4}
+  end
+  game.map_generator(coast)
 end
 
 -- These preferences belong to this window. Keep the table the controls refer to.

@@ -205,8 +205,12 @@ uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size) {
     size_t manifest = image_manifest(w, NULL);
     size_t base = ROW_DATA + 1 + n + manifest + measure_grid(&w->cells, TILE, cells) +
                   measure_grid(&w->wall, WALL_ROW, wall);
+    size_t pending = base <= limit ? rigid_encode_pending(w, NULL, limit - base) : 0;
+    if (!pending)
+        return NULL;
+    base += pending;
     size_t extra = rigid_checkpoint_size(w);
-    if (!manifest || !n || (w->rigid && !extra) || base > limit || extra > limit - base)
+    if (!manifest || !n || (w->rigid && !extra) || extra > limit - base)
         return NULL;
     uint8_t *data = malloc(base + extra);
     if (!data)
@@ -223,6 +227,7 @@ uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size) {
     *out = n;
     memcpy(out + 1, frame, n);
     if (image_manifest(w, out + 1 + n) != manifest ||
+        rigid_encode_pending(w, data + base - pending, pending) != pending ||
         (extra && !rigid_encode(w, data + base, extra))) {
         free(data);
         return NULL;
@@ -255,7 +260,7 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
         return NULL;
     size_t manifest = restore_manifest(data + base, size - base, textures, remap);
     base += manifest;
-    if (!manifest || (require_solver && base == size)) {
+    if (!manifest) {
         free(remap);
         return NULL;
     }
@@ -275,6 +280,12 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
     memcpy(area.remaining, data + ACTIVITY_OFFSET + 1, TILES);
     if (!sim_resume_assets(staged, seed, frame.tick, area, textures))
         goto fail;
+    size_t pending = rigid_decode_pending(staged, data + base, size - base, remap);
+    base += pending;
+    if (!pending || (require_solver && size == base))
+        goto fail;
+    if (size == base)
+        sim_commit(staged, false);
     if ((size > base && !rigid_decode(staged, data + base, size - base)) ||
         !rigid_remap_textures(staged, remap) || staged->digest != frame_get(data + 8, 8))
         goto fail;

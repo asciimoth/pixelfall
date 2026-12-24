@@ -1,11 +1,13 @@
 #define _XOPEN_SOURCE 700
 #include "checkpoint.h"
 #include "game_map.h"
-#include "map_worker.h"
+#include "game_play.h"
+#include "map_loader.h"
 #include "session.h"
 
 #include <assert.h>
-#include <errno.h>
+#include <lauxlib.h>
+#include <png.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,17 +25,12 @@ static void write_file(const char *path, const char *source) {
 
 static void start(Game *game, char directory[DIRECTORY], const char *source) {
     strcpy(directory, "build/generator-XXXXXX");
-    char *dir = mkdtemp(directory);
-    assert(dir);
-    char host[64], entry[64];
-    snprintf(host, sizeof host, "%s/init.lua", dir);
-    snprintf(entry, sizeof entry, "%s/terrain.lua", dir);
-    write_file(host, "game.name = 'Generator'\ngame.map_generator('terrain')\n");
+    assert(mkdtemp(directory));
+    char host[64];
+    snprintf(host, sizeof host, "%s/init.lua", directory);
+    write_file(host, source);
     assert(game_load(directory, GAME_HOST, game));
     assert(game_start_world(game, ROOM_SEED));
-    // The worker loads the module when it starts.
-    if (source)
-        write_file(entry, source);
 }
 
 static void finish(Game *game, const char *directory) {
@@ -41,39 +38,156 @@ static void finish(Game *game, const char *directory) {
     char path[64];
     snprintf(path, sizeof path, "%s/init.lua", directory);
     assert(!unlink(path));
-    snprintf(path, sizeof path, "%s/terrain.lua", directory);
-    assert(!unlink(path) || errno == ENOENT);
     assert(!rmdir(directory));
 }
 
-static uint64_t rules(const char *directory, const char *host, const char *script) {
-    write_file(host, script);
+static uint64_t rules(const char *source) {
     Game game = {0};
-    assert(game_load(directory, GAME_HOST, &game));
-    assert(game_start_world(&game, ROOM_SEED));
+    char dir[DIRECTORY];
+    start(&game, dir, source);
     uint64_t hash = game_map_hash(&game);
-    game_close(&game);
+    finish(&game, dir);
     return hash;
 }
 
 static void config_rules(void) {
-    char directory[] = "build/config-XXXXXX", host[64];
-    assert(mkdtemp(directory));
-    snprintf(host, sizeof host, "%s/init.lua", directory);
-    uint64_t first = rules(directory, host,
-                           "game.name='test' local a={true, 'seed'} "
-                           "game.map_generator('terrain', {config={a=a,b=a,x={y=3}}})");
-    assert(first == rules(directory, host,
-                          "game.name='test' local a={true, 'seed'} "
-                          "game.map_generator('terrain', {config={x={y=3},b=a,a=a}})"));
-    assert(first != rules(directory, host,
-                          "game.name='test' local a={true, 'seed'} "
-                          "game.map_generator('terrain', {config={a=a,b=a,x={y='3'}}})"));
-    assert(first != rules(directory, host,
-                          "game.name='test' local a={true, 'seed'} "
-                          "game.map_generator('other', {config={a=a,b=a,x={y=3}}})"));
-    assert(!unlink(host));
-    assert(!rmdir(directory));
+    uint64_t first = rules("game.name='T' game.map_generator {{kind='caves',seed=1,scale=48}}");
+    assert(first == rules("game.name='T' game.map_generator {{seed='1',kind='caves'}}"));
+    assert(first == rules("game.name='T' game.map_generator {{kind='caves',seed=1,fade=0}}"));
+    assert(first != rules("game.name='T' game.map_generator {{kind='caves',seed=1,fade=64}}"));
+    assert(rules("game.name='T' game.map_generator {{kind='reservoir'}}") !=
+           rules("game.name='T' game.map_generator {{kind='reservoir',sand=1}}"));
+    assert(rules("game.name='T' game.map_generator "
+                 "{{kind='scatter',prop=game.prop{width=1,height=1}}}") !=
+           rules("game.name='T' game.map_generator "
+                 "{{kind='scatter',prop=game.prop{width=1,height=2}}}"));
+    assert(first != rules("game.name='T' game.map_generator {{seed=2,kind='caves'}}"));
+    assert(first != rules("game.name='T' game.map_generator {{seed=1,kind='caves',scale=49}}"));
+    assert(rules("game.name='T' game.map_generator(game.image('g',1,1))") !=
+           rules("game.name='T' game.map_generator(game.image('J',1,1))"));
+    assert(rules("game.name='T' game.map_generator(game.image('g',1,1))") !=
+           rules("game.name='T' game.map_generator "
+                 "{{kind='image',source=game.image('g',1,1),palette={g='air'}}}"));
+}
+
+static void file_map(World *w) {
+    Game game = {0};
+    char dir[] = "build/map-XXXXXX", host[64], file[64];
+    assert(mkdtemp(dir));
+    snprintf(host, sizeof host, "%s/init.lua", dir);
+    snprintf(file, sizeof file, "%s/cave.png", dir);
+    write_file(host, "game.name='PNG' game.map_generator('cave.png')");
+    png_image png = {
+        .version = PNG_IMAGE_VERSION, .width = 65, .height = 1, .format = PNG_FORMAT_RGBA};
+    uint8_t pixels[65 * 4] = {0};
+    memcpy(pixels + 64 * 4, (uint8_t[]){0x89, 0xdf, 0x91, 255}, 4);
+    assert(png_image_write_to_file(&png, file, 0, pixels, 0, NULL));
+    assert(game_load(dir, GAME_HOST, &game));
+    assert(!unlink(file));
+    assert(game_start_world(&game, ROOM_SEED));
+    assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, true, game.textures));
+    assert(!sim_at(w, 63, 0) && sim_at(w, 64, 0) == ROCK && art_read(&w->wall, 1)[0] == 'J');
+    sim_close(w);
+    finish(&game, dir);
+}
+
+// Replacing the plan affects a pending load on its due tick. No new Lua call
+// is needed to generate native tiles, or to revisit the first edited tile.
+static void layers(void) {
+    Game game = {0};
+    char dir[DIRECTORY];
+    start(&game, dir,
+          "game.name='Layers' game.world_layout={initial={0,0,64,64}}\n"
+          "local calls=0\n"
+          "local function carve(c,x,y) calls=calls+1; assert(x==0 and y==0 and "
+          "c:material(0,0)=='rock'); c:fill('air',0,0,1,1) end\n"
+          "local im=game.image('gggggggJg'..string.char(0),5,2)\n"
+          "game.map_generator {{kind='landscape',surface=0,amplitude=0,ink='D'},"
+          "{kind='lua',x=1,y=1,width=1,height=1,generate=carve},"
+          "{kind='image',source=im,src_x=1,src_y=1,x=62,y=1,palette={g='wood',J='air'}}}\n"
+          "im:release(); collectgarbage()\n"
+          "function game.on_tick(t) assert(calls==1)\n"
+          " if t=='1' then assert(game.chunk_request(128,0))\n"
+          " elseif t=='2' then game.map_generator {{kind='fill',material='wood',ink='w'},"
+          "{kind='caves',threshold=256,x=129,width=1}}\n"
+          " assert(not pcall(game.map_generator,{},{}))\n"
+          " assert(not "
+          "pcall(game.map_generator,{{kind='lua',generate=carve},{kind='building',scale=47}}))\n"
+          " elseif t=='3' then assert(game.chunk_request(0,0));game.map_generator({}) end end");
+    Session *s = calloc(1, sizeof *s);
+    assert(s && session_init_assets(s, ROOM_SEED, true, ON_DEMAND, true, game.textures));
+    game_play_attach(&game, s);
+    World *w = &s->world;
+    assert(!sim_at(w, 0, 0) && sim_at(w, 1, 0) == ROCK && art_read(&w->wall, 0)[1] == 'D');
+    assert(sim_at(w, 62, 1) == WOOD && !sim_at(w, 63, 1) && !art_read(&w->wall, 0)[TILE + 63]);
+    // Exercise the other side of the image seam before changing the plan.
+    MapRequest r = {.origin = {64, 0}, .age = LOAD_TICKS};
+    MapBatch b;
+    assert(map_loader_step(w->map, &r, 1, &b) && b.count == 1);
+    assert(b.chunks[0]->cells[TILE] == WOOD && b.chunks[0]->wall[TILE] == 'g');
+    assert(b.chunks[0]->wall[TILE + 1] == 'D');
+    map_loader_dispose(&b);
+    for (int i = 0; i < 4; ++i)
+        assert(session_seal(s));
+    assert(sim_at(w, 128, 0) == WOOD && !sim_at(w, 129, 0) && !sim_at(w, 0, 0) &&
+           sim_at(w, 1, 0) == ROCK);
+    assert(art_read(&w->wall, 2)[0] == 'w' && !art_read(&w->wall, 2)[1]);
+    session_close(s);
+    free(s);
+    finish(&game, dir);
+}
+
+// Skip a whole block of distant stamps, then combine a native layer,
+// a callback and a partial final block on the last tile of the signed world.
+static void indexed_layers(void) {
+    Game game = {0};
+    char dir[DIRECTORY];
+    start(&game, dir,
+          "game.name='Layers' local layers={}\n"
+          "for i=1,32 do layers[i]={kind='lua', x=0, width=1, generate=error} end\n"
+          "for i=33,63 do layers[i]={kind='fill',x=-1,width=1, y=0, height=1} end\n"
+          "layers[64]={kind='fill',x=2147483647,y=-2147483648,width=1,height=1}\n"
+          "layers[65]={kind='lua',generate=function(c,x,y)\n"
+          " assert(x==2147483584 and y==-2147483648 and c:material(63,0)=='rock')\n"
+          " c:fill('wood',62,0,2,1) end}\n"
+          "layers[66]={kind='fill',x=2147483647,width=1,material='air'}\n"
+          "layers[67]={kind='lua',station=true,generate=error}\n"
+          "game.map_generator(layers) layers[66].material='rock'");
+    MapStart init = {.source = map_source(game.textures)};
+    MapLoader *loader = map_loader_open(ROOM_SEED, ON_DEMAND, &init);
+    MapRequest request = {.origin = {INT32_MAX - TILE + 1, INT32_MIN}, .age = LOAD_TICKS};
+    MapBatch batch;
+    assert(loader && map_loader_step(loader, &request, 1, &batch) && batch.count == 1);
+    assert(batch.chunks[0]->cells[62] == WOOD && batch.chunks[0]->cells[63] == AIR);
+    map_loader_dispose(&batch);
+    map_loader_close(loader);
+    finish(&game, dir);
+}
+
+static void invalid(void) {
+    Game game = {0};
+    char dir[DIRECTORY];
+    start(&game, dir,
+          "game.name='Invalid' local function bad(layer) assert(not "
+          "pcall(game.map_generator,{layer})) end\n"
+          "bad{kind='fill',what=1} bad{kind='fill',x=2147483647,width=2} bad{kind='lua'}\n"
+          "bad{kind='dungeon',scale=48,passage=17} bad{kind='building',floors=33}\n"
+          "bad{kind='caves',fade=-1} bad{kind='caves',fade=65536} bad{kind='fill',fade=1}\n"
+          "bad{kind='reservoir',width=15} bad{kind='reservoir',height=23}\n"
+          "bad{kind='reservoir',x=2147483640} bad{kind='reservoir',material='rock'}\n"
+          "bad{kind='reservoir',sand=33} bad{kind='reservoir',height=65536}\n"
+          "bad{kind='scatter'} bad{kind='scatter',prop=game.prop{width=65,height=1}}\n"
+          "local p=game.prop{width=2,height=2}; bad{kind='scatter',prop=p,chance=101}\n"
+          "p:release() bad{kind='scatter',prop=p}\n"
+          "bad{kind='caves',threshold=-1} bad{kind='landscape',amplitude=0.5}\n"
+          "bad{kind='fill',material='water',ink='g'} bad{kind='fill',material='dirt'}\n"
+          "local im=game.image('g',1,1); bad{kind='image',source=im,width=2}\n"
+          "bad{kind='image',source=im,palette={g='bogus'}} im:release()\n"
+          "bad{kind='image',source=im} bad{kind='image',source='../init.lua'}\n"
+          "assert(not pcall(game.map_generator,'missing.png'))\n"
+          "assert(not pcall(game.map_generator,{[2]={kind='fill'}}))");
+    assert(!game_map_hash(&game));
+    finish(&game, dir);
 }
 
 static void check_group(MapChunk **chunks, int x, int y) {
@@ -97,10 +211,10 @@ static void grouped(void) {
     assert(game_start_world(&game, ROOM_SEED));
     MapStart init = {.source = map_source(game.textures)};
     sim_mark(&init.loaded, sim_tile(960, 64));
-    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND, &init);
-    assert(worker && init.initial.count == 4);
+    MapLoader *loader = map_loader_open(ROOM_SEED, ON_DEMAND, &init);
+    assert(loader && init.initial.count == 4);
     check_group(init.initial.chunks, 896, 0);
-    map_worker_dispose(&init.initial);
+    map_loader_dispose(&init.initial);
 
     // The first due request completes every pending member of a group.
     // Ordinary jobs come first and groups follow registration order.
@@ -110,29 +224,70 @@ static void grouped(void) {
         {.origin = {896, 0}, .age = LOAD_TICKS},
         {.origin = {0, 0}, .age = LOAD_TICKS},
     };
-    assert(map_worker_submit(worker, 1, requests, 4));
     MapBatch batch;
-    assert(map_worker_receive(worker, true, &batch) && batch.count == 9);
+    assert(map_loader_step(loader, requests, 4, &batch) && batch.count == 9);
     assert(batch.chunks[0]->origin.x == 0);
     check_group(batch.chunks + 1, 896, 0);
     check_group(batch.chunks + 5, -128, -64);
-    map_worker_dispose(&batch);
+    map_loader_dispose(&batch);
     MapRequest large = {.origin = {1280, 0}, .age = LOAD_TICKS};
-    assert(map_worker_submit(worker, 2, &large, 1));
-    assert(map_worker_receive(worker, true, &batch) && batch.count == 1025);
+    assert(map_loader_step(loader, &large, 1, &batch) && batch.count == 1025);
     assert(batch.chunks[1024]->cells[(TILE - 1) * TILE] == ROCK);
-    map_worker_dispose(&batch);
+    map_loader_dispose(&batch);
     for (int i = 0; i < LOAD_TICKS; ++i) {
-        assert(map_worker_submit(worker, i + 3, NULL, 0));
-        assert(map_worker_receive(worker, true, &batch) && !batch.count);
+        assert(map_loader_step(loader, NULL, 0, &batch) && !batch.count);
     }
-    map_worker_close(worker);
+    map_loader_close(loader);
     game_close(&game);
 }
 
 static void step(World *w) {
     bool ok = sim_step(w, &(Frame){.tick = w->tick + 1}, false);
     assert(ok);
+}
+
+// The surface is exactly on a tile seam. Let the sand settle, then remove
+// only rock beneath the center. Both materials must leave through the break.
+static void reservoir(World *w) {
+    Game game = {0};
+    char dir[DIRECTORY];
+    start(&game, dir,
+          "game.name='Pool' game.world_layout={initial={0,0,192,192}}\n"
+          "local im=game.image('gggggg',3,2)\n"
+          "local p=game.prop{image=im,mask=im,anchor='bottom'}\n"
+          "game.map_generator {{kind='reservoir',x=32,y=28,height=108,sand=6,ink='D'},"
+          "{kind='fill',x=160,y=116,width=20,height=1},"
+          "{kind='scatter',prop=p,x=160,y=114,width=3,height=3},"
+          "{kind='scatter',prop=p,x=170,y=114,width=3,height=3,chance=0},"
+          "{kind='scatter',prop=p,x=175,y=115,width=3,height=3}}\n"
+          "assert(not pcall(game.map_generator,{{kind='scatter',prop=p},{kind='bad'}}))\n"
+          "p:release() im:release() collectgarbage()");
+    assert(!game_map_scripted(&game));
+    assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, true, game.textures));
+    assert(sim_at(w, 96, 63) == AIR && sim_at(w, 96, 64) == WATER);
+    Footprint area = {0};
+    sim_include(&area.active, sim_rect(0, 0, 191, 191));
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass) {
+            for (int x = 90; x < 102; ++x)
+                for (int y = 64; y < 136; ++y)
+                    if (sim_at(w, x, y) == ROCK)
+                        sim_write(w, x, y, AIR);
+            sim_commit(w, false);
+        }
+        for (int i = 0; i < HZ; ++i)
+            assert(sim_step_room(w, &(Frame){.tick = w->tick + 1}, false, &area));
+        assert(rigid_stats(w).bodies == 1 && rigid_at(w, 161, 115) == WOOD);
+        int water = 0, sand = 0;
+        for (int y = 136; y < 192; ++y)
+            for (int x = 0; x < 192; ++x) {
+                water += sim_at(w, x, y) == WATER;
+                sand += sim_at(w, x, y) == GRAIN;
+            }
+        assert(pass ? water && sand : !water && !sand);
+    }
+    sim_close(w);
+    finish(&game, dir);
 }
 
 static void request(World *w, int x) {
@@ -146,7 +301,7 @@ static void pending(World *w, const Game *game) {
     for (int i = 0; i < LOAD_TICKS; ++i)
         step(w);
     assert(w->pending_props[14] && !w->activity.wait[14] && w->activity.wait[15]);
-    // A saved edit wins over the worker's pristine terrain on startup.
+    // A saved edit wins over the loader's pristine terrain on startup.
     sim_write(w, 2, 40, AIR);
     sim_commit(w, false);
     size_t size;
@@ -171,50 +326,44 @@ static void pending(World *w, const Game *game) {
 
 static void signed_chunks(const Game *game) {
     MapStart init = {.source = map_source(game->textures)};
-    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND, &init);
-    assert(worker);
+    MapLoader *loader = map_loader_open(ROOM_SEED, ON_DEMAND, &init);
+    assert(loader);
     // A custom map owns the old castle footprint and extreme signed coordinates.
     MapRequest requests[] = {
         {.origin = {-24 * TILE, 5 * TILE}, .age = LOAD_TICKS},
         {.origin = {INT32_MIN, INT32_MAX - TILE + 1}, .age = LOAD_TICKS},
     };
-    bool ok = map_worker_submit(worker, 42, requests, 2);
-    assert(ok);
     MapBatch batch;
-    ok = map_worker_receive(worker, true, &batch);
-    assert(ok && batch.count == 2);
+    assert(map_loader_step(loader, requests, 2, &batch) && batch.count == 2);
     assert(batch.chunks[0]->props && batch.chunks[0]->props->count == 257);
     assert(batch.chunks[0]->wall[41 * TILE] == 'C');
-    map_worker_close(worker);
+    map_loader_close(loader);
     for (int i = 0; i < 2; ++i) {
         assert(batch.chunks[i]->origin.x == requests[i].origin.x);
         assert(batch.chunks[i]->wall[40 * TILE] == 'J');
     }
-    map_worker_dispose(&batch);
+    map_loader_dispose(&batch);
 }
 
-// The private worker drops both earlier completed chunks and the partially
-// built chunk if a callback fails during a later batch.
+// A failed callback must release all detached pieces and invalidate the saved handle.
 static void delayed_error(void) {
     Game game = {0};
     char directory[DIRECTORY];
     start(&game, directory,
-          "return function() return function(c,x,y) "
-          "c:image('im','gggg',2,2) c:prop{name='b',image='im'} c:spawn('b',2,2) "
-          "if x < 0 then error('job failed') end end end");
+          "game.name='T' game.map_generator {{kind='lua',generate=function(c,x,y) "
+          "local im=game.image('gggg',2,2) c:spawn(game.prop{image=im},2,2) "
+          "if x < 0 then saved=c;error('job failed') end end}}");
     MapStart init = {.source = map_source(game.textures)};
-    MapWorker *worker = map_worker_open(ROOM_SEED, ON_DEMAND, &init);
-    assert(worker);
+    MapLoader *loader = map_loader_open(ROOM_SEED, ON_DEMAND, &init);
+    assert(loader);
     MapRequest requests[] = {
         {.origin = {TILE, 0}, .age = LOAD_TICKS},
         {.origin = {-TILE, 0}, .age = LOAD_TICKS},
     };
-    bool ok = map_worker_submit(worker, 1, requests, 2);
-    assert(ok);
     MapBatch batch;
-    ok = map_worker_receive(worker, true, &batch);
-    assert(!ok && !batch.count && !batch.chunks);
-    map_worker_close(worker);
+    assert(!map_loader_step(loader, requests, 2, &batch) && !batch.count && !batch.chunks);
+    assert(!luaL_dostring(game.lua, "assert(not pcall(saved.material,saved,0,0))"));
+    map_loader_close(loader);
     finish(&game, directory);
 }
 
@@ -230,27 +379,15 @@ static void generated_ink(const World *w) {
     free(overlay);
 }
 
-static void invalid(World *w, const char *script) {
-    Game game = {0};
-    char directory[DIRECTORY];
-    start(&game, directory, script);
-    bool ok = sim_init_assets(w, ROOM_SEED, ON_DEMAND, true, game.textures);
-    assert(!ok && !w->map);
-    sim_close(w);
-    finish(&game, directory);
-}
-
 int main(void) {
     World *w = calloc(1, sizeof *w);
     Game game = {0};
     assert(w);
-    invalid(w, NULL);
-    invalid(w, "syntax error");
-    invalid(w, "return nil");
-    invalid(w, "require('map.missing')");
-    invalid(w, "return function() return false end");
-    invalid(w, "return function() game.on_main_message = true; return function() end end");
-    invalid(w, "return function() error('factory failed') end");
+    invalid();
+    file_map(w);
+    reservoir(w);
+    layers();
+    indexed_layers();
     config_rules();
     delayed_error();
     grouped();

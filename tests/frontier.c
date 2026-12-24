@@ -2,54 +2,52 @@
 #include "frontier.h"
 #include "checkpoint.h"
 #include "map.h"
-#include "map_worker.h"
+#include "map_loader.h"
 #include "stream_check.h"
 
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 
-static MapBatch generate(MapWorker *worker, uint64_t tick, Origin origin) {
+static MapBatch generate(MapLoader *loader, Origin origin) {
     MapRequest request = {.origin = origin, .age = LOAD_TICKS};
-    assert(map_worker_submit(worker, tick, &request, 1));
     MapBatch batch;
-    assert(map_worker_receive(worker, true, &batch) && batch.tick == tick);
+    assert(map_loader_step(loader, &request, 1, &batch));
     return batch;
 }
 
-static void single(MapWorker *worker, MapBatch *batch, Origin origin) {
-    uint64_t tick = batch->tick + 1;
-    map_worker_dispose(batch);
-    *batch = generate(worker, tick, origin);
+static void single(MapLoader *loader, MapBatch *batch, Origin origin) {
+    map_loader_dispose(batch);
+    *batch = generate(loader, origin);
     assert(batch->count == 1);
     assert(batch->chunks[0]->origin.x == origin.x && batch->chunks[0]->origin.y == origin.y);
 }
 
 static void terrain(void) {
-    MapWorker *worker = map_worker_open(seed_systems(ROOM_SEED).map, ON_DEMAND,
+    MapLoader *loader = map_loader_open(seed_systems(ROOM_SEED).map, ON_DEMAND,
                                         &(MapStart){.source = map_source(demo_textures())});
-    assert(worker);
+    assert(loader);
     MapBatch batch = {0};
-    single(worker, &batch, (Origin){INT32_MIN, -TILE});
+    single(loader, &batch, (Origin){INT32_MIN, -TILE});
     for (int i = 0; i < TILE * TILE; ++i)
         assert(!batch.chunks[0]->cells[i] && !batch.chunks[0]->wall[i]);
-    single(worker, &batch, (Origin){-TILE, 640});
+    single(loader, &batch, (Origin){-TILE, 640});
     for (int i = 0; i < TILE * TILE; ++i)
         assert(batch.chunks[0]->cells[i] == ROCK);
-    single(worker, &batch, (Origin){INT32_MAX - TILE + 1, 704});
+    single(loader, &batch, (Origin){INT32_MAX - TILE + 1, 704});
     for (int i = 0; i < TILE * TILE; ++i)
         assert(batch.chunks[0]->cells[i] == (i / TILE < 8 ? AIR : WATER));
-    single(worker, &batch, (Origin){ROOM_W, 768});
+    single(loader, &batch, (Origin){ROOM_W, 768});
     for (int i = 0; i < TILE * TILE; ++i)
         assert(batch.chunks[0]->cells[i] == (i / TILE < 16 ? GRAIN : ROCK));
     for (int i = 0; i < 3; ++i) {
         int y = (int[]){ROOM_H - TILE, ROOM_H, INT32_MAX - TILE + 1}[i];
-        single(worker, &batch, (Origin){3136, y});
+        single(loader, &batch, (Origin){3136, y});
         for (int k = 0; k < TILE * TILE; ++k)
             assert(batch.chunks[0]->cells[k] == (k % TILE >= 12 && k % TILE < 36 ? AIR : ROCK));
     }
-    map_worker_dispose(&batch);
-    map_worker_close(worker);
+    map_loader_dispose(&batch);
+    map_loader_close(loader);
 }
 
 static Player hover(int x, int y) {
@@ -115,19 +113,18 @@ static void catch_basin_boat(Session *s) {
 
 static void castle_batch(void) {
     enum { LEFT = -24, TOP = 5, WIDTH = 10, HEIGHT = 5 };
-    MapWorker *worker = map_worker_open(seed_systems(ROOM_SEED).map, ON_DEMAND,
+    MapLoader *loader = map_loader_open(seed_systems(ROOM_SEED).map, ON_DEMAND,
                                         &(MapStart){.source = map_source(demo_textures())});
-    assert(worker);
+    assert(loader);
     // Start in empty sky. Even that returns the gate at the opposite end.
-    MapBatch expected = generate(worker, 1, (Origin){LEFT * TILE, TOP * TILE});
+    MapBatch expected = generate(loader, (Origin){LEFT * TILE, TOP * TILE});
     assert(expected.count == WIDTH * HEIGHT);
     const MapChunk *gate = expected.chunks[4 * WIDTH + 8];
     assert(gate->cells[sim_index(554, 319)] == AIR);
     assert(gate->cells[sim_index(520, 319)] == ROCK && gate->wall[sim_index(520, 319)]);
-    uint64_t tick = 1;
     for (int row = TOP + HEIGHT - 1; row >= TOP; --row)
         for (int col = LEFT + WIDTH - 1; col >= LEFT; --col) {
-            MapBatch batch = generate(worker, ++tick, (Origin){col * TILE, row * TILE});
+            MapBatch batch = generate(loader, (Origin){col * TILE, row * TILE});
             assert(batch.count == expected.count);
             for (int i = 0; i < WIDTH * HEIGHT; ++i) {
                 const MapChunk *chunk = batch.chunks[i];
@@ -137,16 +134,16 @@ static void castle_batch(void) {
                 assert(!memcmp(chunk->wall, expected.chunks[i]->wall, sizeof chunk->wall));
                 assert(!chunk->props);
             }
-            map_worker_dispose(&batch);
+            map_loader_dispose(&batch);
         }
-    map_worker_dispose(&expected);
-    MapBatch batch = {.tick = tick};
-    single(worker, &batch, (Origin){(LEFT - 1) * TILE, TOP * TILE});
-    single(worker, &batch, (Origin){(LEFT + WIDTH) * TILE, TOP * TILE});
-    single(worker, &batch, (Origin){LEFT * TILE, (TOP - 1) * TILE});
-    single(worker, &batch, (Origin){LEFT * TILE, (TOP + HEIGHT) * TILE});
-    map_worker_dispose(&batch);
-    map_worker_close(worker);
+    map_loader_dispose(&expected);
+    MapBatch batch = {0};
+    single(loader, &batch, (Origin){(LEFT - 1) * TILE, TOP * TILE});
+    single(loader, &batch, (Origin){(LEFT + WIDTH) * TILE, TOP * TILE});
+    single(loader, &batch, (Origin){LEFT * TILE, (TOP - 1) * TILE});
+    single(loader, &batch, (Origin){LEFT * TILE, (TOP + HEIGHT) * TILE});
+    map_loader_dispose(&batch);
+    map_loader_close(loader);
 }
 
 // The far end of a batch outside all grids must already be installed when
@@ -204,10 +201,10 @@ static void split_castle(Session *s) {
     map_request(east, &(TileSet){0}, forecast);
     for (int i = 0; i < LOAD_TICKS; ++i)
         step(s, 0, idle);
-    MapWorker *worker = map_worker_open(seed_systems(ROOM_SEED).map, ON_DEMAND,
+    MapLoader *loader = map_loader_open(seed_systems(ROOM_SEED).map, ON_DEMAND,
                                         &(MapStart){.source = map_source(demo_textures())});
-    assert(worker);
-    MapBatch reference = generate(worker, 1, (Origin){-15 * TILE, 9 * TILE});
+    assert(loader);
+    MapBatch reference = generate(loader, (Origin){-15 * TILE, 9 * TILE});
     assert(reference.count == 50);
     for (int row = 5; row < 10; ++row)
         for (int col = -24; col < -14; ++col) {
@@ -219,8 +216,8 @@ static void split_castle(Session *s) {
             assert(!memcmp(art_read(&owner->wall, t), chunk->wall, sizeof chunk->wall));
         }
 
-    map_worker_dispose(&reference);
-    map_worker_close(worker);
+    map_loader_dispose(&reference);
+    map_loader_close(loader);
 
     // Reunite beyond the castle, then bring the edited tower back into the grid.
     int x = -24 * TILE + 48, y = 600;
@@ -688,9 +685,8 @@ static void sea(Session *s) {
     session_close(s);
 }
 
-// Hold the accepted completion tick fixed across multiple ring turns. Physics
-// keeps stepping and the pending bridge pier stays closed until catch-up.
-static void backlog(Session *s) {
+// A requested bridge pier stays closed until the scheduled tick.
+static void delivery(Session *s) {
     assert(demo_room(s, ROOM_SEED, true, ON_DEMAND, true));
     assert(frontier_open(s));
     World *w = &s->world;
@@ -699,13 +695,13 @@ static void backlog(Session *s) {
     TileSet forecast = {0};
     sim_mark(&forecast, t);
     map_request(w, &(TileSet){0}, forecast);
-    for (int i = 1; i <= 300; ++i) {
+    for (int i = 1; i < LOAD_TICKS; ++i) {
         Frame frame = {.tick = i};
-        assert(frontier_step(s, &frame, 1, true));
+        assert(frontier_step(s, &frame));
         assert(w->tick == frame.tick && w->activity.wait[t] && w->activity.wait[t] != COLD);
         assert(!w->cells[t][sim_index(x, y)] && sim_at(w, x, y) == ROCK);
     }
-    assert(frontier_step(s, &(Frame){.tick = 301}, 301, false));
+    assert(frontier_step(s, &(Frame){.tick = LOAD_TICKS}));
     assert(!w->activity.wait[t] && w->cells[t][sim_index(x, y)] == ROCK);
     session_close(s);
 }
@@ -726,7 +722,6 @@ static void obstructed_start(Session *s) {
 
 static void replay(Session *s) {
     assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
-    s->poll_map = true;
     assert(frontier_open(s));
     FILE *file = tmpfile();
     assert(file && session_header(s, file, true));
@@ -799,7 +794,7 @@ int main(void) {
     limits(s, link, false);
     limits(s, link, true);
     sea(s);
-    backlog(s);
+    delivery(s);
     obstructed_start(s);
     replay(s);
     free(link);

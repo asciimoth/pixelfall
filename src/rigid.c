@@ -1398,7 +1398,7 @@ static bool reserve_pieces(Rigid *r, int extra) {
     return true;
 }
 
-// Sample each axis once. Temporary worker images and masks use the same
+// Sample each axis once. Temporary images and masks use the same
 // cell-center coordinates as shared art and placement previews.
 static void sample_image(uint8_t *dst, const Texture *image, int width, int height, bool tile) {
     if (width == image->width && height == image->height) {
@@ -1488,7 +1488,7 @@ Piece *rigid_make_prop(const PropDef *def, int x, int y, uint64_t sample, PropRe
         return NULL;
     }
 
-    // A worker's temporary images can expire immediately, even if this
+    // Temporary map images can expire immediately, even if this
     // placement waits for a neighbor tile or gets sent to sleeping storage.
     int area = piece->width * piece->height;
     if (piece->baked)
@@ -3667,6 +3667,12 @@ bool rigid_set_texture(World *w, unsigned piece_id, TextureId texture) {
 }
 
 void rigid_collect_textures(const World *w, TextureSet *used) {
+    for (int t = 0; t < TILES; ++t) {
+        const MapProps *list = w->pending_props[t];
+        if (list)
+            for (size_t i = 0; i < list->count; ++i)
+                texture_mark(used, list->items[i].piece->texture);
+    }
     if (w->rigid)
         for (int i = 0; i < w->rigid->state.count; ++i)
             texture_mark(used, w->rigid->pieces[i]->texture);
@@ -3809,7 +3815,8 @@ struct RigidSave {
     Activity activity;
     b2WorldId solver;
     int bytes;
-    uint8_t image[]; // Solver bytes followed by a copy of the live pieces.
+    size_t pending;
+    uint8_t image[]; // Solver bytes followed by live pieces and pending map props.
 };
 
 RigidSave *rigid_save(const World *w) {
@@ -3827,7 +3834,10 @@ RigidSave *rigid_save(const World *w) {
             return NULL;
         base += size;
     }
-    RigidSave *save = malloc(base);
+    size_t pending = rigid_encode_pending(w, NULL, SIZE_MAX - base);
+    if (!pending)
+        return NULL;
+    RigidSave *save = malloc(base + pending);
     if (!save)
         return NULL;
     if (b2World_GetSnapshot(r->solver, save->image, bytes) != bytes) {
@@ -3836,6 +3846,7 @@ RigidSave *rigid_save(const World *w) {
     }
     save->solver = r->solver;
     save->bytes = bytes;
+    save->pending = pending;
     save->seed = w->seeds.game;
     save->tick = w->tick;
     save->digest = w->digest;
@@ -3852,6 +3863,10 @@ RigidSave *rigid_save(const World *w) {
         size_t size = piece_bytes(p);
         memcpy(out, p, size);
         out += size;
+    }
+    if (rigid_encode_pending(w, out, pending) != pending) {
+        free(save);
+        return NULL;
     }
     return save;
 }
@@ -3891,12 +3906,14 @@ bool rigid_restore(World *w, const RigidSave *save) {
         in += size;
         r->pieces[r->state.count++] = p;
     }
+    if (rigid_decode_pending(w, in, save->pending, NULL) != save->pending)
+        return false;
     r->stats = (RigidStats){0};
     r->release_arrows = r->arrow_props_added = false;
     stamp(w, RESTORE);
     if (!contacts(w, false))
         return false;
-    // sim_resume already hashed the restored cells. Only solver state changed.
+    // sim_resume already hashed the restored cells.
     sim_commit(w, false);
     return w->digest == save->digest;
 }
@@ -4099,6 +4116,127 @@ static bool valid_contents(const Piece *p) {
         }
     }
     return true;
+}
+
+// An anchor can be loaded before the neighboring tile under its mask. Save
+// the generated piece itself so restore never calls the game's generator.
+enum { PENDING_SIZE = 8, PENDING_HEADER = 19 };
+_Static_assert(TILES <= UINT16_MAX, "pending tile index must fit");
+
+size_t rigid_encode_pending(const World *w, uint8_t *out, size_t capacity) {
+    if (capacity < PENDING_SIZE)
+        return 0;
+    size_t size = PENDING_SIZE;
+    for (int t = 0; t < TILES; ++t) {
+        const MapProps *list = w->pending_props[t];
+        if (!list)
+            continue;
+        for (size_t i = 0; i < list->count; ++i) {
+            const MapProp *prop = &list->items[i];
+            const Piece *p = prop->piece;
+            size_t bytes = PENDING_HEADER + base_size(p);
+            if (bytes > capacity - size)
+                return 0;
+            if (out) {
+                uint8_t *record = out + size;
+                frame_put(record, t, 2);
+                frame_put(record + 2, prop->bounds.x + PROP_MAX_WIDTH, 2);
+                frame_put(record + 4, prop->bounds.y + PROP_MAX_HEIGHT, 2);
+                record[6] = p->width;
+                record[7] = p->height;
+                record[8] = p->background | p->rooted << 1 | p->circle << 2 | p->spin << 3 |
+                            p->resistant << 4 | p->baked << 5 | p->tile << 6 | prop->endless << 7;
+                record[9] = p->material;
+                record[10] = p->damage_group;
+                record[11] = p->fuse;
+                record[12] = p->radius;
+                record[13] = p->blast_reach;
+                record[14] = p->liquid;
+                frame_put(record + 15, p->volume, 2);
+                frame_put(record + 17, p->texture, 2);
+                memcpy(record + PENDING_HEADER, p->mask, base_size(p));
+            }
+            size += bytes;
+        }
+    }
+    if (out)
+        frame_put(out, size, PENDING_SIZE);
+    return size;
+}
+
+static bool valid_pending(Piece *p) {
+    if ((p->material != WOOD && p->material != ROCK) || (p->rooted && p->spin) ||
+        (p->fuse && p->liquid) || (!p->fuse && (p->radius || p->blast_reach)))
+        return false;
+    for (int j = 0; j < p->width * p->height; ++j) {
+        if (!p->mask[j])
+            continue;
+        if (p->mask[j] != p->material)
+            return false;
+        include_pixel(p, j);
+    }
+    return p->pixels && valid_contents(p);
+}
+
+size_t rigid_decode_pending(World *w, const uint8_t *data, size_t size, const TextureId *remap) {
+    if (size < PENDING_SIZE || frame_get(data, PENDING_SIZE) > size)
+        return 0;
+    size_t length = frame_get(data, PENDING_SIZE);
+    if (length < PENDING_SIZE)
+        return 0;
+    int previous = 0;
+    for (size_t offset = PENDING_SIZE; offset < length;) {
+        if (length - offset < PENDING_HEADER)
+            return 0;
+        const uint8_t *record = data + offset;
+        int t = frame_get(record, 2);
+        int x = (int)frame_get(record + 2, 2) - PROP_MAX_WIDTH;
+        int y = (int)frame_get(record + 4, 2) - PROP_MAX_HEIGHT;
+        uint8_t flags = record[8];
+        TextureId id = frame_get(record + 17, 2);
+        Piece header = {.width = record[6],
+                        .height = record[7],
+                        .background = flags & 1,
+                        .rooted = flags & 2,
+                        .circle = flags & 4,
+                        .spin = flags & 8,
+                        .resistant = flags & 16,
+                        .baked = flags & 32,
+                        .tile = flags & 64,
+                        .material = record[9],
+                        .damage_group = record[10],
+                        .fuse = record[11],
+                        .radius = record[12],
+                        .blast_reach = record[13],
+                        .liquid = record[14],
+                        .volume = frame_get(record + 15, 2),
+                        .texture = remap ? remap[id] : id};
+        int width = header.width, height = header.height;
+        // The pivot is at the center or the bottom center of the mask.
+        if (t < previous || t >= TILES || w->activity.wait[t] || w->activity.mode == RESIDENT ||
+            !valid_dimensions(width, height) || (unsigned)(x + width / 2) >= TILE ||
+            ((unsigned)(y + height / 2) >= TILE && (unsigned)(y + height - 1) >= TILE) ||
+            (id && (!header.texture || header.baked || texture_dynamic(header.texture))))
+            return 0;
+        size_t bytes = PENDING_HEADER + base_size(&header);
+        if (bytes > length - offset)
+            return 0;
+        Piece *piece = malloc(piece_bytes(&header));
+        if (!piece)
+            return 0;
+        *piece = header;
+        memcpy(piece->mask, record + PENDING_HEADER, base_size(piece));
+        if (!valid_pending(piece)) {
+            free(piece);
+            return 0;
+        }
+        MapProp prop = {{x, y, width, height}, piece, flags & 128};
+        if (!map_append_prop(&w->pending_props[t], prop))
+            return 0;
+        previous = t;
+        offset += bytes;
+    }
+    return length;
 }
 
 static bool decode_piece(Piece *p, const uint8_t *data, b2WorldId solver, unsigned previous,

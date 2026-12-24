@@ -43,7 +43,7 @@ typedef struct {
     bool frozen;
     const char *directory;
     GameRole role;
-    int root;                 // Open through worker shutdown and Lua finalization.
+    int root;                 // Open through Lua finalization.
     TextureCatalog *textures; // Owned until game_close. Clients receive images from the host.
     TextureSet wanted;        // Client pulls. Requests can precede transport startup.
     // Optional network host binding. Queue an image for a slot or all current viewers (zero).

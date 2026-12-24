@@ -2,7 +2,7 @@
 #include "frontier.h"
 #include "game_local.h"
 #include "game_play.h"
-#include "map_worker.h"
+#include "map_loader.h"
 #include "../stream_check.h"
 #include "../demo.h"
 
@@ -1000,8 +1000,8 @@ static void check_script(Net *net, const char *code) {
     assert(!status);
 }
 
-// Two remote Lua VMs issue requests without player input. The reply takes a
-// round trip through the generator, while skipped views preserve all events.
+// Two clients issue requests without player input. A timer delays replies
+// by one view interval. Skipped views must preserve all events.
 static void messaging(Session *s) {
     Net host, peer, late;
     const char *dir = "tests/messaging";
@@ -1065,7 +1065,7 @@ static void messaging(Session *s) {
     session_close(s);
     close_peer(&host);
 
-    // Playback without a transport sees the same accepted requests, worker
+    // Playback without a transport sees the same accepted requests, timer
     // replies and lobby transitions. The discarded requests stay discarded.
     rewind(file);
     Game replay = {0};

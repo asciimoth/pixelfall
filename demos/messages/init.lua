@@ -7,13 +7,8 @@ local monitor = require("monitor")
 function game.on_role(role)
   game.title = "Messages (" .. role .. ")"
   if role == "host" then
-    game.map_generator("worker")
-
-    -- Even in solo play the map worker has its own Lua state.
     local function ping()
       local tick = game.lobby.tick
-      game.send_map("ping", tick)
-      monitor.sent("WORKER", "ping", tick)
       if game.lobby.count > 1 then
         game.broadcast("ping", tick)
         monitor.sent("ALL", "ping", tick)
@@ -25,8 +20,8 @@ function game.on_role(role)
       game.every(120, ping)
     end
 
-    function game.on_map_message(topic, bytes)
-      monitor.received("WORKER", topic, bytes)
+    function game.on_message.ping(slot, tick)
+      if slot == 0 then monitor.received("P1", "ping", tick) end
     end
 
     function game.on_message.hello(slot, request)

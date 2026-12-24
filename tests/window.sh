@@ -458,7 +458,7 @@ cp "$demo"/{damage,hud,controls,palette,cursors,tools}.lua build/scroll/
 cat >build/scroll/init.lua <<'LUA'
 game.name = "Westward"
 game.seed = 57017
-game.map_generator("terrain")
+game.map_generator {{kind="fill", y=581, height=1}}
 game.margin_top = 20
 game.margin_bottom = 28
 local tools = require("tools")
@@ -473,14 +473,6 @@ for i=1,2 do
 end
 require("hud")
 function game.on_start() game.place_player(0, 317, 571) end
-LUA
-cat >build/scroll/terrain.lua <<'LUA'
--- Keep the suit at its spawn point until flight starts.
-return function()
-    return function(chunk, x, y)
-        if y == 576 then chunk:fill("rock", 0, 5, 64, 1) end
-    end
-end
 LUA
 "$1" build/scroll --solo >"$log" 2>&1 &
 pid=$!
@@ -772,8 +764,10 @@ xdotool key q
 wait "$pid"
 if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then exit 1; fi
 
-# A solo host can exchange messages with the map worker before anyone joins.
+# A local request reaches the host through the same handler used by clients.
 start_demo "$1" messages
+wait_for_frame "$pid" "$window" build/messages-ready.png 'p{120,112}.b > 0.2'
+xdotool key p
 wait_for_frame "$pid" "$window" build/messages.png '
     p{1070,108}.g > 0.85 && p{210,156}.r > 0.95'
 xdotool key Escape

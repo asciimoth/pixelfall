@@ -92,24 +92,23 @@ bool messages_next(MessageSpan *input, MessageEvent *event) {
     return true;
 }
 
-int messages_count(MessageSpan input, MessageFormat format) {
+int messages_count(MessageSpan input) {
     if (input.size > MESSAGE_BACKLOG_BYTES)
         return -1;
     int count = 0;
     MessageEvent event;
     while (input.size) {
-        if (!messages_next(&input, &event) ||
-            (format == MESSAGE_BINARY && !binary_valid(event.payload)))
+        if (!messages_next(&input, &event) || !binary_valid(event.payload))
             return -1;
         ++count;
     }
     return count;
 }
 
-int messages_batch_count(MessageSpan batch, MessageFormat format) {
+int messages_batch_count(MessageSpan batch) {
     if (batch.size > MESSAGE_BYTES)
         return -1;
-    return messages_count(batch, format);
+    return messages_count(batch);
 }
 
 static bool append(MessageQueue *queue, MessageSpan batch, size_t count) {
@@ -122,8 +121,8 @@ static bool append(MessageQueue *queue, MessageSpan batch, size_t count) {
     return true;
 }
 
-bool messages_append(MessageQueue *queue, MessageSpan batch, MessageFormat format) {
-    int count = messages_batch_count(batch, format);
+bool messages_append(MessageQueue *queue, MessageSpan batch) {
+    int count = messages_batch_count(batch);
     return count >= 0 && append(queue, batch, count);
 }
 

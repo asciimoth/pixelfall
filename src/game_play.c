@@ -6,10 +6,10 @@
 #include "game_helpers.h"
 #include "game_local.h"
 #include "game_messages.h"
+#include "game_map.h"
 #include "log.h"
 #include "console.h"
 #include "map.h"
-#include "map_worker.h"
 #include "timers.h"
 #include "work.h"
 
@@ -43,7 +43,6 @@ enum Callback {
     VIEW,
     CLIENT_MESSAGE,
     HOST_MESSAGE,
-    MAP_MESSAGE,
     CALLBACKS
 };
 static const char *const callbacks[CALLBACKS] = {
@@ -56,13 +55,12 @@ static const char *const callbacks[CALLBACKS] = {
     [VIEW] = "on_view",
     [CLIENT_MESSAGE] = "on_client_message",
     [HOST_MESSAGE] = "on_host_message",
-    [MAP_MESSAGE] = "on_map_message",
 };
 
 typedef struct GamePlay {
     int refs[CALLBACKS], handlers;
     unsigned mask;
-    bool started, stopped;
+    bool started, stopped, generating, in_tick;
     GameContext *context;
     GameDamage *rules;
     World *damage_world; // Borrowed only during protected damage callbacks.
@@ -98,9 +96,8 @@ unsigned game_play_freeze(Game *game) {
     luaL_checktype(L, -1, LUA_TTABLE);
     for (int i = 0; i < CALLBACKS; ++i) {
         a->refs[i] = callback_ref(L, callbacks[i]);
-        bool active = game->role == GAME_HOST
-                          ? i != VIEW && i != HOST_MESSAGE
-                          : i != TICK && i != PROP_EVENT && i != CLIENT_MESSAGE && i != MAP_MESSAGE;
+        bool active = game->role == GAME_HOST ? i != VIEW && i != HOST_MESSAGE
+                                              : i != TICK && i != PROP_EVENT && i != CLIENT_MESSAGE;
         if (a->refs[i] != LUA_REFNIL && active)
             a->mask |= 1u << i;
     }
@@ -109,6 +106,8 @@ unsigned game_play_freeze(Game *game) {
         a->mask |= 1u << (game->role == GAME_HOST ? CLIENT_MESSAGE : HOST_MESSAGE);
     if (game_damage_active(a->rules))
         a->mask |= 1u << CALLBACKS;
+    if (game->role == GAME_HOST && game_map_scripted(game))
+        a->mask |= 1u << (CALLBACKS + 1);
     return a->mask;
 }
 
@@ -198,8 +197,8 @@ static void clear(GamePlay *a) {
 
 int game_play_state(lua_State *L, Game *game, int settings, bool write) {
     GamePlay *a = game->play;
-    if (!a->damage_world && (!a->context || !a->context->session))
-        return luaL_error(L, "expected a host gameplay or damage callback");
+    if (!a->generating && !a->damage_world && (!a->context || !a->context->session))
+        return luaL_error(L, "expected a host gameplay, map or damage callback");
 
     if (!write) {
         const uint8_t *data = a->writing ? a->pending : a->state.bytes;
@@ -309,16 +308,6 @@ static int broadcast(lua_State *L) {
     return 0;
 }
 
-static int send_map(lua_State *L) {
-    GamePlay *a = host_play(L);
-    const World *w = &a->context->session->world;
-    if (!w->map || !map_source(w->textures))
-        return luaL_error(L, "expected a live map generator");
-    if (!messages_push(&a->state.to_map, game_messages_event(L, 1, MESSAGE_BYTES, NULL)))
-        return luaL_error(L, "map message buffer full");
-    return 0;
-}
-
 typedef struct {
     Game *game;
     MessageSpan topic; // The closure also holds the Lua topic string.
@@ -384,9 +373,9 @@ static int decode_pending(lua_State *L) {
 static int read_topic(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
     GamePlay *a = game->play;
-    bool live = a->context || a->damage_world;
+    bool live = a->context || a->damage_world || a->generating;
     if (!live && !game->local && !game->draw)
-        return luaL_error(L, "expected a gameplay, input or drawing callback");
+        return luaL_error(L, "expected a gameplay, damage, map, input or drawing callback");
     // Validate here so errors point to the indexing expression in the script.
     MessageSpan topic = game_messages_topic(L, 2);
     bool pending = live && a->replicating;
@@ -415,8 +404,8 @@ static int read_topic(lua_State *L) {
 static int write_topic(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
     GamePlay *a = game->play;
-    if (game->role != GAME_HOST || (!a->context && !a->damage_world))
-        return luaL_error(L, "expected a host gameplay or damage callback");
+    if (game->role != GAME_HOST || (!a->context && !a->damage_world && !a->generating))
+        return luaL_error(L, "expected a host gameplay, map or damage callback");
     if (a->decoding)
         return luaL_error(L, "cannot write while decoding a topic");
     MessageSpan topic = game_messages_topic(L, 2);
@@ -695,9 +684,6 @@ static int deliver(lua_State *L) {
         }
         return 0;
     }
-    const MessageQueue *inbox = map_worker_inbox(c->session->world.map);
-    if (inbox)
-        game_messages_deliver_map(L, a->refs[MAP_MESSAGE], (MessageSpan){inbox->data, inbox->size});
     for (int slot = 0; slot < PLAYERS; ++slot) {
         const MessageQueue *requests = &a->state.incoming[slot];
         game_messages_deliver(L, a->refs[CLIENT_MESSAGE], a->handlers, slot,
@@ -819,7 +805,25 @@ static void commit_state(void *context) {
         a->pending = old;
         a->pending_size = size;
     }
-    a->writing = a->replicating = false;
+    a->writing = a->replicating = a->in_tick = false;
+}
+
+void game_play_generating(Game *game, bool active, bool ok) {
+    GamePlay *a = game->play;
+    a->generating = active;
+    if (active)
+        return;
+    clear_cached_state(game->lua, a);
+    // During play the session commits all state together after the last grid.
+    // Startup and standalone generators have no surrounding tick.
+    if (a->in_tick)
+        return;
+    if (ok)
+        commit_state(game);
+    else {
+        a->writing = a->replicating = false;
+        replica_close(&a->pending_replica);
+    }
 }
 
 static bool damage_event(void *context, World *w, const DamageEvent *event, bool *carve) {
@@ -838,7 +842,7 @@ static bool damage_event(void *context, World *w, const DamageEvent *event, bool
 static bool needs_session(const GamePlay *a) {
     const ScriptState *state = &a->state;
     if (a->count || a->writing || a->replicating || state->timers.count || state->replica.count ||
-        state->zones.count || state->pending_zones.items || state->to_map.size)
+        state->zones.count || state->pending_zones.items)
         return true;
     for (int i = 1; i < PLAYERS; ++i)
         if (state->incoming[i].size || state->outgoing[i].size)
@@ -866,8 +870,7 @@ static bool dispatch(void *context, Session *s, World *const worlds[], int count
                      .tick = frame->tick};
     session_clear_output(&a->state);
     a->writing = a->replicating = false;
-    const MessageQueue *inbox = map_worker_inbox(s->world.map);
-    bool messages = a->refs[MAP_MESSAGE] != LUA_REFNIL && inbox && inbox->size;
+    bool messages = false;
     if (a->mask & (1u << CLIENT_MESSAGE))
         for (int i = 0; i < PLAYERS; ++i)
             messages |= a->state.incoming[i].size != 0;
@@ -883,7 +886,9 @@ static bool dispatch(void *context, Session *s, World *const worlds[], int count
         return false;
     }
     a->state.members = members;
-    if (!a->mask && !needs_session(a)) {
+    // The console can install a Lua layer after the startup mask was frozen.
+    // Its future writes need the same tick commit and replication as gameplay.
+    if (!a->mask && !game_map_scripted(game) && !needs_session(a)) {
         for (int j = 0; j < count; ++j) {
             rigid_bind_events(worlds[j], NULL);
             worlds[j]->damage = (DamageSink){0};
@@ -895,6 +900,7 @@ static bool dispatch(void *context, Session *s, World *const worlds[], int count
         return true;
     }
     bool ok = true;
+    a->in_tick = true;
     a->state.events.count = 0;
     a->state.damage = (DamageSink){.context = game, .emit = damage_event};
     game_damage_sources(a->rules, &a->state.damage);
@@ -905,8 +911,6 @@ static bool dispatch(void *context, Session *s, World *const worlds[], int count
     }
     for (unsigned i = 0; ok && i < a->count; ++i)
         ok = apply_command(&a->commands[i], s, worlds, count, cold);
-    if (ok && a->state.to_map.size)
-        ok = map_worker_send(s->world.map, &a->state.to_map);
     clear(a);
     if (!ok)
         session_clear_output(&a->state);
@@ -987,7 +991,6 @@ void game_play_register(lua_State *L, Game *game) {
                                          {"send_host", send_host},
                                          {"send_client", send_client},
                                          {"broadcast", broadcast},
-                                         {"send_map", send_map},
                                          {"topic_reader", topic_reader},
                                          {"spawn_material", material},
                                          {"cut", cut},

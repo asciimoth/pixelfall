@@ -10,8 +10,8 @@ WARNINGS := -std=c17 -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -Isrc
 RIGID_FLAGS = -pthread -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
-CORE := src/binary.c src/replica.c src/messages.c src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_worker.c src/sim.c src/player.c src/session.c src/checkpoint.c
-GAME := src/game_canvas.c src/game_canvas_fx.c src/console.c src/game_font.c src/game_text.c src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_config.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
+CORE := src/binary.c src/replica.c src/messages.c src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_loader.c src/terrain.c src/sim.c src/player.c src/session.c src/checkpoint.c
+GAME := src/game_canvas.c src/game_canvas_fx.c src/console.c src/game_font.c src/game_text.c src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_chunk.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
 GAME_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(GAME))
 APP := src/view_image.c $(GAME) src/minimap.c src/main.c src/view_console.c src/view_debug.c src/view.c src/view_text.c src/motion.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
@@ -20,7 +20,7 @@ SOURCES := $(wildcard src/*.c tests/*.c tests/ui/*.c tests/net/*.c tests/net/*.h
 NIX_SOURCES := flake.nix
 MARKDOWN := README.md LUA.md
 
-.PHONY: bench-codec bench-topics bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures bench-canvas
+.PHONY: bench-map bench-codec bench-topics bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures bench-canvas
 .PHONY: fuzz-codec demos test-demos check fmt fmt-check lint typos hooks commit clean coverage
 
 help: ## List available commands
@@ -38,10 +38,10 @@ run: build/pixelfall ## Run a demo with --debug (DEMO=default), or pass ARGS="--
 build/:
 	mkdir -p $@
 
-GAME_TESTS := canvas console codec demos game_damage game_local game_data messaging game_play map_worker seed barrel damage particle player travel session frontier beam gate regions vertical oil stream replay assets generator activity arrow bomb checkpoint game link map props regression rigid sim texture
+GAME_TESTS := canvas console codec demos game_damage game_local game_data messaging game_play map_loader seed barrel damage particle player travel session frontier beam gate regions vertical oil stream replay assets generator activity arrow bomb checkpoint game link map props regression rigid sim texture
 LUA_TESTS := $(addprefix build/test-,$(GAME_TESTS))
 LUA_COVER := $(addprefix build/coverage/test-,$(GAME_TESTS))
-LUA_TARGETS := build/pixelfall build/recovery build/assets build/textures build/room build/stream build/topics build/codec $(LUA_TESTS) $(LUA_COVER)
+LUA_TARGETS := build/pixelfall build/recovery build/assets build/textures build/room build/stream build/topics build/map build/codec $(LUA_TESTS) $(LUA_COVER)
 LUA_MODULE_DIR ?= $(shell pkg-config --variable=libdir luajit)/lua/5.1
 LUA_UTF8_LIB ?= $(LUA_MODULE_DIR)/lua-utf8.so
 LUA_LPEG_LIB ?= $(LUA_MODULE_DIR)/lpeg.so
@@ -56,7 +56,7 @@ build/test-timers: src/timers.c
 build/coverage/test-timers: build/coverage/timers.o
 build/test-motion: src/motion.c
 build/test-minimap: src/minimap.c
-$(LUA_TESTS) build/recovery build/assets build/textures build/room build/stream build/topics build/codec: $(GAME)
+$(LUA_TESTS) build/recovery build/assets build/textures build/room build/stream build/topics build/map build/codec: $(GAME)
 $(LUA_COVER): $(GAME_OBJECTS)
 
 build/test-link build/coverage/test-link: tests/net/link.c tests/net/link.h
@@ -74,7 +74,7 @@ build/assets build/recovery: src/net_enet.c $(CORE) $(HEADERS) Makefile | build/
 build/test-%: tests/%.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(RIGID_LIBS) $(LDLIBS) -o $@
 
-build/room build/textures build/stream build/topics build/codec: build/%: experiments/%.c $(CORE) $(HEADERS) Makefile | build/
+build/room build/textures build/stream build/topics build/map build/codec: build/%: experiments/%.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) -lzstd $(RIGID_LIBS) $(LDLIBS) -o $@
 
 bench-codec: build/codec ## Measure Lua binary encoding, validation, decoding and delivery
@@ -90,6 +90,9 @@ build/timers: experiments/timers.c src/timers.c src/timers.h Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(filter %.c,$^) $(LDFLAGS) -o $@
 
 bench-stream: build/stream ## Compare per-client traffic near and far from a breaking beam
+	./$<
+
+bench-map: build/map ## Time cold terrain batches for the default and Depths demos
 	./$<
 
 bench-room: build/room ## Compare tile and full scans and measure full-map compression

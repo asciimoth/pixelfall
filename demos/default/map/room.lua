@@ -1,39 +1,17 @@
--- Compile the room's brush strokes into per-tile lists once per worker.
--- Later requests replay only strokes touching the requested tile, in order.
-return function(layout, islands, station)
+-- Compile the fixed terraces and tanks once. Native layers handle clipping,
+-- including one-cell strokes that cross a tile boundary.
+return function(layout, layers, station)
   local width, height = layout.width, layout.height
-  local word, xy, roll = game.seed_word, game.seed_xy, game.random_int
-  local floor, abs, min, max = math.floor, math.abs, math.min, math.max
-  local tiles, shore = {}, {}
+  local floor, abs, max = math.floor, math.abs, math.max
+  local shore = {}
   local base = station and 0 or layout.surface
-  local function add(x, y, command)
-    local index = floor(y / 64) * (width / 64) + floor(x / 64)
-    local list = tiles[index]
-    if not list then
-      list = {}
-      tiles[index] = list
-    end
-    list[#list + 1] = command
-  end
 
-  -- Heights are relative to the starting station.
   local function box(x, y, w, h, material)
     if w <= 0 or h <= 0 then return end
     if y <= 368 and y + h > 368 then
       for col = x, x + w - 1 do shore[col] = material == "water" end
     end
-    y = base + y
-    local bottom, right = y + h, x + w
-    while y < bottom do
-      local rows = min(bottom - y, 64 - y % 64)
-      local col = x
-      while col < right do
-        local cols = min(right - col, 64 - col % 64)
-        add(col, y, {material, col % 64, y % 64, cols, rows})
-        col = col + cols
-      end
-      y = y + rows
-    end
+    layers[#layers+1] = {kind="fill", x=x, y=base+y, width=w, height=h, material=material}
   end
 
   local function house(x, y)
@@ -41,27 +19,10 @@ return function(layout, islands, station)
     box(x + 40, y + 1, 7, 11, "wood")
     box(x, y + 19, 56, 3, "wood")
     box(x + 4, y + 22, 48, 26, "wood")
-    y = base + y
-    for row = y - y % 64, y + 47, 64 do
-      for col = x - x % 64, x + 55, 64 do
-        add(col, row, {"house", x - col, y - row})
-      end
+    local function stamp(chunk, left, top)
+      chunk:stamp("house", x - left, base + y - top)
     end
-  end
-
-  local function paint(chunk, x, y)
-    local list = tiles[y / 64 * (width / 64) + x / 64]
-    if not list then return end
-    for i = 1, #list do
-      local cmd = list[i]
-      if cmd[1] == "house" then
-        chunk:stamp("house", cmd[2], cmd[3])
-      elseif cmd[1] == "turf" then
-        chunk:paint(cmd[4], cmd[2], cmd[3], 1, #cmd[4])
-      else
-        chunk:fill(cmd[1], cmd[2], cmd[3], cmd[4], cmd[5])
-      end
-    end
+    layers[#layers+1] = {kind="lua", x=x, y=base+y, width=56, height=48, generate=stamp}
   end
 
   -- Suspended sluice, catch basins and open hopper.
@@ -98,7 +59,7 @@ return function(layout, islands, station)
     box(0, 369, 640, 15, "rock")
     box(640, 0, 1, 384, "rock")
     box(0, 384, 640, 1, "rock")
-    return paint
+    return
   end
 
   -- Ledges down to the lake, a stone viaduct and a high reservoir.
@@ -209,19 +170,26 @@ return function(layout, islands, station)
   box(layout.shaft, 328, layout.shaft_width, height - base - 328, "air")
 
   local function island(center, top, radius)
-    local seed = xy(islands, center, top)
-    local rock, grass = word(seed, 1), word(seed, 2)
-    for i = 0, 2 * radius do
-      local x = center - radius + i
-      local inset = radius - abs(i - radius)
-      local depth = 6 + floor(inset / 2) + roll(rock, floor(i / 6), 12)
-      box(x, top - base, 1, depth, "rock")
-      local turf = "g" .. string.rep("V", 1 + roll(grass, i, 4))
-      add(x, top, {"turf", x % 64, top % 64, turf})
+    local function draw(chunk, left, y, _, _, _, _, map_seed)
+      local word, roll = game.seed_word, game.random_int
+      local seed = game.seed_xy(word(map_seed, 2), center, top)
+      local rock, grass = word(seed, 1), word(seed, 2)
+      for x = max(left, center - radius), math.min(left + 63, center + radius) do
+        local i = x - center + radius
+        local inset = radius - abs(i - radius)
+        local depth = 6 + floor(inset / 2) + roll(rock, floor(i / 6), 12)
+        local first, last = max(top, y), math.min(top + depth, y + 64)
+        if first < last then chunk:fill("rock", x - left, first - y, 1, last - first) end
+        if top >= y and top < y + 64 then
+          local turf = "g" .. string.rep("V", 1 + roll(grass, i, 4))
+          chunk:paint(turf, x - left, top - y, 1, #turf)
+        end
+      end
     end
+    layers[#layers+1] = {kind="lua", x=center-radius, y=top,
+                         width=2*radius+1, height=64, generate=draw}
   end
   island(500, 160, 92)
   house(490, 112 - base)
   island(2190, 94, 68)
-  return paint
 end

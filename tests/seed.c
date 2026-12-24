@@ -1,6 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include "seed.h"
-#include "map_worker.h"
+#include "map_loader.h"
 #include "demo.h"
 
 #include <assert.h>
@@ -29,15 +29,13 @@ static void samples(void) {
 // order and compare the placement and size of each one at its own anchor.
 static void reorder(void) {
     MapStart start = {.source = map_source(demo_textures())};
-    MapWorker *worker = map_worker_open(seed_systems(57017).map, ON_DEMAND, &start);
-    assert(worker);
+    MapLoader *loader = map_loader_open(seed_systems(57017).map, ON_DEMAND, &start);
+    assert(loader);
     MapRequest a = {.origin = {-5 * TILE, 9 * TILE}, .age = LOAD_TICKS};
     MapRequest b = {.origin = {-6 * TILE, 9 * TILE}, .age = LOAD_TICKS};
-    assert(map_worker_submit(worker, 1, (MapRequest[]){a, b}, 2));
-    assert(map_worker_submit(worker, 2, (MapRequest[]){b, a}, 2));
     MapBatch first, second;
-    assert(map_worker_receive(worker, true, &first) && first.count == 2);
-    assert(map_worker_receive(worker, true, &second) && second.count == 2);
+    assert(map_loader_step(loader, (MapRequest[]){a, b}, 2, &first) && first.count == 2);
+    assert(map_loader_step(loader, (MapRequest[]){b, a}, 2, &second) && second.count == 2);
     for (int i = 0; i < 2; ++i) {
         const MapChunk *x = first.chunks[i], *y = second.chunks[1 - i];
         assert(x->origin.x == y->origin.x && x->origin.y == y->origin.y);
@@ -45,20 +43,19 @@ static void reorder(void) {
         PropRect p = x->props->items[0].bounds, q = y->props->items[0].bounds;
         assert(p.x == q.x && p.y == q.y && p.width == q.width && p.height == q.height);
     }
-    map_worker_dispose(&first);
-    map_worker_dispose(&second);
-    map_worker_close(worker);
+    map_loader_dispose(&first);
+    map_loader_dispose(&second);
+    map_loader_close(loader);
 }
 
 static MapBatch discover(const TextureCatalog *catalog, uint64_t map_seed, Origin first) {
     MapStart start = {.source = map_source(catalog)};
-    MapWorker *worker = map_worker_open(map_seed, ON_DEMAND, &start);
-    assert(worker);
+    MapLoader *loader = map_loader_open(map_seed, ON_DEMAND, &start);
+    assert(loader);
     MapRequest request = {.origin = first, .age = LOAD_TICKS};
-    assert(map_worker_submit(worker, 1, &request, 1));
     MapBatch batch;
-    assert(map_worker_receive(worker, true, &batch) && batch.count == CASTLE_TILES);
-    map_worker_close(worker);
+    assert(map_loader_step(loader, &request, 1, &batch) && batch.count == CASTLE_TILES);
+    map_loader_close(loader);
     return batch;
 }
 
@@ -82,7 +79,7 @@ static void relocate(void) {
         assert(!b->props);
     }
     assert(different_cells && different_wall);
-    map_worker_dispose(&other);
+    map_loader_dispose(&other);
 
     Game relocated = {0};
     char dir[] = "build/relocate-XXXXXX";
@@ -97,7 +94,7 @@ static void relocate(void) {
     assert(!link("tests/generator/relocate/init.lua", entry));
     assert(!link("demos/default/map/castle.lua", castle));
     assert(game_load(dir, GAME_HOST, &relocated));
-    // Pass the saved seed through host configuration. The worker still gets
+    // Pass the saved seed through host configuration. The loader still gets
     // its own independent map seed for the new world.
     assert(game_start_world(&relocated, saved));
     other = discover(relocated.textures, seed_systems(saved).map, (Origin){0, 0});
@@ -113,8 +110,8 @@ static void relocate(void) {
         assert(!memcmp(a->cells, b->cells, sizeof a->cells));
         assert(!memcmp(a->wall, b->wall, sizeof a->wall));
     }
-    map_worker_dispose(&other);
-    map_worker_dispose(&original);
+    map_loader_dispose(&other);
+    map_loader_dispose(&original);
 }
 
 int main(void) {

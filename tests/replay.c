@@ -60,49 +60,24 @@ static void record_boundaries(Session *s) {
     fclose(file);
 }
 
-// A delayed request produces empty replies before any tile changes. Moving
-// one of those replies to the next frame must still fail verification.
-static void completion_tick(Session *s) {
+// Delayed generation follows the simulation clock. Replay must hit the
+// same deadlines even for a signed world with no display.
+static void delayed_replay(Session *s) {
     FILE *file = tmpfile();
     assert(file && demo_room(s, ROOM_SEED, true, SLOW_CHUNKS, true));
     assert(frontier_open(s) && session_header(s, file, true));
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4 * HZ + 2; ++i) {
         assert(session_input(s, 0, (Input){.radius = 1}));
         assert(session_record(s, file));
     }
-    assert(s->world.map_tick == 3);
-    long progress = ftell(file) - TILES * 8 - 8;
+    uint64_t digest = s->world.digest;
     assert(session_finish(file));
-    // Progress outside [last completion, next tick] must fail before stepping.
-    // Retry the same record after each failure, without rebuilding the world.
     rewind(file);
     assert(demo_replay(s, file));
-    bool done;
-    for (int i = 0; i < 2; ++i)
-        assert(session_load(s, file, &done) && !done);
-    long third = ftell(file);
-    uint64_t digest = s->world.digest;
-    const int completions[] = {1, 4, 3};
-    for (size_t i = 0; i < sizeof completions / sizeof *completions; ++i) {
-        int result = fseek(file, progress, SEEK_SET);
-        assert(!result);
-        result = fputc(completions[i], file);
-        assert(result == completions[i]);
-        result = fseek(file, third, SEEK_SET);
-        assert(!result);
-        bool valid = completions[i] == 3;
-        assert(session_load(s, file, &done) == valid && !done);
-        if (!valid)
-            assert(s->verified == 2 && s->world.tick == 2 && s->world.digest == digest);
-    }
-    assert(s->verified == 3);
-
-    flip_byte(file, progress); // 3 becomes 2, still in the valid range.
-    assert(demo_replay(s, file));
-    assert(session_load(s, file, &done) && !done);
-    assert(session_load(s, file, &done) && !done);
-    assert(!session_load(s, file, &done) && !done);
-    assert(s->verified == 2);
+    bool done = false;
+    while (!done)
+        assert(session_load(s, file, &done));
+    assert(s->verified == 4 * HZ + 2 && s->world.digest == digest);
     session_close(s);
     fclose(file);
 }
@@ -161,7 +136,7 @@ int main(int argc, char **argv) {
     FILE *file = tmpfile();
     assert(file && s);
     record_boundaries(s);
-    completion_tick(s);
+    delayed_replay(s);
     assert(demo_room(s, 72, false, ON_DEMAND, true));
     assert(session_header(s, file, true));
     for (int i = 0; i < ticks; ++i) {

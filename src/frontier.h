@@ -8,8 +8,7 @@
 bool frontier_open(Session *s);
 void frontier_close(Session *s);
 // Step one decoded frame. On allocation or simulation failure stop and close.
-// Poll through the current tick in live play. Replay consumes exactly the recorded batches.
-bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll);
+bool frontier_step(Session *s, Frame *frame);
 // Queue an aligned chunk with no current grid owner. True includes loaded or pending chunks.
 // False on allocation failure or if the tick's request budget is exhausted.
 bool frontier_request_chunk(Session *s, Origin origin);

@@ -54,18 +54,7 @@ function game.on_world(seed)
   local props = require("props")
   require("tools").bind(props)
 
-  local exports = {
-    house = "house",
-    boat8 = props.boat[8], boat16 = props.boat[16],
-    barrel4 = props.barrel[4], barrel8 = props.barrel[8],
-    backbarrel = props.background.barrel[8], backbox = props.background.box[10],
-  }
-  for size = 4, 10 do exports["fir" .. size] = props.fir[size] end
-  game.map_generator("map.terrain", {
-    config = layout,
-    assets = exports,
-    groups = {{ x = -1536, y = 320, columns = 10, rows = 5 }},
-  })
+  require("map.terrain")(layout, props)
 end
 
 function game.on_window()

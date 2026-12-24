@@ -91,6 +91,17 @@ static int integer(lua_State *L, int index, int low, int high) {
     return (int)value;
 }
 
+// Avoid rounding a 64-bit seed through a Lua number.
+static int seed_mod(lua_State *L) {
+    uint64_t seed;
+    if (!game_helpers_read_seed(L, 1, &seed))
+        return luaL_error(L, "invalid seed");
+    uint64_t divisor = game_helpers_count(L, 2, 1);
+    unsigned shift = lua_isnoneornil(L, 3) ? 0 : integer(L, 3, 0, 63);
+    lua_pushnumber(L, (seed >> shift) % divisor);
+    return 1;
+}
+
 static int clamp(lua_State *L) {
     double value = game_helpers_number(L, 1), low = game_helpers_number(L, 2);
     double high = game_helpers_number(L, 3);
@@ -619,7 +630,7 @@ static void open_extras(lua_State *L) {
     lua_call(L, 0, 1);
     lua_setglobal(L, "lpeg");
 
-    // Cache just these LuaJIT extensions without enabling the preload searcher on workers.
+    // Expose these LuaJIT extensions under their standard module names.
     static const char *const modules[] = {"table.new", "table.clear", "string.buffer"};
     lua_getfield(L, LUA_REGISTRYINDEX, "_LOADED");
     lua_getfield(L, LUA_REGISTRYINDEX, "_PRELOAD");
@@ -634,12 +645,13 @@ static void open_extras(lua_State *L) {
     lua_pop(L, 2);
 }
 
-void game_helpers_pure(lua_State *L) {
+static void register_helpers(lua_State *L) {
     static const luaL_Reg helpers[] = {
         {"clamp", clamp},
         {"lerp", lerp},
         {"trunc", truncate},
         {"seed_word", word},
+        {"seed_mod", seed_mod},
         {"seed_xy", xy},
         {"random", random_draw},
         {"random_int", random_int},
@@ -706,7 +718,7 @@ void game_helpers_register(lua_State *L, Game *game) {
         {"texture_at", at_texture},
         {NULL, NULL},
     };
-    game_helpers_pure(L);
+    register_helpers(L);
     lua_pushlightuserdata(L, game);
     luaL_setfuncs(L, textures, 1);
 }

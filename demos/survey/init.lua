@@ -8,7 +8,9 @@ end
 
 function game.on_world()
   game.rules_version = "survey-1"
-  game.map_generator("strata", {config={left=left, sites=sites}})
+  game.map_generator {
+    {kind="lua", x=left, width=sites*64, y=top, height=256, generate=require("strata")},
+  }
   -- Leave all eight sites outside the initial area, even with --slow-chunks.
   game.world_layout = {initial={0, 0, 64, 64}}
 

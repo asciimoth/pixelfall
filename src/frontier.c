@@ -1,5 +1,6 @@
 #include "frontier.h"
 #include "map.h"
+#include "map_loader.h"
 #include "regions.h"
 
 #include <stdlib.h>
@@ -106,7 +107,8 @@ const MapProps *frontier_pending_props(const Session *s, int col, int row) {
 }
 
 static bool sleep_arrival(void *context, MapChunk *chunk) {
-    Frontier *f = context;
+    Session *s = context;
+    Frontier *f = s->frontier;
     int col = chunk->origin.x / TILE, row = chunk->origin.y / TILE;
     Chunk **link = lookup(f, col, row);
     if (!*link) {
@@ -118,10 +120,15 @@ static bool sleep_arrival(void *context, MapChunk *chunk) {
         (*link)->wait = COLD;
     }
     Chunk *c = *link;
-    if (c->wait && !c->arrival)
+    if (c->wait && !c->arrival) {
+        // Lua can already read this tile. Hash it once, in delivery order,
+        // without traversing the entire sleeping table on subsequent ticks.
+        if (s->world.hash_state)
+            f->history = map_hash_chunk(chunk, f->history);
         c->arrival = chunk;
-    else
+    } else {
         map_free_chunk(chunk);
+    }
     return true;
 }
 
@@ -645,6 +652,10 @@ bool frontier_open(Session *s) {
     s->frontier = f;
     f->count = 1;
     f->windows[0].world = &s->world;
+    if (!map_loader_outside(s->world.map, sleep_arrival, s)) {
+        frontier_close(s);
+        return false;
+    }
     s->world.endless = true;
     return true;
 }
@@ -670,7 +681,7 @@ void frontier_close(Session *s) {
     s->frontier = NULL;
 }
 
-bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
+bool frontier_step(Session *s, Frame *frame) {
     Frontier *f = s->frontier;
     if (!frame->tick || frame->tick != s->world.tick + 1)
         return false;
@@ -689,7 +700,7 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
     worlds = f->worlds;
     for (int i = 0; i < f->count; ++i)
         worlds[i] = f->windows[i].world;
-    if (!map_receive(worlds, f->count, through, poll, sleep_arrival, f))
+    if (!map_receive(worlds, f->count, sleep_arrival, s))
         return false;
     if (s->script_state)
         for (int i = 0; i < f->count; ++i) {
@@ -738,9 +749,8 @@ bool frontier_step(Session *s, Frame *frame, uint64_t through, bool poll) {
     }
     if (!s->world.hash_state)
         return true;
-    // A completion can update only the sleeping table, or just advance a
-    // delayed load. Verify its timing even when every visible tile agrees.
-    uint64_t digest = sim_mix(f->history, s->world.map_tick);
+    // Combine off-grid history with the current grids in solver order.
+    uint64_t digest = f->history;
     for (int j = 0; j < f->count; ++j) {
         const World *w = worlds[j];
         digest = sim_mix(sim_mix(digest, w->origin.x), w->origin.y);

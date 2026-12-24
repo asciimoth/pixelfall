@@ -1,4 +1,3 @@
--- This module runs independently in the host and the map worker.
 local buffer = require("string.buffer")
 local rows = table.new(2, 1)
 assert(next(rows) == nil)

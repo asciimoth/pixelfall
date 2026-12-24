@@ -43,10 +43,11 @@ function game.on_world(seed)
   }
   tree:release()
   game.bind_placement(sapling_id, sapling)
-  game.map_generator("terrain", {
-    config = { ground = ground },
-    assets = { tree = sapling },
-  })
+  local plant = require("terrain")(ground, game.find_prop("sapling"))
+  game.map_generator {
+    {kind="fill", y=ground},
+    {kind="lua", y=ground, height=1, generate=plant},
+  }
 end
 
 function game.on_tick(tick)

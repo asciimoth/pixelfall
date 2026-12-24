@@ -1,7 +1,6 @@
 game.name = "Messaging tests"
 
 assert(not pcall(game.send_host, "hello", ""))
-assert(not pcall(game.send_map, "hello", ""))
 assert(not pcall(function() return game.topic.round end))
 assert(not pcall(function() game.topic.round = 1 end))
 assert(not pcall(function() game.topic = {} end))
@@ -20,7 +19,6 @@ function game.on_role(role)
         function game.on_start()
             assert(type(handlers.reply) == "function")
             assert(not pcall(game.send_client, 1, "test", ""))
-            assert(not pcall(game.send_map, "test", ""))
             assert(not pcall(game.broadcast, "test", ""))
             assert(not pcall(function() game.topic.round = "edit" end))
             initial = game.topic.round
@@ -59,7 +57,6 @@ function game.on_role(role)
         return
     end
 
-    game.map_generator("terrain")
     function game.on_start()
         assert(not pcall(game.send_host, "test", ""))
         assert(not pcall(game.send_client, 0, "test", ""))
@@ -67,7 +64,6 @@ function game.on_role(role)
         assert(not pcall(game.broadcast, "bad\0topic", ""))
         assert(not pcall(game.broadcast, "", ""))
         assert(not pcall(game.broadcast, "t", error))
-        assert(not pcall(game.send_map, "t", ("a"):rep(8189)))
         for _, key in ipairs({("a"):rep(256), "", "a\0b", 1, false, {}}) do
             assert(not pcall(function() game.topic[key] = true end))
             assert(not pcall(function() return game.topic[key] end))
@@ -77,8 +73,6 @@ function game.on_role(role)
         assert(game.topic.round == nil)
         game.topic.round = "round\0one"
         assert(game.topic.round == "round\0one")
-        game.send_map("echo", "a\0b")
-        assert(game.chunk_request(960, 64))
     end
 
     function game.on_player_join(slot)
@@ -89,20 +83,13 @@ function game.on_role(role)
         history = history .. "-" .. slot
     end
 
-    function game.on_map_message(topic, bytes)
-        if topic == "answer" then
-            local reply = game.binary_decode(bytes)
-            if game.player[reply.slot] then game.send_client(reply.slot, "reply", reply) end
-        else
-            history = history .. topic .. bytes
-        end
-    end
-
     function game.on_client_message(slot, topic, bytes)
         assert(game.player[slot])
         if topic == "ask" then
             assert(bytes == "x\0" .. slot)
-            game.send_map("answer", game.json_encode({slot = slot, data = bytes}))
+            game.after(2, function()
+                if game.player[slot] then game.send_client(slot, "reply", {slot=slot, data=bytes}) end
+            end)
             game.send_client(slot, "private", tostring(slot))
         else
             assert(topic == "empty" and bytes.flag == false)
@@ -113,9 +100,7 @@ function game.on_role(role)
     end
 
     function game.on_tick(tick)
-        if tick == "2" then
-            game.send_map("idle", "")
-        elseif tick == "5" then
+        if tick == "5" then
             game.topic.round = nil
         end
         game.broadcast("t", {tick=tick, confirmed=true, marker=game.null})

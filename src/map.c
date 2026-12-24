@@ -1,5 +1,6 @@
 #include "map.h"
-#include "map_worker.h"
+#include "checkpoint.h"
+#include "map_loader.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -50,24 +51,34 @@ void map_free_chunk(MapChunk *chunk) {
     free(chunk);
 }
 
-uint64_t map_hash_pending(const World *w, uint64_t hash) {
-    for (int t = 0; t < TILES; ++t) {
-        const MapProps *props = w->pending_props[t];
-        if (!props)
-            continue;
-        hash = sim_mix(sim_mix(hash, t), props->count);
-        for (size_t i = 0; i < props->count; ++i) {
-            PropRect b = props->items[i].bounds;
-            hash = sim_mix(sim_mix(hash, (uint32_t)b.x), (uint32_t)b.y);
-            hash = sim_mix(sim_mix(hash, b.width), b.height);
-            hash = rigid_hash_pending(props->items[i].piece, hash);
-        }
+static uint64_t hash_props(const MapProps *props, uint64_t hash) {
+    size_t count = props ? props->count : 0;
+    hash = sim_mix(hash, count);
+    for (size_t i = 0; i < count; ++i) {
+        const MapProp *prop = &props->items[i];
+        PropRect b = prop->bounds;
+        hash = sim_mix(sim_mix(hash, (uint32_t)b.x), (uint32_t)b.y);
+        hash = sim_mix(sim_mix(hash, b.width), b.height);
+        hash = rigid_hash_pending(prop->piece, sim_mix(hash, prop->endless));
     }
     return hash;
 }
 
+uint64_t map_hash_chunk(const MapChunk *chunk, uint64_t hash) {
+    hash = sim_mix(hash, sim_world_key(chunk->origin));
+    hash = sim_mix(hash, checkpoint_checksum(chunk->cells, sizeof chunk->cells));
+    return hash_props(chunk->props, hash);
+}
+
+uint64_t map_hash_pending(const World *w, uint64_t hash) {
+    for (int t = 0; t < TILES; ++t)
+        if (w->pending_props[t])
+            hash = hash_props(w->pending_props[t], sim_mix(hash, t));
+    return hash;
+}
+
 void map_close(World *w) {
-    map_worker_close(w->map);
+    map_loader_close(w->map);
     w->map = NULL;
     for (int t = 0; t < TILES; ++t) {
         map_free_props(w->pending_props[t]);
@@ -77,57 +88,68 @@ void map_close(World *w) {
     }
 }
 
-static bool start_worker(World *w, bool initial);
-
 bool map_start(World *w, bool station) {
-    if (w->activity.mode == RESIDENT)
-        return map_worker_resident(w, station);
-    const WorldLayout *layout = texture_layout(w->textures);
-    StartArea area = {0, 0, VIEW_W + (GUARD + 1) * TILE, SURFACE_Y + VIEW_H + GUARD * TILE};
-    if (layout)
-        area = w->activity.mode == SLOW_CHUNKS ? layout->delayed : layout->initial;
-    TileSet start = {0};
-    sim_include(&start,
-                sim_rect(area.x, area.y, area.x + area.width - 1, area.y + area.height - 1));
-    for (int t = 0; t < TILES; ++t)
-        if (!sim_marked(&start, t))
-            w->activity.wait[t] = COLD;
-    return start_worker(w, true);
-}
-
-// The checkpoint stores elapsed time only. The worker reconstructs the
-// original schedule, including loads due on the very next tick. A new
-// world starts with an empty first delivery, before its first forecast.
-static bool start_worker(World *w, bool initial) {
-    unsigned max_age = w->activity.mode == SLOW_CHUNKS ? SLOW_MAX : LOAD_TICKS;
-    if (!w->tick)
-        max_age = 1;
-    MapStart start = {.source = map_source(w->textures), .restoring = !initial};
-    MapRequest requests[TILES];
-    size_t count = 0;
-    for (int t = 0; t < TILES; ++t) {
-        unsigned age = w->activity.wait[t];
-        if (!age)
-            sim_mark(&start.loaded, t);
-        if (age <= 1 || age == COLD)
-            continue;
-        if (age > max_age)
-            return false;
-        requests[count++] = (MapRequest){tile_origin(w, t), sim_tile_key(w, t), age};
+    LoadMode mode = w->activity.mode;
+    MapStart start = {.source = map_source(w->textures), .station = station};
+    if (mode == RESIDENT) {
+        if (!start.source)
+            return true;
+        sim_include(&start.loaded,
+                    station ? sim_rect(0, 0, STATION_W, STATION_H) : (TileRect){0, 0, COLS, ROWS});
+    } else {
+        const WorldLayout *layout = texture_layout(w->textures);
+        StartArea area = {0, 0, VIEW_W + (GUARD + 1) * TILE, SURFACE_Y + VIEW_H + GUARD * TILE};
+        if (layout)
+            area = mode == SLOW_CHUNKS ? layout->delayed : layout->initial;
+        sim_include(&start.loaded,
+                    sim_rect(area.x, area.y, area.x + area.width - 1, area.y + area.height - 1));
+        for (int t = 0; t < TILES; ++t)
+            if (!sim_marked(&start.loaded, t))
+                w->activity.wait[t] = COLD;
     }
-    w->map = map_worker_open(w->seeds.map, w->activity.mode, &start);
+    w->map = map_loader_open(w->seeds.map, mode == RESIDENT ? ON_DEMAND : mode, &start);
     if (!w->map)
         return false;
-    map_worker_install(w, &start, initial);
-    w->map_tick = w->tick;
-    if (w->tick == UINT64_MAX || map_worker_submit(w->map, w->tick + 1, requests, count))
-        return true;
-    map_close(w);
-    return false;
+    map_loader_install(w, &start);
+    if (mode == RESIDENT) {
+        map_loader_close(w->map);
+        w->map = NULL;
+    }
+    return true;
 }
 
+// Restore deadlines without invoking generation for previously loaded tiles.
+// Age one will be captured at the next tick, just like a new request.
 bool map_resume(World *w) {
-    return w->activity.mode == RESIDENT || start_worker(w, false);
+    if (w->activity.mode == RESIDENT)
+        return true;
+    MapStart start = {.source = map_source(w->textures)};
+    w->map = map_loader_open(w->seeds.map, w->activity.mode, &start);
+    if (!w->map)
+        return false;
+    unsigned max_age = w->activity.mode == SLOW_CHUNKS ? SLOW_MAX : LOAD_TICKS;
+    // Preserve the callback order when different delays expire together.
+    // Live requests enter the queue by tick, then by row-major tile index.
+    unsigned oldest = 0;
+    for (int t = 0; t < TILES; ++t) {
+        unsigned age = w->activity.wait[t];
+        if (age != COLD && age > oldest)
+            oldest = age;
+    }
+    if (oldest > max_age || (!w->tick && oldest > 1))
+        goto fail;
+    for (unsigned age = oldest; age > 1; --age)
+        for (int t = 0; t < TILES; ++t) {
+            if (w->activity.wait[t] != age)
+                continue;
+            MapRequest request = {tile_origin(w, t), sim_tile_key(w, t), age};
+            if (!map_loader_queue(w->map, request))
+                goto fail;
+        }
+    return true;
+fail:
+    map_close(w);
+    return false;
 }
 
 bool map_request_chunk(World *const grids[], int count, Origin origin) {
@@ -146,37 +168,30 @@ bool map_request_chunk(World *const grids[], int count, Origin origin) {
 bool map_submit(World *const grids[], int count, const Origin *outside, size_t outside_count) {
     if (count < 1)
         return false;
-    World *root = grids[0];
-    if (root->tick >= UINT64_MAX - 1)
-        return true;
-    if (outside_count > SIZE_MAX / sizeof(MapRequest) ||
-        (size_t)count > (SIZE_MAX / sizeof(MapRequest) - outside_count) / TILES)
+    MapLoader *loader = grids[0]->map;
+    if (!loader || (outside_count && !outside))
         return false;
-    size_t needed = outside_count;
-    for (int i = 0; i < count; ++i)
-        for (int t = 0; t < TILES; ++t)
-            needed += grids[i]->activity.wait[t] == 1;
-    // A request made on tick n is sent before stepping n+1 so the worker
-    // can prepare the n+2 batch concurrently.
-    MapRequest *requests = needed ? malloc(needed * sizeof *requests) : NULL;
-    if (needed && !requests)
-        return false;
-    size_t n = 0;
+    // Capture signed coordinates before any grid changes owner. Use the age
+    // at this tick's start so the second tick delivers a normal request.
     for (int i = 0; i < count; ++i) {
         World *w = grids[i];
         for (int t = 0; t < TILES; ++t) {
             uint8_t *age = &w->activity.wait[t];
-            if (*age == 1)
-                requests[n++] = (MapRequest){tile_origin(w, t), sim_tile_key(w, t), LOAD_TICKS};
+            if (*age == 1) {
+                MapRequest request = {tile_origin(w, t), sim_tile_key(w, t), *age};
+                if (!map_loader_queue(loader, request))
+                    return false;
+            }
             if (*age && *age < COLD - 1)
                 ++*age;
         }
     }
-    for (size_t i = 0; i < outside_count; ++i)
-        requests[n++] = (MapRequest){outside[i], sim_world_key(outside[i]), LOAD_TICKS};
-    bool ok = map_worker_submit(root->map, root->tick + 2, requests, n);
-    free(requests);
-    return ok;
+    for (size_t i = 0; i < outside_count; ++i) {
+        MapRequest request = {outside[i], sim_world_key(outside[i]), 1};
+        if (!map_loader_queue(loader, request))
+            return false;
+    }
+    return true;
 }
 
 static bool route(World *const grids[], int count, MapChunk *chunk, MapSink outside,
@@ -198,58 +213,30 @@ static bool route(World *const grids[], int count, MapChunk *chunk, MapSink outs
     return true;
 }
 
-bool map_receive(World *const grids[], int count, uint64_t through, bool poll, MapSink outside,
-                 void *context) {
-    if (count < 1)
+bool map_receive(World *const grids[], int count, MapSink outside, void *context) {
+    MapBatch batch;
+    if (count < 1 || !grids[0]->map || !map_loader_step(grids[0]->map, NULL, 0, &batch))
         return false;
-    World *root = grids[0];
-    if (!root->map || through < root->map_tick || through > root->tick + 1)
-        return false;
-    // Gameplay has finished reading the previous round, even if the game
-    // has no listener. Leave space for a complete reply when catching up.
-    MessageQueue *inbox = map_worker_inbox(root->map);
-    inbox->size = inbox->count = 0;
-    while (root->map_tick < through) {
-        if (poll && inbox->size > MESSAGE_BACKLOG_BYTES - MESSAGE_BYTES)
-            break;
-        MapBatch batch;
-        if (!map_worker_receive(root->map, !poll, &batch))
-            return false;
-        if (!batch.tick)
-            return poll;
-        bool ok = batch.tick == root->map_tick + 1;
-        for (size_t i = 0; ok && i < batch.count; ++i) {
-            ok = route(grids, count, batch.chunks[i], outside, context);
-            if (ok)
-                batch.chunks[i] = NULL;
-        }
-        root->map_tick = batch.tick;
-        map_worker_dispose(&batch);
-        if (!ok)
-            return false;
+    bool ok = true;
+    for (size_t i = 0; ok && i < batch.count; ++i) {
+        ok = route(grids, count, batch.chunks[i], outside, context);
+        if (ok)
+            batch.chunks[i] = NULL;
     }
-    return true;
+    map_loader_dispose(&batch);
+    return ok;
 }
 
-// A loaded footprint in a bounded checkpoint has already been resolved.
-// A split world may reunite two installed halves without any new arrivals.
-enum Placement { WAITING, RESOLVED, READY };
-
-static enum Placement placement(const World *w, const TileSet *ready, PropRect b) {
+// A split world can reunite the two halves without any new arrivals.
+static bool loaded(const World *w, PropRect b) {
     if (b.x < 0 || b.y < 0 || b.x > ROOM_W - b.width || b.y > ROOM_H - b.height)
-        return WAITING;
-    // At startup scripted anchors may already have their entire footprint.
-    // On restore they have been consumed exactly once, including conflicts.
-    bool changed = w->endless || w->tick == 1;
+        return false;
     TileRect r = sim_rect(b.x, b.y, b.x + b.width - 1, b.y + b.height - 1);
     for (int y = r.top; y < r.bottom; ++y)
-        for (int x = r.left; x < r.right; ++x) {
-            int t = y * COLS + x;
-            if (w->activity.wait[t])
-                return WAITING;
-            changed |= sim_marked(ready, t);
-        }
-    return changed ? READY : RESOLVED;
+        for (int x = r.left; x < r.right; ++x)
+            if (w->activity.wait[y * COLS + x])
+                return false;
+    return true;
 }
 
 // Import through the regular write path to update row masks, collider seams,
@@ -382,18 +369,14 @@ bool map_complete(World *w) {
             b.y += t / COLS * TILE;
             // Clear the source before transferring ownership, including on failure.
             props->items[i].piece = NULL;
-            switch (prop.endless && !w->endless ? RESOLVED : placement(w, &ready, b)) {
-            case WAITING:
-                props->items[kept++] = prop;
-                break;
-            case RESOLVED:
+            if (prop.endless && !w->endless) {
                 rigid_free_piece(prop.piece);
-                break;
-            case READY:
+            } else if (!loaded(w, b)) {
+                props->items[kept++] = prop;
+            } else {
                 if (!rigid_install(w, prop.piece, b))
                     return false;
                 attempted = true;
-                break;
             }
         }
         props->count = kept;

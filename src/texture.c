@@ -1,6 +1,6 @@
 #include "texture.h"
 #include "seed.h"
-#include "map_worker.h"
+#include "map_loader.h"
 #include "prop.h"
 
 #include <stdlib.h>
