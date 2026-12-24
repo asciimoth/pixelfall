@@ -130,6 +130,21 @@ end
 check(binary, from_binary, 5)
 local raw = byte(0, 255, 128)
 assert(from_binary(binary({[raw] = raw}))[raw] == raw)
+rejects(json, {[raw] = true})
+
+-- Cross the stack index limit with keys that differ only after byte eight.
+-- The shorter prefix and embedded NUL must survive both sorting and lookup.
+local wide, fields = {abcdefgh = false}, {'"abcdefgh":false'}
+for i = 1024, 1, -1 do
+    local suffix = ("%04d"):format(i)
+    wide["abcdefgh\0" .. suffix] = i
+    fields[i + 1] = '"abcdefgh\\u0000' .. suffix .. '":' .. i
+end
+assert(json(wide) == "{" .. table.concat(fields, ",") .. "}")
+local restored = from_binary(binary(wide))
+for key, value in pairs(wide) do assert(restored[key] == value) end
+assert(binary(restored) == binary(wide))
+
 local sample = {x = {-25, 24, 256, false, true, game.null, raw}}
 local bytes = byte(0xd1, 0xa1, 120, 0xc7, 0x98, 24, 0xe1, 0,
                    0xf4, 0xf5, 0xf6, 0xa3) .. raw

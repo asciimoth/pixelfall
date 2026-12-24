@@ -294,12 +294,31 @@ static void limits(void) {
     Game game = {0};
     Session *s = start(&game, "function game.on_tick() "
                               "game.send_client(2,'event',string.rep('x',8181)) "
+                              "assert(not pcall(game.send_client,2,'x',nil)) "
                               "assert(not pcall(game.broadcast,'overflow','')) "
                               "game.send_client(1,'ok','') end");
     s->members = 7;
     assert(session_seal(s));
     assert(s->script_state->outgoing[1].count == 1 &&
            s->script_state->outgoing[2].size == MESSAGE_BYTES);
+    close_game(s, &game);
+
+    // Both directions allow exactly 8,188 raw bytes with a one-byte topic.
+    // A rejected extra message must leave the original payload intact.
+    s = start(&game, "local bytes = ('a\\0'):rep(4094)\n"
+                     "function game.on_start()\n"
+                     "  game.send_map('m', bytes)\n"
+                     "  assert(not pcall(game.send_map, 'x', ''))\n"
+                     "end\n"
+                     "function game.on_map_message(topic, data)\n"
+                     "  if topic == 'origin' then return end\n"
+                     "  assert(topic == 'm' and data == bytes and not received)\n"
+                     "  received = true\n"
+                     "end");
+    assert(session_seal(s) && session_seal(s));
+    check(&game, "assert(not received)");
+    assert(session_seal(s));
+    check(&game, "assert(received)");
     close_game(s, &game);
 
     s = start(&game, "function game.on_tick() game.broadcast('partial','') error('abort') end");

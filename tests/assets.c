@@ -87,6 +87,24 @@ static void texture_bindings(void) {
     game_close(&game);
 }
 
+static void placement_bindings(void) {
+    Game game = {0};
+    assert(game_load("tests/assets", GAME_HOST, &game));
+    run(&game, "dofile('tests/assets/bindings.lua')");
+    assert(game_start_world(&game, ROOM_SEED));
+    const PropDef *def = prop_placement(game.textures, PLACEMENT_LAST);
+    assert(def && def->allow_background && def->width == 2 && def->height == 1);
+    assert(def->mask && def->mask->id == texture_find(game.textures, "preview-254"));
+    assert(def->image && def->image->width == 2 && def->image->height == 1);
+    assert(!memcmp(def->image->pixels, "C\0", 2));
+    run(&game, "local p=game.prop{width=1,height=1}\n"
+               "assert(not pcall(game.bind_placement,64,p))\n"
+               "assert(not pcall(game.texture_remove,'preview-254'))\n"
+               "assert(not pcall(game.image,'J',1,1,'late',true))\n"
+               "assert(not game.find_image('late'))");
+    game_close(&game);
+}
+
 static void large_mask(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
@@ -113,6 +131,10 @@ static void layout(void) {
     run(&game, "local area={2900,0,300,256}\n"
                "local function layout(v) game.world_layout=v end\n"
                "assert(game.world_layout==nil)\n"
+               "assert(not pcall(layout,{initial=setmetatable({0,0,1,1},{})}))\n"
+               "assert(not pcall(layout,{initial={0,0,[4]=1}}))\n"
+               "assert(not pcall(layout,{initial={3199,1151,1,2}}))\n"
+               "assert(not pcall(layout,{initial=area,delayed={3199,1151,2,1}}))\n"
                "assert(not pcall(layout,{initial={0,0,100,[10]=20}}))\n"
                "assert(not pcall(layout,{initial={3000,100,2}}))\n"
                "assert(not pcall(layout,{initial=area,delayed={2900,0,300,256,0}}))\n"
@@ -321,6 +343,7 @@ static void checkpoint(void) {
 
 int main(void) {
     texture_bindings();
+    placement_bindings();
     large_mask();
     layout();
     checkpoint();

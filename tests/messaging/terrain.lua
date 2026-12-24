@@ -7,6 +7,7 @@ return function()
         if topic == "echo" then received = bytes end
         if topic == "answer" then bytes = game.binary_encode(game.json_decode(bytes)) end
         game.send_main(topic, bytes)
+        if topic == "m" then assert(not pcall(game.send_main, "x", "")) end
     end
 
     return function(chunk, x, y)

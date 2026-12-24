@@ -4,6 +4,10 @@ local function rejects(fn, ...)
     assert(not pcall(fn, ...))
 end
 
+assert(next(game.window) == nil)
+rejects(function() game.window.cursor = "pointer" end)
+assert(game.window.cursor == nil)
+
 -- The linked libraries are ready at startup with native module lookup disabled.
 assert(package.cpath == "" and require("utf8") == utf8)
 local accent = "e" .. utf8.char(0x301)
@@ -272,3 +276,22 @@ assert(game.texture_add("patch", "J", 1, 1) == first + 1)
 local last = game.texture_add(("n"):rep(63), ("J\0"):rep(32768), 256, 256)
 assert(last == 3 and #game.texture_get(last) == 65536)
 assert(game.texture_remove("patch") and game.texture_at(1) == last)
+
+-- Removing a live entry frees catalog space but never recycles an ID.
+for i = 2, 4096 do game.texture_add("tile" .. i, "J", 1, 1) end
+rejects(game.texture_add, "overflow", "J", 1, 1)
+assert(game.texture_count() == 4096 and not game.texture_find("overflow"))
+local tail = game.texture_at(4096)
+assert(game.texture_remove(last) and game.texture_at(1) == tail)
+local next_id = game.texture_add("overflow", "C", 1, 1)
+assert(next_id > tail and game.texture_count() == 4096)
+assert(game.texture_remove(next_id))
+
+-- Exhaust presentation IDs, skipping the range reserved for view-local art.
+for _ = 1, 65535 - 128 - next_id do
+    local id = game.texture_add("temp", "J", 1, 1)
+    assert(id < 0xf000 or id > 0xf07f)
+    assert(game.texture_remove(id))
+end
+rejects(game.texture_add, "temp", "J", 1, 1)
+assert(game.texture_count() == 4095 and game.texture_get(tail) == "J")

@@ -1,11 +1,14 @@
 #define _XOPEN_SOURCE 700
 
 #include "game.h"
+#include "game_text.h"
 #include "log.h"
 #include "rigid.h"
 
 #include <assert.h>
+#include <fontconfig/fontconfig.h>
 #include <lauxlib.h>
+#include <pango/pangocairo.h>
 #include <png.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +40,8 @@ static void check_logs(const char *directory, const char *path) {
                      "end\n"
                      "log('debug', 'hidden')\n"
                      "log('Info', '100% %s', true, 1.25, nil, false)\n"
+                     "log('info', 'a\\r\\tb\\\\c\\127', log, coroutine.create(log), guard)\n"
+                     "log('info', {true, false})\n"
                      "local child = {key = 'a\\n\"b\\0c'}\n"
                      "log('warn', {child}, child)\n"
                      "local cycle = {}; cycle.self = cycle\n"
@@ -77,6 +82,8 @@ static void check_logs(const char *directory, const char *path) {
     char line[sizeof long_line];
     const char *expected[] = {
         " INFO 100% %s true 1.25 nil false\n",
+        " INFO a\\r\\tb\\\\c\\127 <function> <thread> <userdata>\n",
+        " INFO {[1] = true, [2] = false}\n",
         " WARN {[1] = {[\"key\"] = \"a\\n\\\"b\\000c\"}} {[\"key\"] = \"a\\n\\\"b\\000c\"}\n",
         " ERROR {[\"self\"] = <cycle>}\n",
         " INFO {[{[<cycle>] = true}] = {[<cycle>] = true}}\n",
@@ -221,6 +228,72 @@ static void retry_png(lua_State *L, const char *script) {
     assert(!luaL_dostring(L, script));
 }
 
+// Render the Lua layout to an in-memory alpha mask. The first row contains
+// a multibyte glyph, a space and an unmapped letter that falls back to '?'.
+static int check_glyphs(lua_State *L) {
+    PangoLayout *layout = game_text_layout(L, 1);
+    int scale = luaL_checkint(L, 4);
+    int width, height;
+    pango_layout_get_pixel_size(layout, &width, &height);
+    assert(width == 6 * scale && height == 4 * scale);
+    size_t count;
+    const GameTextRect *r = game_text_ranges(L, 1, false, &count);
+    assert(count == 1 && !r->x && r->y == 2 * scale);
+    assert(r->width == 2 * scale && r->height == 2 * scale);
+
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_A8, width, height);
+    cairo_t *cr = cairo_create(surface);
+    cairo_set_source_rgba(cr, 1, 1, 1, 1);
+    pango_cairo_show_layout(cr, layout);
+    assert(cairo_status(cr) == CAIRO_STATUS_SUCCESS);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    const uint8_t *pixels = cairo_image_surface_get_data(surface);
+    const char *rows[] = {".#..##", "#....#", "#.....", ".#...."};
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x)
+            assert(pixels[x] == (rows[y / scale][x / scale] == '#' ? 255 : 0));
+        pixels += cairo_image_surface_get_stride(surface);
+    }
+    cairo_surface_destroy(surface);
+    return 0;
+}
+
+static void check_pixel_fonts(const char *dir, const char *path) {
+    char atlas[256];
+    snprintf(atlas, sizeof atlas, "%s/grid.png", dir);
+    write_file(path, "game.name = 'Grid'\n"
+                     "function game.on_window()\n"
+                     "  local font = game.pixel_font('grid.png', 'Aé?', 2, 2)\n"
+                     "  local text = 'é X\\nA'\n"
+                     "  local small = game.layout(text, nil, nil, font)\n"
+                     "  local large = game.layout(text, 4, nil, font)\n"
+                     "  font = nil; collectgarbage()\n"
+                     "  check_glyphs(small, #text-1, #text, 1)\n"
+                     "  check_glyphs(large, #text-1, #text, 2)\n"
+                     "end");
+    // The same three cells encoded as opaque grayscale and as black ink on
+    // transparent white. Reading the wrong channel changes the entire mask.
+    const char *rows[] = {"#..#", ".##.", "##..", ".#.."};
+    for (int alpha = 0; alpha <= 1; ++alpha) {
+        uint8_t data[4 * 4 * 2];
+        for (int i = 0; i < 16; ++i) {
+            bool ink = rows[i / 4][i % 4] == '#';
+            data[2 * i] = ink != alpha ? 255 : 0;
+            data[2 * i + 1] = !alpha || ink ? 255 : 0;
+        }
+        png_image png = {
+            .version = PNG_IMAGE_VERSION, .width = 4, .height = 4, .format = PNG_FORMAT_GA};
+        assert(png_image_write_to_file(&png, atlas, 0, data, 0, NULL));
+        Game game = {0};
+        assert(game_load(dir, GAME_CLIENT, &game));
+        lua_register(game.lua, "check_glyphs", check_glyphs);
+        assert(game_bind_window(&game, NULL, NULL));
+        game_close(&game);
+    }
+    assert(!unlink(atlas));
+}
+
 // Use a real RGBA image with both sides of the transparency threshold and
 // a color one step away from the nearest palette entry.
 static void check_textures(const char *dir, const char *path) {
@@ -269,7 +342,8 @@ static void check_textures(const char *dir, const char *path) {
                      "  local copy, iw, ih = img:pixels()\n"
                      "  assert(copy == pixels and iw == w and ih == h)\n"
                      "  assert(game.unpublish('a')) img:release()\n"
-                     "  for _, file in ipairs({'', 'init.lua', 'missing.png',\n"
+                     "  for _, file in ipairs({'', '.', './', './/stamp.png', './../stamp.png',\n"
+                     "    'init.lua', 'missing.png',\n"
                      "    'stamp.png\\0', 'link/fir.png',\n"
                      "    '../../demos/default/assets/fir.png'}) do\n"
                      "    assert(not pcall(game.texture_read, file))\n"
@@ -392,6 +466,7 @@ int main(void) {
     Game game = {0};
     bool ok = log_set_level("off");
     assert(ok);
+    assert(!game_load(path, GAME_HOST, &game) && !game.lua && !game.textures);
     ok = game_load(dir, GAME_HOST, &game);
     assert(!ok);
     const char *invalid[] = {
@@ -482,6 +557,7 @@ int main(void) {
     game_close(&game);
     check_client_libraries(dir, path);
     check_runtime(dir, path, module);
+    check_pixel_fonts(dir, path);
     check_textures(dir, path);
     check_world_textures(dir, path);
     ok = log_set_level(NULL);
@@ -498,5 +574,8 @@ int main(void) {
     assert(!result);
     result = rmdir(dir);
     assert(!result);
+    // Release the process-wide font caches before leak checking.
+    pango_cairo_font_map_set_default(NULL);
+    FcFini();
     return 0;
 }

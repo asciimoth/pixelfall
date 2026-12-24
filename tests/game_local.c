@@ -1,11 +1,13 @@
 #include "game_local.h"
+#include "game_data.h"
 #include "game_input.h"
 #include "game_play.h"
 #include "game_text.h"
 
 #include <assert.h>
+#include <fontconfig/fontconfig.h>
 #include <lauxlib.h>
-#include <pango/pango.h>
+#include <pango/pangocairo.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -182,6 +184,10 @@ static void controller(GameRole role) {
                "  assert(not pcall(game.press,{op='place',prop=253}))\n"
                "  assert(not pcall(game.press,{op='place',prop=254,background=true}))\n"
                "  assert(not pcall(game.press,{op='fill',material='air'}))\n"
+               "  assert(not pcall(game.press,{op='fill',material='oil\\0'}))\n"
+               "  assert(not pcall(game.press,{op='jump\\0extra'}))\n"
+               "  assert(not pcall(game.press,{op='place',prop=254,material='sand'}))\n"
+               "  assert(not pcall(game.press,setmetatable({op='kick'},{})))\n"
                "  assert(not pcall(game.press,{op='idle'}))\n"
                "  assert(not pcall(game.press,{op='cut',tap=false}))\n"
                "  game.press{op='place',prop=254,x=e.left+math.floor(e.x),y=19}\n"
@@ -263,6 +269,48 @@ static void requests(void) {
     assert(game_play_view(&game, view, 1, 3, &update) && !update.reply.size && !update.reply.count);
     game_close(&game);
     free(view);
+}
+
+// Input, named handlers and the fallback share a single ordered reply buffer.
+static void view_requests(void) {
+    Game game = {0};
+    assert(game_load("tests/messaging/client", GAME_CLIENT, &game));
+    Input last = {0};
+    GameLocal local = {.game = &game, .press = record, .queue = &last, .slot = 1};
+    GameEvent key = {.kind = "key_down", .key = "X"};
+    bool quit = false;
+    assert(!game_play_pending(&game));
+    assert(game_local_event(&local, &key, &quit) && !quit && game_play_pending(&game));
+
+    StreamView *view = calloc(1, sizeof *view);
+    assert(view);
+    view->state.frame.tick = 1;
+    const uint8_t events[] = {3, 1, 0, 'a', 's', 'k', 42, 5, 1, 0, 'o', 't', 'h', 'e', 'r', 0xf6};
+    GameUpdate update = {.events = {events, sizeof events}};
+    assert(game_play_view(&game, view, 1, 3, &update) && !game_play_pending(&game));
+    assert(update.reply.size == MESSAGE_BYTES && update.reply.count == 3);
+    MessageSpan replies = {update.reply.data, update.reply.size};
+    MessageEvent first;
+    assert(messages_next(&replies, &first));
+    assert(first.topic.size == 1 && first.topic.data[0] == 'k');
+    game_data_decode(game.lua, first.payload);
+    lua_setglobal(game.lua, "queued");
+    run(&game, "assert(queued == ('X'):rep(8175))");
+    const uint8_t tail[] = {1, 1, 0, 'a', 42, 1, 1, 0, 'b', 0xf6};
+    assert(replies.size == sizeof tail && !memcmp(replies.data, tail, sizeof tail));
+
+    view->state.frame.tick = 2;
+    update.events = (MessageSpan){0};
+    assert(game_play_view(&game, view, 1, 3, &update));
+    const uint8_t next[] = {1, 1, 0, 'v', 0xf5};
+    assert(update.reply.count == 1 && update.reply.size == sizeof next);
+    assert(!memcmp(update.reply.data, next, sizeof next));
+    view->station = true;
+    view->state.frame.tick = 3;
+    assert(game_play_view(&game, view, 1, 3, &update));
+    assert(!update.reply.count && !update.reply.size);
+    free(view);
+    game_close(&game);
 }
 
 // A reader retains only its own decoded value, even if the rest of a snapshot changes.
@@ -791,6 +839,7 @@ int main(void) {
     controller(GAME_HOST);
     controller(GAME_CLIENT);
     requests();
+    view_requests();
     host_requests();
     topic_reader();
     text_events(GAME_HOST);
@@ -800,5 +849,8 @@ int main(void) {
     demo_controls();
     grove_controls();
     cut();
+    // Release the process-wide font caches before leak checking.
+    pango_cairo_font_map_set_default(NULL);
+    FcFini();
     return 0;
 }

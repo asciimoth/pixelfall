@@ -249,6 +249,7 @@ int main(void) {
     invalid(w, "return nil");
     invalid(w, "require('map.missing')");
     invalid(w, "return function() return false end");
+    invalid(w, "return function() game.on_main_message = true; return function() end end");
     invalid(w, "return function() error('factory failed') end");
     config_rules();
     delayed_error();

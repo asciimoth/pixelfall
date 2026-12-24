@@ -41,6 +41,12 @@ return function(config)
       c:stamp('large',-256,41-255)
       for i=1,257 do c:spawn('icicle',2,2) end
     elseif x==0 and y==0 then
+      assert(not pcall(c.pixels, c, 'tree'))
+      assert(not pcall(c.prop, c, {name='leaf', image='missing'}))
+      c:prop{name='leaf', image='moss'}
+      assert(not pcall(c.spawn, c, 'leaf', 0, 0, 'missing'))
+      assert(not pcall(c.fill, c, 'rock\0', 0, 0, 1, 1))
+      assert(c:material(0, 0) == 'air')
       assert(c:pixels(('alias'):rep(20) .. 256) == 'wJgg')
       local prefix = ('local'):rep(20)
       for i=1,128 do c:image(prefix .. i,'C',1,1) end

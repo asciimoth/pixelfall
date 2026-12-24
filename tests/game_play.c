@@ -169,6 +169,9 @@ static void prefetch(bool signed_world) {
         check(&game, signed_world ? "signed_world=true" : "signed_world=false");
         check(&game, "assert(not pcall(game.chunk_request, 0, 0))\n"
                      "function game.on_start()\n"
+                     " assert(pcall(function() game.input[0]={x=-1} end) == signed_world)\n"
+                     " assert(pcall(function() game.input[0]={y=1152} end) == signed_world)\n"
+                     " game.input[0]={}\n"
                      " assert(not pcall(game.chunk_request, 2147483648, 0))\n"
                      " assert(not pcall(game.chunk_request, 0, -0.5))\n"
                      " assert(game.player_fits(958,63) == nil)\n"

@@ -84,6 +84,30 @@ static void physics(Session *s, unsigned seed) {
     game_close(&game);
 }
 
+// The kicked box and the projectile hit different players in the same room.
+static void contacts(Session *s, bool burning) {
+    Game game = {0};
+    assert(game_load("tests/hits/contacts", GAME_HOST, &game));
+    assert(game_start_world(&game, ROOM_SEED));
+    assert(session_init_assets(s, ROOM_SEED, true, RESIDENT, true, game.textures));
+    game_play_attach(&game, s);
+    const Origin positions[] = {{50, 50}, {65, 50}, {30, 100}, {72, 100}};
+    for (int i = 0; i < 4; ++i)
+        sim_place_player(&s->world, i, (Player){.flying = true}, positions[i]);
+    assert(session_input(s, 0, (Input){.op = KICK, .radius = 1, .action = 1}));
+    assert(session_input(s, 1, (Input){.radius = 1}));
+    assert(
+        session_input(s, 2, (Input){140, 105, burning ? SHOOT_FIRE_ARROW : SHOOT_ARROW, 1, 1, 0}));
+    assert(session_input(s, 3, (Input){.radius = 1}));
+    for (int i = 0; i < 4; ++i)
+        assert(session_seal(s));
+    const ScriptState *state = s->script_state;
+    assert(state->size == 2 && !memcmp(state->bytes, burning ? "IF" : "IA", 2));
+    assert(s->world.players[3].burning == burning);
+    session_close(s);
+    game_close(&game);
+}
+
 static void check_damage(Game *game, int points, int ticks) {
     const Replica *store = game_play_replica(game);
     assert(store->count == (points ? 1u : 0u));
@@ -180,6 +204,8 @@ int main(void) {
     physics(s, 2);
     physics(s, 3);
     physics(s, 4);
+    contacts(s, false);
+    contacts(s, true);
     demo_kick(s);
     demo_respawn(s);
     free(s);
