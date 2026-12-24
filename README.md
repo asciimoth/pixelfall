@@ -95,6 +95,21 @@ experiment with its scripts and assets. For a new game, start with
   respawn.
 - [water](demos/water/init.lua) uses `game.press` to pour water. Left-click
   above the ledge.
+- [reservoirs](demos/reservoirs/init.lua) runs four pumps without spawning a
+  character. Click inside a tank to set its target depth. The numbers below each
+  tank show measured and requested depth in cells. The host uses
+  [work slices](LUA.md#low-priority-work) to check one tank per tick and counts
+  water in both chunks of the [tank](demos/reservoirs/tanks.lua).
+- [salvage](demos/salvage/init.lua) turns your pointer into a magnet. Hold the
+  left mouse button to pull three crates over the first wall, under the second
+  and into the green bay. Release to drop them. Press **R** to restart. Each
+  crate follows the nearest active magnet using `game.apply_force`. Watch a
+  delivery with `make run DEMO=salvage ARGS="--solo --demo"`.
+- [gallery](demos/gallery/init.lua) is an archery range. Click to fire and aim a
+  little above the target to allow for gravity. The first arrow to hit scores a
+  point. The [target](demos/gallery/props.lua) explodes on impact or after three
+  seconds, and `game.on_prop` starts the next round. Open a second window to
+  compete or try `make run DEMO=gallery ARGS="--solo --demo"`.
 - [hud](demos/hud/init.lua) lets you customize the cursor with
   [Lua widgets](demos/hud/widgets.lua). Pick a shape and color, drag the radius
   slider and toggle tint or the minimap. Click **Reset defaults** to start over.

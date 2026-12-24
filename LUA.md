@@ -1543,6 +1543,11 @@ capture Lua closures. Capture and restore fail while timers are live.
 
 ### Low-priority work
 
+In [Reservoirs](demos/reservoirs/init.lua) each pump samples two chunks. The
+host spreads those reads across ticks while an
+[active zone](#keeping-world-zones-active) keeps the water moving in all four
+tanks.
+
 Use `game.work_slice(ready, limit [, round])` in a live host gameplay callback
 to spread recurring work across ticks. Pass a dense array of integer job IDs
 from 0 through 63 and an integer limit from 0 through 2^53 − 1. Repeated IDs
@@ -1840,14 +1845,18 @@ in sleeping storage.
 - `game.destroy(instance)` removes the principal piece, even in sleeping
   storage. Missing instances are harmless.
 
-Only `game.spawn` returns a value among these commands.
+Only `game.spawn` returns a value among these commands. See
+[Salvage](demos/salvage/init.lua) for a magnet that applies a force to each
+crate by its current `ref` and removes delivered crates by instance ID.
 
 ### Damage events
 
 The host controls both what counts as a hit and what happens on a hit. All
 sources and handlers start empty. There is no engine health counter. For a
 damage HUD, blood effect and respawn countdown, see the
-[default demo](demos/default/damage.lua).
+[default demo](demos/default/damage.lua). The
+[archery gallery](demos/gallery/init.lua) uses a group handler to score arrow
+hits and `game.on_prop` to replace the target after it explodes.
 
 This example uses one byte of script state per player so hit points survive
 checkpoints. It assumes a clear spawn area and rounds fractional damage up.
