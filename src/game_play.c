@@ -7,6 +7,7 @@
 #include "game_local.h"
 #include "game_messages.h"
 #include "log.h"
+#include "console.h"
 #include "map.h"
 #include "map_worker.h"
 #include "timers.h"
@@ -741,6 +742,8 @@ static void clear_cached_state(lua_State *L, GamePlay *a) {
 static bool invoke(Game *game, GameContext *context) {
     GamePlay *a = game->play;
     a->context = context;
+    if (context)
+        console_run(game);
     bool ok = lua_cpcall(game->lua, deliver, a) == 0;
     clear_cached_state(game->lua, a);
     a->context = NULL;
@@ -861,7 +864,7 @@ static bool dispatch(void *context, Session *s, World *const worlds[], int count
     bool props = a->state.events.count && a->refs[PROP_EVENT] != LUA_REFNIL;
     bool run = !a->started || ready || messages || props || a->refs[TICK] != LUA_REFNIL ||
                members != a->state.members;
-    if (run && !invoke(game, &c)) {
+    if ((run || console_pending(game)) && !invoke(game, &c)) {
         session_clear_output(&a->state);
         return false;
     }
@@ -887,7 +890,7 @@ static bool dispatch(void *context, Session *s, World *const worlds[], int count
 
 void game_play_attach(Game *game, Session *s) {
     GamePlay *a = game->play;
-    if (game->role == GAME_HOST && game->frozen && a->mask) {
+    if (game->role == GAME_HOST && game->frozen && (a->mask || console_pending(game))) {
         s->script = dispatch;
         s->script_commit = commit_state;
         s->script_context = game;
@@ -900,8 +903,9 @@ const Replica *game_play_replica(const Game *game) {
 }
 
 bool game_play_pending(const Game *game) {
-    return game->play && (game->role == GAME_HOST ? game->play->state.incoming[0].count
-                                                  : game->play->state.outgoing[0].count);
+    return console_pending(game) ||
+           (game->play && (game->role == GAME_HOST ? game->play->state.incoming[0].count
+                                                   : game->play->state.outgoing[0].count));
 }
 
 bool game_play_view(Game *game, const StreamView *view, int slot, unsigned members,
@@ -929,7 +933,7 @@ bool game_play_view(Game *game, const StreamView *view, int slot, unsigned membe
         update->reply.count = pending->count;
         pending->size = pending->count = 0;
     }
-    if (!a->mask)
+    if (!a->mask && !console_pending(game))
         return true;
     GameContext c = {.update = update,
                      .view = view,

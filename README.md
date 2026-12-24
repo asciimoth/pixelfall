@@ -61,9 +61,9 @@ reproduce a single feature in a different world.
 
 Automatic sharing applies when the game directory is the only argument or you
 also pass options from `--debug`, `--log-level`, `--seed` and `--slow-chunks`.
-Use `make run ARGS="--solo"` for an independent room. You can combine `--solo`
-with options such as `--record` and `--demo`. Run `build/pixelfall --help` for
-all options.
+Use `make run ARGS="--solo"` for an independent room. Press **F8** to open the
+[Lua console](#lua-console). You can combine `--solo` with options such as
+`--record` and `--demo`. Run `build/pixelfall --help` for all options.
 
 Pass Pixelfall options through `ARGS`. For example,
 `make run ARGS="--host 24680"` starts a host and
@@ -255,6 +255,35 @@ to exchange data with other applications.
 with a [placement tool](demos/grove/controls.lua). Use **A** and **D** to walk,
 **W** to jump and **R** to respawn. The host can release the original handles
 while the generator and the Sapling tool keep using their definitions.
+
+## Lua console
+
+Press **F8** in any game to open or close the [Lua console](LUA.md#lua-console).
+It works without `--debug`. The world keeps running while the console takes
+keyboard and mouse input. **Escape** also closes it. Reopen it to resume your
+draft, history and output, including anything the game printed while you played.
+
+Type `game.name, game.lobby.tick` and press **Enter** to see both results. Try
+`p = game.player[game.lobby.slot]` and then `p` to inspect your player. Commands
+share the running game's globals. Only enter code you trust.
+
+| Keys                           | Action                                    |
+| ------------------------------ | ----------------------------------------- |
+| Enter                          | Run code or continue an incomplete chunk. |
+| Shift+Enter / Ctrl+Enter       | Insert a newline or force submission.     |
+| Tab                            | Complete a name or list matching fields.  |
+| Up / Down                      | Recall history or move between rows.      |
+| Ctrl+Up / Ctrl+Down            | Browse history even in multiline drafts.  |
+| Left / Right, Home / End       | Move the caret. Hold Shift to select.     |
+| Ctrl+Left / Ctrl+Right         | Move by word.                             |
+| Ctrl+Backspace / Ctrl+Delete   | Delete the previous or next word.         |
+| Ctrl+A, Ctrl+X, Ctrl+C, Ctrl+V | Select all, cut, copy or paste.           |
+| Ctrl+C without a selection     | Cancel the draft.                         |
+| Ctrl+Shift+C                   | Copy the latest output entry.             |
+| Mouse drag                     | Select text in the draft.                 |
+| Wheel, Page Up / Page Down     | Scroll output.                            |
+| Ctrl+Home / Ctrl+End           | Jump to the oldest or newest entry.       |
+| Ctrl+L                         | Clear output and keep command history.    |
 
 ## Controls
 

@@ -3,6 +3,7 @@
 #include "game_input.h"
 #include "game_play.h"
 #include "log.h"
+#include "console.h"
 
 #include <lauxlib.h>
 #include <string.h>
@@ -246,6 +247,11 @@ bool game_local_event(GameLocal *local, const GameEvent *event, bool *quit) {
 
 bool game_local_sample(GameLocal *local, uint64_t step, int64_t left, bool demo, bool window,
                        Input *held) {
+    if (window && local->game->console && local->game->console->open) {
+        // Replace held controls immediately, including the network prediction.
+        *held = (Input){.radius = 1, .controls = HIDE_CURSOR};
+        return true;
+    }
     *held = (Input){0};
     return dispatch(&(Delivery){
         .local = local, .step = step, .left = left, .demo = demo, .window = window, .held = held});

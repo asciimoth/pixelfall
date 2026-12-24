@@ -711,6 +711,37 @@ wait_for_frame "$pid" "$window" build/overlay.png '
 xdotool key Escape
 wait "$pid"
 
+# Reserved keys, captured input and startup output over an opaque, clipped UI.
+log=build/console.log
+"$1" tests/ui/console --solo >"$log" 2>&1 &
+pid=$!
+window=$(timeout 10s xdotool search --sync --onlyvisible --name '^Console test$')
+xdotool windowfocus "$window"
+wait_for_frame "$pid" "$window" build/console-ready.png 'p{640,20}.r > 0.5'
+xdotool key F8
+wait_for_frame "$pid" "$window" build/console-open.png 'p{640,20}.r < 0.2 && p{640,384}.g > 0.8'
+test "$(magick build/console-open.png -crop 240x100+40+220 -format '%[fx:maxima>0.6]' info:)" = 1
+xdotool mousemove --window "$window" 530 660 click 4 click 1
+xdotool type 'total = total + '
+xdotool key F8
+wait_for_frame "$pid" "$window" build/console-hidden.png 'p{640,20}.r > 0.5'
+xdotool key F8 2 Return
+wait_for_frame "$pid" "$window" build/console.png 'p{40,610}.g == 1'
+xdotool key Up Return
+wait_for_frame "$pid" "$window" build/console-history.png 'p{40,610}.b == 1'
+# Edit the first line of a multiline command without recalling history.
+xdotool type 'local n = 1'
+xdotool key shift+Return
+xdotool type 'total = total - n'
+xdotool key Up End BackSpace 2 Return
+wait_for_frame "$pid" "$window" build/console-edited.png 'p{40,610}.g == 1'
+# Closing with a key and button still held must swallow their releases.
+xdotool keydown x mousedown 1 sleep 0.1 key Escape sleep 0.1 keyup x mouseup 1
+wait_for_frame "$pid" "$window" build/console-resume.png 'p{640,20}.r > 0.5'
+xdotool key q
+wait "$pid"
+if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then exit 1; fi
+
 # A solo host can exchange messages with the map worker before anyone joins.
 start_demo "$1" messages
 wait_for_frame "$pid" "$window" build/messages.png '

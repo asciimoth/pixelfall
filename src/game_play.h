@@ -11,6 +11,7 @@ bool game_play_callback(const char *name);
 // Called under protection after role setup (client) or world setup (host).
 unsigned game_play_freeze(Game *game);
 // Borrow the game through session shutdown. Attach after opening a room or replay.
+// A game with no callbacks can attach on its first console command in an unrecorded room.
 void game_play_attach(Game *game, Session *session);
 // Borrow validated events and take ownership of any staged snapshot on delivery.
 // Send reply only on success.
@@ -22,7 +23,7 @@ typedef struct {
 
 // Borrow the client baseline until the next view or shutdown.
 const Replica *game_play_replica(const Game *game);
-// True if local input has queued requests for the next host tick or client view acknowledgment.
+// True for commands or local requests awaiting a host tick or client view.
 bool game_play_pending(const Game *game);
 // Deliver one decoded client view. False on callback failure.
 bool game_play_view(Game *game, const StreamView *view, int slot, unsigned members,

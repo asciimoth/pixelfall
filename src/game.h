@@ -16,8 +16,10 @@ typedef const char *(*GameSetTitle)(void *window, const char *title);
 
 typedef struct {
     char name[GAME_NAME_MAX + 1];
-    char *title; // Owned until replacement or game_close.
-    bool debug;  // Local launch option, read by game_load.
+    char *title;             // Owned until replacement or game_close.
+    bool debug;              // Local launch option, read by game_load.
+    bool interactive;        // Capture Lua print from startup in windowed sessions.
+    struct Console *console; // Owned through Lua finalization when interactive.
     bool seeded, text_input, draw_composition, draw_candidates;
     uint64_t seed;
 
@@ -25,7 +27,7 @@ typedef struct {
     struct GameMap *map;
     struct GameAssets *assets;
     struct GamePlay *play;
-    struct GameLocal *local; // Borrowed during local input and character notifications.
+    struct GameLocal *local; // Borrowed for local input, console and character notifications.
     struct ViewDraw *draw;   // Borrowed during presentation callbacks.
     int top, bottom;         // Logical window margins in pixels.
     CameraRequest camera;    // Persistent local setting, independent of simulation and input.
@@ -47,7 +49,7 @@ typedef struct {
     void *transport;
     // Runtime text focus changes borrow the bound window. NULL means success.
     const char *(*set_text_input)(void *window, bool active);
-    bool window_callback; // During window setup, events and windowed sampling.
+    bool window_callback; // During window setup, events, sampling and console commands.
     GameSetTitle set_title;
     void *window;
 } Game;
@@ -57,12 +59,16 @@ typedef struct {
 const Texture *game_texture_handle(struct lua_State *L, int index);
 const PropDef *game_prop_handle(struct lua_State *L, int index);
 
+// Lua C function. Format results for the console, stopping after its byte limit.
+// Raises on allocation or stack failure.
+int game_format_result(struct lua_State *L);
+
 // Read a regular file beneath the game root without following links.
 // Close with fclose. Failure returns NULL and sets errno.
 FILE *game_open_file(int root, const char *path);
 
 // Run a trusted directory's init.lua once, then its optional on_role callback.
-// Start with a zero-initialized Game and optionally set debug. Keep the Game at
+// Start with a zero-initialized Game and optionally set debug and interactive. Keep the Game at
 // a stable address and the directory alive through game_close. Use the main
 // thread for all calls. False logs the error and releases resources acquired
 // during startup.

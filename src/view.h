@@ -17,7 +17,8 @@ typedef struct {
 } Stats;
 
 // Owns SDL video, window and renderer until view_close. NULL means setup failed.
-// Borrow the game, including its catalog and client texture requests, through view_close.
+// Borrow an interactive game, including its catalog and client texture requests,
+// through view_close.
 View *view_open(Game *game);
 // GameSetTitle callback. Pass a live View as context. Returns NULL on success
 // or a borrowed SDL error message on failure.
@@ -26,7 +27,8 @@ void view_close(View *view);
 // Requested world width in cells, before network confirmation.
 int view_width(const View *view);
 
-// Forward events in order. Events are read-only until a world has been drawn.
+// Route input to the console or game in order. Events are read-only until a
+// world has been drawn. The input queue and manifest live through the main loop.
 // A quit request on entry delivers shutdown only. False on script, queue or SDL failure.
 bool view_poll(View *view, GameLocal local, bool *quit);
 // Snapshot and stats are borrowed for this call only. False on script or SDL failure.

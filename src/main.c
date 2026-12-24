@@ -4,6 +4,7 @@
 #include "game.h"
 #include "game_play.h"
 #include "log.h"
+#include "console.h"
 #include "seed.h"
 #include "view.h"
 #include "frontier.h"
@@ -287,6 +288,8 @@ static bool stream_client(const Options *o, Net *net, View *view) {
                            .flying = stream_viewer(state, net->slot).player.flying};
         if (view && !view_poll(view, local, &quit))
             return false;
+        if (!net->slot)
+            console_run(net->game); // No view context while connecting.
         bool requests = game_play_pending(net->game) || net->request_views;
         bool draining = player.accepted < player.sent || requests;
         if (quit && !closing && draining) {
@@ -369,6 +372,14 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
             return false;
         if (view)
             net->widths[0] = view_width(view);
+        if (console_pending(game)) {
+            // The recording header fixes whether the session has script state.
+            // Without a gameplay step, keep the local VM and window APIs usable.
+            if (waiting || s->regions || (!s->script && file))
+                console_run(game);
+            else if (!s->script)
+                game_play_attach(game, s);
+        }
         // Input and quit can arrive in the same poll. Seal queued actions first.
         if (quit && !closing && (player.accepted < player.sent || game_play_pending(game))) {
             closing = SDL_GetTicks() + CLOSE_TIMEOUT_MS;
@@ -573,7 +584,7 @@ static void usage(void) {
         "  --regions shared|split|travel  Five scripted players. Hosts wait for four peers.\n"
         "  --delay-load  Stall the travel simulation for 100 ms on its first cold load.\n"
         "  --loss-test  Skip selected host views to exercise coalescing.\n"
-        "\nThe game defines its own controls. See its documentation for key bindings.\n",
+        "\nF8 toggles the Lua console. The game defines the other controls.\n",
         stdout);
 }
 
@@ -605,7 +616,7 @@ int main(int argc, char **argv) {
     bool ok = false;
     Net net = {0};
     FILE *file = NULL;
-    Game game = {.debug = options.debug};
+    Game game = {.debug = options.debug, .interactive = !options.headless};
     View *view = NULL;
     Costs *costs = NULL;
     NetScript script = options.beam_test         ? BEAM_SCRIPT

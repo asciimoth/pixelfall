@@ -297,13 +297,14 @@ table. Return values are ignored. Assign `nil` to resume `"motion"` events. Use
 
 The local SDL window populates `game.window` before `game.on_window`. Use its
 fields and functions from that callback, `game.on_event`, `game.on_motion`,
-windowed `game.on_sample` (`s.window` is true), `game.on_preview` and
-`game.on_draw` on the host or client. Before the window opens and in headless
-games, the table is empty and assignments raise errors. Window functions use dot
-syntax and return no values unless specified. Invalid values, access to window
-properties or calls outside these callbacks, and failed SDL operations raise Lua
-errors. For optional integrations such as the clipboard, use `pcall(copy, text)`
-or `local ok, text = pcall(paste)` with helpers like these.
+windowed `game.on_sample` (`s.window` is true), `game.on_preview`,
+`game.on_draw` and the [Lua console](#lua-console) on the host or client. Before
+the window opens and in headless games, the table is empty and assignments raise
+errors. Window functions use dot syntax and return no values unless specified.
+Invalid values, access to window properties or calls outside these callbacks,
+and failed SDL operations raise Lua errors. For optional integrations such as
+the clipboard, use `pcall(copy, text)` or `local ok, text = pcall(paste)` with
+helpers like these.
 
 ```lua
 local function copy(text)
@@ -726,6 +727,49 @@ and runs its callback only on release over that same control. A slider keeps
 receiving drag motion beyond its bounds. Pass the same visible controls to both
 functions so the drawn rectangles, hit tests and Tab order agree. The HUD also
 checks for pointer capture before tinting the world.
+
+## Lua console
+
+**F8** is reserved in every window. The [console](README.md#lua-console) runs
+Lua on the main thread in the same VM as `init.lua`. It shares globals, loaded
+modules and the `game` API. Each submission is a separate Lua chunk. Use a
+global for values you want to keep across submissions. Expressions show all
+return values, including tables formatted as in [logging](#logging). Syntax and
+runtime errors appear in the console. Changes made before a runtime error remain
+in effect.
+
+Commands run before the next host tick's gameplay callbacks or the next
+confirmed client view's callbacks. They have that role's gameplay access,
+including `game.state` on the host, and local window access. Normal restrictions
+on frozen settings, editable input and drawing still apply. A client command
+runs only on that client. While connecting or waiting for play, in scripted
+region runs on the host, and in recordings or replays without a gameplay script,
+commands run locally without a live gameplay context.
+
+A long command blocks the game thread. Console code is not recorded. Changing
+simulation state can cause replay verification to fail.
+
+Opening the console delivers `"blur"` and closing it delivers `"focus"`. While
+open, the console consumes input, suspends `on_sample` and replaces held
+controls with neutral input. Window resize and shutdown still work. Draw
+callbacks see an unfocused window with the pointer at (−1, −1). Polled keys and
+buttons read false. Opening the console releases pointer capture. Capture
+requests are ignored until it closes. F8 is always hidden from game input. The
+console manages text entry independently and restores the game's current text
+input setting and area when closed.
+
+### Print
+
+`print(...)` writes one entry to the local console, even while closed, starting
+in `init.lua`. It calls `tostring` for each argument, separates values with tabs
+and returns no values. Conversion errors propagate to the caller. A call with no
+arguments writes a blank line. Headless games and map workers retain Lua's
+standard output. The engine log level has no effect on `print`.
+
+The session keeps the latest 256 output entries and 64 commands. Each holds up
+to 4,096 bytes. Invalid UTF-8 and zero bytes in output become replacement
+characters. Long output ends in an ellipsis. Oversized edits and submissions
+beyond the 16 pending commands leave the draft intact and display an error.
 
 ## Logging
 

@@ -1,5 +1,6 @@
 #include "view.h"
 #include "view_text.h"
+#include "view_console.h"
 #include "game_input.h"
 #include "game_helpers.h"
 #include "game_play.h"
@@ -60,6 +61,10 @@ struct View {
     SDL_Rect ime_area;
     int ime_cursor;
     ViewText text;
+    ViewConsole panel;
+    bool captured[SDL_SCANCODE_COUNT], suppress_text, cursor_visible;
+    SDL_MouseButtonFlags captured_buttons;
+    SDL_Rect console_caret;
     // Rounding the height to whole cells costs at most half a row.
     uint32_t image[VIEW_AREA + VIEW_MAX_W / 2], sky_tint[SKY_H];
     uint32_t *pixels[VIEW_MAX_H];
@@ -156,6 +161,8 @@ int view_width(const View *v) {
 }
 
 static bool refresh_pointer(View *v) {
+    if (v->game->console->open)
+        return true;
     float x, y;
     SDL_GetMouseState(&x, &y);
     return SDL_RenderCoordinatesFromWindow(v->renderer, x, y, &v->pointer.x, &v->pointer.y);
@@ -170,6 +177,8 @@ static View *local_view(lua_State *L) {
 
 static const char *set_text_input(void *context, bool active) {
     View *v = context;
+    if (v->game->console->open)
+        return NULL;
     bool ok = active ? SDL_StartTextInput(v->window) : SDL_StopTextInput(v->window);
     return ok ? NULL : SDL_GetError();
 }
@@ -193,9 +202,9 @@ static bool fits_int(float value) {
 }
 
 // SDL expects window coordinates, including letterboxing and display scaling.
-static bool position_ime(View *v, SDL_Rect area, int offset) {
+static bool position_ime(View *v, SDL_Rect area, int offset, bool apply) {
     if (!area.w)
-        return SDL_SetTextInputArea(v->window, NULL, 0);
+        return !apply || SDL_SetTextInputArea(v->window, NULL, 0);
     float left, top, right, bottom, cursor, cursor_y;
     if (!SDL_RenderCoordinatesToWindow(v->renderer, area.x, area.y, &left, &top) ||
         !SDL_RenderCoordinatesToWindow(v->renderer, (int64_t)area.x + area.w,
@@ -208,7 +217,7 @@ static bool position_ime(View *v, SDL_Rect area, int offset) {
         return SDL_SetError("text input area out of range");
     SDL_Rect rect = {SDL_roundf(left), SDL_roundf(top), SDL_max(1, SDL_roundf(right - left)),
                      SDL_max(1, SDL_roundf(bottom - top))};
-    return SDL_SetTextInputArea(v->window, &rect, SDL_roundf(cursor - left));
+    return !apply || SDL_SetTextInputArea(v->window, &rect, SDL_roundf(cursor - left));
 }
 
 static int text_area(lua_State *L) {
@@ -223,7 +232,9 @@ static int text_area(lua_State *L) {
     }
     if (SDL_RectsEqual(&v->ime_area, &area) && v->ime_cursor == offset)
         return 0;
-    if (!position_ime(v, area, offset))
+    // Validate even while the game field is hidden. A bad area must fail here,
+    // while the script can handle the error, instead of when the console closes.
+    if (!position_ime(v, area, offset, !v->game->console->open))
         return window_result(L, false);
     v->ime_area = area;
     v->ime_cursor = offset;
@@ -232,7 +243,7 @@ static int text_area(lua_State *L) {
 
 static int clear_composition(lua_State *L) {
     View *v = local_view(L);
-    return window_result(L, SDL_ClearComposition(v->window));
+    return window_result(L, v->game->console->open || SDL_ClearComposition(v->window));
 }
 
 static int copy_string(lua_State *L) {
@@ -259,7 +270,8 @@ static int key_down(lua_State *L) {
     View *v = local_view(L);
     SDL_Scancode key = SDL_GetScancodeFromName(game_text_string(L, 2, SIZE_MAX));
     luaL_argcheck(L, key != SDL_SCANCODE_UNKNOWN && (int)key < v->key_count, 2, "unknown scancode");
-    lua_pushboolean(L, v->keys[key] && SDL_GetKeyboardFocus() == v->window);
+    lua_pushboolean(L, !v->game->console->open && key != SDL_SCANCODE_F8 && !v->captured[key] &&
+                           v->keys[key] && SDL_GetKeyboardFocus() == v->window);
     return 1;
 }
 
@@ -267,7 +279,9 @@ static int mouse_down(lua_State *L) {
     View *v = local_view(L);
     int button = game_play_integer(L, 2, 1, 32);
     SDL_MouseButtonFlags buttons = SDL_GetMouseState(NULL, NULL);
-    lua_pushboolean(L, (buttons & SDL_BUTTON_MASK(button)) && SDL_GetMouseFocus() == v->window);
+    lua_pushboolean(L, !v->game->console->open &&
+                           (buttons & ~v->captured_buttons & SDL_BUTTON_MASK(button)) &&
+                           SDL_GetMouseFocus() == v->window);
     return 1;
 }
 
@@ -284,9 +298,10 @@ static int read_window(lua_State *L) {
     if (!strcmp(key, "cursor"))
         lua_pushstring(L, cursor_shapes[v->cursor]);
     else if (!strcmp(key, "cursor_visible"))
-        lua_pushboolean(L, SDL_CursorVisible());
+        lua_pushboolean(L, v->game->console->open ? v->cursor_visible : SDL_CursorVisible());
     else if (!strcmp(key, "capture_mouse"))
-        lua_pushboolean(L, SDL_GetWindowFlags(v->window) & SDL_WINDOW_MOUSE_CAPTURE);
+        lua_pushboolean(L, !v->game->console->open &&
+                               (SDL_GetWindowFlags(v->window) & SDL_WINDOW_MOUSE_CAPTURE));
     else if (!strcmp(key, "clipboard"))
         return read_clipboard(L);
     else if (!strcmp(key, "has_clipboard_text"))
@@ -304,12 +319,16 @@ static int write_window(lua_State *L) {
     if (!strcmp(key, "cursor_visible")) {
         luaL_checktype(L, 3, LUA_TBOOLEAN);
         bool visible = lua_toboolean(L, 3);
+        if (v->game->console->open) {
+            v->cursor_visible = visible;
+            return 0;
+        }
         return window_result(L, visible == SDL_CursorVisible() ||
                                     (visible ? SDL_ShowCursor() : SDL_HideCursor()));
     }
     if (!strcmp(key, "capture_mouse")) {
         luaL_checktype(L, 3, LUA_TBOOLEAN);
-        return window_result(L, SDL_CaptureMouse(lua_toboolean(L, 3)));
+        return window_result(L, v->game->console->open || SDL_CaptureMouse(lua_toboolean(L, 3)));
     }
     if (!strcmp(key, "clipboard"))
         return window_result(L, SDL_SetClipboardText(game_text_string(L, 3, SIZE_MAX)));
@@ -321,7 +340,7 @@ static int write_window(lua_State *L) {
         return 0;
     if (!v->cursors[shape])
         v->cursors[shape] = SDL_CreateSystemCursor(shape);
-    if (!v->cursors[shape] || !SDL_SetCursor(v->cursors[shape]))
+    if (!v->cursors[shape] || (!v->game->console->open && !SDL_SetCursor(v->cursors[shape])))
         return window_result(L, false);
     v->cursor = shape;
     return 0;
@@ -362,7 +381,9 @@ static bool resize(View *v, Viewport size) {
                                           v->game->top + size.height + v->game->bottom,
                                           SDL_LOGICAL_PRESENTATION_LETTERBOX))
         return false;
-    if (v->ime_area.w && !position_ime(v, v->ime_area, v->ime_cursor))
+    v->console_caret = (SDL_Rect){0};
+    if (!v->game->console->open && v->ime_area.w &&
+        !position_ime(v, v->ime_area, v->ime_cursor, true))
         return false;
     v->size = size;
     for (int y = 0; y < size.height; ++y)
@@ -372,6 +393,10 @@ static bool resize(View *v, Viewport size) {
 }
 
 View *view_open(Game *game) {
+    if (!game->console) {
+        log_write(LOG_ERROR, "View requires an interactive game");
+        return NULL;
+    }
     View *v = calloc(1, sizeof *v);
     if (!v)
         return NULL;
@@ -416,6 +441,7 @@ View *view_open(Game *game) {
         !SDL_GetRenderOutputSize(v->renderer, &width, &height))
         goto fail;
     v->keys = SDL_GetKeyboardState(&v->key_count);
+    v->key_count = SDL_min(v->key_count, SDL_SCANCODE_COUNT);
     v->camera.top = SURFACE_Y;
     v->pointer = (SDL_FPoint){-1, -1};
     v->requested = motion_viewport(width, height, game->top + game->bottom);
@@ -445,6 +471,7 @@ void view_close(View *v) {
     v->game->set_text_input = NULL;
     v->game->window = NULL;
     free(v->clips);
+    view_console_close(&v->panel);
     view_text_close(&v->text);
     if (v->cursors[v->cursor])
         SDL_SetCursor(SDL_GetDefaultCursor());
@@ -472,7 +499,7 @@ static bool in_view(const View *v, int x, int y) {
 
 static bool event(View *v, GameLocal *local, GameEvent e, bool *quit) {
     e.time_ms = SDL_GetTicks();
-    e.focused = SDL_GetKeyboardFocus() == v->window;
+    e.focused = !v->game->console->open && SDL_GetKeyboardFocus() == v->window;
     e.caps_lock = v->mods & SDL_KMOD_CAPS;
     e.num_lock = v->mods & SDL_KMOD_NUM;
     e.shift = v->mods & SDL_KMOD_SHIFT;
@@ -487,6 +514,83 @@ static bool event(View *v, GameLocal *local, GameEvent e, bool *quit) {
     return game_local_event(local, &e, quit);
 }
 
+static bool toggle_console(View *v, GameLocal *local, bool *quit) {
+    Console *c = v->game->console;
+    if (SDL_TextInputActive(v->window) && !SDL_ClearComposition(v->window))
+        return false;
+    c->open = !c->open;
+    v->panel.blink = SDL_GetTicks();
+    v->panel.composition[0] = 0;
+    v->panel.dragging = false;
+    v->console_caret = (SDL_Rect){0};
+    v->mods = 0;
+    if (c->open) {
+        // The blur releases any previous game controls. Do not reintroduce
+        // them via polling or repeats when the panel closes.
+        memcpy(v->captured, v->keys, v->key_count * sizeof *v->captured);
+        v->captured_buttons = SDL_GetMouseState(NULL, NULL);
+        v->pointer = (SDL_FPoint){-1, -1};
+        v->cursor_visible = SDL_CursorVisible();
+        if (((SDL_GetWindowFlags(v->window) & SDL_WINDOW_MOUSE_CAPTURE) &&
+             !SDL_CaptureMouse(false)) ||
+            !SDL_ShowCursor() || !SDL_SetCursor(SDL_GetDefaultCursor()) ||
+            !SDL_StartTextInput(v->window))
+            return false;
+        return event(v, local, (GameEvent){.kind = "blur"}, quit);
+    }
+    if ((!v->game->text_input && !SDL_StopTextInput(v->window)) ||
+        !position_ime(v, v->ime_area, v->ime_cursor, true) ||
+        !SDL_SetCursor(v->cursors[v->cursor] ? v->cursors[v->cursor] : SDL_GetDefaultCursor()) ||
+        (!v->cursor_visible && !SDL_HideCursor()) ||
+        (SDL_GetMouseFocus() == v->window && !refresh_pointer(v)))
+        return false;
+    v->refreshed = false;
+    return event(v, local, (GameEvent){.kind = "focus"}, quit);
+}
+
+// A press owned by the console stays private through repeat and release,
+// even when the user closes the panel before letting go.
+static bool captured(View *v, const SDL_Event *e) {
+    bool open = v->game->console->open;
+    if (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) {
+        SDL_Scancode key = e->key.scancode;
+        if ((unsigned)key >= SDL_SCANCODE_COUNT)
+            return false;
+        if (e->key.down && !e->key.repeat)
+            v->captured[key] = open;
+        bool held = v->captured[key];
+        if (!e->key.down)
+            v->captured[key] = false;
+        v->suppress_text = held && e->key.down && e->key.repeat;
+        return held;
+    }
+    if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        if (!e->button.button || e->button.button > 32)
+            return false;
+        SDL_MouseButtonFlags bit = SDL_BUTTON_MASK(e->button.button);
+        if (e->button.down) {
+            v->captured_buttons &= ~bit;
+            if (open)
+                v->captured_buttons |= bit;
+        }
+        bool held = v->captured_buttons & bit;
+        if (!e->button.down)
+            v->captured_buttons &= ~bit;
+        return held;
+    }
+    return v->suppress_text && e->type == SDL_EVENT_TEXT_INPUT;
+}
+
+static SDL_Keymod game_modifiers(const View *v, SDL_Keymod mods) {
+    static const SDL_Keymod flags[] = {SDL_KMOD_LCTRL, SDL_KMOD_LSHIFT, SDL_KMOD_LALT,
+                                       SDL_KMOD_LGUI,  SDL_KMOD_RCTRL,  SDL_KMOD_RSHIFT,
+                                       SDL_KMOD_RALT,  SDL_KMOD_RGUI};
+    for (size_t i = 0; i < SDL_arraysize(flags); ++i)
+        if (v->captured[SDL_SCANCODE_LCTRL + i])
+            mods &= ~flags[i];
+    return mods;
+}
+
 bool view_poll(View *v, GameLocal local, bool *quit) {
     // A stream can arrive while the connecting screen is still visible.
     // Wait for a displayed camera before accepting edits from window events.
@@ -494,8 +598,10 @@ bool view_poll(View *v, GameLocal local, bool *quit) {
     if (!v->motion.ready)
         local.press = NULL;
     bool editable = local.press != NULL;
-    if (*quit || !v->refreshed || v->slot != local.slot || v->editable != editable ||
-        v->pending != local.pending || v->flying != local.flying) {
+    Console *console = v->game->console;
+    if (*quit ||
+        (!console->open && (!v->refreshed || v->slot != local.slot || v->editable != editable ||
+                            v->pending != local.pending || v->flying != local.flying))) {
         v->refreshed = true;
         v->slot = local.slot;
         v->editable = editable;
@@ -511,6 +617,26 @@ bool view_poll(View *v, GameLocal local, bool *quit) {
              e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_MOUSE_WHEEL) &&
             !SDL_ConvertEventToRenderCoordinates(v->renderer, &e))
             goto fail;
+        bool held = captured(v, &e);
+        if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) &&
+            (e.key.scancode == SDL_SCANCODE_F8 ||
+             (console->open && e.key.scancode == SDL_SCANCODE_ESCAPE && !*v->panel.composition))) {
+            if (e.key.down && !e.key.repeat && !toggle_console(v, &local, quit))
+                goto fail;
+            continue;
+        }
+        if (console->open && e.type != SDL_EVENT_QUIT &&
+            e.type != SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+            if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE) {
+                if (!SDL_ClearComposition(v->window))
+                    goto fail;
+                v->panel.composition[0] = 0;
+            } else
+                view_console_event(&v->panel, local, &e);
+            continue;
+        }
+        if (held)
+            continue;
         switch (e.type) {
         case SDL_EVENT_QUIT:
             input.kind = "shutdown";
@@ -523,7 +649,7 @@ bool view_poll(View *v, GameLocal local, bool *quit) {
             input.key = SDL_GetScancodeName(e.key.scancode);
             input.symbol = SDL_GetKeyName(e.key.key);
             input.repeated = e.key.repeat;
-            v->mods = e.key.mod;
+            v->mods = game_modifiers(v, e.key.mod);
             break;
         case SDL_EVENT_TEXT_INPUT:
             if (!v->game->text_input)
@@ -580,14 +706,16 @@ bool view_poll(View *v, GameLocal local, bool *quit) {
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
             if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
                 input.kind = "resize";
-                if (v->ime_area.w && !position_ime(v, v->ime_area, v->ime_cursor))
+                v->console_caret = (SDL_Rect){0};
+                if (!v->game->console->open && v->ime_area.w &&
+                    !position_ime(v, v->ime_area, v->ime_cursor, true))
                     goto fail;
                 if (e.window.data1 > 0 && e.window.data2 > 0)
                     v->requested = motion_viewport(e.window.data1, e.window.data2,
                                                    v->game->top + v->game->bottom);
             } else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
                 input.kind = "focus";
-                v->mods = SDL_GetModState();
+                v->mods = game_modifiers(v, SDL_GetModState());
             } else
                 input.kind = "enter";
             if (SDL_GetMouseFocus() == v->window && !refresh_pointer(v))
@@ -1759,7 +1887,7 @@ static void push_frame(lua_State *L, ViewDraw *d) {
     game_local_number(L, "y", v->pointer.y);
     game_local_flag(L, "connecting", !s);
     game_local_number(L, "time_ms", SDL_GetTicks());
-    game_local_flag(L, "focused", SDL_GetKeyboardFocus() == v->window);
+    game_local_flag(L, "focused", !v->game->console->open && SDL_GetKeyboardFocus() == v->window);
     game_local_string(L, "mode", stats->mode);
     game_local_number(L, "slot", s ? stats->slot : -1);
     if (!s)
@@ -1880,6 +2008,18 @@ static int present(lua_State *L) {
             return render_result(L, false);
     }
     draw_callback(L, d, false);
+    if (v->game->console->open) {
+        SDL_Rect caret;
+        if (!view_console_draw(&v->panel, v->game->console, &v->text, r, v->size.width,
+                               v->game->top + v->size.height + v->game->bottom, d->stats->mode,
+                               &caret))
+            return render_result(L, false);
+        if (!SDL_RectsEqual(&caret, &v->console_caret)) {
+            if (!position_ime(v, caret, 0, true))
+                return render_result(L, false);
+            v->console_caret = caret;
+        }
+    }
     return render_result(L, SDL_RenderPresent(r));
 }
 

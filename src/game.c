@@ -8,6 +8,7 @@
 #include "game_map.h"
 #include "game_helpers.h"
 #include "log.h"
+#include "console.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -77,7 +78,7 @@ typedef struct {
     lua_State *lua;
     int storage;
     char *text;
-    size_t used, capacity;
+    size_t used, capacity, limit;
 } Message;
 
 // Keep the growing buffer below the iterator slots. Lua owns it even if
@@ -105,7 +106,7 @@ static void append(Message *m, const char *s) {
 static void format_string(Message *m, const char *s, size_t size, bool quote) {
     if (quote)
         append(m, "\"");
-    for (size_t i = 0; i < size; ++i) {
+    for (size_t i = 0; i < size && m->used <= m->limit; ++i) {
         unsigned char c = s[i];
         if (c == '\n')
             append(m, "\\n");
@@ -172,7 +173,7 @@ static bool next_entry(lua_State *L, Message *m, int index, int active) {
 // the Lua stack. Keep both operands intact until lua_next needs the key.
 static void format_value(lua_State *L, Message *m, int root, int active) {
     int index = root;
-    for (;;) {
+    while (m->used <= m->limit) {
         if (lua_istable(L, index)) {
             luaL_checkstack(L, 5, "logging a table");
             lua_pushvalue(L, index);
@@ -197,7 +198,7 @@ static void format_value(lua_State *L, Message *m, int root, int active) {
         } else {
             format_scalar(L, m, index, index != root);
         }
-        while (index != root) {
+        while (index != root && m->used <= m->limit) {
             if (index == lua_gettop(L) - 1) {
                 append(m, "] = ");
                 ++index;
@@ -216,20 +217,29 @@ static void format_value(lua_State *L, Message *m, int root, int active) {
     }
 }
 
-static int format_message(lua_State *L) {
+static int format_values(lua_State *L, size_t limit) {
     int count = lua_gettop(L);
     char local[1024];
     lua_pushnil(L);
-    Message message = {.lua = L, .storage = count + 1, .text = local, .capacity = sizeof local};
+    Message message = {
+        .lua = L, .storage = count + 1, .text = local, .capacity = sizeof local, .limit = limit};
     lua_newtable(L);
     int active = lua_gettop(L);
-    for (int i = 1; i <= count; ++i) {
+    for (int i = 1; i <= count && message.used <= limit; ++i) {
         if (i > 1)
             append(&message, " ");
         format_value(L, &message, i, active);
     }
     lua_pushlstring(L, message.text, message.used);
     return 1;
+}
+
+int game_format_result(lua_State *L) {
+    return format_values(L, CONSOLE_BYTES);
+}
+
+static int format_message(lua_State *L) {
+    return format_values(L, SIZE_MAX);
 }
 
 static int game_log(lua_State *L) {
@@ -374,6 +384,12 @@ static int no_window(lua_State *L) {
 static int run_init(lua_State *L) {
     Game *game = lua_touserdata(L, 1);
     luaL_openlibs(L);
+    if (game->interactive) {
+        game->console = calloc(1, sizeof(Console));
+        if (!game->console)
+            return luaL_error(L, "cannot allocate console");
+        console_register(game);
+    }
     lua_getglobal(L, "package");
     lua_pushliteral(L, "./?.lua;./?/init.lua");
     lua_setfield(L, -2, "path");
@@ -588,6 +604,7 @@ void game_close(Game *game) {
         lua_close(game->lua);
         if (cwd >= 0)
             restore_directory(cwd);
+        free(game->console);
         free(game->title);
         game_map_close(game);
         game_play_close(game);
