@@ -809,6 +809,30 @@ wait_for_frame "$pid" "$window" build/chat-limit.png '
 xdotool key Escape
 wait "$pid"
 
+# Read back two revisions of one canvas, a catalog ID and name, and a handle.
+log=build/images.log
+"$1" tests/ui/images --solo >"$log" 2>&1 &
+pid=$!
+window=$(timeout 10s xdotool search --sync --onlyvisible --pid "$pid")
+xdotool windowfocus "$window"
+wait_for_frame "$pid" "$window" build/images.png '
+    p{300,0}.r > 0.9 && p{8,16}.r < 0.1 && p{10,16}.r > 0.95 &&
+    p{39,16}.r > 0.95 && p{40,16}.r < 0.1 &&
+    p{90,16}.g > 0.22 && p{90,16}.g < 0.28 &&
+    p{170,16}.r > 0.95 && p{210,16}.b > 0.45 && p{250,16}.g > 0.9'
+xdotool key Escape
+wait "$pid"
+
+# The generated postcard uses a canvas with nearest scaling and two fonts.
+# Cycle its palette in place and verify that the renderer uploads the edit.
+start_demo "$1" afterglow
+wait_for_frame "$pid" "$window" build/afterglow.png '
+    p{48,24}.r > 0.9 && p{888,44}.r > 0.9 && p{1138,720}.r > 0.95 && p{1138,720}.g < 0.5'
+xdotool key h
+wait_for_frame "$pid" "$window" build/afterglow-hue.png 'p{1138,720}.g > 0.75'
+xdotool key Escape
+wait "$pid"
+
 # The drawing stays on the canvas after the pointer moves, until undo.
 start_demo "$1" drawing
 wait_for_frame "$pid" "$window" build/sketchpad.png 'p{280,400}.g > 0.85'

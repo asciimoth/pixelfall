@@ -1,4 +1,5 @@
 #include "game_helpers.h"
+#include "game_canvas.h"
 #include "game_data.h"
 #include "game_image.h"
 #include "seed.h"
@@ -657,6 +658,7 @@ void game_helpers_pure(lua_State *L) {
         {NULL, NULL},
     };
     luaL_register(L, NULL, helpers);
+    game_canvas_register(L);
     game_data_register(L);
     open_extras(L);
 }
@@ -688,12 +690,19 @@ void game_helpers_indexed(lua_State *L, Game *game, const char *name, const luaL
 
 void game_helpers_register(lua_State *L, Game *game) {
     static const luaL_Reg textures[] = {
-        {"texture_read", read_texture},    {"texture_add", add_texture},
-        {"texture_load", load_texture},    {"texture_remove", remove_texture},
-        {"texture_push", push_texture},    {"texture_request", request_texture},
-        {"texture_find", find_texture},    {"texture_get", get_texture},
-        {"texture_count", count_textures}, {"texture_info", texture_info},
-        {"texture_at", at_texture},        {NULL, NULL},
+        {"canvas_load", game_canvas_load},
+        {"texture_read", read_texture},
+        {"texture_add", add_texture},
+        {"texture_load", load_texture},
+        {"texture_remove", remove_texture},
+        {"texture_push", push_texture},
+        {"texture_request", request_texture},
+        {"texture_find", find_texture},
+        {"texture_get", get_texture},
+        {"texture_count", count_textures},
+        {"texture_info", texture_info},
+        {"texture_at", at_texture},
+        {NULL, NULL},
     };
     game_helpers_pure(L);
     lua_pushlightuserdata(L, game);

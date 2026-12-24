@@ -1,5 +1,6 @@
 #include "view.h"
 #include "view_text.h"
+#include "view_image.h"
 #include "view_console.h"
 #include "view_debug.h"
 #include "game_input.h"
@@ -62,6 +63,7 @@ struct View {
     SDL_Rect ime_area;
     int ime_cursor;
     ViewText text;
+    ViewImages images;
     ViewConsole *panel; // Allocated on first F8. Scroll position survives closing.
     int captured_keys;
     bool captured[SDL_SCANCODE_COUNT], suppress_text, cursor_visible;
@@ -479,6 +481,7 @@ void view_close(View *v) {
         free(v->panel);
     }
     view_text_close(&v->text);
+    view_image_close(&v->images);
     if (v->cursors[v->cursor])
         SDL_SetCursor(SDL_GetDefaultCursor());
     for (int i = 0; i < SDL_SYSTEM_CURSOR_COUNT; ++i)
@@ -1665,6 +1668,12 @@ static int ui_text(lua_State *L) {
     return render_result(L, SDL_RenderDebugText(r, coordinate(L, 1), coordinate(L, 2), text));
 }
 
+static int ui_image(lua_State *L) {
+    ViewDraw *d = drawing(L, false);
+    View *v = d->view;
+    return render_result(L, view_image_draw(&v->images, v->renderer, draw_area(d), v->game, L));
+}
+
 static int ui_label(lua_State *L) {
     View *v = drawing(L, false)->view;
     PangoLayout *layout = game_text_layout(L, 3);
@@ -1976,13 +1985,12 @@ static void push_frame(lua_State *L, ViewDraw *d) {
 }
 
 static void draw_callback(lua_State *L, ViewDraw *d, bool before_upload) {
-    static const luaL_Reg overlay[] = {{"rect", ui_rect},         {"line", ui_line},
-                                       {"point", ui_point},       {"grid", ui_grid},
-                                       {"ring", ui_ring},         {"push_clip", ui_push_clip},
-                                       {"pop_clip", ui_pop_clip}, {"text", ui_text},
-                                       {"label", ui_label},       {"highlight", ui_highlight},
-                                       {"minimap", ui_minimap},   {"outline", ui_outline},
-                                       {"size", ui_size},         {NULL, NULL}};
+    static const luaL_Reg overlay[] = {
+        {"rect", ui_rect},           {"line", ui_line},       {"point", ui_point},
+        {"grid", ui_grid},           {"ring", ui_ring},       {"push_clip", ui_push_clip},
+        {"pop_clip", ui_pop_clip},   {"text", ui_text},       {"label", ui_label},
+        {"highlight", ui_highlight}, {"minimap", ui_minimap}, {"outline", ui_outline},
+        {"image", ui_image},         {"size", ui_size},       {NULL, NULL}};
     static const luaL_Reg effects[] = {{"placement", fx_placement}, {"paint", fx_paint},
                                        {"tint", fx_tint},           {"pickable", fx_pickable},
                                        {"size", fx_size},           {NULL, NULL}};
@@ -2116,6 +2124,7 @@ static bool draw(View *v, const Picture *s, const Stats *stats) {
     if (v->game->console_open)
         view_text_end_frame(&v->panel->text);
     view_text_end_frame(&v->text);
+    view_image_end_frame(&v->images);
     v->game->draw = NULL;
     if (v->game->refresh_on_draw)
         v->refreshed = false;

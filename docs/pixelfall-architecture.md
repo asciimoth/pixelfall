@@ -681,6 +681,19 @@ components and material mask separate from its numeric texture ID. The host
 determines the physical silhouette when it creates the prop. Changing a
 prop's image leaves its shape and solver state intact.
 
+[Lua canvases](../LUA.md#editable-canvases) hold straight-alpha RGBA edits in
+one Lua-owned allocation. Quantizing only at indexed export preserves soft
+edges through multiple edits and keeps mutable pixels outside the asset store,
+replay and wire formats. [Native filters](../src/game_canvas_fx.c) batch
+work by rectangle. Blur slides alpha-weighted sums over rows and columns so
+the full-image cost stays linear in pixel count as the radius grows. A ring
+of at most `radius + 1` output rows delays overwriting each input row until
+its last contribution has been subtracted from the column sums.
+The [viewer](../src/view_image.c) retains each displayed source while its SDL
+texture is cached. A canvas revision skips unchanged uploads. Pruning after
+presentation releases sources absent for a frame without flushing queued
+draws.
+
 The host [asset store](../src/game_assets.c) grows an array of reusable slots for
 [images and prop definitions](../LUA.md#assets-and-props). Lua gets typed
 userdata containing the store, slot and 64-bit generation. The free list
@@ -697,7 +710,7 @@ It holds up to 4,096 images of at most 65,536 indexed pixels each. The
 generates grain, sky and explosion frames in `game.on_world`.
 [PNG decoding](../src/game_image.c) walks relative to the open game
 directory without following symbolic links. Each read owns its RGBA scratch
-in Lua and compacts it to palette indices in place. Standalone reads use
+in Lua. Indexed reads compact it to palette indices in place. Standalone reads use
 byte grid dimensions so a game can crop a sprite sheet. Loading directly
 into an image checks the 16-bit dimensions before decoding. Private and
 map images use native-sized offsets. Shared images also require every

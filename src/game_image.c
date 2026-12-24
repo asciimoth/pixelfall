@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "game_image.h"
+#include "game_canvas.h"
 
 #include <errno.h>
 #include <lauxlib.h>
@@ -58,7 +59,8 @@ static int decode(lua_State *L) {
     png->format = PNG_FORMAT_RGBA;
     if (!png_image_finish_read(png, NULL, pixels, 0, NULL))
         return luaL_error(L, "invalid PNG");
-    index_pixels(pixels, count);
+    if (!lua_toboolean(L, 2))
+        index_pixels(pixels, count);
     return 1;
 }
 
@@ -80,13 +82,15 @@ const uint8_t *game_image_read(lua_State *L, const Game *game, int index, ImageT
     else if (!png.width || !png.height || png.height > SIZE_MAX / 4 / png.width ||
              (target == IMAGE_GRID && png.height > INT_MAX / png.width) ||
              (target != IMAGE_GRID && (png.width > UINT16_MAX || png.height > UINT16_MAX)) ||
+             (target == IMAGE_RGBA && png.height > CANVAS_PIXELS / png.width) ||
              (target == IMAGE_SHARED && png.height > TEXTURE_PIXELS / png.width))
         error = "invalid image dimensions";
     else {
         *width = png.width;
         *height = png.height;
         lua_pushlightuserdata(L, &png);
-        status = lua_pcall(L, 1, 1, 0);
+        lua_pushboolean(L, target == IMAGE_RGBA);
+        status = lua_pcall(L, 2, 1, 0);
     }
     png_image_free(&png);
     fclose(file);

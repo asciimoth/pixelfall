@@ -701,6 +701,15 @@ raise errors. A saved function cannot access an expired frame.
   rectangle for subsequent drawing. `ui.pop_clip()` restores the previous clip.
   Each frame starts unclipped. The stack grows as needed. Allocation failure or
   popping an empty stack raises an error.
+- `ui.image(x, y, source [, w [, h [, opacity]]])` draws an
+  [editable canvas](#editable-canvases), live image handle or resident texture
+  name or ID in `game.on_draw`. It respects the current UI clip and blends
+  alpha. Positive integer dimensions default to the source size and use
+  nearest-neighbor scaling. Opacity ranges from 0 to 255 (default 255). Missing
+  images and upload failures raise errors. Check `game.texture_info` before
+  drawing a streaming asset. The renderer skips fully clipped and zero-opacity
+  draws, reuses unchanged uploads across consecutive frames and drops them after
+  a frame without visible draws.
 - `ui.minimap(x, y)` updates the local chart and draws it at the given upper
   left. `ui.minimap()` updates exploration while hidden. Both require a world.
 - `ui.size(id)` and `fx.size(id)` return placement width and height, or no
@@ -1135,6 +1144,143 @@ local lookup = string.rep("b", 128) .. string.rep("g", 128)
 local pixels = game.bytes_map(field, lookup)
 local scaled = game.texture_resize(pixels, 32, 32, 64, 64)
 game.log("info", "Green pixels", game.bytes_count(scaled, string.byte("g")))
+```
+
+## Editable canvases
+
+Use a canvas to draw a sprite, compose a HUD or generate prop art. Each canvas
+owns mutable, straight-alpha RGBA pixels in the local Lua state. Edits stay
+local. Export indexed bytes to make immutable world assets. See
+[Afterglow](demos/afterglow/init.lua) for a layered landscape with a moving
+reflection.
+
+Both roles and the map worker can create and edit canvases, including at startup
+and headlessly. The worker has no file loader. Shaped text and `ui.image`
+require the local window as described below. Lua releases canvases when unused.
+Allow four bytes per pixel, plus scratch space for filters, flood fill and byte
+conversions. Invalid types, ranges, data or allocation failures raise Lua
+errors. Edits return nothing. Methods use colon syntax.
+
+### Creating and exporting
+
+Use integer dimensions from 1 to 65,535 with at most 16,777,216 pixels in total.
+Byte strings are row-major, top row first, with no padding. Colors are integer
+`0xRRGGBB` values. Alpha and opacity are integers from 0 (transparent) to 255
+(opaque, the default for a supplied color).
+
+- `game.canvas(w, h [, rgb [, alpha]])` returns a canvas filled with the given
+  color or transparent black when omitted.
+- `game.canvas_load(path)` returns a canvas decoded from a game-relative PNG,
+  preserving color and alpha. Both roles can read their own files. The same path
+  restrictions as `game.texture_read` apply.
+- `game.canvas_rgba(bytes, w, h)` copies exactly four bytes per pixel, red,
+  green, blue and alpha, into a new canvas. `c:rgba()` returns a snapshot as
+  `bytes, w, h` in that order.
+- `game.canvas_indexed(bytes, w, h)` copies one paint index per pixel into a new
+  canvas. Zero gives transparent black. Try
+  `game.canvas_indexed(image:pixels())` or, for a resident catalog entry,
+  `game.canvas_indexed(game.texture_get(id))`.
+- `c:indexed()` returns a snapshot as `bytes, w, h`. Alpha below 128 becomes
+  zero. Other pixels map to the nearest paint as in `game.texture_index`. The
+  host can call `game.image(c:indexed())` or
+  `game.texture_add("badge", c:indexed())` during the corresponding
+  [asset](#managing-texture-lifetimes) or [catalog](#texture-catalog) phase.
+- `c:size()` returns `w, h`. `c:get(x, y)` returns `rgb, alpha` at an in-bounds
+  pixel. Prefer bulk methods for large regions.
+
+### Drawing and text
+
+Coordinates start at the upper left at (0, 0), increasing right and down. Use
+integers from −16,777,215 to 16,777,215 unless specified. Drawing outside the
+canvas is clipped. Shapes and fills replace pixels including alpha. Text blends
+over existing pixels. To layer translucent shapes, draw them on a transparent
+canvas and use `blit`.
+
+- `c:clip(x, y, w, h)` sets the write rectangle, intersected with the canvas.
+  Width and height can also be zero for an empty clip. `c:clip()` resets it.
+  Clipping affects all subsequent edits, including effects. Reads, exports and
+  constructors ignore it. Blur and outline can sample outside the clip.
+- `c:fill([rgb [, alpha]])` fills the clip or clears it to transparent black.
+  `c:flood(x, y, rgb [, alpha])` replaces the four-connected region of identical
+  RGBA pixels at the seed, staying within the clip.
+- `c:point(x, y, rgb [, alpha])` writes one pixel.
+  `c:line(x1, y1, x2, y2, rgb [, alpha])` includes both endpoints. Reversing the
+  endpoints covers exactly the same pixels.
+- `c:rect(x, y, w, h, rgb [, alpha [, outline]])` and
+  `c:circle(x, y, radius, rgb [, alpha [, outline]])` draw a filled rectangle or
+  disk. Pass `true` for a one-pixel border. The integer radius ranges from 0
+  through 65,535.
+- `c:text(x, y, text, rgb [, alpha])` uses the built-in 5 × 7 pixel font in 6 ×
+  8 cells. Supply NUL-free UTF-8. Printable ASCII uses uppercase shapes, newline
+  starts a new row and other characters become question marks.
+- `c:label(x, y, layout, rgb [, alpha])` rasterizes a
+  [layout](#unicode-text-and-fields) at its logical origin, including
+  [game fonts](#game-fonts) from PNG, TrueType and OpenType assets. Use the same
+  coordinate limits and local callbacks as for `game.layout`. Font availability
+  and shaping depend on the viewer. Draw a reusable label once into a canvas to
+  avoid shaping or rasterizing on every frame.
+
+### Cutting and composing
+
+- `c:crop(x, y, w, h)` returns an independent copy of an in-bounds rectangle.
+  `c:resize(w, h)` returns a new canvas sampled at destination pixel centers
+  with nearest-neighbor scaling.
+- `c:transform(mode)` returns a new canvas. Use `"flip_x"` to reverse columns,
+  `"flip_y"` to reverse rows, `"cw"` or `"ccw"` for a quarter turn clockwise or
+  counterclockwise, or `"half"` to rotate 180 degrees.
+- `dst:blit(src, x, y [, opacity [, mode [, sx, sy, w, h]]])` places the source
+  canvas at the destination origin `x, y`. Supply all four trailing arguments to
+  copy just an in-bounds source rectangle. Overlapping copies within one canvas
+  read the original pixels. The destination clip applies. Opacity scales source
+  alpha before the operation.
+  - `"over"` (default) composites source over destination, preserving partial
+    alpha. Fully transparent source pixels leave the destination unchanged.
+  - `"copy"` replaces RGBA, including transparent pixels.
+  - `"mask"` multiplies destination alpha by source alpha. `"erase"` multiplies
+    it by the inverse. Both keep destination RGB and affect only the overlap.
+
+### Generation and effects
+
+- `c:gradient(first, last [, horizontal])` writes an opaque RGB gradient from
+  top to bottom or, with `true`, left to right. A single row or column along the
+  gradient uses the first color.
+- `c:noise(seed, spacing [, octaves [, dx [, dy]]])` writes opaque grayscale
+  value noise. Use a [seed](#random-draws-and-child-seeds) and integer spacing
+  from 1 through 65,535 pixels. Request 1 to 16 octaves (default 1). Each
+  additional layer halves the weight and halves the spacing rounded down,
+  stopping before zero. Offsets default to zero. All offset pixel coordinates
+  must fit signed 32-bit integers. Offset adjacent chunks by their world origins
+  for continuous noise.
+- `c:ramp(colors [, dither])` maps luma to a dark-to-light array of 2 through
+  256 RGB colors, preserving alpha. Use consecutive integer keys from 1 and pass
+  `true` for ordered 4 × 4 Bayer dithering. `c:luma_mask()` multiplies alpha by
+  luma, so black clears and white preserves coverage. Both use RGB weights 77,
+  150 and 29 divided by 256.
+- `c:hsv(degrees [, saturation [, value]])` rotates hue by an integer from −360
+  through 360 degrees. Saturation and brightness multipliers range from 0
+  through 16 and default to 1. The resulting channels clamp at full scale. Alpha
+  stays unchanged.
+- `c:outline(rgb [, alpha])` colors transparent pixels with a nontransparent
+  neighbor above, below, left or right. Each pass grows the silhouette by one
+  pixel.
+- `c:blur(radius)` applies a square box blur with integer radius 0 through 127.
+  It averages only in-bounds samples and weights RGB by alpha to avoid color
+  bleeding from transparent pixels. Radius zero does nothing. Scratch space
+  holds column sums and at most `radius + 1` output rows.
+
+For example, cut a noisy tile into a disk and reuse it in the UI.
+
+```lua
+local tile, mask = game.canvas(48, 48), game.canvas(48, 48)
+tile:noise(73, 12, 4)
+tile:ramp({0x162040, 0x367484, 0x92c55c, 0xffeba8}, true)
+mask:circle(24, 24, 21, 0xffffff)
+tile:blit(mask, 0, 0, nil, "mask")
+tile:outline(0x111228)
+
+function game.on_draw(f, ui)
+    ui.image(8, 8, tile, 96, 96)
+end
 ```
 
 ## Assets and props
@@ -2206,11 +2352,12 @@ uncaught errors during setup abort worker startup. See the
 The worker provides basic Lua, string, table, math and bit operations, the
 [bundled Lua libraries](#bundled-lua-libraries),
 [text templates](#text-templates), [data serialization](#data-serialization) and
-the [math and image helpers](#math-and-image-helpers). The worker also provides
-`game.seed_mod(seed, divisor [, shift])` for exact integer draws. It returns the
-remainder after shifting an unsigned seed right by 0 to 63 bits and dividing by
-an integer from 1 through 2^53 − 1. The shift defaults to zero. Invalid
-arguments raise a Lua error.
+the [math and image helpers](#math-and-image-helpers). It can use
+[editable canvases](#editable-canvases) except for PNG loading and shaped
+labels. The worker also provides `game.seed_mod(seed, divisor [, shift])` for
+exact integer draws. It returns the remainder after shifting an unsigned seed
+right by 0 to 63 bits and dividing by an integer from 1 through 2^53 − 1. The
+shift defaults to zero. Invalid arguments raise a Lua error.
 
 Direct file access, host globals, asset registration and `math.random` are
 unavailable on the worker. Use trusted, deterministic code. A chunk may be

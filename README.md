@@ -138,6 +138,11 @@ experiment with its scripts and assets. For a new game, start with
   [opening sketch](demos/drawing/example.lua) or press **C** for a blank canvas.
   Choose a line, box or ring with **1**, **2** or **3**. Press **Tab** for the
   next color and drag to draw. Press **Z** to undo.
+- [afterglow](demos/afterglow/init.lua) builds a pixel-art postcard with
+  [editable canvases](LUA.md#editable-canvases). Run
+  `make run DEMO=afterglow ARGS="--solo"` and press **Space** for another
+  landscape, **H** to shift the palette, **D** to toggle dithering and **P** to
+  pause or resume the moving reflection. Press **Escape** to quit.
 - [quilt](demos/quilt/init.lua) turns an 8 × 8 design into a shared prop. Choose
   a color below the patch, drag to paint and click a square on the quilt to
   stitch it in. Right-click a square to sample its design. **C** and **V** copy
@@ -789,6 +794,11 @@ reports tick time, live prop paint bytes and checkpoint sizes. A final scene
 times five simultaneous explosion flashes and hashes the visible art. It then
 measures creating and releasing 100,000 anonymous image and prop pairs in Lua
 and checks that the shared catalog stays the same size.
+
+`make bench-canvas` measures CPU time and pixel throughput for 256 × 256 Lua
+canvas operations, including gradients, alpha composition, layered noise, blur
+at two radii, ordered dithering and indexed export. It excludes rendering and
+GPU uploads.
 
 `make bench-codec` reports payload bytes and CPU time for Lua encoding, batch
 validation and decoding. It times a message from encoding through receipt, a
