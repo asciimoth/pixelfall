@@ -71,6 +71,12 @@ optional setting or assign `nil` to use its default.
   `"18446744073709551615"` for the full unsigned 64-bit range. The `--seed`
   option takes precedence. If both are absent, Pixelfall picks a random seed.
   Joining clients use the host's world and replays use the recorded seed.
+- `game.debug` is a read-only boolean. It is `true` when this process starts
+  with `--debug` and `false` by default. Read it in `init.lua`, its modules and
+  callbacks on hosts and clients. Assignments raise a Lua error. The flag is
+  local to each process and is unavailable in map generator workers. If it
+  affects simulation behavior, use the same flag setting to record and replay
+  the session.
 
 The following boolean settings control each local window. Set them by the end of
 `game.on_world` on hosts or `game.on_role` on clients. Late assignments and

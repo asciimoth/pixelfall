@@ -32,8 +32,8 @@ build: build/pixelfall ## Build the C17 viewer
 demos: ## List games available with make run DEMO=name
 	@printf '%s\n' $(patsubst demos/%/init.lua,%,$(wildcard demos/*/init.lua))
 
-run: build/pixelfall ## Host or join a demo (DEMO=default), or pass ARGS="--solo" to play independently
-	./$< demos/$(DEMO) $(ARGS)
+run: build/pixelfall ## Run a demo with --debug (DEMO=default), or pass ARGS="--solo" to play independently
+	./$< demos/$(DEMO) --debug $(ARGS)
 
 build/:
 	mkdir -p $@

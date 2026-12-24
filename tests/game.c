@@ -454,6 +454,23 @@ static void check_world_textures(const char *dir, const char *path) {
     game_close(&game);
 }
 
+static void check_debug(const char *dir, const char *path) {
+    write_file(path, "game.name = 'Debug test'\n"
+                     "local debug_enabled = game.debug\n"
+                     "assert(type(debug_enabled) == 'boolean')\n"
+                     "assert(not pcall(function() game.debug = not debug_enabled end))\n"
+                     "function game.on_role()\n"
+                     "  assert(game.debug == debug_enabled)\n"
+                     "  game.title = debug_enabled and 'Debug' or 'Default'\n"
+                     "end");
+    Game host = {.debug = true}, client = {0};
+    assert(game_load(dir, GAME_HOST, &host));
+    assert(game_load(dir, GAME_CLIENT, &client));
+    assert(!strcmp(host.title, "Debug") && !strcmp(client.title, "Default"));
+    game_close(&client);
+    game_close(&host);
+}
+
 int main(void) {
     char directory[] = "build/game test.XXXXXX";
     char *dir = mkdtemp(directory);
@@ -555,6 +572,7 @@ int main(void) {
     assert(game_load(dir, GAME_HOST, &game));
     assert(!game_start_world(&game, 0) && !lua_gettop(game.lua));
     game_close(&game);
+    check_debug(dir, path);
     check_client_libraries(dir, path);
     check_runtime(dir, path, module);
     check_pixel_fonts(dir, path);

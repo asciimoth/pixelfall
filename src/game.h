@@ -17,6 +17,7 @@ typedef const char *(*GameSetTitle)(void *window, const char *title);
 typedef struct {
     char name[GAME_NAME_MAX + 1];
     char *title; // Owned until replacement or game_close.
+    bool debug;  // Local launch option, read by game_load.
     bool seeded, text_input, draw_composition, draw_candidates;
     uint64_t seed;
 
@@ -61,9 +62,10 @@ const PropDef *game_prop_handle(struct lua_State *L, int index);
 FILE *game_open_file(int root, const char *path);
 
 // Run a trusted directory's init.lua once, then its optional on_role callback.
-// Start with a zeroed Game. Keep it at a stable address and directory alive
-// through game_close. Use the main thread for all calls. False logs the error
-// and releases any resources acquired during startup.
+// Start with a zero-initialized Game and optionally set debug. Keep the Game at
+// a stable address and the directory alive through game_close. Use the main
+// thread for all calls. False logs the error and releases resources acquired
+// during startup.
 bool game_load(const char *directory, GameRole role, Game *game);
 
 // Call once on the host with the resolved world seed, including for replays,

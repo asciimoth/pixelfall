@@ -36,8 +36,9 @@ make help
 make run
 ```
 
-`make run` launches `build/pixelfall demos/default`. Run `make demos` to list
-the [examples](#demos), then choose one with
+`make run` launches `build/pixelfall demos/default --debug`. It always passes
+`--debug`, which sets [`game.debug`](LUA.md#settings) for that process. Run
+`make demos` to list the [examples](#demos), then choose one with
 `make run DEMO=grove ARGS="--solo"`. To start your own game, run
 `build/pixelfall path/to/game`. The directory must contain an `init.lua` file.
 
@@ -59,10 +60,10 @@ recording. To reproduce player actions and map delivery timing too,
 reproduce a single feature in a different world.
 
 Automatic sharing applies when the game directory is the only argument or you
-also pass just `--log-level`, `--seed` or `--slow-chunks`. Use
-`make run ARGS="--solo"` for an independent room. You can combine `--solo` with
-options such as `--record` and `--demo`. Run `build/pixelfall --help` for all
-options.
+also pass options from `--debug`, `--log-level`, `--seed` and `--slow-chunks`.
+Use `make run ARGS="--solo"` for an independent room. You can combine `--solo`
+with options such as `--record` and `--demo`. Run `build/pixelfall --help` for
+all options.
 
 Pass Pixelfall options through `ARGS`. For example,
 `make run ARGS="--host 24680"` starts a host and

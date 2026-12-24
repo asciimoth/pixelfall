@@ -27,6 +27,7 @@ demo=demos/default
 relay=$2
 check_replay=$3
 "$game" --help | grep -q -- '--beam-test'
+"$game" --help | grep -q -- '--debug'
 "$game" --seed 57017 --help | grep -q -- '--seed N'
 if "$game" --headless --ticks 1 >"$dir/no-game.log"; then exit 1; fi
 grep -q ' ERROR Missing game directory' "$dir/no-game.log"
@@ -197,14 +198,17 @@ done
 cat >"$dir/custom/init.lua" <<'LUA'
 game.name = "Pixelfall"
 function game.on_role(role)
-    error("automatic role " .. role)
+    error("automatic role " .. role .. " debug=" .. tostring(game.debug))
 end
 LUA
 check_role() {
-    if PIXELFALL_PORT="$port" "$game" "$dir/custom" >"$dir/role.log"; then exit 1; fi
-    grep -q " ERROR .*automatic role $1$" "$dir/role.log"
+    local role=$1 debug=$2
+    shift 2
+    if PIXELFALL_PORT="$port" "$game" "$dir/custom" "$@" >"$dir/role.log"; then exit 1; fi
+    grep -q " ERROR .*automatic role $role debug=$debug$" "$dir/role.log"
 }
-check_role host
+check_role host false
+check_role host true --debug --debug
 
 # The recording includes the spectator's membership changes. Its presence
 # must leave the world unchanged. A later join cannot go back to tick 1.
@@ -227,7 +231,8 @@ grep -Fq "$result " "$dir/watch-replay.log"
 # slot, and finishes the host's recording when the host is interrupted.
 start_host interrupt 3600 --record "$dir/interrupt.pfr"
 host_pid=${pids[0]}
-check_role client
+check_role client false
+check_role client true --debug
 # Game names are case-sensitive even when the window titles match.
 echo 'game.name = "pixelfall"; game.title = "Pixelfall"' >"$dir/custom/init.lua"
 if timeout 5s "$game" "$dir/custom" --headless --join 127.0.0.1 "$port" >"$dir/wrong-game.log" 2>&1; then

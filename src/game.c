@@ -383,6 +383,8 @@ static int run_init(lua_State *L) {
 
     lua_newtable(L);
     int settings = lua_gettop(L);
+    lua_pushboolean(L, game->debug);
+    lua_setfield(L, settings, "debug");
     game_local_number(L, "margin_top", 0);
     game_local_number(L, "margin_bottom", 0);
     lua_pushcfunction(L, game_log);

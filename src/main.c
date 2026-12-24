@@ -23,7 +23,7 @@ typedef struct {
     uint16_t port;
     uint64_t ticks, seed;
     Route route;
-    bool seeded, help;
+    bool seeded, help, debug;
     bool headless, demo, loss, beam, beam_test, delay_load, slow_chunks, automatic;
 } Options;
 
@@ -35,6 +35,8 @@ static unsigned number(const char *s, unsigned max) {
 // Return an option diagnostic, or NULL on success.
 static const char *parse(Options *o, int argc, char **argv) {
     bool solo = false;
+    // Count mode arguments beyond the program and game directory.
+    int game_args = argc - 2;
     const char *invalid = "Invalid options. Run pixelfall --help for usage.";
     for (int i = 1; i < argc; ++i) {
         const char *arg = argv[i];
@@ -52,9 +54,14 @@ static const char *parse(Options *o, int argc, char **argv) {
             if (o->seeded || ++i >= argc || !seed_parse(argv[i], &o->seed))
                 return invalid;
             o->seeded = true;
-        } else if (!strcmp(arg, "--log-level") && !o->log_level && ++i < argc)
+            game_args -= 2;
+        } else if (!strcmp(arg, "--log-level") && !o->log_level && ++i < argc) {
             o->log_level = argv[i];
-        else if (!strcmp(arg, "--solo"))
+            game_args -= 2;
+        } else if (!strcmp(arg, "--debug")) {
+            o->debug = true;
+            --game_args;
+        } else if (!strcmp(arg, "--solo"))
             solo = true;
         else if (!strcmp(arg, "--regions") && !o->route && ++i < argc) {
             if (!strcmp(argv[i], "shared"))
@@ -94,8 +101,6 @@ static const char *parse(Options *o, int argc, char **argv) {
     }
     if (!o->game_dir)
         return "Missing game directory. Run pixelfall --help for usage.";
-    // Seed, logging and load speed do not select a game mode.
-    int game_args = argc - 2 - (o->log_level ? 2 : 0) - (o->seeded ? 2 : 0);
     if (!game_args || (game_args == 1 && o->slow_chunks)) {
         o->automatic = true;
         const char *port = getenv("PIXELFALL_PORT");
@@ -548,13 +553,14 @@ static void usage(void) {
     fputs(
         "Usage: pixelfall GAME_DIR [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
         "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
-        "  [--seed N] [--log-level LEVEL]\n"
+        "  [--seed N] [--debug] [--log-level LEVEL]\n"
         "\nGAME_DIR contains the game's init.lua startup script.\n"
         "\nBy default, host or join the local world on\n"
         "UDP 24680 (PIXELFALL_PORT). All network games stream local views.\n\n"
         "  --seed N     Start a new game with an unsigned 64-bit decimal seed (overrides "
         "init.lua).\n"
         "               Joins and replays use the host or recording seed.\n"
+        "  --debug      Set the local Lua game.debug flag.\n"
         "  --log-level  Set minimum severity (debug, info, warn, error, off).\n"
         "               Overrides PIXELFALL_LOG_LEVEL (default info).\n"
         "  --slow-chunks  Simulate 3-4 second tile loads when hosting or playing solo.\n"
@@ -599,7 +605,7 @@ int main(int argc, char **argv) {
     bool ok = false;
     Net net = {0};
     FILE *file = NULL;
-    Game game = {0};
+    Game game = {.debug = options.debug};
     View *view = NULL;
     Costs *costs = NULL;
     NetScript script = options.beam_test         ? BEAM_SCRIPT
