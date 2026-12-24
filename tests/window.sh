@@ -109,6 +109,17 @@ wait_for_frame "$pid" "$window" build/room.png "
     p{636,414}.g > 0.95 && p{642,418}.r > 0.95 &&
     p{828,168+$room_dy}.b > 0.65 && p{828,168+$room_dy}.r > 0.52"
 
+# The Lua console and demo shortcut control the same local overlay. Check
+# the chunk intersection in the sky and the tank's left Box2D edge.
+xdotool key F8
+xdotool type 'game.debug_render = true'
+xdotool key Return F8
+wait_for_frame "$pid" "$window" build/debug-host.png '
+    p{12,60}.b == 1 && p{28,160}.b == 1 && p{530,400}.g == 1'
+xdotool key F4
+wait_for_frame "$pid" "$window" build/debug-hidden.png '
+    p{12,60}.b < 0.5 && p{28,160}.b < 0.5 && p{530,400}.g < 0.8'
+
 # The join snapshot must include the host's flight mode.
 xdotool key f
 wait_for_frame "$pid" "$window" build/hover.png '
@@ -133,6 +144,13 @@ wait_for_frame "$peer" "$joined" build/join.png "
     $backdrop &&
     p{772,168+$host_dy}.b > 0.65 && p{772,168+$host_dy}.r > 0.52 &&
     p{580,414}.g > 0.95 && p{636,414}.r > 0.9 && p{642,418}.g > 0.95"
+
+# The client sees the same tank through its prediction field.
+xdotool key F4
+wait_for_frame "$peer" "$joined" build/debug-stream.png '
+    p{12,60}.b == 1 && p{492,400}.g == 1'
+xdotool key F4
+wait_for_frame "$peer" "$joined" build/debug-stream-hidden.png 'p{12,60}.b < 0.5'
 
 # Nearby suit diamonds stay distinct over the starting pool. Check the
 # local brackets, sand, water and the unexplored area beyond the camera.

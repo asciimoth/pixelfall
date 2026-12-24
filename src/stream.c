@@ -826,6 +826,10 @@ static uint8_t collision(const void *context, int x, int y) {
     return tile->cells[sim_index(x, y)];
 }
 
+uint8_t stream_collision(const StreamView *view, int x, int y) {
+    return collision(view, x, y);
+}
+
 StreamPreview stream_predict(const StreamView *view, int slot, const Prediction *pending) {
     const StreamState *s = &view->state;
     StreamPreview preview = {.player = s->players[slot], .kick = s->kicks[slot]};

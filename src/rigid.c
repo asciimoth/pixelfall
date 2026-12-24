@@ -14,7 +14,7 @@
 #include <string.h>
 
 enum {
-    SCALE = 16,
+    SCALE = RIGID_CELLS_PER_METER,
     GRAVITY = 24,
     MAX_SPEED = 80,
     HIT_SPEED = 12, // m/s, roughly a 48-cell drop under gravity
@@ -3694,6 +3694,11 @@ void rigid_accumulate(const World *w, RigidProfile *profile) {
     profile->builds += stats->builds;
     profile->build_ms += stats->build_ms;
     profile->step_ms += stats->step_ms;
+}
+
+void rigid_debug_draw(const World *w, b2DebugDraw *draw) {
+    if (w->rigid)
+        b2World_Draw(w->rigid->solver, draw);
 }
 
 RigidStats rigid_stats(const World *w) {

@@ -6,7 +6,8 @@
 typedef struct View View;
 typedef struct {
     const char *mode;
-    const int *widths; // PLAYERS entries for minimap outlines, zero for the default.
+    const Session *host; // Borrow live grids for local debug drawing only. NULL on clients.
+    const int *widths;   // PLAYERS entries for minimap outlines, zero for the default.
     int slot;
     CameraRequest camera; // Confirmed override, independent of the viewer slot.
     int focus;            // Camera slot, -1 for a fixed station, PLAYERS for an empty replay.

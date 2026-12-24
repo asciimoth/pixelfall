@@ -535,13 +535,29 @@ bool regions_step(Session *s, const Frame *frame, bool full_scan) {
     return true;
 }
 
+static Position camera_tile(const Session *s, int slot) {
+    Position center = regions_position(s, slot);
+    Position tile = regions_tile(center.x, center.y);
+    return (Position){tile.x - PAGE_COLS / 2, tile.y - PAGE_ROWS / 2};
+}
+
+Origin regions_visit_view(const Session *s, int slot, RegionVisit visit, void *context) {
+    Position camera = camera_tile(s, slot);
+    for (const Page *p = s->regions->pages; p; p = p->next) {
+        int x = camera.x - p->origin.x, y = camera.y - p->origin.y;
+        if (p->world && abs(x) < PAGE_COLS && abs(y) < PAGE_ROWS)
+            visit(context, p->world, (Camera){x * TILE, y * TILE});
+    }
+    Origin at = {camera.x * TILE, camera.y * TILE};
+    if (s->world.rigid)
+        visit(context, &s->world, (Camera){at.x - BRIDGE_LEFT, at.y + STATION_H / 2});
+    return at;
+}
+
 void regions_draw(const Session *s, Snapshot *v, int slot) {
     Regions *r = s->regions;
     Page *page = r->home[slot];
-    Position center = regions_position(s, slot);
-    Position camera = regions_tile(center.x, center.y);
-    camera.x -= PAGE_COLS / 2;
-    camera.y -= PAGE_ROWS / 2;
+    Position camera = camera_tile(s, slot);
     // Only the station rectangle is sampled. Reset its stale cells and masks,
     // including gaps between pages, before copying the visible parts.
     memset(v, 0, offsetof(Snapshot, cells));

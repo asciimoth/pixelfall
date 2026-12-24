@@ -77,6 +77,15 @@ optional setting or assign `nil` to use its default.
   local to each process and is unavailable in map generator workers. If it
   affects simulation behavior, use the same flag setting to record and replay
   the session.
+- `game.debug_render` toggles the local
+  [collision and chunk overlay](README.md#lua-console). Read or assign this
+  boolean in startup scripts, callbacks or the Lua console on hosts and clients.
+  It defaults to `false` independently of `game.debug`. Assigning `nil` resets
+  it to `false`. Other types raise a Lua error and preserve the setting. While
+  enabled, a host draws the latest verified frame to match the live Box2D shapes
+  and contact normals. Joining clients show their movement prediction field.
+  Headless games and windows with `game.render_world = false` skip the overlay.
+  The setting is local and unavailable to map workers.
 
 The following boolean settings control each local window. Set them by the end of
 `game.on_world` on hosts or `game.on_role` on clients. Late assignments and

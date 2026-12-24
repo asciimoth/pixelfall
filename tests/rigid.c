@@ -3,6 +3,7 @@
 #include "texture.h"
 
 #include <assert.h>
+#include <box2d/box2d.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -79,6 +80,53 @@ static void prop_scales(void) {
     release(w);
 }
 
+typedef struct {
+    int polygons, points, normals;
+} DebugCounts;
+
+static void polygon(b2WorldTransform pose, const b2Vec2 *vertices, int count, float radius,
+                    b2HexColor color, void *context) {
+    (void)color;
+    assert(count == 4 && !radius);
+    for (int i = 0; i < count; ++i) {
+        b2Pos p = b2TransformWorldPoint(pose, vertices[i]);
+        assert(p.x * RIGID_CELLS_PER_METER > 47 && p.x * RIGID_CELLS_PER_METER < 81);
+        assert(p.y * RIGID_CELLS_PER_METER > 57 && p.y * RIGID_CELLS_PER_METER < 66);
+    }
+    ++((DebugCounts *)context)->polygons;
+}
+
+static void point(b2Pos p, float size, b2HexColor color, void *context) {
+    (void)size;
+    (void)color;
+    assert(fabsf(p.y * RIGID_CELLS_PER_METER - 64) < 1);
+    ++((DebugCounts *)context)->points;
+}
+
+static void normal(b2Pos a, b2Pos b, b2HexColor color, void *context) {
+    (void)color;
+    assert(fabsf(b.y - a.y) > fabsf(b.x - a.x));
+    ++((DebugCounts *)context)->normals;
+}
+
+static void debug_draw(const World *w) {
+    uint64_t digest = rigid_digest(w);
+    DebugCounts counts = {0};
+    b2DebugDraw draw = b2DefaultDebugDraw();
+    draw.context = &counts;
+    draw.drawShapes = draw.drawContacts = draw.drawContactNormals = true;
+    draw.DrawSolidPolygonFcn = polygon;
+    draw.DrawPointFcn = point;
+    draw.DrawLineFcn = normal;
+    draw.drawingBounds = (b2AABB){{1, 1}, {2, 2}};
+    rigid_debug_draw(w, &draw);
+    assert(!counts.polygons && !counts.points && !counts.normals);
+    draw.drawingBounds = (b2AABB){{3, 3}, {5, 5}};
+    rigid_debug_draw(w, &draw);
+    assert(counts.polygons == 3 && counts.points >= 2 && counts.normals == counts.points);
+    assert(rigid_digest(w) == digest);
+}
+
 static void seams(void) {
     World *w = empty();
     assert(!rigid_open(w) && !rigid_add(w, -1, 0, 32, 4, 0, 0));
@@ -90,6 +138,7 @@ static void seams(void) {
     assert(!rigid_add(w, 48, 63, 32, 6, 0, 0));
     RigidStats stats = step(w, (Input){0});
     assert(stats.builds == TILES && stats.points >= 2);
+    debug_draw(w);
     for (int i = 0; i < 90; ++i) {
         stats = step(w, (Input){0});
         assert(!stats.builds);

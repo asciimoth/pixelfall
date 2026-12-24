@@ -123,6 +123,12 @@ bool rigid_open(World *w);
 bool rigid_add(World *w, int x, int y, int width, int height, float vy, float omega);
 void rigid_close(World *w);
 RigidStats rigid_stats(const World *w);
+
+// Borrow the Box2D drawing callbacks at a completed tick. Bounds and callback
+// positions are in meters relative to the grid. No callbacks without a solver.
+enum { RIGID_CELLS_PER_METER = 16 };
+struct b2DebugDraw;
+void rigid_debug_draw(const World *w, struct b2DebugDraw *draw);
 // Add the last tick's work to a running total without hashing the solver again.
 void rigid_accumulate(const World *w, RigidProfile *profile);
 // Index in ascending stable ID order. Returns false for an absent piece.

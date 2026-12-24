@@ -28,6 +28,17 @@ static int flames(const World *w) {
     return n;
 }
 
+static void project_player(void *context, const World *world, Camera camera) {
+    const Player *p = &world->players[3];
+    if (p->spawned) {
+        Player *projected = context;
+        assert(!projected->spawned);
+        *projected = *p;
+        projected->x -= camera.left * SUBCELL;
+        projected->y -= camera.top * SUBCELL;
+    }
+}
+
 // A camera switch must change the crop, leave the verified snapshot
 // intact and not change any subsequent simulation decision.
 static void camera(Session *s) {
@@ -105,6 +116,13 @@ int main(void) {
             f.slots[slot] = a->controls[slot].latest;
         assert(session_seal(a));
         regions_draw(a, crop, 3);
+        Player projected = {0};
+        Origin origin = regions_visit_view(a, 3, project_player, &projected);
+        assert(projected.spawned && projected.x == crop->players[3].x &&
+               projected.y == crop->players[3].y);
+        Position center = regions_position(a, 3);
+        assert(origin.x + projected.x / SUBCELL + PLAYER_W / 2 == center.x);
+        assert(origin.y + projected.y / SUBCELL + PLAYER_H / 2 == center.y);
         const StreamView *client = stream_update(link, crop, 3, 0);
         assert(client->state.live.right == VIEW_W / TILE &&
                client->state.live.bottom == VIEW_H / TILE);

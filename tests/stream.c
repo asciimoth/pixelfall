@@ -584,10 +584,13 @@ static void prediction(StreamView *client) {
     StreamTile *tile = &client->tiles[stream_index(1, 1)];
     tile->cells[0] = NEW_FIRE;
     tile->foreground[0] = 1;
+    assert(stream_collision(client, TILE, TILE) == GRAIN);
+    assert(stream_collision(client, 2 * TILE, TILE) == ROCK);
     assert(stream_predict(client, 1, &inputs).player.x == p->x);
     tile->foreground[0] = 0;
     tile->cells[0] = GRAIN;
     tile->airborne[0] = 1;
+    assert(stream_collision(client, TILE, TILE) == AIR);
     assert(stream_predict(client, 1, &inputs).player.x > p->x);
     tile->airborne[0] = 0;
     assert(stream_predict(client, 1, &inputs).player.x == p->x);

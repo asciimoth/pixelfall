@@ -344,7 +344,8 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
     uint64_t start = SDL_GetTicksNS(), draw = 0, steps = 0, traffic = start, previous = 0;
     uint64_t closing = 0;
     bool script = o->beam_test || s->regions;
-    Stats stats = {.view_seed = s->world.seeds.view,
+    Stats stats = {.host = s,
+                   .view_seed = s->world.seeds.view,
                    .demo = o->demo,
                    .hash_state = s->world.hash_state,
                    .mode = s->regions  ? "REGIONS"
@@ -474,7 +475,9 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
             }
             stats.rtt = net->host ? net_rtt(net) : 0;
             stats.waiting = waiting || closing;
-            const Snapshot *displayed = session_view(s, finished ? UINT64_MAX : s->verified);
+            // The live solver only describes the latest verified tick.
+            bool latest = finished || (game->render_world && game->debug_render);
+            const Snapshot *displayed = session_view(s, latest ? UINT64_MAX : s->verified);
             stats.focus = s->regions ? -1 : session_focus(displayed, stats.slot);
             if (!s->regions) {
                 if (!game_local_characters(game, stats.slot, session_spawned(displayed)))

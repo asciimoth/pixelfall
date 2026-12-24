@@ -151,6 +151,10 @@ static void completion(void) {
     console_complete(&game);
     assert(!strcmp(c->edit.text, "return game.lobby.tick"));
     c->edit = (ConsoleEdit){0};
+    console_insert(c, "game.debug_r");
+    console_complete(&game);
+    assert(!strcmp(c->edit.text, "game.debug_render"));
+    c->edit = (ConsoleEdit){0};
     console_insert(c, "game.lobby.t");
     console_complete(&game);
     assert(!strcmp(c->edit.text, "game.lobby.tick"));
@@ -200,6 +204,17 @@ static void live(void) {
     assert(s && session_init_assets(s, ROOM_SEED, true, ON_DEMAND, true, host.textures));
     game_play_attach(&host, s);
     assert(!s->script);
+    submit(&host, "game.debug_render");
+    console_run(&host);
+    assert(!strcmp(last(host.console, CONSOLE_RESULT), "false"));
+    submit(&host, "game.debug_render = not game.debug_render");
+    submit(&host, "game.debug_render = 1");
+    console_run(&host);
+    assert(strstr(last(host.console, CONSOLE_ERROR), "boolean"));
+    assert(host.debug_render && !client.debug_render);
+    submit(&host, "game.debug_render = false");
+    console_run(&host);
+    assert(!host.debug_render);
     submit(&host, "game.state = 'hello'; return game.lobby.tick, game.state, game.state");
     game_play_attach(&host, s);
     assert(session_seal(s) && s->script_state->size == 5);

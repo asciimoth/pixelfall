@@ -306,6 +306,13 @@ static int set_setting(lua_State *L) {
             }
         }
         game->text_input = active;
+    } else if (!strcmp(key, "debug_render")) {
+        if (lua_isnil(L, 3)) {
+            lua_pushboolean(L, false);
+            lua_replace(L, 3);
+        }
+        luaL_checktype(L, 3, LUA_TBOOLEAN);
+        game->debug_render = lua_toboolean(L, 3);
     } else if (!strcmp(key, "render_world") || !strcmp(key, "frame_details") ||
                !strcmp(key, "refresh_on_draw")) {
         if (game->frozen)
@@ -401,6 +408,7 @@ static int run_init(lua_State *L) {
     int settings = lua_gettop(L);
     lua_pushboolean(L, game->debug);
     lua_setfield(L, settings, "debug");
+    game_local_flag(L, "debug_render", false);
     game_local_number(L, "margin_top", 0);
     game_local_number(L, "margin_bottom", 0);
     lua_pushcfunction(L, game_log);

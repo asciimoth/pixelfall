@@ -39,6 +39,11 @@ const World *regions_page(const Session *s, int x, int y);
 bool regions_demo(Session *s);
 // Session hooks for decoded frames and verified views.
 bool regions_step(Session *s, const Frame *frame, bool full_scan);
+// Visit the latest station view's resident grids for diagnostics. The camera
+// passed to the callback is in grid cells. Return the view origin in world cells.
+typedef void (*RegionVisit)(void *context, const World *world, Camera camera);
+Origin regions_visit_view(const Session *s, int slot, RegionVisit visit, void *context);
+
 // Render the latest tick for slot in [0, PLAYERS). Only the top-left
 // STATION_W by STATION_H rectangle of the cell and mask grids is valid.
 void regions_draw(const Session *s, Snapshot *v, int slot);

@@ -172,6 +172,10 @@ typedef struct {
     Input inputs[STREAM_LEAD]; // World targets and movement preserved, repeated actions removed.
 } StreamPreview;
 
+// Read an in-bounds grid cell as for prediction. Foreground props are grain,
+// airborne drops are air and cells outside the live rectangle are rock.
+uint8_t stream_collision(const StreamView *view, int x, int y);
+
 // Rebuild only the local preview. Use the confirmed pose if history ran out.
 StreamPreview stream_predict(const StreamView *view, int slot, const Prediction *pending);
 

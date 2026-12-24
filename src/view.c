@@ -1,6 +1,7 @@
 #include "view.h"
 #include "view_text.h"
 #include "view_console.h"
+#include "view_debug.h"
 #include "game_input.h"
 #include "game_helpers.h"
 #include "game_play.h"
@@ -2004,6 +2005,9 @@ static int present(lua_State *L) {
                 avatar(v, s, i, false, v->motion.poses[i], d->outlines[i]);
         if (slot >= 0 && s->players[slot].spawned)
             avatar(v, s, slot, true, v->motion.poses[slot], d->outlines[slot]);
+        if (v->game->debug_render &&
+            !view_debug_draw(r, room, v->camera, d->stats, s->full, s->local, s->players))
+            return render_result(L, false);
         if (!SDL_SetRenderClipRect(r, NULL))
             return render_result(L, false);
     }

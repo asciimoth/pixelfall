@@ -267,6 +267,20 @@ Type `game.name, game.lobby.tick` and press **Enter** to see both results. Try
 `p = game.player[game.lobby.slot]` and then `p` to inspect your player. Commands
 share the running game's globals. Only enter code you trust.
 
+To inspect collisions, run `game.debug_render = not game.debug_render` and close
+the console. **F4** does the same in the default demo. The overlay starts off
+even with `--debug`. It only affects your window.
+
+- Dotted lines mark 64 × 64 chunk borders. Blue marks active chunks on the host
+  and live chunks on a client.
+- In solo play, on a host or during replay, green outlines trace Box2D shapes.
+  Yellow squares mark contact points and red lines show their normals. The panel
+  shows the camera center in world cells, shape and contact point counts, active
+  chunks and step time.
+- A joining client shows the edges that block predicted movement in green.
+  Player boxes turn yellow when grounded and red otherwise. The panel includes
+  the confirmed tick and round trip time.
+
 | Keys                           | Action                                    |
 | ------------------------------ | ----------------------------------------- |
 | Enter                          | Run code or continue an incomplete chunk. |

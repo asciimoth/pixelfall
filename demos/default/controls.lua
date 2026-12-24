@@ -117,6 +117,7 @@ function game.on_event(e)
   local kind = e.kind
   local down = kind == "key_down" and not e.repeated
   if down and e.key == "F3" then state.metrics = not state.metrics end
+  if down and e.key == "F4" then game.debug_render = not game.debug_render end
   if down and e.key == "M" then state.show_map = not state.show_map end
   if kind == "key_up" then keys[e.key] = nil end
   local playable = e.editable and not damage.respawn_seconds(e.slot)

@@ -457,6 +457,8 @@ static void check_world_textures(const char *dir, const char *path) {
 static void check_debug(const char *dir, const char *path) {
     write_file(path, "game.name = 'Debug test'\n"
                      "local debug_enabled = game.debug\n"
+                     "assert(game.debug_render == false)\n"
+                     "game.debug_render = true\n"
                      "assert(type(debug_enabled) == 'boolean')\n"
                      "assert(not pcall(function() game.debug = not debug_enabled end))\n"
                      "function game.on_role()\n"
@@ -466,6 +468,10 @@ static void check_debug(const char *dir, const char *path) {
     Game host = {.debug = true}, client = {0};
     assert(game_load(dir, GAME_HOST, &host));
     assert(game_load(dir, GAME_CLIENT, &client));
+    assert(host.debug_render && client.debug_render);
+    assert(
+        !luaL_dostring(client.lua, "game.debug_render = nil; assert(game.debug_render == false)"));
+    assert(host.debug_render && !client.debug_render);
     assert(!strcmp(host.title, "Debug") && !strcmp(client.title, "Default"));
     game_close(&client);
     game_close(&host);
