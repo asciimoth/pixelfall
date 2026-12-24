@@ -93,6 +93,12 @@ experiment with its scripts and assets. For a new game, start with
 - [movement](demos/movement/init.lua) samples held keys and handles single
   presses. Hold **A** or **D** to walk, press **Space** to jump and **R** to
   respawn.
+- [courier](demos/courier/init.lua) races across
+  [rooftops](demos/courier/roofs.lua). Press **Space** on the gold strips to
+  clear the gaps. Each delivery reverses your direction. The host steers each
+  runner through `game.input`. Try `make run DEMO=courier ARGS="--solo --demo"`
+  to see a runner check the terrain ahead with `game.cell` and jump
+  automatically.
 - [water](demos/water/init.lua) uses `game.press` to pour water. Left-click
   above the ledge.
 - [reservoirs](demos/reservoirs/init.lua) runs four pumps without spawning a
@@ -100,6 +106,11 @@ experiment with its scripts and assets. For a new game, start with
   tank show measured and requested depth in cells. The host uses
   [work slices](LUA.md#low-priority-work) to check one tank per tick and counts
   water in both chunks of the [tank](demos/reservoirs/tanks.lua).
+- [spillway](demos/spillway/init.lua) lets you drill holes in water and oil
+  tanks. Click above a gold strip to pierce it. Drill at different positions to
+  speed up the flow. A [damage handler](LUA.md#damage-events) protects the
+  supports and passes hits on the strip to `"carve"`. The meters show liquid
+  remaining in each prop. Press **R** to refill all three tanks.
 - [salvage](demos/salvage/init.lua) turns your pointer into a magnet. Hold the
   left mouse button to pull three crates over the first wall, under the second
   and into the green bay. Release to drop them. Press **R** to restart. Each
@@ -144,6 +155,12 @@ experiment with its scripts and assets. For a new game, start with
   the 120-byte limit. The host validates each line and shares the latest 24
   entries, including peer join and leave notices. The header shows how to load
   [game fonts](LUA.md#game-fonts) from a TrueType file and a PNG grid.
+- [sonar](demos/sonar/init.lua) gives your team four pings to find a hidden
+  beacon. Click a cell to see its distance in horizontal plus vertical steps.
+  Green cells match every clue. Ping the beacon to win and press **R** after a
+  round to play again. The host keeps the answer in
+  [script state](LUA.md#script-state) and publishes the clues on one topic. Try
+  `--demo` to see how two corners pinpoint the beacon.
 - [messages](demos/messages/init.lua) shows requests and replies in a
   [live log](demos/messages/monitor.lua). The host pings its map worker every
   two seconds. Run `make run DEMO=messages` again to see a client greet the

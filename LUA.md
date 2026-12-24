@@ -1008,6 +1008,9 @@ index always gives the same result, regardless of call order.
 
 ### Byte arrays and indexed textures
 
+The [Courier skyline](demos/courier/skyline.lua) maps noise to window colors,
+packs the buildings into a byte string and scales it to a repeating sky tile.
+
 - `game.bytes_count(data, byte)` returns the number of occurrences of an integer
   byte from 0 through 255 in a string.
 - `game.bytes_map(data, lookup)` returns a string of the same length as `data`.
@@ -1585,6 +1588,10 @@ For one-shot work, remove completed jobs from your array and keep pending IDs in
 
 ### Lobby, characters and controls
 
+In [Courier](demos/courier/init.lua) the host reads each runner's jump request
+and supplies the direction of travel. With `--demo` it checks the cell ahead of
+the runner to time each jump.
+
 `game.lobby` exposes read-only fields on both roles. You can save
 `local lobby = game.lobby` at startup. Each field reflects the current value
 when read. Assigning fields or iterating with `pairs` raises an error.
@@ -1978,6 +1985,10 @@ target grid are skipped. The command uses the rules in effect after gameplay
 callbacks and runs in command order before character removals and placements. It
 can target a prop spawned earlier in the same command pass.
 
+[Spillway](demos/spillway/init.lua) sends a row of manual hits to a tank. Its
+group handler returns `false` at the supports. Elsewhere along the bottom edge,
+the `"carve"` handler opens holes that let the liquid drip out.
+
 Damage handlers run synchronously on the host, including during replay. They can
 read and write `game.state` and `game.topic` and use pure helpers. Live queries,
 timers, rule changes, recursive hits and other world commands are unavailable
@@ -2004,16 +2015,18 @@ access outside these callbacks raise errors. The host commits the final state
 and replica once all grids complete the tick. An uncaught callback error
 discards both pending values.
 
-Use this string for state that must survive an in-memory session checkpoint. For
-example, [Grove](demos/grove/init.lua) stores the instance ID of a temporary
-tree. Checkpoints carry these bytes, the public replica, lobby membership,
-active zones, the zone and timer ID sequences and pending prop events. Restore
-resumes after startup. It discards the previous tick's outgoing events. Live
-timers, queued input requests and pending map messages prevent checkpoint
-capture and restore. Recreate private Lua objects from your own data as needed.
-The VM, arbitrary globals and Lua handles have process-local lifetimes.
-Recordings check the checkpointed script state, messages and live timer count on
-every tick.
+Use this string for state that must survive an in-memory session checkpoint.
+[Grove](demos/grove/init.lua) stores the instance ID of a temporary tree.
+[Sonar](demos/sonar/init.lua) stores a hidden beacon's coordinates with
+`game.binary_encode` and shares the answer only when the round ends.
+
+Checkpoints carry these bytes, the public replica, lobby membership, active
+zones, the zone and timer ID sequences and pending prop events. Restore resumes
+after startup. It discards the previous tick's outgoing events. Live timers,
+queued input requests and pending map messages prevent checkpoint capture and
+restore. Recreate private Lua objects from your own data as needed. The VM,
+arbitrary globals and Lua handles have process-local lifetimes. Recordings check
+the checkpointed script state, messages and live timer count on every tick.
 
 ## Map generation
 

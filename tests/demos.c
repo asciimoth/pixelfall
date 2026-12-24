@@ -22,12 +22,17 @@ static void finish(Session *s, Game *game) {
     free(s);
 }
 
-static int value(Game *game, const char *name, const char *field) {
+static lua_State *topic(Game *game, const char *name) {
     MessageSpan key = {(const uint8_t *)name, strlen(name)};
     MessageSpan bytes = replica_get(game_play_replica(game), key);
     assert(bytes.size);
     lua_State *L = game->lua;
     game_data_decode(L, bytes);
+    return L;
+}
+
+static int value(Game *game, const char *name, const char *field) {
+    lua_State *L = topic(game, name);
     if (field)
         lua_getfield(L, -1, field);
     assert(lua_type(L, -1) == LUA_TNUMBER);
@@ -37,7 +42,9 @@ static int value(Game *game, const char *name, const char *field) {
 }
 
 static bool press(void *queue, Input in) {
-    return session_input(queue, 0, in);
+    Session *s = queue;
+    in.action = s->controls[0].accepted + 1;
+    return session_input(s, 0, in);
 }
 
 static void click(Session *s, Game *game, int x, int y) {
@@ -100,9 +107,102 @@ static void gallery(void) {
     finish(s, &game);
 }
 
+static void courier(void) {
+    Game game = {0};
+    Session *s = start(&game, "demos/courier");
+    GameLocal local = {.game = &game, .press = press, .queue = s};
+    // Without jumping the runner misses the first roof and returns to the depot.
+    for (int i = 0; i < 100; ++i)
+        assert(session_seal(s));
+    assert(value(&game, "route.0", "falls") == 1);
+    assert(!value(&game, "route.0", "deliveries"));
+    // Automatic jumping must work in both directions.
+    for (int i = 0; i < 720; ++i) {
+        Input held;
+        assert(game_local_sample(&local, 102 + i, 0, true, false, &held));
+        assert(session_input(s, 0, held) && session_seal(s));
+    }
+    assert(value(&game, "route.0", "deliveries") == 2);
+    assert(value(&game, "route.0", "falls") == 1);
+    finish(s, &game);
+}
+
+static void spillway(void) {
+    Game game = {0};
+    Session *s = start(&game, "demos/spillway");
+    click(s, &game, 128, 420); // Reinforced foot
+    assert(session_seal(s));
+    click(s, &game, 320, 420); // Oil outlet
+    for (int i = 0; i < HZ; ++i)
+        assert(session_seal(s));
+    assert(value(&game, "level.1", NULL) == 1800);
+    assert(value(&game, "level.2", NULL) < 1800);
+    PieceInfo piece;
+    int tanks = 0;
+    for (int i = 0; rigid_piece(&s->world, i, &piece); ++i) {
+        if (!piece.liquid)
+            continue;
+        ++tanks;
+        assert(piece.anchored);
+        assert(piece.pixels == 64 * 32 - (piece.liquid == OIL ? 11 : 0));
+    }
+    assert(tanks == 3);
+    GameLocal local = {.game = &game, .press = press, .queue = s};
+    GameEvent refill = {.kind = "key_down", .key = "R"};
+    bool quit = false;
+    assert(game_local_event(&local, &refill, &quit) && !quit);
+    assert(session_seal(s) && session_seal(s));
+    assert(value(&game, "level.2", NULL) == 1800);
+    assert(rigid_stats(&s->world).bodies == 11);
+    finish(s, &game);
+}
+
+static void sonar(void) {
+    Game game = {0};
+    Session *s = start(&game, "demos/sonar");
+    GameLocal local = {.game = &game, .press = press, .queue = s};
+    // Ping the top left corner twice. The duplicate costs nothing.
+    GameEvent ping = {
+        .kind = "button_down", .button = 1, .size = session_viewport(VIEW_W), .x = 88, .y = 60};
+    bool quit = false;
+    for (int i = 0; i < 2; ++i)
+        assert(game_local_event(&local, &ping, &quit) && !quit);
+    assert(session_seal(s));
+    lua_State *L = topic(&game, "board");
+    lua_getfield(L, -1, "answer");
+    assert(lua_isnil(L, -1));
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "pings");
+    assert(lua_objlen(L, -1) == 1);
+    lua_rawgeti(L, -1, 1);
+    lua_getfield(L, -1, "range");
+    assert(lua_tointeger(L, -1) == 12);
+    lua_pop(L, 4);
+
+    // The automatic solver can finish from that clue using the public board.
+    for (int step = 1; step <= 2; ++step) {
+        Input held;
+        assert(game_local_sample(&local, step * HZ, 0, true, false, &held));
+        assert(session_seal(s));
+    }
+    L = topic(&game, "board");
+    lua_getfield(L, -1, "answer");
+    lua_getfield(L, -1, "x");
+    lua_getfield(L, -2, "y");
+    assert(lua_tointeger(L, -2) == 6 && lua_tointeger(L, -1) == 6);
+    lua_pop(L, 4);
+    GameEvent next = {.kind = "key_down", .key = "R"};
+    assert(game_local_event(&local, &next, &quit) && !quit && session_seal(s));
+    assert(value(&game, "board", "round") == 2);
+    finish(s, &game);
+}
+
 int main(void) {
     reservoirs();
     salvage();
     gallery();
+    courier();
+    spillway();
+    sonar();
     return 0;
 }
