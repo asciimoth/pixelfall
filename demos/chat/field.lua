@@ -6,7 +6,7 @@ local focused
 
 function Field.new(limit, hint, shape)
     assert(limit >= 1 and limit < math.huge and limit == math.floor(limit))
-    local field = setmetatable({limit = limit, hint = hint, shape = shape or game.layout}, Field)
+    local field = setmetatable({limit = limit, hint = hint, shape = shape or text.layout}, Field)
     field.focused = false
     field:reset()
     return field
@@ -31,7 +31,7 @@ function Field:focus(active)
     if active == self.focused then return end
     -- Revoke the old owner before focusing a second field, in either event order.
     if active and focused then focused:focus(false) end
-    if game.text_input ~= active then game.text_input = active end
+    if window.text_input ~= active then window.text_input = active end
     focused = active and self or nil
     self.focused = active
     self.preedit, self.dragging = nil, false
@@ -96,21 +96,21 @@ function Field.single_line(text)
     return (utf8.gsub(text, breaks, " "))
 end
 
-local function insert(field, text)
-    if not game.valid_utf8(text) then return end
+local function insert(field, value)
+    if not text.valid_utf8(value) then return end
     local first, last = selection(field)
-    local line = Field.single_line(text)
+    local line = Field.single_line(value)
     local accepted = prefix(line, field.limit - #field.text + last - first)
     if accepted ~= "" then replace(field, first, last, accepted) end
     if accepted ~= line then return "truncated" end
 end
 
 local function copy(text)
-    game.window.clipboard = text
+    window.clipboard = text
 end
 
 local function paste()
-    return game.window.clipboard
+    return window.clipboard
 end
 
 local function shortcut(field, key, shift)
@@ -206,7 +206,7 @@ function Field:event(e)
     elseif e.kind == "button_down" and e.button == 1 then
         self:focus(self:contains(e.x, e.y))
         if self.focused then
-            if self.preedit then game.window.clear_composition() end
+            if self.preedit then window.clear_composition() end
             self.preedit = nil
             pointer(self, e)
         end
@@ -224,7 +224,7 @@ function Field:event(e)
             self.blink = e.time_ms
             if self.preedit then
                 if e.key == "Escape" then
-                    game.window.clear_composition()
+                    window.clear_composition()
                     self.preedit = nil
                 end
             else
@@ -272,7 +272,7 @@ function Field:draw(f, ui, enabled)
         if self.preedit or (f.time_ms - (self.blink or 0)) % 1000 < 550 then
             ui.rect(origin + cx, y + cy, 1, ch, 0x7ae8c8)
         end
-        game.window.text_area(x, self.y, width, self.height, cx - self.scroll)
+        window.text_area(x, self.y, width, self.height, cx - self.scroll)
     end
     ui.pop_clip()
 end

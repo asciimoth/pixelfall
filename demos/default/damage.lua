@@ -2,14 +2,14 @@ local damage = {}
 local limit, hz = 100, 60
 
 local function status(slot)
-  local hit = game.topic["damage." .. slot]
+  local hit = net.topic["damage." .. slot]
   if hit then return hit.points, hit.ticks, hit.x, hit.y end
   return 0, 0
 end
 
 -- Local callbacks can share a decoded value. Host gameplay must see pending writes.
 local readers = {}
-for slot = 0, 4 do readers[slot] = game.topic_reader("damage." .. slot) end
+for slot = 0, 4 do readers[slot] = net.topic_reader("damage." .. slot) end
 
 function damage.shown(slot)
   local hit = readers[slot]()
@@ -23,11 +23,11 @@ function damage.respawn_seconds(slot)
 end
 
 local spectating = false
-function game.on_characters(viewer, spawned)
+function window.on_characters(viewer, spawned)
   if viewer < 0 then return end
   local hit = readers[viewer]()
   if not hit or hit.points <= limit then
-    if spectating then game.camera.follow = nil end
+    if spectating then window.camera.follow = nil end
     spectating = false
     return
   end
@@ -36,28 +36,28 @@ function game.on_characters(viewer, spawned)
   for i, present in ipairs(spawned) do
     local slot = i - 1
     if present and slot ~= viewer and not damage.respawn_seconds(slot) then
-      game.camera.follow = slot
+      window.camera.follow = slot
       return
     end
   end
-  game.camera.x, game.camera.y = hit.x, hit.y
+  window.camera.x, window.camera.y = hit.x, hit.y
 end
 
 local function update(slot, points, ticks, x, y)
-  game.topic["damage." .. slot] = {points=points, ticks=ticks, x=x, y=y}
+  net.topic["damage." .. slot] = {points=points, ticks=ticks, x=x, y=y}
 end
 
 local function reset(slot)
-  game.topic["damage." .. slot] = nil
+  net.topic["damage." .. slot] = nil
 end
 
 function damage.tick(spawn)
-  for _, p in ipairs(game.players()) do
+  for _, p in ipairs(world.players()) do
     local points, ticks, x, y = status(p.slot)
     if points > limit then
-      if p.x then game.remove_player(p.slot) end
+      if p.x then world.remove_player(p.slot) end
       -- Consume controls queued before this player saw the countdown.
-      game.input[p.slot] = {hide_cursor=true}
+      world.input[p.slot] = {hide_cursor=true}
       if ticks > 1 then
         update(p.slot, points, ticks - 1, x, y)
       elseif spawn(p.slot, true) then
@@ -72,12 +72,12 @@ function damage.tick(spawn)
 end
 
 function damage.setup(seed)
-  game.damage_sources.props = {"impact", "kick", "arrow", "burn", "blast"}
-  game.damage_handlers.props = "carve"
+  world.damage_sources.props = {"impact", "kick", "arrow", "burn", "blast"}
+  world.damage_handlers.props = "carve"
 
-  local blood = game.seed_word(game.seed_word(seed, 3), 1)
-  game.damage_sources.players = {"fall", "impact", "kick", "burn", "arrow"}
-  function game.damage_handlers.players(e)
+  local blood = rng.seed_word(rng.seed_word(seed, 3), 1)
+  world.damage_sources.players = {"fall", "impact", "kick", "burn", "arrow"}
+  function world.damage_handlers.players(e)
     -- A burning arrow already puts the player into the heat pass.
     if e.kind == "arrow" and e.burning then return end
     local points = status(e.slot)
@@ -89,11 +89,11 @@ function damage.setup(seed)
       update(e.slot, points, 0)
     end
     if e.kind ~= "burn" then
-      local sample = game.random_int(game.seed_word(blood, e.tick), e.slot, 24)
+      local sample = rng.random_int(rng.seed_word(blood, e.tick), e.slot, 24)
       local side = sample < 12 and -1 or 1
       local vx = side * (1 + sample % 3)
       local vy = -1 - math.floor(sample / 3) % 4
-      game.particle("blood", e.x, e.y, vx, vy)
+      world.particle("blood", e.x, e.y, vx, vy)
     end
   end
 

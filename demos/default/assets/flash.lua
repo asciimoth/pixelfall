@@ -1,5 +1,5 @@
 local floor, min, max = math.floor, math.min, math.max
-local trunc = game.trunc
+local trunc = mathx.trunc
 local radius, side = 48, 97
 local rays = {
   {10, 0}, {9, 4}, {7, 7}, {4, 9}, {0, 10}, {-4, 9}, {-7, 7}, {-9, 4},
@@ -10,7 +10,7 @@ local rays = {
 local dark, smoke, red, orange, gold, white = 1, 2, 3, 4, 5, 6
 local colors = { [0] = 0 }
 for level, rgb in ipairs({0x48314c, 0x86516a, 0xe13436, 0xff7021, 0xffcf39, 0xfffee1}) do
-  colors[level] = game.texture_index(rgb)
+  colors[level] = texture.index(rgb)
 end
 
 local function puff(pixels, noise, t, i, a, b)
@@ -69,20 +69,20 @@ local function frame(pixels, t, edge, gaps, noise)
       pixels[k] = colors[heat]
     end
   end
-  return game.bytes_pack(pixels)
+  return data.bytes_pack(pixels)
 end
 
 return function(seed)
   -- All frames reuse the same 32-bit draw per 2 x 2 block.
   local function field(count)
-    return game.random_grid(seed, 0, 0, side, side, count, 32, 2, 2)
+    return rng.random_grid(seed, 0, 0, side, side, count, 32, 2, 2)
   end
   local edge, gaps, noise = field(85), field(8), field(13)
   local pixels = table.new(side * side, 0)
-  local frames = game.texture_binding.flash
+  local frames = texture.binding.flash
   for t = 0, 14 do
     local bytes = frame(pixels, t, edge, gaps, noise)
-    local image = game.image(bytes, side, side, "flash-" .. t, true)
+    local image = asset.image(bytes, side, side, "flash-" .. t, true)
     frames[t + 1] = image
   end
 end

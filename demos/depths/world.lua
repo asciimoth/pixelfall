@@ -74,7 +74,7 @@ end
 -- basin profile, rock lining and loose sediment are generated per chunk.
 local function pools(layers, seed)
     local function basin(id, x, y, width, height, ink, sand, bank)
-        local offset = game.random_int(seed, id, 25)
+        local offset = rng.random_int(seed, id, 25)
         if bank then
             -- Buttress the pool with a broad, irregular shelf of local stone.
             local function shelf(i, scale, threshold, color)
@@ -98,8 +98,8 @@ local function pools(layers, seed)
 
     -- Outlying springs and glacial pools. Stagger the two sides of the valley.
     for i = 1, 5 do
-        local span = 96 + game.random_int(seed, 300+i, 149)
-        local drop = game.random_int(seed, 310+i, 175)
+        local span = 96 + rng.random_int(seed, 300+i, 149)
+        local drop = rng.random_int(seed, 310+i, 175)
         local x = i%2 == 1 and 180-i*486 or 320+i*486
         basin(210+i, x, 628, span, 92, "v", 4)
         basin(220+i, 72-i*498, 1690+drop, 326-span, 102, "D", 0, "N")
@@ -146,7 +146,7 @@ local function clockwork(chunk, x, y, seed)
     end
     for i = 0, 7 do
         local x1 = cx + (i%2 == 0 and 1 or -1) * (16 + math.floor(i/2)*6)
-        local drop = game.random_int(seed, i, 16) + 4
+        local drop = rng.random_int(seed, i, 16) + 4
         bar(x1, cy-56, 2, drop, "G")
         bar(x1-1, cy-56+drop, 4, 4, "Y")
     end
@@ -163,8 +163,8 @@ return function(seed, gates)
         layers[#layers+1] = {kind="image", source=source, x=x, y=y, material=material}
     end
     for i, x in ipairs({77, 103, 194, 219, 423, 464, 554}) do
-        local height = 58 + game.random_int(seed, 100+i, 58)
-        image(art.pine(game.seed_word(seed, i), height), x-23, 653-height, "wood")
+        local height = 58 + rng.random_int(seed, 100+i, 58)
+        image(art.pine(rng.seed_word(seed, i), height), x-23, 653-height, "wood")
     end
     image(art.bridge(), 224, 620, "wood")
     -- The Mint's lowest gallery breaks out into two natural passages.
@@ -198,5 +198,5 @@ return function(seed, gates)
                              height=36, material="air"}
     end
     require("props")(layers)
-    game.map_generator(layers, {{x=192, y=896, columns=4, rows=3}})
+    world.map_generator(layers, {{x=192, y=896, columns=4, rows=3}})
 end

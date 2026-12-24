@@ -1,6 +1,6 @@
 game.name = "Chat"
-game.render_world = false
-game.ime_ui = "composition"
+window.render_world = false
+window.ime_ui = "composition"
 
 local request, transcript = "chat.submit", "chat.history"
 local max_line, max_history = 120, 24
@@ -16,7 +16,7 @@ local tools = {
 }
 
 function game.on_role(role)
-    game.title = "Chat (" .. role .. ")"
+    window.title = "Chat (" .. role .. ")"
     if role ~= "host" then return end
 
     local received = {}
@@ -34,33 +34,33 @@ function game.on_role(role)
     end
 
     -- Use the slot supplied by the engine. The request contains only text.
-    game.on_message[request] = function(slot, text)
-        if type(text) ~= "string" or #text > max_line or not game.valid_utf8(text) then return end
-        if Field.single_line(text) ~= text then return end
-        text = utf8.match(text, "^%s*(.-)%s*$")
-        if text ~= "" then append({slot = slot, text = text}) end
+    net.on_message[request] = function(slot, message)
+        if type(message) ~= "string" or #message > max_line or not text.valid_utf8(message) then return end
+        if Field.single_line(message) ~= message then return end
+        message = utf8.match(message, "^%s*(.-)%s*$")
+        if message ~= "" then append({slot = slot, text = message}) end
     end
 
     function game.on_tick()
         if #received == 0 then return end
-        local history = game.topic[transcript] or {}
+        local history = net.topic[transcript] or {}
         for _, line in ipairs(received) do history[#history + 1] = line end
         while #history > max_history do table.remove(history, 1) end
-        game.topic[transcript] = history
+        net.topic[transcript] = history
         received = {}
     end
 end
 
 local bubble, heading
-function game.on_window()
-    local symbols = game.font("symbols.ttf")
-    local caps = game.pixel_font("caps.png", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789?!.:", 6, 8)
-    bubble = game.layout(utf8.char(0xe000), 24, nil, symbols)
-    heading = game.layout("ROOM CHAT", 16, nil, caps)
+function window.on_open()
+    local symbols = text.font("symbols.ttf")
+    local caps = text.pixel_font("caps.png", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789?!.:", 6, 8)
+    bubble = text.layout(utf8.char(0xe000), 24, nil, symbols)
+    heading = text.layout("ROOM CHAT", 16, nil, caps)
     for _, tool in ipairs(tools) do
         local modifiers = tool.shift and "Ctrl+Shift+" or "Ctrl+"
-        local hint = game.template("{key}   {mark}{label}{mark}", tool)
-        tool.hint = game.layout(modifiers .. hint, 12)
+        local hint = text.template("{key}   {mark}{label}{mark}", tool)
+        tool.hint = text.layout(modifiers .. hint, 12)
         local _, height = tool.hint:size()
         tool.hint_y = -25 + math.floor((21 - height) / 2)
     end
@@ -77,7 +77,7 @@ local function bounds(f)
         local label = f.width >= 560 and tool.label or tool.label:sub(1, 1)
         if label ~= tool.text then
             tool.text = label
-            tool.layout = game.layout(label, 12, nil, nil, {{style = tool.style}})
+            tool.layout = text.layout(label, 12, nil, nil, {{style = tool.style}})
             tool.w, tool.h = tool.layout:size()
             tool.width = math.max(26, tool.w + 16)
         end
@@ -104,7 +104,7 @@ local function action(e)
     end
 end
 
-function game.on_event(e)
+function window.on_event(e)
     if e.kind == "key_down" and e.key == "Escape" and not e.repeated and not field.preedit then
         return true
     end
@@ -133,7 +133,7 @@ function game.on_event(e)
         warning = "Message limit reached."
     elseif result == "submit" then
         -- Keep the draft if a stalled session fills the input batch.
-        if utf8.find(field.text, "%S") and not pcall(game.send_host, request, field.text) then
+        if utf8.find(field.text, "%S") and not pcall(net.send_host, request, field.text) then
             warning = "Queue full. Enter to retry."
         else
             field:reset()
@@ -142,7 +142,7 @@ function game.on_event(e)
 end
 
 -- Reuse the decoded transcript and positioned rows until data or geometry changes.
-local read_history = game.topic_reader(transcript)
+local read_history = net.topic_reader(transcript)
 local cached, rows = {}, {}
 local wrap, panel_bottom, viewer
 local function arrange(history, slot, width, bottom)
@@ -161,16 +161,16 @@ local function arrange(history, slot, width, bottom)
             label = line.slot == 0 and "Host" or "Peer " .. line.slot
             if own then label = label .. " (you)" end
         end
-        local text = visible[line.text] or cached[line.text]
-        if not text then
+        local layout = visible[line.text] or cached[line.text]
+        if not layout then
             local plain, spans = Format.parse(line.text)
-            text = game.layout(plain, 13, width, nil, spans)
+            layout = text.layout(plain, 13, width, nil, spans)
         end
-        local _, height = text:size()
+        local _, height = layout:size()
         bottom = bottom - height - (label and 23 or 4)
         if #rows > 0 and bottom < 62 then break end
-        visible[line.text] = text
-        rows[#rows + 1] = {label = label, text = text, height = height, own = own}
+        visible[line.text] = layout
+        rows[#rows + 1] = {label = label, text = layout, height = height, own = own}
     end
     cached = visible
     local y = 62
@@ -202,7 +202,7 @@ local function draw_history(f, ui)
     ui.pop_clip()
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
     local w, h = f.width, f.height
     ui.rect(0, 0, w, h, 0x0c1524)
     ui.rect(0, 0, w, 43, 0x17283e)
@@ -220,7 +220,7 @@ function game.on_draw(f, ui)
     bounds(f)
     local hover = hovered(f)
     local typing = ready and field:contains(f.x, f.y)
-    game.window.cursor = hover and "pointer" or typing and "text" or "default"
+    window.cursor = hover and "pointer" or typing and "text" or "default"
     field:draw(f, ui, ready)
     local hint = "Esc Exit"
     if ready then

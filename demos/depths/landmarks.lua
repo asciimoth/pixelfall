@@ -2,25 +2,25 @@
 local art = {}
 
 function art.pine(seed, height)
-    local c = game.canvas(47, 90)
+    local c = canvas.new(47, 90)
     c:rect(21, 0, 5, 90, 0x46283c)
     c:rect(24, 0, 2, 90, 0xc36a40)
     for i = 6, 1, -1 do
         local top = (i-1)*9
         for j = 0, i*2+13 do
             local w = math.floor(j * 0.72)
-            local r = game.random_int(seed, top+j, 4)
+            local r = rng.random_int(seed, top+j, 4)
             local y = top+j
             c:line(23-w-r, y, 23+w, y, 0x235454)
             c:line(23-w, y, 23+math.floor(w/2), y, 0x428269)
             if j%4 ~= 0 then c:line(23-w-r, y, 23-w+1, y, 0x96c766) end
         end
     end
-    return game.image(c:resize(47, height):indexed())
+    return asset.image(c:resize(47, height):indexed())
 end
 
 function art.bridge()
-    local c = game.canvas(192, 135)
+    local c = canvas.new(192, 135)
     for i = 0, 1 do
         local edge, sign = 21 + i*150, 1 - i*2
         c:rect(edge-4, 2, 9, 86, 0x46283c)
@@ -48,7 +48,7 @@ function art.bridge()
             c:rect(x, 30, 7, 1, 0xffe5ac)
         end
     end
-    return game.image(c:indexed())
+    return asset.image(c:indexed())
 end
 
 -- Sweep overlapping circles along a route once at setup. The ink is a
@@ -59,7 +59,7 @@ function art.passage(layers, points)
         left, top = math.min(left, p[1]-p[3]), math.min(top, p[2]-p[3])
         right, bottom = math.max(right, p[1]+p[3]), math.max(bottom, p[2]+p[3])
     end
-    local c = game.canvas(right-left+1, bottom-top+1)
+    local c = canvas.new(right-left+1, bottom-top+1)
     for i = 2, #points do
         local a, b = points[i-1], points[i]
         local steps = math.ceil(math.max(math.abs(b[1]-a[1]), math.abs(b[2]-a[2])) / 3)
@@ -70,11 +70,11 @@ function art.passage(layers, points)
             c:circle(sample(1)-left, sample(2)-top, sample(3), 0xffffff)
         end
     end
-    layers[#layers+1] = {kind="image", x=left, y=top, source=game.image(c:indexed()), material="air"}
+    layers[#layers+1] = {kind="image", x=left, y=top, source=asset.image(c:indexed()), material="air"}
 end
 
 function art.banner()
-    return game.image(game.texture_rows({
+    return asset.image(texture.rows({
         "bbhhhhhhbb",
         ".GrrrrrrG.",
         ".GrRRRRrG.",
@@ -92,7 +92,7 @@ function art.banner()
 end
 
 function art.forge()
-    local c = game.canvas(576, 145)
+    local c = canvas.new(576, 145)
     for i = 0, 5 do
         local x = 96*i
         for j = 0, 95 do
@@ -117,16 +117,16 @@ function art.forge()
             c:diamond(x, y+4, 4, 4, 0, 0xff824a)
         end
     end
-    return game.image(c:indexed())
+    return asset.image(c:indexed())
 end
 
 -- Cyan pixels become actual water using an image palette.
 function art.reef(seed)
-    local c = game.canvas(320, 128)
+    local c = canvas.new(320, 128)
     for x = 0, 319 do
         local edge = math.abs(x - 160)
         local depth = 72 - math.floor((edge/17)^2)
-        local rough = game.random_int(seed, math.floor(x/6), 26)
+        local rough = rng.random_int(seed, math.floor(x/6), 26)
         c:rect(x, 28+depth, 1, 9+rough, 0x475775)
         c:rect(x, 28+depth, 1, 9+math.floor(rough/2), 0x85acc9)
         c:rect(x, 28+depth, 1, 3, 0xe1faff)
@@ -134,12 +134,12 @@ function art.reef(seed)
     end
     for i = 1, 16 do
         local x = i < 9 and i*9 or 320-(i-8)*9
-        local h = 8 + game.random_int(seed, 90+i, 23)
+        local h = 8 + rng.random_int(seed, 90+i, 23)
         local y = math.floor(46 - (math.abs(x-160)/25)^2)
         c:diamond(x, y, 7, h, 0, 0x85acc9)
         c:line(x, y-h, x, y+h, 0xe1faff)
     end
-    return game.image(c:indexed())
+    return asset.image(c:indexed())
 end
 
 return art

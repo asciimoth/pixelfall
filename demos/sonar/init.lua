@@ -1,5 +1,5 @@
 game.name = "Sonar"
-game.render_world = false
+window.render_world = false
 
 local columns, rows, budget = 15, 9, 4
 local function distance(a, b)
@@ -9,12 +9,12 @@ end
 function game.on_world(seed)
   game.rules_version = "sonar-1"
   local function start(round)
-    local draw = game.seed_word(seed, round)
+    local draw = rng.seed_word(seed, round)
     -- Keep the answer in the checkpoint. Only the clue history goes to peers.
-    game.state = game.binary_encode {
-      x=game.random_int(draw, 0, columns), y=game.random_int(draw, 1, rows),
+    game.state = data.binary_encode {
+      x=rng.random_int(draw, 0, columns), y=rng.random_int(draw, 1, rows),
     }
-    game.topic.board = {round=round, pings=game.array()}
+    net.topic.board = {round=round, pings=data.array()}
   end
 
   function game.on_start()
@@ -25,8 +25,8 @@ function game.on_world(seed)
     return type(n) == "number" and n >= 0 and n < limit and n % 1 == 0
   end
 
-  function game.on_message.ping(slot, request)
-    local board = game.topic.board
+  function net.on_message.ping(slot, request)
+    local board = net.topic.board
     if type(request) ~= "table" or request.round ~= board.round then return end
     if board.answer then
       if request.next == true then start(board.round + 1) end
@@ -36,12 +36,12 @@ function game.on_world(seed)
     for _, ping in ipairs(board.pings) do
       if distance(ping, request) == 0 then return end
     end
-    local target = game.binary_decode(game.state)
+    local target = data.binary_decode(game.state)
     local d = distance(target, request)
     local ping = {x=request.x, y=request.y, range=d, slot=slot}
     board.pings[#board.pings + 1] = ping
     if d == 0 or #board.pings == budget then board.answer = target end
-    game.topic.board = board
+    net.topic.board = board
   end
 end
 
@@ -50,20 +50,20 @@ local function layout(f)
   return math.floor((f.width - columns * step) / 2), math.floor((f.height - rows * step) / 2), step
 end
 
-function game.on_event(e)
+function window.on_event(e)
   if e.kind == "key_down" and e.key == "Escape" then return true end
   if not e.editable or (e.kind ~= "key_down" and e.kind ~= "button_down") then return end
-  local board = game.topic.board
+  local board = net.topic.board
   if not board then return end
   if board.answer then
     if e.kind == "key_down" and not e.repeated and e.key == "R" then
-      game.send_host("ping", {round=board.round, next=true})
+      net.send_host("ping", {round=board.round, next=true})
     end
   elseif e.kind == "button_down" and e.button == 1 then
     local left, top, step = layout(e)
     local x, y = math.floor((e.x - left) / step), math.floor((e.y - top) / step)
     if x >= 0 and x < columns and y >= 0 and y < rows then
-      game.send_host("ping", {round=board.round, x=x, y=y})
+      net.send_host("ping", {round=board.round, x=x, y=y})
     end
   end
 end
@@ -76,14 +76,14 @@ local function possible(cell, pings)
   return true
 end
 
-local next_ping = game.lobby.hz
-function game.on_sample(s)
+local next_ping = net.lobby.hz
+function window.on_sample(s)
   if not s.demo or not s.editable or s.step < next_ping then return end
-  local board = game.topic.board
+  local board = net.topic.board
   if not board then return end
   next_ping = s.step + s.hz
   if board.answer then
-    game.send_host("ping", {round=board.round, next=true})
+    net.send_host("ping", {round=board.round, next=true})
     return
   end
   -- Two top corners give x+y and (columns-1)-x+y. A third ping confirms.
@@ -99,13 +99,13 @@ function game.on_sample(s)
   elseif left then
     x = columns - 1
   end
-  game.send_host("ping", {round=board.round, x=x, y=y})
+  net.send_host("ping", {round=board.round, x=x, y=y})
 end
 
-local read_board = game.topic_reader("board")
+local read_board = net.topic_reader("board")
 local candidates = {}
 local mint, amber, white = 0x68f5cc, 0xffbd66, 0xc4e5f5
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
   ui.rect(0, 0, f.width, f.height, 0x091628)
   if f.connecting then return end
   local board, changed = read_board()

@@ -1,23 +1,23 @@
 game.name = "Canvas rendering"
-game.render_world = false
+window.render_world = false
 
-local patch = game.canvas(2, 1)
+local patch = canvas.new(2, 1)
 local image, id, saved
 local weak = setmetatable({}, {__mode = "v"})
 local frame = 0
 
 function game.on_role(role)
   if role == "host" then
-    image = game.image("C", 1, 1)
-    id = game.texture_add("patch", "P", 1, 1)
+    image = asset.image("C", 1, 1)
+    id = texture.add("patch", "P", 1, 1)
   end
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
   frame = frame + 1
   if frame == 1 then
     -- A clipped draw should never retain or upload an invisible canvas.
-    local hidden, visible = game.canvas(1, 1), game.canvas(1, 1)
+    local hidden, visible = canvas.new(1, 1), canvas.new(1, 1)
     weak[1], weak[2] = hidden, visible
     ui.push_clip(0, 0, 10, 10)
     ui.image(10, 0, hidden)
@@ -43,7 +43,7 @@ function game.on_draw(f, ui)
   ui.image(100, 0, "patch", 20, 20)
   ui.image(120, 0, image, 20, 20)
   if frame == 1 then
-    local temporary = game.image("g", 1, 1)
+    local temporary = asset.image("g", 1, 1)
     ui.image(140, 0, temporary)
     temporary:release()
     assert(not pcall(ui.image, 0, 0, temporary))
@@ -52,7 +52,7 @@ function game.on_draw(f, ui)
   if frame >= 3 then ui.point(150, 0, 0xffffff) end
 end
 
-function game.on_event(e)
+function window.on_event(e)
   if e.kind == "key_down" and e.key == "Escape" then
     assert(not pcall(saved, 0, 0, patch))
     return true

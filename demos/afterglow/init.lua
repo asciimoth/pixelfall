@@ -1,10 +1,9 @@
 game.name = "Afterglow"
-game.render_world = false
+window.render_world = false
 
 -- A local postcard press. All the expensive layers are built on an edit.
 local floor, sin = math.floor, math.sin
 local W, H, shore = 304, 144, 96
-local canvas = game.canvas
 local ink, paper, gold = 0x151426, 0xffedc2, 0xffad60
 local seed, hue, dither, paused = 17, 0, true, false
 local negative, foreground, water, lake, card, heading, glint
@@ -12,14 +11,14 @@ local previous_tick, last_frame, elapsed = nil, nil, 0
 local sky = {0x221944,0x3d2562,0x603273,0x99417b,0xda5379,0xff7769,0xffa661,0xffda88,0xffefb1}
 
 local function pick(i, n)
-    return game.random_int(seed, i, n)
+    return rng.random_int(seed, i, n)
 end
 
 local function heavens()
-    local base = canvas(W, shore)
+    local base = canvas.new(W, shore)
     base:gradient(0, 0xffffff)
     -- Stretch a multi-octave noise field into long streaks of cirrus.
-    local mist = canvas(76, shore)
+    local mist = canvas.new(76, shore)
     mist:noise(seed, 17, 4)
     mist:ramp({0, 0, 0x333333, 0xffffff, 0xffffff})
     base:blit(mist:resize(W, shore), 0, 0, 47)
@@ -34,7 +33,7 @@ local function heavens()
     end
 
     -- Cut slits in the solar disk, then print its halo underneath.
-    local disk, mask = canvas(96, 96), canvas(96, 96)
+    local disk, mask = canvas.new(96, 96), canvas.new(96, 96)
     disk:gradient(0xfffee1, 0xff9958)
     mask:circle(48, 48, 29, 0xffffff)
     for y = 49, 76, 5 do
@@ -68,8 +67,8 @@ local function fir(layer, x, y, height, color)
 end
 
 local function ridge(layer, index, color, light)
-    local field = canvas(W, 1)
-    field:noise(game.seed_word(seed, index), 64, 6, -19, 38)
+    local field = canvas.new(W, 1)
+    field:noise(rng.seed_word(seed, index), 64, 6, -19, 38)
     local previous = shore
     for x = 0, W-1 do
         local n = field:get(x, 0) % 256
@@ -88,7 +87,7 @@ local function ridge(layer, index, color, light)
 end
 
 local function cabin()
-    local house = canvas(38, 30)
+    local house = canvas.new(38, 30)
     house:rect(6, 15, 26, 13, 0x462344)
     house:rect(9, 5, 4, 9, 0x462344)
     house:line(3, 16, 19, 4, ink)
@@ -106,10 +105,10 @@ local function cabin()
 end
 
 local function banks()
-    local layer = canvas(W, H)
+    local layer = canvas.new(W, H)
     for x = 0, W-1 do
         local depth = math.min(x, W-1-x)
-        local y = floor(103+depth*0.38+5*sin(x/23)+3*game.noise2d(seed,x/6,2))
+        local y = floor(103+depth*0.38+5*sin(x/23)+3*rng.noise2d(seed,x/6,2))
         layer:line(x, y, x, H-1, ink)
         if depth < 80 and x%8 == 0 then
             fir(layer, x, y+4, 75-floor(depth*0.81)+pick(3000+x, 23), ink)
@@ -134,7 +133,7 @@ local function print_card()
     negative:hsv(hue)
     foreground = banks()
     foreground:hsv(hue)
-    water = canvas(W, H-shore)
+    water = canvas.new(W, H-shore)
     water:gradient(0xab527d, 0x301f52)
     water:hsv(hue)
     card:fill(ink)
@@ -158,10 +157,10 @@ local function controls()
     card:text(8, 178, "SPACE NEXT  H HUE  D DITHER  P " .. (paused and "PLAY" or "PAUSE"), paper)
 end
 
-function game.on_window()
-    local caps = game.pixel_font("caps.png", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789?!.:", 6, 8)
-    heading = game.layout("AFTERGLOW", 16, nil, caps)
-    card, lake = canvas(320, 192), canvas(W, H-shore)
+function window.on_open()
+    local caps = text.pixel_font("caps.png", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789?!.:", 6, 8)
+    heading = text.layout("AFTERGLOW", 16, nil, caps)
+    card, lake = canvas.new(320, 192), canvas.new(W, H-shore)
     print_card()
     controls()
 end
@@ -182,7 +181,7 @@ local function reflect(t)
     last_frame = t
 end
 
-function game.on_event(e)
+function window.on_event(e)
     if e.kind ~= "key_down" or e.repeated then return end
     if e.key == "Escape" then return true end
     if e.key == "Space" then seed = (seed+1)%100000000
@@ -197,7 +196,7 @@ function game.on_event(e)
     controls()
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
     -- Keep the wave phase through pauses, including edits made while paused.
     if previous_tick and f.tick and not paused then
         elapsed = elapsed + math.max(0, f.tick-previous_tick)

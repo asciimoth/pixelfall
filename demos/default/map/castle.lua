@@ -3,8 +3,8 @@ local buffer = require("string.buffer")
 -- The complete ruin occupies a 640 by 320 group. All drawing uses the
 -- group's own coordinate system, so a saved seed also works at a new site.
 return function(chunk, seed)
-  local word, xy, mod = game.seed_word, game.seed_xy, game.seed_mod
-  local roll = game.random_int
+  local word, xy, mod = rng.seed_word, rng.seed_xy, rng.seed_mod
+  local roll = rng.random_int
   local floor, abs = math.floor, math.abs
   local stone, moss, crown = word(seed, 1), word(seed, 2), word(seed, 3)
   local vines, leaves = word(seed, 4), word(seed, 5)
@@ -17,7 +17,7 @@ return function(chunk, seed)
   local function course(row)
     local line = courses[row]
     if not line then
-      local shades = game.random_grid(stone, 0, row, 47, 1, "Dmmmm")
+      local shades = rng.random_grid(stone, 0, row, 47, 1, "Dmmmm")
       line = shades:gsub(".", blocks)
       courses[row] = line
     end
@@ -36,7 +36,7 @@ return function(chunk, seed)
       rows:put(base:sub(x + 1, x + width))
     end
     chunk:paint(rows:get(), left, top, width, height)
-    local top_row = game.random_grid(moss, left, top, width, 1, "\0gg", nil, 6)
+    local top_row = rng.random_grid(moss, left, top, width, 1, "\0gg", nil, 6)
     local underside = top_row:gsub("g", "V")
     chunk:paint(top_row .. underside, left, top, width, 2)
   end
@@ -73,7 +73,7 @@ return function(chunk, seed)
       local h = 0
       while h < length and chunk:material(x, top + h) == "rock" do h = h + 1 end
       if h > 0 then
-        local trail = game.random_grid(leaves, x, top, 1, h, "gVVvv", nil, 2, 3)
+        local trail = rng.random_grid(leaves, x, top, 1, h, "gVVvv", nil, 2, 3)
         chunk:paint(trail, x, top, 1, h)
       end
     end

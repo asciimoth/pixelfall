@@ -67,7 +67,7 @@ int main(int argc, char **argv) {
     luaL_openlibs(L);
     lua_newtable(L);
     game_data_register(L);
-    lua_setglobal(L, "game");
+    lua_setglobal(L, "data");
     lua_register(L, "check_wire", check_wire);
     lua_register(L, "bounded", bounded);
     int status = luaL_loadfile(L, "tests/codec.lua");

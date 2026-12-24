@@ -20,7 +20,7 @@ local feet = {"587", "579", "596", "489", "759", "478", "687", "698"}
 
 return function(seed, small)
     local function pick(i, bound)
-        return game.random_int(seed, i, bound)
+        return rng.random_int(seed, i, bound)
     end
     local plan = layout(seed)
     local pattern, palette, emblem = pick(1, 4), pick(2, #palettes), pick(3, 6)
@@ -36,16 +36,16 @@ return function(seed, small)
             end
         end
         for i = 1, 72 do
-            sparks[i] = {angle=tau*game.random(seed, 120+i), phase=game.random(seed, 200+i),
-                         speed=0.1 + game.random(seed, 300+i)*0.3}
+            sparks[i] = {angle=tau*rng.random(seed, 120+i), phase=rng.random(seed, 200+i),
+                         speed=0.1 + rng.random(seed, 300+i)*0.3}
         end
     end
 
     local scale = small and 1/3 or 1
     local center = small and 58 or 176
     local size = 2*center + 1
-    local ink, glow = game.canvas(size, size), game.canvas(size, size)
-    local halo = not small and game.canvas(size, size)
+    local ink, glow = canvas.new(size, size), canvas.new(size, size)
+    local halo = not small and canvas.new(size, size)
     local function round(v)
         return floor(v*scale + 0.5)
     end

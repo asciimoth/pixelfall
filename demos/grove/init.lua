@@ -9,9 +9,9 @@ local ground = 507
 
 function game.on_world(seed)
   game.rules_version = 'grove-2'
-  game.world_layout = {initial = {0, 0, 832, 896}, delayed = {192, 384, 448, 192}}
+  world.layout = {initial = {0, 0, 832, 896}, delayed = {192, 384, 448, 192}}
   -- The hood and scarf pick up each player's suit color.
-  local robe = game.texture_add("ranger", game.texture_rows({
+  local robe = texture.add("ranger", texture.rows({
     ".....J..g..",
     ".....g#g...",
     ".....###...",
@@ -25,9 +25,9 @@ function game.on_world(seed)
     "...#SCddd#.",
     "...#######.",
   }, "."))
-  game.texture_binding.robe = robe
+  texture.binding.robe = robe
 
-  local tree = game.image(game.texture_rows({
+  local tree = asset.image(texture.rows({
     "...g...",
     "..gJg..",
     ".Jgggg.",
@@ -37,33 +37,33 @@ function game.on_world(seed)
     "...b...",
     "...w...",
   }, "."))
-  sapling = game.prop {
+  sapling = asset.prop {
     name = "sapling", image = tree, mask = tree, width = 21, height = 24,
     pivot = "bottom_center", anchor = "bottom", layer = "background",
   }
   tree:release()
-  game.bind_placement(sapling_id, sapling)
-  local plant = require("terrain")(ground, game.find_prop("sapling"))
-  game.map_generator {
+  asset.bind_placement(sapling_id, sapling)
+  local plant = require("terrain")(ground, asset.find_prop("sapling"))
+  world.map_generator {
     {kind="fill", y=ground},
     {kind="lua", y=ground, height=1, generate=plant},
   }
 end
 
 function game.on_tick(tick)
-  for _, p in ipairs(game.players()) do
+  for _, p in ipairs(world.players()) do
     if p.input and (not p.x or p.input.op == "custom") then
-      game.place_player(p.slot, 317, ground - 10)
+      world.place_player(p.slot, 317, ground - 10)
     end
   end
   if tick == "1" then
-    local blossom = game.image("PLLY", 2, 2)
-    game.state = game.spawn(sapling, 370, ground - 1, blossom)
+    local blossom = asset.image("PLLY", 2, 2)
+    game.state = world.spawn(sapling, 370, ground - 1, blossom)
     blossom:release()
     sapling:release()
-    game.unpublish("sapling")
+    asset.unpublish("sapling")
   elseif tick == "600" then
-    game.destroy(game.state)
+    world.destroy(game.state)
     game.state = ''
   end
 end

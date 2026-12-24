@@ -61,7 +61,7 @@ static void single_spill(lua_State *L) {
 }
 
 static void fail_output(lua_State *L, const char *name, const char *input, size_t size) {
-    lua_getglobal(L, "game");
+    lua_getglobal(L, "data");
     lua_getfield(L, -1, name);
     lua_pushlstring(L, input, size);
     fail_and_retry(L, LUA_TSTRING);
@@ -71,7 +71,7 @@ static void fail_output(lua_State *L, const char *name, const char *input, size_
 static void fail_index(lua_State *L, int count) {
     // Pre-grow the stack so the rejected allocation is the sort index.
     luaL_checkstack(L, 2 * count + 32, "preparing object");
-    lua_getglobal(L, "game");
+    lua_getglobal(L, "data");
     lua_getfield(L, -1, "binary_encode");
     lua_createtable(L, 0, count);
     for (int i = 0; i < count; ++i) {
@@ -86,7 +86,7 @@ static void fail_index(lua_State *L, int count) {
 // The value and output fit in scratch. Only the traversal grows.
 static void fail_traversal(lua_State *L, const char *encode, const char *decode) {
     luaL_checkstack(L, 512, "preparing nested tables");
-    lua_getglobal(L, "game");
+    lua_getglobal(L, "data");
     lua_getfield(L, -1, encode);
     lua_pushboolean(L, 1);
     for (int i = 0; i < 64; ++i) {
@@ -120,7 +120,7 @@ int main(void) {
     lua_call(L, 1, 1);
     assert(lua_objlen(L, -1) == 1 && (uint8_t)lua_tostring(L, -1)[0] == 0xc0);
     lua_pop(L, 3);
-    lua_setglobal(L, "game");
+    lua_setglobal(L, "data");
     single_spill(L);
     // Force Lua allocation failure while the codec owns temporary storage.
     // Use distinct strings so interning cannot reuse a previous result.

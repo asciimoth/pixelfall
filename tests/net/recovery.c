@@ -151,10 +151,10 @@ static void bound_placement(Session *s) {
     Net host, peer;
     assert(open_peer(&host, NULL, 0, INTERACTIVE));
     assert(!luaL_dostring(host.game->lua,
-                          "local ink = game.image('J',1,1)\n"
-                          "local pine = game.prop{image=ink,mask='fir',width=11,height=16,"
+                          "local ink = asset.image('J',1,1)\n"
+                          "local pine = asset.prop{image=ink,mask='fir',width=11,height=16,"
                           "layer='background',anchor='bottom',pivot='bottom_center'}\n"
-                          "assert(game.bind_placement(254, pine) == 254)\n"
+                          "assert(asset.bind_placement(254, pine) == 254)\n"
                           "ink:release() pine:release()"));
     assert(game_start_world(host.game, ROOM_SEED));
     assert(session_init_assets(s, ROOM_SEED, false, RESIDENT, true, host.textures));
@@ -240,18 +240,18 @@ static void textures(Session *s) {
     // Preload an image without any reference in the current view.
     assert(open_peer(&other, "127.0.0.1", port, INTERACTIVE));
     follow(&host, s, &other);
-    assert(!luaL_dostring(host.game->lua, "assert(game.texture_push('arrow'))"));
+    assert(!luaL_dostring(host.game->lua, "assert(texture.push('arrow'))"));
     await_image(&host, s, &peer, arrow);
     await_image(&host, s, &other, arrow);
     assert(!texture_marked(&host.streams[peer.slot]->live.textures, arrow));
     lua_pushinteger(peer.game->lua, bomb);
     lua_setglobal(peer.game->lua, "bomb");
-    assert(!luaL_dostring(peer.game->lua, "assert(game.texture_request(bomb))"));
+    assert(!luaL_dostring(peer.game->lua, "assert(texture.request(bomb))"));
     await_image(&host, s, &peer, bomb);
     assert(!texture_get(other.textures, bomb));
     uint64_t sent = host.bytes, received = peer.bytes;
     assert(net_push_texture(&host, peer.slot, bomb));
-    assert(!luaL_dostring(peer.game->lua, "assert(game.texture_request(bomb))"));
+    assert(!luaL_dostring(peer.game->lua, "assert(texture.request(bomb))"));
     assert(net_pump(&host, s) && net_pump(&peer, NULL));
     assert(host.bytes == sent && peer.bytes == received);
 
@@ -306,8 +306,8 @@ static void textures(Session *s) {
     await_image(&host, s, &peer, ID);
     assert(peer.view->state.frame.tick == tick);
     assert(texture_resolve(peer.textures, stream_texel(tile, k)) == 'J');
-    assert(!luaL_dostring(peer.game->lua, "assert(game.texture_find('pine-barrel') == 12345 and "
-                                          "game.texture_get(12345):sub(66,66) == 'J')"));
+    assert(!luaL_dostring(peer.game->lua, "assert(texture.find('pine-barrel') == 12345 and "
+                                          "texture.get(12345):sub(66,66) == 'J')"));
     assert(texture_resolve(peer.textures, stream_texel(tile, k + 1)) == BRUSH_INK);
     check_view(peer.view, session_view(s, UINT64_MAX), peer.slot);
 
@@ -319,8 +319,8 @@ static void textures(Session *s) {
     while (texture_get(peer.textures, ID) || host.delivery[peer.slot].count)
         assert(net_pump(&host, s) && net_pump(&peer, NULL));
     assert(peer.bytes == before + 3); // Only the retirement ACK.
-    assert(!luaL_dostring(
-        peer.game->lua, "assert(not game.texture_get(12345) and not game.texture_request(12345))"));
+    assert(!luaL_dostring(peer.game->lua,
+                          "assert(not texture.get(12345) and not texture.request(12345))"));
     assert(peer.view->state.frame.tick == tick);
     assert(texture_id(stream_texel(tile, k)) == ID);
     assert(!texture_resolve(peer.textures, stream_texel(tile, k)));
@@ -818,7 +818,7 @@ static void resize_views(Session *s) {
     uint16_t port = host.host->address.port;
     assert(open_peer(&tall, "127.0.0.1", port, INTERACTIVE));
     tall.widths[0] = VIEW_MIN_W;
-    assert(!luaL_dostring(tall.game->lua, "game.camera.follow = 0"));
+    assert(!luaL_dostring(tall.game->lua, "window.camera.follow = 0"));
     follow(&host, s, &tall);
     assert(open_peer(&wide, "127.0.0.1", port, INTERACTIVE));
     wide.widths[0] = VIEW_MAX_W;
@@ -841,8 +841,8 @@ static void resize_views(Session *s) {
         assert(b->widths[tall.slot] == a->widths[tall.slot]);
     }
     // Each acknowledgment changes only its own next crop.
-    assert(!luaL_dostring(tall.game->lua, "game.camera.x, game.camera.y = -40, 128"));
-    assert(!luaL_dostring(wide.game->lua, "game.camera.follow = 1"));
+    assert(!luaL_dostring(tall.game->lua, "window.camera.x, window.camera.y = -40, 128"));
+    assert(!luaL_dostring(wide.game->lua, "window.camera.follow = 1"));
     for (int i = 0; i < 2; ++i) {
         assert(session_seal(s) && session_seal(s));
         net_broadcast(&host, s);
@@ -1097,23 +1097,24 @@ static void large_messages(Session *s) {
     const char *dir = "tests/messaging";
     assert(open_game(&host, NULL, 0, INTERACTIVE, dir));
     check_script(&host,
-                 "game.on_start=nil; game.on_client_message=nil; "
+                 "game.on_start=nil; net.on_client_message=nil; "
                  "function game.on_tick(t) "
-                 "if t=='1' then game.topic.round = {name=('r'):rep(1100000)}; "
-                 "game.topic.other = 42 end "
-                 "if t=='3' then game.topic.round = nil end "
+                 "if t=='1' then net.topic.round = {name=('r'):rep(1100000)}; "
+                 "net.topic.other = 42 end "
+                 "if t=='3' then net.topic.round = nil end "
                  "if t=='5' then "
-                 "game.topic.other = nil; "
-                 "game.topic.round = ('z'):rep(33*1024*1024-15) end "
-                 "if t=='7' then game.topic.round = false; game.broadcast('null',nil) end "
-                 "if tonumber(t)<=2 then for i=1,2 do game.broadcast('b',t:rep(4089)) end end end");
+                 "net.topic.other = nil; "
+                 "net.topic.round = ('z'):rep(33*1024*1024-15) end "
+                 "if t=='7' then net.topic.round = false; net.broadcast('null',nil) end "
+                 "if tonumber(t)<=2 then for i=1,2 do net.broadcast('b',t:rep(4089)) end end end");
     assert(game_start_world(host.game, ROOM_SEED));
     assert(session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, host.textures));
     game_play_attach(host.game, s);
     assert(open_game(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE, dir));
     follow(&host, s, &peer);
     check_script(
-        &peer, "function game.on_event() for i=1,2 do game.send_host('x',('y'):rep(4089)) end end");
+        &peer,
+        "function window.on_event() for i=1,2 do net.send_host('x',('y'):rep(4089)) end end");
     GameLocal local = {.game = peer.game, .slot = peer.slot, .press = reject_press};
     bool quit = false;
     uint64_t sent = host.bytes, replies = peer.bytes;
@@ -1178,12 +1179,12 @@ static void reverted_topics(Session *s) {
     Net host, peer;
     const char *dir = "tests/messaging";
     assert(open_game(&host, NULL, 0, INTERACTIVE, dir));
-    check_script(&host, "game.on_start=nil; game.on_client_message=nil; "
+    check_script(&host, "game.on_start=nil; net.on_client_message=nil; "
                         "function game.on_tick(t) "
-                        "if t=='1' then for i=1,256 do game.topic['item'..i]=i end end "
-                        "if t=='1' or t=='4' then game.topic.other=('x'):rep(65536) end "
-                        "if t=='3' then game.topic.other=false end "
-                        "if t=='5' then game.topic.item150=nil; game.topic.item99=0 end end");
+                        "if t=='1' then for i=1,256 do net.topic['item'..i]=i end end "
+                        "if t=='1' or t=='4' then net.topic.other=('x'):rep(65536) end "
+                        "if t=='3' then net.topic.other=false end "
+                        "if t=='5' then net.topic.item150=nil; net.topic.item99=0 end end");
     assert(game_start_world(host.game, ROOM_SEED));
     assert(session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, host.textures));
     game_play_attach(host.game, s);
@@ -1219,9 +1220,9 @@ static void message_pressure(Session *s, bool final) {
     Net host, stalled, peer;
     const char *dir = "tests/messaging";
     assert(open_game(&host, NULL, 0, INTERACTIVE, dir));
-    check_script(&host, "game.on_client_message=nil; function game.on_tick(t) "
-                        "if game.player[1] then game.send_client(1,'a',('x'):rep(7993)) end "
-                        "game.send_client(2,'ok',t) end");
+    check_script(&host, "net.on_client_message=nil; function game.on_tick(t) "
+                        "if world.player[1] then net.send_client(1,'a',('x'):rep(7993)) end "
+                        "net.send_client(2,'ok',t) end");
     assert(game_start_world(host.game, ROOM_SEED));
     assert(session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, host.textures));
     game_play_attach(host.game, s);

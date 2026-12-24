@@ -4,7 +4,7 @@ return function(config)
     if group ~= 1 then return end
     local function roof(left, top, length)
       chunk:fill("rock", left, top, length, 14)
-      local bricks = game.random_grid(seed, left, top, length, 14, "NDNNm", nil, 8, 4)
+      local bricks = rng.random_grid(seed, left, top, length, 14, "NDNNm", nil, 8, 4)
       chunk:paint(bricks, left, top, length, 14)
       chunk:paint(("m"):rep(length * 2), left, top, length, 2)
       for _, edge in ipairs({left, left + length - 18}) do

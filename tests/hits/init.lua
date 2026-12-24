@@ -1,5 +1,5 @@
 game.name = "Damage tests"
-local sources, handlers = game.damage_sources, game.damage_handlers
+local sources, handlers = world.damage_sources, world.damage_handlers
 
 function game.on_role(role)
     if role == "client" then
@@ -15,16 +15,16 @@ local function append(value)
 end
 
 function game.on_world(seed)
-    assert(not pcall(game.damage, 0, {kind="cold"}))
+    assert(not pcall(world.damage, 0, {kind="cold"}))
     assert(not pcall(function() handlers.players = "carve" end))
     assert(not pcall(function() sources[0] = "blast" end))
     assert(not pcall(function() sources.props = "fall" end))
     assert(not pcall(function() sources[{group=256}] = "kick" end))
     assert(not pcall(function() sources["0"] = "impact" end))
-    assert(not pcall(game.prop, {width=4, height=4, damage_group=256}))
+    assert(not pcall(asset.prop, {width=4, height=4, damage_group=256}))
 
     assert(sources.players == nil and handlers.props == nil)
-    assert(not pcall(function() game.damage_handlers = {} end))
+    assert(not pcall(function() world.damage_handlers = {} end))
     assert(not pcall(function() return sources[5] end))
     assert(not pcall(function() return handlers[{group=0}] end))
     assert(not pcall(function() sources.players = {"burn", [3]="arrow"} end))
@@ -51,31 +51,31 @@ function game.on_world(seed)
         handlers.players = function(e)
             assert(e.kind == "burn" and not e.manual)
             assert(e.x == 53 + 30 * e.slot and e.y == 65)
-            assert((game.topic.hits or "") == game.state)
+            assert((net.topic.hits or "") == game.state)
             assert(#game.state == (tonumber(e.tick) - 1) * 2 + e.slot)
-            assert(not pcall(function() return game.player[0] end))
+            assert(not pcall(function() return world.player[0] end))
             assert(not pcall(function() sources[0] = "fall" end))
             assert(not pcall(function() return handlers.players end))
-            assert(not pcall(game.damage, 1, {kind="fire"}))
-            assert(not pcall(game.particle, "rock", 1, 2, 0, 0))
-            assert(not pcall(game.particle, "oil", 1, 2, -129, 0))
-            assert(not pcall(game.particle, "oil", 1, 2, 0, 128))
-            assert(not game.particle("sand", -1, 2, 0, 0))
-            assert(game.particle("blood", e.x, e.y, 127, -128))
+            assert(not pcall(world.damage, 1, {kind="fire"}))
+            assert(not pcall(world.particle, "rock", 1, 2, 0, 0))
+            assert(not pcall(world.particle, "oil", 1, 2, -129, 0))
+            assert(not pcall(world.particle, "oil", 1, 2, 0, 128))
+            assert(not world.particle("sand", -1, 2, 0, 0))
+            assert(world.particle("blood", e.x, e.y, 127, -128))
             append("B")
-            game.topic.hits = game.state
+            net.topic.hits = game.state
             if seed == "3" and e.slot == 1 then return "invalid" end
         end
         return
     end
 
-    local box = game.prop {width=6, height=6, damage_group=7}
+    local box = asset.prop {width=6, height=6, damage_group=7}
     local group = {group=7}
     local id, saved
     handlers.players = function(e)
         assert(e.target == "player" and e.slot == 0 and e.source_instance == id)
         assert(e.kind == ("cold"):rep(64) and e.manual and e.amount == 2.5)
-        game.topic.health = 10 - e.amount
+        net.topic.health = 10 - e.amount
         append("P")
     end
     handlers[0] = function() append("S") return true end
@@ -93,8 +93,8 @@ function game.on_world(seed)
     end
     function game.on_tick(tick)
         if tick == "1" then
-            game.place_player(0, 50, 60)
-            id = game.spawn(box, 60, 65)
+            world.place_player(0, 50, 60)
+            id = world.spawn(box, 60, 65)
             handlers[id] = function(e)
                 assert(e.source_slot == 0 and e.amount == 1)
                 append("I")
@@ -112,36 +112,36 @@ function game.on_world(seed)
             assert(type(instance_handler) == "function")
             assert(not pcall(function() handlers[id] = {"carve", "invalid"} end))
             assert(handlers[id] == instance_handler)
-            game.damage(id, {kind="shield", source=0})
-            game.damage(id, {kind="pick", x=60, y=65, source=0})
-            game.damage("999", {kind="missing"})
-            game.damage(4, {kind="absent"})
-            game.damage(id, {kind="outside", x=2147483647, y=-2147483648})
-            assert(not pcall(game.damage, "0", {kind="x"}))
-            assert(not pcall(game.damage, id, {kind="x", source="0"}))
-            assert(not pcall(game.damage, id, {kind="x", source=5}))
-            assert(not pcall(game.damage, id, {kind="x", amount=-1}))
-            assert(not pcall(game.damage, id, {kind="x", x=2}))
-            assert(not pcall(game.damage, id, {kind="", amount=0}))
-            assert(not pcall(game.damage, id, {kind="cold\0", amount=0}))
-            assert(not pcall(game.damage, 0, {kind="x", amount=0/0}))
-            assert(not pcall(game.damage, 0, {kind="x", extra=true}))
-            assert(not pcall(game.particle, "blood", 1, 2, 0, 0))
+            world.damage(id, {kind="shield", source=0})
+            world.damage(id, {kind="pick", x=60, y=65, source=0})
+            world.damage("999", {kind="missing"})
+            world.damage(4, {kind="absent"})
+            world.damage(id, {kind="outside", x=2147483647, y=-2147483648})
+            assert(not pcall(world.damage, "0", {kind="x"}))
+            assert(not pcall(world.damage, id, {kind="x", source="0"}))
+            assert(not pcall(world.damage, id, {kind="x", source=5}))
+            assert(not pcall(world.damage, id, {kind="x", amount=-1}))
+            assert(not pcall(world.damage, id, {kind="x", x=2}))
+            assert(not pcall(world.damage, id, {kind="", amount=0}))
+            assert(not pcall(world.damage, id, {kind="cold\0", amount=0}))
+            assert(not pcall(world.damage, 0, {kind="x", amount=0/0}))
+            assert(not pcall(world.damage, 0, {kind="x", extra=true}))
+            assert(not pcall(world.particle, "blood", 1, 2, 0, 0))
         elseif tick == "2" then
-            local p = game.props()[1]
+            local p = world.props()[1]
             assert(p.pixels == 35 and p.damage_group == 7)
             saved = p.ref
             assert(game.state == "IGIGAC")
             handlers[id] = nil
             handlers[group] = {"carve", function() append("X") return false end}
-            game.damage(p.ref, {kind="chip"})
-            game.damage(0, {kind=("cold"):rep(64), amount=2.5, source=id})
+            world.damage(p.ref, {kind="chip"})
+            world.damage(0, {kind=("cold"):rep(64), amount=2.5, source=id})
             -- Handler selection by itself must leave this physical kick silent.
-            game.input[0] = {op="kick"}
+            world.input[0] = {op="kick"}
         elseif tick == "3" then
-            assert(not pcall(game.damage, saved, {kind="stale"}))
-            assert(game.state == "IGIGACXSP" and game.topic.health == 7.5)
-            assert(game.props()[1].pixels == 34)
+            assert(not pcall(world.damage, saved, {kind="stale"}))
+            assert(game.state == "IGIGACXSP" and net.topic.health == 7.5)
+            assert(world.props()[1].pixels == 34)
             handlers[group] = {}
             assert(handlers[{group=7}] == nil)
             sources.props = "kick"
@@ -149,19 +149,19 @@ function game.on_world(seed)
             sources[id] = "kick"
             assert(not pcall(function() sources[id] = {"impact", "invalid"} end))
             assert(not pcall(function() handlers[id] = "invalid" end))
-            game.input[0] = {op="kick"}
+            world.input[0] = {op="kick"}
         elseif tick == "4" then
-            assert(game.props()[1].pixels == 33)
+            assert(world.props()[1].pixels == 33)
             sources[id] = nil
             sources[group] = nil
             assert(sources[group] == nil and sources[id] == nil)
             handlers.props = "carve"
             assert(handlers.props == "carve")
-            game.damage(id, {kind="native"})
+            world.damage(id, {kind="native"})
         elseif tick == "5" then
-            assert(game.props()[1].pixels == 32)
+            assert(world.props()[1].pixels == 32)
             handlers.props = nil
-            game.damage(id, {kind="unhandled"})
+            world.damage(id, {kind="unhandled"})
         end
     end
 end

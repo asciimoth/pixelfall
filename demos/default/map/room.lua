@@ -171,8 +171,8 @@ return function(layout, layers, station)
 
   local function island(center, top, radius)
     local function draw(chunk, left, y, _, _, _, _, map_seed)
-      local word, roll = game.seed_word, game.random_int
-      local seed = game.seed_xy(word(map_seed, 2), center, top)
+      local word, roll = rng.seed_word, rng.random_int
+      local seed = rng.seed_xy(word(map_seed, 2), center, top)
       local rock, grass = word(seed, 1), word(seed, 2)
       for x = max(left, center - radius), math.min(left + 63, center + radius) do
         local i = x - center + radius

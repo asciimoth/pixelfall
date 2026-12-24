@@ -45,16 +45,20 @@ enum Callback {
     HOST_MESSAGE,
     CALLBACKS
 };
-static const char *const callbacks[CALLBACKS] = {
-    [TICK] = "on_tick",
-    [PROP_EVENT] = "on_prop",
-    [START] = "on_start",
-    [STOP] = "on_stop",
-    [JOIN] = "on_player_join",
-    [LEAVE] = "on_player_leave",
-    [VIEW] = "on_view",
-    [CLIENT_MESSAGE] = "on_client_message",
-    [HOST_MESSAGE] = "on_host_message",
+typedef struct {
+    const char *space, *name;
+} CallbackField;
+
+static const CallbackField callbacks[CALLBACKS] = {
+    [TICK] = {"game", "on_tick"},
+    [PROP_EVENT] = {"world", "on_prop"},
+    [START] = {"game", "on_start"},
+    [STOP] = {"game", "on_stop"},
+    [JOIN] = {"game", "on_player_join"},
+    [LEAVE] = {"game", "on_player_leave"},
+    [VIEW] = {"game", "on_view"},
+    [CLIENT_MESSAGE] = {"net", "on_client_message"},
+    [HOST_MESSAGE] = {"net", "on_host_message"},
 };
 
 typedef struct GamePlay {
@@ -75,25 +79,25 @@ typedef struct GamePlay {
     uint8_t *pending;
 } GamePlay;
 
-bool game_play_callback(const char *name) {
+bool game_play_callback(const char *space, const char *name) {
     for (int i = 0; i < CALLBACKS; ++i)
-        if (!strcmp(name, callbacks[i]))
+        if (!strcmp(name, callbacks[i].name) && !strcmp(space, callbacks[i].space))
             return true;
     return false;
 }
 
-static int callback_ref(lua_State *L, const char *name) {
-    lua_getfield(L, -1, name);
+static int callback_ref(lua_State *L, CallbackField field) {
+    game_push_namespace(L, field.space);
+    lua_getfield(L, -1, field.name);
+    lua_remove(L, -2);
     if (!lua_isnil(L, -1) && !lua_isfunction(L, -1))
-        luaL_error(L, "game.%s must be a function or nil", name);
+        luaL_error(L, "%s.%s must be a function or nil", field.space, field.name);
     return luaL_ref(L, LUA_REGISTRYINDEX);
 }
 
 unsigned game_play_freeze(Game *game) {
     GamePlay *a = game->play;
     lua_State *L = game->lua;
-    lua_getglobal(L, "game");
-    luaL_checktype(L, -1, LUA_TTABLE);
     for (int i = 0; i < CALLBACKS; ++i) {
         a->refs[i] = callback_ref(L, callbacks[i]);
         bool active = game->role == GAME_HOST ? i != VIEW && i != HOST_MESSAGE
@@ -101,7 +105,6 @@ unsigned game_play_freeze(Game *game) {
         if (a->refs[i] != LUA_REFNIL && active)
             a->mask |= 1u << i;
     }
-    lua_pop(L, 1);
     if (a->handlers != LUA_REFNIL)
         a->mask |= 1u << (game->role == GAME_HOST ? CLIENT_MESSAGE : HOST_MESSAGE);
     if (game_damage_active(a->rules))
@@ -986,22 +989,16 @@ bool game_play_stop(Game *game) {
 void game_play_register(lua_State *L, Game *game) {
     static const luaL_Reg handlers[] = {
         {"__index", read_handler}, {"__newindex", write_handler}, {NULL, NULL}};
-    static const luaL_Reg functions[] = {{"spawn", spawn},
-                                         {"destroy", destroy},
-                                         {"send_host", send_host},
-                                         {"send_client", send_client},
-                                         {"broadcast", broadcast},
-                                         {"topic_reader", topic_reader},
-                                         {"spawn_material", material},
-                                         {"cut", cut},
-                                         {"apply_force", force},
-                                         {"damage", damage},
-                                         {"particle", particle},
-                                         {"work_slice", select_work},
-                                         {"after", after},
-                                         {"every", every},
-                                         {"cancel", cancel},
-                                         {NULL, NULL}};
+    static const luaL_Reg messages[] = {{"send_host", send_host},
+                                        {"send_client", send_client},
+                                        {"broadcast", broadcast},
+                                        {"topic_reader", topic_reader},
+                                        {NULL, NULL}};
+    static const luaL_Reg timers[] = {{"work_slice", select_work},
+                                      {"after", after},
+                                      {"every", every},
+                                      {"cancel", cancel},
+                                      {NULL, NULL}};
     game->play = calloc(1, sizeof(GamePlay));
     if (!game->play)
         luaL_error(L, "cannot allocate gameplay state");
@@ -1010,11 +1007,28 @@ void game_play_register(lua_State *L, Game *game) {
     game->play->settings = luaL_ref(L, LUA_REGISTRYINDEX);
     lua_pushliteral(L, "state");
     game->play->state_key = luaL_ref(L, LUA_REGISTRYINDEX);
+
+    lua_newtable(L);
     lua_pushlightuserdata(L, game);
-    luaL_setfuncs(L, functions, 1);
+    luaL_setfuncs(L, messages, 1);
     lua_newtable(L);
     game_helpers_indexed_value(L, game, "on_message", handlers);
     register_topics(L, game);
+    game_play_lobby(L, game);
+    game_register_namespace(L, game, "net");
+
+    lua_newtable(L);
+    lua_pushlightuserdata(L, game);
+    luaL_setfuncs(L, timers, 1);
+    game_register_namespace(L, game, "timer");
+}
+
+void game_play_world(lua_State *L, Game *game) {
+    static const luaL_Reg functions[] = {
+        {"spawn", spawn},       {"destroy", destroy}, {"spawn_material", material}, {"cut", cut},
+        {"apply_force", force}, {"damage", damage},   {"particle", particle},       {NULL, NULL}};
+    lua_pushlightuserdata(L, game);
+    luaL_setfuncs(L, functions, 1);
     game->play->rules = game_damage_register(L, game);
     game_play_queries(L, game);
 }

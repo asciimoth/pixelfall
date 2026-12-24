@@ -144,33 +144,42 @@ static void completion(void) {
     assert(c);
     assert(!luaL_dostring(game.lua, "foo = {test1=1, test2=2}; "
                                     "meta=setmetatable({}, {__index=function() called=true end})"));
-    console_insert(c, "return game.lobb");
+    console_insert(c, "return net.lobb");
     console_complete(&game);
-    assert(!strcmp(c->edit.text, "return game.lobby"));
+    assert(!strcmp(c->edit.text, "return net.lobby"));
     console_insert(c, ".tick");
-    c->edit.cursor = c->edit.anchor = strlen("return game.lobb");
+    c->edit.cursor = c->edit.anchor = strlen("return net.lobb");
     console_complete(&game);
-    assert(!strcmp(c->edit.text, "return game.lobby.tick"));
-    assert(c->edit.cursor == (int)strlen("return game.lobby"));
+    assert(!strcmp(c->edit.text, "return net.lobby.tick"));
+    assert(c->edit.cursor == (int)strlen("return net.lobby"));
     c->edit.anchor = 0;
     console_complete(&game);
-    assert(!strcmp(c->edit.text, "return game.lobby.tick"));
-    c->edit = (ConsoleEdit){0};
-    console_insert(c, "game.debug_r");
-    console_complete(&game);
-    assert(!strcmp(c->edit.text, "game.debug_render"));
-    c->edit = (ConsoleEdit){0};
-    console_insert(c, "game.lobby.t");
-    console_complete(&game);
-    assert(!strcmp(c->edit.text, "game.lobby.tick"));
-    c->edit = (ConsoleEdit){0};
-    console_insert(c, "game.lobby.h");
-    console_complete(&game);
-    assert(!strcmp(c->edit.text, "game.lobby.hz"));
-    c->edit = (ConsoleEdit){0};
-    console_insert(c, "game.camera.f");
-    console_complete(&game);
-    assert(!strcmp(c->edit.text, "game.camera.follow"));
+    assert(!strcmp(c->edit.text, "return net.lobby.tick"));
+    // Include unset callbacks and properties without invoking any of their getters.
+    static const struct {
+        const char *prefix, *result;
+    } cases[] = {
+        {"window.debug_r", "window.debug_render"},
+        {"window.tit", "window.title"},
+        {"window.on_d", "window.on_draw"},
+        {"window.camera.f", "window.camera.follow"},
+        {"game.on_t", "game.on_tick"},
+        {"net.on_c", "net.on_client_message"},
+        {"net.lobby.t", "net.lobby.tick"},
+        {"net.lobby.h", "net.lobby.hz"},
+        {"world.on_p", "world.on_prop"},
+        {"world.lay", "world.layout"},
+        {"text.lay", "text.layout"},
+        {"texture.binding.sk", "texture.binding.sky"},
+        {"asset.presentation.fl", "asset.presentation.flash_hold"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        c->edit = (ConsoleEdit){0};
+        console_insert(c, cases[i].prefix);
+        console_complete(&game);
+        assert(!strcmp(c->edit.text, cases[i].result));
+    }
+    assert(!luaL_dostring(game.lua, "assert(window.title == nil and window.on_draw == nil)"));
     c->edit = (ConsoleEdit){0};
     console_insert(c, "foo.t");
     console_complete(&game);
@@ -210,18 +219,18 @@ static void live(void) {
     game_play_attach(&host, s);
     assert(!s->script);
     assert(!host.console && !client.console);
-    submit(&host, "game.debug_render");
+    submit(&host, "window.debug_render");
     console_run(&host);
     assert(!strcmp(last(host.console, CONSOLE_RESULT), "false"));
-    submit(&host, "game.debug_render = not game.debug_render");
-    submit(&host, "game.debug_render = 1");
+    submit(&host, "window.debug_render = not window.debug_render");
+    submit(&host, "window.debug_render = 1");
     console_run(&host);
     assert(strstr(last(host.console, CONSOLE_ERROR), "boolean"));
     assert(host.debug_render && !client.debug_render);
-    submit(&host, "game.debug_render = false");
+    submit(&host, "window.debug_render = false");
     console_run(&host);
     assert(!host.debug_render);
-    submit(&host, "game.state = 'hello'; return game.lobby.tick, game.state, game.state");
+    submit(&host, "game.state = 'hello'; return net.lobby.tick, game.state, game.state");
     game_play_attach(&host, s);
     assert(session_seal(s) && s->script_state->size == 5);
     assert(!strcmp(last(host.console, CONSOLE_RESULT), "1 hello hello"));
@@ -231,35 +240,35 @@ static void live(void) {
     assert(session_seal(s));
     assert(!strcmp(last(host.console, CONSOLE_RESULT), "hello"));
     assert(!s->script && !s->script_state && !s->world.events && !s->world.damage.emit);
-    submit(&host, "game.after(1, function() fired = game.state end)");
+    submit(&host, "timer.after(1, function() fired = game.state end)");
     game_play_attach(&host, s);
     assert(session_seal(s) && s->script && s->script_state->timers.count == 1);
     assert(session_seal(s) && !s->script && !s->script_state);
     assert(!luaL_dostring(host.lua, "assert(fired == 'hello')"));
     // A published topic must survive idle ticks until its removal commits.
-    submit(&host, "game.topic.greeting = game.state");
+    submit(&host, "net.topic.greeting = game.state");
     game_play_attach(&host, s);
     assert(session_seal(s) && session_seal(s));
     assert(s->script_state && s->script_state->replica.count == 1);
-    submit(&host, "local text = game.topic.greeting; game.topic.greeting = nil; return text");
+    submit(&host, "local text = net.topic.greeting; net.topic.greeting = nil; return text");
     assert(session_seal(s) && s->script_state && !s->script_state->replica.count);
     assert(!strcmp(last(host.console, CONSOLE_RESULT), "hello"));
     assert(session_seal(s) && !s->script && !s->script_state);
     // A console-installed map callback can publish after the command queue empties.
-    submit(&host, "game.map_generator {{kind='lua',generate=function() "
-                  "game.topic.generated = game.state end}}; assert(game.chunk_request(960,0))");
+    submit(&host, "world.map_generator {{kind='lua',generate=function() "
+                  "net.topic.generated = game.state end}}; assert(world.chunk_request(960,0))");
     game_play_attach(&host, s);
     assert(session_seal(s) && session_seal(s));
     assert(s->script_state && s->script_state->replica.count == 1);
-    submit(&host, "game.map_generator({}); game.topic.generated = nil");
+    submit(&host, "world.map_generator({}); net.topic.generated = nil");
     assert(session_seal(s) && session_seal(s) && !s->script_state);
     StreamView *view = calloc(1, sizeof *view);
     assert(view);
     view->state.frame.tick = 77;
-    submit(&client, "game.lobby.slot, game.lobby.tick");
+    submit(&client, "net.lobby.slot, net.lobby.tick");
     assert(game_play_view(&client, view, 2, 5, &(GameUpdate){0}));
     assert(!strcmp(last(client.console, CONSOLE_RESULT), "2 77"));
-    assert(!luaL_dostring(host.lua, "game.on_sample = function() return {left=true} end"));
+    assert(!luaL_dostring(host.lua, "window.on_sample = function() return {left=true} end"));
     GameLocal local = {.game = &host};
     Input held;
     host.console_open = true;
@@ -294,7 +303,7 @@ static void idle(void) {
     // Close before the command's delivery tick. A presentation command must
     // run once without permanently enabling script processing on the host.
     host.console_open = true;
-    submit(&host, "game.debug_render = not game.debug_render");
+    submit(&host, "window.debug_render = not window.debug_render");
     host.console_open = false;
     assert(game_play_pending(&host));
     game_play_attach(&host, s);

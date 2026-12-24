@@ -44,7 +44,7 @@ static bool marked_array(lua_State *L, int index) {
 
 static int new_array(lua_State *L) {
     if (lua_gettop(L))
-        return luaL_error(L, "game.array expects no arguments");
+        return luaL_error(L, "data.array expects no arguments");
     push_array(L, 0);
     return 1;
 }

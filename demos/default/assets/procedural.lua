@@ -1,11 +1,11 @@
 local floor = math.floor
-local index = game.texture_index
+local index = texture.index
 
 local function grain(seed)
   local edge, light = index(0x864134), index(0xffdf96)
   local dark, gold = index(0xc76a39), index(0xe68a48)
   -- Each streak spans five pixels, with twice as much dark wood as gold.
-  local streaks = game.random_grid(seed, 0, 0, 16, 8, string.char(gold, dark, dark), nil, 5)
+  local streaks = rng.random_grid(seed, 0, 0, 16, 8, string.char(gold, dark, dark), nil, 5)
   local pixels = {}
   for y = 0, 7 do
     for x = 0, 15 do
@@ -18,7 +18,7 @@ local function grain(seed)
       pixels[#pixels + 1] = ink
     end
   end
-  require("assets").grain = game.image(game.bytes_pack(pixels), 16, 8, "grain", true)
+  require("assets").grain = asset.image(data.bytes_pack(pixels), 16, 8, "grain", true)
 end
 
 local side, columns, rows, origin = 240, 6, 3, 288
@@ -37,8 +37,8 @@ local function ridges(peaks, detail)
   for layer = 1, #hills do
     local k = layer - 1
     local ridge = {}
-    local knots = game.random_grid(peaks, 0, k, width / step, 1, 70)
-    local rough = game.random_grid(detail, 0, k, width / 3, 1, 4)
+    local knots = rng.random_grid(peaks, 0, k, width / step, 1, 70)
+    local rough = rng.random_grid(detail, 0, k, width / 3, 1, 4)
     for x = 0, width - 1 do
       local i, t = floor(x / step), x % step
       local a, b = knots:byte(i + 1), knots:byte((i + 1) % #knots + 1)
@@ -51,8 +51,8 @@ local function ridges(peaks, detail)
 end
 
 local function forest(seed, ridge)
-  local gaps = game.random_grid(seed, 0, 0, width, 1, 10)
-  local heights = game.random_grid(seed, 0, 1, width, 1, 43)
+  local gaps = rng.random_grid(seed, 0, 0, width, 1, 10)
+  local heights = rng.random_grid(seed, 0, 1, width, 1, 43)
   local branches = {}
   local x = 8
   while x < width - 8 do
@@ -75,7 +75,7 @@ local function sky_tile(seed, left, top, heights, branches)
   local star_rows = math.min(side, 136 - top)
   local field = ""
   if star_rows > 0 then
-    field = game.random_grid(seed, left, top, side, star_rows, stars)
+    field = rng.random_grid(seed, left, top, side, star_rows, stars)
   end
   -- Above the sun only the stars are visible.
   local first = math.max(0, 160 - 29 - top)
@@ -99,19 +99,19 @@ local function sky_tile(seed, left, top, heights, branches)
       pixels[#pixels + 1] = ink
     end
   end
-  return field:sub(1, first * side) .. game.bytes_pack(pixels)
+  return field:sub(1, first * side) .. data.bytes_pack(pixels)
 end
 
 return function(art)
-  grain(game.seed_word(art, 1))
-  local heights = ridges(game.seed_word(art, 2), game.seed_word(art, 3))
-  local stars_seed = game.seed_word(art, 4)
-  local branches = forest(game.seed_word(art, 5), heights[4])
-  local sky = game.texture_binding.sky
+  grain(rng.seed_word(art, 1))
+  local heights = ridges(rng.seed_word(art, 2), rng.seed_word(art, 3))
+  local stars_seed = rng.seed_word(art, 4)
+  local branches = forest(rng.seed_word(art, 5), heights[4])
+  local sky = texture.binding.sky
   for tile = 0, columns * rows - 1 do
     local left = tile % columns * side
     local top = floor(tile / columns) * side - origin
     local pixels = sky_tile(stars_seed, left, top, heights, branches)
-    sky[tile + 1] = game.image(pixels, side, side, "sky-" .. tile, true)
+    sky[tile + 1] = asset.image(pixels, side, side, "sky-" .. tile, true)
   end
 end

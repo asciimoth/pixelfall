@@ -34,8 +34,8 @@ static void check_logs(const char *directory, const char *path) {
                      "guard = newproxy(true)\n"
                      "getmetatable(guard).__gc = function()\n"
                      "  assert(io.open('init.lua')):close()\n"
-                     "  local id = game.texture_add('final', 'P', 1, 1)\n"
-                     "  assert(game.texture_get(id) == 'P' and game.texture_remove(id))\n"
+                     "  local id = texture.add('final', 'P', 1, 1)\n"
+                     "  assert(texture.get(id) == 'P' and texture.remove(id))\n"
                      "  log('info', 'Closing')\n"
                      "end\n"
                      "log('debug', 'hidden')\n"
@@ -64,9 +64,16 @@ static void check_logs(const char *directory, const char *path) {
     write_file(path, "error({code = 42})");
     ok = game_load(directory, GAME_HOST, &game);
     assert(!ok);
-    write_file(path, "game.title = 'Custom'\ngame.seeds = 42");
+    write_file(path, "window.title = 'Custom'\ngame.seeds = 42");
     ok = game_load(directory, GAME_HOST, &game);
     assert(!ok);
+    write_file(path, "game.name = 'Test'; net = nil");
+    ok = game_load(directory, GAME_CLIENT, &game);
+    assert(!ok);
+    write_file(path, "game.name = 'Test'; function game.on_world() world = net end");
+    assert(game_load(directory, GAME_HOST, &game));
+    assert(!game_start_world(&game, 0) && !lua_gettop(game.lua));
+    game_close(&game);
     rewind(logs);
     char deep[1024] = " INFO ";
     for (int i = 0; i < 100; ++i)
@@ -96,6 +103,8 @@ static void check_logs(const char *directory, const char *path) {
         "/init.lua:1: bad setting\n",
         "/init.lua: {[\"code\"] = 42}\n",
         "/init.lua:2: unknown game setting 'seeds'\n",
+        "/init.lua: expected the net namespace\n",
+        "/init.lua: expected the world namespace\n",
     };
     for (size_t i = 0; i < sizeof expected / sizeof *expected; ++i) {
         char *result = fgets(line, sizeof line, logs);
@@ -143,7 +152,7 @@ static void check_client_libraries(const char *dir, const char *path) {
 static void check_runtime(const char *dir, const char *path, const char *module) {
     write_file(module, "return 'Playing'");
     write_file(path, "game.name = 'Test'\n"
-                     "game.title = 'Loading'\n"
+                     "window.title = 'Loading'\n"
                      "local role, world_seed\n"
                      "function game.on_role(value) role = value end\n"
                      "function game.on_world(seed)\n"
@@ -151,19 +160,19 @@ static void check_runtime(const char *dir, const char *path, const char *module)
                      "  assert(seed == '18446744073709551615')\n"
                      "  assert(not pcall(function() game.seed = seed end))\n"
                      "  world_seed = seed\n"
-                     "  game.texture_add(require('settings'), 'P', 1, 1)\n"
+                     "  texture.add(require('settings'), 'P', 1, 1)\n"
                      "end\n"
-                     "function game.on_window()\n"
+                     "function window.on_open()\n"
                      "  assert((world_seed ~= nil) == (role == 'host'))\n"
-                     "  assert(game.title == 'Loading')\n"
-                     "  game.title = require('settings') .. ' ' .. role\n"
+                     "  assert(window.title == 'Loading')\n"
+                     "  window.title = require('settings') .. ' ' .. role\n"
                      "  assert(not pcall(function() game.name = 'Other' end))\n"
                      "  assert(not pcall(function() game.seed = 42 end))\n"
-                     "  assert(not pcall(function() game.title = '' end))\n"
-                     "  assert(not pcall(function() game.title = 'Rejected' end))\n"
-                     "  assert(game.title == 'Playing ' .. role)\n"
+                     "  assert(not pcall(function() window.title = '' end))\n"
+                     "  assert(not pcall(function() window.title = 'Rejected' end))\n"
+                     "  assert(window.title == 'Playing ' .. role)\n"
                      "end\n"
-                     "function finish() game.title = role; game.title = nil end");
+                     "function finish() window.title = role; window.title = nil end");
     Game host = {0}, client = {0};
     bool ok = game_load(dir, GAME_HOST, &host);
     assert(ok && !strcmp(host.title, "Loading"));
@@ -176,21 +185,21 @@ static void check_runtime(const char *dir, const char *path, const char *module)
     ok = game_bind_window(&client, set_title, &window);
     assert(ok && window.changes == 1 && !strcmp(window.title, "Playing client"));
     assert(!strcmp(client.title, window.title) && !strcmp(host.title, "Loading"));
-    int result = luaL_dostring(client.lua, "finish(); assert(game.title == nil)");
+    int result = luaL_dostring(client.lua, "finish(); assert(window.title == nil)");
     assert(!result && window.changes == 3 && !strcmp(window.title, "Test"));
     assert(!strcmp(client.title, window.title) && !lua_gettop(client.lua));
     game_close(&client);
     Window host_window = {0};
     assert(game_bind_window(&host, set_title, &host_window));
     assert(host_window.changes == 1 && !strcmp(host_window.title, "Playing host"));
-    result = luaL_dostring(host.lua, "game.title = string.rep('x', 1024); collectgarbage()");
+    result = luaL_dostring(host.lua, "window.title = string.rep('x', 1024); collectgarbage()");
     assert(!result && strlen(host.title) == 1024 && !strcmp(host.title, host_window.title));
     assert(host_window.changes == 2 && window.changes == 3);
     game_close(&host);
 
     write_file(path, "game.name = 'Test'\n"
                      "function game.on_world() error('failed') end\n"
-                     "function game.on_window() error('failed') end");
+                     "function window.on_open() error('failed') end");
     ok = game_load(dir, GAME_HOST, &host);
     assert(ok);
     assert(!game_start_world(&host, 0) && !lua_gettop(host.lua));
@@ -263,14 +272,14 @@ static void check_pixel_fonts(const char *dir, const char *path) {
     char atlas[256];
     snprintf(atlas, sizeof atlas, "%s/grid.png", dir);
     write_file(path, "game.name = 'Grid'\n"
-                     "function game.on_window()\n"
-                     "  local font = game.pixel_font('grid.png', 'Aé?', 2, 2)\n"
-                     "  local text = 'é X\\nA'\n"
-                     "  local small = game.layout(text, nil, nil, font)\n"
-                     "  local large = game.layout(text, 4, nil, font)\n"
+                     "function window.on_open()\n"
+                     "  local font = text.pixel_font('grid.png', 'Aé?', 2, 2)\n"
+                     "  local sample = 'é X\\nA'\n"
+                     "  local small = text.layout(sample, nil, nil, font)\n"
+                     "  local large = text.layout(sample, 4, nil, font)\n"
                      "  font = nil; collectgarbage()\n"
-                     "  check_glyphs(small, #text-1, #text, 1)\n"
-                     "  check_glyphs(large, #text-1, #text, 2)\n"
+                     "  check_glyphs(small, #sample-1, #sample, 1)\n"
+                     "  check_glyphs(large, #sample-1, #sample, 2)\n"
                      "end");
     // The same three cells encoded as opaque grayscale and as black ink on
     // transparent white. Reading the wrong channel changes the entire mask.
@@ -321,65 +330,64 @@ static void check_textures(const char *dir, const char *path) {
     write_file(path, "game.name = 'Test'\n"
                      "local expected = 'C\\0#P'\n"
                      "function game.on_role(role)\n"
-                     "  assert(game.texture_count() == 0)\n"
+                     "  assert(texture.count() == 0)\n"
                      "  if role == 'client' then\n"
-                     "    assert(not pcall(game.texture_add, 'a', 'C', 1, 1))\n"
-                     "    assert(not pcall(game.texture_load, 'a', 'stamp.png'))\n"
-                     "    assert(not pcall(game.texture_remove, 7))\n"
-                     "    assert(not pcall(game.texture_push, 7))\n"
-                     "    assert(game.texture_binding.spray == nil)\n"
-                     "    assert(not pcall(function() game.texture_binding.robe=nil end))\n"
-                     "    assert(game.texture_request(7))\n"
+                     "    assert(not pcall(texture.add, 'a', 'C', 1, 1))\n"
+                     "    assert(not pcall(texture.load, 'a', 'stamp.png'))\n"
+                     "    assert(not pcall(texture.remove, 7))\n"
+                     "    assert(not pcall(texture.push, 7))\n"
+                     "    assert(texture.binding.spray == nil)\n"
+                     "    assert(not pcall(function() texture.binding.robe=nil end))\n"
+                     "    assert(texture.request(7))\n"
                      "    return\n"
                      "  end\n"
-                     "  local pixels, w, h = game.texture_read('large.png')\n"
+                     "  local pixels, w, h = texture.read('large.png')\n"
                      "  assert(w == 257 and h == 256 and #pixels == w * h)\n"
-                     "  local corner = game.texture_crop(pixels, w, h, 256, 255, 1, 1)\n"
-                     "  assert(corner:byte() == game.texture_index(0))\n"
-                     "  assert(not pcall(game.texture_load, 'a', 'large.png'))\n"
-                     "  assert(not pcall(game.image_load, 'large.png', 'a', true))\n"
-                     "  local img = game.image_load('large.png', 'a')\n"
+                     "  local corner = texture.crop(pixels, w, h, 256, 255, 1, 1)\n"
+                     "  assert(corner:byte() == texture.index(0))\n"
+                     "  assert(not pcall(texture.load, 'a', 'large.png'))\n"
+                     "  assert(not pcall(asset.image_load, 'large.png', 'a', true))\n"
+                     "  local img = asset.image_load('large.png', 'a')\n"
                      "  local copy, iw, ih = img:pixels()\n"
                      "  assert(copy == pixels and iw == w and ih == h)\n"
-                     "  assert(game.unpublish('a')) img:release()\n"
+                     "  assert(asset.unpublish('a')) img:release()\n"
                      "  for _, file in ipairs({'', '.', './', './/stamp.png', './../stamp.png',\n"
                      "    'init.lua', 'missing.png',\n"
                      "    'stamp.png\\0', 'link/fir.png',\n"
                      "    '../../demos/default/assets/fir.png'}) do\n"
-                     "    assert(not pcall(game.texture_read, file))\n"
-                     "    assert(not pcall(game.texture_load, 'a', file))\n"
+                     "    assert(not pcall(texture.read, file))\n"
+                     "    assert(not pcall(texture.load, 'a', file))\n"
                      "  end\n"
-                     "  assert(game.texture_load('stamp', './stamp.png') == 1)\n"
-                     "  assert(game.texture_get(1) == expected)\n"
-                     "  function game.on_window()\n"
+                     "  assert(texture.load('stamp', './stamp.png') == 1)\n"
+                     "  assert(texture.get(1) == expected)\n"
+                     "  function window.on_open()\n"
                      "    assert(io.open('stamp.png', 'rb')):close()\n"
-                     "    local p, w, h = game.texture_read('stamp.png')\n"
+                     "    local p, w, h = texture.read('stamp.png')\n"
                      "    assert(p == expected and w == 2 and h == 2)\n"
-                     "    assert(game.texture_remove('stamp'))\n"
-                     "    assert(not pcall(game.texture_load, 'stamp', 'stamp.png', 7))\n"
-                     "    game.texture_add('stamp', game.texture_crop(p,w,h,0,1,2,1), 2, 1)\n"
+                     "    assert(texture.remove('stamp'))\n"
+                     "    assert(not pcall(texture.load, 'stamp', 'stamp.png', 7))\n"
+                     "    texture.add('stamp', texture.crop(p,w,h,0,1,2,1), 2, 1)\n"
                      "  end\n"
                      "end");
     Game host = {0}, client = {0};
     assert(game_load(dir, GAME_HOST, &host));
     assert(game_load(dir, GAME_CLIENT, &client));
-    retry_png(client.lua, "local p,w,h = game.texture_read('wide.png'); "
+    retry_png(client.lua, "local p,w,h = texture.read('wide.png'); "
                           "assert(w==65536 and h==1 and #p==w)");
-    retry_png(host.lua, "local a=game.image_load('large.png','retry'); "
-                        "assert(game.unpublish('retry')) a:release()");
-    assert(!luaL_dostring(host.lua, "assert(not pcall(game.image_load, 'wide.png'))"));
+    retry_png(host.lua, "local a=asset.image_load('large.png','retry'); "
+                        "assert(asset.unpublish('retry')) a:release()");
+    assert(!luaL_dostring(host.lua, "assert(not pcall(asset.image_load, 'wide.png'))"));
     assert(!texture_count(client.textures));
     assert(texture_marked(&client.wanted, 7));
     assert(texture_count(host.textures) == 1 && texture_find(host.textures, "stamp") == 1);
     // Call outside the startup directory, as a later handler might.
-    assert(
-        !luaL_dostring(host.lua, "assert(game.texture_read('stamp.png') == game.texture_get(1))"));
+    assert(!luaL_dostring(host.lua, "assert(texture.read('stamp.png') == texture.get(1))"));
     char *absolute = realpath(asset, NULL);
     assert(absolute);
     lua_pushstring(host.lua, absolute);
     lua_setglobal(host.lua, "absolute");
     free(absolute);
-    assert(!luaL_dostring(host.lua, "assert(not pcall(game.texture_read, absolute))"));
+    assert(!luaL_dostring(host.lua, "assert(not pcall(texture.read, absolute))"));
     // The callback and image loader must still use the same game directory
     // if its launch path changes after startup.
     char moved[256];
@@ -393,17 +401,17 @@ static void check_textures(const char *dir, const char *path) {
     assert(id == 2 && !texture_get(host.textures, 1));
     assert(texture_resolve(host.textures, texture_ref(id, 0)) == '#');
     assert(texture_resolve(host.textures, texture_ref(id, 1)) == 'P');
-    assert(!luaL_dostring(host.lua, "game.texture_load('second', 'stamp.png')"));
+    assert(!luaL_dostring(host.lua, "texture.load('second', 'stamp.png')"));
     assert(texture_count(host.textures) == 2 && !texture_count(client.textures));
     game_close(&client);
     game_close(&host);
 
     // Partial startup and a retry must both start from an empty catalog.
     write_file(path, "game.name='Test'\n"
-                     "game.texture_load('first', 'stamp.png')\n"
-                     "game.texture_load('second', 'init.lua')");
+                     "texture.load('first', 'stamp.png')\n"
+                     "texture.load('second', 'init.lua')");
     assert(!game_load(dir, GAME_HOST, &host) && !host.textures);
-    write_file(path, "game.name='Test'\nassert(game.texture_load('first', 'stamp.png') == 1)");
+    write_file(path, "game.name='Test'\nassert(texture.load('first', 'stamp.png') == 1)");
     assert(game_load(dir, GAME_HOST, &host));
     game_close(&host);
     assert(!unlink(asset) && !unlink(link) && !unlink(large) && !unlink(wide));
@@ -413,11 +421,11 @@ static void check_textures(const char *dir, const char *path) {
 // and stencil as the preview. Retirement leaves already placed material intact.
 static void check_world_textures(const char *dir, const char *path) {
     write_file(path, "game.name = 'Paint'\n"
-                     "function game.on_window()\n"
-                     "  game.texture_add('mask', 'P\\0', 2, 1)\n"
-                     "  game.bind_placement(64,game.prop{mask='mask',width=11,height=11})\n"
-                     "  local b = game.texture_binding\n"
-                     "  local id = game.texture_add('ink', 'J', 1, 1)\n"
+                     "function window.on_open()\n"
+                     "  texture.add('mask', 'P\\0', 2, 1)\n"
+                     "  asset.bind_placement(64,asset.prop{mask='mask',width=11,height=11})\n"
+                     "  local b = texture.binding\n"
+                     "  local id = texture.add('ink', 'J', 1, 1)\n"
                      "  b.spray = id b.robe = 'ink'\n"
                      "  assert(b.spray == id and b.robe == id)\n"
                      "  b.robe = nil assert(b.robe == nil)\n"
@@ -440,9 +448,9 @@ static void check_world_textures(const char *dir, const char *path) {
     Input stamp = {x, y, SPRAY, 1, 1, 0};
     assert(sim_step(w, &(Frame){1, {stamp}}, false));
     assert(art_read(&w->wall, sim_tile(x, y))[sim_index(x, y)] == 'J');
-    assert(!luaL_dostring(
-        game.lua, "assert(not pcall(game.texture_remove,'mask') and game.texture_remove('ink'))"));
-    assert(!luaL_dostring(game.lua, "assert(game.texture_binding.spray == nil)"));
+    assert(!luaL_dostring(game.lua,
+                          "assert(not pcall(texture.remove,'mask') and texture.remove('ink'))"));
+    assert(!luaL_dostring(game.lua, "assert(texture.binding.spray == nil)"));
     bomb.x += 50;
     assert(rigid_spawn(w, bomb) && rigid_stats(w).bodies == 2);
     sim_write(w, x + 1, y, ROCK);
@@ -457,20 +465,20 @@ static void check_world_textures(const char *dir, const char *path) {
 static void check_debug(const char *dir, const char *path) {
     write_file(path, "game.name = 'Debug test'\n"
                      "local debug_enabled = game.debug\n"
-                     "assert(game.debug_render == false)\n"
-                     "game.debug_render = true\n"
+                     "assert(window.debug_render == false)\n"
+                     "window.debug_render = true\n"
                      "assert(type(debug_enabled) == 'boolean')\n"
                      "assert(not pcall(function() game.debug = not debug_enabled end))\n"
                      "function game.on_role()\n"
                      "  assert(game.debug == debug_enabled)\n"
-                     "  game.title = debug_enabled and 'Debug' or 'Default'\n"
+                     "  window.title = debug_enabled and 'Debug' or 'Default'\n"
                      "end");
     Game host = {.debug = true}, client = {0};
     assert(game_load(dir, GAME_HOST, &host));
     assert(game_load(dir, GAME_CLIENT, &client));
     assert(host.debug_render && client.debug_render);
-    assert(
-        !luaL_dostring(client.lua, "game.debug_render = nil; assert(game.debug_render == false)"));
+    assert(!luaL_dostring(client.lua,
+                          "window.debug_render = nil; assert(window.debug_render == false)"));
     assert(host.debug_render && !client.debug_render);
     assert(!strcmp(host.title, "Debug") && !strcmp(client.title, "Default"));
     game_close(&client);
@@ -494,30 +502,30 @@ int main(void) {
     assert(!ok);
     const char *invalid[] = {
         "",
-        "game.title = 'A title'",
+        "window.title = 'A title'",
         "game.name = 'Test'; game.name = nil",
         "game.name = 5",
         "game.name = ''",
         "game.name = 'test\\0'",
         "game.name = string.rep('x', 256)",
-        "game.title =",
+        "window.title =",
         "error('failure')",
         "error({})",
         "return false",
         "return { seed = 42 }",
         "game.typo = nil",
         "game[1] = 1",
-        "game.name = 'Test'; game.title = 5",
-        "game.name = 'Test'; game.title = ''",
-        "game.name = 'Test'; game.title = 'test\\0'",
-        "game.name = 'Test'; game.title = 'Custom'; game.seed = -1",
+        "game.name = 'Test'; window.title = 5",
+        "game.name = 'Test'; window.title = ''",
+        "game.name = 'Test'; window.title = 'test\\0'",
+        "game.name = 'Test'; window.title = 'Custom'; game.seed = -1",
         "game.name = 'Test'; game.seed = 1.5",
         "game.name = 'Test'; game.seed = 0/0",
         "game.name = 'Test'; game.seed = 2^53",
         "game.name = 'Test'; game.seed = '18446744073709551616'",
         "game.name = 'Test'; game.seed = '1\\0'",
         "game.name = 'Test'; game.seed = 42; game.seed = -1",
-        "game.name = 'Test'; game.on_window = 42",
+        "game.name = 'Test'; window.on_open = 42",
         "game.name = 'Test'; game.on_world = 42",
         "game.name = 'Test'; game.on_role = true",
         "game.name = 'Test'; game.on_role = function() error('failed') end",
@@ -533,8 +541,8 @@ int main(void) {
     }
     write_file(path, "local ready = false\n"
                      "function game.on_role(role)\n"
-                     "  assert(ready and not game.title)\n"
-                     "  game.title = role\n"
+                     "  assert(ready and not window.title)\n"
+                     "  window.title = role\n"
                      "  if role == 'host' then game.seed = 42 end\n"
                      "end\n"
                      "game.name = 'Test'; ready = true");
@@ -549,7 +557,7 @@ int main(void) {
                        "local title = file:read('*a')\n"
                        "file:close()\n"
                        "game.log('info', 'Loading settings')\n"
-                       "game.title = title\n"
+                       "window.title = title\n"
                        "return { seed = '18446744073709551615' }");
     write_file(path, "game.name = 'Test'; game.seed = require('settings').seed\n"
                      "assert(jit.version and _G.title == nil and _G.seed == nil)");
@@ -562,7 +570,7 @@ int main(void) {
     assert(ok && game.seeded && game.seed == 0 && !strcmp(game.title, "Test"));
     game_close(&game);
     write_file(path,
-               "game.name = 'Test'; game.title = 'Custom'; game.name = 'X'; game.title = nil; "
+               "game.name = 'Test'; window.title = 'Custom'; game.name = 'X'; window.title = nil; "
                "title = 'Global'; seed = 42; game.seed = 42; game.seed = nil");
     ok = game_load(dir, GAME_HOST, &game);
     assert(ok && !strcmp(game.name, "X") && !game.seeded && !strcmp(game.title, "X"));

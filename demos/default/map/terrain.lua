@@ -1,4 +1,4 @@
-local word, xy, mod = game.seed_word, game.seed_xy, game.seed_mod
+local word, xy, mod = rng.seed_word, rng.seed_xy, rng.seed_mod
 local make_room = require("map.room")
 local castle = require("map.castle")
 
@@ -58,5 +58,5 @@ return function(layout, props)
   local playable = #layers
   make_room(layout, layers, true)
   for i, layer in ipairs(layers) do layer.station = i > playable end
-  game.map_generator(layers, {{x=-1536, y=320, columns=10, rows=5}})
+  world.map_generator(layers, {{x=-1536, y=320, columns=10, rows=5}})
 end

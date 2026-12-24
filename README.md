@@ -97,10 +97,10 @@ experiment with its scripts and assets. For a new game, start with
 - [courier](demos/courier/init.lua) races across
   [rooftops](demos/courier/roofs.lua). Press **Space** on the gold strips to
   clear the gaps. Each delivery reverses your direction. The host steers each
-  runner through `game.input`. Try `make run DEMO=courier ARGS="--solo --demo"`
-  to see a runner check the terrain ahead with `game.cell` and jump
+  runner through `world.input`. Try `make run DEMO=courier ARGS="--solo --demo"`
+  to see a runner check the terrain ahead with `world.cell` and jump
   automatically.
-- [water](demos/water/init.lua) uses `game.press` to pour water. Left-click
+- [water](demos/water/init.lua) uses `window.press` to pour water. Left-click
   above the ledge.
 - [reservoirs](demos/reservoirs/init.lua) runs four pumps without spawning a
   character. Click inside a tank to set its target depth. The numbers below each
@@ -115,12 +115,12 @@ experiment with its scripts and assets. For a new game, start with
 - [salvage](demos/salvage/init.lua) turns your pointer into a magnet. Hold the
   left mouse button to pull three crates over the first wall, under the second
   and into the green bay. Release to drop them. Press **R** to restart. Each
-  crate follows the nearest active magnet using `game.apply_force`. Watch a
+  crate follows the nearest active magnet using `world.apply_force`. Watch a
   delivery with `make run DEMO=salvage ARGS="--solo --demo"`.
 - [gallery](demos/gallery/init.lua) is an archery range. Click to fire and aim a
   little above the target to allow for gravity. The first arrow to hit scores a
   point. The [target](demos/gallery/props.lua) explodes on impact or after three
-  seconds, and `game.on_prop` starts the next round. Open a second window to
+  seconds, and `world.on_prop` starts the next round. Open a second window to
   compete or try `make run DEMO=gallery ARGS="--solo --demo"`.
 - [halves](demos/halves/init.lua) challenges you to split three
   [vases](demos/halves/vases.lua) into equal pieces. Click at the height where
@@ -216,16 +216,18 @@ The `--demo` flag requests automatic controls in games that implement them.
 Each launch runs the game's `init.lua` once with LuaJIT. Only run games you
 trust. Scripts have access to the LuaJIT standard libraries. Pixelfall also
 [bundles UTF-8, LPeg, table and buffer helpers](LUA.md#bundled-lua-libraries)
-for game scripts.
+for game scripts. The [Lua API](LUA.md#namespaces) provides global tables such
+as `game` for the session, `window` for local controls and drawing, and `world`
+for simulation queries and edits.
 
 Set the required game name in `init.lua`. Multiplayer requires the same name on
 the host and client. The window title defaults to the game name. Scripts can
-update it whenever the window is open by assigning `game.title`. The default
+update it whenever the window is open by assigning `window.title`. The default
 world seed is optional.
 
 ```lua
 game.name = "My game"
-game.title = "My world"
+window.title = "My world"
 game.seed = 42
 ```
 
@@ -243,7 +245,7 @@ The default game defines [props and projectiles](demos/default/props.lua),
 [toolbar positions and size variants](demos/default/tools.lua), and
 [the map](demos/default/map/terrain.lua) in Lua. The host compiles
 [map layers](LUA.md#map-generation) into C operations on the main thread. Games
-can start with one PNG by calling `game.map_generator("map.png")` in
+can start with one PNG by calling `world.map_generator("map.png")` in
 `game.on_world`. Omit the call for empty terrain.
 [Depths](demos/depths/world.lua) combines procedural layers with images drawn in
 Lua and a single scripted landmark. Map callbacks share the host's modules and
@@ -285,15 +287,15 @@ It works without `--debug`. The world keeps running while the console takes
 keyboard and mouse input. **Escape** also closes it. Reopen it to resume your
 draft, history and output, including anything the game printed while you played.
 
-Type `game.name, game.lobby.tick` and press **Enter** to see both results. Try
-`p = game.player[game.lobby.slot]` and then `p` to inspect your player. Commands
+Type `game.name, net.lobby.tick` and press **Enter** to see both results. Try
+`p = world.player[net.lobby.slot]` and then `p` to inspect your player. Commands
 share the running game's globals. Only enter code you trust.
 
-To inspect collisions, run `game.debug_render = not game.debug_render` and close
-the console. **F4** does the same in the default demo. The overlay starts off
-even with `--debug`. It only affects your window. You can keep **F3** metrics
-open alongside **F4**. On narrow windows the minimap moves below the collision
-readout.
+To inspect collisions, run `window.debug_render = not window.debug_render` and
+close the console. **F4** does the same in the default demo. The overlay starts
+off even with `--debug`. It only affects your window. You can keep **F3**
+metrics open alongside **F4**. On narrow windows the minimap moves below the
+collision readout.
 
 - Dotted lines mark 64 × 64 chunk borders. Blue marks active chunks on the host
   and live chunks on a client.

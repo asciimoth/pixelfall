@@ -1,7 +1,7 @@
 game.name = "Drawing"
-game.render_world = false
-game.margin_top = 30
-game.margin_bottom = 24
+window.render_world = false
+window.margin_top = 30
+window.margin_bottom = 24
 
 -- Store shapes in canvas cells relative to the center, so resizing just crops.
 local shapes, draft = require("example"), nil
@@ -27,7 +27,7 @@ local function inside(f)
   return f.x >= 0 and f.x < f.width and f.y >= f.top and f.y < f.top + f.height
 end
 
-function game.on_event(e)
+function window.on_event(e)
   if e.kind == "key_down" and not e.repeated then
     if e.key == "Escape" then return true end
     if e.key == "Tab" then ink = ink % #colors + 1 end
@@ -51,7 +51,7 @@ function game.on_event(e)
   end
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
   local w, h = f.width, f.height
   local cx, cy = center(f)
   ui.rect(0, 0, w, f.top+h+f.bottom, 0x18243a)
@@ -72,7 +72,7 @@ function game.on_draw(f, ui)
   ui.grid(cx % 16, cy % 16, w, f.top+h, 16, 0x3b5472)
   for _, shape in ipairs(shapes) do draw(ui, shape, cx, cy) end
   if draft then draw(ui, draft, cx, cy) end
-  game.window.cursor_visible = not inside(f)
+  window.cursor_visible = not inside(f)
   if inside(f) then
     local x, y = math.floor(f.x), math.floor(f.y)
     ui.line(x-5, y, x+5, y, colors[ink])

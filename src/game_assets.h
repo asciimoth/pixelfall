@@ -8,6 +8,8 @@
 // Require a plain table with keys from a NULL-terminated list of field names.
 void game_validate_fields(lua_State *L, int table, const char *const fields[]);
 
+// Add the binding field to the texture table on top of the stack.
+void game_assets_bindings(lua_State *L, Game *game);
 // Register host asset functions in the table on top of the stack.
 void game_assets_register(lua_State *L, Game *game);
 // Push a copy of the configured host layout, or return zero results if unset.

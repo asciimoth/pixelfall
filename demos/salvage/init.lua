@@ -1,7 +1,7 @@
 game.name = "Salvage"
-game.camera.x, game.camera.y = 320, 512
-game.margin_top = 24
-game.frame_details = true
+window.camera.x, window.camera.y = 320, 512
+window.margin_top = 24
+window.frame_details = true
 
 local cargo = {92, 132, 172}
 local bay_x, bay_y = 504, 588
@@ -12,8 +12,8 @@ local function pull(crate, magnets)
   local x = crate.x + 8 * (crate.cosine - crate.sine)
   local y = crate.y + 8 * (crate.sine + crate.cosine)
   if x >= bay_x and y >= bay_y then
-    game.destroy(crate.instance)
-    game.topic.saved = game.topic.saved + 1
+    world.destroy(crate.instance)
+    net.topic.saved = net.topic.saved + 1
     return
   end
 
@@ -27,17 +27,17 @@ local function pull(crate, magnets)
 
   -- Cap the pull and damp it with measured velocity. The last term
   -- counteracts gravity for a solid 16 x 16 crate.
-  local fx = game.clamp(6 * (nearest.x - x), -240, 240) - 18 * crate.vx
-  local fy = game.clamp(6 * (nearest.y - y), -240, 240) - 18 * crate.vy - 24
-  game.apply_force(crate.ref, fx, fy)
+  local fx = mathx.clamp(6 * (nearest.x - x), -240, 240) - 18 * crate.vx
+  local fy = mathx.clamp(6 * (nearest.y - y), -240, 240) - 18 * crate.vy - 24
+  world.apply_force(crate.ref, fx, fy)
 end
 
 function game.on_world()
   game.rules_version = "salvage-1"
-  game.map_generator({
+  world.map_generator({
     {kind="lua", x=0, y=320, width=640, height=384, generate=require("hold")},
   }, {{x=0, y=320, columns=10, rows=6}})
-  local skin = game.image(game.texture_rows {
+  local skin = asset.image(texture.rows {
     "########",
     "#Yhhhhb#",
     "#hYwwGb#",
@@ -47,29 +47,29 @@ function game.on_world()
     "#bbbbbb#",
     "########",
   })
-  local crate = game.prop {image=skin, width=16, height=16, spin=true}
+  local crate = asset.prop {image=skin, width=16, height=16, spin=true}
   skin:release()
 
   local function reset()
-    for _, x in ipairs(cargo) do game.spawn(crate, x, 506) end
-    game.topic.saved = 0
+    for _, x in ipairs(cargo) do world.spawn(crate, x, 506) end
+    net.topic.saved = 0
   end
 
   function game.on_start()
-    game.add_active_zone(0, 320, 640, 384)
+    world.add_active_zone(0, 320, 640, 384)
   end
 
   function game.on_tick(tick)
     local magnets, restart = {}, tick == "1"
-    for _, p in ipairs(game.players()) do
+    for _, p in ipairs(world.players()) do
       local input = p.input
       if input and input.op == "custom" then restart = true end
       if input and input.up then magnets[#magnets + 1] = input end
     end
     -- A ref is valid only in this tick. An instance ID lasts until removal.
-    for _, piece in ipairs(game.props()) do
+    for _, piece in ipairs(world.props()) do
       if restart then
-        game.destroy(piece.instance)
+        world.destroy(piece.instance)
       else
         pull(piece, magnets)
       end
@@ -79,19 +79,19 @@ function game.on_world()
 end
 
 local held, x, y
-function game.on_event(e)
+function window.on_event(e)
   if not e.editable or e.kind == "blur" or e.kind == "leave" then held = false end
   if e.kind == "key_down" and e.key == "Escape" then return true end
   if not e.editable then return end
   if e.kind == "key_down" and e.key == "R" and not e.repeated and e.pending == 0 then
-    game.press {op="custom"}
+    window.press {op="custom"}
   end
   if e.kind == "button_down" and e.button == 1 then held = true end
   if e.kind == "button_up" and e.button == 1 then held = false end
   x, y = math.floor(e.x) + e.left, math.floor(e.y) - e.top + e.world_top
 end
 
-function game.on_sample(s)
+function window.on_sample(s)
   if held then return {up=true, x=x, y=y} end
   if s.demo then
     local t = s.step % 360
@@ -103,9 +103,9 @@ function game.on_sample(s)
   return {}
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
   if f.connecting then return end
-  local saved = game.topic.saved or 0
+  local saved = net.topic.saved or 0
   local dy = f.top - f.world_top
   ui.rect(0, 0, f.width, f.top, 0x151e33)
   ui.text(12, 8, "SALVAGE   Hold left mouse to attract cargo   R Restart", 0xfde3a8)

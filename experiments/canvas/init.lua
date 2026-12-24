@@ -1,7 +1,7 @@
 game.name = "Canvas benchmark"
 
 local w, h = 256, 256
-local a, b = game.canvas(w, h), game.canvas(w, h, 0xff6688, 128)
+local a, b = canvas.new(w, h), canvas.new(w, h, 0xff6688, 128)
 local colors = {0x16152e, 0x33254a, 0xba475b, 0xfe8c60, 0xffdd87}
 local function measure(label, action)
     action()

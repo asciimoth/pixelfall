@@ -1,4 +1,4 @@
-game.refresh_on_draw = true
+window.refresh_on_draw = true
 local tools = require("tools")
 local palette = require("palette")
 local damage = require("damage")
@@ -43,7 +43,7 @@ local function sample(t)
 end
 
 local function finish()
-  if state.moved then game.press(sample({op="paint_end"})) end
+  if state.moved then window.press(sample({op="paint_end"})) end
   state.moved = false
 end
 
@@ -66,11 +66,11 @@ local function key_down(e)
   elseif key == "Tab" then
     select_index((state.index - 1 + (e.shift and -1 or 1)) % #tools + 1)
   elseif key == "Space" and state.inside_world then
-    game.press(sample({op="cut"}))
+    window.press(sample({op="cut"}))
   elseif key == "G" and state.inside_world then
-    game.press(sample({op=e.shift and "shoot_fire_arrow" or "shoot_arrow"}))
+    window.press(sample({op=e.shift and "shoot_fire_arrow" or "shoot_arrow"}))
   elseif actions[key] and not (key == "W" and flying) then
-    game.press(sample({op=actions[key]}))
+    window.press(sample({op=actions[key]}))
     if key == "F" then flying = not flying end
   end
 end
@@ -101,7 +101,7 @@ local function press(e)
   finish()
   state.button = e.button
   local t = e.button == 3 and tools.erase or e.button == 2 and tools.grab or state.selected()
-  game.press(sample(t))
+  window.press(sample(t))
   if t.op == "grab" then
     state.held = tools.drag
   elseif t.first or t.op == "spray" then
@@ -111,16 +111,16 @@ local function press(e)
   end
 end
 
-function game.on_event(e)
+function window.on_event(e)
   palette.layout(state, e)
   state.shift, state.ctrl = e.shift, e.ctrl
   local kind = e.kind
   local down = kind == "key_down" and not e.repeated
   if down and e.key == "F3" then
-    game.frame_metrics = not game.frame_metrics
+    window.frame_metrics = not window.frame_metrics
     state.panel = nil
   end
-  if down and e.key == "F4" then game.debug_render = not game.debug_render end
+  if down and e.key == "F4" then window.debug_render = not window.debug_render end
   if down and e.key == "M" then state.show_map = not state.show_map end
   if kind == "key_up" then keys[e.key] = nil end
   local playable = e.editable and not damage.respawn_seconds(e.slot)
@@ -155,12 +155,12 @@ function game.on_event(e)
   elseif kind == "button_down" and state.held ~= tools.drag then
     press(e)
   elseif kind == "button_up" and state.button == e.button then
-    if state.held == tools.drag then game.press(sample({op="toss"})) end
+    if state.held == tools.drag then window.press(sample({op="toss"})) end
     cancel()
   end
 end
 
-function game.on_sample(e)
+function window.on_sample(e)
   if not e.window and not e.demo then return end
   if damage.respawn_seconds(e.slot) then return {hide_cursor=true} end
   local s = sample(state.held)
@@ -173,7 +173,7 @@ function game.on_sample(e)
     s.hide_cursor = false
     local current = floor(e.step / (3 * e.hz)) + 1
     if cycle ~= current and e.pending == 0 then
-      game.press {op="cut", x=e.slot % 2 == 1 and 380 or 260, y=511, radius=8}
+      window.press {op="cut", x=e.slot % 2 == 1 and 380 or 260, y=511, radius=8}
       cycle = current
     end
   end

@@ -17,7 +17,7 @@ const char *game_helpers_string(lua_State *L, int index);
 // Copy a NUL-terminated string for the caller to free. Raise on allocation failure.
 char *game_helpers_copy(lua_State *L, const char *text);
 
-// Add helpers bound to game to the function table on top of the Lua stack.
+// Install the global helper namespaces and bundled Lua libraries. Leave the stack unchanged.
 void game_helpers_register(lua_State *L, Game *game);
 
 // Add an indexed field to the table on top of the stack. Each metamethod

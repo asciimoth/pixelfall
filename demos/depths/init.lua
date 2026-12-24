@@ -1,8 +1,8 @@
 game.name = "Depths"
 game.seed = 713
-game.margin_top, game.margin_bottom = 22, 20
-game.frame_details = true
-game.refresh_on_draw = true
+window.margin_top, window.margin_bottom = 22, 20
+window.frame_details = true
+window.refresh_on_draw = true
 
 local gates = {
     {320, 627, "PINEBRIDGE", 0x96e0a7, "BRIDGE"},
@@ -17,20 +17,20 @@ function game.on_world(seed)
     require("world")(seed, gates)
 
     function game.on_tick()
-        for _, player in ipairs(game.players()) do
+        for _, player in ipairs(world.players()) do
             local input = player.input
             local gate = input and input.op == "custom" and gates[input.radius]
             if not player.x or gate then
                 gate = gate or gates[1]
-                game.place_player(player.slot, gate[1] - 3, gate[2] - 5)
-                if not player.flying then game.input[player.slot] = {op="toggle_flight"} end
+                world.place_player(player.slot, gate[1] - 3, gate[2] - 5)
+                if not player.flying then world.input[player.slot] = {op="toggle_flight"} end
             end
         end
     end
 end
 
 local keys, button, x, y = {}
-function game.on_event(e)
+function window.on_event(e)
     if e.kind == "key_down" and e.key == "Escape" then return true end
     if e.kind == "blur" or not e.editable then
         keys, button = {}, nil
@@ -39,7 +39,7 @@ function game.on_event(e)
     if e.kind == "key_down" and not e.repeated then
         keys[e.key] = true
         local index = tonumber(e.key)
-        if gates[index] then game.press {op="custom", radius=index} end
+        if gates[index] then window.press {op="custom", radius=index} end
     elseif e.kind == "key_up" then
         keys[e.key] = nil
     elseif e.kind == "button_down" then
@@ -53,9 +53,9 @@ function game.on_event(e)
     end
 end
 
-function game.on_sample(s)
+function window.on_sample(s)
     if s.demo and s.step % (s.hz * 4) == 0 and s.pending == 0 then
-        game.press {op="custom", radius=1 + math.floor(s.step / (s.hz * 4)) % #gates}
+        window.press {op="custom", radius=1 + math.floor(s.step / (s.hz * 4)) % #gates}
     end
     local sample = {hide_cursor=true}
     if keys.A ~= keys.D then sample.left, sample.right = keys.A, keys.D end
@@ -71,7 +71,7 @@ function game.on_sample(s)
     return sample
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
     if f.connecting then return end
     local player = f.players[f.slot + 1]
     local baseline = f.top + f.height

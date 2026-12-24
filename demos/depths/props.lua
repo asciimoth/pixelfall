@@ -1,8 +1,8 @@
 -- Each sprite doubles as its breakable mask. Use the background for rooted
 -- scenery so narrow tunnels and the exits from the Mint stay passable.
 local function sprite(rows, material, loose)
-    local image = game.image(game.texture_rows(rows, "."))
-    return game.prop {
+    local image = asset.image(texture.rows(rows, "."))
+    return asset.prop {
         image=image, mask=image, material=material, pivot="bottom_center",
         layer=loose and "foreground" or "background",
         anchor=loose and "none" or "bottom",

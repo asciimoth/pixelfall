@@ -584,6 +584,15 @@ void game_play_queries(lua_State *L, Game *game) {
                                          {NULL, NULL}};
     game_helpers_indexed(L, game, "player", members);
     game_helpers_indexed(L, game, "input", controls);
+    luaL_newmetatable(L, GAME_PIECE);
+    lua_pushboolean(L, 0);
+    lua_setfield(L, -2, "__metatable");
+    lua_pop(L, 1);
+    lua_pushlightuserdata(L, game);
+    luaL_setfuncs(L, functions, 1);
+}
+
+void game_play_lobby(lua_State *L, Game *game) {
     lua_newuserdata(L, 0);
     lua_newtable(L);
     // Role and protocol constants never change. Only live fields need a callback.
@@ -603,11 +612,4 @@ void game_play_queries(lua_State *L, Game *game) {
     lua_setfield(L, -2, "__metatable");
     lua_setmetatable(L, -2);
     lua_setfield(L, -2, "lobby");
-
-    luaL_newmetatable(L, GAME_PIECE);
-    lua_pushboolean(L, 0);
-    lua_setfield(L, -2, "__metatable");
-    lua_pop(L, 1);
-    lua_pushlightuserdata(L, game);
-    luaL_setfuncs(L, functions, 1);
 }

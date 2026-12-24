@@ -13,6 +13,6 @@ assert(pixels:put("old"):reset():put("new"):get() == "new")
 assert(require("utf8") == utf8 and require("lpeg") == lpeg)
 assert(require("table.new") == table.new and require("table.clear") == table.clear)
 assert(require("string.buffer") == buffer)
-assert(game.template("tile_{x}_{y}", {x = -64, y = 0}) == "tile_-64_0")
+assert(text.template("tile_{x}_{y}", {x = -64, y = 0}) == "tile_-64_0")
 
-return { seed = game.seed_word("18446744073709551615", 3) }
+return { seed = rng.seed_word("18446744073709551615", 3) }

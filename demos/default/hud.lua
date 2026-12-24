@@ -1,4 +1,4 @@
-game.frame_details = true
+window.frame_details = true
 local damage = require("damage")
 local s = require("controls")
 local cursors = require("cursors")
@@ -72,7 +72,7 @@ local function metrics_panel(f)
   return panel
 end
 
-function game.on_preview(f, fx)
+function window.on_preview(f, fx)
   f.respawn_seconds = damage.respawn_seconds(f.slot)
   if f.respawn_seconds then return end
   -- Use the same bounds for previews, drawing and the next poll's hit tests.
@@ -85,7 +85,7 @@ function game.on_preview(f, fx)
       s.map.y = f.debug_bottom + 3
     end
   end
-  s.panel = game.frame_metrics and metrics_panel(f)
+  s.panel = window.frame_metrics and metrics_panel(f)
   cursors.preview(f, fx)
 end
 
@@ -143,10 +143,10 @@ local function death_screen(f, ui, seconds)
   ui.rect(0, bar, f.width, f.bottom, 0x201522)
   ui.text(floor(f.width / 2) - 32, 6, "YOU DIED", 0xff8264)
   ui.text(floor(f.width / 2) - #status * 4, bar + 10, status, light)
-  game.window.cursor_visible = true
+  window.cursor_visible = true
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
   if f.connecting then
     local x, y = floor(f.width / 2), floor((f.top + f.height + f.bottom) / 2)
     ui.rect(0, 0, f.width, f.top + f.height + f.bottom, 0x10162c)

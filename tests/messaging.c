@@ -117,7 +117,7 @@ static void checkpoint(void) {
     uint8_t *data = session_checkpoint(s, &size);
     assert(data && size);
     Session *peer =
-        start(&restored, "function game.on_tick() assert(game.topic.round=='round\\0one') end");
+        start(&restored, "function game.on_tick() assert(net.topic.round=='round\\0one') end");
     assert(session_join(peer, data, size) && session_seal(peer));
     check(&restored, "assert(history=='', history)");
     close_game(peer, &restored);
@@ -145,10 +145,10 @@ static void only_handler(void) {
     Game game = {0};
     Session *s = start(
         &game, "game.on_start=nil; game.on_tick=nil; "
-               "game.on_player_join=nil; game.on_player_leave=nil; game.on_client_message=nil; "
-               "assert(not pcall(function() game.on_message['']=error end)); "
-               "assert(not pcall(function() game.on_message.ask=false end)); "
-               "function game.on_message.ask(slot,data) "
+               "game.on_player_join=nil; game.on_player_leave=nil; net.on_client_message=nil; "
+               "assert(not pcall(function() net.on_message['']=error end)); "
+               "assert(not pcall(function() net.on_message.ask=false end)); "
+               "function net.on_message.ask(slot,data) "
                "assert(slot==1 and data=='x\\0'..'1'); history=history..'!' end");
     // No startup, tick or membership callback can wake the host on tick two.
     s->members = 3;
@@ -177,20 +177,21 @@ static void topic_fields(void) {
 static void topics(void) {
     Game game = {0};
     Session *s = start(
-        &game, "game.on_start=nil; game.on_client_message=nil; "
-               "function game.on_message.ask(slot, data) "
-               "assert(slot==1 and data=='x\\0'..'1'); game.topic.asked = true end; "
-               "function game.on_tick(t) "
-               "if t=='1' then "
-               "assert(game.topic.asked); "
-               "local data={values={true, 2.25, game.null}, text=string.rep('x', 25*1024*1024)}; "
-               "game.topic.inventory = data; data.values[1]=false; "
-               "game.topic.round = false; game.topic.nullable = game.null; "
-               "local copy=game.topic.inventory; assert(copy.values[1]); copy.values[2]=0; "
-               "assert(not pcall(function() game.topic.inventory = error end)); "
-               "assert(game.topic.inventory.values[2]==2.25); "
-               "assert(game.topic.round==false and game.topic.nullable==game.null); "
-               "else game.topic.round = nil; game.topic.inventory = {}; error('rollback') end end");
+        &game,
+        "game.on_start=nil; net.on_client_message=nil; "
+        "function net.on_message.ask(slot, data) "
+        "assert(slot==1 and data=='x\\0'..'1'); net.topic.asked = true end; "
+        "function game.on_tick(t) "
+        "if t=='1' then "
+        "assert(net.topic.asked); "
+        "local inventory={values={true, 2.25, data.null}, text=string.rep('x', 25*1024*1024)}; "
+        "net.topic.inventory = inventory; inventory.values[1]=false; "
+        "net.topic.round = false; net.topic.nullable = data.null; "
+        "local copy=net.topic.inventory; assert(copy.values[1]); copy.values[2]=0; "
+        "assert(not pcall(function() net.topic.inventory = error end)); "
+        "assert(net.topic.inventory.values[2]==2.25); "
+        "assert(net.topic.round==false and net.topic.nullable==data.null); "
+        "else net.topic.round = nil; net.topic.inventory = {}; error('rollback') end end");
     request(s, 1);
     assert(session_seal(s));
     const Replica *store = &s->script_state->replica;
@@ -201,12 +202,12 @@ static void topics(void) {
     assert(data && size > store->size);
     assert(!session_seal(s) && replica_digest(store) == digest);
     close_game(s, &game);
-    s = start(&game, "game.on_start=nil; game.on_client_message=nil; "
-                     "game.on_message.ask=error; "
-                     "function game.on_tick() local d=game.topic.inventory; "
-                     "assert(#d.text==25*1024*1024 and d.values[3]==game.null); "
-                     "assert(game.topic.round==false); game.topic.round = nil; "
-                     "assert(game.topic.round==nil and game.topic.asked) end");
+    s = start(&game, "game.on_start=nil; net.on_client_message=nil; "
+                     "net.on_message.ask=error; "
+                     "function game.on_tick() local d=net.topic.inventory; "
+                     "assert(#d.text==25*1024*1024 and d.values[3]==data.null); "
+                     "assert(net.topic.round==false); net.topic.round = nil; "
+                     "assert(net.topic.round==nil and net.topic.asked) end");
     assert(session_join(s, data, size) && replica_digest(&s->script_state->replica) == digest);
     assert(session_seal(s) && s->script_state->replica.count == 3);
     free(data);
@@ -216,17 +217,17 @@ static void topics(void) {
 static void limits(void) {
     Game game = {0};
     Session *s = start(&game, "function game.on_tick() "
-                              "game.send_client(2,'event',string.rep('x',8181)) "
-                              "assert(not pcall(game.send_client,2,'x',nil)) "
-                              "assert(not pcall(game.broadcast,'overflow','')) "
-                              "game.send_client(1,'ok','') end");
+                              "net.send_client(2,'event',string.rep('x',8181)) "
+                              "assert(not pcall(net.send_client,2,'x',nil)) "
+                              "assert(not pcall(net.broadcast,'overflow','')) "
+                              "net.send_client(1,'ok','') end");
     s->members = 7;
     assert(session_seal(s));
     assert(s->script_state->outgoing[1].count == 1 &&
            s->script_state->outgoing[2].size == MESSAGE_BYTES);
     close_game(s, &game);
 
-    s = start(&game, "function game.on_tick() game.broadcast('partial','') error('abort') end");
+    s = start(&game, "function game.on_tick() net.broadcast('partial','') error('abort') end");
     s->members = 3;
     assert(!session_seal(s) && !s->verified && !s->script_state->outgoing[1].size &&
            !s->script_state->replica.size);

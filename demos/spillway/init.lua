@@ -1,6 +1,6 @@
 game.name = "Spillway"
-game.camera.x, game.camera.y = 320, 512
-game.margin_top = 24
+window.camera.x, window.camera.y = 320, 512
+window.margin_top = 24
 
 local centers, bottom, capacity = {160, 320, 480}, 432, 1800
 local function tank_at(x, y)
@@ -12,14 +12,14 @@ end
 
 local function tank(liquid, ink)
   local panel = "Nm" .. ink:rep(12) .. "mN"
-  local skin = game.image(game.texture_rows {
+  local skin = asset.image(texture.rows {
     "NNNNNNNNNNNNNNNN",
     "NmmmmmmmmmmmmmmN",
     panel, panel, panel, panel,
     "NmmmmmmmmmmmmmmN",
     "NNNYYYYYYYYYYNNN",
   })
-  local prop = game.prop {
+  local prop = asset.prop {
     image=skin, width=64, height=32, anchor="bottom", pivot="bottom_center",
     liquid=liquid, volume=capacity, damage_group=1,
   }
@@ -30,53 +30,53 @@ end
 function game.on_world()
   game.rules_version = "spillway-1"
   local water, oil = tank("water", "M"), tank("oil", "b")
-  local shelf = game.prop {width=160, height=8, anchor="bottom", material="rock"}
-  local wall = game.prop {width=8, height=100, anchor="bottom", material="rock"}
+  local shelf = asset.prop {width=160, height=8, anchor="bottom", material="rock"}
+  local wall = asset.prop {width=8, height=100, anchor="bottom", material="rock"}
 
   -- Run this guard before the native handler. Keep the two feet intact even
   -- when a drill straddles the seam between the gold strip and the casing.
-  game.damage_handlers[{group=1}] = function(hit)
+  world.damage_handlers[{group=1}] = function(hit)
     local i = tank_at(hit.x, hit.y)
     return i ~= nil and hit.kind == "drill" and hit.y == bottom
       and hit.x >= centers[i] - 20 and hit.x < centers[i] + 20
   end
-  game.damage_handlers.props = "carve"
+  world.damage_handlers.props = "carve"
 
   local function fill()
     -- Air clears terrain, including spilled liquid, but leaves the shelves.
-    game.spawn_material("air", 320, 512, 330)
+    world.spawn_material("air", 320, 512, 330)
     for i, x in ipairs(centers) do
-      game.spawn(i == 2 and oil or water, x, bottom)
-      game.topic["level." .. i] = capacity
+      world.spawn(i == 2 and oil or water, x, bottom)
+      net.topic["level." .. i] = capacity
     end
   end
 
   function game.on_start()
-    game.add_active_zone(0, 320, 640, 384)
-    for _, x in ipairs(centers) do game.spawn(shelf, x, 652) end
-    for _, x in ipairs({84, 556}) do game.spawn(wall, x, 598) end
-    game.spawn(shelf, 180, 500)
-    game.spawn(shelf, 460, 500)
-    game.spawn(shelf, 320, 556)
+    world.add_active_zone(0, 320, 640, 384)
+    for _, x in ipairs(centers) do world.spawn(shelf, x, 652) end
+    for _, x in ipairs({84, 556}) do world.spawn(wall, x, 598) end
+    world.spawn(shelf, 180, 500)
+    world.spawn(shelf, 460, 500)
+    world.spawn(shelf, 320, 556)
     fill()
   end
 
   function game.on_tick()
     local tanks = {}
-    for _, piece in ipairs(game.props()) do
+    for _, piece in ipairs(world.props()) do
       if piece.damage_group == 1 then
         local i = tank_at(piece.x + 32, bottom)
         tanks[i] = piece
         local key = "level." .. i
-        if game.topic[key] ~= piece.volume then game.topic[key] = piece.volume end
+        if net.topic[key] ~= piece.volume then net.topic[key] = piece.volume end
       end
     end
 
-    for _, p in ipairs(game.players()) do
+    for _, p in ipairs(world.players()) do
       local press = p.input
       if press and press.op == "custom" then
         if press.down then
-          for _, piece in ipairs(tanks) do game.destroy(piece.instance) end
+          for _, piece in ipairs(tanks) do world.destroy(piece.instance) end
           fill()
           return
         end
@@ -84,7 +84,7 @@ function game.on_world()
         if tanks[i] then
           -- Each hit asks the solver to remove one pixel. It handles the leak.
           for x = press.x - 5, press.x + 5 do
-            game.damage(tanks[i].ref, {kind="drill", x=x, y=bottom})
+            world.damage(tanks[i].ref, {kind="drill", x=x, y=bottom})
           end
         end
       end
@@ -92,28 +92,28 @@ function game.on_world()
   end
 end
 
-function game.on_event(e)
+function window.on_event(e)
   if e.kind == "key_down" and e.key == "Escape" then return true end
   if not e.editable or e.pending >= 32 then return end
   if e.kind == "key_down" and e.key == "R" and not e.repeated then
-    game.press {op="custom", down=true}
+    window.press {op="custom", down=true}
   elseif e.kind == "button_down" and e.button == 1 and e.y >= e.top then
     local x, y = e.left + math.floor(e.x), e.world_top + math.floor(e.y) - e.top
-    if tank_at(x, y) then game.press {op="custom", x=x, y=y} end
+    if tank_at(x, y) then window.press {op="custom", x=x, y=y} end
   end
 end
 
 -- Client sample indices can skip. Wait for each deadline and the previous tap.
 local outlet = 1
-function game.on_sample(s)
+function window.on_sample(s)
   if not s.editable or not s.demo or s.pending > 0 then return end
   if centers[outlet] and s.step >= outlet * s.hz then
-    game.press {op="custom", x=centers[outlet], y=bottom}
+    window.press {op="custom", x=centers[outlet], y=bottom}
     outlet = outlet + 1
   end
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
   ui.rect(0, 0, f.width, f.top, 0x11182c)
   ui.text(12, 8, "SPILLWAY   Click tank to drill gold strip   R Refill", 0xffdb87)
   if f.connecting then return end
@@ -121,7 +121,7 @@ function game.on_draw(f, ui)
   local meter = math.max(y - 66, f.top + 2)
   for i, cx in ipairs(centers) do
     local x = cx - f.left
-    local level = game.topic["level." .. i] or 0
+    local level = net.topic["level." .. i] or 0
     local label, color = "WATER", 0x72d8ff
     if i == 2 then label, color = "OIL", 0xffbd66 end
     ui.rect(x - 48, meter, 96, 26, 0x11182c)

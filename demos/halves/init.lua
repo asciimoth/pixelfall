@@ -1,5 +1,5 @@
 game.name = "Halves"
-game.camera.x, game.camera.y = 320, 512
+window.camera.x, window.camera.y = 320, 512
 
 local centers, top = {194, 320, 446}, 470
 local function target(x, y)
@@ -17,11 +17,11 @@ function game.on_world(seed)
     shapes[i] = {}
     for j = 1, 4 do
       local name = "vase." .. i .. "." .. j
-      local texture = game.texture_add(name, vase(game.seed_xy(seed, i, j), ink))
-      local prop = game.prop {
+      local id = texture.add(name, vase(rng.seed_xy(seed, i, j), ink))
+      local prop = asset.prop {
         image=name, mask=name, material="rock", anchor="bottom", damage_group=i,
       }
-      shapes[i][j] = {prop=prop, texture=texture}
+      shapes[i][j] = {prop=prop, texture=id}
     end
   end
 
@@ -29,26 +29,26 @@ function game.on_world(seed)
     local round = {number=number, vases={}, done=0}
     for i, x in ipairs(centers) do
       local shape = shapes[i][1 + (number - 1) % #shapes[i]]
-      local id = game.spawn(shape.prop, x, top + 42)
+      local id = world.spawn(shape.prop, x, top + 42)
       round.vases[i] = {id=id, texture=shape.texture}
     end
-    game.topic.round = round
+    net.topic.round = round
   end
 
   function game.on_start()
-    game.add_active_zone(64, 384, 512, 256)
+    world.add_active_zone(64, 384, 512, 256)
     start(1)
   end
 
-  function game.on_message.slice(slot, request)
-    local round = game.topic.round
+  function net.on_message.slice(slot, request)
+    local round = net.topic.round
     if not round or type(request) ~= "table" or request.round ~= round.number then return end
     if request.next == true and round.done == #centers then
       -- Detached fragments no longer have instance IDs. Clear the table
       -- with one disk and wait for the solver to remove the empty masks.
-      game.cut(320, 512, 240)
-      game.topic.round = nil
-      game.after(1, function() start(round.number + 1) end)
+      world.cut(320, 512, 240)
+      net.topic.round = nil
+      timer.after(1, function() start(round.number + 1) end)
       return
     end
     local x, y = request.x, request.y
@@ -56,53 +56,53 @@ function game.on_world(seed)
     local i = target(x, y)
     if not i or round.vases[i].cut then return end
     round.vases[i].cut = y
-    game.topic.round = round
-    for col = centers[i] - 12, centers[i] + 11 do game.cut(col, y, 0) end
+    net.topic.round = round
+    for col = centers[i] - 12, centers[i] + 11 do world.cut(col, y, 0) end
   end
 
-  function game.on_prop(id, event, fragments)
-    local round = game.topic.round
+  function world.on_prop(id, event, fragments)
+    local round = net.topic.round
     if not round or event ~= "fractured" or fragments ~= 2 then return end
     for i, item in ipairs(round.vases) do
       if item.id == id then
         -- Only the principal fragment keeps the ID. Both inherit the group.
-        for _, piece in ipairs(game.props()) do
+        for _, piece in ipairs(world.props()) do
           if piece.damage_group == i then
             if piece.anchored then item.base = piece.pixels else item.lid = piece.pixels end
           end
         end
         round.done = round.done + 1
-        game.topic.round = round
+        net.topic.round = round
         return
       end
     end
   end
 end
 
-local read_round = game.topic_reader("round")
-function game.on_event(e)
+local read_round = net.topic_reader("round")
+function window.on_event(e)
   if e.kind == "key_down" and e.key == "Escape" then return true end
   if not e.editable then return end
   local round = read_round()
   if not round then return end
   if e.kind == "key_down" and e.key == "R" and not e.repeated then
-    game.send_host("slice", {round=round.number, next=true})
+    net.send_host("slice", {round=round.number, next=true})
   elseif e.kind == "button_down" and e.button == 1 then
     local x, y = e.left + math.floor(e.x), e.world_top + math.floor(e.y) - e.top
-    if target(x, y) then game.send_host("slice", {round=round.number, x=x, y=y}) end
+    if target(x, y) then net.send_host("slice", {round=round.number, x=x, y=y}) end
   end
 end
 
 -- The automatic player can use the same image a client receives. Exclude
 -- the saw row itself when comparing the two surviving areas.
-local function best_cut(texture)
-  local pixels, width, height = game.texture_get(texture)
+local function best_cut(id)
+  local pixels, width, height = texture.get(id)
   if not pixels then return end
-  local above, below = 0, #pixels - game.bytes_count(pixels, 0)
+  local above, below = 0, #pixels - data.bytes_count(pixels, 0)
   local best, smallest = nil, #pixels
   for y = 0, height - 1 do
     local row = pixels:sub(y * width + 1, (y + 1) * width)
-    local count = width - game.bytes_count(row, 0)
+    local count = width - data.bytes_count(row, 0)
     below = below - count
     local diff = math.abs(above - below)
     if above > 0 and below > 0 and diff < smallest then best, smallest = y, diff end
@@ -111,8 +111,8 @@ local function best_cut(texture)
   return best
 end
 
-local next_step = game.lobby.hz
-function game.on_sample(s)
+local next_step = net.lobby.hz
+function window.on_sample(s)
   if not s.demo or not s.editable or s.step < next_step then return end
   local round = read_round()
   if not round then return end
@@ -120,14 +120,14 @@ function game.on_sample(s)
   for i, item in ipairs(round.vases) do
     if not item.cut then
       local row = best_cut(item.texture)
-      if row then game.send_host("slice", {round=round.number, x=centers[i], y=top + row}) end
+      if row then net.send_host("slice", {round=round.number, x=centers[i], y=top + row}) end
       return
     end
   end
-  if round.done == #centers then game.send_host("slice", {round=round.number, next=true}) end
+  if round.done == #centers then net.send_host("slice", {round=round.number, next=true}) end
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
   if f.connecting then return end
   local round = read_round()
   if not round then return end

@@ -578,7 +578,7 @@ static int write_binding(lua_State *L) {
     return 0;
 }
 
-static void register_bindings(lua_State *L, Game *game) {
+void game_assets_bindings(lua_State *L, Game *game) {
     static const luaL_Reg methods[] = {
         {"__index", read_binding}, {"__newindex", write_binding}, {NULL, NULL}};
     lua_newtable(L);
@@ -586,7 +586,7 @@ static void register_bindings(lua_State *L, Game *game) {
     game_helpers_indexed_value(L, game, "sky", methods);
     lua_pushinteger(L, TEXTURE_FLASH);
     game_helpers_indexed_value(L, game, "flash", methods);
-    game_helpers_indexed_value(L, game, "texture_binding", methods);
+    game_helpers_indexed_value(L, game, "binding", methods);
 }
 
 static int bind_placement(lua_State *L) {
@@ -661,7 +661,6 @@ void game_assets_register(lua_State *L, Game *game) {
                                          {"unpublish", unpublish},
                                          {"bind_placement", bind_placement},
                                          {NULL, NULL}};
-    register_bindings(L, game);
     if (game->role == GAME_HOST) {
         game->assets = calloc(1, sizeof(GameAssets));
         if (!game->assets)

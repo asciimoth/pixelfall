@@ -6,7 +6,7 @@
 
 typedef struct _PangoLayout PangoLayout;
 
-// Register text validation and local layout functions on the game table.
+// Register text validation and local layout functions on the text table.
 void game_text_register(lua_State *L, Game *game);
 // Raise a Lua error outside local window callbacks.
 void game_text_local(lua_State *L, const Game *game);

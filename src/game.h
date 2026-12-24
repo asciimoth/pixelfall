@@ -61,6 +61,11 @@ typedef struct {
 const Texture *game_texture_handle(struct lua_State *L, int index);
 const PropDef *game_prop_handle(struct lua_State *L, int index);
 
+// Consume a private field table and expose a global that validates assignments.
+void game_register_namespace(struct lua_State *L, Game *game, const char *name);
+// Push a callback namespace during setup. Raise if its global was replaced.
+void game_push_namespace(struct lua_State *L, const char *name);
+
 // Lua C function. Format results for the console, stopping after its byte limit.
 // Raises on allocation or stack failure.
 int game_format_result(struct lua_State *L);
@@ -81,7 +86,7 @@ bool game_load(const char *directory, GameRole role, Game *game);
 bool game_start_world(Game *game, uint64_t seed);
 
 // After opening a window with game->title, forward subsequent assignments to
-// set_title and run game.on_window once. Borrow window while bound.
+// set_title and run window.on_open once. Borrow window while bound.
 // False means the callback failed and the caller should close the game.
 bool game_bind_window(Game *game, GameSetTitle set_title, void *window);
 

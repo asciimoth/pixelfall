@@ -1,5 +1,5 @@
 game.name = "Survey"
-game.render_world = false
+window.render_world = false
 
 local left, top, sites = 1280, 384, 8
 local function core_x(i)
@@ -8,34 +8,34 @@ end
 
 function game.on_world()
   game.rules_version = "survey-1"
-  game.map_generator {
+  world.map_generator {
     {kind="lua", x=left, width=sites*64, y=top, height=256, generate=require("strata")},
   }
   -- Leave all eight sites outside the initial area, even with --slow-chunks.
-  game.world_layout = {initial={0, 0, 64, 64}}
+  world.layout = {initial={0, 0, 64, 64}}
 
   -- Chunks may finish on different ticks. Only publish a complete column.
   local function sample(x)
     local slices = {}
     for y = top, top + 255, 64 do
-      local bytes, origin = game.chunk(x, y)
+      local bytes, origin = world.chunk(x, y)
       if not bytes then return end
-      slices[#slices + 1] = game.texture_crop(bytes, 64, 64, x - origin, 0, 8, 64)
+      slices[#slices + 1] = texture.crop(bytes, 64, 64, x - origin, 0, 8, 64)
     end
     local cells = table.concat(slices)
-    return {cells=cells, oil=game.bytes_count(cells, 6), water=game.bytes_count(cells, 4)}
+    return {cells=cells, oil=data.bytes_count(cells, 6), water=data.bytes_count(cells, 4)}
   end
 
   local function request(i)
     local key = "core." .. i
-    if game.topic[key] then return end
-    for y = top, top + 255, 64 do game.chunk_request(core_x(i), y) end
-    game.topic[key] = {loading=true}
-    game.every(1, function(id)
+    if net.topic[key] then return end
+    for y = top, top + 255, 64 do world.chunk_request(core_x(i), y) end
+    net.topic[key] = {loading=true}
+    timer.every(1, function(id)
       local result = sample(core_x(i))
       if result then
-        game.topic[key] = result
-        game.cancel(id)
+        net.topic[key] = result
+        timer.cancel(id)
       end
     end)
   end
@@ -44,13 +44,13 @@ function game.on_world()
     request(1)
   end
 
-  function game.on_message.drill(slot, i)
+  function net.on_message.drill(slot, i)
     if type(i) == "number" and i % 1 == 0 and i >= 1 and i <= sites then request(i) end
   end
 end
 
 local readers, bands = {}, {}
-for i = 1, sites do readers[i] = game.topic_reader("core." .. i) end
+for i = 1, sites do readers[i] = net.topic_reader("core." .. i) end
 
 local function layout(f)
   local width = math.floor((f.width - 32) / sites)
@@ -59,22 +59,22 @@ local function layout(f)
   return x, math.floor((f.height - height) / 2), width, height
 end
 
-function game.on_event(e)
+function window.on_event(e)
   if e.kind == "key_down" and e.key == "Escape" then return true end
   if not e.editable or e.kind ~= "button_down" or e.button ~= 1 then return end
   local x, y, w, h = layout(e)
   local i = math.floor((e.x - x) / w) + 1
-  if i >= 1 and i <= sites and e.y >= y and e.y < y + h then game.send_host("drill", i) end
+  if i >= 1 and i <= sites and e.y >= y and e.y < y + h then net.send_host("drill", i) end
 end
 
-local next_site, next_step = 1, game.lobby.hz
-function game.on_sample(s)
+local next_site, next_step = 1, net.lobby.hz
+function window.on_sample(s)
   if not s.editable or not s.demo or s.step < next_step then return end
-  while next_site <= sites and game.topic["core." .. next_site] do
+  while next_site <= sites and net.topic["core." .. next_site] do
     next_site = next_site + 1
   end
   if next_site <= sites then
-    game.send_host("drill", next_site)
+    net.send_host("drill", next_site)
     next_step = s.step + s.hz
   end
 end
@@ -88,7 +88,7 @@ local function layers(cells)
     for row = 1, 256 do
       local byte = cells:byte(row * 8 + col + 1)
       if byte ~= material then
-        local color = colors[game.material_name(material)]
+        local color = colors[world.material_name(material)]
         runs[#runs + 1] = {col=col, start=start, stop=row, color=color}
         start, material = row, byte
       end
@@ -97,7 +97,7 @@ local function layers(cells)
   return runs
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
   ui.rect(0, 0, f.width, f.height, 0x0d1726)
   if f.connecting then return end
   local left_edge, y, w, h = layout(f)
@@ -125,7 +125,7 @@ function game.on_draw(f, ui)
       local col = math.floor((f.x - mid) / dx) + 4
       local row = math.floor((math.floor(f.y) - y) * 256 / h)
       if col >= 0 and col < 8 and row >= 0 and row < 256 then
-        local name = game.material_name(core.cells:byte(1 + row * 8 + col))
+        local name = world.material_name(core.cells:byte(1 + row * 8 + col))
         detail = string.format("X %d   Y %d   %s", core_x(i) + col, top + row, name:upper())
         ui.rect(mid + (col - 4) * dx, math.floor(f.y), dx, 1, white)
       end

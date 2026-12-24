@@ -5,9 +5,9 @@ return function(chunk, x, y, _, _, _, _, seed)
   local layer = y / 64
   for col = 0, 63 do
     local u = (x + col) / 128
-    local roof = 4 + math.floor(16 * game.noise2d(seed, u, layer))
-    local depth = 12 + math.floor(28 * game.noise2d(seed, u * 3, layer + 20))
-    local oil = math.floor(depth * game.noise2d(seed, u, layer + 40))
+    local roof = 4 + math.floor(16 * rng.noise2d(seed, u, layer))
+    local depth = 12 + math.floor(28 * rng.noise2d(seed, u * 3, layer + 20))
+    local oil = math.floor(depth * rng.noise2d(seed, u, layer + 40))
     if oil > 0 then chunk:fill("oil", col, roof, 1, oil) end
     chunk:fill("water", col, roof + oil, 1, depth - oil)
   end

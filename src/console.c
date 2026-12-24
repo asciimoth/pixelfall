@@ -194,7 +194,7 @@ static void report(lua_State *L, Console *c) {
     lua_pop(L, 1);
 }
 
-// Inspect plain tables and table-backed proxies (including game) without
+// Inspect plain tables and table-backed proxies (including API namespaces) without
 // executing a getter or any part of the draft just to offer completions.
 static bool push_index(lua_State *L) {
     if (!lua_getmetatable(L, -1))
@@ -226,23 +226,62 @@ static const char *matching_name(lua_State *L, const char *prefix, size_t length
     return name;
 }
 
-// These live fields are implemented by C getters, so lua_next cannot see
-// them. Offer the names without reading state outside a tick or view.
-static const char *const live_fields[] = {
+// lua_next misses unset settings, optional callbacks and fields supplied by
+// C getters. Offer them without reading state outside a tick or view.
+static const char *const implicit_fields[] = {
+    "game.seed",
+    "game.rules_version",
     "game.state",
-    "game.world_layout",
-    "game.lobby.slot",
-    "game.lobby.count",
-    "game.lobby.tick",
-    "game.lobby.seed",
-    "game.camera.follow",
-    "game.camera.x",
-    "game.camera.y",
-    "game.window.clipboard",
-    "game.window.has_clipboard_text",
-    "game.window.capture_mouse",
-    "game.window.cursor",
-    "game.window.cursor_visible",
+    "game.on_role",
+    "game.on_world",
+    "game.on_start",
+    "game.on_stop",
+    "game.on_tick",
+    "game.on_view",
+    "game.on_player_join",
+    "game.on_player_leave",
+    "world.layout",
+    "world.on_prop",
+    "world.damage_sources.players",
+    "world.damage_sources.props",
+    "world.damage_handlers.players",
+    "world.damage_handlers.props",
+    "net.on_client_message",
+    "net.on_host_message",
+    "net.lobby.slot",
+    "net.lobby.count",
+    "net.lobby.tick",
+    "net.lobby.seed",
+    "window.title",
+    "window.text_input",
+    "window.ime_ui",
+    "window.render_world",
+    "window.frame_details",
+    "window.refresh_on_draw",
+    "window.on_open",
+    "window.on_event",
+    "window.on_motion",
+    "window.on_sample",
+    "window.on_characters",
+    "window.on_preview",
+    "window.on_draw",
+    "window.camera.follow",
+    "window.camera.x",
+    "window.camera.y",
+    "window.clipboard",
+    "window.has_clipboard_text",
+    "window.capture_mouse",
+    "window.cursor",
+    "window.cursor_visible",
+    "asset.presentation.spray_width",
+    "asset.presentation.spray_height",
+    "asset.presentation.parallax_x",
+    "asset.presentation.parallax_y",
+    "asset.presentation.flash_hold",
+    "texture.binding.spray",
+    "texture.binding.robe",
+    "texture.binding.sky",
+    "texture.binding.flash",
 };
 
 static int complete(lua_State *L) {
@@ -279,8 +318,8 @@ static int complete(lua_State *L) {
     size_t length = end - start;
     const char *names[256];
     size_t count = 0;
-    for (size_t i = 0; i < G_N_ELEMENTS(live_fields); ++i) {
-        const char *field = live_fields[i];
+    for (size_t i = 0; i < G_N_ELEMENTS(implicit_fields); ++i) {
+        const char *field = implicit_fields[i];
         const char *name = strrchr(field, '.') + 1;
         if (name - field == start - path && !strncmp(field, path, end - path))
             names[count++] = name;

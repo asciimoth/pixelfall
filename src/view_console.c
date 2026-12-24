@@ -345,7 +345,7 @@ static bool editor(ViewConsole *p, Console *c, ViewText *cache, SDL_Renderer *r,
         !view_text_draw(cache, r, p->input, LEFT, p->input_y, WHITE))
         return false;
     if (!*e->text && !*p->composition) {
-        const char *text = c->count ? "Enter Lua code" : "Try game.name or game.lobby.tick";
+        const char *text = c->count ? "Enter Lua code" : "Try game.name or net.lobby.tick";
         PangoLayout *hint = layout(&p->hint, text, -1, 9);
         if (!view_text_draw(cache, r, hint, LEFT + 4, p->input_y, MUTED))
             return false;

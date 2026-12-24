@@ -65,38 +65,39 @@ static void presentation_only(void) {
     assert(game_load("tests/assets", GAME_HOST, &bare));
     assert(game_load("tests/assets", GAME_HOST, &window));
     assert(bare.render_world && !bare.frame_details && !bare.refresh_on_draw);
-    run(&window, "assert(game.margin_top == 0 and game.margin_bottom == 0)\n"
-                 "game.margin_top = 1024; game.margin_bottom = 2^30-1-384-1024\n"
-                 "assert(not pcall(function() game.margin_bottom = game.margin_bottom + 1 end))\n"
-                 "assert(not pcall(function() game.margin_top = 1025 end))");
+    run(&window,
+        "assert(window.margin_top == 0 and window.margin_bottom == 0)\n"
+        "window.margin_top = 1024; window.margin_bottom = 2^30-1-384-1024\n"
+        "assert(not pcall(function() window.margin_bottom = window.margin_bottom + 1 end))\n"
+        "assert(not pcall(function() window.margin_top = 1025 end))");
     assert(window.top == 1024 && window.top + window.bottom == INT32_MAX / 2 - VIEW_H);
-    run(&window, "game.margin_top = nil; assert(game.margin_top == 0)\n"
-                 "game.margin_top = 20; game.margin_bottom = 28\n"
+    run(&window, "window.margin_top = nil; assert(window.margin_top == 0)\n"
+                 "window.margin_top = 20; window.margin_bottom = 28\n"
                  "for _, k in ipairs{'render_world','frame_details','refresh_on_draw'} do\n"
-                 "  assert(not pcall(function() game[k] = 1 end))\n"
-                 "  game[k] = true; game[k] = nil\n"
+                 "  assert(not pcall(function() window[k] = 1 end))\n"
+                 "  window[k] = true; window[k] = nil\n"
                  "end");
     assert(window.render_world && !window.frame_details && !window.refresh_on_draw);
-    run(&window, "game.render_world = false\n"
-                 "game.frame_details = true\n"
-                 "game.refresh_on_draw = true\n"
-                 "function game.on_event() return true end\n"
-                 "function game.on_sample() return {} end\n"
-                 "game.camera.x, game.camera.y = 0, 0\n"
-                 "function game.on_characters() end\n"
-                 "function game.on_preview() end\n"
-                 "function game.on_draw() end");
+    run(&window, "window.render_world = false\n"
+                 "window.frame_details = true\n"
+                 "window.refresh_on_draw = true\n"
+                 "function window.on_event() return true end\n"
+                 "function window.on_sample() return {} end\n"
+                 "window.camera.x, window.camera.y = 0, 0\n"
+                 "function window.on_characters() end\n"
+                 "function window.on_preview() end\n"
+                 "function window.on_draw() end");
     assert(game_start_world(&bare, 1) && game_start_world(&window, 1));
     assert(!window.render_world && window.frame_details && window.refresh_on_draw);
     run(&window, "for _, k in ipairs{'render_world','frame_details','refresh_on_draw'} do\n"
-                 "  assert(not pcall(function() game[k] = nil end))\n"
+                 "  assert(not pcall(function() window[k] = nil end))\n"
                  "end");
-    run(&window, "assert(game.frame_metrics == false)\n"
-                 "game.frame_metrics = true\n"
-                 "assert(not pcall(function() game.frame_metrics = 1 end))\n"
-                 "assert(game.frame_metrics and not game.debug_render)");
+    run(&window, "assert(window.frame_metrics == false)\n"
+                 "window.frame_metrics = true\n"
+                 "assert(not pcall(function() window.frame_metrics = 1 end))\n"
+                 "assert(window.frame_metrics and not window.debug_render)");
     assert(window.frame_metrics && !bare.frame_metrics);
-    run(&window, "game.frame_metrics = nil; assert(game.frame_metrics == false)");
+    run(&window, "window.frame_metrics = nil; assert(window.frame_metrics == false)");
     assert(!window.frame_metrics && window.frame_details);
     assert(texture_rules(bare.textures) == texture_rules(window.textures));
     Session *s = calloc(1, sizeof *s);
@@ -114,17 +115,17 @@ static void camera(GameRole role) {
     if (role == GAME_HOST)
         assert(game_start_world(&game, 1));
     assert(!game.camera.mode);
-    run(&game, "local camera = game.camera\n"
+    run(&game, "local camera = window.camera\n"
                "assert(camera.follow == nil and camera.x == nil and camera.y == nil)\n"
                "calls = 0\n"
-               "function game.on_characters(slot, spawned)\n"
+               "function window.on_characters(slot, spawned)\n"
                "  calls = calls + 1\n"
-               "  if slot == -1 and spawned[5] then game.camera.follow = 4 end\n"
+               "  if slot == -1 and spawned[5] then window.camera.follow = 4 end\n"
                "end");
     assert(game_local_characters(&game, -1, 16) && game.camera.mode == 5);
     for (int i = 0; i < 100; ++i)
         assert(game_local_characters(&game, -1, 16));
-    run(&game, "local camera = game.camera\n"
+    run(&game, "local camera = window.camera\n"
                "assert(calls == 1 and camera.follow == 4 and camera.x == nil)\n"
                "camera.x = -2147483648\n"
                "assert(camera.follow == nil and camera.y == 0)\n"
@@ -138,7 +139,7 @@ static void camera(GameRole role) {
                "end\n"
                "assert(not pcall(function() camera['x\\0extra'] = 42 end))\n"
                "assert(not pcall(function() camera[{}] = 42 end))\n"
-               "assert(not pcall(function() game.camera = {} end))\n"
+               "assert(not pcall(function() window.camera = {} end))\n"
                "assert(camera.x == -2147483648 and camera.y == 2147483647)");
     for (int i = 0; i < 100; ++i)
         assert(game_local_characters(&game, -1, 16));
@@ -146,11 +147,11 @@ static void camera(GameRole role) {
            game.camera.center.y == INT32_MAX);
     assert(game_local_characters(&game, 2, 16));
     assert(game_local_characters(&game, 2, 0));
-    run(&game, "assert(calls == 3) game.on_characters = nil game.camera.follow = 0");
+    run(&game, "assert(calls == 3) window.on_characters = nil window.camera.follow = 0");
     assert(game_local_characters(&game, -1, 16) && game.camera.mode == 1);
-    run(&game, "assert(game.camera.follow == 0 and game.camera.y == nil)\n"
-               "game.camera.follow = nil\n"
-               "assert(game.camera.follow == nil and game.camera.x == nil)");
+    run(&game, "assert(window.camera.follow == 0 and window.camera.y == nil)\n"
+               "window.camera.follow = nil\n"
+               "assert(window.camera.follow == nil and window.camera.x == nil)");
     assert(!game.camera.mode);
     game_close(&game);
 }
@@ -159,9 +160,9 @@ static void controller(GameRole role) {
     Game game = {0};
     assert(game_load("tests/assets", role, &game));
     if (role == GAME_HOST) {
-        run(&game, "assert(not pcall(function() game.margin_bottom = -1 end))\n"
-                   "game.margin_top = 12; game.margin_bottom = 4\n"
-                   "game.bind_placement(254, game.prop{width=3, height=2})");
+        run(&game, "assert(not pcall(function() window.margin_bottom = -1 end))\n"
+                   "window.margin_top = 12; window.margin_bottom = 4\n"
+                   "asset.bind_placement(254, asset.prop{width=3, height=2})");
         assert(game_start_world(&game, 1));
         assert(game.top == 12 && game.bottom == 4);
     }
@@ -181,26 +182,26 @@ static void controller(GameRole role) {
     bool quit = false;
     assert(game_local_event(&local, &event, &quit) && !quit);
     assert(game_local_sample(&local, 1, 0, false, true, &held) && !held.radius);
-    run(&game, "assert(not pcall(function() game.margin_top = 0 end))\n"
-               "assert(not pcall(game.press, {}))\n"
-               "function game.on_event(e)\n"
+    run(&game, "assert(not pcall(function() window.margin_top = 0 end))\n"
+               "assert(not pcall(window.press, {}))\n"
+               "function window.on_event(e)\n"
                "  assert(e.key=='Escape' and e.left==-440 and e.world_top==-240)\n"
                "  assert(e.repeated == false and e.button == nil and e.dx == nil)\n"
-               "  assert(not pcall(function() game.input[1] = {} end))\n"
-               "  if not e.editable then assert(not pcall(game.press,{op='kick'})) return end\n"
-               "  assert(not pcall(game.press,{op='place',prop=253}))\n"
-               "  assert(not pcall(game.press,{op='place',prop=254,background=true}))\n"
-               "  assert(not pcall(game.press,{op='fill',material='air'}))\n"
-               "  assert(not pcall(game.press,{op='fill',material='oil\\0'}))\n"
-               "  assert(not pcall(game.press,{op='jump\\0extra'}))\n"
-               "  assert(not pcall(game.press,{op='place',prop=254,material='sand'}))\n"
-               "  assert(not pcall(game.press,setmetatable({op='kick'},{})))\n"
-               "  assert(not pcall(game.press,{op='idle'}))\n"
-               "  assert(not pcall(game.press,{op='cut',tap=false}))\n"
-               "  game.press{op='place',prop=254,x=e.left+math.floor(e.x),y=19}\n"
-               "  assert(not pcall(game.press,{op='kick'}))\n"
+               "  assert(not pcall(function() world.input[1] = {} end))\n"
+               "  if not e.editable then assert(not pcall(window.press,{op='kick'})) return end\n"
+               "  assert(not pcall(window.press,{op='place',prop=253}))\n"
+               "  assert(not pcall(window.press,{op='place',prop=254,background=true}))\n"
+               "  assert(not pcall(window.press,{op='fill',material='air'}))\n"
+               "  assert(not pcall(window.press,{op='fill',material='oil\\0'}))\n"
+               "  assert(not pcall(window.press,{op='jump\\0extra'}))\n"
+               "  assert(not pcall(window.press,{op='place',prop=254,material='sand'}))\n"
+               "  assert(not pcall(window.press,setmetatable({op='kick'},{})))\n"
+               "  assert(not pcall(window.press,{op='idle'}))\n"
+               "  assert(not pcall(window.press,{op='cut',tap=false}))\n"
+               "  window.press{op='place',prop=254,x=e.left+math.floor(e.x),y=19}\n"
+               "  assert(not pcall(window.press,{op='kick'}))\n"
                "end\n"
-               "function game.on_sample(s)\n"
+               "function window.on_sample(s)\n"
                "  assert(s.slot==1 and s.step==11 and s.pending==1)\n"
                "  return {x=-22,y=42,hide_cursor=true,right=true,op='fill',material='water'}\n"
                "end");
@@ -211,15 +212,15 @@ static void controller(GameRole role) {
     assert(game_local_sample(&local, 11, -640, false, true, &held));
     assert(held.op == POUR_WATER && !held.action && held.x == -22 && held.y == 42);
     assert(held.controls == (WALK_RIGHT | HIDE_CURSOR));
-    run(&game, "game.on_sample=function() return {op='kick'} end");
+    run(&game, "window.on_sample=function() return {op='kick'} end");
     assert(!game_local_sample(&local, 1, 0, false, true, &held));
     assert(!game.local && !held.radius && !lua_gettop(game.lua));
-    run(&game, "assert(not pcall(game.press, {op='kick'}))\n"
-               "game.on_event=function(e) return e.key=='Z' end");
+    run(&game, "assert(not pcall(window.press, {op='kick'}))\n"
+               "window.on_event=function(e) return e.key=='Z' end");
     event.key = "Z";
     assert(game_local_event(&local, &event, &quit) && quit);
     local.press = role == GAME_HOST ? record : NULL;
-    run(&game, "game.on_event = function() assert(not pcall(game.send_host,'k','')) end");
+    run(&game, "window.on_event = function() assert(not pcall(net.send_host,'k','')) end");
     assert(game_local_event(&local, &event, &quit));
     game_close(&game);
 }
@@ -240,15 +241,15 @@ static void requests(void) {
     GameEvent event = {.kind = "key_down", .key = "Space"};
     bool quit = false;
     Input held;
-    run(&game, "assert(not pcall(game.send_host, 'outside', ''))\n"
-               "function game.on_event(e)\n"
-               "  assert(game.topic.test == 17)\n"
-               "  assert(not pcall(function() game.topic.test = 18 end))\n"
-               "  assert(not pcall(game.send_host, '', ''))\n"
-               "  assert(not pcall(game.send_host, 'k', string.rep('x', 8186)))\n"
-               "  game.send_host('k', e.key)\n"
+    run(&game, "assert(not pcall(net.send_host, 'outside', ''))\n"
+               "function window.on_event(e)\n"
+               "  assert(net.topic.test == 17)\n"
+               "  assert(not pcall(function() net.topic.test = 18 end))\n"
+               "  assert(not pcall(net.send_host, '', ''))\n"
+               "  assert(not pcall(net.send_host, 'k', string.rep('x', 8186)))\n"
+               "  net.send_host('k', e.key)\n"
                "end\n"
-               "function game.on_sample() game.send_host('s', 'a\\0b') end");
+               "function window.on_sample() net.send_host('s', 'a\\0b') end");
     assert(game_local_event(&local, &event, &quit));
     assert(game_local_sample(&local, 1, 0, false, true, &held) && !held.radius);
     assert(!local.pending && !quit);
@@ -260,16 +261,16 @@ static void requests(void) {
     assert(!memcmp(update.reply.data, expected, sizeof expected));
 
     // Each empty string and its one-byte topic occupy five bytes.
-    run(&game, "function game.on_event()\n"
-               "  for i=1,1638 do game.send_host('k','') end\n"
-               "  assert(not pcall(game.send_host,'k',''))\n"
+    run(&game, "function window.on_event()\n"
+               "  for i=1,1638 do net.send_host('k','') end\n"
+               "  assert(not pcall(net.send_host,'k',''))\n"
                "end");
     assert(game_local_event(&local, &event, &quit));
     assert(game_play_view(&game, view, 1, 3, &update) && update.reply.count == MESSAGE_BYTES / 5);
-    run(&game, "function game.on_event()\n"
-               "  game.send_host('k', string.rep('a', 4093))\n"
-               "  assert(not pcall(game.send_host, 'k', string.rep('b', 4086)))\n"
-               "  game.send_host('k', string.rep('b', 4085))\n"
+    run(&game, "function window.on_event()\n"
+               "  net.send_host('k', string.rep('a', 4093))\n"
+               "  assert(not pcall(net.send_host, 'k', string.rep('b', 4086)))\n"
+               "  net.send_host('k', string.rep('b', 4085))\n"
                "end");
     assert(game_local_event(&local, &event, &quit));
     assert(game_play_view(&game, view, 1, 3, &update) && update.reply.size == MESSAGE_BYTES);
@@ -329,13 +330,13 @@ static void topic_reader(void) {
     GameLocal local = {.game = &game};
     GameEvent event = {.kind = "refresh"};
     bool quit = false;
-    run(&game, "assert(not pcall(game.topic_reader, ''))\n"
-               "assert(not pcall(game.topic_reader, 't', 'extra'))\n"
-               "local read = game.topic_reader('scores')\n"
-               "local another = game.topic_reader('scores')\n"
+    run(&game, "assert(not pcall(net.topic_reader, ''))\n"
+               "assert(not pcall(net.topic_reader, 't', 'extra'))\n"
+               "local read = net.topic_reader('scores')\n"
+               "local another = net.topic_reader('scores')\n"
                "assert(not pcall(read))\n"
                "local step, previous = 0\n"
-               "function game.on_event()\n"
+               "function window.on_event()\n"
                "  step = step + 1\n"
                "  assert(not pcall(read, 1))\n"
                "  local value, changed = read()\n"
@@ -344,7 +345,7 @@ static void topic_reader(void) {
                "  elseif step == 2 then\n"
                "    assert(value[1] == 42)\n"
                "    value[1] = 99\n"
-               "    assert(another()[1] == 42 and game.topic.scores[1] == 42)\n"
+               "    assert(another()[1] == 42 and net.topic.scores[1] == 42)\n"
                "  elseif step == 3 then assert(value == previous and value[1] == 99)\n"
                "  else assert(value[1] == 43 and value ~= previous) end\n"
                "  previous = value\n"
@@ -463,14 +464,14 @@ static int check_styles(lua_State *L) {
 static void text_events(GameRole role) {
     Game game = {0};
     assert(game_load("tests/assets", role, &game));
-    run(&game, "assert(game.valid_utf8('café') and game.valid_utf8(''))\n"
-               "assert(not game.valid_utf8('x\\0y') and not game.valid_utf8('\\255'))\n"
-               "assert(not pcall(game.valid_utf8, 5))\n"
-               "assert(not pcall(game.layout, 'setup'))\n"
-               "assert(not pcall(function() game.text_input = 1 end))\n"
-               "assert(not pcall(function() game.ime_ui = 'unknown' end))");
+    run(&game, "assert(text.valid_utf8('café') and text.valid_utf8(''))\n"
+               "assert(not text.valid_utf8('x\\0y') and not text.valid_utf8('\\255'))\n"
+               "assert(not pcall(text.valid_utf8, 5))\n"
+               "assert(not pcall(text.layout, 'setup'))\n"
+               "assert(not pcall(function() window.text_input = 1 end))\n"
+               "assert(not pcall(function() window.ime_ui = 'unknown' end))");
     if (role == GAME_HOST) {
-        run(&game, "game.ime_ui = 'all'");
+        run(&game, "window.ime_ui = 'all'");
         assert(game.draw_composition && game.draw_candidates);
         assert(game_start_world(&game, 1));
     }
@@ -478,37 +479,37 @@ static void text_events(GameRole role) {
     game.set_text_input = toggle_text;
     lua_pushcfunction(game.lua, check_styles);
     lua_setglobal(game.lua, "check_styles");
-    run(&game, "function game.on_window() game.text_input = true end");
+    run(&game, "function window.on_open() window.text_input = true end");
     assert(game_bind_window(&game, NULL, &enabled) && enabled);
-    run(&game, "assert(not pcall(function() game.text_input = false end))\n"
-               "function game.on_event(e)\n"
-               "  assert(not pcall(function() game.ime_ui = 'native' end))\n"
+    run(&game, "assert(not pcall(function() window.text_input = false end))\n"
+               "function window.on_event(e)\n"
+               "  assert(not pcall(function() window.ime_ui = 'native' end))\n"
                "  assert(e.focused and e.time_ms == 55 and e.caps_lock and not e.num_lock)\n"
                "  assert(e.kind == 'text_editing' and e.text == 'éö')\n"
                "  assert(e.repeated == nil and e.button == nil and e.dy == nil)\n"
                "  assert(e.start == 1 and e.length == 1)\n"
-               "  assert(not pcall(function() game.text_input = false end))\n"
-               "  assert(game.text_input)\n"
+               "  assert(not pcall(function() window.text_input = false end))\n"
+               "  assert(window.text_input)\n"
                "  local s = 'áé b'\n"
-               "  local layout = game.layout(s, 14)\n"
+               "  local layout = text.layout(s, 14)\n"
                "  assert(layout:move(0, 'next') == 3)\n"
                "  assert(layout:move(3, 'previous') == 0)\n"
                "  assert(layout:move(0, 'word_end') == 5)\n"
                "  assert(layout:move(#s, 'word_start') == 6)\n"
                "  assert(not pcall(layout.caret, layout, 4))\n"
                "  assert(not pcall(layout.selection, layout, 3, 0))\n"
-               "  assert(not pcall(game.layout, 'a\\0b'))\n"
+               "  assert(not pcall(text.layout, 'a\\0b'))\n"
                "  local long = string.rep('é', 3000)\n"
                "  local styles = {}\n"
                "  for i=1,256 do styles[i]={style='bold',first=2*i-2,last=2*i} end\n"
-               "  local large = game.layout(long, 128, 40000, nil, styles)\n"
+               "  local large = text.layout(long, 128, 40000, nil, styles)\n"
                "  assert(large:move(#long, 'previous') == #long-2)\n"
                "  assert(#large:selection(0, #long) > 1)\n"
-               "  assert(not pcall(game.layout, 'x', 2097152))\n"
-               "  assert(not pcall(game.layout, 'x', 12, 2097152))\n"
-               "  assert(not pcall(game.layout, '', 0))\n"
-               "  assert(not pcall(game.layout, 'x', 12, -1))\n"
-               "  local function styled(spans) return game.layout('é猫',14,nil,nil,spans) end\n"
+               "  assert(not pcall(text.layout, 'x', 2097152))\n"
+               "  assert(not pcall(text.layout, 'x', 12, 2097152))\n"
+               "  assert(not pcall(text.layout, '', 0))\n"
+               "  assert(not pcall(text.layout, 'x', 12, -1))\n"
+               "  local function styled(spans) return text.layout('é猫',14,nil,nil,spans) end\n"
                "  check_styles(styled{{style='bold'}, {style='italic'},\n"
                "    {style='underline',last=2}, {style='strike',first=2}})\n"
                "  assert(not pcall(styled, {{style='color'}}))\n"
@@ -525,10 +526,10 @@ static void text_events(GameRole role) {
                "  spans[1].width = 0\n"
                "  assert(layout:selection(0, 3)[1].width == x)\n"
                "  assert(#layout:selection(3, 3) == 0 and layout:selection(0, 3)[1].width == x)\n"
-               "  local wrapped = game.layout('hello world', 14, 12, 'sans')\n"
+               "  local wrapped = text.layout('hello world', 14, 12, 'sans')\n"
                "  local _, height = wrapped:size()\n"
                "  assert(height > h and #wrapped:selection(0, 11) > 1)\n"
-               "  local mixed = game.layout('Hi שלום')\n"
+               "  local mixed = text.layout('Hi שלום')\n"
                "  assert(#mixed:selection(0, 5) >= 2)\n"
                "  saved = layout\n"
                "end");
@@ -544,10 +545,10 @@ static void text_events(GameRole role) {
     assert(game_local_event(&local, &e, &quit) && enabled && game.text_input);
     game.set_text_input = toggle_text;
     run(&game, "assert(not pcall(saved.size, saved))\n"
-               "function game.on_event(e)\n"
+               "function window.on_event(e)\n"
                "  assert(e.kind == 'text_candidates' and e.horizontal)\n"
                "  assert(e.selected == 2 and e.candidates[2] == '好')\n"
-               "  game.text_input = nil\n"
+               "  window.text_input = nil\n"
                "end");
     const char *choices[] = {"号", "好"};
     e = (GameEvent){.kind = "text_candidates",
@@ -557,7 +558,7 @@ static void text_events(GameRole role) {
                     .horizontal = true};
     assert(game_local_event(&local, &e, &quit) && !enabled && !game.text_input);
     assert(!quit && !game.window_callback);
-    run(&game, "function game.on_event(e)\n"
+    run(&game, "function window.on_event(e)\n"
                "  assert(e.focused and e.x == 4 and e.key == nil and e.text == nil)\n"
                "  if e.kind == 'motion' then\n"
                "    assert(e.dx == 0 and e.dy == 2 and e.button == nil)\n"
@@ -567,12 +568,12 @@ static void text_events(GameRole role) {
                "end");
     e = (GameEvent){.kind = "motion", .focused = true, .x = 4, .dy = 2, .button = 1, .clicks = 2};
     assert(game_local_event(&local, &e, &quit));
-    run(&game, "assert(not pcall(function() game.on_motion = 5 end))\n"
-               "local original = game.on_event\n"
-               "game.on_event = function() error('duplicate motion') end\n"
-               "function game.on_motion(x, y, dx, dy)\n"
+    run(&game, "assert(not pcall(function() window.on_motion = 5 end))\n"
+               "local original = window.on_event\n"
+               "window.on_event = function() error('duplicate motion') end\n"
+               "function window.on_motion(x, y, dx, dy)\n"
                "  assert(x == 4 and y == -1.5 and dx == 0.25 and dy == 2)\n"
-               "  game.on_motion = nil; game.on_event = original\n"
+               "  window.on_motion = nil; window.on_event = original\n"
                "end");
     e.y = -1.5f;
     e.dx = 0.25f;
@@ -593,11 +594,10 @@ static void field(void) {
     bool quit = false, enabled = false;
     game.set_text_input = toggle_text;
     assert(game_bind_window(&game, NULL, &enabled));
-    run(&game, "game.on_event = dofile('tests/chat.lua')");
+    run(&game, "window.on_event = dofile('tests/chat.lua')");
     assert(game_local_event(&local, &(GameEvent){.kind = "refresh"}, &quit));
     run(&game, "local Field = package.loaded.field\n"
-               "local window = game.window\n"
-               "function game.on_event()\n"
+               "function window.on_event()\n"
                "  local box = Field.new(12, 'Name')\n"
                "  box:focus(true)\n"
                "  box:bounds(0, 0, 240, 32)\n"
@@ -636,18 +636,18 @@ static void field(void) {
                "  box:event{kind='motion', x=230, y=8, clicks=0}\n"
                "  assert(box.anchor == 0 and box.caret == #box.text)\n"
                "  box:event{kind='blur'} assert(not box.dragging)\n"
+               // Remove the mock so the next cut encounters an unavailable clipboard.
                "  key('A',true) window.clipboard = nil\n"
-               "  setmetatable(window, {__newindex=function() error('busy') end})\n"
                "  key('X',true) assert(box.text == 'hi 世界ö')\n"
                "  local second = Field.new(32, 'Other')\n"
                "  second:bounds(0, 40, 240, 32)\n"
                "  local click = {kind='button_down', button=1, clicks=1, x=8, y=48}\n"
                "  second:event(click) box:event(click)\n"
-               "  assert(second.focused and not box.focused and game.text_input)\n"
+               "  assert(second.focused and not box.focused and window.text_input)\n"
                "  click.y = 8\n"
                "  second:event(click) box:event(click)\n"
-               "  assert(box.focused and not second.focused and game.text_input)\n"
-               "  box:focus(false) assert(not game.text_input)\n"
+               "  assert(box.focused and not second.focused and window.text_input)\n"
+               "  box:focus(false) assert(not window.text_input)\n"
                "end");
     assert(game_local_event(&local, &(GameEvent){.kind = "refresh"}, &quit));
     game_close(&game);
@@ -662,12 +662,12 @@ static void host_requests(void) {
         assert(game_load("tests/assets", GAME_HOST, &game));
         // Three bytes each for event and string headers, one for the topic.
         run(&game, "local text = string.rep('x', 65535 - 7)\n"
-                   "function game.on_event()\n"
-                   "  assert(not pcall(game.send_host, 'k', text .. 'x'))\n"
-                   "  game.send_host('k', text)\n"
-                   "  assert(not pcall(game.send_host, 'k', false))\n"
+                   "function window.on_event()\n"
+                   "  assert(not pcall(net.send_host, 'k', text .. 'x'))\n"
+                   "  net.send_host('k', text)\n"
+                   "  assert(not pcall(net.send_host, 'k', false))\n"
                    "end\n"
-                   "function game.on_client_message(slot, topic, value)\n"
+                   "function net.on_client_message(slot, topic, value)\n"
                    "  assert(slot == 0 and topic == 'k' and value == text)\n"
                    "  game.state = value\n"
                    "end");
@@ -756,9 +756,9 @@ static void chat(void) {
             assert(session_load(s, file, &quit) && quit);
         }
         run(&game, "local function noop() end\n"
-                   "rawset(game.window, 'cursor', 'default')\n"
-                   "function game.on_event()\n"
-                   "  local h = game.topic['chat.history']\n"
+                   "rawset(window, 'cursor', 'default')\n"
+                   "function window.on_event()\n"
+                   "  local h = net.topic['chat.history']\n"
                    "  assert(#h == 6 and h[1].notice and h[1].text == 'Peer 1 joined')\n"
                    "  assert(h[2].slot == 0 and h[2].text == '**Hello!**')\n"
                    "  assert(h[3].slot == 1 and h[3].text == 'é')\n"
@@ -770,7 +770,7 @@ static void chat(void) {
                    "              text=function(_, y, text)\n"
                    "    if y > 43 and text:match('^Peer 1') then labels[#labels+1] = text end\n"
                    "  end}\n"
-                   "  game.on_draw({width=640, height=384, slot=1, x=0, y=0}, ui)\n"
+                   "  window.on_draw({width=640, height=384, slot=1, x=0, y=0}, ui)\n"
                    "  assert(table.concat(labels, '/') == 'Peer 1/Peer 1 (you)')\n"
                    "end");
         assert(game_local_event(&local, &e, &quit));
@@ -794,7 +794,7 @@ static void demo_labels(const char *path) {
         "    assert(x >= (ends[y] or 0) and x + #s*8 <= w, s)\n"
         "    ends[y] = x + #s*8\n"
         "  end}\n"
-        "  game.on_draw({width=w, height=384, top=22, bottom=20, y=-1, slot=0,\n"
+        "  window.on_draw({width=w, height=384, top=22, bottom=20, y=-1, slot=0,\n"
         "    mode='HOST', tick=1, players={{world_x=-2147483648, world_y=-2147483648}}}, ui)\n"
         "  assert(next(ends))\n"
         "end");
@@ -839,18 +839,18 @@ static void grove_controls(void) {
 static void cut(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
-    run(&game, "local p=game.prop{width=5,height=5}\n"
+    run(&game, "local p=asset.prop{width=5,height=5}\n"
                "function game.on_tick(tick)\n"
                "  if tick=='1' then\n"
-               "    game.spawn(p, 150, 400)\n"
-               "    game.spawn_material('wood',-2147483647,400,2147483647)\n"
-               "    game.spawn_material('rock',100,400,34)\n"
+               "    world.spawn(p, 150, 400)\n"
+               "    world.spawn_material('wood',-2147483647,400,2147483647)\n"
+               "    world.spawn_material('rock',100,400,34)\n"
                "  elseif tick=='2' then\n"
-               "    assert(not pcall(game.cut,0,0,2^31))\n"
-               "    game.cut(-2147483648,2147483647,2147483647)\n"
-               "    game.cut(-2147483647,400,2147483647)\n"
-               "    game.cut(100,400,33)\n"
-               "    game.cut(170,400,23)\n"
+               "    assert(not pcall(world.cut,0,0,2^31))\n"
+               "    world.cut(-2147483648,2147483647,2147483647)\n"
+               "    world.cut(-2147483647,400,2147483647)\n"
+               "    world.cut(100,400,33)\n"
+               "    world.cut(170,400,23)\n"
                "  end\n"
                "end");
     assert(game_start_world(&game, 1));

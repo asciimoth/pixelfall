@@ -154,7 +154,7 @@ static void client(void) {
     assert(game_play_view(&game, v, 2, 5, &update));
     assert(game_play_stop(&game) && count == 2);
     check(&game, "assert(history()=='start,+0,+1,+2,77,-1,80,stop',history()); assert(not "
-                 "pcall(game.chunks))");
+                 "pcall(world.chunks))");
     game_close(&game);
     free(v);
 }
@@ -167,45 +167,45 @@ static void prefetch(bool signed_world) {
         Game game = {0};
         assert(game_load("tests/generator/groups", GAME_HOST, &game));
         check(&game, signed_world ? "signed_world=true" : "signed_world=false");
-        check(&game, "assert(not pcall(game.chunk_request, 0, 0))\n"
+        check(&game, "assert(not pcall(world.chunk_request, 0, 0))\n"
                      "function game.on_start()\n"
-                     " assert(pcall(function() game.input[0]={x=-1} end) == signed_world)\n"
-                     " assert(pcall(function() game.input[0]={y=1152} end) == signed_world)\n"
-                     " game.input[0]={}\n"
-                     " assert(not pcall(game.chunk_request, 2147483648, 0))\n"
-                     " assert(not pcall(game.chunk_request, 0, -0.5))\n"
-                     " assert(game.player_fits(958,63) == nil)\n"
-                     " assert(pcall(game.player_fits,-65,-1) == signed_world)\n"
-                     " assert(pcall(game.place_player,0,-65,-1) == signed_world)\n"
-                     " game.remove_player(0)\n"
-                     " assert(game.chunk_request(0, 0) and not game.chunk(959, 63))\n"
-                     " for i=1,257 do assert(game.chunk_request(959, 63)) end\n"
-                     " assert(game.chunk_request(-65, -1) == signed_world)\n"
-                     " assert(game.chunk_request(2147483647, -2147483648) == signed_world)\n"
+                     " assert(pcall(function() world.input[0]={x=-1} end) == signed_world)\n"
+                     " assert(pcall(function() world.input[0]={y=1152} end) == signed_world)\n"
+                     " world.input[0]={}\n"
+                     " assert(not pcall(world.chunk_request, 2147483648, 0))\n"
+                     " assert(not pcall(world.chunk_request, 0, -0.5))\n"
+                     " assert(world.player_fits(958,63) == nil)\n"
+                     " assert(pcall(world.player_fits,-65,-1) == signed_world)\n"
+                     " assert(pcall(world.place_player,0,-65,-1) == signed_world)\n"
+                     " world.remove_player(0)\n"
+                     " assert(world.chunk_request(0, 0) and not world.chunk(959, 63))\n"
+                     " for i=1,257 do assert(world.chunk_request(959, 63)) end\n"
+                     " assert(world.chunk_request(-65, -1) == signed_world)\n"
+                     " assert(world.chunk_request(2147483647, -2147483648) == signed_world)\n"
                      "end\n"
                      "function game.on_tick(t)\n"
                      " if t=='1' or t=='2' then\n"
-                     "  assert(not game.chunk(960, 64) and not game.chunk(-65, -1))\n"
+                     "  assert(not world.chunk(960, 64) and not world.chunk(-65, -1))\n"
                      "  if t=='2' then\n"
-                     "   for i=1,256 do game.destroy('1') end\n"
-                     "   assert(not pcall(game.chunk_request, 1600, 64))\n"
-                     "   assert(game.chunk_request(-65, -1) == signed_world)\n"
+                     "   for i=1,256 do world.destroy('1') end\n"
+                     "   assert(not pcall(world.chunk_request, 1600, 64))\n"
+                     "   assert(world.chunk_request(-65, -1) == signed_world)\n"
                      "  end\n"
-                     "  assert(game.chunk_request(958, 63))\n"
+                     "  assert(world.chunk_request(958, 63))\n"
                      " elseif t=='3' then\n"
-                     "  assert(game.player_fits(958,63) == false and game.player_fits(958,50))\n"
-                     "  assert(game.cell(959, 63)=='wood' and game.cell(960, 64)=='wood')\n"
-                     "  assert(game.player_fits(960,90)) -- background prop\n"
+                     "  assert(world.player_fits(958,63) == false and world.player_fits(958,50))\n"
+                     "  assert(world.cell(959, 63)=='wood' and world.cell(960, 64)=='wood')\n"
+                     "  assert(world.player_fits(960,90)) -- background prop\n"
                      "  if signed_world then\n"
-                     "   local b,x,y=game.chunk(-65, -1)\n"
+                     "   local b,x,y=world.chunk(-65, -1)\n"
                      "   assert(b:byte(4096)==2 and x==-128 and y==-64)\n"
-                     "   assert(game.cell(-64, 0)=='wood' and game.chunk_request(-64, 0))\n"
-                     "   assert(game.player_fits(-66,-2)==false and game.player_fits(-66,-20))\n"
-                     "   assert(game.player_fits(-64,25)) -- sleeping background prop\n"
-                     "   assert(game.player_fits(2147483642,-2147483648))\n"
-                     "   game.place_player(0,-66,-20)\n"
-                     "   assert(game.cell(2147483647, -2147483648)=='air')\n"
-                     "   local n=0; for _,o in ipairs(game.chunks()) do\n"
+                     "   assert(world.cell(-64, 0)=='wood' and world.chunk_request(-64, 0))\n"
+                     "   assert(world.player_fits(-66,-2)==false and world.player_fits(-66,-20))\n"
+                     "   assert(world.player_fits(-64,25)) -- sleeping background prop\n"
+                     "   assert(world.player_fits(2147483642,-2147483648))\n"
+                     "   world.place_player(0,-66,-20)\n"
+                     "   assert(world.cell(2147483647, -2147483648)=='air')\n"
+                     "   local n=0; for _,o in ipairs(world.chunks()) do\n"
                      "    if o.x==-128 and o.y==-64 then n=n+1 end end; assert(n==1)\n"
                      "  end\n"
                      " end\n"
@@ -259,20 +259,19 @@ static void close_game(Game *game, Session *s) {
 // One extra read exercises the settings cache, cleared on both exit paths.
 static void map_state(void) {
     Game game = {0};
-    const char *init =
-        "local function start()\n"
-        " assert(game.state=='' and game.state=='' and game.topic.count==nil)\n"
-        " game.state='start'; game.topic.count=1\n"
-        "end\n"
-        "local function extend()\n"
-        " assert(game.state=='tick' and game.state=='tick' and game.topic.count==2)\n"
-        " game.state='map'; game.topic.count=3\n"
-        " if fail then error('map rollback') end\n"
-        "end\n"
-        "game.map_generator {\n"
-        " {kind='lua',x=0,y=0,width=64,height=64,generate=start},\n"
-        " {kind='lua',x=960,y=64,width=64,height=64,generate=extend},\n"
-        "}\n";
+    const char *init = "local function start()\n"
+                       " assert(game.state=='' and game.state=='' and net.topic.count==nil)\n"
+                       " game.state='start'; net.topic.count=1\n"
+                       "end\n"
+                       "local function extend()\n"
+                       " assert(game.state=='tick' and game.state=='tick' and net.topic.count==2)\n"
+                       " game.state='map'; net.topic.count=3\n"
+                       " if fail then error('map rollback') end\n"
+                       "end\n"
+                       "world.map_generator {\n"
+                       " {kind='lua',x=0,y=0,width=64,height=64,generate=start},\n"
+                       " {kind='lua',x=960,y=64,width=64,height=64,generate=extend},\n"
+                       "}\n";
     assert(game_load("tests/assets", GAME_HOST, &game));
     check(&game, init);
     Session *s = open_game(&game, false, true);
@@ -288,10 +287,10 @@ static void map_state(void) {
             check(&game, "fail=true");
         check(&game, "function game.on_tick(t)\n"
                      " if t=='1' then\n"
-                     "  assert(game.state=='start' and game.topic.count==1)\n"
-                     "  assert(game.chunk_request(960,64))\n"
-                     " elseif t=='2' then game.state='tick'; game.topic.count=2\n"
-                     " elseif t=='3' then assert(game.state=='map' and game.topic.count==3) end\n"
+                     "  assert(game.state=='start' and net.topic.count==1)\n"
+                     "  assert(world.chunk_request(960,64))\n"
+                     " elseif t=='2' then game.state='tick'; net.topic.count=2\n"
+                     " elseif t=='3' then assert(game.state=='map' and net.topic.count==3) end\n"
                      "end");
         s = open_game(&game, false, true);
         assert(session_seal(s));
@@ -317,12 +316,12 @@ static void sleeping_map_digest(void) {
         assert(game_load("tests/assets", GAME_HOST, &game));
         lua_pushinteger(game.lua, i);
         lua_setglobal(game.lua, "variant");
-        check(&game, "local box=game.prop{width=2,height=2}\n"
-                     "game.map_generator {{kind='lua', x=6400, width=1, generate=function(c)\n"
+        check(&game, "local box=asset.prop{width=2,height=2}\n"
+                     "world.map_generator {{kind='lua', x=6400, width=1, generate=function(c)\n"
                      "  c:fill(variant==1 and 'wood' or 'rock',0,0,1,1)\n"
                      "  if variant==2 then c:spawn(box,20,20) end\n"
                      "end}}\n"
-                     "function game.on_start() assert(game.chunk_request(6400,0)) end");
+                     "function game.on_start() assert(world.chunk_request(6400,0)) end");
         Session *s = open_game(&game, true, true);
         assert(session_seal(s));
         if (i)
@@ -344,11 +343,11 @@ static void map_deadlines(void) {
     for (int i = 0; i < 2; ++i) {
         Game *game = &games[i];
         assert(game_load("tests/assets", GAME_HOST, game));
-        check(game, "game.map_generator {{kind='lua', x=896, y=0, height=1,\n"
+        check(game, "world.map_generator {{kind='lua', x=896, y=0, height=1,\n"
                     "  generate=function(c,x) game.state=game.state..x..',' end}}\n"
                     "function game.on_tick(t)\n"
-                    "  if t=='1' then assert(game.chunk_request(2816,0)) end\n"
-                    "  if t=='2' then assert(game.chunk_request(896,0)) end\n"
+                    "  if t=='1' then assert(world.chunk_request(2816,0)) end\n"
+                    "  if t=='2' then assert(world.chunk_request(896,0)) end\n"
                     "end");
         assert(game_start_world(game, ROOM_SEED));
         rooms[i] = calloc(1, sizeof *rooms[i]);
@@ -380,25 +379,25 @@ static void zone_travel(void) {
         assert(game_load("tests/assets", GAME_HOST, &game));
         check(&game, "local farm, remote\n"
                      "function game.on_start()\n"
-                     " game.place_player(0,300,450)\n"
-                     " farm=game.add_active_zone(200,450,64,40)\n"
-                     " remote=game.add_active_zone(-10001,-10001,2,2)\n"
-                     " game.spawn_material('sand',200,450)\n"
+                     " world.place_player(0,300,450)\n"
+                     " farm=world.add_active_zone(200,450,64,40)\n"
+                     " remote=world.add_active_zone(-10001,-10001,2,2)\n"
+                     " world.spawn_material('sand',200,450)\n"
                      "end\n"
                      "function game.on_tick(t)\n"
-                     " if t=='2' then game.place_player(0,10000,450) end\n"
+                     " if t=='2' then world.place_player(0,10000,450) end\n"
                      " if t=='4' then\n"
-                     "  assert(game.player[0].x==10000 and game.cell(200,453)=='sand')\n"
-                     "  assert(game.cell(-10001,-10001)=='air')\n"
-                     "  game.spawn_material('sand',-10001,-10001)\n"
-                     "  assert(game.remove_active_zone(farm))\n"
+                     "  assert(world.player[0].x==10000 and world.cell(200,453)=='sand')\n"
+                     "  assert(world.cell(-10001,-10001)=='air')\n"
+                     "  world.spawn_material('sand',-10001,-10001)\n"
+                     "  assert(world.remove_active_zone(farm))\n"
                      " elseif t=='5' then\n"
-                     "  assert(game.cell(200,453)=='sand')\n"
-                     "  game.remove_player(0)\n"
+                     "  assert(world.cell(200,453)=='sand')\n"
+                     "  world.remove_player(0)\n"
                      " elseif t=='7' then\n"
-                     "  assert(not game.player[0].x and game.cell(-10001,-9998)=='sand')\n"
-                     "  assert(game.cell(200,453)=='sand')\n"
-                     "  assert(game.remove_active_zone(remote))\n"
+                     "  assert(not world.player[0].x and world.cell(-10001,-9998)=='sand')\n"
+                     "  assert(world.cell(200,453)=='sand')\n"
+                     "  assert(world.remove_active_zone(remote))\n"
                      " end\n"
                      "end");
         Session *s = open_game(&game, true, replay);
@@ -431,13 +430,13 @@ static void visit_zone(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
     check(&game, "function game.on_start()\n"
-                 " game.place_player(0,300,450)\n"
-                 " game.add_active_zone(10000,450,64,64)\n"
+                 " world.place_player(0,300,450)\n"
+                 " world.add_active_zone(10000,450,64,64)\n"
                  "end\n"
                  "function game.on_tick(t)\n"
-                 " if t=='4' then game.spawn_material('rock',10000,450) end\n"
-                 " if t=='5' or t=='8' then game.place_player(1,10040,450) end\n"
-                 " if t=='6' then game.remove_player(1) end\n"
+                 " if t=='4' then world.spawn_material('rock',10000,450) end\n"
+                 " if t=='5' or t=='8' then world.place_player(1,10040,450) end\n"
+                 " if t=='6' then world.remove_player(1) end\n"
                  "end");
     Session *s = open_game(&game, true, false);
     s->members |= 1u << 1;
@@ -460,10 +459,10 @@ static void visit_zone(void) {
 // of zone IDs and remove them before checking the grace countdown.
 static Session *zone_room(Game *game) {
     assert(game_load("tests/assets", GAME_HOST, game));
-    check(game, "assert(not pcall(game.add_active_zone,0,0,1,1))\n"
+    check(game, "assert(not pcall(world.add_active_zone,0,0,1,1))\n"
                 "local a\n"
                 "function game.on_start()\n"
-                " local add,remove=game.add_active_zone,game.remove_active_zone\n"
+                " local add,remove=world.add_active_zone,world.remove_active_zone\n"
                 " assert(not pcall(add,-1,0,1,1) and not pcall(add,3199,0,2,1))\n"
                 " assert(not pcall(add,0,0,0,1) and not pcall(add,0,0,1,1.5))\n"
                 " assert(not pcall(add,0,0,3201,1) and not pcall(add,0,0,1,1153))\n"
@@ -474,16 +473,16 @@ static Session *zone_room(Game *game) {
                 " game.state = tostring(add(64,64,1,1))\n"
                 " for i=3,300 do assert(add(64,64,1,1)==i) end\n"
                 " assert(remove(add(0,0,3200,1152)))\n"
-                " game.spawn_material('sand',70,70)\n"
-                " game.spawn_material('sand',128,70)\n"
+                " world.spawn_material('sand',70,70)\n"
+                " world.spawn_material('sand',128,70)\n"
                 "end\n"
                 "function game.on_tick(t)\n"
-                " local remove=game.remove_active_zone\n"
+                " local remove=world.remove_active_zone\n"
                 " if t=='2' then assert(remove(a) and not remove(a)) end\n"
                 " if t=='124' then\n"
                 "  assert(remove(tonumber(game.state)))\n"
                 "  for i=3,300 do assert(remove(i)) end\n"
-                "  local id=game.add_active_zone(0,0,1,1)\n"
+                "  local id=world.add_active_zone(0,0,1,1)\n"
                 "  assert(id==302 and remove(id))\n"
                 " end\n"
                 "end");
@@ -535,18 +534,18 @@ static void distant_zones(void) {
     assert(game_load("tests/assets", GAME_HOST, &game));
     check(&game, "local low,high=-2147483648,2147483647\n"
                  "function game.on_start()\n"
-                 " assert(not pcall(game.add_active_zone,high,0,2,1))\n"
-                 " assert(not pcall(game.add_active_zone,0,high,1,2))\n"
-                 " assert(not pcall(game.add_active_zone,low,0,4294967297,1))\n"
-                 " assert(game.remove_active_zone(game.add_active_zone(low,0,4294967296,1)))\n"
-                 " game.add_active_zone(low,low,1,1)\n"
-                 " game.add_active_zone(high,high,1,1)\n"
-                 " for i=1,12 do game.add_active_zone(i*5000,0,1,1) end\n"
+                 " assert(not pcall(world.add_active_zone,high,0,2,1))\n"
+                 " assert(not pcall(world.add_active_zone,0,high,1,2))\n"
+                 " assert(not pcall(world.add_active_zone,low,0,4294967297,1))\n"
+                 " assert(world.remove_active_zone(world.add_active_zone(low,0,4294967296,1)))\n"
+                 " world.add_active_zone(low,low,1,1)\n"
+                 " world.add_active_zone(high,high,1,1)\n"
+                 " for i=1,12 do world.add_active_zone(i*5000,0,1,1) end\n"
                  "end\n"
                  "function game.on_tick(t)\n"
                  " if t=='4' then\n"
-                 "  assert(game.cell(low,low)=='air' and game.cell(high,high)=='air')\n"
-                 "  for i=1,12 do assert(game.cell(i*5000,0)=='air') end\n"
+                 "  assert(world.cell(low,low)=='air' and world.cell(high,high)=='air')\n"
+                 "  for i=1,12 do assert(world.cell(i*5000,0)=='air') end\n"
                  " end\n"
                  "end");
     Session *s = open_game(&game, true, false);
@@ -564,22 +563,22 @@ static void large_zone(void) {
     assert(game_load("tests/assets", GAME_HOST, &game));
     check(&game, "local farm\n"
                  "function game.on_start()\n"
-                 " farm=game.add_active_zone(-1,-1,9410,2179)\n"
+                 " farm=world.add_active_zone(-1,-1,9410,2179)\n"
                  "end\n"
                  "function game.on_tick(t)\n"
                  " if t=='4' then\n"
-                 "  assert(#game.chunks()==149*36)\n"
+                 "  assert(#world.chunks()==149*36)\n"
                  "  for x=-1,147 do for y=-1,34 do\n"
-                 "   assert(game.cell(x*64,y*64)=='air')\n"
+                 "   assert(world.cell(x*64,y*64)=='air')\n"
                  "  end end\n"
                  "  for _,x in ipairs({-1,9408}) do for _,y in ipairs({-2,2176}) do\n"
-                 "   game.spawn_material('sand',x,y)\n"
+                 "   world.spawn_material('sand',x,y)\n"
                  "  end end\n"
                  " elseif t=='5' then\n"
                  "  for _,x in ipairs({-1,9408}) do for _,y in ipairs({-1,2177}) do\n"
-                 "   assert(game.cell(x,y)=='sand')\n"
+                 "   assert(world.cell(x,y)=='sand')\n"
                  "  end end\n"
-                 "  assert(game.remove_active_zone(farm))\n"
+                 "  assert(world.remove_active_zone(farm))\n"
                  " end\n"
                  "end");
     Session *s = open_game(&game, true, true);
@@ -593,15 +592,15 @@ static void large_zone(void) {
 static void large_forces(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
-    check(&game, "local block = game.prop{width=6,height=6}\n"
+    check(&game, "local block = asset.prop{width=6,height=6}\n"
                  "function game.on_start()\n"
-                 "  game.add_active_zone(0,384,640,192)\n"
-                 "  game.apply_force(game.spawn(block,200,450), -1000001, 0)\n"
-                 "  game.apply_force(game.spawn(block,400,450), 2^127, -2^127)\n"
+                 "  world.add_active_zone(0,384,640,192)\n"
+                 "  world.apply_force(world.spawn(block,200,450), -1000001, 0)\n"
+                 "  world.apply_force(world.spawn(block,400,450), 2^127, -2^127)\n"
                  "end\n"
                  "function game.on_tick(t)\n"
                  "  if t=='2' then\n"
-                 "    local p = game.props()\n"
+                 "    local p = world.props()\n"
                  "    assert(p[1].vx < 0 and p[2].vx > 0 and p[2].vy < 0)\n"
                  "  end\n"
                  "end");
@@ -615,16 +614,16 @@ static void limits(void) {
     assert(game_load("tests/assets", GAME_HOST, &game));
     check(&game, "local low,high = -2147483648,2147483647\n"
                  "function game.on_tick(t)\n"
-                 "  local p = game.player[0]\n"
+                 "  local p = world.player[0]\n"
                  "  if t=='1' then\n"
-                 "    game.place_player(0,low,low)\n"
+                 "    world.place_player(0,low,low)\n"
                  "  elseif t=='2' then\n"
                  "    assert(p.x==low and p.y==low)\n"
-                 "    game.place_player(0,high-5,high-9)\n"
-                 "    assert(not pcall(game.place_player,0,high-4,high-9))\n"
+                 "    world.place_player(0,high-5,high-9)\n"
+                 "    assert(not pcall(world.place_player,0,high-4,high-9))\n"
                  "  elseif t=='3' then\n"
                  "    assert(p.x==high-5 and p.y==high-9)\n"
-                 "    game.remove_player(0)\n"
+                 "    world.remove_player(0)\n"
                  "  end\n"
                  "end");
     Session *s = open_game(&game, true, false);
@@ -639,12 +638,12 @@ static void limits(void) {
 static void cursor_only(bool signed_world) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
-    check(&game, "local block = game.prop{width=8,height=8}\n"
+    check(&game, "local block = asset.prop{width=8,height=8}\n"
                  "function game.on_tick(t)\n"
-                 "  local p = game.player[0]\n"
+                 "  local p = world.player[0]\n"
                  "  assert(not p.x)\n"
-                 "  if t=='1' then game.spawn(block,150,450)\n"
-                 "  elseif t=='3' then game.remove_player(0)\n"
+                 "  if t=='1' then world.spawn(block,150,450)\n"
+                 "  elseif t=='3' then world.remove_player(0)\n"
                  "  elseif t=='4' then assert(p.input.op=='custom' and p.input.tap)\n"
                  "  elseif t=='5' then assert(p.input.op=='drag') end\n"
                  "end");
@@ -671,16 +670,16 @@ static void pending(void) {
     Game game = {0};
     assert(game_load("tests/generator/assets", GAME_HOST, &game));
     check(&game, "function game.on_start()\n"
-                 "  assert(game.cell(8,20)=='air' and game.player_fits(8,20)==false)\n"
-                 "  assert(game.player_fits(12,20))\n"
-                 "  assert(game.chunk_request(896,0) and game.chunk_request(960,0))\n"
-                 "  game.place_player(0,5000,500)\n"
+                 "  assert(world.cell(8,20)=='air' and world.player_fits(8,20)==false)\n"
+                 "  assert(world.player_fits(12,20))\n"
+                 "  assert(world.chunk_request(896,0) and world.chunk_request(960,0))\n"
+                 "  world.place_player(0,5000,500)\n"
                  "end\n"
                  "function game.on_tick(t)\n"
-                 "  if t=='2' then game.remove_player(0) end\n"
+                 "  if t=='2' then world.remove_player(0) end\n"
                  "  if t=='3' then\n"
-                 "    assert(not game.player[0].x and game.cell(960,16)=='air')\n"
-                 "    assert(game.player_fits(960,16)==false and game.player_fits(961,16))\n"
+                 "    assert(not world.player[0].x and world.cell(960,16)=='air')\n"
+                 "    assert(world.player_fits(960,16)==false and world.player_fits(961,16))\n"
                  "  end\n"
                  "end");
     Session *s = open_game(&game, true, true);
@@ -695,18 +694,19 @@ static void pending(void) {
 static void sleeping(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
-    check(&game, "local block=game.prop{width=6,height=6}; local id; function game.on_tick(t) "
-                 "if t=='1' then id=game.spawn(block,110,400);game.spawn_material('rock',100,400); "
-                 "assert(game.chunk_request(4000,400)) game.place_player(0,317,571) "
-                 "elseif t=='2' then game.place_player(0,3180,500) "
-                 "elseif t=='3' then "
-                 "local p=game.props()[1];assert(p.frozen and not p.ref and p.instance==id); "
-                 "assert(game.player_fits(110,400)==false and game.player_fits(120,400)) "
-                 "assert(game.cell(100,400)=='rock' and game.cell(10,10)=='air'); "
-                 "local found=0; for _,o in ipairs(game.chunks()) do "
-                 "if o.x==64 and o.y==384 then found=found+1 end end;assert(found==1); "
-                 "assert(#game.chunk(10,10)==4096 and game.cell(4000,400)=='air');game.destroy(id) "
-                 "elseif t=='4' then assert(#game.props()==0) end end");
+    check(&game,
+          "local block=asset.prop{width=6,height=6}; local id; function game.on_tick(t) "
+          "if t=='1' then id=world.spawn(block,110,400);world.spawn_material('rock',100,400); "
+          "assert(world.chunk_request(4000,400)) world.place_player(0,317,571) "
+          "elseif t=='2' then world.place_player(0,3180,500) "
+          "elseif t=='3' then "
+          "local p=world.props()[1];assert(p.frozen and not p.ref and p.instance==id); "
+          "assert(world.player_fits(110,400)==false and world.player_fits(120,400)) "
+          "assert(world.cell(100,400)=='rock' and world.cell(10,10)=='air'); "
+          "local found=0; for _,o in ipairs(world.chunks()) do "
+          "if o.x==64 and o.y==384 then found=found+1 end end;assert(found==1); "
+          "assert(#world.chunk(10,10)==4096 and world.cell(4000,400)=='air');world.destroy(id) "
+          "elseif t=='4' then assert(#world.props()==0) end end");
     Session *s = open_game(&game, true, true);
     assert(session_input(s, 0, (Input){.radius = 1}) && session_seal(s));
     assert(session_seal(s) && s->world.origin.x > 128);
@@ -718,27 +718,26 @@ static void sleeping(void) {
 static void split(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
-    check(
-        &game,
-        "game.world_layout = {initial={0,384,3200,256}}\n"
-        "local block=game.prop{width=6,height=6}\n"
-        "function game.on_start() game.place_player(0,297,495);game.place_player(1,2997,495) end\n"
-        "function game.on_tick(t)\n"
-        " if t=='2' then\n"
-        "  assert(game.player[0].x==297 and game.player[1].x==2997)\n"
-        "  game.spawn_material('rock',200,450);game.spawn_material('wood',2900,450)\n"
-        "  game.spawn(block,220,450);game.spawn(block,2920,450)\n"
-        " elseif t=='3' then\n"
-        "  assert(game.cell(200,450)=='rock' and game.cell(2900,450)=='wood')\n"
-        "  local seen={}; for _,o in ipairs(game.chunks()) do\n"
-        "   local k=o.x..','..o.y;assert(not seen[k]);seen[k]=true\n"
-        "  end\n"
-        "  local p=game.props(); assert(#p==2 and p[1].x<300 and p[2].x>2900)\n"
-        "  game.apply_force(p[2].ref,10,0)\n"
-        " elseif t=='4' then\n"
-        "  local p=game.props(); assert(p[1].vx==0 and p[2].vx>0)\n"
-        " end\n"
-        "end");
+    check(&game, "world.layout = {initial={0,384,3200,256}}\n"
+                 "local block=asset.prop{width=6,height=6}\n"
+                 "function game.on_start() "
+                 "world.place_player(0,297,495);world.place_player(1,2997,495) end\n"
+                 "function game.on_tick(t)\n"
+                 " if t=='2' then\n"
+                 "  assert(world.player[0].x==297 and world.player[1].x==2997)\n"
+                 "  world.spawn_material('rock',200,450);world.spawn_material('wood',2900,450)\n"
+                 "  world.spawn(block,220,450);world.spawn(block,2920,450)\n"
+                 " elseif t=='3' then\n"
+                 "  assert(world.cell(200,450)=='rock' and world.cell(2900,450)=='wood')\n"
+                 "  local seen={}; for _,o in ipairs(world.chunks()) do\n"
+                 "   local k=o.x..','..o.y;assert(not seen[k]);seen[k]=true\n"
+                 "  end\n"
+                 "  local p=world.props(); assert(#p==2 and p[1].x<300 and p[2].x>2900)\n"
+                 "  world.apply_force(p[2].ref,10,0)\n"
+                 " elseif t=='4' then\n"
+                 "  local p=world.props(); assert(p[1].vx==0 and p[2].vx>0)\n"
+                 " end\n"
+                 "end");
     Session *s = open_game(&game, true, true);
     assert(session_input(s, 1, (Input){.radius = 1}));
     for (int i = 0; i < 4; ++i) {
@@ -753,18 +752,18 @@ static void split(void) {
 static Session *checkpoint_game(Game *game) {
     assert(game_load("tests/assets", GAME_HOST, game));
     check(game, "function game.on_start()\n"
-                " game.state = tostring(game.after(2,function() end))\n"
-                " game.after(2,function() end)\n"
+                " game.state = tostring(timer.after(2,function() end))\n"
+                " timer.after(2,function() end)\n"
                 "end\n"
-                "function game.on_player_join(slot) assert(game.lobby.tick=='1') end\n"
+                "function game.on_player_join(slot) assert(net.lobby.tick=='1') end\n"
                 "function game.on_tick(t)\n"
                 " if t=='3' then\n"
-                "  assert(game.player[2] and game.lobby.count==2)\n"
-                "  for _,job in ipairs(game.work_slice({0,1,2,3},1)) do\n"
-                "   game.spawn_material('rock',100+job,400)\n"
+                "  assert(world.player[2] and net.lobby.count==2)\n"
+                "  for _,job in ipairs(timer.work_slice({0,1,2,3},1)) do\n"
+                "   world.spawn_material('rock',100+job,400)\n"
                 "  end\n"
-                "  local id=game.after(1,function() game.state = 'fired' end)\n"
-                "  assert(not game.cancel(tonumber(game.state)))\n"
+                "  local id=timer.after(1,function() game.state = 'fired' end)\n"
+                "  assert(not timer.cancel(tonumber(game.state)))\n"
                 "  game.state = tostring(id)\n"
                 " end\n"
                 "end");
@@ -812,14 +811,14 @@ static void zone_rollback(void) {
     assert(game_load("tests/assets", GAME_HOST, &game));
     check(&game, "local farm\n"
                  "function game.on_start()\n"
-                 " farm=game.add_active_zone(0,0,1,1)\n"
-                 " game.damage_sources.players='burn'\n"
-                 " function game.damage_handlers.players() error('burn') end\n"
+                 " farm=world.add_active_zone(0,0,1,1)\n"
+                 " world.damage_sources.players='burn'\n"
+                 " function world.damage_handlers.players() error('burn') end\n"
                  "end\n"
                  "function game.on_tick(t)\n"
                  " if t=='2' then\n"
-                 "  assert(game.remove_active_zone(farm))\n"
-                 "  game.add_active_zone(256,256,1,1)\n"
+                 "  assert(world.remove_active_zone(farm))\n"
+                 "  world.add_active_zone(256,256,1,1)\n"
                  " end\n"
                  "end");
     Session *s = open_game(&game, false, true);
@@ -834,13 +833,13 @@ static void zone_rollback(void) {
 static void timers(void) {
     Game game = {0};
     assert(game_load("tests/assets", GAME_HOST, &game));
-    check(&game, "assert(not pcall(game.after,1,error)); function game.on_start() "
-                 "local farm=game.add_active_zone(0,0,1,1) "
-                 "game.every(5,function(id,tick) game.state = game.state..tick end) "
-                 "game.after(30,function() game.place_player(0,90,110); "
-                 "assert(game.remove_active_zone(farm)); game.add_active_zone(100,100,1,1); "
-                 "game.spawn_material('rock',100,100); "
-                 "assert(game.chunk_request(1600,100)); error('test') end) end");
+    check(&game, "assert(not pcall(timer.after,1,error)); function game.on_start() "
+                 "local farm=world.add_active_zone(0,0,1,1) "
+                 "timer.every(5,function(id,tick) game.state = game.state..tick end) "
+                 "timer.after(30,function() world.place_player(0,90,110); "
+                 "assert(world.remove_active_zone(farm)); world.add_active_zone(100,100,1,1); "
+                 "world.spawn_material('rock',100,100); "
+                 "assert(world.chunk_request(1600,100)); error('test') end) end");
     assert(game_start_world(&game, ROOM_SEED));
     Session *s = calloc(1, sizeof *s);
     assert(s && session_init_assets(s, ROOM_SEED, true, ON_DEMAND, true, game.textures));

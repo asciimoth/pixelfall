@@ -1,5 +1,5 @@
 game.name = "Magic Circles"
-game.render_world = false
+window.render_world = false
 game.seed = 15
 
 local seal = require("seal")
@@ -7,7 +7,7 @@ local floor = math.floor
 local wide = {w=640, h=384, center=178, previews=178, spacing=232}
 local tall = {w=384, h=640, center=232, previews=470, spacing=90}
 local night, gold, paper, muted = 0x06081a, 0xf5be72, 0xffedcc, 0x877399
-local hz, fps = game.lobby.hz, 20
+local hz, fps = net.lobby.hz, 20
 local seed = 0ULL + game.seed
 local title, draw, ink, glow, halo
 local shift, paused, hidden = 0, false, false
@@ -22,11 +22,11 @@ function game.on_world(value)
 end
 
 local function stars(w, h)
-    local c = game.canvas(w, h)
+    local c = canvas.new(w, h)
     c:noise(43, 95, 6)
     c:ramp({night, night, 0x0c0e29, 0x17163b, 0x2b2051}, true)
     for i = 1, 870 do
-        local x, y = game.random_int(42, i, w), game.random_int(42, 900+i, h)
+        local x, y = rng.random_int(42, i, w), rng.random_int(42, 900+i, h)
         if i%41 == 0 and y > 60 and y < h-60 then
             c:line(x-2, y, x+2, y, muted)
             c:line(x, y-3, x, y+3, muted)
@@ -100,7 +100,7 @@ local function background(p)
     if p.seed ~= seed then
         p.seed, p.paused = seed, nil
         local number = string.format("%u", seed)
-        p.plate = p.plate or game.canvas(p.w, p.h)
+        p.plate = p.plate or canvas.new(p.w, p.h)
         local plate = p.plate
         plate:blit(p.sky, 0, 0, nil, "copy")
         corners(p)
@@ -132,8 +132,8 @@ local function select_seed(delta)
     elapsed, shift, frame, cast = 0, 0, nil, nil
 end
 
-function game.on_window()
-    local text = game.canvas(78, 7)
+function window.on_open()
+    local text = canvas.new(78, 7)
     text:text(0, 0, "Magic Circles", paper)
     title = text:resize(156, 14)
     select_seed(0)
@@ -152,7 +152,7 @@ local function activate()
     cast, paused, frame = elapsed, false, nil
 end
 
-function game.on_event(e)
+function window.on_event(e)
     if e.kind == "key_down" and not e.repeated then
         if e.key == "Escape" then return true end
         if e.key == "Left" then select_seed(-1)
@@ -176,7 +176,7 @@ function game.on_event(e)
     end
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
     if previous and f.tick and not paused then
         elapsed = elapsed + math.max(0, f.tick-previous)
     end

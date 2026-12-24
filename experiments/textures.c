@@ -174,10 +174,10 @@ static void flashes(Session *s, const TextureCatalog *textures) {
 static bool churn(Game *game) {
     enum { PAIRS = 100000 };
     const char code[] = "local count = ...\n"
-                        "local pixels = game.random_grid('42', 0, 0, 32, 32, 'gJ\\0\\0')\n"
+                        "local pixels = rng.random_grid('42', 0, 0, 32, 32, 'gJ\\0\\0')\n"
                         "for i=1,count do\n"
-                        "  local image = game.image(pixels,32,32)\n"
-                        "  local prop = game.prop{image=image,mask=image}\n"
+                        "  local image = asset.image(pixels,32,32)\n"
+                        "  local prop = asset.prop{image=image,mask=image}\n"
                         "  image:release() prop:release()\n"
                         "end";
     size_t before = texture_count(game->textures);

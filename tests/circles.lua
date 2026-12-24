@@ -11,11 +11,11 @@ local ui = {
     end,
 }
 local function draw(tick, demo, w, h)
-    game.on_draw({width=w or 640, height=h or 384, tick=tick, demo=demo}, ui)
+    window.on_draw({width=w or 640, height=h or 384, tick=tick, demo=demo}, ui)
     return ink:rgba()
 end
 local function key(name)
-    game.on_event{kind="key_down", key=name}
+    window.on_event{kind="key_down", key=name}
 end
 
 -- Keep only the alpha byte so color changes cannot masquerade as new geometry.
@@ -70,7 +70,7 @@ assert(draw(60) ~= first)
 -- Browse while paused. The left preview in a square window sits below the
 -- top letterbox. Returning to the seed restores the initial pose and colors.
 key("P")
-game.on_event{kind="button_down", button=1, x=88, y=306, width=640, height=640}
+window.on_event{kind="button_down", button=1, x=88, y=306, width=640, height=640}
 local prior = draw(120)
 assert(prior == seal("18446744073709551614")(0, 0):rgba() and prior == draw(180))
 key("C")
@@ -87,9 +87,9 @@ assert(draw(300) == seal("18446744073709551615")(2, 0):rgba())
 
 -- The portrait previews sit below the seal. A click in the letterbox
 -- leaves the animation alone. The right preview wraps the seed to zero.
-game.on_event{kind="button_down", button=1, x=353, y=870, width=480, height=900}
+window.on_event{kind="button_down", button=1, x=353, y=870, width=480, height=900}
 assert(draw(300) == seal("18446744073709551615")(2, 0):rgba())
-game.on_event{kind="button_down", button=1, x=353, y=638, width=480, height=900}
+window.on_event{kind="button_down", button=1, x=353, y=638, width=480, height=900}
 assert(draw(300, false, 480, 900) == zero)
 local panel = backdrop:rgba()
 key("P")

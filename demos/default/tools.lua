@@ -34,7 +34,7 @@ function tools.bind(props)
       local variants = props[t.source]
       for size = 1, t.count do
         local prop = t.count == 1 and variants or variants[size]
-        game.bind_placement(t.first + size - 1, prop, t.background)
+        asset.bind_placement(t.first + size - 1, prop, t.background)
       end
     end
   end

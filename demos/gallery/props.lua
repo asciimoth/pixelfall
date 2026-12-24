@@ -1,5 +1,5 @@
 return function(lifetime)
-  game.texture_binding.robe = game.texture_add("archer", game.texture_rows({
+  texture.binding.robe = texture.add("archer", texture.rows({
     "....CC#..",
     "...CSSC#.",
     "...C#YY#.",
@@ -11,19 +11,19 @@ return function(lifetime)
     "#dd####..",
     "...#..#..",
   }, "."))
-  local shaft = game.image(game.texture_rows({
+  local shaft = asset.image(texture.rows({
     "t......l.",
     "ttbbbbbSS",
     "t......l.",
   }, "."))
-  local arrow = game.prop {
+  local arrow = asset.prop {
     image=shaft, mask=shaft, layer="background", speed=18,
   }
-  game.bind_projectile(arrow)
+  asset.bind_projectile(arrow)
   arrow:release()
   shaft:release()
 
-  local face = game.image(game.texture_rows({
+  local face = asset.image(texture.rows({
     "...###...",
     ".##ooo##.",
     ".#oYYYo#.",
@@ -34,14 +34,14 @@ return function(lifetime)
     ".##ooo##.",
     "...###...",
   }, "."))
-  local target = game.prop {
+  local target = asset.prop {
     image=face, mask=face, material="rock", width=36, height=36,
     fuse=lifetime, radius=20, reach=48, damage_group=1,
   }
   face:release()
 
-  local trim = game.image("YYYYYmmDmDNNNNN", 5, 3)
-  local shelf = game.prop {
+  local trim = asset.image("YYYYYmmDmDNNNNN", 5, 3)
+  local shelf = asset.prop {
     image=trim, material="rock", width=54, height=6, anchor="bottom",
   }
   trim:release()

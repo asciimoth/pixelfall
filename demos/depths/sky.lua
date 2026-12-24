@@ -1,7 +1,7 @@
 -- A continuous, horizontally tiled sunset behind the surface settlement.
 return function(seed)
-    local sky = game.canvas(1440, 480)
-    local function roll(i, n) return game.random_int(seed, i, n) end
+    local sky = canvas.new(1440, 480)
+    local function roll(i, n) return rng.random_int(seed, i, n) end
     sky:circle(411, 150, 36, 0xffe5ac)
     sky:circle(411, 150, 31, 0xfff6b0)
     for i = 1, 42 do
@@ -11,8 +11,8 @@ return function(seed)
     end
 
     for i, color in ipairs({0x655479, 0x3e4266, 0x222e50, 0x11192c}) do
-        local ridge = game.canvas(1440, 1)
-        ridge:noise(game.seed_word(seed, i), 124, 6)
+        local ridge = canvas.new(1440, 1)
+        ridge:noise(rng.seed_word(seed, i), 124, 6)
         for x = 0, 1439 do
             local y = 184 + 27*i - math.floor((ridge:get(x, 0) % 256) * 0.35)
             sky:line(x, y, x, 479, color)
@@ -28,6 +28,6 @@ return function(seed)
 
     for i = 0, 11 do
         local tile = sky:crop(i % 6 * 240, math.floor(i / 6) * 240, 240, 240)
-        game.texture_binding.sky[7+i] = game.image(tile:indexed(), 240, 240, "hills" .. i, true)
+        texture.binding.sky[7+i] = asset.image(tile:indexed(), 240, 240, "hills" .. i, true)
     end
 end

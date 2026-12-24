@@ -1,5 +1,7 @@
 #include "game_helpers.h"
+#include "game_assets.h"
 #include "game_canvas.h"
+#include "game_text.h"
 #include "game_data.h"
 #include "game_image.h"
 #include "seed.h"
@@ -645,38 +647,6 @@ static void open_extras(lua_State *L) {
     lua_pop(L, 2);
 }
 
-static void register_helpers(lua_State *L) {
-    static const luaL_Reg helpers[] = {
-        {"clamp", clamp},
-        {"lerp", lerp},
-        {"trunc", truncate},
-        {"seed_word", word},
-        {"seed_mod", seed_mod},
-        {"seed_xy", xy},
-        {"random", random_draw},
-        {"random_int", random_int},
-        {"random_bytes", random_bytes},
-        {"random_grid", random_grid},
-        {"noise2d", noise2d},
-        {"noise_grid", noise_grid},
-        {"template", text_template},
-        {"bytes_count", bytes_count},
-        {"bytes_map", bytes_map},
-        {"bytes_pack", bytes_pack},
-        {"texture_color", color},
-        {"texture_index", palette_index},
-        {"texture_is_paint", is_paint},
-        {"texture_resize", resize},
-        {"texture_crop", crop},
-        {"texture_rows", texture_rows},
-        {NULL, NULL},
-    };
-    luaL_register(L, NULL, helpers);
-    game_canvas_register(L);
-    game_data_register(L);
-    open_extras(L);
-}
-
 void game_helpers_indexed_value(lua_State *L, Game *game, const char *name,
                                 const luaL_Reg methods[]) {
     // Userdata has no raw fields that could shadow a live value or bypass validation.
@@ -703,22 +673,70 @@ void game_helpers_indexed(lua_State *L, Game *game, const char *name, const luaL
 }
 
 void game_helpers_register(lua_State *L, Game *game) {
-    static const luaL_Reg textures[] = {
-        {"canvas_load", game_canvas_load},
-        {"texture_read", read_texture},
-        {"texture_add", add_texture},
-        {"texture_load", load_texture},
-        {"texture_remove", remove_texture},
-        {"texture_push", push_texture},
-        {"texture_request", request_texture},
-        {"texture_find", find_texture},
-        {"texture_get", get_texture},
-        {"texture_count", count_textures},
-        {"texture_info", texture_info},
-        {"texture_at", at_texture},
+    static const luaL_Reg mathx[] = {
+        {"clamp", clamp},
+        {"lerp", lerp},
+        {"trunc", truncate},
         {NULL, NULL},
     };
-    register_helpers(L);
+    static const luaL_Reg rng[] = {
+        {"seed_word", word},
+        {"seed_mod", seed_mod},
+        {"seed_xy", xy},
+        {"random", random_draw},
+        {"random_int", random_int},
+        {"random_bytes", random_bytes},
+        {"random_grid", random_grid},
+        {"noise2d", noise2d},
+        {"noise_grid", noise_grid},
+        {NULL, NULL},
+    };
+    static const luaL_Reg data[] = {
+        {"bytes_count", bytes_count},
+        {"bytes_map", bytes_map},
+        {"bytes_pack", bytes_pack},
+        {NULL, NULL},
+    };
+    static const luaL_Reg texture[] = {
+        {"color", color},           {"index", palette_index}, {"is_paint", is_paint},
+        {"resize", resize},         {"crop", crop},           {"rows", texture_rows},
+        {"read", read_texture},     {"add", add_texture},     {"load", load_texture},
+        {"remove", remove_texture}, {"push", push_texture},   {"request", request_texture},
+        {"find", find_texture},     {"get", get_texture},     {"count", count_textures},
+        {"info", texture_info},     {"at", at_texture},       {NULL, NULL},
+    };
+
+    lua_newtable(L);
+    luaL_register(L, NULL, mathx);
+    game_register_namespace(L, game, "mathx");
+
+    lua_newtable(L);
+    luaL_register(L, NULL, rng);
+    game_register_namespace(L, game, "rng");
+
+    lua_newtable(L);
+    luaL_register(L, NULL, data);
+    game_data_register(L);
+    game_register_namespace(L, game, "data");
+
+    lua_newtable(L);
+    lua_pushcfunction(L, text_template);
+    lua_setfield(L, -2, "template");
+    game_text_register(L, game);
+    game_register_namespace(L, game, "text");
+
+    lua_newtable(L);
+    game_canvas_register(L);
     lua_pushlightuserdata(L, game);
-    luaL_setfuncs(L, textures, 1);
+    lua_pushcclosure(L, game_canvas_load, 1);
+    lua_setfield(L, -2, "load");
+    game_register_namespace(L, game, "canvas");
+
+    lua_newtable(L);
+    lua_pushlightuserdata(L, game);
+    luaL_setfuncs(L, texture, 1);
+    game_assets_bindings(L, game);
+    game_register_namespace(L, game, "texture");
+
+    open_extras(L);
 }

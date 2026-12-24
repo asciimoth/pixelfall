@@ -295,23 +295,28 @@ static const char *const cursor_shapes[] = {
     "ne_resize", "e_resize",  "se_resize", "s_resize",    "sw_resize", "w_resize",    NULL};
 
 static int read_window(lua_State *L) {
-    View *v = local_view(L);
     const char *key = game_helpers_string(L, 2);
+    // Missing optional callbacks and settings still read as nil outside a window callback.
     if (!key)
         return 0;
-    if (!strcmp(key, "cursor"))
-        lua_pushstring(L, cursor_shapes[v->cursor]);
-    else if (!strcmp(key, "cursor_visible"))
+    if (!strcmp(key, "cursor")) {
+        lua_pushstring(L, cursor_shapes[local_view(L)->cursor]);
+    } else if (!strcmp(key, "cursor_visible")) {
+        View *v = local_view(L);
         lua_pushboolean(L, v->game->console_open ? v->cursor_visible : SDL_CursorVisible());
-    else if (!strcmp(key, "capture_mouse"))
+    } else if (!strcmp(key, "capture_mouse")) {
+        View *v = local_view(L);
         lua_pushboolean(L, !v->game->console_open &&
                                (SDL_GetWindowFlags(v->window) & SDL_WINDOW_MOUSE_CAPTURE));
-    else if (!strcmp(key, "clipboard"))
+    } else if (!strcmp(key, "clipboard")) {
+        local_view(L);
         return read_clipboard(L);
-    else if (!strcmp(key, "has_clipboard_text"))
+    } else if (!strcmp(key, "has_clipboard_text")) {
+        local_view(L);
         lua_pushboolean(L, SDL_HasClipboardText());
-    else
+    } else {
         return 0;
+    }
     return 1;
 }
 
@@ -356,11 +361,10 @@ static int register_window(lua_State *L) {
     static const luaL_Reg buttons[] = {{"__index", mouse_down}, {NULL, NULL}};
     static const luaL_Reg functions[] = {
         {"text_area", text_area}, {"clear_composition", clear_composition}, {NULL, NULL}};
-    lua_getglobal(L, "game");
-    lua_getfield(L, -1, "window");
-    lua_newtable(L);
-    // Keep the public table empty so scripts cannot replace the input bindings.
-    lua_newtable(L);
+    game_push_namespace(L, "window");
+    // Extend the startup namespace in place, including references held by scripts.
+    if (!luaL_getmetafield(L, -1, "__index") || !lua_istable(L, -1))
+        return luaL_error(L, "expected the window namespace");
     game_helpers_indexed(L, game, "key_down", keys);
     game_helpers_indexed(L, game, "mouse_down", buttons);
     lua_pushvalue(L, 1);
@@ -368,8 +372,6 @@ static int register_window(lua_State *L) {
     lua_newtable(L);
     lua_pushvalue(L, 1);
     lua_pushcclosure(L, read_window, 1);
-    lua_setfield(L, -2, "__index");
-    lua_setmetatable(L, -2);
     lua_setfield(L, -2, "__index");
     lua_pushvalue(L, 1);
     lua_pushcclosure(L, write_window, 1);
@@ -1994,7 +1996,7 @@ static void draw_callback(lua_State *L, ViewDraw *d, bool before_upload) {
     static const luaL_Reg effects[] = {{"placement", fx_placement}, {"paint", fx_paint},
                                        {"tint", fx_tint},           {"pickable", fx_pickable},
                                        {"size", fx_size},           {NULL, NULL}};
-    lua_getglobal(L, "game");
+    lua_getglobal(L, "window");
     lua_getfield(L, -1, before_upload ? "on_preview" : "on_draw");
     lua_remove(L, -2);
     if (lua_isnil(L, -1)) {

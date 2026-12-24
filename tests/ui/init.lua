@@ -1,17 +1,18 @@
 -- No palette or shortcuts from the demo. The window belongs to slot one.
 game.name = "Cursor test"
-game.frame_details = true
-game.refresh_on_draw = true
+window.frame_details = true
+window.refresh_on_draw = true
 local mode, x, y = "all", 140, 540
 local team = {[0]="red", "red", "blue"}
 local saved, confirmed, last_frame, last_ui, private_target
 local long_line, selection
 
-local window = game.window
+local startup_window = window
 assert(not pcall(function() window.cursor = "pointer" end))
-function game.on_window()
-  selection = game.layout("Sample")
-  long_line = game.layout(string.rep("W", 8192), 20)
+function window.on_open()
+  assert(window == startup_window)
+  selection = text.layout("Sample")
+  long_line = text.layout(string.rep("W", 8192), 20)
   assert(type(window.key_down.A) == "boolean")
   assert(type(window.key_down["Left Shift"]) == "boolean")
   assert(type(window.mouse_down[1]) == "boolean" and type(window.mouse_down[32]) == "boolean")
@@ -38,11 +39,11 @@ function game.on_window()
   assert(window.clipboard == "héllo")
   window.clipboard = ""
   assert(window.clipboard == "")
-  game.text_input = true
+  window.text_input = true
   window.text_area(-65536, 10, 65576, 10, 65566)
   window.text_area(10, 10, 40, 10, 30)
   window.text_area()
-  game.text_input = false
+  window.text_input = false
 end
 
 function game.on_view()
@@ -54,26 +55,26 @@ function game.on_view()
     assert(window.clipboard == nil)
   end
   assert(not pcall(function() window.cursor = "text" end))
-  confirmed = game.input[game.lobby.slot]
+  confirmed = world.input[net.lobby.slot]
 end
 
 -- A key requests the team view. Only the host's reply switches the UI.
-function game.on_client_message(slot, topic, bytes)
+function net.on_client_message(slot, topic, bytes)
   if topic == "quit" then
     assert(slot == 1 and bytes == "")
     game.log("info", "Received final key")
     return
   end
   assert(slot == 1 and topic == "select" and bytes == "team")
-  game.send_client(slot, "selected", bytes)
+  net.send_client(slot, "selected", bytes)
 end
 
-function game.on_host_message(topic, bytes)
+function net.on_host_message(topic, bytes)
   assert(topic == "selected" and bytes == "team" and mode == "all")
   mode = bytes
 end
 
-function game.on_event(e)
+function window.on_event(e)
   -- The first network update can arrive while the connecting screen is still up.
   if e.editable then
     assert(last_frame and e.left == last_frame.left and e.world_top == last_frame.world_top)
@@ -81,12 +82,12 @@ function game.on_event(e)
   end
   if saved then assert(not pcall(saved, 0, 0, 0, 0)) end
   if e.kind == "key_down" and not e.repeated then
-    if e.editable and e.slot > 0 and e.key == "Escape" then game.send_host("select", "team") end
+    if e.editable and e.slot > 0 and e.key == "Escape" then net.send_host("select", "team") end
     if e.key == "P" then mode = "personal" end
     if e.key == "H" then mode = "hidden" end
     if e.key == "Right" then mode, x = "manual", x + 20 end
     if e.key == "Z" then
-      if e.editable then game.send_host("quit", "") end
+      if e.editable then net.send_host("quit", "") end
       return true
     end
   elseif e.kind == "button_down" then
@@ -97,23 +98,23 @@ function game.on_event(e)
   end
 end
 
-function game.on_sample(s)
+function window.on_sample(s)
   if s.window then return {x=x, y=y, hide_cursor=mode=="hidden"} end
   return {x=100 + s.slot*40, y=540}
 end
 
 function game.on_tick(tick)
-  game.topic.clock = {tick=tonumber(tick)}
-  for _, p in ipairs(game.players()) do
+  net.topic.clock = {tick=tonumber(tick)}
+  for _, p in ipairs(world.players()) do
     if not p.x and p.input then
-      game.place_player(p.slot, 317, 571)
-      game.input[p.slot] = {op="toggle_flight"}
+      world.place_player(p.slot, 317, 571)
+      world.input[p.slot] = {op="toggle_flight"}
     end
   end
 end
 
-function game.on_preview(f, fx)
-  local clock = game.topic.clock
+function window.on_preview(f, fx)
+  local clock = net.topic.clock
   if f.tick > 0 then
     assert(clock.tick == f.tick)
     clock.tick = -1
@@ -130,19 +131,19 @@ function game.on_preview(f, fx)
   f.preview = fx.paint
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
   assert(type(f.time_ms) == "number" and type(f.focused) == "boolean")
   if f.connecting then return end
   assert(f.players and f.pending)
-  if game.frame_metrics then
+  if window.frame_metrics then
     assert(f.live and f.cached and f.unconfirmed and f.bytes_sec and f.rtt)
   else
     assert(not (f.live or f.cached or f.unconfirmed or f.bytes_sec or f.rtt))
   end
-  game.frame_metrics = not game.frame_metrics
+  window.frame_metrics = not window.frame_metrics
   -- Preview and draw share the frame, but each read gets a fresh value.
-  if f.tick > 0 then assert(game.topic.clock.tick == f.tick) end
-  assert(not pcall(function() game.topic.clock = nil end))
+  if f.tick > 0 then assert(net.topic.clock.tick == f.tick) end
+  assert(not pcall(function() net.topic.clock = nil end))
   assert(f.top == 0 and f.bottom == 0 and f.slot == 1)
   assert(not pcall(f.preview, 10, 10, 1))
   assert(ui.size(64) == nil and not pcall(f.preview_size, 64))

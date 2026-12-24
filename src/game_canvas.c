@@ -670,10 +670,8 @@ static int label(lua_State *L) {
 }
 
 void game_canvas_register(lua_State *L) {
-    static const luaL_Reg constructors[] = {{"canvas", create},
-                                            {"canvas_rgba", rgba_input},
-                                            {"canvas_indexed", indexed_input},
-                                            {NULL, NULL}};
+    static const luaL_Reg constructors[] = {
+        {"new", create}, {"rgba", rgba_input}, {"indexed", indexed_input}, {NULL, NULL}};
     static const luaL_Reg methods[] = {
         {"size", size},     {"rgba", rgba},   {"indexed", indexed}, {"get", get},
         {"point", point},   {"clip", clip},   {"fill", fill},       {"rect", rect},

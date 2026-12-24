@@ -5,9 +5,13 @@
 #include "stream.h"
 #include <lua.h>
 
+// Register net and timer and retain the private game table on top of the stack.
 // The play module owns registry references and queues for the lifetime of Game.
 void game_play_register(lua_State *L, Game *game);
-bool game_play_callback(const char *name);
+// Populate the world table on top of the stack after game_play_register.
+void game_play_world(lua_State *L, Game *game);
+// True for a gameplay callback in this namespace.
+bool game_play_callback(const char *space, const char *name);
 // Called under protection after role setup (client) or world setup (host).
 unsigned game_play_freeze(Game *game);
 // Borrow the game through session shutdown. Attach after opening a room or replay.
@@ -65,6 +69,8 @@ int game_play_state(lua_State *L, Game *game, int settings, bool write);
 // Bracket one protected generation callback. Pass its status on exit. Outside
 // an active tick, publish that callback's writes immediately on success.
 void game_play_generating(Game *game, bool active, bool ok);
+// Add the live lobby to net or the simulation queries to world on top of the stack.
+void game_play_lobby(lua_State *L, Game *game);
 void game_play_queries(lua_State *L, Game *game);
 // Queue a validated, tile-aligned host request with the other world commands.
 void game_play_queue_chunk(lua_State *L, Origin origin);

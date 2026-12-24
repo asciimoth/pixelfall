@@ -113,7 +113,7 @@ typedef struct {
 
 static int characters(lua_State *L) {
     Game *game = lua_touserdata(L, 1);
-    lua_getglobal(L, "game");
+    lua_getglobal(L, "window");
     lua_getfield(L, -1, "on_characters");
     lua_pushinteger(L, game->viewer_slot);
     lua_createtable(L, PLAYERS, 0);
@@ -141,7 +141,7 @@ static int deliver(lua_State *L) {
     Delivery *d = lua_touserdata(L, 1);
     GameLocal *local = d->local;
     const GameEvent *e = d->event;
-    lua_getglobal(L, "game");
+    lua_getglobal(L, "window");
     if (e && local->game->watch_motion && !strcmp(e->kind, "motion")) {
         lua_getfield(L, -1, "on_motion");
         lua_pushnumber(L, e->x);
@@ -223,7 +223,7 @@ static int deliver(lua_State *L) {
         if (!lua_isnil(L, -1)) {
             Input in = game_input_read(L, lua_gettop(L), local->game, local->manifest, false);
             if (in.action)
-                return luaL_error(L, "use game.press for discrete actions");
+                return luaL_error(L, "use window.press for discrete actions");
             *d->held = in;
         }
     }

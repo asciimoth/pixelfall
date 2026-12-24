@@ -1,6 +1,6 @@
 game.name = "HUD"
-game.margin_top = 20
-game.margin_bottom = 20
+window.margin_top = 20
+window.margin_bottom = 20
 local widgets = require("widgets")
 
 -- Give the minimap a shoreline to chart.
@@ -10,7 +10,7 @@ function game.on_world()
     coast[#coast + 1] = {kind="fill", material="water", x=x, y=520, width=64,
                           height=56 - math.abs(x - 320) / 4}
   end
-  game.map_generator(coast)
+  world.map_generator(coast)
 end
 
 -- These preferences belong to this window. Keep the table the controls refer to.
@@ -50,9 +50,9 @@ controls[#controls+1] = widgets.checkbox(18, 192, 164, "Minimap", "Show or hide 
                                         cursor, "map")
 controls[#controls+1] = widgets.button(18, 222, 164, "Reset defaults", "Restore all settings", reset)
 
-game.on_motion = widgets.motion
+window.on_motion = widgets.motion
 
-function game.on_event(e)
+function window.on_event(e)
   if e.kind == "key_down" and not e.repeated then
     if e.key == "Escape" then return true end
     if e.key == "M" then cursor.map = not cursor.map end
@@ -63,7 +63,7 @@ end
 
 local chart = {}
 -- Don't paint a world preview through the panel or during a slider drag.
-function game.on_preview(f, fx)
+function window.on_preview(f, fx)
   chart.x, chart.y = f.width-f.map_width-8, f.top+8
   chart.w, chart.h = f.map_width, f.map_height
   if widgets.captured() or widgets.contains(panel, f) then return end
@@ -109,12 +109,12 @@ local function draw_panel(f, ui)
   return hint
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
   if f.connecting then return end
   ui.rect(0, 0, f.width, f.top, 0x10162c)
   ui.text(8, 6, "Tick " .. f.tick, 0xffffff)
   ui.text(f.width-72, 6, "H  Panel", 0x69ebcc)
-  game.window.cursor_visible = not f.aim_x
+  window.cursor_visible = not f.aim_x
   if f.aim_x then
     local x, y = f.aim_x, f.aim_y
     ui.text(142, 6, string.format("Cell %d, %d", f.left+x, f.world_top+y-f.top), cursor.color)

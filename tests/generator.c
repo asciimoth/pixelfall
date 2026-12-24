@@ -51,23 +51,23 @@ static uint64_t rules(const char *source) {
 }
 
 static void config_rules(void) {
-    uint64_t first = rules("game.name='T' game.map_generator {{kind='caves',seed=1,scale=48}}");
-    assert(first == rules("game.name='T' game.map_generator {{seed='1',kind='caves'}}"));
-    assert(first == rules("game.name='T' game.map_generator {{kind='caves',seed=1,fade=0}}"));
-    assert(first != rules("game.name='T' game.map_generator {{kind='caves',seed=1,fade=64}}"));
-    assert(rules("game.name='T' game.map_generator {{kind='reservoir'}}") !=
-           rules("game.name='T' game.map_generator {{kind='reservoir',sand=1}}"));
-    assert(rules("game.name='T' game.map_generator "
-                 "{{kind='scatter',prop=game.prop{width=1,height=1}}}") !=
-           rules("game.name='T' game.map_generator "
-                 "{{kind='scatter',prop=game.prop{width=1,height=2}}}"));
-    assert(first != rules("game.name='T' game.map_generator {{seed=2,kind='caves'}}"));
-    assert(first != rules("game.name='T' game.map_generator {{seed=1,kind='caves',scale=49}}"));
-    assert(rules("game.name='T' game.map_generator(game.image('g',1,1))") !=
-           rules("game.name='T' game.map_generator(game.image('J',1,1))"));
-    assert(rules("game.name='T' game.map_generator(game.image('g',1,1))") !=
-           rules("game.name='T' game.map_generator "
-                 "{{kind='image',source=game.image('g',1,1),palette={g='air'}}}"));
+    uint64_t first = rules("game.name='T' world.map_generator {{kind='caves',seed=1,scale=48}}");
+    assert(first == rules("game.name='T' world.map_generator {{seed='1',kind='caves'}}"));
+    assert(first == rules("game.name='T' world.map_generator {{kind='caves',seed=1,fade=0}}"));
+    assert(first != rules("game.name='T' world.map_generator {{kind='caves',seed=1,fade=64}}"));
+    assert(rules("game.name='T' world.map_generator {{kind='reservoir'}}") !=
+           rules("game.name='T' world.map_generator {{kind='reservoir',sand=1}}"));
+    assert(rules("game.name='T' world.map_generator "
+                 "{{kind='scatter',prop=asset.prop{width=1,height=1}}}") !=
+           rules("game.name='T' world.map_generator "
+                 "{{kind='scatter',prop=asset.prop{width=1,height=2}}}"));
+    assert(first != rules("game.name='T' world.map_generator {{seed=2,kind='caves'}}"));
+    assert(first != rules("game.name='T' world.map_generator {{seed=1,kind='caves',scale=49}}"));
+    assert(rules("game.name='T' world.map_generator(asset.image('g',1,1))") !=
+           rules("game.name='T' world.map_generator(asset.image('J',1,1))"));
+    assert(rules("game.name='T' world.map_generator(asset.image('g',1,1))") !=
+           rules("game.name='T' world.map_generator "
+                 "{{kind='image',source=asset.image('g',1,1),palette={g='air'}}}"));
 }
 
 static void file_map(World *w) {
@@ -76,7 +76,7 @@ static void file_map(World *w) {
     assert(mkdtemp(dir));
     snprintf(host, sizeof host, "%s/init.lua", dir);
     snprintf(file, sizeof file, "%s/cave.png", dir);
-    write_file(host, "game.name='PNG' game.map_generator('cave.png')");
+    write_file(host, "game.name='PNG' world.map_generator('cave.png')");
     png_image png = {
         .version = PNG_IMAGE_VERSION, .width = 65, .height = 1, .format = PNG_FORMAT_RGBA};
     uint8_t pixels[65 * 4] = {0};
@@ -97,23 +97,23 @@ static void layers(void) {
     Game game = {0};
     char dir[DIRECTORY];
     start(&game, dir,
-          "game.name='Layers' game.world_layout={initial={0,0,64,64}}\n"
+          "game.name='Layers' world.layout={initial={0,0,64,64}}\n"
           "local calls=0\n"
           "local function carve(c,x,y) calls=calls+1; assert(x==0 and y==0 and "
           "c:material(0,0)=='rock'); c:fill('air',0,0,1,1) end\n"
-          "local im=game.image('gggggggJg'..string.char(0),5,2)\n"
-          "game.map_generator {{kind='landscape',surface=0,amplitude=0,ink='D'},"
+          "local im=asset.image('gggggggJg'..string.char(0),5,2)\n"
+          "world.map_generator {{kind='landscape',surface=0,amplitude=0,ink='D'},"
           "{kind='lua',x=1,y=1,width=1,height=1,generate=carve},"
           "{kind='image',source=im,src_x=1,src_y=1,x=62,y=1,palette={g='wood',J='air'}}}\n"
           "im:release(); collectgarbage()\n"
           "function game.on_tick(t) assert(calls==1)\n"
-          " if t=='1' then assert(game.chunk_request(128,0))\n"
-          " elseif t=='2' then game.map_generator {{kind='fill',material='wood',ink='w'},"
+          " if t=='1' then assert(world.chunk_request(128,0))\n"
+          " elseif t=='2' then world.map_generator {{kind='fill',material='wood',ink='w'},"
           "{kind='caves',threshold=256,x=129,width=1}}\n"
-          " assert(not pcall(game.map_generator,{},{}))\n"
+          " assert(not pcall(world.map_generator,{},{}))\n"
           " assert(not "
-          "pcall(game.map_generator,{{kind='lua',generate=carve},{kind='building',scale=47}}))\n"
-          " elseif t=='3' then assert(game.chunk_request(0,0));game.map_generator({}) end end");
+          "pcall(world.map_generator,{{kind='lua',generate=carve},{kind='building',scale=47}}))\n"
+          " elseif t=='3' then assert(world.chunk_request(0,0));world.map_generator({}) end end");
     Session *s = calloc(1, sizeof *s);
     assert(s && session_init_assets(s, ROOM_SEED, true, ON_DEMAND, true, game.textures));
     game_play_attach(&game, s);
@@ -152,7 +152,7 @@ static void indexed_layers(void) {
           " c:fill('wood',62,0,2,1) end}\n"
           "layers[66]={kind='fill',x=2147483647,width=1,material='air'}\n"
           "layers[67]={kind='lua',station=true,generate=error}\n"
-          "game.map_generator(layers) layers[66].material='rock'");
+          "world.map_generator(layers) layers[66].material='rock'");
     MapStart init = {.source = map_source(game.textures)};
     MapLoader *loader = map_loader_open(ROOM_SEED, ON_DEMAND, &init);
     MapRequest request = {.origin = {INT32_MAX - TILE + 1, INT32_MIN}, .age = LOAD_TICKS};
@@ -169,23 +169,23 @@ static void invalid(void) {
     char dir[DIRECTORY];
     start(&game, dir,
           "game.name='Invalid' local function bad(layer) assert(not "
-          "pcall(game.map_generator,{layer})) end\n"
+          "pcall(world.map_generator,{layer})) end\n"
           "bad{kind='fill',what=1} bad{kind='fill',x=2147483647,width=2} bad{kind='lua'}\n"
           "bad{kind='dungeon',scale=48,passage=17} bad{kind='building',floors=33}\n"
           "bad{kind='caves',fade=-1} bad{kind='caves',fade=65536} bad{kind='fill',fade=1}\n"
           "bad{kind='reservoir',width=15} bad{kind='reservoir',height=23}\n"
           "bad{kind='reservoir',x=2147483640} bad{kind='reservoir',material='rock'}\n"
           "bad{kind='reservoir',sand=33} bad{kind='reservoir',height=65536}\n"
-          "bad{kind='scatter'} bad{kind='scatter',prop=game.prop{width=65,height=1}}\n"
-          "local p=game.prop{width=2,height=2}; bad{kind='scatter',prop=p,chance=101}\n"
+          "bad{kind='scatter'} bad{kind='scatter',prop=asset.prop{width=65,height=1}}\n"
+          "local p=asset.prop{width=2,height=2}; bad{kind='scatter',prop=p,chance=101}\n"
           "p:release() bad{kind='scatter',prop=p}\n"
           "bad{kind='caves',threshold=-1} bad{kind='landscape',amplitude=0.5}\n"
           "bad{kind='fill',material='water',ink='g'} bad{kind='fill',material='dirt'}\n"
-          "local im=game.image('g',1,1); bad{kind='image',source=im,width=2}\n"
+          "local im=asset.image('g',1,1); bad{kind='image',source=im,width=2}\n"
           "bad{kind='image',source=im,palette={g='bogus'}} im:release()\n"
           "bad{kind='image',source=im} bad{kind='image',source='../init.lua'}\n"
-          "assert(not pcall(game.map_generator,'missing.png'))\n"
-          "assert(not pcall(game.map_generator,{[2]={kind='fill'}}))");
+          "assert(not pcall(world.map_generator,'missing.png'))\n"
+          "assert(not pcall(world.map_generator,{[2]={kind='fill'}}))");
     assert(!game_map_hash(&game));
     finish(&game, dir);
 }
@@ -252,15 +252,15 @@ static void reservoir(World *w) {
     Game game = {0};
     char dir[DIRECTORY];
     start(&game, dir,
-          "game.name='Pool' game.world_layout={initial={0,0,192,192}}\n"
-          "local im=game.image('gggggg',3,2)\n"
-          "local p=game.prop{image=im,mask=im,anchor='bottom'}\n"
-          "game.map_generator {{kind='reservoir',x=32,y=28,height=108,sand=6,ink='D'},"
+          "game.name='Pool' world.layout={initial={0,0,192,192}}\n"
+          "local im=asset.image('gggggg',3,2)\n"
+          "local p=asset.prop{image=im,mask=im,anchor='bottom'}\n"
+          "world.map_generator {{kind='reservoir',x=32,y=28,height=108,sand=6,ink='D'},"
           "{kind='fill',x=160,y=116,width=20,height=1},"
           "{kind='scatter',prop=p,x=160,y=114,width=3,height=3},"
           "{kind='scatter',prop=p,x=170,y=114,width=3,height=3,chance=0},"
           "{kind='scatter',prop=p,x=175,y=115,width=3,height=3}}\n"
-          "assert(not pcall(game.map_generator,{{kind='scatter',prop=p},{kind='bad'}}))\n"
+          "assert(not pcall(world.map_generator,{{kind='scatter',prop=p},{kind='bad'}}))\n"
           "p:release() im:release() collectgarbage()");
     assert(!game_map_scripted(&game));
     assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, true, game.textures));
@@ -350,8 +350,8 @@ static void delayed_error(void) {
     Game game = {0};
     char directory[DIRECTORY];
     start(&game, directory,
-          "game.name='T' game.map_generator {{kind='lua',generate=function(c,x,y) "
-          "local im=game.image('gggg',2,2) c:spawn(game.prop{image=im},2,2) "
+          "game.name='T' world.map_generator {{kind='lua',generate=function(c,x,y) "
+          "local im=asset.image('gggg',2,2) c:spawn(asset.prop{image=im},2,2) "
           "if x < 0 then saved=c;error('job failed') end end}}");
     MapStart init = {.source = map_source(game.textures)};
     MapLoader *loader = map_loader_open(ROOM_SEED, ON_DEMAND, &init);

@@ -1,5 +1,5 @@
 game.name = "Quilt"
-game.camera.x, game.camera.y = 344, 526
+window.camera.x, window.camera.y = 344, 526
 
 local palette = "NMDfJYao"
 local left, top, size = 332, 412, 40
@@ -7,8 +7,8 @@ local left, top, size = 332, 412, 40
 -- Reflect a four-by-four corner to make a complete patch.
 local function pattern(seed)
   local colors = {"NDMJ", "NfaY", "DoaY", "NJfM", "oaYN"}
-  local ink = colors[1 + game.random_int(seed, 0, #colors)]
-  local corner = game.random_grid(seed, 0, 0, 4, 4, ink)
+  local ink = colors[1 + rng.random_int(seed, 0, #colors)]
+  local corner = rng.random_grid(seed, 0, 0, 4, 4, ink)
   local rows = {}
   for y = 1, 4 do
     local line = corner:sub(y * 4 - 3, y * 4)
@@ -25,30 +25,30 @@ end
 
 function game.on_world(seed)
   game.rules_version = "quilt-1"
-  local patch = game.prop {width=size, height=size, anchor="bottom", material="rock"}
+  local patch = asset.prop {width=size, height=size, anchor="bottom", material="rock"}
 
   local function stitch(i, pixels)
     local key = "patch." .. i
-    local old = game.topic[key]
+    local old = net.topic[key]
     if old then
       -- First writer per square per tick wins. At most 25 replacements.
-      if old.tick == game.lobby.tick then return end
-      game.destroy(old.id)
+      if old.tick == net.lobby.tick then return end
+      world.destroy(old.id)
     end
-    local image = game.image(pixels, 8, 8)
+    local image = asset.image(pixels, 8, 8)
     local x = left + ((i - 1) % 5) * size
     local y = top + math.floor((i - 1) / 5) * size
-    local id = game.spawn(patch, x + size / 2, y + size / 2, image)
+    local id = world.spawn(patch, x + size / 2, y + size / 2, image)
     image:release() -- The queued placement owns its copy.
-    game.topic[key] = {id=id, pixels=pixels, tick=game.lobby.tick}
+    net.topic[key] = {id=id, pixels=pixels, tick=net.lobby.tick}
   end
 
   function game.on_start()
-    game.add_active_zone(left, top, 5 * size, 5 * size)
-    for i = 1, 25 do stitch(i, pattern(game.seed_word(seed, i))) end
+    world.add_active_zone(left, top, 5 * size, 5 * size)
+    for i = 1, 25 do stitch(i, pattern(rng.seed_word(seed, i))) end
   end
 
-  function game.on_message.stitch(slot, request)
+  function net.on_message.stitch(slot, request)
     if type(request) ~= "table" or not valid(request.pixels) then return end
     local i = request.index
     if type(i) == "number" and i % 1 == 0 and i >= 1 and i <= 25 then
@@ -60,11 +60,11 @@ end
 local pixels, brush, dragging = pattern(7), 6, false
 local note = "C Copy   V Paste"
 local function copy()
-  game.window.clipboard = game.json_encode({pixels=pixels})
+  window.clipboard = data.json_encode({pixels=pixels})
 end
 
 local function paste()
-  return game.json_decode(game.window.clipboard)
+  return data.json_decode(window.clipboard)
 end
 
 -- Shrink the local editor in a narrow window. The shared props stay put.
@@ -81,7 +81,7 @@ local function square(f, x, y, length, count)
   end
 end
 
-function game.on_event(e)
+function window.on_event(e)
   if e.kind == "button_up" or e.kind == "blur" or e.kind == "leave" then dragging = false end
   if e.kind == "key_down" and not e.repeated then
     if e.key == "Escape" then return true end
@@ -102,9 +102,9 @@ function game.on_event(e)
     local i = square(e, left, top, size, 5)
     if i then
       if e.button == 1 then
-        game.send_host("stitch", {index=i, pixels=pixels})
+        net.send_host("stitch", {index=i, pixels=pixels})
       elseif e.button == 3 then
-        local patch = game.topic["patch." .. i]
+        local patch = net.topic["patch." .. i]
         if patch then pixels = patch.pixels end
       end
     elseif e.button == 1 then
@@ -119,14 +119,14 @@ function game.on_event(e)
 end
 
 local next_step, index = 1, 1
-function game.on_sample(s)
+function window.on_sample(s)
   if not s.demo or not s.editable or s.step < next_step then return end
-  pixels = pattern(game.seed_word(s.slot, s.step))
-  game.send_host("stitch", {index=index, pixels=pixels})
+  pixels = pattern(rng.seed_word(s.slot, s.step))
+  net.send_host("stitch", {index=index, pixels=pixels})
   index, next_step = index % 25 + 1, s.step + math.floor(s.hz / 2)
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
   if f.connecting then return end
   local origin, step = editor(f)
   local x, y = origin - f.left, top - f.world_top + f.top
@@ -142,11 +142,11 @@ function game.on_draw(f, ui)
   ui.text(quilt, y - 16, "QUILT   Click to stitch", cream)
   for i = 1, 64 do
     local px, py = x + (i - 1) % 8 * step, y + math.floor((i - 1) / 8) * step
-    ui.rect(px, py, step - 1, step - 1, game.texture_color(pixels:byte(i)))
+    ui.rect(px, py, step - 1, step - 1, texture.color(pixels:byte(i)))
   end
   for i = 1, #palette do
     local px = x + (i - 1) * step
-    ui.rect(px, y + 204, step - 1, step - 1, game.texture_color(palette:byte(i)))
+    ui.rect(px, y + 204, step - 1, step - 1, texture.color(palette:byte(i)))
     if brush == i then ui.rect(px - 1, y + 203, step + 1, step + 1, 0xffffff, true) end
   end
   ui.text(x, y + 235, note, cream)

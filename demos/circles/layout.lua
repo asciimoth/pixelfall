@@ -65,13 +65,13 @@ local function inscription(roll)
 end
 
 return function(seed)
-    local stream, index = game.seed_word(seed, 400), 0
+    local stream, index = rng.seed_word(seed, 400), 0
     local function roll(low, high)
         index = index+1
-        return low + game.random_int(stream, index, high-low+1)
+        return low + rng.random_int(stream, index, high-low+1)
     end
-    local core, offset = 27+game.random_int(seed, 9, 9), roll(10, 20)
-    local count = 5+game.random_int(seed, 0, 5)
+    local core, offset = 27+rng.random_int(seed, 9, 9), roll(10, 20)
+    local count = 5+rng.random_int(seed, 0, 5)
     local nodes = satellites(roll, count, core, offset)
     return {core=core, offset=offset, nodes=nodes, bands=inscription(roll)}
 end

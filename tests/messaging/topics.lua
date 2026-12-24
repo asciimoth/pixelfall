@@ -1,8 +1,8 @@
-local topic = game.topic
-local read_hp = game.topic_reader("hp")
+local topic = net.topic
+local read_hp = net.topic_reader("hp")
 local key = ("k"):rep(255)
 
-game.on_message.hp = error
+net.on_message.hp = error
 
 local function check_error_location()
     local ok, message = pcall(function() return topic[""] end)

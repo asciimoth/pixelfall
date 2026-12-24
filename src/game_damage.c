@@ -298,7 +298,7 @@ GameDamage *game_damage_register(lua_State *L, Game *game) {
         {"__index", read_handlers}, {"__newindex", write_handlers}, {NULL, NULL}};
     GameDamage *rules = lua_newuserdata(L, sizeof *rules);
     memset(rules, 0, sizeof *rules);
-    // Host dispatch retains this pointer even if Lua replaces its global game table.
+    // Host dispatch retains this pointer even if Lua replaces the world namespace.
     luaL_ref(L, LUA_REGISTRYINDEX);
     lua_createtable(L, 0, DAMAGE_MANUAL);
     for (int i = 0; i < DAMAGE_MANUAL; ++i) {

@@ -115,7 +115,7 @@ wait_for_frame "$pid" "$window" build/room.png "
 # The Lua console and demo shortcut control the same local overlay. Check
 # the chunk intersection in the sky and the tank's left Box2D edge.
 xdotool key F8
-xdotool type 'game.debug_render = true'
+xdotool type 'window.debug_render = true'
 xdotool key Return F8
 wait_for_frame "$pid" "$window" build/debug-host.png '
     p{12,60}.b == 1 && p{28,160}.b == 1 && p{530,400}.g == 1'
@@ -458,9 +458,9 @@ cp "$demo"/{damage,hud,controls,palette,cursors,tools}.lua build/scroll/
 cat >build/scroll/init.lua <<'LUA'
 game.name = "Westward"
 game.seed = 57017
-game.map_generator {{kind="fill", y=581, height=1}}
-game.margin_top = 20
-game.margin_bottom = 28
+world.map_generator {{kind="fill", y=581, height=1}}
+window.margin_top = 20
+window.margin_bottom = 28
 local tools = require("tools")
 for i = #tools, 1, -1 do
     if tools[i].first then table.remove(tools, i) end
@@ -468,11 +468,11 @@ end
 tools[#tools + 1] = {name="STONE COLUMN", first=200, count=2,
                      background=true, bottom=true, color=0x131933}
 for i=1,2 do
-    local p = game.prop {width=12*i, height=8*i, material="rock", anchor="bottom"}
-    game.bind_placement(199+i, p, true)
+    local p = asset.prop {width=12*i, height=8*i, material="rock", anchor="bottom"}
+    asset.bind_placement(199+i, p, true)
 end
 require("hud")
-function game.on_start() game.place_player(0, 317, 571) end
+function game.on_start() world.place_player(0, 317, 571) end
 LUA
 "$1" build/scroll --solo >"$log" 2>&1 &
 pid=$!
@@ -677,17 +677,17 @@ log=build/overlay.log
 mkdir -p build/overlay
 cat >build/overlay/init.lua <<'LUA'
 game.name = "Overlay"
-game.render_world = false
+window.render_world = false
 local ready, frames = false, 0
-function game.on_event(e)
+function window.on_event(e)
     if e.kind == "refresh" and e.editable then
         assert(not ready)
         ready = true
     end
     return e.kind == "key_down" and e.key == "Escape"
 end
-function game.on_preview() error("unexpected world preview") end
-function game.on_draw(f, ui)
+function window.on_preview() error("unexpected world preview") end
+function window.on_draw(f, ui)
     assert(f.left and f.world_top and f.tick and not f.connecting)
     assert(not f.players and not f.pending and not f.rtt and not f.active)
     if not ready then return end

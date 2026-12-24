@@ -1,7 +1,7 @@
 game.name = "Pixelfall"
 game.seed = 57017
-game.margin_top = 20
-game.margin_bottom = 28
+window.margin_top = 20
+window.margin_bottom = 28
 local damage = require("damage")
 require("hud")
 
@@ -12,21 +12,21 @@ function game.on_role(role)
     require("assets")
   end
   game.log("info", "Role:", role)
-  game.title = game.name .. " (" .. role .. ")"
+  window.title = game.name .. " (" .. role .. ")"
 end
 
 function game.on_world(seed)
   damage.setup(seed)
-  game.presentation = {
+  asset.presentation = {
     spray_width = 13, spray_height = 11,
     parallax_x = 4, parallax_y = 2, flash_hold = 2,
   }
-  local art = game.seed_word(seed, 4)
-  require("assets.procedural")(game.seed_word(art, 0))
-  require("assets.flash")(game.seed_word(art, 1))
+  local art = rng.seed_word(seed, 4)
+  require("assets.procedural")(rng.seed_word(art, 0))
+  require("assets.flash")(rng.seed_word(art, 1))
 
   local layout = require("map.layout")
-  game.world_layout = {initial = {0, 0, 832, 896}, delayed = {192, layout.surface, 448, 192}}
+  world.layout = {initial = {0, 0, 832, 896}, delayed = {192, layout.surface, 448, 192}}
 
   -- Place a character on first input. R takes it back to the tank.
   local start_x = {303, 331, 317, 289, 345}
@@ -35,14 +35,14 @@ function game.on_world(seed)
     -- Respawning can use the open air above a blocked tank.
     local min_y = respawning and layout.surface - 64 or y - 64
     for top = y, min_y, -1 do
-      local fits = game.player_fits(x, top)
+      local fits = world.player_fits(x, top)
       if fits then
-        game.place_player(slot, x, top)
+        world.place_player(slot, x, top)
         return true
       elseif fits == nil then
         for _, left in ipairs({x, x + 5}) do
-          game.chunk_request(left, top)
-          game.chunk_request(left, top + 9)
+          world.chunk_request(left, top)
+          world.chunk_request(left, top + 9)
         end
       end
     end
@@ -57,6 +57,6 @@ function game.on_world(seed)
   require("map.terrain")(layout, props)
 end
 
-function game.on_window()
+function window.on_open()
   game.log("info", "Window inited")
 end

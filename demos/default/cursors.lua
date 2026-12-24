@@ -101,7 +101,7 @@ function cursors.draw(f, ui)
       end
     end
   end
-  game.window.cursor_visible = not f.inside
+  window.cursor_visible = not f.inside
   if player then
     local x, y = floor(f.x), floor(f.y)
     local t = s.current()

@@ -5,7 +5,7 @@ local floor = math.floor
 
 -- Each entry records a real callback. Pausing only holds the displayed copy.
 local function record(direction, peer, topic, payload, color, tick)
-  tick = tick or game.lobby.tick
+  tick = tick or net.lobby.tick
   if topic == "hello" then payload = "ready=" .. tostring(payload.ready) end
   if topic == "welcome" then payload = "player=" .. payload.player end
   table.insert(history, 1, {tick=tick, direction=direction, peer=peer,
@@ -21,11 +21,11 @@ function monitor.received(peer, topic, payload)
   record("FROM", peer, topic, payload, gold)
 end
 
-function game.on_event(e)
+function window.on_event(e)
   if e.kind ~= "key_down" or e.repeated then return end
   if e.key == "Escape" then return true end
   if e.key == "P" and e.editable and e.slot == 0 then
-    game.send_host("ping", displayed)
+    net.send_host("ping", displayed)
     record("TO", "HOST", "ping", displayed, mint, displayed)
   end
   if e.key == "Space" then
@@ -51,7 +51,7 @@ local function lane(ui, width, y, item, age)
   ui.text(width - 88, y-4, item.peer, ink)
 end
 
-function game.on_draw(f, ui)
+function window.on_draw(f, ui)
   local w, h = f.width, f.height
   ui.rect(0, 0, w, h, 0x0b1221)
   ui.text(16, 14, "MESSAGE MONITOR", white)

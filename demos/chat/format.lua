@@ -69,9 +69,9 @@ function Format.parse(text, draft)
     return out .. text:sub(start), spans
 end
 
-function Format.draft(text, size)
-    local _, spans = Format.parse(text, true)
-    return game.layout(text, size, nil, nil, spans)
+function Format.draft(value, size)
+    local _, spans = Format.parse(value, true)
+    return text.layout(value, size, nil, nil, spans)
 end
 
 -- Wrap the selection, or put the caret inside a new pair. Reapplying the

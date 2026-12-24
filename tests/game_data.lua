@@ -1,5 +1,5 @@
-local json, from_json = game.json_encode, game.json_decode
-local binary, from_binary = game.binary_encode, game.binary_decode
+local json, from_json = data.json_encode, data.json_decode
+local binary, from_binary = data.binary_encode, data.binary_decode
 local byte = string.char
 local function rejects(fn, ...)
     local ok, message = pcall(fn, ...)
@@ -7,18 +7,18 @@ local function rejects(fn, ...)
 end
 
 local function check(encode, decode, overhead)
-    assert(decode(encode(nil)) == game.null)
-    assert(decode(encode(game.null)) == game.null)
+    assert(decode(encode(nil)) == data.null)
+    assert(decode(encode(data.null)) == data.null)
     local negative_zero = -1 / math.huge
     assert(1 / decode(encode(negative_zero)) == -math.huge)
     local items = decode(encode({42}))
     table.remove(items)
     collectgarbage()
-    assert(encode(items) == encode(game.array()))
+    assert(encode(items) == encode(data.array()))
     assert(getmetatable(items) == nil and getmetatable(decode(encode(items))) == nil)
     items.x = 1
     rejects(encode, items)
-    local weak = setmetatable({game.array(), decode(encode({1}))}, {__mode = "v"})
+    local weak = setmetatable({data.array(), decode(encode({1}))}, {__mode = "v"})
     collectgarbage()
     assert(next(weak) == nil)
     for _, value in ipairs({true, false, 0, -1, 23, 24, -24, -25, 255, 256, 65535,
@@ -26,13 +26,13 @@ local function check(encode, decode, overhead)
                             1e-308, "", "a\0b", "☃", ('"\n'):rep(32768)}) do
         assert(decode(encode(value)) == value)
     end
-    local shared = {false, game.null, "x\0", {y = 4}}
-    local original = {a = shared, b = shared, ["a\0"] = game.array(), [""] = {}}
+    local shared = {false, data.null, "x\0", {y = 4}}
+    local original = {a = shared, b = shared, ["a\0"] = data.array(), [""] = {}}
     local encoded = encode(original)
     local copy = decode(encoded)
     assert(encode(copy) == encoded)
     assert(copy.a ~= copy.b and copy.a ~= shared and original.a == original.b)
-    assert(#copy.b == 4 and not copy.b[1] and copy.b[2] == game.null)
+    assert(#copy.b == 4 and not copy.b[1] and copy.b[2] == data.null)
     assert(copy.a[3] == "x\0" and copy.a[4].y == 4)
     assert(encode(copy["a\0"]) ~= encode(copy[""]))
     local reverse = {}
@@ -62,8 +62,8 @@ local function check(encode, decode, overhead)
     rejects(encode, sparse)
     sparse[100], sparse["2"] = nil, true
     rejects(encode, {sparse})
-    sparse["2"], sparse[2] = nil, game.null
-    assert(decode(encode({sparse}))[1][2] == game.null)
+    sparse["2"], sparse[2] = nil, data.null
+    assert(decode(encode({sparse}))[1][2] == data.null)
 
     local nested = true
     for i = 1, 1024 do
@@ -110,14 +110,14 @@ local function check(encode, decode, overhead)
     assert(decode(encode("retry")) == "retry")
 end
 
-rejects(game.array, {})
-local items = game.array()
+rejects(data.array, {})
+local items = data.array()
 items[1] = 2
 assert(json(items) == "[2]")
 items[1] = nil
 assert(json(items) == "[]")
 check(json, from_json, 2)
-assert(json({z = {}, a = {1, game.null, game.array()}}) == '{"a":[1,null,[]],"z":{}}')
+assert(json({z = {}, a = {1, data.null, data.array()}}) == '{"a":[1,null,[]],"z":{}}')
 assert(from_json([[ "\uD83D\uDE80\u0000\n\t\\" ]]) == "🚀\0\n\t\\")
 assert(from_json("  -2.5e2\n") == -250)
 rejects(json, byte(255))
@@ -145,7 +145,7 @@ local restored = from_binary(binary(wide))
 for key, value in pairs(wide) do assert(restored[key] == value) end
 assert(binary(restored) == binary(wide))
 
-local sample = {x = {-25, 24, 256, false, true, game.null, raw}}
+local sample = {x = {-25, 24, 256, false, true, data.null, raw}}
 local bytes = byte(0xd1, 0xa1, 120, 0xc7, 0x98, 24, 0xe1, 0,
                    0xf4, 0xf5, 0xf6, 0xa3) .. raw
 assert(binary(sample) == bytes)

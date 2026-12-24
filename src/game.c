@@ -4,7 +4,6 @@
 #include "game_assets.h"
 #include "game_play.h"
 #include "game_local.h"
-#include "game_text.h"
 #include "game_map.h"
 #include "game_helpers.h"
 #include "log.h"
@@ -258,36 +257,40 @@ static int game_log(lua_State *L) {
 
 // Only fields absent from the settings table reach this fallback. Ordinary
 // functions and settings keep their direct table lookup.
-static int read_setting(lua_State *L) {
+static int read_state(lua_State *L) {
     Game *game = lua_touserdata(L, lua_upvalueindex(1));
     if (lua_rawequal(L, 2, lua_upvalueindex(2)))
         return game_play_state(L, game, 1, false);
+    return 0;
+}
+
+static int read_layout(lua_State *L) {
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
     const char *key = game_helpers_string(L, 2);
-    if (key && !strcmp(key, "world_layout"))
+    if (key && !strcmp(key, "layout"))
         return game_assets_read_layout(L, game);
     return 0;
 }
 
-static int set_setting(lua_State *L) {
-    Game *game = lua_touserdata(L, lua_upvalueindex(1));
-    if (lua_rawequal(L, 2, lua_upvalueindex(3)))
-        return game_play_state(L, game, lua_upvalueindex(2), true);
-    const char *key = game_helpers_string(L, 2);
-    if (!key)
-        return luaL_error(L, "expected a string key in game");
+static void check_callback(lua_State *L, const char *space, const char *key) {
+    if (!lua_isnil(L, 3) && !lua_isfunction(L, 3))
+        luaL_error(L, "%s.%s must be a function or nil", space, key);
+}
+
+static int set_window(lua_State *L, Game *game, const char *key) {
     if (!strcmp(key, "title")) {
         const char *title = game->name;
         if (!lua_isnil(L, 3)) {
             title = game_helpers_string(L, 3);
             if (!title || !*title)
-                return luaL_error(L, "game.title must be a nonempty string without NUL");
+                return luaL_error(L, "window.title must be a nonempty string without NUL");
         }
         char *copy = game_helpers_copy(L, title);
         if (game->set_title) {
             const char *error = game->set_title(game->window, title);
             if (error) {
                 free(copy);
-                return luaL_error(L, "cannot set game.title: %s", error);
+                return luaL_error(L, "cannot set window.title: %s", error);
             }
         }
         free(game->title);
@@ -336,32 +339,6 @@ static int set_setting(lua_State *L) {
             return luaL_error(L, "expected native, composition or all");
         game->draw_candidates = !strcmp(mode, "all");
         game->draw_composition = game->draw_candidates || !strcmp(mode, "composition");
-    } else if (!strcmp(key, "name") || !strcmp(key, "seed")) {
-        // The required name is copied only after on_role finishes.
-        if (*game->name)
-            return luaL_error(L, "game.%s is read-only after startup", key);
-    } else if (!strcmp(key, "on_role") || !strcmp(key, "on_world") || !strcmp(key, "on_window") ||
-               !strcmp(key, "on_event") || !strcmp(key, "on_motion") || !strcmp(key, "on_sample") ||
-               !strcmp(key, "on_characters") || !strcmp(key, "on_preview") ||
-               !strcmp(key, "on_draw") || game_play_callback(key)) {
-        if (game->frozen && game_play_callback(key))
-            return luaL_error(L, "gameplay callbacks are frozen");
-        if (!lua_isnil(L, 3) && !lua_isfunction(L, 3))
-            return luaL_error(L, "game.%s must be a function or nil", key);
-        if (!strcmp(key, "on_motion"))
-            game->watch_motion = !lua_isnil(L, 3);
-        if (!strcmp(key, "on_characters")) {
-            game->watch_characters = !lua_isnil(L, 3);
-            game->viewer_slot = PLAYERS;
-        }
-    } else if (!strcmp(key, "rules_version")) {
-        game_assets_rules_version(L, game, 3);
-    } else if (!strcmp(key, "world_layout")) {
-        game_assets_set_layout(L, game, 3);
-        return 0;
-    } else if (!strcmp(key, "presentation")) {
-        game_assets_set_presentation(L, game, 3);
-        return 0;
     } else if (!strcmp(key, "margin_top") || !strcmp(key, "margin_bottom")) {
         if (game->frozen)
             return luaL_error(L, "window margins are frozen");
@@ -375,20 +352,99 @@ static int set_setting(lua_State *L) {
             game->bottom = value;
         lua_pushinteger(L, value);
         lua_replace(L, 3);
+    } else if (!strcmp(key, "on_open") || !strcmp(key, "on_event") || !strcmp(key, "on_motion") ||
+               !strcmp(key, "on_sample") || !strcmp(key, "on_characters") ||
+               !strcmp(key, "on_preview") || !strcmp(key, "on_draw")) {
+        check_callback(L, "window", key);
+        if (!strcmp(key, "on_motion"))
+            game->watch_motion = !lua_isnil(L, 3);
+        if (!strcmp(key, "on_characters")) {
+            game->watch_characters = !lua_isnil(L, 3);
+            game->viewer_slot = PLAYERS;
+        }
     } else {
+        // The viewer installs a setter for live properties when the window opens.
         lua_pushvalue(L, 2);
         lua_rawget(L, lua_upvalueindex(2));
         if (!lua_isnil(L, -1))
-            return luaL_error(L, "game.%s is read-only", key);
-        return luaL_error(L, "unknown game setting '%s'", key);
+            return luaL_error(L, "window.%s is read-only", key);
+        lua_pop(L, 1);
+        if (!lua_getmetatable(L, lua_upvalueindex(2)))
+            return luaL_error(L, "unknown or unavailable window field '%s'", key);
+        lua_pop(L, 1);
+        lua_settable(L, lua_upvalueindex(2));
+        return 0;
     }
-    // Keep the public table empty so even a second write invokes __newindex.
     lua_rawset(L, lua_upvalueindex(2));
     return 0;
 }
 
-static int no_window(lua_State *L) {
-    return luaL_error(L, "window is unavailable");
+static int set_setting(lua_State *L) {
+    Game *game = lua_touserdata(L, lua_upvalueindex(1));
+    const char *space = lua_tostring(L, lua_upvalueindex(3));
+    const char *key = game_helpers_string(L, 2);
+    if (!key)
+        return luaL_error(L, "expected a string key in %s", space);
+    if (!strcmp(space, "window"))
+        return set_window(L, game, key);
+    if (!strcmp(space, "game") && !strcmp(key, "state"))
+        return game_play_state(L, game, lua_upvalueindex(2), true);
+    if (!strcmp(space, "game") && (!strcmp(key, "name") || !strcmp(key, "seed"))) {
+        // The required name is copied only after on_role finishes.
+        if (*game->name)
+            return luaL_error(L, "game.%s is read-only after startup", key);
+    } else if (!strcmp(space, "game") && (!strcmp(key, "on_role") || !strcmp(key, "on_world"))) {
+        check_callback(L, space, key);
+    } else if (game_play_callback(space, key)) {
+        if (game->frozen)
+            return luaL_error(L, "gameplay callbacks are frozen");
+        check_callback(L, space, key);
+    } else if (!strcmp(space, "game") && !strcmp(key, "rules_version")) {
+        game_assets_rules_version(L, game, 3);
+    } else if (!strcmp(space, "world") && !strcmp(key, "layout")) {
+        game_assets_set_layout(L, game, 3);
+        return 0;
+    } else if (!strcmp(space, "asset") && !strcmp(key, "presentation")) {
+        game_assets_set_presentation(L, game, 3);
+        return 0;
+    } else {
+        lua_pushvalue(L, 2);
+        lua_rawget(L, lua_upvalueindex(2));
+        if (!lua_isnil(L, -1))
+            return luaL_error(L, "%s.%s is read-only", space, key);
+        return luaL_error(L, "unknown %s setting '%s'", space, key);
+    }
+    lua_rawset(L, lua_upvalueindex(2));
+    return 0;
+}
+
+void game_register_namespace(lua_State *L, Game *game, const char *name) {
+    // Keep the public table empty so even a second write invokes __newindex.
+    int fields = lua_gettop(L);
+    lua_newtable(L);
+    lua_newtable(L);
+    lua_pushvalue(L, fields);
+    lua_setfield(L, -2, "__index");
+    lua_pushstring(L, name);
+    lua_setfield(L, -2, "__metatable");
+    lua_pushlightuserdata(L, game);
+    lua_pushvalue(L, fields);
+    lua_pushstring(L, name);
+    lua_pushcclosure(L, set_setting, 3);
+    lua_setfield(L, -2, "__newindex");
+    lua_setmetatable(L, -2);
+    lua_setglobal(L, name);
+    lua_pop(L, 1);
+}
+
+void game_push_namespace(lua_State *L, const char *name) {
+    // A script can replace a global with another table. Catch that before
+    // collecting callbacks, where a missing function would silently disable it.
+    lua_getglobal(L, name);
+    lua_pushstring(L, name);
+    if (!lua_istable(L, -2) || !luaL_getmetafield(L, -2, "__metatable") || !lua_rawequal(L, -1, -2))
+        luaL_error(L, "expected the %s namespace", name);
+    lua_pop(L, 2);
 }
 
 static int run_init(lua_State *L) {
@@ -407,50 +463,46 @@ static int run_init(lua_State *L) {
     int settings = lua_gettop(L);
     lua_pushboolean(L, game->debug);
     lua_setfield(L, settings, "debug");
+    lua_pushcfunction(L, game_log);
+    lua_setfield(L, settings, "log");
+    lua_newtable(L);
+    lua_pushvalue(L, 1);
+    lua_pushliteral(L, "state");
+    lua_pushcclosure(L, read_state, 2);
+    lua_setfield(L, -2, "__index");
+    lua_setmetatable(L, settings);
+    lua_pushvalue(L, settings);
+    game_register_namespace(L, game, "game");
+
+    game_helpers_register(L, game);
+    lua_newtable(L);
+    game_assets_register(L, game);
+    game_register_namespace(L, game, "asset");
+
+    game_play_register(L, game);
+    lua_newtable(L);
+    game_play_world(L, game);
+    game_map_register(L, game);
+    lua_newtable(L);
+    lua_pushvalue(L, 1);
+    lua_pushcclosure(L, read_layout, 1);
+    lua_setfield(L, -2, "__index");
+    lua_setmetatable(L, -2);
+    game_register_namespace(L, game, "world");
+
+    lua_newtable(L);
     game_local_flag(L, "debug_render", false);
     game_local_flag(L, "frame_metrics", false);
     game_local_number(L, "margin_top", 0);
     game_local_number(L, "margin_bottom", 0);
-    lua_pushcfunction(L, game_log);
-    lua_setfield(L, settings, "log");
-    game_helpers_register(L, game);
-    game_assets_register(L, game);
-    game_play_register(L, game);
     game_local_register(L, game);
-    game_text_register(L, game);
-    lua_newtable(L);
-    // An early assignment must not shadow a live window property later.
-    lua_newtable(L);
-    lua_pushcfunction(L, no_window);
-    lua_setfield(L, -2, "__newindex");
-    lua_setmetatable(L, -2);
-    lua_setfield(L, settings, "window");
-    game_map_register(L, game);
-
-    lua_newtable(L);
-    lua_pushvalue(L, 1);
-    lua_pushliteral(L, "state");
-    lua_pushcclosure(L, read_setting, 2);
-    lua_setfield(L, -2, "__index");
-    lua_setmetatable(L, settings);
-
-    lua_newtable(L);
-    lua_newtable(L);
-    lua_pushvalue(L, settings);
-    lua_setfield(L, -2, "__index");
-    lua_pushvalue(L, 1);
-    lua_pushvalue(L, settings);
-    lua_pushliteral(L, "state");
-    lua_pushcclosure(L, set_setting, 3);
-    lua_setfield(L, -2, "__newindex");
-    lua_setmetatable(L, -2);
-    lua_setglobal(L, "game");
+    game_register_namespace(L, game, "window");
 
     if (luaL_loadfile(L, "init.lua"))
         return lua_error(L);
     lua_call(L, 0, 1);
     if (!lua_isnil(L, -1))
-        return luaL_error(L, "assign settings on game without returning a value from init.lua");
+        return luaL_error(L, "init.lua must not return a value");
     lua_pop(L, 1);
 
     lua_pushliteral(L, "on_role");
@@ -500,7 +552,7 @@ typedef struct {
 
 static int run_world(lua_State *L) {
     WorldStart *start = lua_touserdata(L, 1);
-    lua_getglobal(L, "game");
+    game_push_namespace(L, "game");
     lua_getfield(L, -1, "on_world");
     if (!lua_isnil(L, -1)) {
         game_helpers_push_seed(L, start->seed);
@@ -512,8 +564,8 @@ static int run_world(lua_State *L) {
 }
 
 static int run_window(lua_State *L) {
-    lua_getglobal(L, "game");
-    lua_getfield(L, -1, "on_window");
+    game_push_namespace(L, "window");
+    lua_getfield(L, -1, "on_open");
     if (!lua_isnil(L, -1))
         lua_call(L, 0, 0);
     return 0;

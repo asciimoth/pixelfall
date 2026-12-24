@@ -148,33 +148,33 @@ game.name = "Controllers"
 local sent, refilled, left
 local received = ""
 function game.on_player_join(slot)
-    if slot == 1 then assert(game.player[slot]) end
+    if slot == 1 then assert(world.player[slot]) end
 end
 function game.on_player_leave(slot)
     if slot == 1 then left = true end
 end
 function game.on_tick()
-    local p = game.player[1]
+    local p = world.player[1]
     if p and p.input and p.input.tap then
-        if not p.x then game.place_player(1, 317, 571) end
+        if not p.x then world.place_player(1, 317, 571) end
         received = received .. p.input.op
-        game.input[1] = {}
-        assert(game.player[1].input.op == "idle")
+        world.input[1] = {}
+        assert(world.player[1].input.op == "idle")
     end
     game.state = received .. tostring(left)
 end
 function game.on_view()
-    assert(game.lobby.count == 2 and #game.chunks() > 0)
-    local slot = game.lobby.slot
+    assert(net.lobby.count == 2 and #world.chunks() > 0)
+    local slot = net.lobby.slot
     if not sent then
-        game.input[slot] = {op="toggle_flight"}
-        game.input[slot] = {op="jump"}
-        for i = 1, 30 do game.input[slot] = {op="kick"} end
-        assert(not pcall(function() game.input[slot] = {op="kick"} end))
+        world.input[slot] = {op="toggle_flight"}
+        world.input[slot] = {op="jump"}
+        for i = 1, 30 do world.input[slot] = {op="kick"} end
+        assert(not pcall(function() world.input[slot] = {op="kick"} end))
         sent = true
-    elseif not refilled and game.player[slot].x then
+    elseif not refilled and world.player[slot].x then
         -- The first confirmed action frees a queue slot before this callback.
-        game.input[slot] = {op="dig"}
+        world.input[slot] = {op="dig"}
         refilled = true
     end
 end
@@ -234,7 +234,7 @@ host_pid=${pids[0]}
 check_role client false
 check_role client true --debug
 # Game names are case-sensitive even when the window titles match.
-echo 'game.name = "pixelfall"; game.title = "Pixelfall"' >"$dir/custom/init.lua"
+echo 'game.name = "pixelfall"; window.title = "Pixelfall"' >"$dir/custom/init.lua"
 if timeout 5s "$game" "$dir/custom" --headless --join 127.0.0.1 "$port" >"$dir/wrong-game.log" 2>&1; then
     exit 1
 fi
@@ -242,7 +242,7 @@ grep -q ' ERROR Game name does not match host' "$dir/wrong-game.log"
 if grep -q ' INFO Joined as player ' "$dir/wrong-game.log"; then exit 1; fi
 if grep -Eq ' INFO Player [0-9]+ joined ' "$dir/interrupt.log"; then exit 1; fi
 
-echo 'game.name = "Pixelfall"; game.title = "Another title"' >"$dir/custom/init.lua"
+echo 'game.name = "Pixelfall"; window.title = "Another title"' >"$dir/custom/init.lua"
 "$game" "$dir/custom" --headless --join 127.0.0.1 "$port" >"$dir/interrupt-peer.log" 2>&1 &
 peer_pid=$!
 pids+=("$peer_pid")

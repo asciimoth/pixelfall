@@ -1,4 +1,4 @@
-local encode, decode = game.binary_encode, game.binary_decode
+local encode, decode = data.binary_encode, data.binary_decode
 local byte, random = string.char, math.random
 
 -- Test all readers on exactly the same bytes. Every accepted encoding is unique.
@@ -22,7 +22,7 @@ for _, n in ipairs({0, 28, 29, 253, 254, 255, 256, 509, 510, 1021, 4093, 4094, 8
     assert(bounded(s, #bytes) == bytes)
     assert(check(bytes, true) == s)
 end
-assert(not pcall(bounded, game.null, 0))
+assert(not pcall(bounded, data.null, 0))
 
 -- Fill a 4 KiB buffer with one-byte numbers. A string key in
 -- place of a numeric index keeps the count but leaves a hole.
@@ -35,8 +35,8 @@ local copy = check(full, true)
 for i = 1, 4093 do assert(copy[i] == dense[i]) end
 dense[2048], dense["2048"] = nil, 0
 assert(not pcall(bounded, dense, 4096))
-dense[2048], dense["2048"] = game.null, nil
-assert(check(bounded(dense, 4096), true)[2048] == game.null)
+dense[2048], dense["2048"] = data.null, nil
+assert(check(bounded(dense, 4096), true)[2048] == data.null)
 
 -- Consecutive unaligned 16- and 32-bit arguments in little-endian order.
 local wide = {0x1234, -0x1235, 0x12345678, -0x12345679}
@@ -61,7 +61,7 @@ end
 
 -- Cross the stack budget with nested objects. The child sorts between
 -- the other keys so the parent resumes reading its slots after recursion.
-local fields = game.null
+local fields = data.null
 for i = 1, 64 do
     local t = {child = fields}
     for j = 1, 16 do t[byte(90 + j)] = ("z"):rep(j) end
@@ -75,7 +75,7 @@ for i = 1, 64 do
     assert(child[byte(91)] == "z" and child[byte(106)] == ("z"):rep(16))
     child = child.child
 end
-assert(child == game.null)
+assert(child == data.null)
 assert(encode({fields}) == byte(0xc1) .. deep)
 check(byte(0xc1) .. deep, true)
 
@@ -157,7 +157,7 @@ local string_sizes = {0, 1, 28, 29, 254, 255, 256}
 local table_sizes = {12, 13, 16, 17}
 local function generate(depth)
     local kind = random(depth == 0 and 6 or 9)
-    if kind == 1 then return game.null end
+    if kind == 1 then return data.null end
     if kind == 2 then return random(2) == 1 end
     if kind == 3 then return numbers[random(#numbers)] end
     if kind == 4 then return random(-100000, 100000) end
@@ -167,7 +167,7 @@ local function generate(depth)
         return bytes(random(0, 40))
     end
     local array = kind == 7
-    local t = array and game.array() or {}
+    local t = array and data.array() or {}
     -- Bias some tables toward key sorting and header transitions. Give wide
     -- tables scalar children so a generated tree stays within the Lua budget.
     local count = random(0, 4)

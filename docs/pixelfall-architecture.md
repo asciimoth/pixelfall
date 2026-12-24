@@ -304,7 +304,7 @@ treat both colors as one liquid. When a prop pushes oil through a mixed
 pool, move only the water and blood units that the oil displaces. Preserve
 the other units along the pressure path in their original cells.
 
-**Script scheduling.** Each Lua `game.work_slice` work set has 64 stable job IDs. Repeated requests
+**Script scheduling.** Each Lua `timer.work_slice` work set has 64 stable job IDs. Repeated requests
 set the same bit. A fixed budget selects a circular slice of the ready IDs,
 then visits the selection in ascending order. The starting rank is the round
 times the budget modulo the ready count. A stable set gets equal service.
@@ -1371,7 +1371,7 @@ value length deletes a topic in a delta. Network and replay readers validate
 all framing and values before delivery. The Lua dispatcher looks up the
 registered handler table once per batch.
 
-Lua accesses [public topics](../LUA.md#public-state) through one `game.topic`
+Lua accesses [public topics](../LUA.md#public-state) through one `net.topic`
 userdata per game. Its C metamethods validate each read and assignment. A Lua
 table with raw fields could bypass those checks on later assignments. The host
 encodes each assigned value immediately, using 256 bytes of stack space for
@@ -1495,7 +1495,7 @@ to replicate, and validating the chat batch alone took 587 ns against
 493 ns for CBOR. Containers with 13 to 23 items also need one extra byte.
 
 In nine alternating runs of [`make bench-topics`](../experiments/topics.c)
-on the same machine, median CPU time to read `game.topic.hp.A` from a
+on the same machine, median CPU time to read `net.topic.hp.A` from a
 committed two-number table fell from 160 to 136 ns. Assigning the table
 after changing one number fell from 346 to 248 ns. With 4,096 additional
 topics, one callback and commit took 361 ns for an unchanged score
@@ -2001,10 +2001,12 @@ void pf_extract_view(const PfWorld *, PfRect view, PfView *out);
 **Game startup.** [game_load](../src/game.c) runs the local game's
 [init.lua](../demos/default/init.lua) in a fresh LuaJIT state. It temporarily enters the
 game directory so Lua modules and ordinary file reads share one resource root.
-The global [`game` table](../LUA.md#settings) exposes settings,
-[`game.log`](../LUA.md#logging) and the [math and image helpers](../LUA.md#math-and-image-helpers)
-through `__index`. Keeping values in a separate table sends every assignment
-through `__newindex`, including repeated changes to the same title.
+The [Lua namespaces](../LUA.md#namespaces) each expose a private field table
+through `__index`. Keeping each public table empty sends every assignment through
+`__newindex`, including repeated changes to `window.title`. The namespace and
+field name together identify each setting and callback. When the viewer opens,
+it adds live properties to the existing `window` namespace so startup code can
+keep a reference to it.
 The [helpers](../src/game_helpers.c) take explicit seeds and process images as
 Lua byte strings. Catalog operations retain the game through a Lua closure
 and remain available in later handlers, including during finalization.
@@ -2020,7 +2022,7 @@ is a decimal string so scripts can derive child seeds without losing bits.
 Joining clients skip this callback and receive generated pixels on demand.
 
 The main thread connects title changes to the local SDL window before calling
-[`game.on_window`](../LUA.md#window-callback). The game module also runs
+[`window.on_open`](../LUA.md#window-callback). The game module also runs
 headlessly without SDL. Window titles stay outside the digest.
 
 The game Lua state opens the linked
@@ -2162,7 +2164,7 @@ The [demo script](../demos/default/init.lua) derives its texture seed from child
 of the world's visual art seed (child 4). Its children 1 through 5 drive
 grain, peaks, surface detail, stars and trees respectively. Child 1 of the
 visual art seed drives the explosion frames. Lua supplies the colors and
-geometry. `game.random_grid` samples coordinate draws in batches and returns
+geometry. `rng.random_grid` samples coordinate draws in batches and returns
 byte strings. The explosion uses the low 32 bits of each draw for its edges,
 ring gaps and smoke. The other textures use all 64 bits.
 
@@ -2175,7 +2177,7 @@ ring gaps and smoke. The other textures use all 64 bits.
 - Pass the resulting seed to the generator. Use local coordinates and
   stable draw indices inside it. Keep placement separate. For example,
   the [demo](../demos/default/map/terrain.lua) computes
-  `game.seed_xy(game.seed_word(map_seed, 1), x, y)` at the western
+  `rng.seed_xy(rng.seed_word(map_seed, 1), x, y)` at the western
   castle's top-left cell. Save this decimal seed and pass it to the
   [castle generator](../demos/default/map/castle.lua) at a new origin to reproduce
   the same cells and wall art. The [relocation test](../tests/seed.c)

@@ -23,7 +23,7 @@ static void *limited(void *context, void *ptr, size_t old, size_t size) {
 
 // Allow column sums but deny the output rows needed only for in-place blur.
 static void retry_filter(lua_State *L) {
-    int status = luaL_dostring(L, "local c, d = game.canvas(128, 128), game.canvas(128, 128);"
+    int status = luaL_dostring(L, "local c, d = canvas.new(128, 128), canvas.new(128, 128);"
                                   "c:point(1, 1, 1); return c, d, function() c:blur(15) end,"
                                   "function() d:blur(15, c) end");
     assert(!status);
