@@ -781,6 +781,15 @@ static void chat(void) {
     free(s);
 }
 
+static void circles(void) {
+    Game game = {0};
+    assert(game_load("demos/circles", GAME_HOST, &game) && !game.render_world);
+    assert(game_start_world(&game, UINT64_MAX));
+    assert(game_bind_window(&game, NULL, NULL));
+    run(&game, "dofile('tests/circles.lua')");
+    game_close(&game);
+}
+
 static void grove_controls(void) {
     Game game = {0};
     assert(game_load("demos/grove", GAME_HOST, &game));
@@ -858,6 +867,7 @@ int main(void) {
     text_events(GAME_CLIENT);
     field();
     chat();
+    circles();
     demo_controls();
     grove_controls();
     cut();

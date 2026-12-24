@@ -1,7 +1,9 @@
 #include "game_canvas.h"
 
 #include <assert.h>
+#include <fontconfig/fontconfig.h>
 #include <lauxlib.h>
+#include <pango/pangocairo.h>
 #include <stdio.h>
 
 typedef struct {
@@ -19,25 +21,29 @@ static void *limited(void *context, void *ptr, size_t old, size_t size) {
     return a->base(a->context, ptr, old, size);
 }
 
-// Fail the output allocation after the blur has obtained its column sums.
+// Allow column sums but deny the output rows needed only for in-place blur.
 static void retry_filter(lua_State *L) {
-    int status = luaL_dostring(L, "local c = game.canvas(128, 128); c:point(1, 1, 1);"
-                                  "return c, function() c:blur(15) end");
+    int status = luaL_dostring(L, "local c, d = game.canvas(128, 128), game.canvas(128, 128);"
+                                  "c:point(1, 1, 1); return c, d, function() c:blur(15) end,"
+                                  "function() d:blur(15, c) end");
     assert(!status);
-    const GameCanvas *c = game_canvas_test(L, -2);
-    assert(c);
-    uint64_t revision = c->revision;
-    lua_pushvalue(L, -1);
+    const GameCanvas *c = game_canvas_test(L, -4), *d = game_canvas_test(L, -3);
+    assert(c && d);
+    uint64_t revision = c->revision, dest_revision = d->revision;
     Allocator a = {0};
     a.base = lua_getallocf(L, &a.context);
     lua_setallocf(L, limited, &a);
+    status = lua_pcall(L, 0, 0, 0);
+    assert(!status && !a.failed && d->revision != dest_revision && d->pixels[129] == 0x01000001);
+    assert(c->revision == revision && c->pixels[129] == 0xff000001);
+    lua_pushvalue(L, -1);
     status = lua_pcall(L, 0, 0, 0);
     lua_setallocf(L, a.base, a.context);
     assert(status && a.failed && c->revision == revision && c->pixels[129] == 0xff000001);
     lua_pop(L, 1);
     status = lua_pcall(L, 0, 0, 0);
     assert(!status && c->revision != revision && c->pixels[129] == 0x01000001);
-    lua_pop(L, 1);
+    lua_pop(L, 2);
 }
 
 static void check(GameRole role) {
@@ -58,4 +64,7 @@ static void check(GameRole role) {
 int main(void) {
     check(GAME_HOST);
     check(GAME_CLIENT);
+    // Release the process-wide font caches before leak checking.
+    pango_cairo_font_map_set_default(NULL);
+    FcFini();
 }

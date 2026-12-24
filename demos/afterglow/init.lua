@@ -41,8 +41,8 @@ local function heavens()
         mask:rect(0, y, 96, y > 61 and 2 or 1, 0, 0)
     end
     disk:blit(mask, 0, 0, nil, "mask")
-    local glow = disk:crop(0, 0, 96, 96)
-    glow:blur(12)
+    local glow = mask
+    glow:blur(12, disk)
     glow:blur(6)
     local x = 138 + pick(302, 40)
     base:blit(glow, x, 3, 172)

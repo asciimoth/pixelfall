@@ -143,6 +143,13 @@ experiment with its scripts and assets. For a new game, start with
   `make run DEMO=afterglow ARGS="--solo"` and press **Space** for another
   landscape, **H** to shift the palette, **D** to toggle dithering and **P** to
   pause or resume the moving reflection. Press **Escape** to quit.
+- [circles](demos/circles/init.lua) generates animated
+  [magic circles](demos/circles/seal.lua) from a seed. Try
+  `make run DEMO=circles ARGS="--solo --seed 15"`. Click a preview or press
+  **Left** or **Right** to browse. Click the center or press **Space** to cast.
+  **C** cycles colors, **P** pauses or resumes animation and **H** hides or
+  shows the controls. Each window browses independently. Use the displayed seed
+  to revisit a design or add `--demo` to cast and advance automatically.
 - [quilt](demos/quilt/init.lua) turns an 8 × 8 design into a shared prop. Choose
   a color below the patch, drag to paint and click a square on the quilt to
   stitch it in. Right-click a square to sample its design. **C** and **V** copy

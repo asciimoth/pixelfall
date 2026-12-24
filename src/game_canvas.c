@@ -1,10 +1,13 @@
 #include "game_canvas.h"
 #include "game_canvas_fx.h"
+#include "game_helpers.h"
 #include "game_image.h"
 #include "game_play.h"
 #include "game_text.h"
 
+#include <float.h>
 #include <lauxlib.h>
+#include <math.h>
 #include <pango/pangocairo.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +29,18 @@ static int dimension(lua_State *L, int index) {
 // Leave room for coordinates plus extents and signed line differences.
 static int coordinate(lua_State *L, int index) {
     return game_play_integer(L, index, -0xffffff, 0xffffff);
+}
+
+static double radius(lua_State *L, int index) {
+    double r = game_helpers_number(L, index);
+    luaL_argcheck(L, r >= 0 && r <= UINT16_MAX, index, "radius out of range");
+    return r;
+}
+
+static bool outline(lua_State *L, int index) {
+    if (!lua_isnoneornil(L, index))
+        luaL_checktype(L, index, LUA_TBOOLEAN);
+    return lua_toboolean(L, index);
 }
 
 static unsigned opacity(lua_State *L, int index) {
@@ -186,9 +201,7 @@ static int rect(lua_State *L) {
     int x = coordinate(L, 2), y = coordinate(L, 3);
     int w = dimension(L, 4), h = dimension(L, 5);
     uint32_t pixel = color(L, 6);
-    if (!lua_isnoneornil(L, 8))
-        luaL_checktype(L, 8, LUA_TBOOLEAN);
-    if (lua_toboolean(L, 8)) {
+    if (outline(L, 8)) {
         fill_rect(c, intersect(c->clip, x, y, w, 1), pixel);
         fill_rect(c, intersect(c->clip, x, y + h - 1, w, 1), pixel);
         fill_rect(c, intersect(c->clip, x, y, 1, h), pixel);
@@ -224,11 +237,8 @@ static int get(lua_State *L) {
     return 2;
 }
 
-static int line(lua_State *L) {
-    GameCanvas *c = game_canvas_check(L);
-    int x = coordinate(L, 2), y = coordinate(L, 3);
-    int dx = coordinate(L, 4) - x, dy = coordinate(L, 5) - y;
-    uint32_t pixel = color(L, 6);
+static void stroke(GameCanvas *c, int x, int y, int x2, int y2, uint32_t pixel) {
+    int dx = x2 - x, dy = y2 - y;
     // Always walk the major axis forward so reversing the endpoints
     // resolves halfway ties identically. Start at the first visible step.
     bool steep = abs(dy) > abs(dx);
@@ -242,7 +252,7 @@ static int line(lua_State *L) {
     int lo = steep ? c->clip.top : c->clip.left, hi = steep ? c->clip.bottom : c->clip.right;
     int first = MAX(0, lo - start), last = MIN(major, hi - start - 1);
     if (first > last)
-        return 0;
+        return;
     int delta = steep ? dx : dy, minor = abs(delta);
     int64_t phase = (int64_t)first * minor + major / 2;
     int steps = major ? phase / major : 0;
@@ -256,6 +266,81 @@ static int line(lua_State *L) {
             other += delta < 0 ? -1 : 1;
         }
     }
+}
+
+static int line(lua_State *L) {
+    GameCanvas *c = game_canvas_check(L);
+    int x = coordinate(L, 2), y = coordinate(L, 3);
+    int x2 = coordinate(L, 4), y2 = coordinate(L, 5);
+    stroke(c, x, y, x2, y2, color(L, 6));
+    ++c->revision;
+    return 0;
+}
+
+static int arc(lua_State *L) {
+    GameCanvas *c = game_canvas_check(L);
+    int x = coordinate(L, 2), y = coordinate(L, 3);
+    double r = radius(L, 4), start = game_helpers_number(L, 5);
+    double sweep = game_helpers_number(L, 6);
+    luaL_argcheck(L, fabs(sweep) <= 2 * G_PI, 6, "sweep exceeds one turn");
+    uint32_t pixel = color(L, 7);
+    // With steps at most 1/sqrt(r) radians, each chord misses the curve
+    // by at most an eighth of a pixel before rounding the endpoints.
+    int segments = lua_isnoneornil(L, 9) ? MAX(1, (int)ceil(fabs(sweep) * sqrt(r)))
+                                         : game_play_integer(L, 9, 1, UINT16_MAX);
+    if (!sweep)
+        return 0;
+    // Reduce only when adding small steps to a large start angle could
+    // lose more than an eighth of a pixel. Preserve ordinary rounding ties.
+    if (fabs(start) * DBL_EPSILON * r > 0.125)
+        start = atan2(sin(start), cos(start));
+    if (!r)
+        segments = 1;
+    int px = x, py = y;
+    for (int i = 0; i <= segments; ++i) {
+        double a = i == segments && fabs(sweep) == 2 * G_PI ? start : start + sweep * i / segments;
+        int u = x + (int)floor(r * cos(a) + 0.5);
+        int v = y + (int)floor(r * sin(a) + 0.5);
+        if (i)
+            stroke(c, px, py, u, v, pixel);
+        px = u;
+        py = v;
+    }
+    ++c->revision;
+    return 0;
+}
+
+static int diamond(lua_State *L) {
+    GameCanvas *c = game_canvas_check(L);
+    int x = coordinate(L, 2), y = coordinate(L, 3);
+    double rx = radius(L, 4), ry = radius(L, 5), angle = game_helpers_number(L, 6);
+    uint32_t pixel = color(L, 7);
+    bool border = outline(L, 9);
+    double ca = cos(angle), sa = sin(angle);
+    int dx = (int)floor(rx * ca + 0.5), dy = (int)floor(rx * sa + 0.5);
+    int px = (int)floor(-ry * sa + 0.5), py = (int)floor(ry * ca + 0.5);
+    int xs[] = {x + dx, x + px, x - dx, x - px, x + dx};
+    int ys[] = {y + dy, y + py, y - dy, y - py, y + dy};
+    if (!border) {
+        // Fill between the two edge crossings on each visible scanline.
+        int h = MAX(abs(dy), abs(py));
+        int first = MAX(c->clip.top, y - h), last = MIN(c->clip.bottom, y + h);
+        for (int row = first; row < last; ++row) {
+            double left = x + UINT16_MAX, right = x - UINT16_MAX;
+            for (int i = 0; i < 4; ++i) {
+                int a = ys[i], b = ys[i + 1];
+                if (row < MIN(a, b) || row >= MAX(a, b))
+                    continue;
+                double at = xs[i] + (double)(row - a) * (xs[i + 1] - xs[i]) / (b - a);
+                left = MIN(left, at);
+                right = MAX(right, at);
+            }
+            int start = (int)ceil(left), end = (int)floor(right);
+            fill_rect(c, intersect(c->clip, start, row, end - start + 1, 1), pixel);
+        }
+    }
+    for (int i = 0; i < 4; ++i)
+        stroke(c, xs[i], ys[i], xs[i + 1], ys[i + 1], pixel);
     ++c->revision;
     return 0;
 }
@@ -264,9 +349,7 @@ static int circle(lua_State *L) {
     GameCanvas *c = game_canvas_check(L);
     int x = coordinate(L, 2), y = coordinate(L, 3), r = game_play_integer(L, 4, 0, UINT16_MAX);
     uint32_t pixel = color(L, 5);
-    if (!lua_isnoneornil(L, 7))
-        luaL_checktype(L, 7, LUA_TBOOLEAN);
-    bool border = lua_toboolean(L, 7);
+    bool border = outline(L, 7);
     int a = r, b = 0, error = 1 - r;
     while (a >= b) {
         for (int sign = -1; sign <= 1; sign += 2) {
@@ -592,12 +675,11 @@ void game_canvas_register(lua_State *L) {
                                             {"canvas_indexed", indexed_input},
                                             {NULL, NULL}};
     static const luaL_Reg methods[] = {
-        {"size", size},     {"rgba", rgba},           {"indexed", indexed},
-        {"get", get},       {"point", point},         {"clip", clip},
-        {"fill", fill},     {"rect", rect},           {"circle", circle},
-        {"line", line},     {"flood", flood},         {"crop", crop},
-        {"resize", resize}, {"transform", transform}, {"blit", blit},
-        {"text", bitmap},   {"label", label},         {NULL, NULL}};
+        {"size", size},     {"rgba", rgba},   {"indexed", indexed}, {"get", get},
+        {"point", point},   {"clip", clip},   {"fill", fill},       {"rect", rect},
+        {"circle", circle}, {"arc", arc},     {"diamond", diamond}, {"line", line},
+        {"flood", flood},   {"crop", crop},   {"resize", resize},   {"transform", transform},
+        {"blit", blit},     {"text", bitmap}, {"label", label},     {NULL, NULL}};
     luaL_register(L, NULL, constructors);
     luaL_newmetatable(L, CANVAS);
     lua_pushliteral(L, "canvas");

@@ -1152,7 +1152,8 @@ Use a canvas to draw a sprite, compose a HUD or generate prop art. Each canvas
 owns mutable, straight-alpha RGBA pixels in the local Lua state. Edits stay
 local. Export indexed bytes to make immutable world assets. See
 [Afterglow](demos/afterglow/init.lua) for a layered landscape with a moving
-reflection.
+reflection and [Magic Circles](demos/circles/seal.lua) for animated arcs with
+separate glow layers.
 
 Both roles and the map worker can create and edit canvases, including at startup
 and headlessly. The worker has no file loader. Shaped text and `ui.image`
@@ -1210,6 +1211,20 @@ canvas and use `blit`.
   `c:circle(x, y, radius, rgb [, alpha [, outline]])` draw a filled rectangle or
   disk. Pass `true` for a one-pixel border. The integer radius ranges from 0
   through 65,535.
+- `c:arc(x, y, radius, start, sweep, rgb [, alpha [, segments]])` draws a
+  one-pixel arc centered at `x, y`, including both endpoints. Angles are finite
+  radians measured clockwise from the positive x-axis. Sweep up to one turn in
+  either direction. A negative sweep goes counterclockwise and zero draws
+  nothing. The radius can be fractional from 0 through 65,535. The canvas
+  chooses a segment count based on arc size. Set it to an integer from 1 through
+  65,535 to join equally spaced points with straight lines. For example,
+  `c:arc(32, 32, 24, 0, 2*math.pi, 0xffffff, nil, 6)` outlines a hexagon.
+- `c:diamond(x, y, rx, ry, angle, rgb [, alpha [, outline]])` draws a filled
+  diamond centered at `x, y` or a one-pixel border with `outline` set to `true`.
+  The horizontal and vertical radii before rotation can be fractional from 0
+  through 65,535. Rotate clockwise by `angle` in finite radians. The canvas
+  rounds each rotated radius vector to the nearest pixel and reflects it across
+  the center to place the opposite vertex.
 - `c:text(x, y, text, rgb [, alpha])` uses the built-in 5 × 7 pixel font in 6 ×
   8 cells. Supply NUL-free UTF-8. Printable ASCII uses uppercase shapes, newline
   starts a new row and other characters become question marks.
@@ -1263,10 +1278,13 @@ canvas and use `blit`.
 - `c:outline(rgb [, alpha])` colors transparent pixels with a nontransparent
   neighbor above, below, left or right. Each pass grows the silhouette by one
   pixel.
-- `c:blur(radius)` applies a square box blur with integer radius 0 through 127.
-  It averages only in-bounds samples and weights RGB by alpha to avoid color
-  bleeding from transparent pixels. Radius zero does nothing. Scratch space
-  holds column sums and at most `radius + 1` output rows.
+- `dst:blur(radius [, src])` applies a square box blur with integer radius 0
+  through 127. It averages only in-bounds samples and weights RGB by alpha to
+  avoid color bleeding from transparent pixels. Supply a canvas of the same size
+  to read from it directly, ignoring its clip and leaving it unchanged. Only the
+  destination clip is written. Omit `src` or pass `dst` to blur in place. Radius
+  zero copies RGBA exactly or does nothing in place. Scratch space holds column
+  sums. Only in-place blur needs up to `radius + 1` extra output rows.
 
 For example, cut a noisy tile into a disk and reuse it in the UI.
 

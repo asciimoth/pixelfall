@@ -225,35 +225,48 @@ static int blur(lua_State *L) {
     GameCanvas *c = game_canvas_check(L);
     // At most 255^2 samples of (alpha * channel), so even white fits uint32.
     int r = game_play_integer(L, 2, 0, 127);
+    const GameCanvas *src = lua_isnoneornil(L, 3) ? c : game_canvas_test(L, 3);
+    luaL_argcheck(L, src && src->width == c->width && src->height == c->height, 3,
+                  "expected a canvas of the same size");
     CanvasClip b = c->clip;
     int w = b.right - b.left, h = b.bottom - b.top;
-    if (!w || !r)
+    if (!w || (!r && src == c))
         return 0;
+    if (!r) {
+        for (int y = b.top; y < b.bottom; ++y) {
+            int i = y * c->width + b.left;
+            memcpy(c->pixels + i, src->pixels + i, w * sizeof *c->pixels);
+        }
+        ++c->revision;
+        return 0;
+    }
     int left = MAX(0, b.left - r), right = MIN(c->width, b.right + r);
     size_t bytes = sizeof(Sum) * (right - left);
     Sum *columns = lua_newuserdata(L, bytes);
     memset(columns, 0, bytes);
-    int rows = MIN(r + 1, h);
-    uint32_t *out = lua_newuserdata(L, sizeof *out * w * rows);
+    int rows = src == c ? MIN(r + 1, h) : 0;
+    uint32_t *out = rows ? lua_newuserdata(L, sizeof *out * w * rows) : NULL;
     // Slide vertical sums down one row at a time, and a horizontal sum
     // across those columns. Only round once. Ignore samples past the edges.
     int top = MAX(0, b.top - r), bottom = top;
     for (int y = b.top; y < b.bottom; ++y) {
         if (top < y - r) {
-            const uint32_t *row = c->pixels + top++ * c->width;
+            const uint32_t *row = src->pixels + top++ * c->width;
             for (int x = left; x < right; ++x)
                 subtract(&columns[x - left], weighted(row[x]));
         }
         while (bottom <= y + r && bottom < c->height) {
-            const uint32_t *row = c->pixels + bottom++ * c->width;
+            const uint32_t *row = src->pixels + bottom++ * c->width;
             for (int x = left; x < right; ++x)
                 add(&columns[x - left], weighted(row[x]));
         }
-        // Reuse a ring of output rows. After subtracting the departing
-        // source row above, no later average can read it again.
-        uint32_t *slot = out + ((y - b.top) % rows) * w;
-        if (y >= b.top + rows)
-            memcpy(c->pixels + (y - rows) * c->width + b.left, slot, w * sizeof *out);
+        uint32_t *slot = c->pixels + y * c->width + b.left;
+        if (rows) {
+            // In place, delay each write until its source row leaves the sum.
+            slot = out + ((y - b.top) % rows) * w;
+            if (y >= b.top + rows)
+                memcpy(c->pixels + (y - rows) * c->width + b.left, slot, w * sizeof *out);
+        }
         Sum s = {0};
         int first = left, last = left;
         for (int x = b.left; x < b.right; ++x) {

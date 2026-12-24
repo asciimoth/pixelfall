@@ -77,7 +77,7 @@ static uint64_t check_seed(lua_State *L, int index) {
     return seed;
 }
 
-static double number(lua_State *L, int index) {
+double game_helpers_number(lua_State *L, int index) {
     luaL_checktype(L, index, LUA_TNUMBER);
     double value = lua_tonumber(L, index);
     luaL_argcheck(L, isfinite(value), index, "expected a finite number");
@@ -85,14 +85,15 @@ static double number(lua_State *L, int index) {
 }
 
 static int integer(lua_State *L, int index, int low, int high) {
-    double value = number(L, index);
+    double value = game_helpers_number(L, index);
     luaL_argcheck(L, value >= low && value <= high && (int)value == value, index,
                   "expected an integer in range");
     return (int)value;
 }
 
 static int clamp(lua_State *L) {
-    double value = number(L, 1), low = number(L, 2), high = number(L, 3);
+    double value = game_helpers_number(L, 1), low = game_helpers_number(L, 2);
+    double high = game_helpers_number(L, 3);
     luaL_argcheck(L, low <= high, 3, "upper bound below lower bound");
     lua_pushnumber(L, value < low ? low : value > high ? high : value);
     return 1;
@@ -106,14 +107,15 @@ static double interpolate(double a, double b, double t) {
 }
 
 static int lerp(lua_State *L) {
-    double a = number(L, 1), b = number(L, 2), t = number(L, 3);
+    double a = game_helpers_number(L, 1), b = game_helpers_number(L, 2),
+           t = game_helpers_number(L, 3);
     luaL_argcheck(L, t >= 0 && t <= 1, 3, "expected a weight from 0 to 1");
     lua_pushnumber(L, interpolate(a, b, t));
     return 1;
 }
 
 static int truncate(lua_State *L) {
-    lua_pushnumber(L, trunc(number(L, 1)));
+    lua_pushnumber(L, trunc(game_helpers_number(L, 1)));
     return 1;
 }
 
@@ -189,7 +191,7 @@ static double value_noise(uint64_t seed, double x, double y) {
 
 static int noise2d(lua_State *L) {
     uint64_t seed = check_seed(L, 1);
-    double x = number(L, 2), y = number(L, 3);
+    double x = game_helpers_number(L, 2), y = game_helpers_number(L, 3);
     luaL_argcheck(L, x >= INT32_MIN && x <= INT32_MAX, 2, "coordinate out of range");
     luaL_argcheck(L, y >= INT32_MIN && y <= INT32_MAX, 3, "coordinate out of range");
     lua_pushnumber(L, value_noise(seed, x, y));
