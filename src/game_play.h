@@ -11,7 +11,8 @@ bool game_play_callback(const char *name);
 // Called under protection after role setup (client) or world setup (host).
 unsigned game_play_freeze(Game *game);
 // Borrow the game through session shutdown. Attach after opening a room or replay.
-// A game with no callbacks can attach on its first console command in an unrecorded room.
+// In an unrecorded room without callbacks, attach for each pending console batch.
+// Dispatch detaches again when the commands have no outstanding work.
 void game_play_attach(Game *game, Session *session);
 // Borrow validated events and take ownership of any staged snapshot on delivery.
 // Send reply only on success.

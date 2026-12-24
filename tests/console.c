@@ -15,7 +15,9 @@ static const char *last(const Console *c, ConsoleKind kind) {
 }
 
 static void submit(Game *game, const char *source) {
-    console_insert(game->console, source);
+    Console *c = console_get(game);
+    assert(c);
+    console_insert(c, source);
     console_submit((GameLocal){.game = game}, false);
     assert(!lua_gettop(game->lua));
 }
@@ -23,9 +25,10 @@ static void submit(Game *game, const char *source) {
 static void repl(void) {
     Game game = {.interactive = true};
     assert(game_load("tests/assets", GAME_HOST, &game));
-    Console *c = game.console;
-    assert(!c->open);
+    assert(!game.console);
     assert(!luaL_dostring(game.lua, "n = 5; print('before', n, nil, true)"));
+    Console *c = game.console;
+    assert(c && !game.console_open && !console_pending(&game));
     assert(!strcmp(last(c, CONSOLE_PRINT), "before\t5\tnil\ttrue"));
     assert(!luaL_dostring(game.lua, "print('a\\000b\\255c')"));
     assert(!strcmp(last(c, CONSOLE_PRINT), "a�b�c"));
@@ -100,7 +103,8 @@ static void repl(void) {
 static void editor(void) {
     Game game = {.interactive = true};
     assert(game_load("tests/assets", GAME_CLIENT, &game));
-    Console *c = game.console;
+    Console *c = console_get(&game);
+    assert(c);
     ConsoleEdit *e = &c->edit;
     console_insert(c, "a猫b");
     console_move(e, -1, false, false);
@@ -136,7 +140,8 @@ static void editor(void) {
 static void completion(void) {
     Game game = {.interactive = true};
     assert(game_load("tests/assets", GAME_HOST, &game));
-    Console *c = game.console;
+    Console *c = console_get(&game);
+    assert(c);
     assert(!luaL_dostring(game.lua, "foo = {test1=1, test2=2}; "
                                     "meta=setmetatable({}, {__index=function() called=true end})"));
     console_insert(c, "return game.lobb");
@@ -204,6 +209,7 @@ static void live(void) {
     assert(s && session_init_assets(s, ROOM_SEED, true, ON_DEMAND, true, host.textures));
     game_play_attach(&host, s);
     assert(!s->script);
+    assert(!host.console && !client.console);
     submit(&host, "game.debug_render");
     console_run(&host);
     assert(!strcmp(last(host.console, CONSOLE_RESULT), "false"));
@@ -224,6 +230,21 @@ static void live(void) {
     submit(&host, "game.state");
     assert(session_seal(s));
     assert(!strcmp(last(host.console, CONSOLE_RESULT), "hello"));
+    assert(!s->script && !s->script_state && !s->world.events && !s->world.damage.emit);
+    submit(&host, "game.after(1, function() fired = game.state end)");
+    game_play_attach(&host, s);
+    assert(session_seal(s) && s->script && s->script_state->timers.count == 1);
+    assert(session_seal(s) && !s->script && !s->script_state);
+    assert(!luaL_dostring(host.lua, "assert(fired == 'hello')"));
+    // A published topic must survive idle ticks until its removal commits.
+    submit(&host, "game.topic.greeting = game.state");
+    game_play_attach(&host, s);
+    assert(session_seal(s) && session_seal(s));
+    assert(s->script_state && s->script_state->replica.count == 1);
+    submit(&host, "local text = game.topic.greeting; game.topic.greeting = nil; return text");
+    assert(session_seal(s) && s->script_state && !s->script_state->replica.count);
+    assert(!strcmp(last(host.console, CONSOLE_RESULT), "hello"));
+    assert(session_seal(s) && !s->script && !s->script_state);
     StreamView *view = calloc(1, sizeof *view);
     assert(view);
     view->state.frame.tick = 77;
@@ -233,10 +254,10 @@ static void live(void) {
     assert(!luaL_dostring(host.lua, "game.on_sample = function() return {left=true} end"));
     GameLocal local = {.game = &host};
     Input held;
-    host.console->open = true;
+    host.console_open = true;
     assert(game_local_sample(&local, 1, 0, false, true, &held));
     assert(held.radius && held.controls == HIDE_CURSOR);
-    host.console->open = false;
+    host.console_open = false;
     assert(game_local_sample(&local, 2, 0, false, true, &held));
     assert(held.controls == WALK_LEFT);
     free(view);
@@ -246,7 +267,45 @@ static void live(void) {
     game_close(&host);
 }
 
+static void idle(void) {
+    Game host = {.interactive = true, .debug = true}, client = {.interactive = true};
+    assert(game_load("tests/assets", GAME_HOST, &host));
+    assert(game_load("tests/assets", GAME_CLIENT, &client));
+    assert(game_start_world(&host, ROOM_SEED));
+    Session *s = calloc(1, sizeof *s);
+    StreamView *view = calloc(1, sizeof *view);
+    assert(s && view && session_init_assets(s, ROOM_SEED, true, ON_DEMAND, true, host.textures));
+    game_play_attach(&host, s);
+    for (int tick = 1; tick <= 3; ++tick) {
+        assert(!game_play_pending(&host) && !game_play_pending(&client));
+        assert(session_seal(s));
+        view->state.frame.tick = s->verified;
+        assert(game_play_view(&client, view, 1, 3, &(GameUpdate){0}));
+        assert(!host.console && !client.console && !s->script && !s->script_state);
+    }
+    // Close before the command's delivery tick. A presentation command must
+    // run once without permanently enabling script processing on the host.
+    host.console_open = true;
+    submit(&host, "game.debug_render = not game.debug_render");
+    host.console_open = false;
+    assert(game_play_pending(&host));
+    game_play_attach(&host, s);
+    assert(session_seal(s) && host.debug_render && !game_play_pending(&host));
+    assert(!s->script && !s->script_context && !s->script_commit && !s->script_state);
+    assert(!s->world.events && !s->world.damage.emit);
+    assert(session_seal(s) && host.debug_render && !s->script);
+    assert(!client.console);
+    free(view);
+    session_close(s);
+    free(s);
+    game_close(&host);
+    game_close(&client);
+    assert(!host.console && !client.console);
+    assert(!console_get(&host));
+}
+
 int main(void) {
+    idle();
     completion();
     editor();
     repl();

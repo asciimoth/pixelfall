@@ -164,9 +164,6 @@ static bool prediction(SDL_Renderer *r, SDL_FRect room, Camera camera, const Str
 bool view_debug_draw(SDL_Renderer *r, SDL_FRect room, Camera camera, const Stats *stats,
                      const Snapshot *s, const StreamView *stream, const Player *players) {
     const Session *host = stats->host;
-    // A preview callback can turn the overlay on after a delayed frame was selected.
-    if (host && s->frame.tick != host->verified)
-        return true;
     if (!chunks(r, room, camera, s, stream))
         return false;
     Origin origin = stream ? stream->state.origin : s->origin;
@@ -188,9 +185,10 @@ bool view_debug_draw(SDL_Renderer *r, SDL_FRect room, Camera camera, const Stats
     }
     int64_t x = (int64_t)origin.x + camera.left + (int)room.w / 2;
     int64_t y = (int64_t)origin.y + camera.top + (int)room.h / 2;
-    float left = room.x + 6, top = room.y + 6;
-    if (!o.ok || !ink(r, 0x101728) || !SDL_RenderFillRect(r, &(SDL_FRect){left, top, 304, 41}) ||
-        !ink(r, GRID) || !SDL_RenderFillRect(r, &(SDL_FRect){left, top, 2, 41}) ||
+    SDL_FRect panel = view_debug_panel(room.x, room.y);
+    float left = panel.x, top = panel.y;
+    if (!o.ok || !ink(r, 0x101728) || !SDL_RenderFillRect(r, &panel) || !ink(r, GRID) ||
+        !SDL_RenderFillRect(r, &(SDL_FRect){left, top, 2, panel.h}) ||
         !SDL_RenderDebugTextFormat(r, left + 8, top + 5, "CENTER  %" PRId64 ", %" PRId64, x, y))
         return false;
     if (stream)

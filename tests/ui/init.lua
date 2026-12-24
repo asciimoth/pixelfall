@@ -133,6 +133,13 @@ end
 function game.on_draw(f, ui)
   assert(type(f.time_ms) == "number" and type(f.focused) == "boolean")
   if f.connecting then return end
+  assert(f.players and f.pending)
+  if game.frame_metrics then
+    assert(f.live and f.cached and f.unconfirmed and f.bytes_sec and f.rtt)
+  else
+    assert(not (f.live or f.cached or f.unconfirmed or f.bytes_sec or f.rtt))
+  end
+  game.frame_metrics = not game.frame_metrics
   -- Preview and draw share the frame, but each read gets a fresh value.
   if f.tick > 0 then assert(game.topic.clock.tick == f.tick) end
   assert(not pcall(function() game.topic.clock = nil end))

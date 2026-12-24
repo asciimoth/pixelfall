@@ -243,6 +243,25 @@ static void measure(Costs *c, uint64_t ns, RegionStats stats) {
     c->spills += stats.spills;
 }
 
+typedef struct {
+    uint64_t since, bytes;
+} Traffic;
+
+static bool overlay(const Game *game) {
+    return game->render_world && game->debug_render;
+}
+
+// Start a fresh sample on each activation, excluding traffic while hidden.
+static void sample_traffic(Stats *stats, Traffic *traffic, uint64_t bytes, uint64_t now) {
+    if (!traffic->since)
+        stats->bytes_sec = 0;
+    else if (now - traffic->since < SDL_NS_PER_SECOND)
+        return;
+    else
+        stats->bytes_sec = (bytes - traffic->bytes) * SDL_NS_PER_SECOND / (now - traffic->since);
+    *traffic = (Traffic){now, bytes};
+}
+
 // A stream client owns no Session, World, solver or replay history. ENet
 // publishes complete views independently of the input and render clocks.
 static bool stream_client(const Options *o, Net *net, View *view) {
@@ -258,7 +277,8 @@ static bool stream_client(const Options *o, Net *net, View *view) {
                            : o->beam_test ? "BEAM TEST"
                                           : "STREAM",
                    .demo = o->demo};
-    uint64_t start = SDL_GetTicksNS(), traffic = start, previous = 0, steps = 0, draw = 0;
+    Traffic traffic = {0};
+    uint64_t start = SDL_GetTicksNS(), steps = 0, draw = 0;
     uint64_t closing = 0, arrival = start;
     bool quit = false;
     while (!quit && !net->ending && (!o->ticks || state->frame.tick < o->ticks)) {
@@ -288,7 +308,7 @@ static bool stream_client(const Options *o, Net *net, View *view) {
                            .flying = stream_viewer(state, net->slot).player.flying};
         if (view && !view_poll(view, local, &quit))
             return false;
-        if (!net->slot)
+        if (!net->slot && console_pending(net->game))
             console_run(net->game); // No view context while connecting.
         bool requests = game_play_pending(net->game) || net->request_views;
         bool draining = player.accepted < player.sent || requests;
@@ -309,17 +329,18 @@ static bool stream_client(const Options *o, Net *net, View *view) {
                 return false;
         }
         if (view && (target >= draw || finished)) {
-            if (now - traffic >= SDL_NS_PER_SECOND) {
-                stats.bytes_sec = (net->received - previous) * SDL_NS_PER_SECOND / (now - traffic);
-                traffic = now;
-                previous = net->received;
-            }
+            stats.debug_render = net->slot && overlay(net->game);
+            if (net->slot && (net->game->frame_metrics || stats.debug_render))
+                stats.rtt = net_rtt(net);
+            if (net->slot && net->game->frame_metrics)
+                sample_traffic(&stats, &traffic, net->received, now);
+            else
+                traffic.since = 0;
             stats.view_seed = net->view_seed;
             stats.widths = state->widths;
             stats.slot = net->slot && net->script ? -1 : net->slot;
             stats.focus = net->script && !o->beam_test ? -1 : net->slot;
             stats.verified = state->frame.tick;
-            stats.rtt = net_rtt(net);
             stats.waiting = closing || now - arrival > SDL_NS_PER_SECOND / 5;
             if (finished)
                 pending.sent = state->sample;
@@ -341,7 +362,8 @@ static bool stream_client(const Options *o, Net *net, View *view) {
 static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view, FILE *file,
                  Costs *costs) {
     LocalPlayer player = {0};
-    uint64_t start = SDL_GetTicksNS(), draw = 0, steps = 0, traffic = start, previous = 0;
+    Traffic traffic = {0};
+    uint64_t start = SDL_GetTicksNS(), draw = 0, steps = 0;
     uint64_t closing = 0;
     bool script = o->beam_test || s->regions;
     Stats stats = {.host = s,
@@ -403,15 +425,14 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
         }
         uint64_t target = fast ? UINT64_MAX : (now - start) * HZ / SDL_NS_PER_SECOND;
         for (int i = 0; i < 8 && !quit && !waiting; ++i) {
-            if (o->ticks && s->verified >= o->ticks)
+            if (steps >= target || (o->ticks && s->verified >= o->ticks))
                 break;
-            uint64_t begin = SDL_GetTicksNS();
+            bool timing = costs || (view && (game->frame_metrics || overlay(game)));
+            uint64_t begin = timing || (i && !fast) ? SDL_GetTicksNS() : 0;
             // A burst of expensive liquid impacts can leave several ticks due.
             // Service input, packets and drawing between slow ticks. The next
             // iteration resumes at the same fixed step without dropping work.
             if (i && !fast && begin - now >= SDL_NS_PER_SECOND / HZ)
-                break;
-            if (steps >= target)
                 break;
             ++steps;
             if (o->replay) {
@@ -444,10 +465,13 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
                 if (stats.hash_state)
                     trace = sim_mix(trace, s->world.digest);
             }
-            uint64_t elapsed = SDL_GetTicksNS() - begin;
-            stats.step_us = elapsed / 1000;
-            if (costs && !quit)
-                measure(costs, elapsed, regions_stats(s));
+            if (timing) {
+                uint64_t elapsed = SDL_GetTicksNS() - begin;
+                stats.step_us = elapsed / 1000;
+                if (costs && !quit)
+                    measure(costs, elapsed, regions_stats(s));
+            } else
+                stats.step_us = 0;
             if (closing && player.accepted == player.sent)
                 quit = true;
         }
@@ -458,25 +482,18 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
         // Draw on the tick schedule. Starting a new interval after each
         // redraw would accumulate scheduling delays and skip regular ticks.
         if (view && (target >= draw || finished)) {
-            if (ready - traffic >= SDL_NS_PER_SECOND) {
-                stats.bytes_sec = (net->bytes - previous) * SDL_NS_PER_SECOND / (ready - traffic);
-                traffic = ready;
-                previous = net->bytes;
-            }
             stats.widths = net->widths;
             stats.slot = waiting || script || o->replay ? -1 : 0;
             stats.verified = s->verified;
-            if (stats.hash_state)
-                stats.digest = s->world.digest;
             if (s->regions) {
                 RegionStats regions = regions_stats(s);
                 stats.frozen = regions.frozen;
                 stats.footprint = regions.tiles;
             }
-            stats.rtt = net->host ? net_rtt(net) : 0;
             stats.waiting = waiting || closing;
             // The live solver only describes the latest verified tick.
-            bool latest = finished || (game->render_world && game->debug_render);
+            stats.debug_render = overlay(game);
+            bool latest = finished || stats.debug_render;
             const Snapshot *displayed = session_view(s, latest ? UINT64_MAX : s->verified);
             stats.focus = s->regions ? -1 : session_focus(displayed, stats.slot);
             if (!s->regions) {
@@ -485,6 +502,15 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
                 stats.camera = game->camera;
                 displayed = frontier_camera(s, displayed, stats.camera);
             }
+            // on_characters can request metrics for this very frame.
+            if (game->frame_metrics) {
+                if (net->host) {
+                    stats.rtt = net_rtt(net);
+                    sample_traffic(&stats, &traffic, net->bytes, ready);
+                }
+                stats.digest = s->world.digest;
+            } else
+                traffic.since = 0;
             if (!view_draw(view, displayed, &stats))
                 return false;
             draw = target + 1;

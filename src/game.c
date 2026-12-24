@@ -306,13 +306,16 @@ static int set_setting(lua_State *L) {
             }
         }
         game->text_input = active;
-    } else if (!strcmp(key, "debug_render")) {
+    } else if (!strcmp(key, "debug_render") || !strcmp(key, "frame_metrics")) {
         if (lua_isnil(L, 3)) {
             lua_pushboolean(L, false);
             lua_replace(L, 3);
         }
         luaL_checktype(L, 3, LUA_TBOOLEAN);
-        game->debug_render = lua_toboolean(L, 3);
+        if (!strcmp(key, "debug_render"))
+            game->debug_render = lua_toboolean(L, 3);
+        else
+            game->frame_metrics = lua_toboolean(L, 3);
     } else if (!strcmp(key, "render_world") || !strcmp(key, "frame_details") ||
                !strcmp(key, "refresh_on_draw")) {
         if (game->frozen)
@@ -391,12 +394,8 @@ static int no_window(lua_State *L) {
 static int run_init(lua_State *L) {
     Game *game = lua_touserdata(L, 1);
     luaL_openlibs(L);
-    if (game->interactive) {
-        game->console = calloc(1, sizeof(Console));
-        if (!game->console)
-            return luaL_error(L, "cannot allocate console");
+    if (game->interactive)
         console_register(game);
-    }
     lua_getglobal(L, "package");
     lua_pushliteral(L, "./?.lua;./?/init.lua");
     lua_setfield(L, -2, "path");
@@ -409,6 +408,7 @@ static int run_init(lua_State *L) {
     lua_pushboolean(L, game->debug);
     lua_setfield(L, settings, "debug");
     game_local_flag(L, "debug_render", false);
+    game_local_flag(L, "frame_metrics", false);
     game_local_number(L, "margin_top", 0);
     game_local_number(L, "margin_bottom", 0);
     lua_pushcfunction(L, game_log);

@@ -742,7 +742,7 @@ static void clear_cached_state(lua_State *L, GamePlay *a) {
 static bool invoke(Game *game, GameContext *context) {
     GamePlay *a = game->play;
     a->context = context;
-    if (context)
+    if (context && console_pending(game))
         console_run(game);
     bool ok = lua_cpcall(game->lua, deliver, a) == 0;
     clear_cached_state(game->lua, a);
@@ -832,6 +832,20 @@ static bool damage_event(void *context, World *w, const DamageEvent *event, bool
     return ok;
 }
 
+// A console command can borrow a gameplay context in a room without callbacks.
+// Private state stays in GamePlay between commands. Keep the session attached
+// for staged edits, scheduled callbacks and state visible to the world or peers.
+static bool needs_session(const GamePlay *a) {
+    const ScriptState *state = &a->state;
+    if (a->count || a->writing || a->replicating || state->timers.count || state->replica.count ||
+        state->zones.count || state->pending_zones.items || state->to_map.size)
+        return true;
+    for (int i = 1; i < PLAYERS; ++i)
+        if (state->incoming[i].size || state->outgoing[i].size)
+            return true;
+    return false;
+}
+
 static bool dispatch(void *context, Session *s, World *const worlds[], int count, RigidStore *cold,
                      Frame *frame, CharacterEdit edits[PLAYERS]) {
     Game *game = context;
@@ -869,6 +883,17 @@ static bool dispatch(void *context, Session *s, World *const worlds[], int count
         return false;
     }
     a->state.members = members;
+    if (!a->mask && !needs_session(a)) {
+        for (int j = 0; j < count; ++j) {
+            rigid_bind_events(worlds[j], NULL);
+            worlds[j]->damage = (DamageSink){0};
+        }
+        s->script = NULL;
+        s->script_commit = NULL;
+        s->script_context = NULL;
+        s->script_state = NULL;
+        return true;
+    }
     bool ok = true;
     a->state.events.count = 0;
     a->state.damage = (DamageSink){.context = game, .emit = damage_event};

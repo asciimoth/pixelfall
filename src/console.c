@@ -5,6 +5,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+Console *console_get(Game *game) {
+    if (!game->console && game->interactive)
+        game->console = calloc(1, sizeof *game->console);
+    return game->console;
+}
+
 static void append(Console *c, ConsoleKind kind, const char *text, size_t length) {
     ConsoleLine *line = &c->lines[c->serial++ % CONSOLE_LINES];
     if (c->count < CONSOLE_LINES)
@@ -12,6 +18,11 @@ static void append(Console *c, ConsoleKind kind, const char *text, size_t length
     line->kind = kind;
     // Lua strings can contain NULs and arbitrary bytes. Bound the work before
     // conversion as well as the space occupied by the replacement characters.
+    if (length <= CONSOLE_BYTES && g_utf8_validate(text, length, NULL)) {
+        memcpy(line->text, text, length);
+        line->text[length] = 0;
+        return;
+    }
     char *valid = g_utf8_make_valid(text, MIN(length, CONSOLE_BYTES));
     if (length > CONSOLE_BYTES || strlen(valid) > CONSOLE_BYTES) {
         char *end = valid + CONSOLE_BYTES - 3;
@@ -28,7 +39,9 @@ void console_write(Console *c, ConsoleKind kind, const char *text) {
 }
 
 static int print(lua_State *L) {
-    Console *c = lua_touserdata(L, lua_upvalueindex(1));
+    Console *c = console_get(lua_touserdata(L, lua_upvalueindex(1)));
+    if (!c)
+        return luaL_error(L, "cannot allocate console");
     int count = lua_gettop(L);
     lua_getglobal(L, "tostring");
     char text[CONSOLE_BYTES + 1] = "";
@@ -53,7 +66,7 @@ static int print(lua_State *L) {
 }
 
 void console_register(Game *game) {
-    lua_pushlightuserdata(game->lua, game->console);
+    lua_pushlightuserdata(game->lua, game);
     lua_pushcclosure(game->lua, print, 1);
     lua_setglobal(game->lua, "print");
 }
@@ -341,10 +354,6 @@ void console_submit(GameLocal local, bool force) {
         report(game->lua, c);
     if (c->pending)
         c->local = local;
-}
-
-bool console_pending(const Game *game) {
-    return game->console && game->console->pending;
 }
 
 static int traceback(lua_State *L) {

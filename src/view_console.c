@@ -244,6 +244,7 @@ void view_console_event(ViewConsole *p, GameLocal local, const SDL_Event *event)
 }
 
 void view_console_close(ViewConsole *p) {
+    view_text_close(&p->text);
     g_clear_object(&p->title);
     g_clear_object(&p->help);
     g_clear_object(&p->hint);
@@ -355,8 +356,9 @@ static bool editor(ViewConsole *p, Console *c, ViewText *cache, SDL_Renderer *r,
     return SDL_SetRenderClipRect(r, NULL);
 }
 
-bool view_console_draw(ViewConsole *p, Console *c, ViewText *cache, SDL_Renderer *r, int width,
-                       int height, const char *mode, SDL_Rect *caret) {
+bool view_console_draw(ViewConsole *p, Console *c, SDL_Renderer *r, int width, int height,
+                       const char *mode, SDL_Rect *caret) {
+    ViewText *cache = &p->text;
     int panel = MIN(height / 2, 340);
     ConsoleEdit *e = &c->edit;
     int at = e->cursor;

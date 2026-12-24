@@ -15,6 +15,7 @@ typedef struct {
     uint64_t verified, digest, bytes_sec;
     unsigned rtt, step_us, frozen, footprint;
     bool waiting, demo, hash_state;
+    bool debug_render; // Fixed when selecting the snapshot, before any drawing callbacks.
 } Stats;
 
 // Owns SDL video, window and renderer until view_close. NULL means setup failed.

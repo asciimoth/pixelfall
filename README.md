@@ -269,7 +269,9 @@ share the running game's globals. Only enter code you trust.
 
 To inspect collisions, run `game.debug_render = not game.debug_render` and close
 the console. **F4** does the same in the default demo. The overlay starts off
-even with `--debug`. It only affects your window.
+even with `--debug`. It only affects your window. You can keep **F3** metrics
+open alongside **F4**. On narrow windows the minimap moves below the collision
+readout.
 
 - Dotted lines mark 64 × 64 chunk borders. Blue marks active chunks on the host
   and live chunks on a client.
@@ -545,7 +547,8 @@ leaves the world and their slot becomes available.
 
 **F3** on the host shows the simulation tick, displayed tick, active cells, step
 time, round trip time and outgoing application bytes per second. The panel
-samples these values every 100 ms. Use `--record` on the host to save a full
+refreshes every 100 ms while visible. The byte rate starts at zero until the
+first second of sampling completes. Use `--record` on the host to save a full
 replay and show the hash for the sampled tick.
 
 ## Stream a local view

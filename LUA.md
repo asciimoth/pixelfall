@@ -84,8 +84,15 @@ optional setting or assign `nil` to use its default.
   it to `false`. Other types raise a Lua error and preserve the setting. While
   enabled, a host draws the latest verified frame to match the live Box2D shapes
   and contact normals. Joining clients show their movement prediction field.
+  Changes made after the viewer selects a snapshot apply to the next frame.
   Headless games and windows with `game.render_world = false` skip the overlay.
   The setting is local and unavailable to map workers.
+- `game.frame_metrics` adds diagnostics to the local [displayed frame][frame]
+  independently of `game.frame_details` and `game.debug_render`. It defaults to
+  `false`. Hosts and clients can set it in startup scripts, callbacks or the
+  console. Set it to `true` while displaying a metrics panel and `false` or
+  `nil` to stop. Other values raise an error without changing it. Changes apply
+  to newly created frames. Map workers have no window or metrics.
 
 The following boolean settings control each local window. Set them by the end of
 `game.on_world` on hosts or `game.on_role` on clients. Late assignments and
@@ -97,7 +104,7 @@ values other than booleans or `nil` raise errors.
   Simulation, camera tracking, input, the minimap and `on_draw` remain
   available.
 - `game.frame_details` defaults to false. Enable it to copy players, pending
-  input and diagnostics into the [displayed frame][frame].
+  input and region information into the [displayed frame][frame].
 - `game.refresh_on_draw` defaults to false. Enable it for controls that need a
   [refresh event][events] after each presentation, for example a brush held
   still while the camera moves.
@@ -623,6 +630,9 @@ and grid geometry above and the following fields.
   map pixel. `spray_width`, `spray_height` describe the stencil.
 - `tick` and `verified` are numeric displayed and confirmed ticks. `waiting`,
   `demo` and `station` flag a waiting host, automatic controls and a fixed view.
+- When the collision overlay is visible, `debug_right` and `debug_bottom` give
+  the exclusive right and bottom edges of its readout in logical window
+  coordinates. Use them to place other panels beside or below the readout.
 
 With `game.frame_details = true`, connected frames also include these fields.
 
@@ -635,9 +645,16 @@ With `game.frame_details = true`, connected frames also include these fields.
   Visible targets use world coordinates. `pending` is an array of local
   prediction samples. Their targets keep their original world coordinates, even
   outside the current grid. The array is empty on the host.
-- `rtt` is in milliseconds, `step_us` in microseconds, and `bytes_sec` is host
-  transmission or client reception. `footprint` and `frozen` count region tiles
-  and frozen pages. With hashing enabled, `digest` contains 16 hex digits.
+- Region hosts supply `footprint` and `frozen`, the counts of region tiles and
+  frozen pages, when a region footprint is present.
+
+With `game.frame_metrics = true`, connected frames include these diagnostics.
+
+- `rtt` is in milliseconds. `step_us` is the last host step's duration in
+  microseconds, or zero on clients and when the step was unmeasured.
+- `bytes_sec` is host transmission or client reception. The byte rate starts at
+  zero until a full second has elapsed with metrics enabled. With hashing
+  enabled, `digest` contains 16 hex digits.
 - Hosts supply active tile and cell counts `active`, `active_cells`. Clients
   supply tile counts `live`, `cached` (extra prefetched tiles) and the count
   `unconfirmed` of samples awaiting confirmation.
@@ -775,6 +792,8 @@ and returns no values. Conversion errors propagate to the caller. A call with no
 arguments writes a blank line. Headless games and map workers retain Lua's
 standard output. The engine log level has no effect on `print`.
 
+The first `print` or **F8** allocates console storage. Closing the console
+releases its text layouts and textures. Already submitted commands still run.
 The session keeps the latest 256 output entries and 64 commands. Each holds up
 to 4,096 bytes. Invalid UTF-8 and zero bytes in output become replacement
 characters. Long output ends in an ellipsis. Oversized edits and submissions

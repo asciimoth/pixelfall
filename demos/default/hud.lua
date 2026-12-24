@@ -44,7 +44,7 @@ local function metrics_layout(f)
         f.digest and "HASH " .. f.digest)
     row("ACTIVE CELLS " .. f.active_cells, "STEP " .. f.step_us .. " us", rtt, "TX " .. traffic)
   end
-  if f.footprint == 0 then
+  if not f.footprint then
     local fields = {"VIEW " .. f.width .. "x" .. f.height,
                     format("X %d..%d", f.left, f.left + f.width - 1),
                     format("Y %d..%d", f.world_top, f.world_top + f.height - 1)}
@@ -61,7 +61,7 @@ local function metrics_panel(f)
     panel = metrics_layout(f)
   end
   local height = panel.h
-  local top = s.map and s.show_map and s.map.y + s.map.h + 3 or f.top + 3
+  local top = (s.map and s.show_map and s.map.y + s.map.h or f.debug_bottom or f.top) + 3
   for _, p in ipairs(f.players) do
     if p.x and p.input and (f.slot < 0 or p.slot == f.slot) and
        p.x > -6 and p.x < f.width and p.y < top + height + 9 then
@@ -81,8 +81,11 @@ function game.on_preview(f, fx)
   else
     s.map = s.map or {w=f.map_width, h=f.map_height}
     s.map.x, s.map.y = f.width-f.map_width-6, f.top+6
+    if f.debug_right and s.map.x < f.debug_right + 3 then
+      s.map.y = f.debug_bottom + 3
+    end
   end
-  s.panel = s.metrics and metrics_panel(f)
+  s.panel = game.frame_metrics and metrics_panel(f)
   cursors.preview(f, fx)
 end
 
@@ -167,7 +170,7 @@ function game.on_draw(f, ui)
   else
     local status = f.waiting and f.verified == 0 and "WAITING FOR PEER" or "READ ONLY"
     ui.text(8, bar + 10, status, 0xbccbe2)
-    if f.footprint > 0 then
+    if f.footprint then
       ui.text(142, bar + 10, format("FOOTPRINT %d TILES   FROZEN %d PAGES",
                                     f.footprint, f.frozen), 0xbccbe2)
     end

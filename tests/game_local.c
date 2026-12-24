@@ -91,6 +91,13 @@ static void presentation_only(void) {
     run(&window, "for _, k in ipairs{'render_world','frame_details','refresh_on_draw'} do\n"
                  "  assert(not pcall(function() game[k] = nil end))\n"
                  "end");
+    run(&window, "assert(game.frame_metrics == false)\n"
+                 "game.frame_metrics = true\n"
+                 "assert(not pcall(function() game.frame_metrics = 1 end))\n"
+                 "assert(game.frame_metrics and not game.debug_render)");
+    assert(window.frame_metrics && !bare.frame_metrics);
+    run(&window, "game.frame_metrics = nil; assert(game.frame_metrics == false)");
+    assert(!window.frame_metrics && window.frame_details);
     assert(texture_rules(bare.textures) == texture_rules(window.textures));
     Session *s = calloc(1, sizeof *s);
     assert(s);
@@ -379,10 +386,15 @@ static void demo_controls(void) {
                    .y = 10,
                    .dy = 1};
     bool quit = false;
+    GameEvent toggle = {.kind = "key_down", .key = "F3", .size = e.size};
+    assert(game.frame_details && !game.frame_metrics);
+    assert(game_local_event(&local, &toggle, &quit) && game.frame_metrics);
+    assert(game_local_event(&local, &toggle, &quit) && !game.frame_metrics);
+    assert(game_local_event(&local, &toggle, &quit) && game.frame_metrics);
     // The header, map and metrics panel intercept wheel input like clicks.
     run(&game, "local s = require('controls')\n"
                "s.map = {x=460, y=26, w=168, h=104}\n"
-               "s.metrics, s.panel = true, {x=4, y=140, w=632, h=42}");
+               "s.panel = {x=4, y=140, w=632, h=42}");
     assert(game_local_event(&local, &e, &quit));
     e.x = 500;
     e.y = 100;

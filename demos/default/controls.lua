@@ -22,7 +22,7 @@ function state.inside(f)
   local x, y = f.x, f.y
   local u, v = x + f.left - f.origin_x, y - f.top + f.world_top - f.origin_y
   local covered = state.show_map and state.map and palette.contains(state.map, x, y)
-               or state.metrics and state.panel and palette.contains(state.panel, x, y)
+               or state.panel and palette.contains(state.panel, x, y)
   local inside = x >= 0 and x < f.width and y >= f.top and y < f.top + f.height
       and u >= 0 and u < f.grid_width and v >= 0 and v < f.grid_height and not covered
   return inside, f.origin_x + floor(max(0, min(f.grid_width - 1, u))),
@@ -116,7 +116,10 @@ function game.on_event(e)
   state.shift, state.ctrl = e.shift, e.ctrl
   local kind = e.kind
   local down = kind == "key_down" and not e.repeated
-  if down and e.key == "F3" then state.metrics = not state.metrics end
+  if down and e.key == "F3" then
+    game.frame_metrics = not game.frame_metrics
+    state.panel = nil
+  end
   if down and e.key == "F4" then game.debug_render = not game.debug_render end
   if down and e.key == "M" then state.show_map = not state.show_map end
   if kind == "key_up" then keys[e.key] = nil end

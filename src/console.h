@@ -28,10 +28,10 @@ typedef struct {
     int ref;     // Lua registry reference to a chunk or syntax error.
 } ConsoleCommand;
 
-// Owned by a windowed Game, from before init.lua through Lua finalization.
+// Owned by a windowed Game from first use through Lua finalization.
 // Logs and history overwrite their oldest entry. Serial numbers start at one.
 typedef struct Console {
-    bool open;
+    int pending;
     ConsoleLine lines[CONSOLE_LINES];
     uint64_t serial;
     int count;
@@ -39,12 +39,13 @@ typedef struct Console {
     char history[CONSOLE_HISTORY][CONSOLE_BYTES + 1];
     int next, saved, recalled;
     ConsoleCommand commands[CONSOLE_QUEUE];
-    int pending;
     GameLocal local;
 } Console;
 
 // Install print in the main VM during protected startup.
 void console_register(Game *game);
+// Borrow the console, allocating it on first use. NULL for headless games or allocation failure.
+Console *console_get(Game *game);
 // Append a NUL-terminated message. Replace invalid UTF-8 and mark truncation.
 void console_write(Console *console, ConsoleKind kind, const char *text);
 // Replace the selection with UTF-8 text. Reject oversize or invalid edits intact.
@@ -59,7 +60,9 @@ void console_complete(Game *game);
 // manifest in local must stay live through console_run in the same main loop.
 void console_submit(GameLocal local, bool force);
 // True if one or more compiled commands await a gameplay context.
-bool console_pending(const Game *game);
+static inline bool console_pending(const Game *game) {
+    return game->console && game->console->pending;
+}
 // Execute pending commands in order. Lua errors go to scrollback and do not
 // interrupt the enclosing tick or view. Run on the main thread only.
 void console_run(Game *game);

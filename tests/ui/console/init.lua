@@ -1,5 +1,6 @@
 game.name = "Console test"
 game.render_world = false
+game.debug_render = true
 game.text_input = true
 print("startup output")
 
@@ -33,6 +34,16 @@ function game.on_sample()
 end
 
 function game.on_draw(f, ui)
+    -- The opaque UI requests diagnostics independently of world rendering
+    -- and player details. Exercise off, on and back off on successive frames.
+    assert(f.players == nil and f.pending == nil)
+    assert(not f.debug_right and not f.debug_bottom)
+    if game.frame_metrics then
+        assert(f.active and f.active_cells and f.step_us and f.bytes_sec and f.rtt)
+    else
+        assert(not (f.active or f.active_cells or f.step_us or f.bytes_sec or f.rtt))
+    end
+    game.frame_metrics = not game.frame_metrics
     assert(not game.window.key_down.F8)
     if captured then
         assert(not f.focused and f.x == -1 and f.y == -1)

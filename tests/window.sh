@@ -79,6 +79,9 @@ demo_window() {
     timeout 10s xdotool search --sync --onlyvisible --all --pid "$process" --name "^Pixelfall [(]${role}[)]$"
 }
 
+# Recording enables hashing for the first frame that requests metrics.
+"$1" tests/ui/metrics --seed 57017 --solo --ticks 5 --record build/metrics.pfr
+
 # Exercise real coordinate conversion, a numbered stamp and the shared room HUD.
 log=build/room.log
 # Keep the test independent of a running local game.
@@ -116,7 +119,11 @@ xdotool type 'game.debug_render = true'
 xdotool key Return F8
 wait_for_frame "$pid" "$window" build/debug-host.png '
     p{12,60}.b == 1 && p{28,160}.b == 1 && p{530,400}.g == 1'
-xdotool key F4
+# With the minimap hidden, metrics start below the collision readout.
+xdotool key m F3
+wait_for_frame "$pid" "$window" build/debug-metrics.png '
+    p{12,60}.b == 1 && p{8,140}.g < 0.1 && p{16,148}.g > 0.9'
+xdotool key F3 m F4
 wait_for_frame "$pid" "$window" build/debug-hidden.png '
     p{12,60}.b < 0.5 && p{28,160}.b < 0.5 && p{530,400}.g < 0.8'
 
@@ -323,6 +330,11 @@ wait_for_frame "$peer" "$joined" build/portrait.png '
 # The portrait toolbar puts Fire first on page two. Keep it selected through
 # the next resize. Check the T in STREAM stays at the normal 8-pixel scale.
 xdotool mousemove --window "$joined" 368 668 click 1 mousemove --window "$joined" 24 670 click 1 key F3
+# In portrait mode the readout, minimap and metrics stack vertically.
+xdotool key F4
+wait_for_frame "$peer" "$joined" build/portrait-debug.png '
+    p{6,30}.b == 1 && p{211,71}.g > 0.7 && p{16,181}.g > 0.9 && p{19,187}.g > 0.9'
+xdotool key F4
 wait_for_frame "$peer" "$joined" build/portrait-metrics.png '
     p{5,665}.r > 0.95 && p{5,665}.g < 0.55 &&
     p{16,137}.g > 0.9 && p{19,143}.g > 0.9 && p{378,170}.g < 0.1'

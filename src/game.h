@@ -19,7 +19,8 @@ typedef struct {
     char *title;             // Owned until replacement or game_close.
     bool debug;              // Local launch option, read by game_load.
     bool interactive;        // Capture Lua print from startup in windowed sessions.
-    struct Console *console; // Owned through Lua finalization when interactive.
+    bool console_open;       // Input capture is independent of queued commands.
+    struct Console *console; // Owned from first F8 or print through Lua finalization.
     bool seeded, text_input, draw_composition, draw_candidates;
     uint64_t seed;
 
@@ -31,7 +32,8 @@ typedef struct {
     struct ViewDraw *draw;   // Borrowed during presentation callbacks.
     int top, bottom;         // Logical window margins in pixels.
     CameraRequest camera;    // Persistent local setting, independent of simulation and input.
-    bool render_world, debug_render, frame_details, refresh_on_draw; // Local presentation options.
+    bool render_world, frame_details, refresh_on_draw;
+    bool debug_render, frame_metrics; // Independently toggled local diagnostics.
     bool watch_characters, watch_motion;
     int viewer_slot;  // PLAYERS until the first character notification.
     unsigned spawned; // Last set delivered to on_characters.
