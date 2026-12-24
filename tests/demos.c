@@ -197,6 +197,118 @@ static void sonar(void) {
     finish(s, &game);
 }
 
+static void quilt(void) {
+    Game game = {0};
+    Session *s = start(&game, "demos/quilt");
+    assert(rigid_stats(&s->world).bodies == 25);
+    // Paint the first cell red and stitch the last patch. A second edit to
+    // the same square in this tick must not overwrite the first placement.
+    click(s, &game, 295, 630);
+    click(s, &game, 108, 412);
+    click(s, &game, 531, 611);
+    click(s, &game, 110, 630);
+    click(s, &game, 108, 412);
+    click(s, &game, 531, 611);
+    assert(session_seal(s));
+    for (int i = 0; i < 2; ++i) {
+        if (i) {
+            click(s, &game, 492, 572);
+            assert(session_seal(s));
+        }
+        assert(rigid_stats(&s->world).bodies == 25);
+        lua_State *L = topic(&game, "patch.25");
+        lua_getfield(L, -1, "pixels");
+        size_t length;
+        const char *pixels = lua_tolstring(L, -1, &length);
+        assert(pixels && length == 64 && pixels[0] == (i ? 'N' : 'o'));
+        // The private image handle is already released. Check the visible prop.
+        Snapshot *v = &s->views[0];
+        rigid_draw(&s->world, v->cells, &v->overlay);
+        for (int y = 0; y < 40; ++y)
+            for (int x = 0; x < 40; ++x) {
+                Texel texel = session_texel(v, 492 + x, 572 + y);
+                assert(skin_resolve(&v->overlay.skins, game.textures, texel) ==
+                       pixels[y / 5 * 8 + x / 5]);
+            }
+        lua_pop(L, 2);
+    }
+    finish(s, &game);
+}
+
+static void survey(void) {
+    Game game = {0};
+    Session *s = start(&game, "demos/survey");
+    GameLocal local = {.game = &game, .press = press, .queue = s};
+    GameEvent drill = {
+        .kind = "button_down", .button = 1, .size = session_viewport(VIEW_W), .x = 584, .y = 96};
+    bool quit = false;
+    // Request the eighth core twice while its four chunks are still cold.
+    assert(s->world.activity.wait[sim_tile(1756, 384)] == COLD);
+    for (int i = 0; i < 2; ++i)
+        assert(game_local_event(&local, &drill, &quit) && !quit);
+    assert(session_seal(s));
+    lua_State *L = topic(&game, "core.8");
+    lua_getfield(L, -1, "loading");
+    assert(lua_toboolean(L, -1));
+    lua_pop(L, 2);
+    for (int i = 0; i < 10; ++i)
+        assert(session_seal(s));
+    L = topic(&game, "core.8");
+    lua_getfield(L, -1, "cells");
+    size_t length;
+    const char *cells = lua_tolstring(L, -1, &length);
+    assert(cells && length == 8 * 256);
+    int oil = 0, water = 0;
+    for (int i = 0; i < 8 * 256; ++i) {
+        assert(cells[i] == sim_at(&s->world, 1756 + i % 8, 384 + i / 8));
+        oil += cells[i] == OIL;
+        water += cells[i] == WATER;
+    }
+    lua_pop(L, 2);
+    assert(oil > 0 && water > 0);
+    assert(value(&game, "core.8", "oil") == oil && value(&game, "core.8", "water") == water);
+    assert(s->world.activity.wait[sim_tile(1692, 384)] == COLD);
+    finish(s, &game);
+}
+
+static void halves(void) {
+    Game game = {0};
+    Session *s = start(&game, "demos/halves");
+    GameLocal local = {.game = &game, .press = press, .queue = s};
+    // The rim is out of bounds. One row lower leaves a very thin lid.
+    click(s, &game, 194, 470);
+    assert(!game_play_pending(&game));
+    click(s, &game, 194, 471);
+    click(s, &game, 194, 512);
+    assert(session_seal(s) && session_seal(s));
+    assert(value(&game, "round", "done") == 1 && rigid_stats(&s->world).bodies == 4);
+    for (int step = 1; step <= 2; ++step) {
+        Input held;
+        assert(game_local_sample(&local, step * HZ, 0, true, false, &held));
+        assert(session_seal(s) && session_seal(s));
+    }
+    assert(value(&game, "round", "done") == 3 && rigid_stats(&s->world).bodies == 6);
+    lua_State *L = topic(&game, "round");
+    lua_getfield(L, -1, "vases");
+    for (int i = 1; i <= 3; ++i) {
+        lua_rawgeti(L, -1, i);
+        lua_getfield(L, -1, "lid");
+        lua_getfield(L, -2, "base");
+        int lid = lua_tointeger(L, -2), base = lua_tointeger(L, -1);
+        assert(lid > 0 && base > 0);
+        assert(i == 1 ? lid <= 24 && base > 500 : abs(lid - base) <= 24);
+        lua_pop(L, 3);
+    }
+    lua_pop(L, 2);
+    GameEvent next = {.kind = "key_down", .key = "R"};
+    bool quit = false;
+    assert(game_local_event(&local, &next, &quit) && !quit);
+    assert(session_seal(s) && session_seal(s));
+    assert(value(&game, "round", "number") == 2 && !value(&game, "round", "done"));
+    assert(rigid_stats(&s->world).bodies == 3);
+    finish(s, &game);
+}
+
 int main(void) {
     reservoirs();
     salvage();
@@ -204,5 +316,8 @@ int main(void) {
     courier();
     spillway();
     sonar();
+    quilt();
+    survey();
+    halves();
     return 0;
 }

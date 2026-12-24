@@ -1109,6 +1109,11 @@ travel as inline ink. Both forms permit immediate handle reuse.
 Release temporary handles explicitly in loops. Invalid data, duplicate names,
 allocation failure and attempts to manage assets on clients raise Lua errors.
 
+[Quilt](demos/quilt/init.lua) reuses one prop definition for every square. On
+each edit the host passes a new private image to `game.spawn` and immediately
+releases the handle. A topic per square keeps the instance ID for replacement
+and the original pixel string for players who want to copy the design.
+
 ### Defining a prop
 
 `game.prop(options)` returns a handle to a new prop definition. Pass a plain
@@ -1262,6 +1267,11 @@ The following callbacks run in order, including in headless processes.
 The special `--regions` benchmark runs its own station simulation without host
 gameplay callbacks. The read-only benchmark clients cannot submit controls or
 send messages.
+
+In [Halves](demos/halves/init.lua), `game.cut` removes one row from a vase. The
+host waits for `game.on_prop` to report a fracture before measuring both pieces
+with `game.props()`. Each vase has its own damage group, so the host can
+identify both pieces even though only one keeps the instance ID.
 
 ### Client and host messages
 
@@ -1823,6 +1833,11 @@ callback to check availability.
 On clients it returns true if the chunk is available in the confirmed live view
 and false otherwise. The network protocol streams chunks around the player's
 view and has no explicit chunk request.
+
+[Survey](demos/survey/init.lua) requests a vertical stack of chunks without
+moving a character or camera. A timer checks `game.chunk` until every chunk is
+available, then uses `game.texture_crop` on the material bytes to assemble a
+core sample and cancels itself.
 
 ### Host world commands
 

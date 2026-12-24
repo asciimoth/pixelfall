@@ -121,6 +121,12 @@ experiment with its scripts and assets. For a new game, start with
   point. The [target](demos/gallery/props.lua) explodes on impact or after three
   seconds, and `game.on_prop` starts the next round. Open a second window to
   compete or try `make run DEMO=gallery ARGS="--solo --demo"`.
+- [halves](demos/halves/init.lua) challenges you to split three
+  [vases](demos/halves/vases.lua) into equal pieces. Click at the height where
+  you want to saw through each vase. The host counts the pixels in each fragment
+  after the cut. A smaller difference is better. Press **R** after all three
+  cuts for the next set. Try `--demo` to see how to find the best cut from the
+  vase texture.
 - [hud](demos/hud/init.lua) lets you customize the cursor with
   [Lua widgets](demos/hud/widgets.lua). Pick a shape and color, drag the radius
   slider and toggle tint or the minimap. Click **Reset defaults** to start over.
@@ -131,6 +137,11 @@ experiment with its scripts and assets. For a new game, start with
   [opening sketch](demos/drawing/example.lua) or press **C** for a blank canvas.
   Choose a line, box or ring with **1**, **2** or **3**. Press **Tab** for the
   next color and drag to draw. Press **Z** to undo.
+- [quilt](demos/quilt/init.lua) turns an 8 × 8 design into a shared prop. Choose
+  a color below the patch, drag to paint and click a square on the quilt to
+  stitch it in. Right-click a square to sample its design. **C** and **V** copy
+  and paste a patch as JSON through the system clipboard. Try `--demo` to fill
+  the quilt with mirrored patterns.
 - [previews](demos/previews/init.lua) shows blocked placements with red stripes.
   Click to drop a box. Press **Tab** to preview paint on a surface, then click
   to apply it.
@@ -138,6 +149,12 @@ experiment with its scripts and assets. For a new game, start with
   timer stops the stream after five seconds.
 - [terrain](demos/terrain/terrain.lua) generates cliffs from a seed. Try
   `make run DEMO=terrain ARGS="--solo --seed 7"` to change their heights.
+- [survey](demos/survey/init.lua) samples underground
+  [oil and water layers](demos/survey/strata.lua). Click a site to load four
+  chunks and extract an 8 × 256 core. The numbers below it count oil and water
+  cells. Hover over a layer to read its material and world coordinates. Try
+  `make run DEMO=survey ARGS="--solo --demo --slow-chunks"` to scan all eight
+  sites as the terrain loads.
 - [chat](demos/chat/init.lua) shares a room transcript. Run `make run DEMO=chat`
   in two or more terminals. Type a message and press **Enter** to send it. Use
   **Tab** or click to change focus. Drag or use **Shift** with the arrow keys to
