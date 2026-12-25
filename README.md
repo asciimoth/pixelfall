@@ -476,7 +476,7 @@ Above and to the right of the starting tank, a V-shaped stone hopper holds coal.
 Aim **HEAT** at the wooden tip to open it and watch the burning coal fall onto
 the ledge below.
 
-Look above the sand hopper to the left of the starting tank for two rows of
+Look above the sand hopper to the left of the starting tank for three rows of
 sample chambers. Press **F** to fly. Use the toolbar arrows or **Tab** to reach
 **HEAT**, **COOL** and the material brushes after **BOMB**. Shrink the brush
 with the wheel to work inside a chamber.
@@ -489,13 +489,35 @@ with the wheel to work inside a chamber.
 - Pour water over salt to make brine. Compare steel exposed to water with steel
   exposed to brine. The salty side rusts faster. Acid eats through steel, wood,
   beams, boxes, boats and barrels.
-- The upper row starts with brine, glass, shards, molten glass, liquid propane
-  and propane gas. Molten glass hardens in about a second. Liquid propane
+- The middle row holds brine, glass, shards, molten glass, liquid propane,
+  propane gas and ice. Molten glass hardens in about a second. Liquid propane
   evaporates pixel by pixel between three and four seconds of active simulation.
   Use **COOL** to condense the gas again. Both phases ignite.
 - Cut glass with **Space** or shoot it to make shards. Touch glass, shards or
   sand with lava, or paint over them with **HEAT**. **COOL** hardens the molten
   glass immediately and turns lava into rock.
+- The top row holds snow, limestone, quicklime, slaked lime, mortar, clay and
+  brick. Use **HEAT** on loose clay to fire it into solid brick.
+
+### Mix materials
+
+- Pour water onto lava to build a rock crust. Each contact turns one cell of
+  lava into rock and one cell of water into steam. Brine, blood, ice and snow
+  also work. Steam rises and rains back down after 1.5 to 2 seconds of active
+  simulation. Use **COOL** to condense it sooner.
+- Try water on molten glass to shatter it, or on burning coal to recover coal.
+  Both release steam. Water puts out flames in a brief puff of mist. Use
+  **COOL** to catch the mist as water before it disperses. A flame that burns
+  out on its own leaves smoke.
+- Use **HEAT** to boil water or **COOL** to freeze it. Cut ice into snow. Heat
+  melts both back into water. Salt melts either into brine.
+- Heat limestone to make quicklime. Add water to get slaked lime and a puff of
+  steam. Mix the slaked lime with sand to set both into solid mortar. Cut mortar
+  to get sand back.
+- Pour acid on limestone or mortar to neutralize it into brine and release
+  carbon dioxide. The gas puts out flames and turns slaked lime back into
+  limestone, releasing water. Acid on quicklime produces brine and steam, while
+  acid on slaked lime produces brine and water.
 
 ## Paint solids and props
 

@@ -74,7 +74,7 @@ static void obstacles(World *w, World *full) {
     assert(sim_at(w, 35, 64) == AIR && sim_at(w, 36, 63) == FIRE);
     assert(sim_at(w, 39, 64) == FIRE && sim_at(w, 39, 63) == ROCK);
     assert(sim_at(w, 46, 64) == AIR && sim_at(w, 47, 64) == FIRE);
-    assert(sim_at(w, 57, 64) == AIR && sim_at(w, 57, 63) == SMOKE);
+    assert(sim_at(w, 57, 64) == AIR && sim_at(w, 57, 63) == w->mat->vapor);
     assert(w->active == 4);
 }
 

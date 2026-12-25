@@ -781,7 +781,7 @@ int main(void) {
     CELL(w, 324, 60) = EMBER;
     assert(demo_restore(w, 8, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
-    assert(CELL(w, 2, 3) == SMOKE && CELL(w, 2, 4) == AIR);
+    assert(CELL(w, 2, 3) == w->mat->vapor && CELL(w, 2, 4) == AIR);
     assert(CELL(w, 62, 63) == WOOD);
     assert(CELL(w, 324, 59) == FIRE); // Embers relight air even without nearby wood.
     CELL(w, 0, 0) = 255;

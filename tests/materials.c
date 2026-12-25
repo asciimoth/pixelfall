@@ -301,6 +301,79 @@ static void burning_coal(Game *game, World *w) {
     sim_close(w);
 }
 
+static void alchemy(Game *game, World *w) {
+    memset(w, 0, sizeof *w);
+    assert(sim_resume_assets(w, 31, 0, (Activity){0}, game->textures));
+    uint8_t water = id(game, "water"), steam = id(game, "steam"), ice = id(game, "ice");
+    uint8_t rock = w->mat->solid, lava = id(game, "lava"), sand = id(game, "sand");
+    uint8_t lime = id(game, "slaked_lime"), stone = id(game, "limestone");
+    uint8_t gas = id(game, "carbon_dioxide"), mortar = id(game, "mortar");
+    uint8_t mist = id(game, "mist");
+    assert(w->mat->vapor == mist);
+    assert(!w->mat->cells[water].reactive && !w->mat->cells[sand].reactive);
+
+    // Put the lava across a tile seam with water on both sides. Only one
+    // neighbor can evaporate before the lava becomes a solid barrier.
+    chamber(w, TILE - 1, water, lava);
+    sim_write(w, TILE + 1, 30, water);
+    sim_write(w, TILE + 2, 30, rock);
+    chamber(w, 10, lava, id(game, "brine"));
+    chamber(w, 15, ice, lava);
+    chamber(w, 20, id(game, "salt"), id(game, "snow"));
+    chamber(w, 25, id(game, "burning_powder"), water);
+    chamber(w, 30, id(game, "liquid_glass"), water);
+    chamber(w, 35, id(game, "acid"), mortar);
+    chamber(w, 40, lime, gas);
+    chamber(w, 45, gas, w->mat->flame);
+    chamber(w, 50, stone, water);
+    chamber(w, 55, water, id(game, "clay"));
+    chamber(w, 75, water, rock);
+    chamber(w, 80, water, w->mat->flame);
+    chamber(w, 85, id(game, "acid"), id(game, "quicklime"));
+    chamber(w, 90, id(game, "acid"), lime);
+    Frame first = {.tick = 1,
+                   .slots = {{49, 30, HEAT_TOOL, 1, 0, 0},
+                             {57, 30, HEAT_TOOL, 1, 0, 0},
+                             {54, 30, COOL_TOOL, 1, 0, 0},
+                             {75, 30, HEAT_TOOL, 1, 0, 0}}};
+    World *full = malloc(sizeof *full);
+    assert(full);
+    *full = *w;
+    assert(sim_step(w, &first, false) && sim_step(full, &first, true));
+    assert(w->digest == full->digest);
+    free(full);
+    assert(sim_at(w, TILE - 1, 30) == steam && sim_at(w, TILE, 30) == rock);
+    assert(sim_at(w, TILE + 1, 30) == water);
+    assert(sim_at(w, 10, 30) == rock && sim_at(w, 11, 30) == steam);
+    assert(sim_at(w, 15, 30) == steam && sim_at(w, 16, 30) == rock);
+    assert(sim_at(w, 20, 30) == AIR && sim_at(w, 21, 30) == id(game, "brine"));
+    assert(sim_at(w, 25, 30) == id(game, "coal") && sim_at(w, 26, 30) == steam);
+    assert(sim_at(w, 30, 30) == id(game, "shards") && sim_at(w, 31, 30) == steam);
+    assert(sim_at(w, 35, 30) == id(game, "brine") && sim_at(w, 36, 30) == gas);
+    assert(sim_at(w, 40, 30) == stone && sim_at(w, 41, 30) == water);
+    assert(sim_at(w, 45, 30) == gas && sim_at(w, 46, 30) == AIR);
+    assert(sim_at(w, 50, 30) == lime && sim_at(w, 51, 30) == steam);
+    assert(sim_at(w, 55, 30) == ice && sim_at(w, 56, 30) == id(game, "brick"));
+    assert(sim_at(w, 75, 30) == steam);
+    assert(sim_at(w, 80, 30) == mist && sim_at(w, 81, 30) == AIR);
+    assert(sim_at(w, 85, 30) == id(game, "brine") && sim_at(w, 86, 30) == steam);
+    assert(sim_at(w, 90, 30) == id(game, "brine") && sim_at(w, 91, 30) == water);
+
+    sim_write(w, 51, 30, sand);
+    sim_material(w, 55, 30, 0, AIR, true);
+    assert(sim_at(w, 55, 30) == id(game, "snow"));
+    Frame second = {.tick = 2, .slots = {{75, 30, COOL_TOOL, 1, 0, 0}}};
+    assert(sim_step(w, &second, false));
+    assert(sim_at(w, 50, 30) == mortar && sim_at(w, 51, 30) == mortar);
+    assert(sim_at(w, 75, 30) == water);
+    for (int tick = 3; tick <= 121; ++tick)
+        assert(sim_step(w, &(Frame){.tick = tick}, false));
+    assert(sim_at(w, TILE - 1, 30) == water);
+    assert(sim_at(w, 36, 30) == AIR);
+    assert(sim_at(w, 80, 30) == AIR && sim_at(w, 81, 30) == AIR);
+    sim_close(w);
+}
+
 static void examples(World *w) {
     Game game = {0};
     assert(game_load("demos/default", GAME_HOST, &game));
@@ -381,6 +454,7 @@ static void examples(World *w) {
     }
     assert(evaporated == WIDTH && distinct > 30);
     sim_close(w);
+    alchemy(&game, w);
     powders_through_fire(&game, w);
     burning_coal(&game, w);
     game_close(&game);

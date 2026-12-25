@@ -3,7 +3,8 @@ local materials = {
   {name="rock", type="solid", color=0x495573, pattern="brick", surface=0x98a4b8},
   {name="wood", type="solid", color=0xbb663e, pattern="plank", surface=0xffca80, float=true, burn="fire", one_in=24, tags={"corrodible"}},
   {name="sand", type="powder", color=0xffbb4d, melt="liquid_glass"},
-  {name="water", type="liquid", color=0x118af0, surface=0x90faff, alpha=145, quench=true, tags={"wet"}},
+  {name="water", type="liquid", color=0x118af0, surface=0x90faff, alpha=145,
+   quench=true, melt="steam", cool="ice", tags={"wet"}},
   {name="blood", type="liquid", color=0xba1236, surface=0xf32542, alpha=218, quench=true, stain="K", edge="k", tags={"wet"}},
   {name="oil", type="liquid", color=0x78682b, density=80, burn="fuse"},
   {name="fuse", type="explosive", color=0xfff4ae},
@@ -32,6 +33,15 @@ local samples = {
   {name="liquid_propane", type="liquid", color=0x98afff, density=58, random=false,
    lifetime=240, expire="propane", burn="fire", melt="propane"},
   {name="propane", type="gas", color=0xb1a3ef, alpha=100, burn="fire", cool="liquid_propane"},
+  {name="ice", type="solid", color=0x65c5ff, surface=0xe0faff, alpha=190,
+   hit="snow", melt="water", tags={"frozen"}},
+  {name="snow", type="powder", color=0xe8f5ff, density=90, melt="water", cool="ice", tags={"frozen"}},
+  {name="limestone", type="solid", color=0xc8b581, melt="quicklime", tags={"carbonate"}},
+  {name="quicklime", type="powder", color=0xffeeb5},
+  {name="slaked_lime", type="powder", color=0xd4dfbf, melt="quicklime"},
+  {name="mortar", type="solid", color=0x919285, hit="sand", tags={"carbonate"}},
+  {name="clay", type="powder", color=0xd88361, melt="brick"},
+  {name="brick", type="solid", color=0xb44e3e, surface=0xfdaa76, pattern="brick"},
 }
 
 for _, sample in ipairs(samples) do materials[#materials+1] = sample end
@@ -40,11 +50,35 @@ for _, sample in ipairs(samples) do materials[#materials+1] = sample end
 materials[#materials+1] = {name="burning_powder", type="powder", color=0xe87527,
                           hot=true, lifetime=120, expire="fire", tags={"scorching"}}
 
+-- A quenched flame makes a short puff. Boiling water makes steam that rains back down.
+materials[#materials+1] = {name="mist", type="gas", color=0xc6e7fa, alpha=110,
+                          lifetime=30, expire="air", cool="water"}
+materials[#materials+1] = {name="steam", type="gas", color=0xd1f6ff, alpha=140,
+                          lifetime=120, expire="water", cool="water"}
+materials[#materials+1] = {name="carbon_dioxide", type="gas", color=0xb9efcb, alpha=100,
+                          lifetime=90, expire="air"}
+
 world.define_materials {
-  materials=materials, prop="wood", flame="fire", vapor="smoke",
-  tags={"wet", "scorching", "corrodible", "mortal"},
+  materials=materials, prop="wood", flame="fire", vapor="mist",
+  tags={"wet", "scorching", "corrodible", "mortal", "frozen", "carbonate"},
   players={{tags={"mortal"}}},
   reactions={
+    -- Keep abundant water and sand on the target side. Only sources scan neighbors.
+    {source="lava", target="#wet", self="rock", other="steam"},
+    {source="lava", target="#frozen", self="rock", other="steam"},
+    {source="liquid_glass", target="#wet", self="shards", other="steam"},
+    {source="burning_powder", target="#wet", self="coal", other="steam"},
+    {source="salt", target="#frozen", self="air", other="brine"},
+
+    -- A lime kiln, mortar and the return trip from lime to limestone.
+    {source="quicklime", target="water", self="slaked_lime", other="steam"},
+    {source="slaked_lime", target="sand", self="mortar", other="mortar"},
+    {source="slaked_lime", target="carbon_dioxide", self="limestone", other="water"},
+    {source="acid", target="#carbonate", self="brine", other="carbon_dioxide"},
+    {source="acid", target="slaked_lime", self="brine", other="water"},
+    {source="acid", target="quicklime", self="brine", other="steam"},
+    {source="fire", target="carbon_dioxide", self="air"},
+
     {source="acid", target="#corrodible", other="air", one_in=3},
     {source="salt", target="water", self="air", other="brine"},
     {source="steel", target="water", self="rust", one_in=180},
