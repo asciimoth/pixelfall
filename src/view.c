@@ -1700,6 +1700,36 @@ static int ui_outline(lua_State *L) {
     return 0;
 }
 
+// Read the same composite as shade(), independent of any preview tints.
+static int fx_cell(lua_State *L) {
+    ViewDraw *d = drawing(L, true);
+    const View *v = d->view;
+    int x = coordinate(L, 1), y = coordinate(L, 2);
+    if (y < v->game->top || !in_view(v, x, y - v->game->top))
+        goto unavailable;
+    x += v->camera.left;
+    y += v->camera.top - v->game->top;
+    if (!in_world(x, y))
+        goto unavailable;
+    Pixel cell = sample(d->picture, x, y);
+    if (cell.material > v->mat->count || cell.texel == LOADING_INK)
+        goto unavailable;
+
+    lua_pushstring(L, v->mat->names[cell.material]);
+    lua_pushstring(L, cell.foreground ? "foreground" : cell.background ? "background" : NULL);
+    TextureId id = texture_id(cell.texel);
+    if (id && !texture_dynamic(id))
+        lua_pushinteger(L, id);
+    else
+        lua_pushnil(L);
+    lua_pushboolean(L, cell.airborne);
+    return 4;
+
+unavailable:
+    lua_pushnil(L);
+    return 1;
+}
+
 static int fx_placement(lua_State *L) {
     ViewDraw *d = drawing(L, true);
     const Texture *mask;
@@ -1925,9 +1955,13 @@ static void draw_callback(lua_State *L, ViewDraw *d, bool before_upload) {
         {"pop_clip", ui_pop_clip},   {"text", ui_text},       {"label", ui_label},
         {"highlight", ui_highlight}, {"minimap", ui_minimap}, {"outline", ui_outline},
         {"image", ui_image},         {"size", ui_size},       {NULL, NULL}};
-    static const luaL_Reg effects[] = {{"placement", fx_placement}, {"paint", fx_paint},
-                                       {"tint", fx_tint},           {"pickable", fx_pickable},
-                                       {"size", fx_size},           {NULL, NULL}};
+    static const luaL_Reg effects[] = {{"placement", fx_placement},
+                                       {"paint", fx_paint},
+                                       {"tint", fx_tint},
+                                       {"pickable", fx_pickable},
+                                       {"size", fx_size},
+                                       {"cell", fx_cell},
+                                       {NULL, NULL}};
     lua_getglobal(L, "window");
     lua_getfield(L, -1, before_upload ? "on_preview" : "on_draw");
     lua_remove(L, -2);

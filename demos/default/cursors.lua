@@ -3,9 +3,39 @@ local s = require("controls")
 local floor = math.floor
 local cursors = {}
 
-local colors = {}
+local colors, names = {}, {}
 for _, t in ipairs(tools) do
-  if t.material then colors[t.material] = t.color end
+  if t.material then colors[t.material], names[t.material] = t.color, t.name end
+end
+
+local props = {barrel="BARREL", fir="FIR", bomb="BOMB", arrow="ARROW", grain="WOOD PROP"}
+
+local function inspect(f, fx, x, y)
+  -- Use displayed body positions, including local movement prediction.
+  local hit
+  for _, p in ipairs(f.players) do
+    if p.x and x >= p.x and x < p.x + 6 and y >= p.y and y < p.y + 10 then
+      hit = p.slot
+      if hit == f.slot then break end
+    end
+  end
+  if hit then return "PLAYER " .. (hit + 1) end
+
+  local material, layer, image, airborne = fx.cell(x, y)
+  if not material then return end
+  if layer and (layer == "foreground" or material == "air") then
+    if image then
+      local _, name = texture.info(image)
+      if props[name] then return props[name] end
+    end
+    -- Paint and missing textures can hide a prop's original artwork.
+    if layer == "background" then return "PROP" end
+    return material:upper() .. " PROP"
+  end
+  if material == "air" then return end
+  local name = names[material] or material:upper()
+  if airborne then return name .. " DROP" end
+  return name
 end
 
 local function project(f, x, y)
@@ -35,12 +65,15 @@ local function pending(f, fx, player, sample)
 end
 
 function cursors.preview(f, fx)
+  local x, y = floor(f.x), floor(f.y)
+  f.inside = s.inside(f)
+  if f.inside and not (f.debug_right and x < f.debug_right and y < f.debug_bottom) then
+    f.hover = inspect(f, fx, x, y)
+  end
   local player = f.players[f.slot + 1]
   if not player then return end
   for _, input in ipairs(f.pending) do pending(f, fx, player, input) end
   local t = s.current()
-  local x, y = floor(f.x), floor(f.y)
-  f.inside = s.inside(f)
   if t.op == "grab" then
     -- Highlight available grips even while the pointer is outside the canvas.
     if not f.inside then x, y = 0, 0 end
@@ -53,7 +86,35 @@ function cursors.preview(f, fx)
   end
 end
 
-local function cursor(f, ui, player, x, y, op, radius, auto)
+local function crosses_bottom(panel, top, y)
+  return panel and top < panel.y + panel.h and y >= panel.y + panel.h
+end
+
+local function caption(f, ui, x, y, radius, hover, label, color)
+  local width = label and #label * 8 or 0
+  if hover then width = width + (label and 4 or 0) + #hover * 8 end
+  local left, top = x + radius + 4, y - radius - 11
+  local map = s.show_map and s.map
+  -- Switch sides beside the map, or draw below the pointer just under a panel.
+  if top < f.top + 2 or crosses_bottom(map, top, y) or crosses_bottom(s.panel, top, y) then
+    top = y + radius + 4
+  end
+  top = math.min(top, f.top + f.height - 10)
+  if left + width + 2 > f.width or (map and top < map.y + map.h and left + width + 2 > map.x) then
+    left = x - radius - width - 4
+  end
+  left = math.max(2, math.min(left, f.width - width - 2))
+  if hover then
+    ui.rect(left - 2, top - 2, width + 4, 12, 0x10162c)
+    ui.text(left + width - #hover * 8, top, hover, 0xeaf1ff)
+  end
+  if label then
+    if not hover then ui.text(left + 1, top + 1, label, 0x111827) end
+    ui.text(left, top, label, color)
+  end
+end
+
+local function cursor(f, ui, player, x, y, op, radius, auto, hover)
   if x < 0 or x >= f.width or y < f.top or y >= f.top + f.height then return end
   if op == "cut" then radius = 16
   elseif op == "spray" then radius = floor(f.spray_width / 2) + 2
@@ -61,11 +122,7 @@ local function cursor(f, ui, player, x, y, op, radius, auto)
   ui.ring(x, y, radius + 1, 0x111827)
   ui.ring(x, y, radius, player.color)
   local label = auto and "AUTO" or "P" .. (player.slot + 1)
-  local left, top = x + radius + 3, y - radius - 9
-  if left + 8 * #label >= f.width then left = x - radius - 8 * #label - 2 end
-  if top < f.top then top = y + radius + 2 end
-  ui.text(left + 1, top + 1, label, 0x111827)
-  ui.text(left, top, label, player.color)
+  caption(f, ui, x, y, radius, hover, label, player.color)
 end
 
 local function marker(f, ui, p)
@@ -103,7 +160,7 @@ function cursors.draw(f, ui)
       end
     end
   end
-  window.cursor_visible = not f.inside
+  window.cursor_visible = not player or not f.inside
   if player then
     local x, y = floor(f.x), floor(f.y)
     local t = s.current()
@@ -116,10 +173,13 @@ function cursors.draw(f, ui)
       if t.first then
         local color = f.loading and 0x99abc9 or f.blocked and 0xff6356 or player.color
         ui.outline(x, y, s.prop(t), t.background and s.ctrl or false, color, 0x111827)
+        if f.hover then caption(f, ui, x, y, s.radius, f.hover) end
       else
-        cursor(f, ui, player, x, y, t.op, s.radius)
+        cursor(f, ui, player, x, y, t.op, s.radius, false, f.hover)
       end
     end
+  elseif f.hover then
+    caption(f, ui, floor(f.x), floor(f.y), 4, f.hover)
   end
   ui.pop_clip()
 end

@@ -451,6 +451,9 @@ like water. Red blood particles and blue water particles gradually mix by
 swapping places with their neighbors. Blood leaves red stains on rock, wood and
 foreground props. Stains move with props when you throw or cut them.
 
+Hover over the room to see the material, prop or player under your cursor. Props
+that share the same wood texture appear as **WOOD PROP**.
+
 The toolbar fits as many tools per page as the window allows. Click a tool to
 select it. Use the **\<** and **>** arrows or scroll over it to browse more
 tools. Press **Tab** or **Shift+Tab** to select the next or previous tool across

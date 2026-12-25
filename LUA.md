@@ -1311,6 +1311,27 @@ specified. Rendering failures raise errors. See the
 
 #### Placement and preview functions
 
+On either role, `fx.cell(x, y)` reads one displayed world cell in logical window
+coordinates during `window.on_preview`. It returns
+`material, layer, image, airborne` from the current view before preview effects
+and player drawing.
+
+- `material` is the catalog name, including `"air"`. Foreground props and
+  airborne drops supply their own material. A background prop leaves the air or
+  liquid in front of it in this field.
+- `layer` is `"foreground"` or `"background"` for a visible prop, otherwise
+  `nil`.
+- `image` is the shared texture ID at that pixel, or `nil` for bare material,
+  inline paint or private art. It may precede delivery to a client. Use
+  [`texture.info`](#inspecting-images) to look up a resident image. Different
+  props can share an image.
+- `airborne` is true for a suspended drop.
+
+The call returns `nil` outside the world viewport or grid and for unavailable
+cells. Invalid coordinates and calls outside preview raise errors. The
+[default cursor](demos/default/cursors.lua) combines this data with displayed
+player positions to choose a local label.
+
 Placement functions take a [placement ID](#placement-and-projectiles). Pass
 boolean `background` where shown. True requires `allow_background`.
 

@@ -399,6 +399,34 @@ static void topic_reader(void) {
     game_close(&game);
 }
 
+static void demo_hover(void) {
+    Game game = {0};
+    assert(game_load("demos/default", GAME_CLIENT, &game));
+    run(&game,
+        "local cursors = require('cursors')\n"
+        "local p = {slot=0}\n"
+        "local function hover(material, layer, airborne)\n"
+        "  local f = {slot=0, players={p}, pending={}, x=42.5, y=76.9, in_view=true,\n"
+        "    world_x=-2, world_y=16, origin_x=-64, origin_y=0, grid_width=64, grid_height=64}\n"
+        "  cursors.preview(f, {cell=function(x, y)\n"
+        "    assert(x == 42 and y == 76)\n"
+        "    return material, layer, nil, airborne\n"
+        "  end})\n"
+        "  return f.hover\n"
+        "end\n"
+        "assert(not hover() and not hover('air'))\n"
+        "assert(hover('liquid_glass') == 'LIQUID GLASS')\n"
+        "assert(hover('water', nil, true) == 'WATER DROP')\n"
+        "assert(hover('wood', 'foreground') == 'WOOD PROP')\n"
+        "assert(hover('air', 'background') == 'PROP')\n"
+        "assert(hover('water', 'background') == 'WATER')\n"
+        "p.x, p.y = 42, 76\n"
+        "assert(hover('water') == 'PLAYER 1')\n"
+        "require('controls').map = {x=40, y=60, w=20, h=20}\n"
+        "assert(not hover('water'))");
+    game_close(&game);
+}
+
 // Exercise the demo's gestures without relying on SDL event timing.
 static void demo_controls(void) {
     Game game = {0};
@@ -916,6 +944,7 @@ int main(void) {
     demo_labels("demos/depths");
     demo_labels("demos/messages");
     circles();
+    demo_hover();
     demo_controls();
     grove_controls();
     cut();

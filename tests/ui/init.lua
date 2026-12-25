@@ -7,6 +7,20 @@ local team = {[0]="red", "red", "blue"}
 local saved, confirmed, last_frame, last_ui, private_target
 local long_line, selection
 
+world.define_materials {
+  materials={{name="slate", type="solid", color=0x495573}},
+}
+
+function game.on_world()
+  local image = asset.image("C", 1, 1, "tile", true)
+  local front = asset.prop{image=image, width=8, height=8, anchor="bottom"}
+  local back = asset.prop{width=8, height=8, anchor="bottom", layer="background"}
+  function game.on_start()
+    world.spawn(front, 200, 540)
+    world.spawn(back, 220, 540)
+  end
+end
+
 local startup_window = window
 assert(not pcall(function() window.cursor = "pointer" end))
 function window.on_open()
@@ -119,6 +133,22 @@ function window.on_preview(f, fx)
     assert(clock.tick == f.tick)
     clock.tick = -1
   end
+  -- The joining camera reaches the props when the local player spawns.
+  if f.players[f.slot + 1].x then
+    local col, row = 200 - f.left, 540 - f.world_top + f.top
+    local material, layer, image, airborne = fx.cell(col, row)
+    assert(material == "slate" and layer == "foreground" and image and airborne == false)
+    local id = texture.find("tile")
+    assert(not id or image == id)
+    material, layer, image = fx.cell(col + 20, row)
+    assert(material == "air" and layer == "background" and not image)
+    material, layer = fx.cell(col + 40, row)
+    assert(material == "air" and not layer)
+  end
+  assert(fx.cell(-1, 0) == nil and fx.cell(f.width, 0) == nil)
+  assert(fx.cell(0, -2^31) == nil and fx.cell(0, f.height) == nil)
+  assert(not pcall(fx.cell, 1.5, 0))
+  f.cell = fx.cell
   fx.tint(-300, -300, 255, 0, false)
   fx.paint(-300, -300, 255)
   fx.paint(2^31-1, -2^31, 1)
@@ -152,6 +182,7 @@ function window.on_draw(f, ui)
   assert(not pcall(function() net.topic.clock = nil end))
   assert(f.top == 0 and f.bottom == 0 and f.slot == 1)
   assert(not pcall(f.preview, 10, 10, 1))
+  assert(not pcall(f.cell, 0, 0))
   assert(ui.size(64) == nil and not pcall(f.preview_size, 64))
   assert(f ~= last_frame and (not last_ui or last_ui == ui))
   last_frame, last_ui = f, ui
