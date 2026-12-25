@@ -132,6 +132,101 @@ static void boiler(World *w) {
     sim_close(w);
 }
 
+static void propane_boiler(World *w) {
+    enum {
+        LEFT = 477,
+        RIGHT = 529,
+        CENTER = (LEFT + RIGHT) / 2,
+        CEILING = SURFACE_Y - 136,
+        FLOOR = SURFACE_Y - 91,
+        POOL_DEPTH = 16,
+        SHELF_WIDTH = 14,
+        TIP = SURFACE_Y - 76,
+        CHARGE = (RIGHT - LEFT) * POOL_DEPTH - SHELF_WIDTH,
+        SOAK = 300 * HZ
+    };
+    assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, false, demo_textures()));
+    uint8_t liquid = game_material_find(demo.lua, w->mat, "liquid_propane");
+    uint8_t gas = game_material_find(demo.lua, w->mat, "propane");
+    uint8_t steel = game_material_find(demo.lua, w->mat, "steel");
+    uint8_t molten = game_material_find(demo.lua, w->mat, "molten_steel");
+    uint8_t lava = game_material_find(demo.lua, w->mat, "lava");
+    uint8_t ice = game_material_find(demo.lua, w->mat, "ice");
+    uint8_t fire = game_material_find(demo.lua, w->mat, "fire");
+    Footprint area = {0};
+    sim_include(&area.active, sim_rect(LEFT - 4, CEILING - 4, RIGHT + 3, TIP + 5));
+    for (int x = CENTER - 2; x < CENTER + 2; ++x) {
+        assert(sim_at(w, x, TIP) == steel);
+        assert(sim_at(w, x, TIP + 1) == lava);
+    }
+
+    int cooled_peak = 0;
+    bool rose = false, condensed = false, dripped = false;
+    for (int tick = 1; tick <= SOAK; ++tick) {
+        Frame frame = {.tick = w->tick + 1};
+        assert(sim_step_room(w, &frame, false, &area));
+        int charge = 0;
+        for (int x = LEFT; x < RIGHT; ++x) {
+            assert(sim_at(w, x, CEILING - 1) == ice);
+            assert(sim_at(w, x, FLOOR) == steel && sim_at(w, x, FLOOR + 1) == steel);
+            for (int y = CEILING; y < FLOOR; ++y) {
+                uint8_t c = sim_at(w, x, y);
+                charge += c == liquid || c == gas;
+                if (tick > SOAK - 10 * HZ) {
+                    rose |= c == gas && y == (CEILING + FLOOR - POOL_DEPTH) / 2;
+                    condensed |= c == liquid && y == CEILING;
+                    dripped |= c == liquid && y == CEILING + 4;
+                }
+            }
+        }
+        assert(charge == CHARGE);
+        for (int x = CENTER - 2; x < CENTER + 2; ++x) {
+            CellUnit tip = sim_unit(w, x, TIP);
+            assert(tip.material == steel && sim_at(w, x, TIP + 1) == lava);
+            if (tip.age > cooled_peak)
+                cooled_peak = tip.age;
+        }
+    }
+    assert(rose && condensed && dripped);
+
+    // Add heat to the steel alone. The gas can catch if the floor overheats.
+    bool ignited = false;
+    for (int tick = 0; tick < HZ && !ignited; ++tick) {
+        for (int x = CENTER - 2; x < CENTER + 2; ++x) {
+            CellUnit shelf = sim_unit(w, x, FLOOR - 1);
+            assert(shelf.material == steel);
+            if (shelf.age < 224)
+                assert(!sim_heat(w, x, FLOOR - 1, 224 - shelf.age));
+        }
+        Frame frame = {.tick = w->tick + 1};
+        assert(sim_step_room(w, &frame, false, &area));
+        for (int y = FLOOR - POOL_DEPTH; y < FLOOR - 1; ++y)
+            for (int x = LEFT; x < RIGHT; ++x)
+                ignited |= sim_at(w, x, y) == fire;
+    }
+    assert(ignited);
+    sim_close(w);
+
+    // With the same lava and steel geometry, a drained boiler runs hotter and melts.
+    assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, false, demo_textures()));
+    for (int y = FLOOR - POOL_DEPTH; y < FLOOR; ++y)
+        for (int x = LEFT; x < RIGHT; ++x)
+            if (sim_at(w, x, y) == liquid)
+                sim_write(w, x, y, AIR);
+    bool melted = false, hotter = false;
+    for (int tick = 0; tick < SOAK && !melted; ++tick) {
+        Frame frame = {.tick = w->tick + 1};
+        assert(sim_step_room(w, &frame, false, &area));
+        for (int x = CENTER - 2; x < CENTER + 2; ++x) {
+            CellUnit tip = sim_unit(w, x, TIP);
+            hotter |= tip.material == steel && tip.age > cooled_peak;
+            melted |= tip.material == molten;
+        }
+    }
+    assert(hotter && melted);
+    sim_close(w);
+}
+
 static void coal_hopper(World *w) {
     assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, true, demo_textures()));
     uint8_t coal = game_material_find(demo.lua, w->mat, "coal");
@@ -450,6 +545,7 @@ int main(void) {
     Session *s = malloc(sizeof *s), *peer = malloc(sizeof *peer);
     assert(s && peer);
     boiler(&s->world);
+    propane_boiler(&s->world);
     coal_hopper(&s->world);
     travel(&s->world);
     batch(&s->world);

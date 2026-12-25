@@ -228,6 +228,14 @@ the floor survived all 18,000 ticks for seeds 0–95. With seed 57017 the first
 steam appeared at tick 203 and heat peaked at 225 over 18,000 ticks. Draining the
 tank then melted the first steel 181 ticks later.
 
+The propane boiler uses a four-cell lava contact and an exposed steel
+stem. The steel floor spreads the heat across the propane pool. Boiling draws
+heat from the floor, and the ice ceiling returns the gas as liquid. The pipe
+stayed solid and retained its propane charge for 18,000 active ticks with seeds
+0–31, and for 108,000 ticks with seeds 7, 21, 28 and 57017. With seed 57017,
+running the boiler empty melted the tip. Heating the filled boiler's steel
+floor directly ignited the propane.
+
 ### Material performance review
 
 The layout experiment compared a packed 16-bit cell (ID in the low byte,

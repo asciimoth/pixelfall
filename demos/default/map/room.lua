@@ -85,6 +85,24 @@ return function(layout, layers, station)
     box(x, tank_floor - 3, 1, 1, "ice")
   end
 
+  -- Leave air around the stem so it can shed heat. The narrow tip limits the
+  -- heat coming in while the wide floor spreads it below the propane pool.
+  do
+    local left, top, span = 477, -140, 52
+    local floor_y, lava_y = -91, -75
+    local center = left + span / 2
+    box(left - 4, top, span + 8, floor_y - top + 2, "rock")
+    box(left, top, span, 4, "ice")
+    box(left, top + 4, span, floor_y - top - 4, "air")
+    box(left, floor_y - 16, span, 16, "liquid_propane")
+    box(left, floor_y, span, 2, "steel")
+    box(center - 7, floor_y - 1, 14, 1, "steel")
+    box(center - 5, floor_y + 2, 10, lava_y - floor_y - 3, "steel")
+    box(center - 11, lava_y - 1, 22, 6, "rock")
+    box(center - 6, lava_y, 12, 1, "lava")
+    box(center - 2, lava_y - 1, 4, 1, "steel")
+  end
+
   -- The ice ceiling returns rising propane to the pool as droplets.
   box(52, 145, 60, 64, "rock")
   box(56, 149, 52, 55, "air")

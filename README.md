@@ -479,6 +479,13 @@ protective ice melts. Steam rises to the ice ceiling, condenses and drips back
 into the tank. Drain the water to see the pipe start melting from the tip.
 Refill the tank promptly to cool the remaining steel and resume boiling.
 
+The propane boiler hangs above the raised water basin to the right of the
+starting tank. Press **M** to hide the minimap for a clear view. Lava heats the
+steel through a four-pixel tip. Boiling propane draws heat from the steel, and
+the gas condenses on the ice ceiling and drips back into the pool. Set the
+**HEAT** brush to radius 1 and hold it at the center of the steel floor to see
+the propane ignite when the steel gets too hot.
+
 Above and to the right of the starting tank, a V-shaped stone hopper holds coal.
 Aim **HEAT** at the wooden tip to open it and watch the burning coal fall onto
 the ledge below.
