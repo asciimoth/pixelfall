@@ -1,6 +1,5 @@
 local word, xy, roll = rng.seed_word, rng.seed_xy, rng.random_int
 local floor, abs, max, min = math.floor, math.abs, math.max, math.min
-local castle = require("map.castle")
 
 local function island(center, top, radius)
   local function draw(chunk, left, y, _, width, height, _, map_seed)
@@ -22,18 +21,12 @@ local function island(center, top, radius)
           station=false, generate=draw}
 end
 
-local function ruin(chunk, x, y, _, _, _, _, map_seed)
-  castle(chunk, xy(word(map_seed, 1), x, y))
-end
-
 return function(layout, props)
   local surface, width, height = layout.surface, layout.width, layout.height
   local room_top = 112
   local station_width, station_height, station_floor = 640, 384, 369
-  local west, ground, sea = -2^31, 640, 712
-  local ruin_x, ruin_y, ruin_width = -1536, 320, 640
+  local sea = 712
   local layers = {
-    {kind="fill", x=west, width=-west, y=ground},
     {kind="fill", x=width, y=sea, height=56, material="water"},
     {kind="fill", x=width, y=sea+56, height=16, material="sand"},
     {kind="fill", x=width, y=sea+72},
@@ -51,17 +44,9 @@ return function(layout, props)
     {kind="fill", x=52, y=145, width=60, height=64, material="air", station=true},
     island(500, 160, 92),
     island(2190, 94, 68),
-    {kind="lua", x=ruin_x, y=ruin_y, width=ruin_width, height=ground-ruin_y, generate=ruin},
   }
 
-  -- Scatter needs the fir and the support row in the same tile. Raise that
-  -- row one cell on either side of the ruin to keep the masonry clear.
-  for _, span in ipairs({{west, ruin_x}, {ruin_x + ruin_width, 0}}) do
-    local x, span_width = span[1], span[2] - span[1]
-    layers[#layers+1] = {kind="fill", x=x, width=span_width, y=ground-1, height=1}
-    layers[#layers+1] = {kind="scatter", x=x, width=span_width, y=ground-64, height=64,
-                         prop=props.fir[7], chance=25, seed=3}
-  end
+  local ruin = require("map.forest")(layers, props)
 
   -- Boats and stacked barrels need exact pivots. Each pivot belongs to
   -- one chunk even when the prop overlaps a seam.
@@ -86,5 +71,5 @@ return function(layout, props)
     end
   end
 
-  world.map_generator(layers, {{x=ruin_x, y=ruin_y, columns=10, rows=5}})
+  world.map_generator(layers, {ruin})
 end

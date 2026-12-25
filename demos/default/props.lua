@@ -66,4 +66,23 @@ for _, burning in ipairs({false, true}) do
   })
 end
 
+local caps = asset.image(texture.rows({
+  "....YYYY.....",
+  "...Yahaaa....",
+  "..aahaaYao...",
+  ".aYaaaaooo...",
+  ".oRoRRoRoR...",
+  "....stp......",
+  "....stp...hh.",
+  ".hh..tp..aYao",
+  "aYao.tp..RRRR",
+  "RRRR.st...tp.",
+  "..pt.stp.pt..",
+  "...pstsppp...",
+}, "."))
+props.mushrooms = asset.prop {
+  image=caps, mask=caps, material="wood", layer="background",
+  pivot="bottom_center", anchor="bottom",
+}
+
 return props

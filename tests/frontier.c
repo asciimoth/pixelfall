@@ -32,8 +32,11 @@ static void terrain(void) {
     for (int i = 0; i < TILE * TILE; ++i)
         assert(!batch.chunks[0]->cells[i] && !batch.chunks[0]->wall[i]);
     single(loader, &batch, (Origin){-TILE, 640});
-    for (int i = 0; i < TILE * TILE; ++i)
-        assert(batch.chunks[0]->cells[i] == ROCK);
+    for (int i = 0; i < TILE * TILE; ++i) {
+        const MapChunk *c = batch.chunks[0];
+        assert(c->cells[i] == GRAIN || !strcmp(demo_materials()->names[c->cells[i]], "soil"));
+        assert(!c->wall[i]);
+    }
     single(loader, &batch, (Origin){INT32_MAX - TILE + 1, 704});
     for (int i = 0; i < TILE * TILE; ++i)
         assert(batch.chunks[0]->cells[i] == (i / TILE < 8 ? AIR : WATER));
@@ -46,6 +49,52 @@ static void terrain(void) {
         for (int k = 0; k < TILE * TILE; ++k)
             assert(batch.chunks[0]->cells[k] == (k % TILE >= 12 && k % TILE < 36 ? AIR : ROCK));
     }
+    map_loader_dispose(&batch);
+    map_loader_close(loader);
+}
+
+// The incline crosses tile seams. Its center must stay clear even when the
+// underlying landscape and the position of the cave openings change.
+static void mine(uint64_t seed) {
+    MapLoader *loader = map_loader_open(seed_systems(seed).map, ON_DEMAND,
+                                        &(MapStart){.source = map_source(demo_textures())});
+    assert(loader);
+    MapBatch batch = {0};
+    single(loader, &batch, (Origin){-832, 576});
+    assert(batch.chunks[0]->cells[sim_index(60, 5)] == WOOD);
+    for (int i = 0; i <= 128; ++i) {
+        int x = -772 - i, y = 632 + i;
+        Origin origin = {(x - TILE + 1) / TILE * TILE, y / TILE * TILE};
+        if (batch.chunks[0]->origin.x != origin.x || batch.chunks[0]->origin.y != origin.y)
+            single(loader, &batch, origin);
+        assert(batch.chunks[0]->cells[sim_index(x - origin.x, y - origin.y)] == AIR);
+    }
+
+    const Materials *m = demo_materials();
+    size_t coal = 0, stone = 0, vines = 0, mushrooms = 0;
+    bool beach = false, lava = false, limestone = false;
+    for (int y = 832; y < 1664; y += TILE)
+        for (int x = -1152; x < -640; x += TILE) {
+            single(loader, &batch, (Origin){x, y});
+            const MapChunk *c = batch.chunks[0];
+            if (y < 1152 && c->props)
+                mushrooms += c->props->count;
+            for (int i = 0; i < TILE * TILE; ++i) {
+                int cell = c->cells[i];
+                if (y < 1152) {
+                    if (cell == WOOD && c->wall[i] == 'g')
+                        ++vines;
+                    limestone |= !strcmp(m->names[cell], "limestone");
+                    beach |= cell == WATER && i + TILE < TILE * TILE && c->cells[i + TILE] == GRAIN;
+                } else if (y >= 1344) {
+                    coal += !strcmp(m->names[cell], "coal");
+                    stone += cell == ROCK;
+                    lava |= !strcmp(m->names[cell], "lava");
+                }
+            }
+        }
+    assert(beach && vines && mushrooms && limestone);
+    assert(lava && coal && coal < stone / 10);
     map_loader_dispose(&batch);
     map_loader_close(loader);
 }
@@ -626,7 +675,10 @@ static void travel(Session *s, TestStream *link) {
     enum { DEPTH = 640, IMAGE = 50001 };
     int col = x - w->origin.x, row = DEPTH - w->origin.y;
     int t = sim_tile(col, row);
-    assert(!w->activity.wait[t] && w->cells[t][0] == ROCK);
+    assert(!w->activity.wait[t]);
+    for (int dy = 0; dy < TILE; ++dy)
+        for (int dx = 0; dx < TILE; ++dx)
+            sim_write(w, col - col % TILE + dx, row + dy, ROCK);
     assert(!memcmp(w->cells[t], w->cells[t] + 1, TILE * TILE - 1));
     Texel ref = texture_ref(IMAGE, UINT16_MAX);
     art_edit(&w->wall, t)[sim_index(col, row)] = ref;
@@ -784,6 +836,8 @@ int main(void) {
     TestStream *link = calloc(1, sizeof *link);
     assert(s && link);
     terrain();
+    mine(ROOM_SEED);
+    mine(0);
     castle_batch();
     castle_edge(s);
     split_castle(s);

@@ -25,13 +25,13 @@ static void samples(void) {
     assert(seed_event(seeds.drag, 1, 2) != seed_event(seeds.splash, 1, 2));
 }
 
-// The two neighboring firs are generated on demand. Reverse their request
+// The firs on neighboring hillsides are generated on demand. Reverse their request
 // order and compare the placement and size of each one at its own anchor.
 static void reorder(void) {
     MapStart start = {.source = map_source(demo_textures())};
     MapLoader *loader = map_loader_open(seed_systems(57017).map, ON_DEMAND, &start);
     assert(loader);
-    MapRequest a = {.origin = {-2 * TILE, 9 * TILE}, .age = LOAD_TICKS};
+    MapRequest a = {.origin = {-4 * TILE, 9 * TILE}, .age = LOAD_TICKS};
     MapRequest b = {.origin = {-3 * TILE, 9 * TILE}, .age = LOAD_TICKS};
     MapBatch first, second;
     assert(map_loader_step(loader, (MapRequest[]){a, b}, 2, &first) && first.count == 2);
@@ -39,10 +39,17 @@ static void reorder(void) {
     for (int i = 0; i < 2; ++i) {
         const MapChunk *x = first.chunks[i], *y = second.chunks[1 - i];
         assert(x->origin.x == y->origin.x && x->origin.y == y->origin.y);
-        assert(x->props && x->props->count == 1 && y->props && y->props->count == 1);
-        PropRect p = x->props->items[0].bounds, q = y->props->items[0].bounds;
-        assert(p.x == q.x && p.y == q.y && p.width == q.width && p.height == q.height);
-        assert(p.y + p.height == TILE - 1);
+        assert(!memcmp(x->cells, y->cells, sizeof x->cells));
+        assert(x->props && y->props && x->props->count == y->props->count);
+        for (size_t j = 0; j < x->props->count; ++j) {
+            PropRect p = x->props->items[j].bounds, q = y->props->items[j].bounds;
+            assert(p.x == q.x && p.y == q.y && p.width == q.width && p.height == q.height);
+            int ground = p.y + p.height;
+            assert(ground > 0 && ground < TILE);
+            int k = ground * TILE + p.x + p.width / 2;
+            assert(x->cells[k - TILE] == AIR);
+            assert(!strcmp(demo_materials()->names[x->cells[k]], "soil"));
+        }
     }
     map_loader_dispose(&first);
     map_loader_dispose(&second);
