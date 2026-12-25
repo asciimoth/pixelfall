@@ -46,6 +46,8 @@ local samples = {
   {name="molten_steel", type="liquid", color=0xffec95, density=180, conduct=true,
    random=false, cool="steel", tags={"scorching"}},
   {name="soil", type="solid", color=0x8a603e, tags={"corrodible"}},
+  {name="potassium_salt", type="powder", color=0xd8baff,
+   melt="molten_potassium_salt", burn="molten_potassium_salt"},
 }
 
 for _, sample in ipairs(samples) do materials[#materials+1] = sample end
@@ -61,10 +63,16 @@ materials[#materials+1] = {name="steam", type="gas", color=0xd1f6ff, alpha=140,
                           cool="water"}
 materials[#materials+1] = {name="carbon_dioxide", type="gas", color=0xb9efcb, alpha=100,
                           lifetime=90, expire="air"}
+materials[#materials+1] = {name="molten_potassium_salt", type="liquid", color=0xff88dc,
+                          density=140, random=false, cool="potassium_salt",
+                          melt="potassium_salt_vapor", burn="potassium_salt_vapor",
+                          tags={"accelerant"}}
+materials[#materials+1] = {name="potassium_salt_vapor", type="gas", color=0xedbaff, alpha=150,
+                          lifetime=24, expire="air", tags={"accelerant"}}
 
 world.define_materials {
   materials=materials, prop="wood", flame="fire", vapor="mist",
-  tags={"wet", "scorching", "corrodible", "mortal", "frozen", "carbonate"},
+  tags={"wet", "scorching", "corrodible", "mortal", "frozen", "carbonate", "accelerant"},
   players={{tags={"mortal"}}},
   reactions={
     -- Keep abundant water and sand on the target side. Only sources scan neighbors.
@@ -72,6 +80,16 @@ world.define_materials {
     {source="lava", target="#frozen", self="rock", other="steam"},
     {source="liquid_glass", target="#wet", self="shards", other="steam"},
     {source="burning_powder", target="#wet", self="coal", other="steam"},
+    -- Cold grains mix safely. Blasts melt nearby salt and ignite the next grains.
+    {source="burning_powder", target="potassium_salt", self="fuse", other="molten_potassium_salt"},
+    {source="burning_powder", target="#accelerant", self="fuse", other="air"},
+    {source="#accelerant", target="coal", self="air", other="fuse"},
+    {source="#accelerant", target="wood", self="air", other="fire"},
+    {source="#accelerant", target="wine", self="air", other="fire"},
+    {source="#accelerant", target="liquid_propane", self="air", other="fire"},
+    {source="#accelerant", target="propane", self="air", other="fire"},
+    {source="#accelerant", target="oil", self="air", other="fuse"},
+
     {source="salt", target="#frozen", self="air", other="brine"},
     {source="steam", target="ice", self="water"},
     {source="propane", target="ice", self="liquid_propane"},

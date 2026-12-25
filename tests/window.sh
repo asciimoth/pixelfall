@@ -343,7 +343,7 @@ xdotool windowsize --sync "$joined" 384 688
 wait_for_frame "$peer" "$joined" build/portrait.png '
     p{190,335}.r > 0.95 && p{190,335}.b > 0.7 && p{5,665}.r > 0.95'
 # Select Liquid Propane from Sand. Leave a full column before the damage counter.
-xdotool key --repeat 12 shift+Tab
+xdotool key --repeat 13 shift+Tab
 wait_for_frame "$peer" "$joined" build/portrait-material.png '
     p{184,6}.r > 0.7 && p{296,6}.r < 0.1 && p{304,6}.r > 0.5 && p{5,665}.b > 0.95'
 xdotool key 1

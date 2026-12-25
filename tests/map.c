@@ -254,6 +254,28 @@ static void coal_hopper(World *w) {
     sim_close(w);
 }
 
+static void mixed_pile(World *w) {
+    assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, false, demo_textures()));
+    uint8_t coal = game_material_find(demo.lua, w->mat, "coal");
+    uint8_t salt = game_material_find(demo.lua, w->mat, "potassium_salt");
+    int x = 354, floor = SURFACE_Y - 76;
+    for (int tick = 0; tick < 12; ++tick)
+        step(w, (Input){0});
+    bool has_coal = false, has_salt = false;
+    for (int y = floor - 20; y < floor; ++y) {
+        uint8_t c = sim_at(w, x, y);
+        assert(c == coal || c == salt);
+        has_coal |= c == coal;
+        has_salt |= c == salt;
+    }
+    assert(has_coal && has_salt && sim_at(w, x, floor) == ROCK);
+    step(w, (Input){x, floor - 20, HEAT_TOOL, 1, 0, 0});
+    for (int tick = 0; tick < 12; ++tick)
+        step(w, (Input){0});
+    assert(sim_at(w, x, floor) != ROCK);
+    sim_close(w);
+}
+
 // Travel toward a bridge pier. It should be requested in advance, then
 // installed while still asleep. Unrelated tiles stay cold indefinitely.
 static void travel(World *w) {
@@ -547,6 +569,7 @@ int main(void) {
     boiler(&s->world);
     propane_boiler(&s->world);
     coal_hopper(&s->world);
+    mixed_pile(&s->world);
     travel(&s->world);
     batch(&s->world);
     props(&s->world);

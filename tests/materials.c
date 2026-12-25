@@ -302,6 +302,66 @@ static void burning_coal(Game *game, World *w) {
     sim_close(w);
 }
 
+static void potassium_salt(Game *game, World *w) {
+    memset(w, 0, sizeof *w);
+    assert(sim_resume_assets(w, 31, 0, (Activity){0}, game->textures));
+    uint8_t salt = id(game, "potassium_salt"), liquid = id(game, "molten_potassium_salt");
+    uint8_t vapor = id(game, "potassium_salt_vapor"), fire = w->mat->flame;
+    uint8_t rock = w->mat->solid, fuse = id(game, "fuse");
+    assert(material_powder(w->mat, salt) && material_liquid(w->mat, liquid));
+    assert(w->mat->cells[vapor].kind == GAS);
+    chamber(w, 10, salt, rock);
+    chamber(w, 20, salt, fire);
+    chamber(w, 30, liquid, id(game, "wood"));
+    chamber(w, 40, vapor, id(game, "wine"));
+    chamber(w, 50, salt, id(game, "burning_powder"));
+    chamber(w, TILE - 1, liquid, id(game, "coal"));
+
+    Frame frame = {.tick = 1, .slots = {{10, 30, HEAT_TOOL, 1, 0, 0}}};
+    assert(sim_step(w, &frame, false));
+    assert(sim_at(w, 10, 30) == liquid && sim_at(w, 20, 30) == liquid);
+    assert(sim_at(w, 31, 30) == fire && sim_at(w, 41, 30) == fire);
+    assert(sim_at(w, 51, 30) == fuse && sim_at(w, TILE, 30) == fuse);
+    frame.tick = 2;
+    assert(sim_step(w, &frame, false));
+    assert(sim_at(w, 10, 30) == vapor && sim_at(w, 20, 30) == vapor);
+    assert(sim_at(w, 51, 31) != rock && sim_at(w, TILE, 31) != rock);
+    for (int tick = 3; tick <= HZ / 2; ++tick)
+        assert(sim_step(w, &(Frame){.tick = tick}, false));
+    assert(sim_at(w, 10, 30) == AIR);
+    sim_close(w);
+}
+
+static void mixed_coal(Game *game, World *w) {
+    memset(w, 0, sizeof *w);
+    assert(sim_resume_assets(w, 31, 0, (Activity){0}, game->textures));
+    uint8_t salt = id(game, "potassium_salt"), coal = id(game, "coal"), rock = w->mat->solid;
+    // Shuffle the layers without touching their support. A small spark at the
+    // top must chain through the pile to break the floor several blasts away.
+    enum { X = TILE, Y = 60, R = 12 };
+    for (int x = X - R - 1; x <= X + R + 1; ++x) {
+        sim_write(w, x, Y + R + 1, rock);
+        for (int y = Y - R; y <= Y + R; ++y)
+            sim_write(w, x, y, abs(x - X) > R ? rock : y < Y ? coal : salt);
+    }
+    Frame mix = {.tick = 1, .slots = {{X, Y, MIX_TOOL, R, 0, 0}}};
+    assert(sim_step(w, &mix, false));
+    int shuffled = 0;
+    for (int x = X - R; x <= X + R; ++x)
+        for (int y = Y - R; y <= Y + R; ++y) {
+            uint8_t c = sim_at(w, x, y);
+            assert(c == salt || c == coal);
+            shuffled += y < Y && c == salt;
+        }
+    assert(shuffled > 0);
+    Frame spark = {.tick = 2, .slots = {{X, Y - R, IGNITE, 1, 0, 0}}};
+    assert(sim_step(w, &spark, false));
+    for (int tick = 3; tick <= 16; ++tick)
+        assert(sim_step(w, &(Frame){.tick = tick}, false));
+    assert(sim_at(w, X, Y + R + 1) != rock);
+    sim_close(w);
+}
+
 static void alchemy(Game *game, World *w) {
     memset(w, 0, sizeof *w);
     assert(sim_resume_assets(w, 31, 0, (Activity){0}, game->textures));
@@ -742,6 +802,8 @@ static void examples(World *w) {
     alchemy(&game, w);
     powders_through_fire(&game, w);
     burning_coal(&game, w);
+    potassium_salt(&game, w);
+    mixed_coal(&game, w);
     gas_drift(&game, w);
     propane_cycle(&game, w);
     acid_lifetime(&game, w);

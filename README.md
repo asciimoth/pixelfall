@@ -492,6 +492,10 @@ Above and to the right of the starting tank, a V-shaped stone hopper holds coal.
 Aim **HEAT** at the wooden tip to open it and watch the burning coal fall onto
 the ledge below.
 
+Look for a black and lilac pile on the shelf between the boiler and the coal
+hopper. Touch the top with **FIRE** or **HEAT** to set off a chain of explosions
+that cuts into the shelf.
+
 Below the sand hopper to the left of the starting tank is a propane condensation
 chamber. The liquid pool evaporates, the gas rises and condenses against the ice
 ceiling, and droplets fall back into the pool.
@@ -533,10 +537,16 @@ with the wheel to work inside a chamber.
   glass immediately and turns lava into rock.
 - The row above that holds snow, limestone, quicklime, slaked lime, mortar, clay
   and brick. Use **HEAT** on loose clay to fire it into solid brick.
-- The top chamber holds soil, a solid you can place with the **SOIL** brush.
+- The top row holds soil and potassium salt. **HEAT** or fire melts the lilac
+  salt into a pink liquid. Keep heating it to make a vapor that disappears in
+  less than half a second. **COOL** turns the liquid back into powder.
 
 ### Mix materials
 
+- Layer **COAL** and **POTASSIUM SALT** on a ledge, then sweep **MIX** through
+  the grains. The pile stays stable until you light it. Burning coal explodes on
+  contact with potassium salt. The molten salt and vapor also detonate coal and
+  oil and immediately ignite wood, wine and propane.
 - Pour water onto lava to build a rock crust. Each contact turns one cell of
   lava into rock and one cell of water into steam. Brine, blood, ice and snow
   also work. Steam condenses into water on contact with ice or when you apply

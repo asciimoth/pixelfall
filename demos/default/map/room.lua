@@ -62,6 +62,24 @@ return function(layout, layers, station)
     return
   end
 
+  -- Keep the mixed pile between the boiler and the coal hopper.
+  do
+    local center, ledge, radius = 354, -76, 25
+    local bottom, height = base + ledge, 1 + floor(radius * 4 / 5)
+    box(center - radius - 4, ledge, 2 * radius + 9, 6, "rock")
+    local function pile(chunk, left, top, seed, w, h)
+      for x = max(left, center - radius), math.min(left + w - 1, center + radius) do
+        local depth = 1 + floor((radius - abs(x - center)) * 4 / 5)
+        for y = max(top, bottom - depth), math.min(top + h, bottom) - 1 do
+          local grain = rng.random_int(seed, (y - top) * w + x - left, 2)
+          chunk:fill(grain == 0 and "coal" or "potassium_salt", x - left, y - top, 1, 1)
+        end
+      end
+    end
+    layers[#layers+1] = {kind="lua", x=center-radius, y=bottom-height,
+                         width=2*radius+1, height=height, generate=pile}
+  end
+
   -- The ice ceiling returns steam to the tank as droplets.
   local ceiling, tank_floor, lava = -120, -41, -28
   box(216, ceiling, 68, -36 - ceiling, "rock")
