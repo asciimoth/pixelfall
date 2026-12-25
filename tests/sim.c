@@ -614,6 +614,7 @@ static void stroke_edges(World *w) {
 }
 
 static void wooden_house(World *w, World *plain) {
+    enum { HOUSE_X = 578, HOUSE_W = 56 };
     demo_world(w, 6);
     demo_world(plain, 6);
     demo_place(w, 0);
@@ -621,22 +622,22 @@ static void wooden_house(World *w, World *plain) {
     art_reset(&plain->wall);
     int wood = 0;
     for (int y = SURFACE_Y + 267; y < SURFACE_Y + 315; ++y)
-        for (int x = 578; x < 578 + HOUSE_W; ++x) {
+        for (int x = HOUSE_X; x < HOUSE_X + HOUSE_W; ++x) {
             Texel ref = art_read(&w->wall, sim_tile(x, y))[sim_index(x, y)];
             assert(!texture_id(ref));
             uint8_t texel = texture_resolve(demo_textures(), ref);
-            assert(texel ==
-                   texture_resolve(demo_textures(),
-                                   texture_ref(demo_id(TEXTURE_HOUSE),
-                                               (y - SURFACE_Y - 267) * HOUSE_W + x - 578)));
             assert(CELL(w, x, y) == (texel ? WOOD : AIR));
             assert(!texel || texture_color(texel));
             wood += texel != 0;
         }
 
+    assert(wood == 2142);
+    int roof_y = SURFACE_Y + 267;
+    assert(art_read(&w->wall, sim_tile(597, roof_y))[sim_index(597, roof_y)] == '#');
     // Ignite a painted window. Check that the fire removes the artwork as it
     // spreads through the house and leaves the distant gate intact.
     const int tile = sim_tile(587, SURFACE_Y + 298), index = sim_index(587, SURFACE_Y + 298);
+    assert(art_read(&w->wall, tile)[index] == 'Y');
     for (int tick = 1; tick <= 600; ++tick) {
         Frame f = {.tick = tick, .slots = {{.radius = 1}}};
         if (tick == 1)
@@ -652,7 +653,7 @@ static void wooden_house(World *w, World *plain) {
     }
     int remaining = 0;
     for (int y = SURFACE_Y + 267; y < SURFACE_Y + 315; ++y)
-        for (int x = 578; x < 578 + HOUSE_W; ++x) {
+        for (int x = HOUSE_X; x < HOUSE_X + HOUSE_W; ++x) {
             bool intact = CELL(w, x, y) == WOOD;
             Texel art = art_read(&w->wall, sim_tile(x, y))[sim_index(x, y)];
             assert(intact == (art != 0));

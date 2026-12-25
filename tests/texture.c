@@ -96,7 +96,7 @@ static void shifted_splatter(void) {
 static void generated_images(void) {
     Game first = {0}, again = {0}, other = {0};
     assert(game_load("demos/default", GAME_HOST, &first));
-    assert(texture_count(first.textures) == 7);
+    assert(texture_count(first.textures) == 6);
     assert(!texture_find(first.textures, "grain"));
     assert(!texture_binding(first.textures, TEXTURE_SKY));
     assert(game_load("demos/default", GAME_HOST, &again) &&
@@ -135,16 +135,7 @@ static void generated_images(void) {
 }
 
 static void stencils(void) {
-    assert(!texture_resolve(demo_textures(), texture_ref(demo_id(TEXTURE_HOUSE), 0)) &&
-           !demo_spray(0, 0));
-    assert(texture_resolve(demo_textures(), texture_ref(demo_id(TEXTURE_HOUSE), 19)) == '#' &&
-           demo_spray(1, 0) == 'P');
-    for (int y = 0; y < HOUSE_H; ++y)
-        for (int x = 0; x < HOUSE_W; ++x) {
-            uint8_t ink = texture_resolve(demo_textures(),
-                                          texture_ref(demo_id(TEXTURE_HOUSE), y * HOUSE_W + x));
-            assert(!ink || texture_color(ink));
-        }
+    assert(!demo_spray(0, 0) && demo_spray(1, 0) == 'P');
     for (int y = 0; y < SPRAY_H; ++y)
         for (int x = 0; x < SPRAY_W; ++x) {
             uint8_t ink = demo_spray(x, y);
@@ -220,7 +211,6 @@ static void catalog(void) {
     assert(texture_prop_mode(demo_textures(), UINT16_MAX, 1, 1, 2, 2, false) ==
            texture_ref(UINT16_MAX, 3));
     assert(texture_resolve(client, texture_ref(demo_id(TEXTURE_FIR), 12)) == 'g');
-    assert(texture_resolve(client, texture_ref(demo_id(TEXTURE_HOUSE), 19)) == '#');
 
     // Sparse, server-assigned ID. Source storage may be reused immediately.
     TextureId id = 12345;
@@ -327,7 +317,7 @@ static void retirements(void) {
     assert(!texture_decode_retirements(catalog, valid, 0));
     assert(!texture_decode_retirements(catalog, valid, 3));
     const uint8_t invalid[][4] = {
-        {0, 0, 1, 1}, {TEXTURE_HOUSE, 0, 0, 1}, {1, 1, 1, 1}, {255, 255, 1, 1}, {1, 1, 2, 1}};
+        {0, 0, 1, 1}, {TEXTURE_FIR, 0, 0, 1}, {1, 1, 1, 1}, {255, 255, 1, 1}, {1, 1, 2, 1}};
     for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
         assert(!texture_decode_retirements(catalog, invalid[i], sizeof invalid[i]));
         assert(texture_revision(catalog) == revision);
@@ -335,10 +325,10 @@ static void retirements(void) {
     }
     assert(texture_decode_retirements(catalog, valid, sizeof valid));
     assert(!texture_find(catalog, "first") && !texture_find(catalog, "last"));
-    assert(texture_get(catalog, demo_id(TEXTURE_HOUSE)));
-    const uint8_t house[] = {demo_id(TEXTURE_HOUSE), 0};
-    assert(texture_decode_retirements(catalog, house, sizeof house));
-    assert(!texture_get(catalog, demo_id(TEXTURE_HOUSE)));
+    assert(texture_get(catalog, demo_id(TEXTURE_FIR)));
+    const uint8_t fir[] = {demo_id(TEXTURE_FIR), 0};
+    assert(texture_decode_retirements(catalog, fir, sizeof fir));
+    assert(!texture_get(catalog, demo_id(TEXTURE_FIR)));
     game_close(&game);
 }
 
@@ -412,8 +402,8 @@ static void scenes(void) {
     assert(game_start_world(&game, ROOM_SEED));
     TextureCatalog *catalog = game.textures;
     assert(catalog);
-    const Texture *house = texture_get(catalog, demo_id(TEXTURE_HOUSE));
-    assert(house);
+    const Texture *fir = texture_get(catalog, demo_id(TEXTURE_FIR));
+    assert(fir);
     assert(!texture_retire(catalog, 0) && !texture_retire(catalog, UINT16_MAX));
     int initial = texture_count(catalog);
     TextureId live[ACTIVE] = {0};
@@ -448,7 +438,7 @@ static void scenes(void) {
     for (int i = 0; i < ACTIVE; ++i)
         assert(texture_retire(catalog, live[i]));
     assert(!texture_at(catalog, initial));
-    assert(texture_get(catalog, demo_id(TEXTURE_HOUSE)) == house);
+    assert(texture_get(catalog, demo_id(TEXTURE_FIR)) == fir);
     assert(!texture_next_id(catalog));
     game_close(&game);
 }

@@ -15,14 +15,13 @@
 #define SPAWN_BARREL(size) (112 + (size) - 1)
 #define SPAWN_FIR(size) (128 + (size) - 1)
 #define SPAWN_BOMB 144
-enum { MAX_RADIUS = 16, BOMB_SIZE = 11, HOUSE_W = 56, HOUSE_H = 48 };
+enum { MAX_RADIUS = 16, BOMB_SIZE = 11 };
 enum {
     TEXTURE_GRAIN = TEXTURE_WORLD_LAST + 1,
     TEXTURE_BARREL,
     TEXTURE_FIR,
     TEXTURE_BOMB,
-    TEXTURE_ARROW,
-    TEXTURE_HOUSE
+    TEXTURE_ARROW
 };
 
 // One read-only fixture per test executable, populated through the same Lua
@@ -47,8 +46,8 @@ static inline bool demo_restore(World *w, uint64_t seed, uint64_t tick) {
     return sim_resume_assets(w, seed, tick, (Activity){0}, demo_textures());
 }
 static inline TextureId demo_id(TextureId role) {
-    static const char *const names[] = {"grain", "barrel", "fir", "bomb", "arrow", "house"};
-    if (role >= TEXTURE_GRAIN && role <= TEXTURE_HOUSE)
+    static const char *const names[] = {"grain", "barrel", "fir", "bomb", "arrow"};
+    if (role >= TEXTURE_GRAIN && role <= TEXTURE_ARROW)
         return texture_find(demo_textures(), names[role - TEXTURE_GRAIN]);
     return texture_binding(demo_textures(), role);
 }

@@ -79,21 +79,53 @@ static void file_map(World *w) {
     assert(mkdtemp(dir));
     snprintf(host, sizeof host, "%s/init.lua", dir);
     snprintf(file, sizeof file, "%s/cave.png", dir);
-    write_file(host, "game.name='PNG' world.map_generator{{kind='image',source='cave.png',"
-                     "colors={[0x89df90]='water',[0x89df92]='wood'}}}");
+    FILE *out = fopen(host, "w");
+    assert(out);
+    int wrote =
+        fputs("local rock={name='rock',type='solid',color=0} "
+              "local wood={name='wood',type='solid',color=0x89df92} "
+              "local sand={name='sand',type='powder',color=0x89df91,map_color=0x1000000} "
+              "local clay={name='clay',type='powder',color=0x89df90} "
+              "local water={name='water',type='liquid',color=0x118af0,map_color=0x89df90} "
+              "local stone={name='stone',type='solid',color=wood.color} "
+              "local spec={materials={rock,wood,sand,clay,water,stone}} "
+              "assert(not pcall(world.define_materials,spec)) "
+              "sand.map_color=water.map_color "
+              "assert(not pcall(world.define_materials,spec)) "
+              "sand.map_color=false "
+              "world.define_materials(spec) game.name='PNG' "
+              "world.map_generator {"
+              "{kind='image',source='cave.png',material='wood'},"
+              "{kind='fill',x=61,y=1,width=4,height=1,material='rock',ink='g'},"
+              "{kind='image',source='cave.png',y=1,palette={J='sand'},colors={[0x89df90]='air'}},"
+              "{kind='image',source=asset.image('J',1,1),x=64,y=2,material='wood'}}",
+              out);
+    int closed = fclose(out);
+    assert(wrote >= 0 && !closed);
     png_image png = {
         .version = PNG_IMAGE_VERSION, .width = 65, .height = 1, .format = PNG_FORMAT_RGBA};
     uint8_t pixels[65 * 4] = {0};
-    memcpy(pixels + 61 * 4, (uint8_t[]){0x89, 0xdf, 0x90, 255, 0x89, 0xdf, 0x92, 255}, 8);
-    memcpy(pixels + 64 * 4, (uint8_t[]){0x89, 0xdf, 0x91, 255}, 4);
+    const uint8_t colors[] = {
+        0,    0,   0,    255,  0x89, 0xdf, 0x90, 255,  0x89, 0xdf,
+        0x92, 128, 0x89, 0xdf, 0x90, 127,  0x89, 0xdf, 0x91, 255,
+    };
+    memcpy(pixels + 60 * 4, colors, sizeof colors);
     assert(png_image_write_to_file(&png, file, 0, pixels, 0, NULL));
     assert(game_load(dir, GAME_HOST, &game));
     assert(!unlink(file));
     assert(game_start_world(&game, ROOM_SEED));
     assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, true, game.textures));
-    assert(sim_at(w, 61, 0) == WATER && sim_at(w, 62, 0) == WOOD);
-    assert(!art_read(&w->wall, 0)[61] && !art_read(&w->wall, 0)[62]);
-    assert(!sim_at(w, 63, 0) && sim_at(w, 64, 0) == ROCK && art_read(&w->wall, 1)[0] == 'J');
+    const Texel *left = art_read(&w->wall, 0), *right = art_read(&w->wall, 1);
+    assert(sim_at(w, 60, 0) == ROCK && !left[60]);
+    assert(sim_at(w, 61, 0) == w->mat->liquid && !left[61]);
+    assert(sim_at(w, 62, 0) == WOOD && !left[62]);
+    assert(sim_at(w, 63, 0) == AIR);
+    assert(sim_at(w, 64, 0) == WOOD && right[0] == 'J');
+    assert(sim_at(w, 61, 1) == AIR && !left[TILE + 61]);
+    assert(sim_at(w, 62, 1) == WOOD && !left[TILE + 62]);
+    assert(sim_at(w, 63, 1) == ROCK && left[TILE + 63] == 'g');
+    assert(sim_at(w, 64, 1) == GRAIN && !right[TILE]);
+    assert(sim_at(w, 64, 2) == WOOD && right[2 * TILE] == 'J');
     sim_close(w);
     finish(&game, dir);
 }

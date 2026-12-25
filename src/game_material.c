@@ -190,13 +190,16 @@ static uint8_t ink(lua_State *L, int t, const char *key, uint8_t fallback) {
     return result;
 }
 
+enum { MAP_COLOR_DISABLED = 0x1000001 };
+
 // Assign IDs in array order before resolving any product names.
 static void declare(lua_State *L, Materials *m, int i, int t) {
     static const char *const fields[] = {
-        "name",    "type",    "color",     "alpha", "density",      "tags",   "lifetime",
-        "expire",  "burn",    "one_in",    "hit",   "melt",         "cool",   "hot",
-        "quench",  "float",   "stain",     "edge",  "stain_one_in", "random", "surface",
-        "pattern", "conduct", "heat_cost", NULL};
+        "name",         "type",   "color",   "alpha",   "density", "tags",
+        "lifetime",     "expire", "burn",    "one_in",  "hit",     "melt",
+        "cool",         "hot",    "quench",  "float",   "stain",   "edge",
+        "stain_one_in", "random", "surface", "pattern", "conduct", "heat_cost",
+        "map_color",    NULL};
     static const char *const kinds[] = {"solid",  "powder",    "liquid", "gas",
                                         "source", "explosive", NULL};
     game_validate_fields(L, t, fields);
@@ -229,6 +232,18 @@ static void declare(lua_State *L, Materials *m, int i, int t) {
                     .floating = flag(L, t, "float"),
                     .stain = ink(L, t, "stain", 0),
                     .stain_odds = integer(L, t, "stain_one_in", 1, 1, 255)};
+    lua_getfield(L, t, "map_color");
+    if (lua_isboolean(L, -1)) {
+        if (!lua_toboolean(L, -1))
+            m->map_colors[i] = MAP_COLOR_DISABLED;
+    } else if (!lua_isnil(L, -1)) {
+        uint32_t key = game_play_integer(L, -1, 0, 0xffffff) + 1;
+        for (int j = 1; j < i; ++j)
+            if (m->map_colors[j] == key)
+                luaL_error(L, "duplicate map_color for '%s' and '%s'", m->names[j], m->names[i]);
+        m->map_colors[i] = key;
+    }
+    lua_pop(L, 1);
     static const char *const patterns[] = {"plain", "brick", "plank", NULL};
     lua_getfield(L, t, "pattern");
     if (!lua_isnil(L, -1)) {
@@ -279,6 +294,23 @@ static uint64_t hash_name(uint64_t h, const char *s) {
         h = sim_mix(h, (uint8_t)*s);
     while (*s++);
     return h;
+}
+
+// Explicit keys have already claimed their colors. Defaults take remaining
+// colors in declaration order, so materials can share a display color.
+static void default_map_colors(Materials *m) {
+    for (int i = 1; i <= m->count; ++i) {
+        if (m->map_colors[i] == MAP_COLOR_DISABLED) {
+            m->map_colors[i] = 0;
+        } else if (!m->map_colors[i]) {
+            uint32_t key = m->cells[i].color + 1;
+            int j = 1;
+            while (j <= m->count && m->map_colors[j] != key)
+                ++j;
+            if (j > m->count)
+                m->map_colors[i] = key;
+        }
+    }
 }
 
 static uint64_t fingerprint(const Materials *m) {
@@ -359,6 +391,7 @@ static int define(lua_State *L) {
         declare(L, m, i, lua_gettop(L));
         lua_pop(L, 1);
     }
+    default_map_colors(m);
     m->prop = reference(L, m, 1, "prop", m->solid);
     m->flame = reference(L, m, 1, "flame", 0);
     m->vapor = reference(L, m, 1, "vapor", 0);

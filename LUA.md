@@ -798,8 +798,10 @@ catalog unchanged. Editing the Lua tables later has no effect. See the
 world.define_materials {
     tags = {"metal", "corrodible", "wet", "living"},
     materials = {
-        {name="steel", type="solid", color=0x8fa1b8, tags={"metal", "corrodible"}},
-        {name="water", type="liquid", color=0x118af0, alpha=175, tags={"wet"}},
+        {name="steel", type="solid", color=0x8fa1b8,
+         tags={"metal", "corrodible"}},
+        {name="water", type="liquid", color=0x118af0, map_color=0x0080ff,
+         alpha=175, tags={"wet"}},
         {name="rust", type="powder", color=0xb04c28},
         {name="acid", type="liquid", density=110, color=0xa9ee40},
     },
@@ -836,6 +838,13 @@ require a catalog `flame`.
   material. `alpha` ranges from 0 (transparent) to 255 (default, opaque).
   Visibility leaves solid collisions intact. Solids accept `pattern="plain"`
   (default), `"brick"` or `"plank"` independently of buoyancy.
+- [PNG map layers][maps] use each material's display `color` as its RGB key by
+  default. Set `map_color` to an integer from 0 to 0xffffff to use a different
+  key, or `false` to leave the material out of matching. Omit `map_color` or set
+  it to `true` to use the default. Integer keys take precedence over display
+  colors, and duplicate integer keys raise an error. When materials share a
+  default key, the first declared material wins. A match places bare material
+  with its own color, opacity and surface.
 - `density` is an integer from 1 to 255, default 150 for powders and 100
   otherwise. Heavier powders and liquids sink through lighter liquids. Liquids
   of equal density share pressure and diffuse into each other. Liquids with
@@ -915,10 +924,11 @@ slots copy the first entry. Omit `players` for untagged characters.
 
 The host generates terrain on the main thread. Clients receive it in views. Omit
 the generator for empty terrain. For a fixed map use
-`world.map_generator("grotto.png")` in `game.on_world`. Each pixel at alpha 128
-or higher becomes the first declared solid painted with the nearest palette
-color, starting at world (0, 0). Transparent pixels and areas beyond the image
-stay empty.
+`world.map_generator("grotto.png")` in `game.on_world`. The image starts at
+world (0, 0). Pixels with alpha 128 or higher use an exact material color match
+when available. Unmatched pixels in that alpha range place the first declared
+solid painted with the nearest palette color. Pixels with alpha below 128 and
+areas beyond the image stay empty.
 
 ### Layer order and replacement
 
@@ -948,14 +958,15 @@ instance, save its parameters in [script state](#script-state) and reapply them
 in the first gameplay callback. Update `game.rules_version` for logic or
 captured data changes.
 
-Use exact PNG colors to encode material independently of the paint palette. For
-example, with the [sample catalog](#defining-materials), the two blues below
-both produce liquid even if both round to the same paint byte.
+With the [sample catalog](#defining-materials), `factory.png` uses the declared
+steel and water map colors. A layer's optional `colors` can add or override RGB
+keys. Set `material="wood"` in a catalog with wood to use the unmatched pixels
+as painted wood, as the default demo does for its houses.
 
 ```lua
 world.map_generator {
     {kind="image", source="factory.png", material="air",
-     colors={[0x808080]="steel", [0x0080ff]="water", [0x0080fe]="acid"}},
+     colors={[0x0080fe]="acid"}},
     {kind="reservoir", x=128, y=320, lining="steel", material="water",
      sand=4, sediment="rust"},
 }
@@ -984,9 +995,11 @@ specified types.
   the remaining image and must fit it. Each nonzero byte writes one cell of
   `material` (default first solid). Override by single paint byte with a plain
   `palette` table, e.g. `palette={g="wood", C="water", N="air"}`. Solids keep
-  the paint. For PNG paths, `colors` maps exact integer RGB keys to bare
-  materials, including air. Matches take precedence over `palette` and
-  `material`. Source alpha below 128 skips the pixel in all cases.
+  the paint. PNG paths match exact RGB keys against the material catalog's
+  default or explicit map colors. The optional plain `colors` table takes
+  precedence and maps exact integer RGB keys to bare materials, including air.
+  Both exact matches take precedence over `palette` and `material`. Source alpha
+  below 128 skips the pixel in all cases.
 - `"landscape"` fills the first solid by default at and below a smooth height
   line. Set signed `surface` (512), `amplitude` (48, range 0–65,535) and
   horizontal noise spacing `scale` (128, range 4–65,535).

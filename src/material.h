@@ -59,6 +59,7 @@ typedef struct {
     Reaction pairs[MATERIAL_LIMIT + 1][MATERIAL_LIMIT + 1];
     uint64_t tags[MATERIAL_LIMIT + 1], players[PLAYERS];
     MaterialSet mixes[MATERIAL_LIMIT + 1];
+    uint32_t map_colors[MATERIAL_LIMIT + 1]; // RGB plus one, or zero when unassigned.
     uint64_t contact_rules[MATERIAL_LIMIT + 1];
     Contact contacts[CONTACT_LIMIT];
     char names[MATERIAL_LIMIT + 1][NAME_BYTES], tag_names[TAG_LIMIT][NAME_BYTES];

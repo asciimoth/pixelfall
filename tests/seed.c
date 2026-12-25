@@ -31,8 +31,8 @@ static void reorder(void) {
     MapStart start = {.source = map_source(demo_textures())};
     MapLoader *loader = map_loader_open(seed_systems(57017).map, ON_DEMAND, &start);
     assert(loader);
-    MapRequest a = {.origin = {-5 * TILE, 9 * TILE}, .age = LOAD_TICKS};
-    MapRequest b = {.origin = {-6 * TILE, 9 * TILE}, .age = LOAD_TICKS};
+    MapRequest a = {.origin = {-2 * TILE, 9 * TILE}, .age = LOAD_TICKS};
+    MapRequest b = {.origin = {-3 * TILE, 9 * TILE}, .age = LOAD_TICKS};
     MapBatch first, second;
     assert(map_loader_step(loader, (MapRequest[]){a, b}, 2, &first) && first.count == 2);
     assert(map_loader_step(loader, (MapRequest[]){b, a}, 2, &second) && second.count == 2);
@@ -42,9 +42,50 @@ static void reorder(void) {
         assert(x->props && x->props->count == 1 && y->props && y->props->count == 1);
         PropRect p = x->props->items[0].bounds, q = y->props->items[0].bounds;
         assert(p.x == q.x && p.y == q.y && p.width == q.width && p.height == q.height);
+        assert(p.y + p.height == TILE - 1);
     }
     map_loader_dispose(&first);
     map_loader_dispose(&second);
+    map_loader_close(loader);
+}
+
+static void fixed_map(void) {
+    MapRequest requests[] = {
+        {.origin = {0, SURFACE_Y}, .age = LOAD_TICKS},
+        {.origin = {320, 256}, .age = LOAD_TICKS},
+    };
+    MapStart start = {.source = map_source(demo_textures())};
+    MapBatch batches[2];
+    for (int i = 0; i < 2; ++i) {
+        MapLoader *loader = map_loader_open(seed_systems(i ? 0 : ROOM_SEED).map, ON_DEMAND, &start);
+        assert(loader && map_loader_step(loader, requests, 2, &batches[i]));
+        assert(batches[i].count == 2);
+        map_loader_close(loader);
+    }
+    int tank = sim_index(260, 67), pile = sim_index(354, 307);
+    int grain = batches[0].chunks[1]->cells[pile];
+    assert(!strcmp(demo_materials()->names[grain], "potassium_salt"));
+    for (int j = 0; j < 2; ++j) {
+        const MapChunk *a = batches[0].chunks[j], *b = batches[1].chunks[j];
+        assert(!memcmp(a->cells, b->cells, sizeof a->cells));
+        assert(!memcmp(a->wall, b->wall, sizeof a->wall));
+    }
+    MapRequest station_requests[] = {
+        {.origin = {0, 0}, .age = LOAD_TICKS},
+        {.origin = {256, 64}, .age = LOAD_TICKS},
+    };
+    start.station = true;
+    MapLoader *loader = map_loader_open(seed_systems(0).map, ON_DEMAND, &start);
+    MapBatch station;
+    assert(loader && map_loader_step(loader, station_requests, 2, &station));
+    assert(station.count == 2 && station.chunks[1]->cells[tank] == WATER);
+    assert(station.chunks[1]->cells[sim_index(260, 123)] == WOOD);
+    const MapChunk *room = batches[0].chunks[0], *shared = station.chunks[0];
+    assert(!memcmp(room->cells, shared->cells, sizeof room->cells));
+    assert(!memcmp(room->wall, shared->wall, sizeof room->wall));
+    for (int i = 0; i < 2; ++i)
+        map_loader_dispose(&batches[i]);
+    map_loader_dispose(&station);
     map_loader_close(loader);
 }
 
@@ -117,6 +158,7 @@ static void relocate(void) {
 int main(void) {
     samples();
     reorder();
+    fixed_map();
     relocate();
     return 0;
 }

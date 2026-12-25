@@ -1,5 +1,5 @@
 local assets = {}
-for _, name in ipairs({"barrel", "fir", "bomb", "arrow", "house", "spray", "robe"}) do
+for _, name in ipairs({"barrel", "fir", "bomb", "arrow", "spray", "robe"}) do
   assets[name] = asset.image_load("assets/" .. name .. ".png", name, true)
 end
 

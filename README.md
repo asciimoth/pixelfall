@@ -12,13 +12,14 @@ right-hand starting tank and one above the marsh. The catch basins, lake and
 marsh extend deep underground. Hold **S** to dive, or descend the bottomless
 shaft between the last two dunes.
 
-The original 3,200 × 1,152 map starts at (0, 0). Head west through the firs to
-find the castle ruins around x = −1,216. Fly above the battlements or descend
-through the breach beside the keep. Head east past the dunes for a shallow sea
-over sand and stone. Above the islands the sky continues indefinitely. Below the
-map, the shaft cuts through solid stone. The host generates terrain as you
-explore, up to the limits of signed 32-bit cell coordinates on each axis. Edits
-persist in memory for the session.
+The fixed terrain in the 3,200 × 1,152 starting area comes from a
+[map image](demos/default/map/room.png). Head west through seeded firs to find
+the castle ruins around x = −1,216. Fly above the battlements or descend through
+the breach beside the keep. Head east past the dunes for a shallow sea over sand
+and stone. Above the islands the sky continues indefinitely. Below the map, the
+shaft cuts through solid stone. The host generates terrain as you explore, up to
+the limits of signed 32-bit cell coordinates on each axis. Edits persist in
+memory for the session.
 
 Play alone or with up to four friends on a trusted LAN. The host runs the full
 simulation at 60 ticks per second. Each remote player receives a
@@ -754,7 +755,9 @@ the local restore test.
 ## Split and reunite five players
 
 Normal play already activates terrain around players. The `--regions` option
-runs a separate scripted test with distant rooms and page loading.
+runs a separate scripted test with distant rooms and page loading. Each station
+uses the starting tanks from the [room map](demos/default/map/room.png) with a
+shallow floor for the drain tests and a clear route along the walkway.
 
 Run `make run ARGS="--regions travel --ticks 1092"` to watch the five-player
 trace. Five scripted players split into groups of two and three, spread out to

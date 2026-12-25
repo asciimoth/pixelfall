@@ -87,7 +87,7 @@ static void remote_previews(Session *s) {
     host.game->textures = host.textures = texture_create();
     assert(host.textures);
     material_install(host.textures, demo_materials());
-    enum { FIR = 1000, BOMB = 1500, STENCIL = UINT16_MAX };
+    enum { FIR = 1000, WALL_IMAGE = 1250, BOMB = 1500, STENCIL = UINT16_MAX };
     const Operation ids[] = {SPAWN_FIR(1), SPAWN_BOMB};
     for (int i = 0; i < 2; ++i) {
         TextureId id = i ? BOMB : FIR;
@@ -98,14 +98,14 @@ static void remote_previews(Session *s) {
         assert(prop_bind(host.textures, ids[i], &def));
     }
     int x = 128, y = SURFACE_Y + 64;
-    art_edit(&s->world.wall, sim_tile(x, y))[sim_index(x, y)] = texture_ref(TEXTURE_HOUSE, 19);
+    art_edit(&s->world.wall, sim_tile(x, y))[sim_index(x, y)] = texture_ref(WALL_IMAGE, 19);
     session_start(s);
     assert(texture_bind(host.textures, TEXTURE_SPRAY, STENCIL));
     assert(open_peer(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE));
     follow(&host, s, &peer);
     assert(!texture_at(peer.textures, 0));
-    assert(texture_marked(&host.streams[peer.slot]->live.textures, TEXTURE_HOUSE));
-    assert(!texture_resolve(peer.textures, texture_ref(TEXTURE_HOUSE, 19)));
+    assert(texture_marked(&host.streams[peer.slot]->live.textures, WALL_IMAGE));
+    assert(!texture_resolve(peer.textures, texture_ref(WALL_IMAGE, 19)));
     assert(!texture_resolve(peer.textures, texture_ref(TEXTURE_GRAIN, 0)));
     assert(!stream_texture(peer.textures, &peer.game->wanted, STENCIL));
     for (int i = 0; i < 2; ++i) {
@@ -118,9 +118,9 @@ static void remote_previews(Session *s) {
         assert(!mask && !rigid_footprint(shape, mask, shape.bounds.width / 2, 0));
         uint64_t sent = peer.bytes;
         await_image(&host, s, &peer, id);
-        // Only the mask needs a pull. The house and stencil are covered at join.
+        // Only the mask needs a pull. The wall image and stencil are covered at join.
         assert(peer.bytes == sent + 6);
-        assert(!texture_marked(&host.delivery[peer.slot].requested, TEXTURE_HOUSE));
+        assert(!texture_marked(&host.delivery[peer.slot].requested, WALL_IMAGE));
         assert(texture_marked(&host.delivery[peer.slot].requested, STENCIL));
 
         mask = stream_texture(peer.textures, &peer.game->wanted, id);
@@ -130,8 +130,8 @@ static void remote_previews(Session *s) {
                 assert(rigid_footprint(shape, mask, x, y) ==
                        (x < shape.bounds.width / 2 && y < shape.bounds.height / 2));
     }
-    assert(texture_register(host.textures, TEXTURE_HOUSE, "house", 1, 1, (uint8_t[]){'P'}, 1));
-    await_image(&host, s, &peer, TEXTURE_HOUSE);
+    assert(texture_register(host.textures, WALL_IMAGE, "wall", 1, 1, (uint8_t[]){'P'}, 1));
+    await_image(&host, s, &peer, WALL_IMAGE);
     uint8_t grain[] = {'P', 'J'};
     assert(texture_register(host.textures, TEXTURE_GRAIN, "grain", 2, 1, grain, sizeof grain));
     assert(net_push_texture(&host, peer.slot, TEXTURE_GRAIN));

@@ -167,6 +167,34 @@ static void axis(lua_State *L, int table, const char *pos, const char *size, int
     *end = *first + length;
 }
 
+static int read_colors(lua_State *L, int colors) {
+    const Materials *m = game_materials(L);
+    int first = 1;
+    while (first <= m->count && !m->map_colors[first])
+        ++first;
+    if (first > m->count && lua_isnil(L, colors))
+        return 0;
+
+    lua_newtable(L);
+    int lookup = lua_gettop(L);
+    for (int i = first; i <= m->count; ++i) {
+        if (!m->map_colors[i])
+            continue;
+        lua_pushinteger(L, i);
+        lua_rawseti(L, lookup, m->map_colors[i] - 1);
+    }
+    if (!lua_isnil(L, colors)) {
+        lua_pushnil(L);
+        while (lua_next(L, colors)) {
+            int rgb = game_play_integer(L, -2, 0, 0xffffff);
+            lua_pushinteger(L, game_material_id(L, -1));
+            lua_rawseti(L, lookup, rgb);
+            lua_pop(L, 1);
+        }
+    }
+    return lookup;
+}
+
 static void read_stamp(lua_State *L, Game *game, Layer *layer, int index, int table) {
     Stamp *stamp = calloc(1, sizeof *stamp);
     if (!stamp)
@@ -177,19 +205,11 @@ static void read_stamp(lua_State *L, Game *game, Layer *layer, int index, int ta
     else
         lua_pushnil(L);
     int colors = lua_gettop(L);
-    if (!lua_isnil(L, colors)) {
-        if (lua_type(L, index) != LUA_TSTRING || !lua_istable(L, colors) ||
-            lua_getmetatable(L, colors))
-            luaL_error(L, "colors requires a PNG path and a plain RGB table");
-        lua_newtable(L);
-        int lookup = lua_gettop(L);
-        lua_pushnil(L);
-        while (lua_next(L, colors)) {
-            int rgb = game_play_integer(L, -2, 0, 0xffffff);
-            lua_pushinteger(L, game_material_id(L, -1));
-            lua_rawseti(L, lookup, rgb);
-            lua_pop(L, 1);
-        }
+    bool png = lua_type(L, index) == LUA_TSTRING;
+    if (!lua_isnil(L, colors) && (!png || !lua_istable(L, colors) || lua_getmetatable(L, colors)))
+        luaL_error(L, "colors requires a PNG path and a plain RGB table");
+    int lookup = png ? read_colors(L, colors) : 0;
+    if (lookup) {
         int w, h;
         const uint8_t *rgba = game_image_read(L, game, index, IMAGE_MAP, &w, &h);
         size_t n = (size_t)w * h;
@@ -213,17 +233,15 @@ static void read_stamp(lua_State *L, Game *game, Layer *layer, int index, int ta
             stamp->exact[i] = pixels[i] ? product : BARRIER;
         }
         stamp->source = texture_image(w, h, pixels, n);
-        lua_pop(L, 3);
-    } else if (lua_type(L, index) == LUA_TSTRING) {
+    } else if (png) {
         int w, h;
         const uint8_t *pixels = game_image_read(L, game, index, IMAGE_PRIVATE, &w, &h);
         stamp->source = texture_image(w, h, pixels, (size_t)w * h);
-        lua_pop(L, 1);
     } else {
         stamp->source = game_texture_handle(L, index);
         texture_retain(stamp->source);
     }
-    lua_pop(L, 1);
+    lua_settop(L, colors - 1);
     if (!stamp->source)
         luaL_error(L, "expected map PNG or live image");
 }

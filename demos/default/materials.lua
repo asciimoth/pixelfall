@@ -13,7 +13,7 @@ local materials = {
   {name="fire", type="gas", color=0xff492e, hot=true, lifetime=60, expire="smoke", tags={"scorching"}},
 }
 
--- The toolbar and map share the order and colors of these samples.
+-- These samples appear in the toolbar and the room map.
 local samples = {
   {name="coal", type="powder", color=0x242238, burn="burning_powder", one_in=5},
   {name="wine", type="liquid", color=0x9f3474, alpha=200, density=100, random=false,
