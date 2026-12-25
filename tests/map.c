@@ -18,6 +18,55 @@ static void step(World *w, Input in) {
     assert(sim_step(w, &frame, false));
 }
 
+// Exercise the real starting terrain. The ice seal melts first. Repeated
+// boiling must keep the entire pipe solid until the reservoir is drained.
+static void boiler(World *w) {
+    assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, false, demo_textures()));
+    demo_place(w, 0);
+    uint8_t steel = game_material_find(demo.lua, w->mat, "steel");
+    uint8_t molten = game_material_find(demo.lua, w->mat, "molten_steel");
+    uint8_t steam = game_material_find(demo.lua, w->mat, "steam");
+    enum { LEFT = 245, WIDTH = 10, TOP = SURFACE_Y - 41, BOTTOM = TOP + 6 };
+    assert(sim_at(w, 250, BOTTOM + 1) == game_material_find(demo.lua, w->mat, "lava"));
+    for (int x = 221; x < 279; ++x) {
+        assert(sim_at(w, x, TOP) == steel);
+        assert((sim_at(w, x, TOP + 1) == steel) == (x >= LEFT && x < LEFT + WIDTH));
+    }
+    int boils = 0;
+    bool uneven = false;
+    for (int tick = 1; tick <= 15 * HZ; ++tick) {
+        step(w, (Input){.radius = 1});
+        for (int x = LEFT; x < LEFT + WIDTH; ++x) {
+            for (int y = TOP; y <= BOTTOM; ++y)
+                assert(sim_at(w, x, y) == steel);
+            // The glow should vary across a row even before boiling starts.
+            if (!boils)
+                uneven |= sim_unit(w, x, BOTTOM).age / HEAT_PER_SHADE !=
+                          sim_unit(w, LEFT, BOTTOM).age / HEAT_PER_SHADE;
+            boils += sim_at(w, x, TOP - 1) == steam;
+        }
+    }
+    for (int x = 221; x < 279; ++x)
+        assert(sim_at(w, x, TOP) == steel);
+    assert(sim_unit(w, LEFT - 1, TOP).age && sim_unit(w, LEFT + WIDTH, TOP).age);
+    assert(uneven && boils > 100);
+    assert(sim_unit(w, 250, BOTTOM).age > sim_unit(w, 250, TOP).age);
+    for (int y = TOP - 180; y < TOP; ++y)
+        for (int x = 217; x < 283; ++x) {
+            uint8_t c = sim_at(w, x, y);
+            if (c == WATER || c == steam)
+                sim_write(w, x, y, AIR);
+        }
+    bool melted = false;
+    for (int tick = 0; tick < 5 * HZ && !melted; ++tick) {
+        step(w, (Input){.radius = 1});
+        for (int x = LEFT; x < LEFT + WIDTH; ++x)
+            melted |= sim_at(w, x, BOTTOM) == molten;
+    }
+    assert(melted);
+    sim_close(w);
+}
+
 static void coal_hopper(World *w) {
     assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, true, demo_textures()));
     uint8_t coal = game_material_find(demo.lua, w->mat, "coal");
@@ -335,6 +384,7 @@ static void slow(Session *s, Session *peer) {
 int main(void) {
     Session *s = malloc(sizeof *s), *peer = malloc(sizeof *peer);
     assert(s && peer);
+    boiler(&s->world);
     coal_hopper(&s->world);
     travel(&s->world);
     batch(&s->world);

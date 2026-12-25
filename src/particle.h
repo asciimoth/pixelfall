@@ -21,7 +21,7 @@ static inline bool particle_valid(const Materials *m, Drop d) {
     return (unsigned)d.x < ROOM_W && (unsigned)d.y < ROOM_H && d.vx >= INT8_MIN &&
            d.vx <= INT8_MAX && d.vy >= INT8_MIN && d.vy <= INT8_MAX && d.material <= m->count &&
            (material_powder(m, d.material) || material_liquid(m, d.material)) &&
-           (!d.age || d.age < m->cells[d.material].lifetime);
+           material_valid_age(&m->cells[d.material], d.age);
 }
 
 // Create one powder or liquid unit in bounds with signed 8-bit velocity per axis.

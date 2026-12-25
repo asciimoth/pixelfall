@@ -111,15 +111,18 @@ expiry across ticks without a random draw on each timer update.
 The material grid and timer ages occupy two contiguous byte arrays in tile order.
 The second array adds 3,686,400 bytes (3.52 MiB) per simulation grid. The host
 can move an ID and age together as a [CellUnit](../src/sim.h). Ordinary swaps
-skip age storage when both inputs are untimed. Frozen chunks retain age data
-only for timed tiles. Drop ages pause in flight. Reservoirs emit fresh units.
+skip the second array when neither input has a timer or temperature. Frozen
+chunks retain age data for tiles containing timers or conductors. Drop ages
+and temperatures pause in flight.
+Reservoirs emit fresh units.
 
 The engine indexes an array of 256 [material records](../src/material.h) by
 ID. Each record keeps motion, transitions and rendering data together. A
 timer tick leaves row masks, collision data and viewer IDs intact. Digests
-include ages for timed tiles. Startup expands tag selectors into a 254 × 254
-directed table of three-byte reaction records. Per-source bit masks retain
-contact rule order. Material groups and liquid presence use four 64-bit words.
+include the second plane for tiles containing either kind of state. Startup
+expands tag selectors into a 254 × 254 directed table of three-byte reaction
+records. Per-source bit masks retain contact rule order. Material groups and
+liquid presence use four 64-bit words.
 The simulation keeps each tile's liquid histogram outside the smaller records
 that it scans on every pass. Props and player slots have 64-bit tag sets.
 Prop masks carry a burn age per local pixel through fragmentation, sleep and
@@ -169,6 +172,54 @@ In a sealed 128 × 128 tank split evenly between water and blood, 781 blood
 cells were on the water side of the initial boundary after 600 ticks with
 per-tick diffusion, up from 347. On the same machine and build flags, the
 optimized room benchmark's 95th-percentile tick took about 1 ms in both runs.
+
+### Heat conduction
+
+Conductors use the age byte for heat. The material catalog keeps timers
+and conduction mutually exclusive, saving a third 3.52 MiB grid per world.
+Solids store 0–254 directly. Liquids store 160–415 as an offset from 160.
+The overlap lets a newly melted cell at 255 lose 96 units before freezing.
+Crossing either boundary preserves the remaining heat. Liquid flow,
+equal-density swaps, ejected drops and checkpoints carry the stored byte.
+
+The host draws seven solid glow colors over the original surface and uses
+overlay ink for molten material, from orange to white. Only changes of
+color band require redraws during heating or cooling. The existing art
+stream carries that color while the material ID remains available for picking.
+
+The reaction sweep rotates through four sets of disjoint pairs. Odd ticks
+pair vertical neighbors and even ticks pair horizontal neighbors. Each axis
+alternates even and odd starting coordinates. Each world column and row
+uses the world seed to pick a starting parity every 64 ticks. Staggering the
+exchanges breaks up straight bands over a flat heat source. Both ends use
+the same schedule, so each edge gets a turn in every four-tick cycle.
+Only the hotter cell sends, rounding half the difference down. This
+conserves heat across tile seams and limits propagation to one edge per
+tick. Contacts spend heat in the order of up, left, right and down.
+
+The initial performance experiment used synchronized pairs on an i7-12800H
+with GCC `-O2`. A 256 × 128 steel slab took 0.789 ms per tick. A separate
+neighbor lookup for the paired edge took 0.930 ms. Checking every edge
+each tick and transferring one eighth of the difference took 0.862 ms.
+Each result is the median of three 240-tick runs on one core with hashing
+disabled. Initial heat at each cell was `(59 * x + 7 * y) % 220`. The all-edge
+variant also allowed heat to travel multiple cells in scan order.
+
+The [room benchmark](../experiments/room.c) on the same core measured
+1.048 ms at p95 for the original build and 1.077 ms with conduction
+support on the same original scripts. The initial boiler with synchronized
+pairs and the molten steel sample took 1.098 ms at p95. These are single runs of
+600 ticks each. The benchmark checks the optimized and full scans against
+one another on every tick.
+
+The [boiler](../demos/default/map/room.lua) has a 58-cell steel floor.
+A 10-cell-wide pipe extends six cells below it to the lava. A layer of ice
+protects the cold edges from rust. Removing one heat unit per water contact
+every tick let part of the floor rust in one of 96 isolated runs. At one
+unit every four ticks the floor survived all 18,000 ticks for seeds 0–95.
+With seed 57017 the first steam appeared at tick 203 and heat peaked at 225
+over 18,000 ticks. Draining the tank then melted the first steel 181 ticks
+later.
 
 ### Material performance review
 

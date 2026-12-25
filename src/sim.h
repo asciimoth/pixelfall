@@ -64,7 +64,7 @@ bool sim_include(TileSet *tiles, TileRect rect);
 
 typedef uint8_t Grid[TILES][TILE * TILE];
 
-// Transfers carry the ID and timer age, including the initial offset, together.
+// Transfers carry the ID and timer age or stored heat together.
 typedef struct {
     uint8_t material, age;
 } CellUnit;
@@ -84,7 +84,7 @@ static inline int sim_index(int x, int y) {
 _Static_assert(TILE *TILE <= UINT16_MAX, "tile counters must hold a full tile");
 typedef struct {
     uint16_t mobile, gas, hot, fuses, reactive, stationary, prop_sources;
-    uint16_t timed, extra_pools;
+    uint16_t timed, conductors, extra_pools;
     uint8_t kinds, liquid_xor; // With one liquid present its XOR identifies it.
     bool dirty, age_dirty;
     MaterialSet present;
@@ -268,10 +268,14 @@ TileSet sim_active_tiles(const World *w);
 uint8_t sim_at(const World *w, int x, int y);
 // Powder also collides with background props and spawned players.
 uint8_t sim_at_for(const World *w, int x, int y, uint8_t material);
-// Fresh units start up to a quarter of the way through their lifetime.
+// Fresh timers start up to a quarter of the way through their lifetime.
+// Conducting liquids start at the melting point. Solids start cold.
 // Use tick zero for generated terrain so loading order cannot affect its timers.
 static inline uint8_t sim_initial_age(const World *w, int x, int y, uint8_t c, uint64_t tick) {
-    unsigned limit = w->mat->cells[c].lifetime / 4;
+    const Material *a = &w->mat->cells[c];
+    if (a->conduct && a->kind == LIQUID)
+        return MELT_HEAT - LIQUID_BASE;
+    unsigned limit = a->lifetime / 4;
     if (!limit)
         return 0;
     uint64_t seed = seed_word(w->seeds.lifetime, tick);
@@ -287,6 +291,8 @@ static inline CellUnit sim_unit(const World *w, int x, int y) {
     int t = sim_tile(x, y), k = sim_index(x, y);
     return (CellUnit){w->cells[t][k], w->ages[t][k]};
 }
+// Add heat to an in-bounds conductor. True if a solid melted.
+bool sim_heat(World *w, int x, int y, uint8_t amount);
 // Ignite grid fuel at an in-bounds cell.
 void sim_ignite_fuel(World *w, int x, int y);
 // Erase a terrain crater and light sampled fuel along its rim.

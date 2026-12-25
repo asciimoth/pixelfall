@@ -451,7 +451,10 @@ static void sleeping_box(Session *host, Session *peer) {
     assert(!rigid_stats(&peer->world).awake);
     // The restored collider must still exclude the carrier of this grain.
     advance(host, peer);
-    assert(sim_at(&peer->world, 320, 31) == GRAIN && !rigid_stats(&peer->world).builds);
+    assert(sim_at(&peer->world, 320, 31) == GRAIN);
+    // Melting ice elsewhere can rebuild terrain. Restoring the sleeping
+    // box must add no rebuilds beyond those on the uninterrupted host.
+    assert(rigid_stats(&peer->world).builds == rigid_stats(&host->world).builds);
     // Remove the box completely. A subsequent join still needs the solver
     // and its ID pools, including the last assigned Pixelfall piece ID.
     assert(session_input(host, 0, (Input){320, 36, CUT, 8, 2, 0}));

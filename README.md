@@ -472,6 +472,11 @@ run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
 
 ## Try the material samples
 
+Look just above and to the left of the starting tank for a lava boiler. The
+steel pipe warms a one-pixel steel floor across the tank. The heat melts the ice
+above the pipe and boils the water. Steam rises and rains back into the tank.
+Drain the water to see the pipe overheat and melt.
+
 Above and to the right of the starting tank, a V-shaped stone hopper holds coal.
 Aim **HEAT** at the wooden tip to open it and watch the burning coal fall onto
 the ledge below.
@@ -485,14 +490,25 @@ sample chambers. Press **F** to fly. Use the toolbar arrows or **Tab** to reach
 **HEAT**, **COOL** and the material brushes after **BOMB**. Shrink the brush
 with the wheel to work inside a chamber.
 
-- The lower row holds coal, wine, steel, rust, lava, acid and salt, from left to
-  right. Pour coal in the air and ignite it with **HEAT**. Some grains scatter
-  sideways as they catch. Powder keeps falling through flames, and glowing
-  grains turn to flame at different times, about 1.5 to 2 seconds after
-  ignition. Wine mixes with water and leaves fewer stains than blood.
-- Pour water over salt to make brine. Compare steel exposed to water with steel
-  exposed to brine. The salty side rusts faster. Acid eats through steel, wood,
-  beams, boxes, boats and barrels.
+- The lower row holds coal, wine, steel, rust, lava, acid, salt and molten
+  steel, from left to right. Pour coal in the air and ignite it with **HEAT**.
+  Some grains scatter sideways as they catch. Powder keeps falling through
+  flames, and glowing grains turn to flame at different times, about 1.5 to 2
+  seconds after ignition. Wine mixes with water and leaves fewer stains than
+  blood.
+- Pour water over salt to make brine. Compare cold steel exposed to water with
+  steel exposed to brine. The salty side rusts faster. Acid eats through steel,
+  wood, beams, boxes, boats and barrels.
+- Hold **HEAT** over steel or place fire or lava against it. Heat spreads
+  through the steel, which glows red, orange and finally yellow. Air cools
+  exposed faces. Water cools steel even below boiling. **COOL** instantly chills
+  solid steel.
+- Hot steel spends heat to melt ice and snow, boil water and fuse sand, glass or
+  shards into liquid glass. It also ignites fuel.
+- Keep heating molten steel to make it glow white and stay liquid longer. It
+  mixes with lava at the same density. Air slowly hardens exposed molten steel.
+  Water, ice, snow and the **COOL** brush speed up cooling. The steel still
+  glows when it solidifies.
 - The middle row holds brine, glass, shards, molten glass, liquid propane,
   propane gas and ice. Molten glass hardens in about a second. Liquid propane
   evaporates pixel by pixel between three and four seconds of active simulation.

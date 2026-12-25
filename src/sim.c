@@ -12,14 +12,16 @@ enum {
     PRESSURE_RATE = 12,
     BLAST_RADIUS = 4,
     FIRE_RISE_ODDS = 6,
-    FIRE_LINGER_TICKS = 30
+    FIRE_LINGER_TICKS = 30,
+    IGNITION_HEAT = 96,
+    QUENCHED_HEAT = 192
 };
 
 static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 86;
+    uint64_t hash = 89;
     const unsigned config[] = {
         ROOM_W,           ROOM_H,    TILE,          HZ,           PLAYERS, CUT_RADIUS,
         MATERIAL_LIMIT,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL, PLAYER_W,
@@ -67,7 +69,7 @@ void sim_commit(World *w, bool full) {
         TileInfo *tile = &w->tiles[i];
         if (hash_state && (tile->dirty || tile->age_dirty || full)) {
             uint64_t h = hash_plane(UINT64_C(14695981039346656037), w->cells[i]);
-            w->tile_hashes[i] = tile->timed ? hash_plane(h, w->ages[i]) : h;
+            w->tile_hashes[i] = (tile->timed || tile->conductors) ? hash_plane(h, w->ages[i]) : h;
         }
         if (tile->dirty || full)
             sim_mark(&w->redraw, i);
@@ -98,6 +100,8 @@ static void count(World *w, int t, int row, int col, uint8_t cell, int delta) {
         w->rows.reactive[t][row] ^= bit;
         tile->reactive += delta;
     }
+    if (a->conduct)
+        tile->conductors += delta;
     if (a->lifetime)
         tile->timed += delta;
     if (a->hot)
@@ -152,7 +156,7 @@ static bool index_tile(World *w, int t, bool stain, bool fresh) {
             if (row[x] > w->mat->count)
                 return false;
             count(w, t, y, x, row[x], 1);
-            if (fresh && w->mat->cells[row[x]].lifetime)
+            if (fresh && (w->mat->cells[row[x]].lifetime || w->mat->cells[row[x]].conduct))
                 w->ages[t][y * TILE + x] =
                     sim_initial_age(w, t % COLS * TILE + x, t / COLS * TILE + y, row[x], 0);
             if (stain && w->mat->cells[row[x]].stain)
@@ -218,7 +222,8 @@ bool sim_restore_assets(World *w, uint64_t seed, uint64_t tick, Activity activit
         if (memcmp(w->ages[t], zero, sizeof zero))
             for (int k = 0; k < TILE * TILE; ++k) {
                 uint8_t age = w->ages[t][k];
-                if (age && age >= w->mat->cells[w->cells[t][k]].lifetime)
+                const Material *a = &w->mat->cells[w->cells[t][k]];
+                if (!material_valid_age(a, age))
                     return false;
             }
     }
@@ -279,17 +284,29 @@ static void wake(World *w, int x, int y) {
     include(&w->next[y], x, x + 1);
 }
 
+static inline void set_heat(World *w, int t, int k, uint8_t heat) {
+    uint8_t old = w->ages[t][k];
+    if (old == heat)
+        return;
+    w->ages[t][k] = heat;
+    w->tiles[t].age_dirty = true;
+    if (heat / HEAT_PER_SHADE != old / HEAT_PER_SHADE)
+        sim_mark(&w->redraw, t);
+}
+
 static inline void write_unit(World *w, int x, int y, uint8_t c, uint8_t age) {
     int t = sim_tile(x, y), k = sim_index(x, y);
     uint8_t *old = &w->cells[t][k];
     if (*old == c) {
-        if (w->mat->cells[c].lifetime && w->ages[t][k] != age) {
+        if (w->mat->cells[c].conduct)
+            set_heat(w, t, k, age);
+        else if (w->mat->cells[c].lifetime && w->ages[t][k] != age) {
             w->ages[t][k] = age;
             w->tiles[t].age_dirty = true;
         }
         return;
     }
-    if (age || w->mat->cells[*old].lifetime)
+    if (age || w->mat->cells[*old].lifetime || w->mat->cells[*old].conduct)
         w->ages[t][k] = age;
     wake(w, x, y);
     WorkSet *row = &w->work.written[y * COLS + x / TILE];
@@ -328,10 +345,15 @@ void sim_put(World *w, int x, int y, CellUnit unit) {
     write_unit(w, x, y, unit.material, unit.age);
 }
 
-// Most motion needs only IDs. Touch the second plane only for timed matter.
+// Most motion needs only IDs. Timers and temperatures travel with the material.
+static inline uint8_t moving_age(const World *w, int x, int y, uint8_t c) {
+    const Material *a = &w->mat->cells[c];
+    return a->lifetime || a->conduct ? w->ages[sim_tile(x, y)][sim_index(x, y)] : 0;
+}
+
 static void exchange(World *w, int x, int y, uint8_t c, int u, int v, uint8_t dest) {
-    uint8_t age = w->mat->cells[c].lifetime ? w->ages[sim_tile(x, y)][sim_index(x, y)] : 0;
-    uint8_t other = w->mat->cells[dest].lifetime ? w->ages[sim_tile(u, v)][sim_index(u, v)] : 0;
+    uint8_t age = moving_age(w, x, y, c);
+    uint8_t other = moving_age(w, u, v, dest);
     write_unit(w, x, y, dest, other);
     write_unit(w, u, v, c, age);
 }
@@ -351,6 +373,31 @@ static void change(World *w, int x, int y, uint8_t c) {
     else
         ++w->transfers.converted;
     sim_write(w, x, y, c);
+}
+
+static inline int temperature(const Material *a, uint8_t age) {
+    return a->kind == LIQUID ? LIQUID_BASE + age : age;
+}
+
+// Keep the heat left over from crossing either phase boundary.
+static bool store_heat(World *w, int x, int y, const Material *a, int heat) {
+    bool melted = a->kind == SOLID && heat >= MELT_HEAT;
+    if (melted || (a->kind == LIQUID && heat < LIQUID_BASE)) {
+        uint8_t product = melted ? a->melt : a->cool;
+        change(w, x, y, product);
+        a = &w->mat->cells[product];
+        if (!a->conduct)
+            return melted;
+    }
+    int age = heat - temperature(a, 0);
+    set_heat(w, sim_tile(x, y), sim_index(x, y), age > UINT8_MAX ? UINT8_MAX : age);
+    return melted;
+}
+
+bool sim_heat(World *w, int x, int y, uint8_t amount) {
+    CellUnit unit = sim_unit(w, x, y);
+    const Material *a = &w->mat->cells[unit.material];
+    return store_heat(w, x, y, a, temperature(a, unit.age) + amount);
 }
 
 // A powder ignition can nudge the new grain sideways into empty space.
@@ -621,12 +668,17 @@ static void stamp(World *w, Input in, bool station, bool edit_props) {
                 continue;
             const Material *def = &w->mat->cells[old];
             if (in.op == HEAT_TOOL) {
-                if (def->melt)
+                if (def->conduct)
+                    sim_heat(w, x, y, 16);
+                else if (def->melt)
                     change(w, x, y, def->melt);
                 else if (def->burn)
                     ignite(w, x, y, old);
             } else if (in.op == COOL_TOOL) {
-                if (def->cool || material_flame(w->mat, old))
+                if (def->conduct) {
+                    int heat = temperature(def, sim_unit(w, x, y).age);
+                    store_heat(w, x, y, def, def->kind == LIQUID ? heat - 16 : 0);
+                } else if (def->cool || material_flame(w->mat, old))
                     change(w, x, y, def->cool);
             } else if (in.op == IGNITE && def->burn)
                 ignite(w, x, y, old);
@@ -932,6 +984,31 @@ bool sim_ignites(const World *w, uint64_t source, int direction, uint8_t fuel) {
     return seed_word(sample, source) % a->ignition == 0;
 }
 
+// Stagger the pairing by world column or row so a flat heat source
+// doesn't warm a whole layer in lockstep. Refresh only between complete
+// four-tick cycles. Both ends agree, even across a tile seam.
+static int heat_partner(const World *w, int x, int y) {
+    bool vertical = w->tick & 1;
+    uint32_t lane = vertical ? (uint32_t)w->origin.x + x : (uint32_t)w->origin.y + y;
+    uint32_t epoch = (uint32_t)(w->tick / 64);
+    uint64_t phase = seed_xy(w->seeds.conduction, lane, epoch * 2 + vertical) ^ (w->tick >> 1);
+    if (vertical)
+        return ((y ^ phase) & 1) ? 0 : 3;
+    return ((x ^ phase) & 1) ? 1 : 2;
+}
+
+static int share_heat(World *w, int x, int y, int heat) {
+    int t = sim_tile(x, y), k = sim_index(x, y);
+    const Material *b = &w->mat->cells[w->cells[t][k]];
+    int other = temperature(b, w->ages[t][k]);
+    if (heat <= other + 1)
+        return heat;
+    int transfer = (heat - other) / 2;
+    if (store_heat(w, x, y, b, other + transfer))
+        sim_visit(w, y * ROOM_W + x, 1);
+    return heat - transfer;
+}
+
 // Apply one directed rule per contact. Products cannot start another
 // reaction later in the same sweep. A consumed source stops immediately.
 static void react(World *w, int x, int y, uint8_t c) {
@@ -959,11 +1036,15 @@ static void react(World *w, int x, int y, uint8_t c) {
             }
         }
     }
+    bool molten = a->conduct && a->kind == LIQUID;
+    int heat = a->conduct ? temperature(a, w->ages[t][k]) : 0;
+    int partner = heat ? heat_partner(w, x, y) : -1;
     uint64_t source = sim_cell_key(w, x, y);
     for (int d = 0; d < 4; ++d) {
         int u = x + dx[d], v = y + dy[d];
         uint8_t next = sim_at(w, u, v);
-        if (a->hot && w->rigid && inside(u, v) && !sim_blocked(w, u, v) &&
+        bool hot = a->hot || heat >= IGNITION_HEAT;
+        if (hot && w->rigid && inside(u, v) && !sim_blocked(w, u, v) &&
             sim_marked(&w->prop_tiles, sim_tile(u, v))) {
             uint8_t fuel = rigid_at(w, u, v);
             touching |= m->cells[fuel].burn != 0;
@@ -972,19 +1053,48 @@ static void react(World *w, int x, int y, uint8_t c) {
         }
         if (next == BARRIER)
             continue;
+        if (!next && heat && !(w->tick % 8))
+            --heat;
         const Material *b = &m->cells[next];
+        if (heat && b->conduct) {
+            if (d == partner)
+                heat = share_heat(w, u, v, heat);
+            if (molten && heat < LIQUID_BASE)
+                break;
+            continue;
+        }
+        // Cool even below boiling. Limit boiling against molten metal to
+        // one contact per eight ticks so immersion draws heat gradually.
+        if (heat && b->quench &&
+            (!b->melt || heat < b->heat_cost + HEAT_RESERVE || (molten && w->tick % 8))) {
+            if (molten || w->tick % 4 == 1)
+                --heat;
+            continue;
+        }
+        // A conductor's ordinary pair rules (such as rust) apply only when cold.
         Reaction r = m->pairs[c][next];
+        if (!r.odds && !heat && !a->hot && a->kind != SOURCE)
+            continue;
         uint8_t product = BARRIER;
         bool ignited = false;
-        if (r.odds &&
+        if (!heat && r.odds &&
             (r.odds == 1 ||
              seed_word(seed_event(w->seeds.ignition, w->tick, d), source) % r.odds == 0)) {
             product = r.other;
-            if (r.self != BARRIER)
+            if (r.self != BARRIER) {
                 change(w, x, y, r.self);
+                if (a->hot && material_solid(m, r.self) && m->cells[r.self].conduct)
+                    set_heat(w, t, k, QUENCHED_HEAT);
+            }
+        } else if (a->hot && b->conduct) {
+            if (sim_heat(w, u, v, a->kind == LIQUID ? 4 : FLAME_HEAT))
+                sim_visit(w, v * ROOM_W + u, 1);
         } else if (a->hot && b->melt)
             product = b->melt;
-        else if (a->hot && b->burn) {
+        else if (heat && b->melt && b->melt != next && heat >= b->heat_cost + HEAT_RESERVE) {
+            product = b->melt;
+            heat -= b->heat_cost;
+        } else if (hot && b->burn) {
             touching = true;
             if (sim_ignites(w, source, d, next)) {
                 product = b->burn;
@@ -1001,10 +1111,14 @@ static void react(World *w, int x, int y, uint8_t c) {
             else
                 change(w, u, v, product);
             sim_visit(w, v * ROOM_W + u, 1);
+            if (molten)
+                break;
         }
         if (w->cells[sim_tile(x, y)][sim_index(x, y)] != c)
             return;
     }
+    if (a->conduct)
+        store_heat(w, x, y, a, heat);
     if (a->expire == BARRIER)
         return;
     uint8_t age = w->ages[t][k];

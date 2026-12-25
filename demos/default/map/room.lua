@@ -62,6 +62,19 @@ return function(layout, layers, station)
     return
   end
 
+  -- Ice protects the steel floor from rust as the pipe heats up.
+  box(216, -76, 68, 40, "rock")
+  box(221, -76, 58, 35, "air")
+  box(221, -61, 58, 20, "water")
+  box(213, -76, 8, 4, "rock")
+  box(279, -76, 8, 4, "rock")
+  box(226, -36, 48, 6, "rock")
+  box(232, -30, 36, 12, "rock")
+  box(237, -34, 26, 12, "lava")
+  box(245, -40, 10, 6, "steel")
+  box(221, -41, 58, 1, "steel")
+  box(221, -42, 58, 1, "ice")
+
   -- The ice ceiling returns rising propane to the pool as droplets.
   box(52, 145, 60, 64, "rock")
   box(56, 149, 52, 55, "air")

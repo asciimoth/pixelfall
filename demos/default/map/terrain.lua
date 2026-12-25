@@ -46,6 +46,7 @@ return function(layout, props)
   -- Keep the samples above the sand hopper, clear of the minimap and flight path.
   for i, material in ipairs(require("materials")) do
     local x, y = 26 + ((i - 1) % 7) * 26, surface + 6 - math.floor((i - 1) / 7) * 36
+    if material.name == "molten_steel" then x, y = 208, surface + 6 end
     local function fill(name, dx, dy, width, height)
       layers[#layers+1] = {kind="fill", material=name, x=x+dx, y=y+dy, width=width, height=height}
     end

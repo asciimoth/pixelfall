@@ -193,9 +193,10 @@ static uint8_t ink(lua_State *L, int t, const char *key, uint8_t fallback) {
 // Assign IDs in array order before resolving any product names.
 static void declare(lua_State *L, Materials *m, int i, int t) {
     static const char *const fields[] = {
-        "name",  "type",   "color",        "alpha",  "density", "tags",    "lifetime", "expire",
-        "burn",  "one_in", "hit",          "melt",   "cool",    "hot",     "quench",   "float",
-        "stain", "edge",   "stain_one_in", "random", "surface", "pattern", NULL};
+        "name",    "type",    "color",     "alpha", "density",      "tags",   "lifetime",
+        "expire",  "burn",    "one_in",    "hit",   "melt",         "cool",   "hot",
+        "quench",  "float",   "stain",     "edge",  "stain_one_in", "random", "surface",
+        "pattern", "conduct", "heat_cost", NULL};
     static const char *const kinds[] = {"solid",  "powder",    "liquid", "gas",
                                         "source", "explosive", NULL};
     game_validate_fields(L, t, fields);
@@ -221,6 +222,8 @@ static void declare(lua_State *L, Materials *m, int i, int t) {
                     .color = integer(L, t, "color", 0xffffff, 0, 0xffffff),
                     .alpha = integer(L, t, "alpha", 255, 0, 255),
                     .ignition = integer(L, t, "one_in", 1, 1, 255),
+                    .conduct = flag(L, t, "conduct"),
+                    .heat_cost = integer(L, t, "heat_cost", 64, 1, UINT8_MAX - 1 - HEAT_RESERVE),
                     .hot = flag(L, t, "hot"),
                     .quench = flag(L, t, "quench"),
                     .floating = flag(L, t, "float"),
@@ -237,7 +240,7 @@ static void declare(lua_State *L, Materials *m, int i, int t) {
         luaL_error(L, "float and surface patterns require a solid");
     a->surface = integer(L, t, "surface", -1, 0, 0xffffff);
     a->edge = ink(L, t, "edge", a->stain);
-    a->neighbors = a->hot || kind == SOURCE;
+    a->neighbors = a->conduct || a->hot || kind == SOURCE;
     a->reactive = ticks || a->neighbors;
     if (ticks && (kind == SOLID || kind == EXPLOSIVE || kind == SOURCE))
         luaL_error(L, "lifetime needs a mobile type");
@@ -291,22 +294,12 @@ static uint64_t fingerprint(const Materials *m) {
         const Material *a = &m->cells[i];
         h = hash_name(sim_mix(h, m->tags[i]), m->names[i]);
         h = sim_mix(h, m->contact_rules[i]);
-        const uint32_t fields[] = {a->kind,
-                                   a->lifetime,
-                                   a->density,
-                                   a->burn,
-                                   a->ignition,
-                                   a->hit,
-                                   a->melt,
-                                   a->cool,
-                                   a->expire,
-                                   a->hot,
-                                   a->quench,
-                                   a->floating,
-                                   a->kind == LIQUID && a->alpha < 255,
-                                   a->stain,
-                                   a->edge,
-                                   a->stain_odds};
+        const uint32_t fields[] = {a->kind,    a->lifetime,  a->density,
+                                   a->burn,    a->ignition,  a->hit,
+                                   a->melt,    a->cool,      a->expire,
+                                   a->conduct, a->heat_cost, a->hot,
+                                   a->quench,  a->floating,  a->kind == LIQUID && a->alpha < 255,
+                                   a->stain,   a->edge,      a->stain_odds};
         for (size_t k = 0; k < sizeof fields / sizeof *fields; ++k)
             h = sim_mix(h, fields[k]);
         for (int j = 1; j <= m->count; ++j) {
@@ -390,6 +383,19 @@ static int define(lua_State *L) {
         lua_pop(L, 1);
     }
     lua_pop(L, 1);
+    // Check both directions only after all product names have been resolved.
+    for (int i = 1; i <= m->count; ++i) {
+        const Material *a = &m->cells[i];
+        if (!a->conduct)
+            continue;
+        const Material *solid = &m->cells[a->cool];
+        bool melts = a->kind == SOLID && material_liquid(m, a->melt);
+        bool freezes =
+            a->kind == LIQUID && solid->kind == SOLID && solid->conduct && solid->melt == i;
+        if (a->hot || a->lifetime || (!melts && !freezes))
+            luaL_error(L, "conduct needs a solid with a liquid melt or its liquid with cool, "
+                          "without hot or lifetime");
+    }
     reactions(L, m);
     contacts(L, m);
     // The opacity threshold affects picking through liquids. Exact colors

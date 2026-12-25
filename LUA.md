@@ -849,6 +849,25 @@ detonates during the next active blast pass. Both require a catalog `flame`.
   is the product of heat, with priority over ignition. `cool` selects the
   cooling brush product. Omit a transformation to disable it. An ordinary cut
   removes the cell. Use `"air"` to clear a reaction input or expire a timer.
+- `conduct=true` gives a solid or liquid a temperature. It excludes `hot=true`
+  and `lifetime`. A conducting solid requires a liquid `melt` product. It starts
+  cold and melts at 255. A conducting liquid requires a `cool` product that is a
+  conducting solid melting into that liquid. Fresh liquid starts at 255, accepts
+  heat up to 415 and solidifies below 160. Heat carries over in both directions
+  between conducting phases.
+- Each hot liquid adds four heat units per adjacent conductor per tick. Other
+  hot materials add two. The heat brush adds 16. The cooling brush removes 16
+  from conducting liquids and resets solid heat to zero. Conductors glow from
+  32, ignite fuel from 96 and lose one unit per face exposed to air every eight
+  ticks. Their own pair rules run only at zero heat. A hot source that changes
+  itself to a conducting solid by a pair rule retains 192 heat.
+- `heat_cost` (1–238, default 64) sets what a neighboring conductor spends to
+  turn this material into its `melt` product. It must have at least 16 units
+  left afterward. This applies to changes of material only. Adjacent conductors
+  exchange heat directly. A conducting liquid can transform one neighbor per
+  tick and can boil a `quench=true` neighbor only every eighth tick. Without
+  boiling, a quenching neighbor draws one unit per tick from a conducting liquid
+  and one every four ticks from a conducting solid.
 - Pair `lifetime` (1–255 active grid ticks) with `expire` (product name) on
   powders, liquids or gases. Each new unit, including a reaction product, starts
   with a random age from zero through `floor(lifetime / 4)`. For example, a

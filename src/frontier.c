@@ -145,7 +145,7 @@ static bool freeze(Frontier *f, World *w) {
         const Texel *wall = art_read(&w->wall, t);
         bool painted = !wait && w->wall.slot[t] && memcmp(wall, w->wall.pages[0], sizeof(ArtTile));
         size_t bytes = cells ? TILE_BYTES : 0;
-        bool ages = !wait && w->tiles[t].timed;
+        bool ages = !wait && (w->tiles[t].timed || w->tiles[t].conductors);
         Chunk *c =
             malloc(sizeof *c + bytes + (ages ? TILE_BYTES : 0) + (painted ? sizeof(ArtTile) : 0));
         if (!c)

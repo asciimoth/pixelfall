@@ -930,6 +930,29 @@ bool rigid_overlay_equal(const RigidOverlay *a, const RigidOverlay *b) {
            skin_equal(&a->skins, &b->skins);
 }
 
+// Inline ink travels with the snapshot. Cooling reveals the original wall paint.
+static void draw_heat(const World *w, RigidOverlay *overlay, int t) {
+    static const uint8_t glow[] = {0, 'r', 'R', FLASH_RED, FLASH_ORANGE, 'a', FLASH_GOLD, 'Y'};
+    static const uint8_t molten[] = {'a', FLASH_GOLD,  'Y',         'Y',
+                                     'Y', FLASH_WHITE, FLASH_WHITE, FLASH_WHITE};
+    if (!w->tiles[t].conductors)
+        return;
+    for (int row = 0; row < TILE; ++row) {
+        WorkSet candidates =
+            w->rows.reactive[t][row] & (w->rows.solid[t][row] | w->rows.liquid[t][row]);
+        while (candidates) {
+            int k = row * TILE + work_pop(&candidates);
+            const Material *a = &w->mat->cells[w->cells[t][k]];
+            if (!a->conduct)
+                continue;
+            int band = w->ages[t][k] / HEAT_PER_SHADE;
+            Texel ink = a->kind == LIQUID ? OVERLAY_INK | molten[band] : glow[band];
+            if (ink)
+                art_edit(&overlay->texel, t)[k] = ink;
+        }
+    }
+}
+
 void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
     memset(overlay->pickable, 0, sizeof overlay->pickable);
     memset(overlay->airborne, 0, sizeof overlay->airborne);
@@ -939,6 +962,8 @@ void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay) {
     for (int t = 0; t < TILES; ++t)
         if (w->activity.wait[t])
             placeholder(cells, overlay, t);
+        else
+            draw_heat(w, overlay, t);
     composite(w, cells, overlay);
 }
 
@@ -952,6 +977,7 @@ TileSet rigid_refresh(const World *w, Grid cells, RigidOverlay *overlay, const T
             } else {
                 memcpy(cells[t], w->cells[t], TILE * TILE);
                 art_copy(&overlay->texel, t, &w->wall, t);
+                draw_heat(w, overlay, t);
             }
             memset(overlay->pickable + t * TILE, 0, TILE * sizeof(uint64_t));
             memset(overlay->airborne + t * TILE, 0, TILE * sizeof(uint64_t));
@@ -1891,7 +1917,9 @@ static void heat_grid(World *w) {
             int x = q % ROOM_W, y = q / ROOM_W;
             uint8_t fuel = sim_at(w, x, y);
             const Material *target = &w->mat->cells[fuel];
-            if (target->melt || sim_ignites(w, source, d, fuel)) {
+            if (target->conduct)
+                sim_heat(w, x, y, FLAME_HEAT);
+            else if (target->melt || sim_ignites(w, source, d, fuel)) {
                 sim_write(w, x, y, target->melt ? target->melt : target->burn);
                 ++w->transfers.converted;
             }

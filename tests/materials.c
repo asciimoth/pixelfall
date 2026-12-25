@@ -5,6 +5,7 @@
 #include "player.h"
 #include "particle.h"
 #include "rigid.h"
+#include "session.h"
 
 #include <assert.h>
 #include <lauxlib.h>
@@ -421,6 +422,155 @@ static void propane_cycle(Game *game, World *w) {
     sim_close(w);
 }
 
+static void conduction(Game *game, World *w) {
+    memset(w, 0, sizeof *w);
+    assert(sim_resume_assets(w, 31, 0, (Activity){0}, game->textures));
+    uint8_t steel = id(game, "steel");
+    chamber(w, TILE - 1, steel, steel);
+    sim_put(w, TILE - 1, 30, (CellUnit){steel, 200});
+    sim_put(w, 0, 0, (CellUnit){steel, 8});
+    uint8_t molten = id(game, "molten_steel");
+    chamber(w, 20, molten, w->mat->solid);
+    assert(!sim_heat(w, 20, 30, UINT8_MAX));
+    assert(sim_unit(w, 20, 30).age == UINT8_MAX);
+    assert(sim_step(w, &(Frame){.tick = 1}, false));
+    size_t size;
+    uint8_t *data = checkpoint_encode(w, SIZE_MAX, &size);
+    assert(data);
+    World *copy = checkpoint_decode(data, size, 31, 1, false, game->textures);
+    free(data);
+    assert(copy && copy->digest == w->digest);
+    assert(sim_unit(copy, 20, 30).age == UINT8_MAX);
+
+    // A closed seam pair shares exactly what was stored. At the world corner
+    // only the two faces open to air lose heat.
+    for (int tick = 2; tick <= 8; ++tick) {
+        Frame frame = {.tick = tick};
+        assert(sim_step(w, &frame, false) && sim_step(copy, &frame, true));
+        assert(copy->digest == w->digest);
+        assert(sim_unit(w, TILE - 1, 30).age + sim_unit(w, TILE, 30).age == 200);
+    }
+    assert(sim_unit(w, TILE, 30).age == 100);
+    assert(sim_unit(w, 0, 0).age == 6);
+    sim_close(copy);
+    free(copy);
+
+    Snapshot *view = calloc(1, sizeof *view);
+    assert(view);
+    art_reset(&view->overlay.texel);
+    int k = sim_index(TILE - 1, 30);
+    art_edit(&w->wall, 0)[k] = 'g';
+    rigid_refresh(w, view->cells, &view->overlay, &w->redraw);
+    Texel warm = session_texel(view, TILE - 1, 30);
+    assert(warm && warm != 'g');
+    Texel white = session_texel(view, 20, 30);
+    assert(white);
+    sim_write(w, 20, 30, molten);
+    rigid_refresh(w, view->cells, &view->overlay, &w->redraw);
+    assert(session_texel(view, 20, 30) != white);
+    w->redraw = (TileSet){0};
+    assert(!sim_heat(w, TILE - 1, 30, 100));
+    rigid_refresh(w, view->cells, &view->overlay, &w->redraw);
+    assert(session_texel(view, TILE - 1, 30) != warm);
+    assert(sim_step(w, &(Frame){.tick = 9, .slots = {{TILE - 1, 30, COOL_TOOL, 1, 0, 0}}}, false));
+    rigid_refresh(w, view->cells, &view->overlay, &w->redraw);
+    assert(!sim_unit(w, TILE - 1, 30).age && session_texel(view, TILE - 1, 30) == 'g');
+    free(view);
+    sim_close(w);
+}
+
+static void hot_steel(Game *game, World *w) {
+    memset(w, 0, sizeof *w);
+    assert(sim_resume_assets(w, 31, 0, (Activity){0}, game->textures));
+    uint8_t steel = id(game, "steel"), molten = id(game, "molten_steel");
+    uint8_t water = id(game, "water"), steam = id(game, "steam");
+    uint8_t liquid = id(game, "liquid_glass");
+    chamber(w, 10, steel, w->mat->flame);
+    chamber(w, 20, steel, id(game, "lava"));
+    const char *inputs[] = {"ice", "snow", "water", "sand", "glass", "shards", "oil"};
+    const uint8_t products[] = {water, water, steam, liquid, liquid, liquid, id(game, "fuse")};
+    for (int i = 0; i < 7; ++i) {
+        int x = 30 + 5 * i;
+        chamber(w, x, steel, id(game, inputs[i]));
+        sim_put(w, x, 30, (CellUnit){steel, 200});
+        if (i < 3)
+            chamber(w, x + 50, molten, id(game, inputs[i]));
+    }
+    chamber(w, 100, steel, water);
+    sim_put(w, 100, 30, (CellUnit){steel, 79});
+    assert(sim_step(w, &(Frame){.tick = 1}, false));
+    assert(sim_unit(w, 10, 30).age == 2 && sim_unit(w, 20, 30).age == 4);
+    assert(sim_at(w, 101, 30) == water && sim_unit(w, 100, 30).age == 78);
+    for (int i = 0; i < 7; ++i) {
+        int x = 30 + 5 * i;
+        assert(sim_at(w, x + 1, 30) == products[i]);
+        if (i < 6)
+            assert(sim_unit(w, x, 30).age == 200 - w->mat->cells[id(game, inputs[i])].heat_cost);
+        if (i < 3) {
+            assert(sim_at(w, x + 50, 30) == molten);
+            assert(sim_unit(w, x + 50, 30).age == MELT_HEAT - LIQUID_BASE - (i == 2 ? 1 : 16));
+            assert(sim_at(w, x + 51, 30) == water);
+        }
+    }
+    sim_write(w, 61, 30, AIR); // Remove the oil fuse before detonation.
+    for (int tick = 2; tick < 64; ++tick) {
+        assert(sim_step(w, &(Frame){.tick = tick}, false));
+        assert(sim_at(w, 20, 30) == steel);
+    }
+    assert(sim_at(w, 101, 30) == water && sim_unit(w, 100, 30).age == 63);
+    assert(sim_at(w, 91, 30) == steam);
+    // Equal density lets the liquids exchange places as lava adds heat.
+    assert(material_pool(w->mat, molten) == material_pool(w->mat, id(game, "lava")));
+    for (int tick = 64; tick <= 80; ++tick) {
+        assert(sim_step(w, &(Frame){.tick = tick}, false));
+        int x = sim_at(w, 20, 30) == molten ? 20 : 21;
+        assert(sim_at(w, x, 30) == molten);
+        assert(sim_unit(w, x, 30).age == 4 * tick - LIQUID_BASE);
+    }
+    sim_close(w);
+}
+
+static void cool_molten(Game *game, World *w) {
+    memset(w, 0, sizeof *w);
+    assert(sim_resume_assets(w, 31, 0, (Activity){0}, game->textures));
+    uint8_t steel = id(game, "steel"), molten = id(game, "molten_steel");
+    uint8_t water = id(game, "water");
+    // Replenish each bath to compare solidification under identical cooling.
+    chamber(w, 10, molten, water);
+    chamber(w, 20, molten, water);
+    assert(!sim_heat(w, 20, 30, 128));
+    // A single exposed face cools the liquid across the phase boundary.
+    chamber(w, 30, molten, w->mat->solid);
+    sim_write(w, 30, 29, AIR);
+    sim_put(w, 30, 30, (CellUnit){molten, 1});
+    // A falling drop must retain its stored heat on the grid and in flight.
+    sim_put(w, 40, 30, (CellUnit){molten, 197});
+    for (int tick = 1; tick <= 32; ++tick) {
+        sim_write(w, 11, 30, water);
+        sim_write(w, 21, 30, water);
+        assert(sim_step(w, &(Frame){.tick = tick}, false));
+        if (tick == 1) {
+            assert(sim_at(w, 40, 31) == molten && sim_unit(w, 40, 31).age == 197);
+            Particles *drops = calloc(1, sizeof *drops);
+            sim_write(w, 40, 32, w->mat->solid);
+            assert(drops && particle_eject(w, drops, 40, 31, (Drop){.x = 40, .y = 31, .vy = 1}));
+            assert(drops->items[0].age == 197);
+            particle_step(w, drops, 1);
+            assert(!drops->count && sim_unit(w, 40, 31).age == 197);
+            free(drops);
+        }
+        if (tick == 8)
+            assert(sim_at(w, 30, 30) == molten && sim_unit(w, 30, 30).age == 0);
+        if (tick == 16) {
+            assert(sim_at(w, 30, 30) == steel && sim_unit(w, 30, 30).age == LIQUID_BASE - 1);
+            assert(sim_at(w, 10, 30) == steel && sim_unit(w, 10, 30).age > 0);
+            assert(sim_at(w, 20, 30) == molten);
+        }
+    }
+    assert(sim_at(w, 20, 30) == steel && sim_unit(w, 20, 30).age > 0);
+    sim_close(w);
+}
+
 static void examples(World *w) {
     Game game = {0};
     assert(game_load("demos/default", GAME_HOST, &game));
@@ -501,6 +651,9 @@ static void examples(World *w) {
     }
     assert(evaporated == WIDTH && distinct > 30);
     sim_close(w);
+    conduction(&game, w);
+    hot_steel(&game, w);
+    cool_molten(&game, w);
     alchemy(&game, w);
     powders_through_fire(&game, w);
     burning_coal(&game, w);

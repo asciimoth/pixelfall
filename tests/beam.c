@@ -123,7 +123,7 @@ int main(void) {
             assert(!a.airborne && m.landed == 1);
     }
     assert(gate == 11 && first == 103);
-    assert(ejected == 13 && ejected == landed);
+    assert(ejected == 14 && ejected == landed);
     assert(!rigid_save(&peer->world));
     // Two remnants of the left side and the right fragment survive.
     RigidStats end = rigid_stats(w);

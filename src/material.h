@@ -16,6 +16,9 @@ enum {
 };
 _Static_assert(MATERIAL_LIMIT + 1 == PROP_STEP, "material IDs precede collision markers");
 _Static_assert(CONTACT_LIMIT <= 64, "one bit per contact rule");
+// The timer byte stores heat above a phase-specific base. The overlap lets
+// newly melted conductors lose heat before they solidify again.
+enum { HEAT_RESERVE = 16, FLAME_HEAT = 2, HEAT_PER_SHADE = 32, MELT_HEAT = 255, LIQUID_BASE = 160 };
 typedef enum { EMPTY, SOLID, POWDER, LIQUID, GAS, SOURCE, EXPLOSIVE } MaterialKind;
 typedef enum { PATTERN_PLAIN, PATTERN_BRICK, PATTERN_PLANK } MaterialPattern;
 typedef enum { CONTACT_NONE, CONTACT_BURN, CONTACT_QUENCH, CONTACT_ERASE } ContactEffect;
@@ -24,7 +27,8 @@ typedef struct {
     uint8_t kind, lifetime, pool, density;
     uint8_t burn, ignition, hit, melt, cool, expire;
     uint8_t stain, edge, stain_odds, alpha, pattern;
-    bool hot, quench, reactive, floating, neighbors, prop_source;
+    uint8_t heat_cost;
+    bool conduct, hot, quench, reactive, floating, neighbors, prop_source;
     uint32_t color, surface;
 } Material;
 
@@ -69,6 +73,12 @@ typedef struct TextureCatalog TextureCatalog;
 const Materials *material_catalog(const TextureCatalog *catalog);
 // Copy validated definitions into a live catalog during startup.
 void material_install(TextureCatalog *catalog, const Materials *materials);
+
+static inline bool material_valid_age(const Material *a, uint8_t age) {
+    if (a->conduct)
+        return a->kind == LIQUID || age < MELT_HEAT;
+    return !age || age < a->lifetime;
+}
 
 static inline bool material_solid(const Materials *m, uint8_t c) {
     return m->cells[c].kind == SOLID;
