@@ -49,6 +49,7 @@ struct View {
     SDL_Renderer *renderer;
     SDL_Texture *texture, *map_texture;
     Minimap map;
+    const Materials *mat;
     const TextureCatalog *textures;
     TextureSet *wanted;
     Viewport requested, size; // Desired crop and the one available for presentation.
@@ -408,6 +409,7 @@ View *view_open(Game *game) {
         return NULL;
     v->game = game;
     v->textures = game->textures;
+    v->mat = material_catalog(v->textures);
     v->wanted = game->role == GAME_CLIENT ? &game->wanted : NULL;
     stream_manifest(&v->manifest, v->textures);
     const char *ime = game->draw_candidates    ? "composition,candidates"
@@ -769,13 +771,12 @@ fail:
 
 // Derive each effect once per picture, outside the pixel loops.
 typedef struct {
-    uint64_t embers, wood, material, sparks, flicker, tips;
+    uint64_t embers, material, sparks, flicker, tips;
 } ViewSeeds;
 
 static ViewSeeds view_seeds(uint64_t view, uint64_t tick) {
     return (ViewSeeds){
         .embers = seed_word(seed_word(view, 1), tick),
-        .wood = seed_word(view, 2),
         .material = seed_word(view, 3),
         .sparks = seed_word(view, 4),
         .flicker = seed_word(view, 5),
@@ -844,7 +845,7 @@ static inline PixelRow pixel_row(const Picture *s, int x, int y) {
 
 static inline Pixel row_pixel(const PixelRow *row, int i) {
     if (!row->cells)
-        return (Pixel){.material = ROCK};
+        return (Pixel){.material = BARRIER};
     uint64_t bit = UINT64_C(1) << i;
     return (Pixel){row->texels ? row->texels[i] : row->uniform,
                    row->cells[i],
@@ -863,7 +864,7 @@ static inline Pixel sample(const Picture *s, int x, int y) {
 static uint8_t pixel(const Picture *s, int x, int y) {
     if (s->local) {
         const StreamTile *t = live_tile(s->local, x, y);
-        return t ? t->cells[sim_index(x, y)] : ROCK;
+        return t ? t->cells[sim_index(x, y)] : BARRIER;
     }
     return s->full->cells[sim_tile(x, y)][sim_index(x, y)];
 }
@@ -917,7 +918,7 @@ static void draw_arrow_embers(View *v, const Picture *s, uint64_t now) {
         if (!in_view(v, u, j))
             continue;
         Pixel cell = sample(s, (int)x, (int)y);
-        if (sim_is_solid(cell.material) ||
+        if (material_solid(v->mat, cell.material) ||
             (cell.texel >= ARROW_FEATHER && cell.texel <= ARROW_LAST_INK))
             continue;
         uint32_t spark = blend(0xffea91, 0xff4921, age, life);
@@ -929,52 +930,24 @@ static int pattern_group(int x, int period) {
     return x / period - (x % period < 0);
 }
 
-static uint32_t wood_color(uint64_t seed, uint8_t texel, bool surface, int x, int y) {
-    if (texel)
-        return texture_color(surface && texel >= GRAIN_EDGE && texel <= GRAIN_GOLD ? GRAIN_LIGHT
-                                                                                   : texel);
-    if (surface)
-        return 0xffca80;
-    return pattern_index(x, 14) < 2                    ? 0x713640
-           : seed_xy(seed, pattern_group(x, 6), y) % 3 ? 0xae5937
-                                                       : 0xdd8645;
-}
-
-static uint32_t fire_color(const Picture *s, unsigned n) {
-    return (uint32_t[]){0xff492e, 0xffce53, 0xff7823}[(n + s->frame.tick / 3) % 3];
-}
-
 static uint8_t picture_ink(const View *v, const Picture *s, Texel ref) {
     const SkinCache *skins = s->local ? &s->local->skins : &s->full->overlay.skins;
     return skin_resolve(skins, v->textures, ref);
 }
 
-static uint32_t rock_color(int x, int y, unsigned noise, bool surface, bool edge) {
-    if (surface)
-        return 0x98a4b8;
-    if (edge)
-        return 0x63728a;
-    if (((int64_t)x + 8LL * pattern_group(y, 7)) % 17 == 0 || y % 7 == 0)
-        return 0x253044;
-    return noise % 11 == 0 ? 0x515b75 : 0x3d4962;
-}
-
 static uint32_t background_prop(const View *v, const Picture *s, int x, int y, Texel ref) {
-    // Only a zero *reference* denotes burning background wood. A cache
-    // miss still has its original surface, including under liquid.
-    uint8_t texel = picture_ink(v, s, ref);
-    Pixel above = y ? sample(s, x, y - 1) : (Pixel){0};
-    bool surface = !above.background || !above.texel;
-    int wx = v->origin.x + x, wy = v->origin.y + y;
-    uint32_t rgb;
-    if (!ref)
-        rgb = fire_color(s, seed_xy(s->seeds.material, wx, wy));
-    else if (ref == BARE_ROCK_INK)
-        rgb = rock_color(wx, wy, seed_xy(s->seeds.material, wx, wy), surface,
-                         !x || !sample(s, x - 1, y).background);
-    else
-        rgb = wood_color(s->seeds.wood, texel, surface, wx, wy);
-    return blend(rgb, 0x10162c, 1, 3);
+    uint8_t c = !ref                                            ? v->mat->flame
+                : ref >= BARE_INK && ref < BARE_INK + PROP_STEP ? ref - BARE_INK
+                                                                : v->mat->prop;
+    const Material *a = &v->mat->cells[c];
+    uint8_t ink = ref >= BARE_INK && ref < BARE_INK + PROP_STEP ? 0 : picture_ink(v, s, ref);
+    bool surface = !y || !sample(s, x, y - 1).background;
+    if (surface && ink >= GRAIN_EDGE && ink <= GRAIN_GOLD)
+        ink = GRAIN_LIGHT;
+    uint32_t rgb = ink                                   ? texture_color(ink)
+                   : surface && a->surface != UINT32_MAX ? a->surface
+                                                         : a->color;
+    return blend(sky(v, x, y), blend(rgb, 0x10162c, 1, 3), a->alpha, 255);
 }
 
 static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell) {
@@ -989,64 +962,30 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell)
     unsigned n = seed_xy(s->seeds.material, wx, wy);
     uint8_t above = y ? pixel(s, x, y - 1) : AIR;
     bool surface = above != c;
-    switch (c) {
-    case ROCK: {
-        uint8_t wall = picture_ink(v, s, cell.texel);
-        if (wall == LOADING_INK) {
-            if (!(x % TILE) || !(y % TILE))
-                return 0x425475;
-            return (x + y) % 16 < 4 ? 0x293854 : 0x1d2941;
-        }
-        if (wall)
-            return texture_color(wall);
-        return rock_color(wx, wy, n, surface, !x || pixel(s, x - 1, y) != c);
-    }
-    case GRAIN: {
-        if (above == AIR)
-            return 0xffec9d;
-        uint32_t sand = (uint32_t[]){0xe89d44, 0xffbb4d, 0xffcc62, 0xf9b459}[n % 4];
-        if (sim_is_water(above) || (y + 1 < ROOM_H && sim_is_water(pixel(s, x, y + 1))))
-            return blend(sand, 0x144a76, 2, 5);
-        return sand;
-    }
-    case BLOOD: {
-        if (cell.airborne)
-            return 0xff3045;
-        uint32_t blood = above == AIR ? 0xf32542 : n % 7 ? 0xab092c : 0xc10f34;
-        if (cell.background)
-            return blend(background_prop(v, s, x, y, cell.texel), blood, 2, 3);
-        return blood;
-    }
-    case WATER: {
-        // Skip waterline highlights under single-cell air bubbles.
-        bool waterline = above == AIR && (y < 2 || !sim_is_water(pixel(s, x, y - 2)));
-        uint32_t water = (n + s->frame.tick / 4) % 99 == 0 ? 0x59d3ff : 0x118adc;
-        if (wy > UNDERGROUND)
-            water = blend(water, 0x073b8c, SDL_min(wy, ROOM_H) - UNDERGROUND, ROOM_H - UNDERGROUND);
-        if (cell.background) {
-            // Retain the wood grain through the blue tint and the bright surface.
-            uint32_t prop = background_prop(v, s, x, y, cell.texel);
-            return waterline ? blend(prop, 0x90faff, 2, 3) : blend(prop, water, 1, 2);
-        }
-        return waterline ? 0x90faff : blend(sky(v, x, y), water, 2, 3);
-    }
-    case OIL:
-        return surface ? 0xece274 : n % 7 ? 0x5e5529 : 0x918036;
-    case FUSE:
-        return 0xfff4ae;
-    case WOOD:
-        return wood_color(s->seeds.wood, picture_ink(v, s, cell.texel), surface, wx, wy);
-    case EMBER:
-        return 0xff7530;
-    default:
-        if (c < FIRE) {
-            // Steam rising through water catches the light of the pool.
-            if (sim_is_water(above) && y + 1 < ROOM_H && sim_is_water(pixel(s, x, y + 1)))
-                return blend(sky(v, x, y), n % 7 ? 0x2798db : 0x72d7ed, 3, 4);
-            return blend(sky(v, x, y), 0xb4b2bf, c, 55);
-        }
-        return fire_color(s, n);
-    }
+    const Material *a = &v->mat->cells[c];
+    if (c == BARRIER)
+        return (x + y) % 16 < 4 ? 0x293854 : 0x1d2941;
+    uint8_t ink = a->kind == SOLID ? picture_ink(v, s, cell.texel) : 0;
+    uint32_t rgb = a->color;
+    if (ink)
+        rgb = texture_color(surface && ink >= GRAIN_EDGE && ink <= GRAIN_GOLD ? GRAIN_LIGHT : ink);
+    else if (material_flame(v->mat, c))
+        rgb = blend(rgb, 0xffed83, (n + s->frame.tick / 3) % 6, 7);
+    else if (surface)
+        rgb = a->surface == UINT32_MAX ? blend(rgb, 0xe2fcff, 1, 3) : a->surface;
+    else if (a->pattern == PATTERN_BRICK &&
+             ((wx + 8LL * pattern_group(wy, 7)) % 17 == 0 || wy % 7 == 0))
+        rgb = blend(rgb, 0x10162c, 2, 5);
+    else if (a->pattern == PATTERN_PLANK && pattern_index(wx, 14) < 2)
+        rgb = blend(rgb, 0x46283c, 1, 2);
+    else if (a->kind == LIQUID && (n + s->frame.tick / 4) % 99 == 0)
+        rgb = blend(rgb, 0xffffff, 1, 4);
+    else if (a->kind != LIQUID)
+        rgb = blend(rgb, n % 2 ? 0xffffff : 0x10162c, n % 4, 24);
+    if (a->alpha == 255)
+        return rgb;
+    uint32_t behind = cell.background ? background_prop(v, s, x, y, cell.texel) : sky(v, x, y);
+    return blend(behind, rgb, a->alpha, 255);
 }
 
 static void color(SDL_Renderer *r, uint32_t rgb) {
@@ -1068,7 +1007,7 @@ static bool placement_blocked(View *v, const Picture *s, PropShape shape, const 
             bool occupied = !shape.background && player_occupies(s->players, x, y);
             Pixel target = sample(s, x, y);
             if (!occupied && (target.airborne || (shape.background && target.foreground) ||
-                              rigid_can_place(shape, target.material)))
+                              rigid_can_place(v->mat, shape, target.material)))
                 continue;
             blocked = true;
             if (!in_view(v, x - v->camera.left, y - v->camera.top))
@@ -1103,7 +1042,7 @@ static void paint_preview(View *v, const Picture *s, Input in) {
             Pixel target = sample(s, x, y);
             if (target.texel == LOADING_INK)
                 continue;
-            if (sim_is_solid(target.material) || (target.background && target.texel))
+            if (material_solid(v->mat, target.material) || (target.background && target.texel))
                 v->pixels[y - v->camera.top][x - v->camera.left] = blend(
                     v->pixels[y - v->camera.top][x - v->camera.left], texture_color(ink), 2, 3);
         }
@@ -1441,7 +1380,7 @@ static bool map_players(const View *v, const MapPlayers *m, Camera camera, const
 static bool draw_minimap(View *v, const MapPlayers *m, Camera camera, const Stats *stats,
                          SDL_FRect panel) {
     SDL_Renderer *r = v->renderer;
-    if (minimap_render(&v->map) &&
+    if (minimap_render(&v->map, v->mat) &&
         !SDL_UpdateTexture(v->map_texture, NULL, v->map.pixels, sizeof v->map.pixels[0]))
         return false;
     SDL_Rect map = {(int)panel.x + MAP_PAD, (int)panel.y + MAP_PAD, MAP_W, MAP_H};
@@ -2044,7 +1983,7 @@ static int present(lua_State *L) {
         if (slot >= 0 && s->players[slot].spawned)
             avatar(v, s, slot, true, v->motion.poses[slot], d->outlines[slot]);
         if (d->stats->debug_render &&
-            !view_debug_draw(r, room, v->camera, d->stats, s->full, s->local, s->players))
+            !view_debug_draw(v->mat, r, room, v->camera, d->stats, s->full, s->local, s->players))
             return render_result(L, false);
         if (!SDL_SetRenderClipRect(r, NULL))
             return render_result(L, false);
@@ -2106,7 +2045,7 @@ static bool draw(View *v, const Picture *s, const Stats *stats) {
                         continue;
                     }
                     pixels[x - left] = shade(v, s, x, y, cell);
-                    if (cell.material >= FIRE)
+                    if (material_flame(v->mat, cell.material))
                         flames(v, s, x, y);
                     if (emit_embers && cell.texel == ARROW_FLAME)
                         emit_arrow_ember(v, s, x, y, now);
@@ -2164,7 +2103,7 @@ bool view_stream(View *v, const StreamView *stream, const Prediction *pending, c
         return draw(v, &picture, stats);
     Player players_here[PLAYERS];
     SDL_memcpy(players_here, s->players, sizeof players_here);
-    preview = stream_predict(stream, stats->slot, pending);
+    preview = stream_predict(v->mat, stream, stats->slot, pending);
     players_here[stats->slot] = preview.player;
     picture.players = players_here;
     // The host expires held input after a short gap. The local avatar and

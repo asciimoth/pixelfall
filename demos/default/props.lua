@@ -15,7 +15,7 @@ local function silhouette(width, height, inset)
 end
 
 local function plank(width, height, mask)
-  return {width = width, height = height, mask = mask, image = assets.grain, sample = "tile"}
+  return {tags={"corrodible"}, width = width, height = height, mask = mask, image = assets.grain, sample = "tile"}
 end
 
 for size = 1, 16 do
@@ -40,7 +40,7 @@ for size = 1, 16 do
     if distance < floor(height / 3) then return 1 end
     return 0
   end)
-  local barrel = {image = assets.barrel, mask = mask, liquid = "random", fill = 10}
+  local barrel = {tags={"corrodible"}, image = assets.barrel, mask = mask, liquid = "random", fill = 10}
   props.barrel[size] = asset.prop(barrel)
   barrel.layer = "background"
   props.background.barrel[size] = asset.prop(barrel)

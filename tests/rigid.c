@@ -628,7 +628,7 @@ static void buoyancy(void) {
 // Pour through the normal brush, then lift the floor through the load
 // and let it settle again. Count cargo above the mask separately from
 // the tank, even when both contain water.
-static void cargo(Operation op, uint8_t material, bool carved) {
+static void cargo(int op, uint8_t material, bool carved) {
     World *w = empty();
     // Keep a falling player from adding blood to the liquid measurements.
     w->players[0] = (Player){.spawned = true, .flying = true};
@@ -897,17 +897,17 @@ static void fire_contact(void) {
     // Two equally exposed pixels get independent chances on a flame's last tick.
     World *w = seeded(376);
     assert(rigid_add(w, 48, 40, 10, 2, 0, 0));
-    sim_write(w, 50, 39, FIRE);
-    sim_write(w, 51, 39, FIRE);
+    sim_put(w, 50, 39, (CellUnit){FIRE, FIRE_TICKS - 1});
+    sim_put(w, 51, 39, (CellUnit){FIRE, FIRE_TICKS - 1});
     RigidStats a = step(w, (Input){0});
-    assert(a.burning == 1 && rigid_at(w, 50, 40) == NEW_FIRE && rigid_at(w, 51, 40) == WOOD);
-    assert(sim_at(w, 50, 39) == NEW_SMOKE && sim_at(w, 51, 39) == NEW_SMOKE);
+    assert(a.burning == 1 && rigid_at(w, 50, 40) == FIRE && rigid_at(w, 51, 40) == WOOD);
+    assert(sim_at(w, 50, 39) == SMOKE && sim_at(w, 51, 39) == SMOKE);
     release(w);
 
     // Both endpoints miss the flame. Only the swept mask sees it.
     w = empty();
     assert(rigid_add(w, 60, 40, 10, 2, 80, 0));
-    sim_write(w, 65, 50, NEW_FIRE);
+    sim_write(w, 65, 50, FIRE);
     a = step(w, (Input){0});
     assert(piece(w, 0).y > 50 && sim_at(w, 65, 50) == AIR);
     assert(a.burning == 1 && w->transfers.converted == 1 && w->transfers.removed == 1);
@@ -954,7 +954,7 @@ static void burning_prop(void) {
         assert(w->transfers.converted == 1);
         step(w, (Input){0});
         assert(sim_at(w, 64, 65) == (wet ? ROCK : AIR));
-        assert(wet ? sim_at(w, 62, 64) == WOOD : sim_at(w, 62, 64) >= FIRE);
+        assert(wet ? sim_at(w, 62, 64) == WOOD : sim_at(w, 62, 64) == FIRE);
         release(w);
     }
 }
@@ -987,7 +987,7 @@ static void heat(void) {
     sim_write(w, 60, 57, WATER);
     RigidStats a = step(w, (Input){60, 59, IGNITE, 1, 0, 0});
     assert(a.burning == 4 && w->transfers.converted == 6 && rigid_at(w, 60, 58) == WOOD);
-    assert(sim_at(w, 60, 57) == WATER && sim_at(w, 60, 58) == ROCK);
+    assert(sim_at(w, 60, 57) == WATER && sim_at(w, 60, 58) == BARRIER);
     for (int t = 2; t <= 59; ++t) {
         a = step(w, (Input){0});
         assert(a.burning >= 4 && !a.builds);
@@ -1038,7 +1038,7 @@ static void topology(void) {
     assert(sim_step(w, &f, false));
     a = rigid_stats(w);
     assert(a.bodies == 2 && piece(w, 0).pixels == 1 && piece(w, 1).pixels == 1);
-    assert(rigid_at(w, 60, 60) == AIR && sim_at(w, 60, 60) >= FIRE && a.burning == 1);
+    assert(rigid_at(w, 60, 60) == AIR && sim_at(w, 60, 60) == FIRE && a.burning == 1);
     release(w);
 }
 
@@ -1096,7 +1096,7 @@ static void corner_fragment(void) {
                 if (rigid_at(w, x, y) == WOOD) {
                     ++visible;
                     sim_mark(&covered, sim_tile(x, y));
-                    assert(sim_at(w, x, y) == ROCK);
+                    assert(sim_at(w, x, y) == BARRIER);
                 }
         assert(!memcmp(&covered, &w->prop_tiles, sizeof covered));
         // A rotated six-cell square always contains a four-cell square.
@@ -1260,7 +1260,7 @@ static void last_root(void) {
     assert(piece(w, 0).anchored && piece(w, 0).y == tree.y);
     // Burning the last anchor releases the entire surviving tree.
     rigid_edit(w, in.x, in.y, IGNITE);
-    for (int i = 0; i < NEW_FIRE - FIRE; ++i) {
+    for (int i = 0; i < (FIRE_TICKS - 1); ++i) {
         step(w, (Input){0});
         assert(piece(w, 0).anchored && piece(w, 0).y == tree.y);
     }

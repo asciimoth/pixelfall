@@ -27,7 +27,7 @@ static void setup(Session *s, Scene scene, const TextureCatalog *textures) {
         exit(EXIT_FAILURE);
     World *w = &s->world;
     memset(w->cells, scene < BARRELS ? ROCK : AIR, CELLS);
-    if (!sim_restore(w, ROOM_SEED, 0))
+    if (!demo_restore(w, ROOM_SEED, 0))
         exit(EXIT_FAILURE);
     w->textures = textures;
     if (scene >= BARRELS && scene <= CLEARED) {

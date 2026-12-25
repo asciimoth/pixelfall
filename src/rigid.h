@@ -52,8 +52,8 @@ static inline bool rigid_footprint(PropShape shape, const Texture *mask, int x, 
 
 // Placement checks use the same grid rules in the viewer and the solver.
 // The caller checks overlap with other props separately.
-static inline bool rigid_can_place(PropShape shape, uint8_t cell) {
-    return cell == AIR || (shape.background && sim_is_liquid(cell));
+static inline bool rigid_can_place(const Materials *m, PropShape shape, uint8_t cell) {
+    return cell == AIR || (shape.background && material_liquid(m, cell));
 }
 
 // Optional host event queue, owned and reset by the caller. Only script
@@ -149,7 +149,7 @@ size_t rigid_texture_bytes(const World *w);
 uint8_t rigid_foreground_at(const World *w, int x, int y);
 uint8_t rigid_at(const World *w, int x, int y);
 static inline uint8_t rigid_at_for(const World *w, int x, int y, uint8_t material) {
-    return material == GRAIN ? rigid_at(w, x, y) : rigid_foreground_at(w, x, y);
+    return material_powder(w->mat, material) ? rigid_at(w, x, y) : rigid_foreground_at(w, x, y);
 }
 // Are both in-bounds row-major cell indices covered by the same piece?
 bool rigid_same_piece(const World *w, int a, int b);
@@ -175,18 +175,18 @@ void rigid_draw(const World *w, Grid cells, RigidOverlay *overlay);
 // Pending contains all changed tiles since its last use (all tiles initially).
 // Return tiles with transient overlays to undo next time.
 TileSet rigid_refresh(const World *w, Grid cells, RigidOverlay *overlay, const TileSet *pending);
-// Paint a visible wood or rock pixel at an in-bounds room coordinate. Requires
+// Paint a visible solid pixel at an in-bounds room coordinate. Requires
 // an open solver. Hidden or absent pixels are skipped. False for invalid paint
 // or if allocating the first override plane fails.
 bool rigid_paint(World *w, int x, int y, uint8_t texel);
 // Mark a foreground contact on the current mask. Ignore cosmetic allocation failure.
-void rigid_stain(World *w, int x, int y);
+void rigid_stain(World *w, int x, int y, uint8_t material);
 void rigid_edit(World *w, int x, int y, Operation op);
 // Cut around a signed world coordinate relative to this grid. Radius is nonnegative.
 void rigid_cut(World *w, int64_t x, int64_t y, int radius);
 // Retire an unloaded tile collider before writing new cells. Requires an open solver.
 void rigid_load_tile(World *w, int t);
-// Notify anchors and collider seams before sim_write replaces sand or solid terrain.
+// Notify anchors and collider seams before sim_write replaces powder or solid terrain.
 void rigid_update_cell(World *w, int x, int y, uint8_t cell);
 // Include swept prop bounds and suspend bodies outside the resulting tiles.
 // cuts marks tiles where an edit can detach a rooted tree this tick.

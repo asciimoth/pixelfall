@@ -15,8 +15,8 @@ typedef struct Chunk {
     uint8_t wait, remaining, uniform;
     MapProps *pending_props; // Waiting for the rest of a spanning mask.
     MapChunk *arrival;       // Awaiting first installation.
-    bool has_cells, has_wall;
-    uint8_t data[]; // Optional material plane followed by optional wall texels.
+    bool has_cells, has_ages, has_wall;
+    uint8_t data[]; // Optional IDs, ages and wall texels, in order.
 } Chunk;
 
 typedef struct {
@@ -145,7 +145,9 @@ static bool freeze(Frontier *f, World *w) {
         const Texel *wall = art_read(&w->wall, t);
         bool painted = !wait && w->wall.slot[t] && memcmp(wall, w->wall.pages[0], sizeof(ArtTile));
         size_t bytes = cells ? TILE_BYTES : 0;
-        Chunk *c = malloc(sizeof *c + bytes + (painted ? sizeof(ArtTile) : 0));
+        bool ages = !wait && w->tiles[t].timed;
+        Chunk *c =
+            malloc(sizeof *c + bytes + (ages ? TILE_BYTES : 0) + (painted ? sizeof(ArtTile) : 0));
         if (!c)
             return false;
         *c = (Chunk){.col = col,
@@ -154,12 +156,17 @@ static bool freeze(Frontier *f, World *w) {
                      .pending_props = w->pending_props[t],
                      .uniform = w->cells[t][0],
                      .has_cells = cells,
+                     .has_ages = ages,
                      .has_wall = painted,
                      .remaining = w->activity.remaining[t]};
         w->pending_props[t] = NULL;
         *link = c;
         if (cells)
             memcpy(c->data, w->cells[t], bytes);
+        if (ages) {
+            memcpy(c->data + bytes, w->ages[t], TILE_BYTES);
+            bytes += TILE_BYTES;
+        }
         if (painted)
             memcpy(c->data + bytes, wall, sizeof(ArtTile));
     }
@@ -171,6 +178,7 @@ static void restore(Frontier *f, World *w, Origin origin, TileSet excluded) {
     w->origin = origin;
     w->excluded = excluded;
     memset(w->cells, 0, sizeof w->cells);
+    memset(w->ages, 0, sizeof w->ages);
     art_reset(&w->wall);
     memset(w->activity.wait, COLD, TILES);
     memset(w->activity.remaining, 0, TILES);
@@ -193,9 +201,13 @@ static void restore(Frontier *f, World *w, Origin origin, TileSet excluded) {
         } else {
             memset(w->cells[t], c->uniform, TILE_BYTES);
         }
+        size_t offset = c->has_cells ? TILE_BYTES : 0;
+        if (c->has_ages) {
+            memcpy(w->ages[t], c->data + offset, TILE_BYTES);
+            offset += TILE_BYTES;
+        }
         if (c->has_wall)
-            memcpy(art_edit(&w->wall, t), c->data + (c->has_cells ? TILE_BYTES : 0),
-                   sizeof(ArtTile));
+            memcpy(art_edit(&w->wall, t), c->data + offset, sizeof(ArtTile));
         free(c);
     }
     sim_rebuild(w);
@@ -584,6 +596,7 @@ static bool arrange(Session *s, const Frame *frame, const CharacterEdit edits[PL
                 return false;
             grid->world->seeds = s->world.seeds;
             grid->world->textures = s->world.textures;
+            grid->world->mat = s->world.mat;
             grid->world->tick = s->world.tick;
             grid->world->hash_state = s->world.hash_state;
             grid->world->activity.mode = s->world.activity.mode;

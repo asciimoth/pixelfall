@@ -102,7 +102,7 @@ int main(void) {
                    rigid_piece(w, 1, &q));
             assert(p.id == 1 && p.pixels == 410 && q.id == 2 && q.pixels == 320);
             const Snapshot *v = session_view(host, UINT64_MAX);
-            assert(v->cells[sim_tile(507, SURFACE_Y + 33)][sim_index(507, SURFACE_Y + 33)] >= FIRE);
+            assert(v->cells[sim_tile(507, SURFACE_Y + 33)][sim_index(507, SURFACE_Y + 33)] == FIRE);
             assert(v->cells[sim_tile(536, SURFACE_Y + 31)][sim_index(536, SURFACE_Y + 31)] == AIR);
         }
         if (t == 81)

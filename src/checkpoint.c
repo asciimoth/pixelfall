@@ -11,7 +11,7 @@ enum {
     ACTIVITY_OFFSET = 16 + PLAYERS * PLAYER_BYTES,
     LOAD_OFFSET = ACTIVITY_OFFSET + 1 + TILES,
     ROW_MASKS = LOAD_OFFSET + 1 + TILES,
-    ROW_DATA = ROW_MASKS + 2 * TILES * 8
+    ROW_DATA = ROW_MASKS + 3 * TILES * 8
 };
 _Static_assert(TILE == 64, "one mask bit per tile row");
 
@@ -92,7 +92,7 @@ static uint8_t *write_grid(const void *grid, size_t stride, const WorkSet rows[T
     return out;
 }
 
-// The caller checks the total payload against both masks before decoding.
+// The caller checks the total payload against all three masks before decoding.
 // The destination is zeroed, including the implicit leading rows.
 static const uint8_t *read_grid(void *grid, size_t stride, const uint8_t *masks,
                                 const uint8_t *in) {
@@ -201,10 +201,10 @@ uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size) {
     memcpy(completed.slots, w->previous, sizeof completed.slots);
     uint8_t frame[FRAME_BYTES];
     size_t n = frame_encode(frame, sizeof frame, &completed);
-    WorkSet cells[TILES], wall[TILES];
+    WorkSet cells[TILES], ages[TILES], wall[TILES];
     size_t manifest = image_manifest(w, NULL);
     size_t base = ROW_DATA + 1 + n + manifest + measure_grid(&w->cells, TILE, cells) +
-                  measure_grid(&w->wall, WALL_ROW, wall);
+                  measure_grid(&w->ages, TILE, ages) + measure_grid(&w->wall, WALL_ROW, wall);
     size_t pending = base <= limit ? rigid_encode_pending(w, NULL, limit - base) : 0;
     if (!pending)
         return NULL;
@@ -223,7 +223,8 @@ uint8_t *checkpoint_encode(const World *w, size_t limit, size_t *size) {
     data[LOAD_OFFSET] = w->activity.mode;
     memcpy(data + LOAD_OFFSET + 1, w->activity.wait, TILES);
     uint8_t *out = write_grid(&w->cells, TILE, cells, data + ROW_MASKS, data + ROW_DATA);
-    out = write_grid(&w->wall, WALL_ROW, wall, data + ROW_MASKS + TILES * 8, out);
+    out = write_grid(&w->ages, TILE, ages, data + ROW_MASKS + TILES * 8, out);
+    out = write_grid(&w->wall, WALL_ROW, wall, data + ROW_MASKS + 2 * TILES * 8, out);
     *out = n;
     memcpy(out + 1, frame, n);
     if (image_manifest(w, out + 1 + n) != manifest ||
@@ -242,9 +243,9 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
     if (size <= ROW_DATA || frame_get(data, 8) != checkpoint_checksum(data + 8, size - 8))
         return NULL;
     size_t offset = ROW_DATA;
-    for (int i = 0; i < 2 * TILES; ++i)
+    for (int i = 0; i < 3 * TILES; ++i)
         offset +=
-            work_count(frame_get(data + ROW_MASKS + i * 8, 8)) * (i < TILES ? TILE : WALL_ROW);
+            work_count(frame_get(data + ROW_MASKS + i * 8, 8)) * (i < 2 * TILES ? TILE : WALL_ROW);
     if (offset >= size)
         return NULL;
     Frame frame;
@@ -253,7 +254,9 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
         (require_solver && size == base))
         return NULL;
     for (int i = 0; i < PLAYERS; ++i)
-        if (!frame_local_slot(frame.slots[i]) || frame.slots[i].op == DESPAWN)
+        if (!frame_local_slot(frame.slots[i]) || frame.slots[i].op == DESPAWN ||
+            (frame_fills(frame.slots[i].op) &&
+             frame_material(frame.slots[i].op) > material_catalog(textures)->count))
             return NULL;
     TextureId *remap = calloc(UINT16_MAX + 1, sizeof *remap);
     if (!remap)
@@ -272,13 +275,14 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
     for (int i = 0; i < PLAYERS; ++i)
         if (!player_decode(&staged->players[i], data + 16 + i * PLAYER_BYTES, PLAYER_BYTES))
             goto fail;
-    const uint8_t *wall = read_grid(&staged->cells, TILE, data + ROW_MASKS, data + ROW_DATA);
+    const uint8_t *ages = read_grid(&staged->cells, TILE, data + ROW_MASKS, data + ROW_DATA);
+    const uint8_t *wall = read_grid(&staged->ages, TILE, data + ROW_MASKS + TILES * 8, ages);
     if (data[ACTIVITY_OFFSET] > 1)
         goto fail;
     Activity area = {.limited = data[ACTIVITY_OFFSET], .mode = data[LOAD_OFFSET]};
     memcpy(area.wait, data + LOAD_OFFSET + 1, TILES);
     memcpy(area.remaining, data + ACTIVITY_OFFSET + 1, TILES);
-    if (!sim_resume_assets(staged, seed, frame.tick, area, textures))
+    if (!sim_restore_assets(staged, seed, frame.tick, area, textures))
         goto fail;
     size_t pending = rigid_decode_pending(staged, data + base, size - base, remap);
     base += pending;
@@ -289,16 +293,17 @@ World *checkpoint_decode(const uint8_t *data, size_t size, uint64_t seed, uint64
     if ((size > base && !rigid_decode(staged, data + base, size - base)) ||
         !rigid_remap_textures(staged, remap) || staged->digest != frame_get(data + 8, 8))
         goto fail;
-    read_grid(&staged->wall, WALL_ROW, data + ROW_MASKS + TILES * 8, wall);
+    read_grid(&staged->wall, WALL_ROW, data + ROW_MASKS + 2 * TILES * 8, wall);
     for (int i = 0; i < TILES; ++i) {
-        if (!frame_get(data + ROW_MASKS + (TILES + i) * 8, 8))
+        if (!frame_get(data + ROW_MASKS + (2 * TILES + i) * 8, 8))
             continue;
         for (int j = 0; j < TILE * TILE; ++j) {
             Texel texel = art_read(&staged->wall, i)[j];
             if (!texel)
                 continue;
             TextureId id = texture_id(texel);
-            if (!sim_is_solid(staged->cells[i][j]) || (id ? !remap[id] : !texture_is_paint(texel)))
+            if (!material_solid(staged->mat, staged->cells[i][j]) ||
+                (id ? !remap[id] : !texture_is_paint(texel)))
                 goto fail;
             if (id) {
                 const Texture *image = texture_get(textures, remap[id]);

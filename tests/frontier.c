@@ -83,7 +83,7 @@ static void reactions(World *w) {
                 cells[y * TILE + x] = x == 20 || x == 50 || y == 50 ? ROCK
                                       : (x + y) % 2                 ? WATER
                                                                     : BLOOD;
-        assert(sim_restore(w, ROOM_SEED, 0));
+        assert(demo_restore(w, ROOM_SEED, 0));
         w->endless = true;
         w->origin = (Origin){-(offset + 1) * TILE, -2 * TILE};
         for (int i = 0; i < 12; ++i) {
@@ -632,6 +632,12 @@ static void travel(Session *s, TestStream *link) {
     art_edit(&w->wall, t)[sim_index(col, row)] = ref;
     sim_mark(&w->redraw, t);
 
+    // The neighboring tile holds an aged gas sealed in rock. Preserve its
+    // timer through eviction without waking it for the whole trip.
+    for (int dy = 1; dy <= 3; ++dy)
+        for (int dx = -1; dx <= 1; ++dx)
+            sim_write(w, col + TILE + dx, row + dy, ROCK);
+    sim_put(w, col + TILE, row + 2, (CellUnit){SMOKE, 6});
     // Force several grid shifts without a long real-time walk. Restore the
     // painted chunk after it leaves the entire local physics grid.
     for (int dir = -1; dir <= 1; dir += 2) {
@@ -645,6 +651,8 @@ static void travel(Session *s, TestStream *link) {
     }
     assert(x_at(w, 0) == x);
     assert(sim_at(w, x - w->origin.x, 460 - w->origin.y) == ROCK);
+    CellUnit trapped = sim_unit(w, x - w->origin.x + TILE, DEPTH - w->origin.y + 2);
+    assert(trapped.material == SMOKE && trapped.age >= 6);
     // A fresh stream after eviction receives the restored edit at the same
     // signed position, including the correct tile and cell offsets.
     memset(link, 0, sizeof *link);
@@ -699,7 +707,7 @@ static void delivery(Session *s) {
         Frame frame = {.tick = i};
         assert(frontier_step(s, &frame));
         assert(w->tick == frame.tick && w->activity.wait[t] && w->activity.wait[t] != COLD);
-        assert(!w->cells[t][sim_index(x, y)] && sim_at(w, x, y) == ROCK);
+        assert(!w->cells[t][sim_index(x, y)] && sim_at(w, x, y) == BARRIER);
     }
     assert(frontier_step(s, &(Frame){.tick = LOAD_TICKS}));
     assert(!w->activity.wait[t] && w->cells[t][sim_index(x, y)] == ROCK);

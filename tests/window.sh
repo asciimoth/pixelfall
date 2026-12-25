@@ -103,11 +103,13 @@ xdotool mousemove --window "$window" 290 830 click 1 key space
 xdotool mousemove --window "$window" 828 "$((180 + room_dy))" click 1
 xdotool mousemove --window "$window" 680 580
 # Both cameras frame the sun and a ridge in different sky tiles. These
-# colors distinguish delivered art from the fallback gradient.
+# colors distinguish delivered art from the fallback gradient. Check the
+# lava and acid chambers are visible alongside the minimap in both views.
 backdrop='p{854,480}.r > 0.95 && p{854,480}.g > 0.82 && p{854,480}.b < 0.7 &&
     p{574,640}.r < 0.45 && p{574,640}.b > 0.3'
 wait_for_frame "$pid" "$window" build/room.png "
     $backdrop &&
+    p{312,92+$room_dy}.r > 0.95 && p{364,92+$room_dy}.g > 0.7 &&
     p{228,260+$room_dy}.r > 0.8 && p{588,220+$room_dy}.b > 0.65 &&
     p{636,414}.g > 0.95 && p{642,418}.r > 0.95 &&
     p{828,168+$room_dy}.b > 0.65 && p{828,168+$room_dy}.r > 0.52"
@@ -136,7 +138,7 @@ host_dy=$room_dy
 # Give the joining viewer only the local Lua modules. The sky, player robe
 # and all other images must come from the host.
 mkdir -p build/window-client
-cp "$demo"/{init,damage,hud,controls,palette,cursors,tools}.lua build/window-client/
+cp "$demo"/{init,damage,hud,controls,palette,cursors,tools,materials}.lua build/window-client/
 "$1" build/window-client >build/join.log 2>&1 &
 peer=$!
 joined=$(demo_window "$peer" client)
@@ -149,6 +151,7 @@ done
 grep -q 'Joined as player 2' build/join.log
 wait_for_frame "$peer" "$joined" build/join.png "
     $backdrop &&
+    p{256,92+$host_dy}.r > 0.95 && p{308,92+$host_dy}.g > 0.7 &&
     p{772,168+$host_dy}.b > 0.65 && p{772,168+$host_dy}.r > 0.52 &&
     p{580,414}.g > 0.95 && p{636,414}.r > 0.9 && p{642,418}.g > 0.95"
 
@@ -211,8 +214,8 @@ room_frame "$peer" "$joined" build/background-preview.png '
     p{1094+dx,202+dy}.r > 0.95 && p{1094+dx,202+dy}.b > 0.7 && p{1102+dx,210+dy}.r < 0.5'
 xdotool keyup Control_L
 
-# Select Box without a number shortcut. The next arrow stops on the last page.
-xdotool keyup Shift_L mousemove --window "$joined" 1240 820 click --repeat 2 1
+# Select Box on the second page without a number shortcut.
+xdotool keyup Shift_L mousemove --window "$joined" 1240 820 click 1
 xdotool mousemove --window "$joined" 36 830 click 1
 wait_for_frame "$peer" "$joined" build/palette.png "
     p{8,820}.r > 0.95 && p{8,820}.g > 0.7 && p{120,820}.r > 0.09 && p{120,820}.r < 0.2"
@@ -261,14 +264,20 @@ room_input "$joined" key Tab room 1100 650 click 1 room 900 600
 room_frame "$peer" "$joined" build/join-fir.png '
     p{490,820}.g > 0.8 && p{1100+dx,552+dy}.g > p{1100+dx,552+dy}.r &&
     p{1100+dx,640+dy}.r > 0.4 && p{1100+dx,640+dy}.g < 0.4 && p{1100+dx,640+dy}.b < 0.3'
-# Bomb is the last tool. One more Tab wraps to Sand.
+# Tab from Bomb opens the page of Heat, Cool and custom materials.
 xdotool key Tab
 wait_for_frame "$peer" "$joined" build/bomb-tool.png '
     p{560,820}.r > 0.95 && p{560,820}.g > 0.5 && p{560,820}.b < 0.4'
 xdotool key Tab
+wait_for_frame "$peer" "$joined" build/heat-tool.png '
+    p{8,820}.r > 0.95 && p{8,820}.g > 0.5 && p{8,820}.b < 0.4'
+xdotool key Tab
+wait_for_frame "$peer" "$joined" build/cool-tool.png '
+    p{90,820}.b > 0.95 && p{90,820}.r < 0.5'
+xdotool key 1 shift+Tab Tab
 wait_for_frame "$peer" "$joined" build/palette-keyboard.png "
     p{8,820}.r > 0.95 && p{290,820}.r > 0.09 && p{290,820}.r < 0.2"
-xdotool key shift+Tab shift+Tab shift+Tab shift+Tab shift+Tab shift+Tab shift+Tab
+xdotool key 9 Tab
 # Scroll back over the toolbar. The original page returns and Box stays active.
 xdotool mousemove --window "$joined" 600 830 click 4
 room_input "$joined" room 1120 646 click 1 room 1050 600
@@ -327,6 +336,11 @@ wait_for_frame "$peer" "$joined" build/minimap-resized.png '
 xdotool windowsize --sync "$joined" 384 688
 wait_for_frame "$peer" "$joined" build/portrait.png '
     p{190,335}.r > 0.95 && p{190,335}.b > 0.7 && p{5,665}.r > 0.95'
+# Select Liquid Propane from Sand. Leave a full column before the damage counter.
+xdotool key shift+Tab shift+Tab
+wait_for_frame "$peer" "$joined" build/portrait-material.png '
+    p{184,6}.r > 0.7 && p{296,6}.r < 0.1 && p{304,6}.r > 0.5 && p{5,665}.b > 0.95'
+xdotool key 1
 # The portrait toolbar puts Fire first on page two. Keep it selected through
 # the next resize. Check the T in STREAM stays at the normal 8-pixel scale.
 xdotool mousemove --window "$joined" 368 668 click 1 mousemove --window "$joined" 24 670 click 1 key F3
@@ -454,9 +468,10 @@ fi
 # then cut it while hovering. The map should still follow the player.
 log=build/scroll.log
 mkdir -p build/scroll
-cp "$demo"/{damage,hud,controls,palette,cursors,tools}.lua build/scroll/
+cp "$demo"/{damage,hud,controls,palette,cursors,tools,materials}.lua build/scroll/
 cat >build/scroll/init.lua <<'LUA'
 game.name = "Westward"
+require("materials")
 game.seed = 57017
 world.map_generator {{kind="fill", y=581, height=1}}
 window.margin_top = 20
@@ -527,23 +542,23 @@ xdotool windowfocus "$window"
 wait_for_frame "$pid" "$window" build/stream-ready.png '
     p{636,414}.r > 0.95 && p{636,414}.g < 0.6 && p{1138,164}.b > 0.9 &&
     p{1046,166}.r > 0.95 && p{1200,96}.g < 0.15'
-xdotool key f key 3 key F3 mousemove --window "$window" 870 190
+xdotool key f key 3 key F3 mousemove --window "$window" 550 190
 sleep 0.4
 kill -STOP "$stream_host"
 xdotool click 1 mousemove --window "$window" 450 320
 wait_for_frame "$pid" "$window" build/stream-preview.png '
-    p{870,178}.r > 0.35 && p{870,178}.r < 0.5 && p{870,178}.b > 0.5'
+    p{550,178}.r > 0.35 && p{550,178}.r < 0.5 && p{550,178}.b > 0.5'
 # Select Bomb while the host cannot answer the first mask request. The
 # neutral bounds should become a rounded player-colored outline on delivery.
-xdotool mousemove --window "$window" 800 190 key 1 key shift+Tab
+xdotool mousemove --window "$window" 660 190 key 9 Tab Tab Tab Tab Tab Tab Tab
 wait_for_frame "$pid" "$window" build/preview-pending.png '
-    p{790,180}.r > 0.58 && p{790,180}.r < 0.62 && p{790,180}.b > 0.77 &&
-    p{800,180}.g > 0.65 && p{800,180}.g < 0.69'
+    p{650,180}.r > 0.58 && p{650,180}.r < 0.62 && p{650,180}.b > 0.77 &&
+    p{660,180}.g > 0.65 && p{660,180}.g < 0.69'
 kill -CONT "$stream_host"
 wait_for_frame "$pid" "$window" build/preview-delivered.png '
-    p{790,180}.r < 0.9 && p{800,180}.r > 0.95 && p{800,180}.b > 0.7'
+    p{650,180}.r < 0.9 && p{660,180}.r > 0.95 && p{660,180}.b > 0.7'
 wait_for_frame "$pid" "$window" build/stream.png '
-    p{870,178}.r > 0.52 && p{870,178}.b > 0.65 &&
+    p{550,178}.r > 0.52 && p{550,178}.b > 0.65 &&
     p{636,414}.r > 0.95 && p{636,414}.g < 0.6 &&
     p{1100,156}.r > 0.95'
 xdotool key Escape
@@ -568,7 +583,7 @@ wait_for_frame "$pid" "$window" build/slow-map-loading.png '
 "$1" "$demo" >"$peer_log" 2>&1 &
 peer=$!
 joined=$(demo_window "$peer" client)
-xdotool windowfocus "$joined" key 1 keydown Shift_L key Tab Tab Tab Tab keyup Shift_L \
+xdotool windowfocus "$joined" key 9 Tab Tab Tab Tab \
     mousemove --window "$joined" 254 554
 wait_for_frame "$peer" "$joined" build/slow-loading.png '
     p{308,818}.g > 0.9 && p{254,554}.g < 0.25 && p{254,554}.b > 0.24 &&
@@ -845,16 +860,16 @@ wait "$pid"
 start_demo "$1" hud
 xdotool mousemove --window "$window" 810 450
 wait_for_frame "$pid" "$window" build/hud.png '
-    p{818,458}.r > 0.5 && p{1100,180}.r > 0.45'
+    p{818,458}.r > 0.5 && p{1100,146}.r > 0.45'
 xdotool key m
-wait_for_frame "$pid" "$window" build/hud-hidden.png 'p{1100,180}.r < 0.45'
+wait_for_frame "$pid" "$window" build/hud-hidden.png 'p{1100,146}.r < 0.45'
 
 # Choose a blue box, restore the map by checkbox, and drag beyond the slider.
 xdotool mousemove --window "$window" 200 252 click 1 mousemove --window "$window" 268 308 click 1 \
     mousemove --window "$window" 64 404 click 1 mousemove --window "$window" 264 184 mousedown 1 \
     mousemove --window "$window" 810 450 mouseup 1
 wait_for_frame "$pid" "$window" build/hud-box.png '
-    p{50,134}.b > 0.95 && p{50,134}.r < 0.5 && p{1100,180}.r > 0.45 &&
+    p{50,134}.b > 0.95 && p{50,134}.r < 0.5 && p{1100,146}.r > 0.45 &&
     p{776,416}.b > 0.95 && p{776,416}.r < 0.5'
 
 # Dragging off Reset cancels the click. Shift+Tab wraps to it from no focus.

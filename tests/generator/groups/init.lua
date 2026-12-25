@@ -1,3 +1,4 @@
+dofile("../../materials.lua")
 game.name = "Generator"
 local east = {x=896,y=0,columns=2,rows=2}
 local west = {x=-128,y=-64,columns=2,rows=2}

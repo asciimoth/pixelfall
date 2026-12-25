@@ -26,18 +26,18 @@ static void row_masks(World *w, World *full) {
         CELL(w, x, TILE) = ROCK;
     }
     CELL(w, 2 * TILE, TILE - 1) = CELL(w, 2 * TILE, TILE) = ROCK;
-    assert(sim_restore(w, 7, 0));
+    assert(demo_restore(w, 7, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
     assert(!w->work.tested && !w->work.changed);
 
-    sim_write(w, TILE - 1, TILE, NEW_SMOKE);
+    sim_write(w, TILE - 1, TILE, SMOKE);
     sim_write(w, TILE, TILE, OIL);
     sim_write(w, 2 * TILE - 1, TILE, AIR);
     sim_write(w, TILE, TILE - 1, BLOOD);
-    sim_write(w, 0, TILE - 2, NEW_FIRE);
+    sim_write(w, 0, TILE - 2, FIRE);
     memcpy(full->cells, w->cells, CELLS);
     memset(full->players, 0, sizeof full->players);
-    assert(sim_restore(full, w->seeds.game, w->tick));
+    assert(demo_restore(full, w->seeds.game, w->tick));
     assert(!memcmp(&w->rows, &full->rows, sizeof w->rows));
     for (int t = 2; t <= 5; ++t) {
         Frame frame = {.tick = t};
@@ -49,7 +49,7 @@ static void row_masks(World *w, World *full) {
     }
     // A uniform row still needs validation on restore.
     memset(w->cells[TILES - 1] + TILE * (TILE - 1), UINT8_MAX, TILE);
-    assert(!sim_restore(w, 7, 0));
+    assert(!demo_restore(w, 7, 0));
 }
 
 static void level_pool(World *w) {
@@ -65,7 +65,7 @@ static void level_pool(World *w) {
     for (int y = 56; y < 72; ++y)
         for (int x = 58; x < 70; ++x)
             CELL(w, x, y) = WATER;
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     for (int i = 1; i <= 120; ++i) {
         assert(sim_step(w, &(Frame){.tick = i}, false));
         assert(total(w, WATER) == 192);
@@ -102,7 +102,7 @@ static void compare_seams(World *w, uint8_t material) {
                 CELL(w, center + x, center + y) = material;
         }
     }
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     for (int t = 1; t <= 48; ++t) {
         assert(sim_step(w, &(Frame){.tick = t}, false));
         assert(total(w, material) == 3 * 11 * 16);
@@ -118,14 +118,14 @@ static void compare_seams(World *w, uint8_t material) {
 static void displace_smoke(World *w, uint8_t material) {
     memset(w->cells, 0, CELLS);
     CELL(w, 64, 63) = material;
-    CELL(w, 64, 64) = NEW_SMOKE;
+    CELL(w, 64, 64) = SMOKE;
     // Solid corners seal both diagonals beneath the gas.
     CELL(w, 63, 64) = ROCK;
     CELL(w, 65, 64) = ROCK;
     CELL(w, 64, 65) = ROCK;
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
-    assert(CELL(w, 64, 64) == material && total(w, NEW_SMOKE - 1) == 1);
+    assert(CELL(w, 64, 64) == material && total(w, SMOKE) == 1);
     assert(sim_step(w, &(Frame){.tick = 2}, false));
     assert(CELL(w, 64, 64) == material && total(w, material) == 1);
 }
@@ -141,7 +141,7 @@ static void connected_tanks(World *w, uint8_t liquid) {
                 CELL(w, x, y) = liquid;
         }
     }
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
     assert(CELL(w, 47, 0) == liquid && CELL(w, 65, 31) == AIR);
 
@@ -173,7 +173,7 @@ static void capped_tanks(World *w, int left) {
             else if (x < 64 && y >= left - 10)
                 CELL(w, x, y) = OIL;
         }
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     for (int t = 1; t <= 100; ++t) {
         assert(sim_step(w, &(Frame){.tick = t}, false));
         assert(total(w, OIL) == 160 && total(w, WATER) == 514);
@@ -212,7 +212,7 @@ static void layers(World *w, World *other) {
             else if (y >= 88)
                 CELL(w, x, y) = WATER;
         }
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     for (int t = 1; t <= 320; ++t) {
         Frame f = {.tick = t};
         if (t == 1)
@@ -235,7 +235,7 @@ static void layers(World *w, World *other) {
         if (x < 40)
             CELL(w, x, 93) = OIL;
     }
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     for (int t = 1; t <= 60; ++t) {
         assert(sim_step(w, &(Frame){.tick = t}, false));
         assert(total(w, WATER) == 144 && total(w, OIL) == 48);
@@ -248,7 +248,7 @@ static void layers(World *w, World *other) {
         for (int y = 72; y < 96; ++y)
             CELL(w, x, y) = x % 2 ? WATER : OIL;
     }
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     *other = *w;
     for (int t = 1; t <= 96; ++t) {
         Frame f = {.tick = t};
@@ -277,9 +277,9 @@ static void mixed_pool(World *w, World *plain) {
             else if (x < 64 && y >= 40)
                 c = OIL;
             CELL(w, x, y) = c;
-            CELL(plain, x, y) = sim_physics(c);
+            CELL(plain, x, y) = material_pool(demo_materials(), c);
         }
-    assert(sim_restore(w, 1, 0) && sim_restore(plain, 1, 0));
+    assert(demo_restore(w, 1, 0) && demo_restore(plain, 1, 0));
     int blood = total(w, BLOOD), water = total(w, WATER);
     for (int t = 1; t <= 80; ++t) {
         Frame f = {.tick = t};
@@ -288,7 +288,7 @@ static void mixed_pool(World *w, World *plain) {
         for (int y = 32; y <= 72; ++y)
             for (int x = 48; x <= 80; ++x) {
                 uint8_t c = CELL(w, x, y);
-                assert(sim_physics(c) == CELL(plain, x, y));
+                assert(material_pool(demo_materials(), c) == CELL(plain, x, y));
             }
     }
     assert(CELL(w, 70, 60) != AIR);
@@ -310,7 +310,7 @@ static void blood_diffusion(World *w, World *full) {
     CELL(w, 44, 63) = WATER;
     CELL(w, 45, 63) = OIL;
     CELL(w, 46, 63) = BLOOD;
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     *full = *w;
     bool moved = false, spread = false;
     int crossings = 0;
@@ -345,7 +345,7 @@ static void balanced_pool(World *w) {
             CELL(w, x, y) = (x + y) % 2 ? WATER : BLOOD;
         CELL(w, TILE, y) = ROCK;
     }
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     for (int t = 1; t <= 1200; ++t)
         assert(sim_step(w, &(Frame){.tick = t}, false));
     int quadrants[4] = {0};
@@ -363,7 +363,7 @@ static void busy_pool(World *w, World *full) {
     for (int y = 0; y < ROOM_H; ++y)
         for (int x = 0; x < ROOM_W; ++x)
             CELL(w, x, y) = x % 2 ? BLOOD : WATER;
-    assert(sim_restore(w, 17, 0));
+    assert(demo_restore(w, 17, 0));
     *full = *w;
     bool seen[TILES] = {0};
     enum { CYCLE = 8 };
@@ -395,7 +395,7 @@ static void busy_pool(World *w, World *full) {
     for (int t = CYCLE + 1; t <= CYCLE + 5; ++t) {
         Frame f = {.tick = t};
         assert(sim_step(w, &f, false) && sim_step(full, &f, true));
-        assert(w->digest == full->digest && sim_is_water(CELL(w, 64, 64)));
+        assert(w->digest == full->digest && material_buoyant(demo_materials(), CELL(w, 64, 64)));
     }
 }
 
@@ -404,13 +404,14 @@ static void busy_pool(World *w, World *full) {
 static void stain_pattern(World *w, World *other) {
     memset(w, 0, sizeof *w);
     memset(other, 0, sizeof *other);
+    w->mat = other->mat = demo_materials();
     other->tick = 70;
     for (int y = 63; y <= 67; ++y)
         for (int x = 50; x <= 78; ++x)
             CELL(w, x, y) = CELL(other, x, y) = ROCK;
     for (int x = 54; x <= 74; ++x) {
-        sim_stain(w, x, 63);
-        sim_stain(other, 128 - x, 63);
+        sim_stain(w, x, 63, BLOOD);
+        sim_stain(other, 128 - x, 63, BLOOD);
     }
     assert(art_equal(&w->wall, &other->wall));
     int speckles = 0;
@@ -428,7 +429,7 @@ static void stain_contacts(World *w) {
         CELL(w, x, 63) = BLOOD;
         CELL(w, x, 64) = ROCK;
     }
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
     for (int x = 0; x < ROOM_W; ++x) {
         assert(art_read(&w->wall, sim_tile(x, 64))[sim_index(x, 64)] == BLOOD_INK);
@@ -454,7 +455,7 @@ static void stain_contacts(World *w) {
     CELL(w, 64, 63) = ROCK;
     for (int x = 61; x <= 64; ++x)
         CELL(w, x, 64) = ROCK;
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
     assert(CELL(w, 63, 63) == BLOOD && w->stains == 2);
     assert(art_read(&w->wall, sim_tile(64, 63))[sim_index(64, 63)] == BLOOD_INK);
@@ -464,7 +465,7 @@ static void stain_contacts(World *w) {
 // All eight changed rows make contact on the same tick.
 static void simultaneous_stains(World *w) {
     memset(w->cells, ROCK, CELLS);
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     for (int y = 4; y < TILE; y += 8)
         sim_write(w, 24, y, BLOOD);
     assert(sim_step(w, &(Frame){.tick = 1}, false));
@@ -478,7 +479,7 @@ static void fixed_wood(World *w, World *other) {
     for (int y = 60; y <= 70; ++y)
         for (int x = 50; x <= 78; ++x)
             CELL(w, x, y) = y == 70 || x == 50 || x == 78 ? ROCK : y < 65 ? OIL : WATER;
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     sim_write(w, 64, 67, WOOD);
     sim_write(w, 64, 62, WOOD);
     *other = *w;
@@ -514,7 +515,7 @@ static void sinking_sheet(World *w) {
         CELL(w, 31, y) = ROCK;
         CELL(w, 96, y) = ROCK;
     }
-    assert(sim_restore(w, 1, 0));
+    assert(demo_restore(w, 1, 0));
     for (int i = 1; i <= 100; ++i) {
         assert(sim_step(w, &(Frame){.tick = i}, false));
         assert(total(w, GRAIN) == 64 && total(w, WATER) == 1024);
@@ -599,7 +600,7 @@ static void stroke_edges(World *w) {
         const int *line = strokes[i];
         int dx = line[2] - line[0], dy = line[3] - line[1], r = line[4];
         int length2 = dx * dx + dy * dy;
-        assert(sim_restore(w, 1, 0));
+        assert(demo_restore(w, 1, 0));
         Frame press = {1, {{line[0], line[1], PAINT, r, 1, 0}}};
         Frame end = {2, {{line[2], line[3], PAINT_END, r, 2, 0}}};
         assert(sim_step(w, &press, false) && sim_step(w, &end, false));
@@ -649,7 +650,7 @@ static void wooden_house(World *w, World *plain) {
         if (tick == 1)
             assert(art_read(&w->wall, tile)[index] == BRUSH_INK);
         if (tick == 2)
-            assert(CELL(w, 587, SURFACE_Y + 298) >= FIRE && !art_read(&w->wall, tile)[index]);
+            assert(CELL(w, 587, SURFACE_Y + 298) == FIRE && !art_read(&w->wall, tile)[index]);
     }
     for (int y = SURFACE_Y + 267; y < SURFACE_Y + 315; ++y)
         for (int x = 578; x < 578 + HOUSE_W; ++x) {
@@ -666,16 +667,16 @@ static void wood_front(World *w) {
     for (int seed = 0; seed < 2; ++seed) {
         memset(w->cells, AIR, CELLS);
         for (int x = 32; x < 96; ++x) {
-            CELL(w, x, 63) = NEW_FIRE;
+            CELL(w, x, 63) = FIRE;
             CELL(w, x, 64) = CELL(w, x, 65) = WOOD;
         }
-        assert(sim_restore(w, seed, 0));
+        assert(demo_restore(w, seed, 0));
         uint64_t first = 0;
         for (int t = 1; t <= 6; ++t) {
             assert(sim_step(w, &(Frame){.tick = t}, false));
             uint64_t lit = 0;
             for (int x = 32; x < 96; ++x) {
-                if (CELL(w, x, 64) >= FIRE)
+                if (CELL(w, x, 64) == FIRE)
                     lit |= UINT64_C(1) << (x - 32);
                 if (t == 1)
                     assert(CELL(w, x, 65) == WOOD);
@@ -703,19 +704,18 @@ static void wood_spread_seams(World *w, World *full) {
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
         memset(w->cells, 0, CELLS);
-        CELL(w, cases[i].fire_x, cases[i].fire_y) = NEW_FIRE;
+        CELL(w, cases[i].fire_x, cases[i].fire_y) = FIRE;
         CELL(w, cases[i].wood_x, cases[i].wood_y) = WOOD;
         CELL(w, cases[i].rock_x, cases[i].rock_y) = ROCK;
         memcpy(full->cells, w->cells, CELLS);
         memcpy(full->players, w->players, sizeof w->players);
-        assert(sim_restore(w, 10, 0) && sim_restore(full, 10, 0));
+        assert(demo_restore(w, 10, 0) && demo_restore(full, 10, 0));
         uint64_t ignition = cases[i].ignition;
         for (uint64_t tick = 1; tick <= ignition; ++tick) {
             Frame frame = {.tick = tick};
             assert(sim_step(w, &frame, false) && sim_step(full, &frame, true));
             assert(w->digest == full->digest && !memcmp(w->cells, full->cells, CELLS));
-            assert(CELL(w, cases[i].wood_x, cases[i].wood_y) ==
-                   (tick == ignition ? NEW_FIRE : WOOD));
+            assert(CELL(w, cases[i].wood_x, cases[i].wood_y) == (tick == ignition ? FIRE : WOOD));
         }
     }
 }
@@ -757,7 +757,7 @@ int main(void) {
     for (int y = 60; y <= 68; ++y)
         for (int x = 60; x <= 68; ++x)
             CELL(w, x, y) = WATER;
-    assert(sim_restore(w, 0, 0));
+    assert(demo_restore(w, 0, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
     for (int y = 61; y <= 69; ++y)
         for (int x = 60; x <= 68; ++x)
@@ -766,12 +766,12 @@ int main(void) {
     CELL(w, 63, 63) = GRAIN;
     CELL(w, 64, 63) = WATER;
     CELL(w, 639, ROOM_H - 1) = WATER;
-    CELL(w, 0, 0) = NEW_SMOKE;
-    assert(sim_restore(w, 0, 0));
+    CELL(w, 0, 0) = SMOKE;
+    assert(demo_restore(w, 0, 0));
     assert(!sim_step(w, &(Frame){.tick = 2}, false));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
     assert(CELL(w, 63, 64) == GRAIN && CELL(w, 64, 64) == WATER);
-    assert(total(w, NEW_SMOKE - 1) == 1);
+    assert(total(w, SMOKE) == 1);
     for (int i = 2; i < ROOM_H; ++i) {
         assert(sim_step(w, &(Frame){.tick = i}, false));
         assert(total(w, GRAIN) == 1 && total(w, WATER) == 2);
@@ -779,18 +779,18 @@ int main(void) {
     assert(CELL(w, 63, ROOM_H - 1) == GRAIN);
     memset(w->cells, 0, CELLS);
     CELL(w, 2, 2) = WATER;
-    CELL(w, 2, 4) = NEW_FIRE;
+    CELL(w, 2, 4) = FIRE;
     CELL(w, 62, 62) = ROCK;
     CELL(w, 62, 63) = WOOD;
-    CELL(w, 63, 63) = NEW_FIRE;
+    CELL(w, 63, 63) = FIRE;
     CELL(w, 324, 60) = EMBER;
-    assert(sim_restore(w, 8, 0));
+    assert(demo_restore(w, 8, 0));
     assert(sim_step(w, &(Frame){.tick = 1}, false));
-    assert(CELL(w, 2, 3) == NEW_SMOKE && CELL(w, 2, 4) == AIR);
+    assert(CELL(w, 2, 3) == SMOKE && CELL(w, 2, 4) == AIR);
     assert(CELL(w, 62, 63) == WOOD);
-    assert(CELL(w, 324, 59) >= FIRE); // Embers relight air even without nearby wood.
+    assert(CELL(w, 324, 59) == FIRE); // Embers relight air even without nearby wood.
     CELL(w, 0, 0) = 255;
-    assert(!sim_restore(w, 0, 0));
+    assert(!demo_restore(w, 0, 0));
 
     demo_world(w, 1);
     demo_place(w, 0);
@@ -810,8 +810,9 @@ int main(void) {
     assert(CELL(w, 320, SURFACE_Y + 132) == AIR && CELL(w, 320, SURFACE_Y + 123) == WOOD);
     int wood = total(w, WOOD);
     memcpy(other->cells, w->cells, CELLS);
+    memcpy(other->ages, w->ages, CELLS);
     memcpy(other->players, w->players, sizeof w->players);
-    assert(sim_resume_assets(other, w->seeds.game, w->tick, w->activity, w->textures));
+    assert(sim_restore_assets(other, w->seeds.game, w->tick, w->activity, w->textures));
     size_t size = rigid_checkpoint_size(w);
     uint8_t *data = malloc(size);
     assert(data && rigid_encode(w, data, size) && rigid_decode(other, data, size));

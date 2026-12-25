@@ -233,7 +233,7 @@ static void seam(World *w) {
     step(w, (Input){.radius = 1});
     assert(w->activity.wait[t] == 1);
     while (w->activity.wait[t] && w->tick <= SLOW_MAX) {
-        assert(sim_at(w, x, y - 1) == GRAIN && sim_at(w, x, y) == ROCK);
+        assert(sim_at(w, x, y - 1) == GRAIN && sim_at(w, x, y) == BARRIER);
         assert(rigid_piece(w, 0, &box) && box.y < y - 7);
         step(w, (Input){.radius = 1});
     }
@@ -286,7 +286,7 @@ static void slow(Session *s, Session *peer) {
         if (i == 1 || i == SLOW_MAX + 4) {
             const StreamView *v = stream_check(link, s, 0);
             const StreamTile *tile = &v->tiles[stream_index(x / TILE, y / TILE)];
-            assert(tile->cells[k] == (i == 1 ? ROCK : GRAIN));
+            assert(tile->cells[k] == (i == 1 ? BARRIER : GRAIN));
             assert(stream_texel(tile, k) == (i == 1 ? LOADING_INK : 0));
         }
     }

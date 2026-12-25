@@ -26,7 +26,7 @@ static bool pool(Session *s, uint8_t liquid, int width, int depth, int rows) {
             bool wall = x == LEFT - 1 || x == LEFT + width || y == SURFACE + depth;
             w->cells[sim_tile(x, y)][sim_index(x, y)] = wall ? ROCK : y >= SURFACE ? liquid : AIR;
         }
-    if (!sim_restore(w, ROOM_SEED, 0) || !rigid_open(w))
+    if (!demo_restore(w, ROOM_SEED, 0) || !rigid_open(w))
         return false;
     int boxes = 0;
     for (int row = 0; row < rows; ++row) {
@@ -87,7 +87,7 @@ int main(void) {
             frame.slots[i] =
                 (Input){(t * 3 + i * 127) % ROOM_W,
                         SURFACE_Y + 40 + (i * 41 + t / 4) % 250,
-                        (uint8_t[]){POUR_SAND, POUR_WATER, ERASE, BUILD_WOOD, IGNITE}[i],
+                        (uint16_t[]){POUR_SAND, POUR_WATER, ERASE, BUILD_WOOD, IGNITE}[i],
                         6,
                         0,
                         0};
@@ -103,7 +103,8 @@ int main(void) {
             times[i][t] = (clock() - start) * 1000.0 / CLOCKS_PER_SEC;
         }
         if (worlds[0].digest != worlds[1].digest ||
-            memcmp(worlds[0].cells, worlds[1].cells, CELLS)) {
+            memcmp(worlds[0].cells, worlds[1].cells, CELLS) ||
+            memcmp(worlds[0].ages, worlds[1].ages, CELLS)) {
             fprintf(stderr, "Diverged at tick %d\n", t + 1);
             return EXIT_FAILURE;
         }

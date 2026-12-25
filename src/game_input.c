@@ -1,4 +1,5 @@
 #include "game_input.h"
+#include "game_material.h"
 #include "game_helpers.h"
 
 #include <lauxlib.h>
@@ -10,6 +11,8 @@ enum { CONTROL_COUNT = sizeof controls / sizeof controls[0] };
 static const char *const operations[DESPAWN] = {
     [IDLE] = "idle",
     [IGNITE] = "ignite",
+    [HEAT_TOOL] = "heat",
+    [COOL_TOOL] = "cool",
     [ERASE] = "erase",
     [CUT] = "cut",
     [DIG] = "dig",
@@ -26,10 +29,6 @@ static const char *const operations[DESPAWN] = {
     [SHOOT_ARROW] = "shoot_arrow",
     [SHOOT_FIRE_ARROW] = "shoot_fire_arrow",
 };
-static const char *const fills[] = {
-    [POUR_SAND] = "sand",  [POUR_WATER] = "water", [BUILD_ROCK] = "rock",
-    [BUILD_WOOD] = "wood", [POUR_OIL] = "oil",     [POUR_BLOOD] = "blood"};
-
 // Scripts can catch validation errors and record the message. Keep the first
 // invalid field in byte order, independent of Lua's table traversal order.
 // The plain sample keeps the key and string values alive during the scan.
@@ -79,10 +78,11 @@ static int operation(lua_State *L, const char *op, int prop, const char *materia
     if (!strcmp(op, "fill")) {
         if (!material)
             return luaL_error(L, "op='fill' requires input.material");
-        for (int i = 0; i <= POUR_BLOOD; ++i)
-            if (fills[i] && !strcmp(material, fills[i]))
-                return i;
-        return luaL_error(L, "invalid fill material '%s'", material);
+        const Materials *m = game_materials(L);
+        uint8_t c = game_material_find(L, m, material);
+        if (!c)
+            return luaL_error(L, "cannot fill air");
+        return frame_fill(c);
     }
     for (int i = 0; i < DESPAWN; ++i)
         if (operations[i] && !strcmp(op, operations[i]))
@@ -185,8 +185,8 @@ void game_input_push(lua_State *L, Input in, Origin origin, bool include_hidden)
         lua_pushinteger(L, in.op);
         lua_setfield(L, -2, "prop");
         lua_pushliteral(L, "place");
-    } else if (in.op <= POUR_BLOOD && fills[in.op]) {
-        lua_pushstring(L, fills[in.op]);
+    } else if (frame_fills(in.op)) {
+        lua_pushstring(L, game_material_name(L, frame_material(in.op)));
         lua_setfield(L, -2, "material");
         lua_pushliteral(L, "fill");
     } else {

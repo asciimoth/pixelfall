@@ -1,4 +1,5 @@
 #include "game_play.h"
+#include "game_material.h"
 #include "frontier.h"
 #include "game_assets.h"
 #include "game_damage.h"
@@ -463,7 +464,7 @@ static void register_topics(lua_State *L, Game *game) {
 
 static int material(lua_State *L) {
     GamePlay *a = queue(L);
-    Command cmd = {.kind = MATERIAL, .material = game_play_material(L, 1)};
+    Command cmd = {.kind = MATERIAL, .material = game_material_id(L, 1)};
     cmd.x = game_play_integer(L, 2, INT32_MIN, INT32_MAX);
     cmd.y = game_play_integer(L, 3, INT32_MIN, INT32_MAX);
     if (!lua_isnoneornil(L, 4))
@@ -554,9 +555,9 @@ static int particle(lua_State *L) {
     World *w = game->play->damage_world;
     if (!w)
         return luaL_error(L, "expected a damage handler");
-    uint8_t material = game_play_material(L, 1);
-    if (material != GRAIN && !sim_is_liquid(material))
-        return luaL_error(L, "expected sand or liquid");
+    uint8_t material = game_material_id(L, 1);
+    if (!material_powder(w->mat, material) && !material_liquid(w->mat, material))
+        return luaL_error(L, "expected powder or liquid");
     int64_t x = (int64_t)game_play_integer(L, 2, INT32_MIN, INT32_MAX) - w->origin.x;
     int64_t y = (int64_t)game_play_integer(L, 3, INT32_MIN, INT32_MAX) - w->origin.y;
     int vx = game_play_integer(L, 4, INT8_MIN, INT8_MAX);

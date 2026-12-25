@@ -16,7 +16,7 @@ static void painted_room(void) {
     assert(session_init_room(host, ROOM_SEED, false, RESIDENT, true));
     World *w = &host->world;
     memset(w->cells, AIR, CELLS);
-    assert(sim_restore(w, ROOM_SEED, 0));
+    assert(demo_restore(w, ROOM_SEED, 0));
     w->textures = demo_textures();
     enum { FLOOR = ROOM_H - TILE };
     for (int x = 0; x < ROOM_W; ++x)
@@ -24,8 +24,8 @@ static void painted_room(void) {
             sim_write(w, x, y, ROCK);
     for (int x = 16; x < ROOM_W; x += 32)
         assert(rigid_spawn(w, (Input){x, FLOOR - 4, SPAWN_BOX(8), 8, 1, 0}));
-    sim_stain(w, 16, FLOOR - 4);
-    sim_stain(w, 63, FLOOR);
+    sim_stain(w, 16, FLOOR - 4, BLOOD);
+    sim_stain(w, 63, FLOOR, BLOOD);
     w->players[0] =
         (Player){.spawned = true, .flying = true, .x = 240 * SUBCELL, .y = (FLOOR - 50) * SUBCELL};
     session_start(host);

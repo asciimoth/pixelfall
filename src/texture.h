@@ -2,6 +2,7 @@
 #define PIXELFALL_TEXTURE_H
 
 #include "frame.h"
+#include "material.h"
 #include "work.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -45,7 +46,6 @@ enum {
     FLASH_HOLD = 2,
     FLASH_CELS = FLASH_TICKS / FLASH_HOLD
 };
-enum { BLOOD_INK = 'K', BLOOD_EDGE = 'k' };
 enum {
     STAIN_RADIUS = 3,
     STAIN_SIDE = 2 * STAIN_RADIUS + 1,
@@ -112,7 +112,7 @@ enum {
 
 // Short-lived overlay pixels travel inline with the view so the first blast
 // is visible even when an image transfer would arrive after the frame expires.
-enum { OVERLAY_INK = 1 << 8, BARE_INK = 1 << 9, BARE_ROCK_INK = BARE_INK + 1 };
+enum { OVERLAY_INK = 1 << 8, BARE_INK = 1 << 9 };
 
 // A snapshot stores either inline ink (optionally flagged) or an image ID and the
 // row-major source pixel. Neither depends on whether the image has arrived.

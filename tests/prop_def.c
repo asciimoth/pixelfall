@@ -1,4 +1,5 @@
 #include "checkpoint.h"
+#include "demo.h"
 #include "rigid.h"
 
 #include <assert.h>
@@ -8,7 +9,7 @@
 
 static World *empty(void) {
     World *w = calloc(1, sizeof *w);
-    assert(w && sim_restore(w, 42, 0));
+    assert(w && demo_restore(w, 42, 0));
     return w;
 }
 
@@ -52,7 +53,7 @@ static Texel ink(const World *w, int x, int y) {
 }
 
 static void templates(void) {
-    PropDef d = {.width = 128, .height = 16};
+    PropDef d = {.materials = demo_materials(), .width = 128, .height = 16};
     assert(rigid_valid_prop(&d));
     ++d.height;
     assert(!rigid_valid_prop(&d));
@@ -71,13 +72,15 @@ static void templates(void) {
 
     Texture *mask = texture_image(2, 2, (uint8_t[]){'J', 0, 0, 0}, 4);
     assert(mask);
-    d = (PropDef){.width = 6, .height = 8, .mask = mask, .rooted = true};
+    d = (PropDef){
+        .materials = demo_materials(), .width = 6, .height = 8, .mask = mask, .rooted = true};
     assert(!rigid_valid_prop(&d));
     d.rooted = false;
     assert(rigid_valid_prop(&d));
     World *w = empty();
     TextureCatalog *catalog = texture_create();
     assert(catalog);
+    material_install(catalog, demo_materials());
     w->textures = catalog;
     Input in = {100, 20, PLACEMENT_FIRST, 1, 0, 0};
     assert(rigid_spawn(w, in) && !w->rigid);
@@ -100,7 +103,8 @@ static void detached(void) {
     Texture *image = texture_image(2, 1, (uint8_t[]){0, 'J'}, 2);
     Texture *mask = texture_image(2, 1, (uint8_t[]){'w', 'w'}, 2);
     assert(image && mask);
-    PropDef d = {.width = 6,
+    PropDef d = {.materials = demo_materials(),
+                 .width = 6,
                  .height = 7,
                  .image = image,
                  .mask = mask,
@@ -117,7 +121,7 @@ static void detached(void) {
     assert(rigid_install(w, ready, b));
     rigid_finish_install(w);
     assert(piece(w, 0).anchored && piece(w, 0).background && piece(w, 0).pixels == 42);
-    assert(ink(w, 70, 62) == BARE_INK && ink(w, 71, 62) == 'J');
+    assert(ink(w, 70, 62) == BARE_INK + WOOD && ink(w, 71, 62) == 'J');
     assert(rigid_paint(w, 70, 62, 'P'));
     assert(ink(w, 70, 62) == 'P' && ink(w, 71, 62) == 'J');
     step(w);
@@ -133,7 +137,7 @@ static void rock_surfaces(void) {
     assert(rigid_spawn_prop(w, &rock, 100, 50, 1));
     assert(rigid_paint(w, 100, 50, 'C'));
     assert(ink(w, 100, 50) == 'C');
-    rigid_stain(w, 100, 50);
+    rigid_stain(w, 100, 50, BLOOD);
     assert(ink(w, 100, 50) == BLOOD_INK);
 
     // A transparent pixel must retain its material even when the skin is
@@ -143,11 +147,11 @@ static void rock_surfaces(void) {
     assert(rock.image && rigid_spawn_prop(w, &rock, 120, 50, 2));
     texture_release(rock.image);
     sim_write(w, 116, 50, WATER);
-    assert(ink(w, 116, 50) == BARE_ROCK_INK && ink(w, 120, 50) == 'J');
+    assert(ink(w, 116, 50) == (BARE_INK + ROCK) && ink(w, 120, 50) == 'J');
     assert(rigid_paint(w, 116, 50, 'P') && ink(w, 116, 50) == 'P');
     step(w);
     World *peer = restore(w);
-    assert(ink(peer, 116, 50) == 'P' && ink(peer, 117, 50) == BARE_ROCK_INK);
+    assert(ink(peer, 116, 50) == 'P' && ink(peer, 117, 50) == (BARE_INK + ROCK));
     assert(ink(peer, 100, 50) == BLOOD_INK);
     close_world(peer);
     close_world(w);
@@ -160,8 +164,13 @@ static void split_and_sleep(void) {
     rigid_bind_events(w, events);
     Texture *image = texture_image(2, 1, (uint8_t[]){'J', 'P'}, 2);
     assert(image);
-    PropDef d = {
-        .width = 11, .height = 6, .rooted = true, .image = image, .liquid = OIL, .volume = 300};
+    PropDef d = {.materials = demo_materials(),
+                 .width = 11,
+                 .height = 6,
+                 .rooted = true,
+                 .image = image,
+                 .liquid = OIL,
+                 .volume = 300};
     const uint64_t id = UINT64_MAX - 7;
     assert(rigid_spawn_prop(w, &d, 100, 50, id));
     texture_release(image);
@@ -227,7 +236,11 @@ static void long_props(void) {
 static void masked_fill(void) {
     uint8_t pixels[16 * 17] = {0};
     memset(pixels, 'J', 257);
-    PropDef d = {.width = 16, .height = 17, .fill = UINT8_MAX, .liquid = WATER};
+    PropDef d = {.materials = demo_materials(),
+                 .width = 16,
+                 .height = 17,
+                 .fill = UINT8_MAX,
+                 .liquid = WATER};
     for (int extra = 0; extra <= 1; ++extra) {
         Texture *mask = texture_image(16, 17, pixels, sizeof pixels);
         assert(mask);
@@ -249,13 +262,22 @@ static void masked_fill(void) {
 }
 
 static void components(void) {
-    PropDef d = {.width = 16, .height = 17, .fill = UINT8_MAX, .random_liquid = true};
+    PropDef d = {.materials = demo_materials(),
+                 .width = 16,
+                 .height = 17,
+                 .fill = UINT8_MAX,
+                 .random_liquid = true};
     assert(!rigid_valid_prop(&d)); // Reservoir would overflow a checkpoint field.
     d.fill = 2;
     assert(rigid_valid_prop(&d));
     d.volume = 1;
     assert(!rigid_valid_prop(&d));
-    d = (PropDef){.width = 7, .height = 7, .material = ROCK, .circle = true, .spin = true};
+    d = (PropDef){.materials = demo_materials(),
+                  .width = 7,
+                  .height = 7,
+                  .material = ROCK,
+                  .circle = true,
+                  .spin = true};
     assert(rigid_valid_prop(&d));
     ++d.height;
     assert(!rigid_valid_prop(&d));
@@ -270,6 +292,7 @@ static void components(void) {
     World *w = empty();
     TextureCatalog *c = texture_create();
     assert(c);
+    material_install(c, demo_materials());
     w->textures = c;
     PropDef second = {.width = 3, .height = 5, .resistant = true, .allow_background = true};
     assert(prop_bind(c, PLACEMENT_FIRST, &d));
@@ -297,7 +320,8 @@ static void components(void) {
 
 static void seeded_fill(void) {
     World *w = empty();
-    PropDef d = {.width = 5, .height = 6, .fill = 7, .random_liquid = true};
+    PropDef d = {
+        .materials = demo_materials(), .width = 5, .height = 6, .fill = 7, .random_liquid = true};
     for (int i = 0; i <= OIL - WATER; ++i) {
         PropRect b;
         struct Piece *p = rigid_make_prop(&d, 50 + 10 * i, 100, i, &b);
@@ -310,7 +334,7 @@ static void seeded_fill(void) {
 
 static void short_fuse(void) {
     World *w = empty();
-    PropDef d = {.width = 4, .height = 3, .fuse = 2};
+    PropDef d = {.materials = demo_materials(), .width = 4, .height = 3, .fuse = 2};
     RigidEvents *events = calloc(1, sizeof *events);
     assert(events);
     rigid_bind_events(w, events);

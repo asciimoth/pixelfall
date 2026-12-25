@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "game.h"
+#include "game_material.h"
 #include "game_assets.h"
 #include "game_play.h"
 #include "game_local.h"
@@ -482,6 +483,7 @@ static int run_init(lua_State *L) {
     game_play_register(L, game);
     lua_newtable(L);
     game_play_world(L, game);
+    game_material_register(L, game);
     game_map_register(L, game);
     lua_newtable(L);
     lua_pushvalue(L, 1);

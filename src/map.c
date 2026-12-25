@@ -267,7 +267,7 @@ static void install(World *w, int t, const MapChunk *chunk) {
 static bool imported(const World *w, int x, int y) {
     WorkSet row = w->work.written[y * COLS + x / TILE];
     return ((row >> (x % TILE)) & 1) &&
-           sim_blocks_player(w->cells[sim_tile(x, y)][sim_index(x, y)]);
+           material_blocks(w->mat, w->cells[sim_tile(x, y)][sim_index(x, y)]);
 }
 
 static bool fits(const World *w, int left, int top, bool allow_imported) {
@@ -275,7 +275,7 @@ static bool fits(const World *w, int left, int top, bool allow_imported) {
         return false;
     for (int y = top; y < top + PLAYER_H; ++y)
         for (int x = left; x < left + PLAYER_W; ++x)
-            if (sim_blocks_player(sim_at(w, x, y)) && !(allow_imported && imported(w, x, y)))
+            if (material_blocks(w->mat, sim_at(w, x, y)) && !(allow_imported && imported(w, x, y)))
                 return false;
     return true;
 }
@@ -311,7 +311,7 @@ static void rescue(World *w, Player *p) {
         for (int x = left; x < right; ++x) {
             if (imported(w, x, y))
                 trapped = true;
-            else if (sim_blocks_player(sim_at(w, x, y)))
+            else if (material_blocks(w->mat, sim_at(w, x, y)))
                 live = true;
         }
     if (!trapped)

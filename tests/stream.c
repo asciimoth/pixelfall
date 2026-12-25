@@ -103,7 +103,7 @@ static void full_cache(StreamSender *base, StreamView *client, uint8_t *data) {
         v->players[i] = (Player){.x = 1600 * SUBCELL, .y = 576 * SUBCELL, .spawned = true};
         v->frame.slots[i] = (Input){.radius = 1, .controls = HIDE_CURSOR};
     }
-    memset(v->cells, NEW_SMOKE, sizeof v->cells);
+    memset(v->cells, SMOKE, sizeof v->cells);
     memset(&v->overlay, 1, offsetof(RigidOverlay, texel));
     art_reset(&v->overlay.texel);
     for (int t = 0; t < TILES; ++t)
@@ -173,7 +173,7 @@ static void full_cache(StreamSender *base, StreamView *client, uint8_t *data) {
     for (int y = r.top; y < r.bottom; ++y)
         for (int x = r.left; x < r.right; ++x) {
             const StreamTile *tile = &client->tiles[stream_index(x, y)];
-            assert(tile->cells[0] == NEW_SMOKE && stream_texel(tile, 0) == 0x01010101);
+            assert(tile->cells[0] == SMOKE && stream_texel(tile, 0) == 0x01010101);
         }
     assert(stream_read(client, slot, (StreamLimits){0}, data, n));
     assert(client->state.players[0].spawned && !client->state.frame.slots[0].radius);
@@ -254,11 +254,11 @@ static void art_rows(StreamSender *base, StreamView *client, uint8_t *data) {
     assert(!texture_resolve(NULL, BARE_INK));
 
     ++v->frame.tick;
-    art_edit(grid, 0)[LAST] = BARE_ROCK_INK;
+    art_edit(grid, 0)[LAST] = (BARE_INK + ROCK);
     n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
     assert(n && stream_read(client, 0, limits, data, n));
-    assert(stream_texel(&client->tiles[0], LAST) == BARE_ROCK_INK);
-    assert(!texture_resolve(NULL, BARE_ROCK_INK));
+    assert(stream_texel(&client->tiles[0], LAST) == (BARE_INK + ROCK));
+    assert(!texture_resolve(NULL, (BARE_INK + ROCK)));
 
     ++v->frame.tick;
     art_edit(grid, 0)[LAST] = UINT32_MAX;
@@ -324,8 +324,8 @@ static void travel(StreamSender *base, StreamView *client, uint8_t *data) {
     int edge = 12, row = 8;
     int t = row * COLS + edge;
     v->cells[t][0] = ROCK;
-    v->cells[t][TILE * 7] = NEW_SMOKE;
-    v->cells[t][TILE * TILE - 1] = NEW_FIRE;
+    v->cells[t][TILE * 7] = SMOKE;
+    v->cells[t][TILE * TILE - 1] = FIRE;
     v->cells[t + 1][1] = WATER;
     // Only one of the two tiles sharing an image is live. Removing its
     // reference must retain demand until the sleeping tile refreshes too.
@@ -355,14 +355,14 @@ static void travel(StreamSender *base, StreamView *client, uint8_t *data) {
     n = stream_write(copy, v, 1, 0, 0, other, STREAM_BYTES);
     v->cells[t][0] = WOOD;
     v->cells[t][TILE * 7] = WATER;
-    v->cells[t][TILE * TILE - 1] = NEW_SMOKE;
+    v->cells[t][TILE * TILE - 1] = SMOKE;
     art_edit(&v->overlay.texel, t)[0] = BRUSH_INK;
-    v->cells[TILES - 1][0] = NEW_FIRE;
+    v->cells[TILES - 1][0] = FIRE;
     v->frame.slots[0].op = ERASE;
     assert(n == stream_write(base, v, 1, 0, 0, data, STREAM_BYTES));
     assert(!memcmp(data, other, n));
     assert(stream_read(client, 1, limits, data, n));
-    assert(sleeping->cells[0] == ROCK && sleeping->cells[TILE * 7] == NEW_SMOKE);
+    assert(sleeping->cells[0] == ROCK && sleeping->cells[TILE * 7] == SMOKE);
     assert(!texture_marked(&base->live.textures, SHARED) && !base->live.references[SHARED]);
     assert(texture_marked(&base->prefetch.textures, SHARED) &&
            base->prefetch.references[SHARED] == 1);
@@ -540,7 +540,7 @@ static void prediction(StreamView *client) {
     Prediction inputs = {.sent = s->sample + 2};
     for (int i = 0; i < STREAM_LEAD; ++i)
         inputs.inputs[i] = (Input){5, 5, TOGGLE_FLIGHT, 1, 1, WALK_RIGHT};
-    StreamPreview preview = stream_predict(client, 1, &inputs);
+    StreamPreview preview = stream_predict(demo_materials(), client, 1, &inputs);
     assert(preview.player.flying && preview.player.x == p->x + 28 && !p->flying);
     assert(preview.count == 2 && preview.inputs[1].op == IDLE);
     assert(frame_valid_slot(preview.inputs[1]) && !preview.inputs[1].action);
@@ -548,7 +548,7 @@ static void prediction(StreamView *client) {
     Prediction placement = inputs;
     placement.inputs[0] = placement.inputs[1] =
         (Input){5, 5, SPAWN_BOX(1), 1, 1, WALK_RIGHT | BACKGROUND_PROP};
-    preview = stream_predict(client, 1, &placement);
+    preview = stream_predict(demo_materials(), client, 1, &placement);
     assert(preview.inputs[0].action && preview.inputs[0].op == SPAWN_BOX(1));
     assert(frame_valid_slot(preview.inputs[1]) && preview.inputs[1].op == IDLE &&
            preview.inputs[1].controls == WALK_RIGHT);
@@ -558,7 +558,7 @@ static void prediction(StreamView *client) {
     // Lua can aim beyond the loaded grid. Keep exact world targets across a rebase.
     inputs.inputs[1].x = INT32_MIN;
     inputs.inputs[1].y = INT32_MAX;
-    preview = stream_predict(client, 1, &inputs);
+    preview = stream_predict(demo_materials(), client, 1, &inputs);
     assert(preview.inputs[0].x == -TILE && preview.inputs[0].y == -2 * TILE);
     assert(preview.inputs[1].x == INT32_MIN && preview.inputs[1].y == INT32_MAX);
     assert(inputs.inputs[1].op == TOGGLE_FLIGHT && preview.inputs[1].op == IDLE);
@@ -567,41 +567,41 @@ static void prediction(StreamView *client) {
     // A quarter-second stall holds the short preview. Rebase on confirmation
     // without toggling twice, then fall back if the history is overwritten.
     inputs.sent = s->sample + HZ / 4;
-    preview = stream_predict(client, 1, &inputs);
+    preview = stream_predict(demo_materials(), client, 1, &inputs);
     assert(preview.count == STREAM_LEAD && preview.unconfirmed == HZ / 4);
     assert(preview.player.flying &&
            preview.player.x == p->x + 28 + (STREAM_LEAD - 2) * PLAYER_SPEED);
     inputs.sent = s->sample + STREAM_HISTORY + 1;
-    assert(!stream_predict(client, 1, &inputs).player.flying);
+    assert(!stream_predict(demo_materials(), client, 1, &inputs).player.flying);
     p->flying = true;
     ++s->sample;
     s->accepted = 1;
     inputs.sent = s->sample + 1;
-    assert(stream_predict(client, 1, &inputs).player.flying);
+    assert(stream_predict(demo_materials(), client, 1, &inputs).player.flying);
 
     // The next column is in another tile. A prop blocks flight even while
     // burning. An airborne grain at the same position doesn't.
     StreamTile *tile = &client->tiles[stream_index(1, 1)];
-    tile->cells[0] = NEW_FIRE;
+    tile->cells[0] = FIRE;
     tile->foreground[0] = 1;
-    assert(stream_collision(client, TILE, TILE) == GRAIN);
-    assert(stream_collision(client, 2 * TILE, TILE) == ROCK);
-    assert(stream_predict(client, 1, &inputs).player.x == p->x);
+    assert(stream_collision(client, TILE, TILE) == PROP_STEP);
+    assert(stream_collision(client, 2 * TILE, TILE) == BARRIER);
+    assert(stream_predict(demo_materials(), client, 1, &inputs).player.x == p->x);
     tile->foreground[0] = 0;
     tile->cells[0] = GRAIN;
     tile->airborne[0] = 1;
     assert(stream_collision(client, TILE, TILE) == AIR);
-    assert(stream_predict(client, 1, &inputs).player.x > p->x);
+    assert(stream_predict(demo_materials(), client, 1, &inputs).player.x > p->x);
     tile->airborne[0] = 0;
-    assert(stream_predict(client, 1, &inputs).player.x == p->x);
+    assert(stream_predict(demo_materials(), client, 1, &inputs).player.x == p->x);
 
     p->flying = false;
     client->tiles[stream_index(0, 1)].cells[PLAYER_H * TILE + TILE - 1] = ROCK;
     inputs.inputs[1] = (Input){.op = JUMP, .action = 2};
-    assert(stream_predict(client, 1, &inputs).player.y < p->y);
+    assert(stream_predict(demo_materials(), client, 1, &inputs).player.y < p->y);
     inputs.inputs[1] = inputs.inputs[2] = (Input){.op = KICK, .action = 2, .controls = WALK_LEFT};
     ++inputs.sent;
-    preview = stream_predict(client, 1, &inputs);
+    preview = stream_predict(demo_materials(), client, 1, &inputs);
     assert(preview.kick.facing_left && preview.kick.ticks_left == KICK_POSE_TICKS - 1);
     assert(!s->kicks[1].ticks_left);
 
@@ -614,7 +614,7 @@ static void prediction(StreamView *client) {
     for (int i = 0; i < STREAM_LEAD; ++i)
         inputs.inputs[(s->sample + i + 1) % STREAM_HISTORY] =
             (Input){.radius = 1, .controls = WALK_RIGHT};
-    preview = stream_predict(client, 1, &inputs);
+    preview = stream_predict(demo_materials(), client, 1, &inputs);
     assert(preview.player.x > other->x + PLAYER_W * SUBCELL && preview.player.vx > 0);
     assert(other->x == 39 * SUBCELL + 5 && other->vx == 60);
 }
@@ -628,13 +628,13 @@ static void predict_custom(StreamView *client) {
                    [2] = {.radius = 1, .op = CUSTOM, .action = 1, .controls = WALK_RIGHT},
                    [3] = {.radius = 1, .controls = WALK_RIGHT}},
     };
-    StreamPreview preview = stream_predict(client, 0, &pending);
+    StreamPreview preview = stream_predict(demo_materials(), client, 0, &pending);
     assert(!preview.player.spawned && preview.unconfirmed == 3 && !preview.count);
 
     Player *p = &s->players[0];
     *p = (Player){
         .x = 30 * SUBCELL, .y = 24 * SUBCELL, .vx = PLAYER_SPEED, .spawned = true, .flying = true};
-    preview = stream_predict(client, 0, &pending);
+    preview = stream_predict(demo_materials(), client, 0, &pending);
     assert(preview.unconfirmed == 3 && preview.count == 1);
     assert(preview.player.x == p->x + PLAYER_SPEED);
 
@@ -642,7 +642,7 @@ static void predict_custom(StreamView *client) {
     s->accepted = 1;
     s->sample = 1;
     p->x = 50 * SUBCELL;
-    preview = stream_predict(client, 0, &pending);
+    preview = stream_predict(demo_materials(), client, 0, &pending);
     assert(preview.unconfirmed == 2 && preview.count == 2 && preview.inputs[0].op == IDLE);
     assert(preview.player.x == p->x + 2 * PLAYER_SPEED);
 }

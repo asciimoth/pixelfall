@@ -42,6 +42,17 @@ return function(layout, props)
     {kind="lua", x=-1536, y=320, width=640, height=320, generate=ruin},
   }
   make_room(layout, layers)
+
+  -- Keep the samples above the sand hopper, clear of the minimap and flight path.
+  for i, material in ipairs(require("materials")) do
+    local x, y = 26 + ((i - 1) % 7) * 26, surface + (i > 7 and -30 or 6)
+    local function fill(name, dx, dy, width, height)
+      layers[#layers+1] = {kind="fill", material=name, x=x+dx, y=y+dy, width=width, height=height}
+    end
+    fill("rock", 0, 0, 24, 28)
+    fill("air", 2, 2, 20, 24)
+    fill(material.name, 2, 14, 20, 12)
+  end
   spawn(props.boat[8], 1040, surface + 300)
   spawn(props.fir[7], 1190, surface + 210)
   spawn(props.background.barrel[8], 1828, surface + 275)

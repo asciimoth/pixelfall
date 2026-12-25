@@ -1,3 +1,4 @@
+dofile("../materials.lua")
 game.name = "Gameplay tests"
 
 local lobby, player, input = net.lobby, world.player, world.input
@@ -13,7 +14,7 @@ assert(not pcall(function() game.state = "early" end))
 assert(not pcall(world.cells, 0, 0, 1, 1))
 assert(not pcall(world.count_material, "air", 0, 0, 1, 1))
 for byte = 0, 8 do assert(world.material_byte(world.material_name(byte)) == byte) end
-assert(world.material_byte("smoke") == 38 and world.material_byte("fire") == 98)
+assert(world.material_byte("smoke") == 9 and world.material_byte("fire") == 10)
 assert(not pcall(world.material_byte, "water\0") and not pcall(world.material_byte, "fog"))
 
 local events = {}
@@ -226,8 +227,8 @@ function game.on_role(role)
         assert(not pcall(world.spawn, block, 0, 0, "missing"))
         assert(not pcall(world.destroy, "0"))
         assert(not pcall(world.destroy, "18446744073709551616"))
-        assert(world.material_name(9) == "smoke" and world.material_name(38) == "smoke")
-        assert(world.material_name(39) == "fire" and world.material_name(98) == "fire")
+        assert(world.material_name(9) == "smoke" and not pcall(world.material_name, 11))
+        assert(world.material_name(10) == "fire")
         assert(not pcall(world.material_name, 99))
         for _, filter in ipairs{false, 1, {}, {group=0}, {group=256}, {group=1.5},
                                 {group="1"}, {group=1, extra=true}, setmetatable({group=1}, {})} do

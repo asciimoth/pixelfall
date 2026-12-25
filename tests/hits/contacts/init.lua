@@ -1,3 +1,4 @@
+dofile("../../materials.lua")
 game.name = "Contact sources"
 
 local box = asset.prop {width=6, height=6}

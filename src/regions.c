@@ -19,7 +19,7 @@ typedef struct Page {
     uint64_t seed, frozen_digest;
     uint64_t until;
     bool room, wanted;
-    uint8_t incoming[STATION_W];
+    CellUnit incoming[STATION_W];
     WorkSet drained[PAGE_COLS];
 } Page;
 
@@ -174,24 +174,25 @@ static Page *allocate(Regions *r, Position tile, uint64_t seed, bool room) {
         return NULL;
     if (!room) {
         w->textures = r->textures;
+        w->mat = material_catalog(r->textures);
         // A catch basin below a drain.
         art_reset(&w->wall);
         w->hash_state = true;
         for (int y = 0; y < STATION_H; ++y)
-            sim_write(w, STATION_W, y, ROCK);
+            sim_write(w, STATION_W, y, w->mat->solid);
         w->seeds = seed_systems(seed_xy(seed, key.x, key.y));
         for (int x = 0; x < STATION_W; ++x)
-            sim_write(w, x, 48, ROCK);
+            sim_write(w, x, 48, w->mat->solid);
         sim_commit(w, true);
         return p;
     }
     if (!sim_init_station(w, seed_xy(seed, key.x, key.y), r->textures))
         return NULL;
     for (int x = 0; x < STATION_W; ++x)
-        sim_write(w, x, WALKWAY, ROCK);
+        sim_write(w, x, WALKWAY, w->mat->solid);
     for (int x = 260; x < 380; ++x)
         for (int y = 46; y < 67; ++y)
-            sim_write(w, x, y, WATER);
+            sim_write(w, x, y, w->mat->liquid);
     if (!rigid_open(w) || !rigid_add(w, 268, 12, 104, 10, 1, 0))
         return NULL;
     return p;
@@ -273,9 +274,10 @@ bool regions_open(Session *s, Route route) {
     art_reset(&s->world.wall);
     s->world.seeds = seeds;
     s->world.textures = r->textures;
+    s->world.mat = material_catalog(r->textures);
     s->world.hash_state = true;
     for (int x = 0; x < -2 * BRIDGE_LEFT; ++x)
-        sim_write(&s->world, x, WALKWAY, ROCK);
+        sim_write(&s->world, x, WALKWAY, s->world.mat->solid);
     commit(s);
     session_start(s);
     return true;
@@ -294,7 +296,7 @@ bool regions_demo(Session *s) {
     uint64_t tick = s->world.tick + 1;
     int phase = s->world.tick % ROUTE_TICKS + 1;
     for (int i = 0; i < PLAYERS; ++i) {
-        Input in = {60 + (tick * 3 + 97 * i) % 520, 155, POUR_WATER, 3, 0, 0};
+        Input in = {60 + (tick * 3 + 97 * i) % 520, 155, frame_fill(s->world.mat->liquid), 3, 0, 0};
         in.controls = (((phase - 1) / 84 + i) % 2) ? WALK_LEFT : WALK_RIGHT;
         if (phase == 12 || phase == 96 || phase == 180)
             in = (Input){320, 28, CUT, 4, s->controls[i].accepted + 1, in.controls};
@@ -303,9 +305,9 @@ bool regions_demo(Session *s) {
         if (s->regions->route == TRAVEL && phase == 200)
             in = (Input){184, 376, ERASE, 10, 0, in.controls};
         if (s->regions->route == TRAVEL && phase == 225)
-            in = (Input){184, 376, BUILD_ROCK, 12, 0, in.controls};
+            in = (Input){184, 376, frame_fill(s->world.mat->solid), 12, 0, in.controls};
         if (s->regions->route == TRAVEL && phase == 418)
-            in = (Input){400, 28, BUILD_ROCK, 3, 0, in.controls};
+            in = (Input){400, 28, frame_fill(s->world.mat->solid), 3, 0, in.controls};
         if (phase == 420 || phase % 180 == 120)
             in = (Input){591, 300, IGNITE, 4, 0, in.controls};
         if (s->regions->route == TRAVEL && phase >= APPROACH) {
@@ -316,7 +318,7 @@ bool regions_demo(Session *s) {
                 in = (Input){320,        12, PLACEMENT_FIRST + 12, 13, s->controls[i].accepted + 1,
                              in.controls};
             else if (i == 1 && phase < APPROACH + 32)
-                in = (Input){320, 58, POUR_WATER, 4, 0, in.controls};
+                in = (Input){320, 58, frame_fill(s->world.mat->liquid), 4, 0, in.controls};
         }
         if (!session_input(s, i, in))
             return false;
@@ -414,7 +416,7 @@ static bool drains(Session *s, uint64_t tick) {
         Position below = {p->origin.x, p->origin.y + PAGE_ROWS};
         for (int x = 0; x < STATION_W; ++x) {
             uint8_t c = sim_at(w, x, STATION_H - 1);
-            if (!sim_is_liquid(c))
+            if (!material_liquid(w->mat, c))
                 continue;
             Page *q = find(r, below);
             if (!q)
@@ -424,9 +426,9 @@ static bool drains(Session *s, uint64_t tick) {
             q->until = tick + GRACE;
             if (sim_at(q->world, x, 0) != AIR)
                 continue;
+            q->incoming[x] = sim_unit(w, x, STATION_H - 1);
             sim_write(w, x, STATION_H - 1, AIR);
             work_add(&p->drained[x / TILE], x % TILE);
-            q->incoming[x] = c;
         }
     }
     return true;
@@ -496,12 +498,12 @@ bool regions_step(Session *s, const Frame *frame, bool full_scan) {
             return false;
         if (!p->room) {
             for (int x = 0; x < STATION_W; ++x) {
-                if (!p->incoming[x])
+                if (!p->incoming[x].material)
                     continue;
                 if (sim_at(w, x, 0) != AIR)
                     return false;
-                sim_write(w, x, 0, p->incoming[x]);
-                p->incoming[x] = 0;
+                sim_put(w, x, 0, p->incoming[x]);
+                p->incoming[x] = (CellUnit){0};
                 ++r->stats.crossings;
             }
             sim_commit(w, full_scan);
@@ -582,7 +584,7 @@ void regions_draw(const Session *s, Snapshot *v, int slot) {
         for (int x = 0; x < STATION_W; ++x) {
             int global = camera.x * TILE + x;
             if (global >= -STATION_W && global < STATION_W)
-                v->cells[sim_tile(x, y)][sim_index(x, y)] = ROCK;
+                v->cells[sim_tile(x, y)][sim_index(x, y)] = BARRIER;
         }
     }
     // Only rasterize visible pages. Picking is disabled in these read-only

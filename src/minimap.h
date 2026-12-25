@@ -21,7 +21,7 @@ typedef struct {
 bool minimap_update(Minimap *map, const Snapshot *full, const StreamView *local, Camera camera,
                     Viewport size);
 // Rebuild the XRGB8888 terrain canvas only when needed. True if it needs uploading.
-bool minimap_render(Minimap *map);
+bool minimap_render(Minimap *map, const Materials *m);
 void minimap_close(Minimap *map);
 
 #endif

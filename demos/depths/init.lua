@@ -1,3 +1,13 @@
+world.define_materials {
+  prop="wood",
+  materials={
+    {name="rock", type="solid", color=0x495573},
+    {name="wood", type="solid", color=0xbb663e, float=true},
+    {name="sand", type="powder", color=0xffbb4d},
+    {name="water", type="liquid", color=0x118adc, alpha=175, quench=true},
+  },
+}
+
 game.name = "Depths"
 game.seed = 713
 window.margin_top, window.margin_bottom = 22, 20

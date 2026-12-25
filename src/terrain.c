@@ -251,9 +251,9 @@ static void reservoir(const Plot *p, uint64_t seed, TerrainBounds bounds) {
         for (int j = max(start, p->clip.top); j < min(end, p->clip.bottom); ++j) {
             int k = j * TILE + i;
             int y = j - level;
-            c->cells[k] = y >= floor  ? ROCK
+            c->cells[k] = y >= floor  ? p->terrain->lining
                           : y < 0     ? AIR
-                          : y >= sand ? GRAIN
+                          : y >= sand ? p->terrain->sediment
                                       : p->terrain->material;
             c->wall[k] = y >= floor ? p->terrain->ink : 0;
         }
@@ -302,7 +302,7 @@ static bool supported(const PropDef *prop, const uint8_t *floor) {
     if (!prop->mask)
         return true;
     for (int x = 0; x < prop->width; ++x)
-        if (sim_is_solid(floor[x]) &&
+        if (material_solid(prop->materials, floor[x]) &&
             texture_sample(prop->mask, x, prop->height - 1, prop->width, prop->height))
             return true;
     return false;
@@ -334,7 +334,7 @@ bool terrain_scatter(MapChunk *chunk, TerrainBounds bounds, const PropDef *prop,
         int x = left + prop->width / 2;
         for (int y = r.top + h; y < r.bottom; ++y) {
             int k = y * TILE + x;
-            if (!sim_is_solid(chunk->cells[k]) || chunk->cells[k - TILE] != AIR)
+            if (!material_solid(prop->materials, chunk->cells[k]) || chunk->cells[k - TILE] != AIR)
                 continue;
             if (!vacant(chunk, left, y, prop->width, h) ||
                 !supported(prop, chunk->cells + y * TILE + left))

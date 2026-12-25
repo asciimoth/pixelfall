@@ -1,3 +1,4 @@
+dofile("../materials.lua")
 game.name = "Helper tests"
 
 local function rejects(fn, ...)

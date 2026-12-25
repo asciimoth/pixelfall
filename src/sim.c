@@ -11,51 +11,23 @@ enum {
     FLOW_RATE = 5,
     PRESSURE_RATE = 12,
     BLAST_RADIUS = 4,
-    WOOD_IGNITION_ODDS = 24,
     FIRE_RISE_ODDS = 6,
     FIRE_LINGER_TICKS = 30,
     MIX_INTERVAL = 2
 };
 
-static const uint8_t paint[] = {
-    [POUR_SAND] = GRAIN, [POUR_WATER] = WATER, [BUILD_ROCK] = ROCK,
-    [BUILD_WOOD] = WOOD, [IGNITE] = NEW_FIRE,  [POUR_OIL] = OIL,
-    [ERASE] = AIR,       [CUT] = AIR,          [POUR_BLOOD] = BLOOD,
-};
 static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 79;
-    const unsigned config[] = {ROOM_W,
-                               ROOM_H,
-                               TILE,
-                               HZ,
-                               PLAYERS,
-                               CUT_RADIUS,
-                               EMBER,
-                               SMOKE,
-                               NEW_SMOKE,
-                               FIRE,
-                               NEW_FIRE,
-                               FLOW_RATE,
-                               PRESSURE_RATE,
-                               BLAST_RADIUS,
-                               SUBCELL,
-                               PLAYER_W,
-                               PLAYER_H,
-                               MIX_INTERVAL,
-                               VIEW_W,
-                               VIEW_H,
-                               GUARD,
-                               GRACE,
-                               WOOD_IGNITION_ODDS,
-                               FIRE_RISE_ODDS,
-                               FIRE_LINGER_TICKS};
+    uint64_t hash = 82;
+    const unsigned config[] = {ROOM_W,        ROOM_H,       TILE,           HZ,
+                               PLAYERS,       CUT_RADIUS,   MATERIAL_LIMIT, FLOW_RATE,
+                               PRESSURE_RATE, BLAST_RADIUS, SUBCELL,        PLAYER_W,
+                               PLAYER_H,      MIX_INTERVAL, VIEW_W,         VIEW_H,
+                               GUARD,         GRACE,        FIRE_RISE_ODDS, FIRE_LINGER_TICKS};
     for (size_t i = 0; i < sizeof config / sizeof *config; ++i)
         hash = sim_mix(hash, config[i]);
-    for (size_t i = 0; i < sizeof paint; ++i)
-        hash = sim_mix(hash, paint[i]);
     return hash;
 }
 
@@ -65,7 +37,7 @@ static uint64_t hash_transfers(uint64_t hash, Transfers a) {
 }
 
 static uint64_t hash_activity(const World *w) {
-    uint64_t hash = sim_mix(sim_mix(sim_fingerprint(), w->seeds.game), w->tick);
+    uint64_t hash = sim_mix(sim_mix(sim_fingerprint() ^ w->mat->hash, w->seeds.game), w->tick);
     if (w->activity.mode != RESIDENT)
         hash = map_hash_pending(w, hash);
     if (w->activity.limited) {
@@ -76,32 +48,35 @@ static uint64_t hash_activity(const World *w) {
     return hash;
 }
 
+static uint64_t hash_plane(uint64_t h, const uint8_t *bytes) {
+    for (int j = 0; j < TILE * TILE; j += 8) {
+        uint64_t word;
+        memcpy(&word, bytes + j, 8);
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+        word = __builtin_bswap64(word);
+#endif
+        h = sim_mix(h, word);
+    }
+    return h;
+}
+
 void sim_commit(World *w, bool full) {
     bool hash_state = w->hash_state;
     uint64_t hash = hash_state ? hash_activity(w) : 0;
     w->active = 0;
     for (int i = 0; i < TILES; ++i) {
         TileInfo *tile = &w->tiles[i];
-        if (tile->dirty || full) {
-            if (hash_state) {
-                uint64_t h = UINT64_C(14695981039346656037);
-                for (int j = 0; j < TILE * TILE; j += 8) {
-                    uint64_t word;
-                    memcpy(&word, &w->cells[i][j], 8);
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-                    word = __builtin_bswap64(word);
-#endif
-                    h = sim_mix(h, word);
-                }
-                w->tile_hashes[i] = h;
-            }
-            sim_mark(&w->redraw, i);
-            tile->dirty = false;
+        if (hash_state && (tile->dirty || tile->age_dirty || full)) {
+            uint64_t h = hash_plane(UINT64_C(14695981039346656037), w->cells[i]);
+            w->tile_hashes[i] = tile->timed ? hash_plane(h, w->ages[i]) : h;
         }
+        if (tile->dirty || full)
+            sim_mark(&w->redraw, i);
+        tile->dirty = tile->age_dirty = false;
         if (hash_state)
             hash = sim_mix(hash, w->tile_hashes[i]);
         if (!w->activity.limited || w->activity.remaining[i])
-            w->active += tile->mobile + tile->hot + tile->fuses;
+            w->active += tile->mobile + tile->gas + tile->stationary + tile->fuses;
     }
     if (!hash_state)
         return;
@@ -114,74 +89,85 @@ void sim_commit(World *w, bool full) {
     w->digest = hash;
 }
 
-// Each material belongs to one plane. Toggle once on removal and once
-// on insertion, including replacements within the same physical class.
+// Timers and reactions overlap movement classes. Only update a row mask
+// on insertion and removal. Liquid presence is indexed by definition, not age.
 static void count(World *w, int t, int row, int col, uint8_t cell, int delta) {
     TileInfo *tile = &w->tiles[t];
+    const Material *a = &w->mat->cells[cell];
     WorkSet bit = UINT64_C(1) << col;
-    if (cell == AIR)
-        return;
-    if (sim_is_solid(cell)) {
+    if (a->reactive) {
+        w->rows.reactive[t][row] ^= bit;
+        tile->reactive += delta;
+    }
+    if (a->lifetime)
+        tile->timed += delta;
+    if (a->hot)
+        tile->hot += delta;
+    if (a->prop_source)
+        tile->prop_sources += delta;
+    if (a->reactive && (a->kind == SOLID || a->kind == SOURCE))
+        tile->stationary += delta;
+    if (a->kind == SOLID)
         w->rows.solid[t][row] ^= bit;
-        if (cell == WOOD)
-            tile->wood += delta;
-    } else if (cell == GRAIN) {
+    else if (a->kind == POWDER) {
         w->rows.grain[t][row] ^= bit;
         tile->mobile += delta;
-    } else if (sim_is_liquid(cell)) {
-        if (sim_is_water(cell))
-            w->rows.water[t][row] ^= bit;
-        else
-            w->rows.oil[t][row] ^= bit;
-        tile->liquids[cell - WATER] += delta;
+    } else if (a->kind == LIQUID) {
+        w->rows.liquid[t][row] ^= bit;
+        if (a->pool == w->mat->lighter)
+            w->rows.lighter[t][row] ^= bit;
+        if (a->pool != w->mat->liquid && a->pool != w->mat->secondary)
+            tile->extra_pools += delta;
+        uint16_t *n = &w->liquids[t][cell];
+        *n += delta;
+        if (*n == (delta > 0 ? 1 : 0)) {
+            tile->kinds += delta;
+            tile->liquid_xor ^= cell;
+            tile->present.words[cell / 64] ^= UINT64_C(1) << (cell % 64);
+        }
         tile->mobile += delta;
-    } else {
-        w->rows.timed[t][row] ^= bit;
-        if (cell == FUSE)
-            tile->fuses += delta;
-        else if (cell >= SMOKE && cell <= NEW_SMOKE) {
-            tile->smoke += delta;
-            tile->mobile += delta;
-        } else
-            tile->hot += delta;
-    }
+    } else if (a->kind == GAS) {
+        w->rows.gas[t][row] ^= bit;
+        tile->gas += delta;
+    } else if (a->kind == EXPLOSIVE)
+        tile->fuses += delta;
 }
 
 // Rebuild into cleared planes. Most rows in a generated or saved tile
-// contain only air or only rock. Reduce a contiguous row before handling
+// contain only air or one inert solid. Reduce a contiguous row before handling
 // individual cells, including the validation required on checkpoint input.
-static bool index_tile(World *w, int t, bool stain_blood) {
+static bool index_tile(World *w, int t, bool stain) {
     for (int y = 0; y < TILE; ++y) {
         const uint8_t *row = &w->cells[t][y * TILE];
         uint8_t diff = 0;
         for (int x = 0; x < TILE; ++x)
             diff |= row[x] ^ row[0];
-        if (!diff && (row[0] == AIR || row[0] == ROCK)) {
-            if (row[0] == ROCK)
+        const Material *first = &w->mat->cells[row[0]];
+        if (!diff && row[0] <= w->mat->count &&
+            (!row[0] || (first->kind == SOLID && !first->reactive && !first->prop_source))) {
+            if (row[0])
                 w->rows.solid[t][y] = UINT64_MAX;
             continue;
         }
         for (int x = 0; x < TILE; ++x) {
-            if (row[x] > NEW_FIRE)
+            if (row[x] > w->mat->count)
                 return false;
             count(w, t, y, x, row[x], 1);
-            if (stain_blood && row[x] == BLOOD)
+            if (stain && w->mat->cells[row[x]].stain)
                 work_add(&w->stain_rows[t], y);
         }
     }
     return true;
 }
 
-bool sim_restore(World *w, uint64_t seed, uint64_t tick) {
-    return sim_resume(w, seed, tick, (Activity){0});
-}
-
-bool sim_resume(World *w, uint64_t seed, uint64_t tick, Activity activity) {
-    return sim_resume_assets(w, seed, tick, activity, NULL);
-}
-
 bool sim_resume_assets(World *w, uint64_t seed, uint64_t tick, Activity activity,
                        const TextureCatalog *textures) {
+    memset(w->ages, 0, sizeof w->ages);
+    return sim_restore_assets(w, seed, tick, activity, textures);
+}
+
+bool sim_restore_assets(World *w, uint64_t seed, uint64_t tick, Activity activity,
+                        const TextureCatalog *textures) {
     if (activity.mode > SLOW_CHUNKS || (!activity.limited && activity.mode != RESIDENT))
         return false;
     for (int i = 0; i < TILES; ++i)
@@ -189,6 +175,7 @@ bool sim_resume_assets(World *w, uint64_t seed, uint64_t tick, Activity activity
             (activity.wait[i] && activity.mode == RESIDENT))
             return false;
     w->textures = textures;
+    w->mat = material_catalog(textures);
     w->events = NULL;
     w->damage = (DamageSink){0};
     w->placed = 0;
@@ -220,16 +207,26 @@ bool sim_resume_assets(World *w, uint64_t seed, uint64_t tick, Activity activity
     w->seeds = seed_systems(seed);
     w->tick = tick;
     memset(w->tiles, 0, sizeof w->tiles);
+    memset(w->liquids, 0, sizeof w->liquids);
     memset(&w->rows, 0, sizeof w->rows);
-    for (int t = 0; t < TILES; ++t)
+    static const uint8_t zero[TILE * TILE] = {0};
+    for (int t = 0; t < TILES; ++t) {
         if (!index_tile(w, t, !tick))
             return false;
+        if (memcmp(w->ages[t], zero, sizeof zero))
+            for (int k = 0; k < TILE * TILE; ++k) {
+                uint8_t age = w->ages[t][k];
+                if (age && age >= w->mat->cells[w->cells[t][k]].lifetime)
+                    return false;
+            }
+    }
     sim_commit(w, true);
     return map_resume(w);
 }
 
 void sim_rebuild(World *w) {
     memset(w->tiles, 0, sizeof w->tiles);
+    memset(w->liquids, 0, sizeof w->liquids);
     memset(&w->rows, 0, sizeof w->rows);
     memset(w->stain_rows, 0, sizeof w->stain_rows);
     w->last_props = w->prop_tiles = (TileSet){0};
@@ -251,14 +248,14 @@ static bool inside(int x, int y) {
 
 uint8_t sim_at_for(const World *w, int x, int y, uint8_t material) {
     if (!inside(x, y) || sim_blocked(w, x, y))
-        return ROCK;
+        return BARRIER;
     int t = sim_tile(x, y);
     if (w->activity.wait[t])
-        return ROCK;
+        return BARRIER;
     if (sim_marked(&w->prop_tiles, t) && rigid_at_for(w, x, y, material))
-        return ROCK;
-    if (material == GRAIN && player_occupies(w->players, x, y))
-        return ROCK;
+        return BARRIER;
+    if (material && material_powder(w->mat, material) && player_occupies(w->players, x, y))
+        return BARRIER;
     return w->cells[t][sim_index(x, y)];
 }
 
@@ -280,58 +277,84 @@ static void wake(World *w, int x, int y) {
     include(&w->next[y], x, x + 1);
 }
 
-void sim_write(World *w, int x, int y, uint8_t c) {
-    int t = sim_tile(x, y);
-    uint8_t *old = &w->cells[t][sim_index(x, y)];
-    if (*old == c)
+static inline void write_unit(World *w, int x, int y, uint8_t c, uint8_t age) {
+    int t = sim_tile(x, y), k = sim_index(x, y);
+    uint8_t *old = &w->cells[t][k];
+    if (*old == c) {
+        if (w->mat->cells[c].lifetime && w->ages[t][k] != age) {
+            w->ages[t][k] = age;
+            w->tiles[t].age_dirty = true;
+        }
         return;
+    }
+    if (age || w->mat->cells[*old].lifetime)
+        w->ages[t][k] = age;
     wake(w, x, y);
     WorkSet *row = &w->work.written[y * COLS + x / TILE];
     if (!((*row >> (x % TILE)) & 1)) {
         work_add(row, x % TILE);
         ++w->work.changed;
     }
-    if (w->rigid && (*old == GRAIN || c == GRAIN || sim_is_solid(*old) || sim_is_solid(c)))
+    w->tiles[t].dirty = true;
+    if (w->rigid && (material_powder(w->mat, *old) || material_powder(w->mat, c) ||
+                     material_solid(w->mat, *old) || material_solid(w->mat, c)))
         rigid_update_cell(w, x, y, c);
-    if (sim_is_solid(*old) && w->wall.slot[t])
+    if (material_solid(w->mat, *old) && w->wall.slot[t])
         art_edit(&w->wall, t)[sim_index(x, y)] = 0;
     if (*old)
         count(w, t, y % TILE, x % TILE, *old, -1);
     if (c)
         count(w, t, y % TILE, x % TILE, c, 1);
-    w->tiles[t].dirty = true;
     *old = c;
-    if (c == BLOOD)
+    if (w->mat->cells[c].stain)
         work_add(&w->stain_rows[t], y % TILE);
-    if (sim_is_solid(c)) {
+    if (material_solid(w->mat, c)) {
         // Building a wall can create a contact in a stationary pool.
         for (int d = 0; d < 4; ++d) {
             int a = x + dx[d], b = y + dy[d];
-            if (inside(a, b) && w->cells[sim_tile(a, b)][sim_index(a, b)] == BLOOD)
+            if (inside(a, b) && w->mat->cells[w->cells[sim_tile(a, b)][sim_index(a, b)]].stain)
                 work_add(&w->stain_rows[sim_tile(a, b)], b % TILE);
         }
     }
+}
+
+void sim_write(World *w, int x, int y, uint8_t c) {
+    write_unit(w, x, y, c, 0);
+}
+
+void sim_put(World *w, int x, int y, CellUnit unit) {
+    write_unit(w, x, y, unit.material, unit.age);
+}
+
+// Most motion needs only IDs. Touch the second plane only for timed matter.
+static void exchange(World *w, int x, int y, uint8_t c, int u, int v, uint8_t dest) {
+    uint8_t age = w->mat->cells[c].lifetime ? w->ages[sim_tile(x, y)][sim_index(x, y)] : 0;
+    uint8_t other = w->mat->cells[dest].lifetime ? w->ages[sim_tile(u, v)][sim_index(u, v)] : 0;
+    write_unit(w, x, y, dest, other);
+    write_unit(w, u, v, c, age);
 }
 
 // Count changes of owner or material once. Movement and timer updates use
 // raw writes because they neither create nor consume a unit.
 static void change(World *w, int x, int y, uint8_t c) {
     uint8_t old = w->cells[sim_tile(x, y)][sim_index(x, y)];
-    if (old == c)
+    if (old == c) {
+        sim_write(w, x, y, c);
         return;
+    }
     if (!old)
         ++w->transfers.added;
     else if (!c)
         ++w->transfers.removed;
-    else if (!(old >= FIRE && c >= FIRE))
+    else
         ++w->transfers.converted;
     sim_write(w, x, y, c);
 }
 
 void sim_ignite_fuel(World *w, int x, int y) {
     uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
-    if (c == WOOD || c == OIL)
-        change(w, x, y, c == WOOD ? NEW_FIRE : FUSE);
+    if (w->mat->cells[c].burn)
+        change(w, x, y, w->mat->cells[c].burn);
 }
 
 void sim_close(World *w) {
@@ -348,6 +371,7 @@ static bool init(World *w, uint64_t seed, LoadMode mode, bool station, bool hash
     w->activity.limited = !station;
     w->activity.mode = mode;
     w->textures = textures;
+    w->mat = material_catalog(textures);
     if (!map_start(w, station))
         return false;
     for (int t = 0; t < TILES; ++t) {
@@ -364,17 +388,9 @@ bool sim_init_station(World *w, uint64_t seed, const TextureCatalog *textures) {
     return init(w, seed, RESIDENT, true, true, textures);
 }
 
-bool sim_init_room(World *w, uint64_t seed, LoadMode mode, bool hash_state) {
-    return sim_init_assets(w, seed, mode, hash_state, NULL);
-}
-
 bool sim_init_assets(World *w, uint64_t seed, LoadMode mode, bool hash_state,
                      const TextureCatalog *textures) {
     return init(w, seed, mode, false, hash_state, textures);
-}
-
-void sim_init(World *w, uint64_t seed) {
-    sim_init_room(w, seed, RESIDENT, true);
 }
 
 // A clipped brush span crosses one or more tiles. Resolve each wall page
@@ -390,7 +406,7 @@ static bool paint_span(World *w, int first, int last, int y, uint8_t ink) {
             bool props = sim_marked(&w->prop_tiles, t);
             int k = sim_index(first, y);
             for (int x = first; x < end; ++x, ++k) {
-                if (sim_is_solid(w->cells[t][k])) {
+                if (material_solid(w->mat, w->cells[t][k])) {
                     if (wall[k] != ink) {
                         Texel *pixels = art_edit(&w->wall, t);
                         pixels[k] = ink;
@@ -407,28 +423,34 @@ static bool paint_span(World *w, int first, int last, int y, uint8_t ink) {
 }
 
 // Restrict the small splash to the struck surface. Paint never changes mass.
-void sim_stain(World *w, int x, int y) {
+void sim_stain(World *w, int x, int y, uint8_t material) {
+    const Material *a = &w->mat->cells[material];
+    if (!a->stain || (a->stain_odds > 1 && seed_xy(w->seeds.splatter, (uint32_t)w->origin.x + x,
+                                                   (uint32_t)w->origin.y + y) %
+                                               a->stain_odds))
+        return;
+    uint8_t ink = a->stain, edge = a->edge;
     if (!inside(x, y) || sim_blocked(w, x, y))
         return;
     int t = sim_tile(x, y), k = sim_index(x, y);
-    if (!sim_is_solid(w->cells[t][k])) {
+    if (!material_solid(w->mat, w->cells[t][k])) {
         if (w->rigid)
-            rigid_stain(w, x, y);
+            rigid_stain(w, x, y, material);
         return;
     }
-    if (art_read(&w->wall, t)[k] == BLOOD_INK)
+    if (art_read(&w->wall, t)[k] == ink)
         return;
     ++w->stains;
-    art_edit(&w->wall, t)[k] = BLOOD_INK;
+    art_edit(&w->wall, t)[k] = ink;
     sim_mark(&w->redraw, t);
     StainPixel pixels[STAIN_PIXELS];
     int count = texture_splatter(w->seeds.splatter, w->origin, x, y, ROOM_W, ROOM_H, pixels);
     for (int i = 0; i < count; ++i) {
         int a = pixels[i].x, b = pixels[i].y;
         int tile = sim_tile(a, b), index = sim_index(a, b);
-        if (!sim_blocked(w, a, b) && sim_is_solid(w->cells[tile][index]) &&
-            art_read(&w->wall, tile)[index] != BLOOD_INK) {
-            art_edit(&w->wall, tile)[index] = BLOOD_EDGE;
+        if (!sim_blocked(w, a, b) && material_solid(w->mat, w->cells[tile][index]) &&
+            art_read(&w->wall, tile)[index] != ink) {
+            art_edit(&w->wall, tile)[index] = edge;
             sim_mark(&w->redraw, tile);
         }
     }
@@ -531,14 +553,16 @@ void sim_material(World *w, int64_t x, int64_t y, int radius, uint8_t material, 
             if (dx * dx > span || w->activity.wait[sim_tile(a, b)] ||
                 sim_marked(&w->excluded, sim_tile(a, b)))
                 continue;
-            if (material && (w->cells[sim_tile(a, b)][sim_index(a, b)] ||
-                             (w->rigid && (sim_is_liquid(material) ? rigid_foreground_at(w, a, b)
-                                                                   : rigid_at(w, a, b))) ||
-                             (sim_blocks_player(material) && player_occupies(w->players, a, b))))
+            if (material &&
+                (w->cells[sim_tile(a, b)][sim_index(a, b)] ||
+                 (w->rigid && (material_liquid(w->mat, material) ? rigid_foreground_at(w, a, b)
+                                                                 : rigid_at(w, a, b))) ||
+                 (material_blocks(w->mat, material) && player_occupies(w->players, a, b))))
                 continue;
             if (cut_props && w->rigid)
                 rigid_edit(w, a, b, ERASE);
-            change(w, a, b, material);
+            uint8_t old = w->cells[sim_tile(a, b)][sim_index(a, b)];
+            change(w, a, b, cut_props ? w->mat->cells[old].hit : material);
         }
     }
     if (cut_props && w->rigid)
@@ -548,7 +572,9 @@ void sim_material(World *w, int64_t x, int64_t y, int radius, uint8_t material, 
 static void stamp(World *w, Input in, bool station, bool edit_props) {
     int r = in.op == CUT ? CUT_RADIUS : in.radius;
     bool erase = in.op == CUT || in.op == ERASE;
-    uint8_t material = paint[in.op];
+    uint8_t material = frame_fills(in.op) ? frame_material(in.op)
+                       : in.op == IGNITE  ? w->mat->flame
+                                          : AIR;
     // Keep edits inside a scripted page, including cuts through its drain.
     int height = station ? STATION_H : ROOM_H;
     for (int y = in.y - r; y <= in.y + r && y < height; ++y)
@@ -562,19 +588,26 @@ static void stamp(World *w, Input in, bool station, bool edit_props) {
                 // and an ignition in oil targets the oil in front of the prop.
                 if (erase) {
                     rigid_edit(w, x, y, in.op);
-                } else if ((old == AIR && !sim_is_liquid(material)) ||
+                } else if ((old == AIR && !material_liquid(w->mat, material)) ||
                            rigid_foreground_at(w, x, y)) {
-                    if (in.op == IGNITE)
+                    if (in.op == IGNITE || in.op == HEAT_TOOL || in.op == COOL_TOOL)
                         rigid_edit(w, x, y, in.op);
                     continue;
                 }
             }
-            if (sim_blocks_player(material) && player_occupies(w->players, x, y))
+            if (material_blocks(w->mat, material) && player_occupies(w->players, x, y))
                 continue;
-            if (old == OIL && in.op == IGNITE)
-                change(w, x, y, FUSE);
-            else if (old == AIR || erase || (in.op == IGNITE && old == WOOD))
-                change(w, x, y, material);
+            const Material *def = &w->mat->cells[old];
+            if (in.op == HEAT_TOOL) {
+                if (def->melt || def->burn)
+                    change(w, x, y, def->melt ? def->melt : def->burn);
+            } else if (in.op == COOL_TOOL) {
+                if (def->cool || material_flame(w->mat, old))
+                    change(w, x, y, def->cool);
+            } else if (in.op == IGNITE && def->burn)
+                change(w, x, y, def->burn);
+            else if (old == AIR || erase)
+                change(w, x, y, erase && in.op == CUT ? def->hit : material);
         }
     if (edit_props && w->rigid && erase)
         rigid_cut(w, in.x, in.y, r);
@@ -595,7 +628,7 @@ void sim_crater(World *w, int cx, int cy, int radius) {
             if (d2 <= radius * radius || d2 > rim * rim || !inside(x, y) || sim_blocked(w, x, y))
                 continue;
             uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
-            if (c != WOOD && c != OIL && rigid_at(w, x, y) != WOOD)
+            if (!w->mat->cells[c].burn && !w->mat->cells[rigid_at(w, x, y)].burn)
                 continue;
             ++count;
             int slot =
@@ -606,8 +639,8 @@ void sim_crater(World *w, int cx, int cy, int radius) {
     for (int i = 0; i < count && i < SPARKS; ++i) {
         int x = targets[i].x, y = targets[i].y;
         uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
-        if (c == WOOD || c == OIL)
-            change(w, x, y, c == WOOD ? NEW_FIRE : FUSE);
+        if (w->mat->cells[c].burn)
+            change(w, x, y, w->mat->cells[c].burn);
         else
             rigid_edit(w, x, y, IGNITE);
     }
@@ -621,7 +654,7 @@ static bool edit(World *w, Input in, int slot, bool external, bool station) {
         return brush(w, w->previous[slot], in);
     if (in.op == SPRAY)
         return spray(w, in.x, in.y);
-    if (in.op == IDLE || (in.op >= JUMP && in.op != POUR_BLOOD))
+    if (in.op == IDLE || (in.op >= JUMP && !frame_fills(in.op)))
         return true;
     if (in.op == DIG) {
         if (external || !player->spawned)
@@ -652,9 +685,10 @@ static void detonate(World *w, bool full) {
         for (int y = row * TILE; y < (row + 1) * TILE; ++y) {
             for (int k = 0; k < count; ++k) {
                 int x = pending[k] * TILE;
-                for (int i = x; i < x + TILE; ++i)
-                    if (sim_at(w, i, y) == FUSE)
-                        w->component[n++] = y * ROOM_W + i;
+                const uint8_t *cells = w->cells[sim_tile(x, y)] + y % TILE * TILE;
+                for (int i = 0; i < TILE; ++i)
+                    if (cells[i] && w->mat->cells[cells[i]].kind == EXPLOSIVE)
+                        w->component[n++] = y * ROOM_W + x + i;
             }
         }
     }
@@ -671,51 +705,41 @@ static void detonate(World *w, bool full) {
                     continue;
                 }
                 uint8_t c = sim_at(w, x, y);
-                if (c == OIL)
-                    change(w, x, y, FUSE);
-                else if (c == ROCK || c == GRAIN)
-                    change(w, x, y, AIR);
-                else if (c == WOOD || c == AIR)
-                    change(w, x, y, NEW_FIRE);
+                const Material *a = &w->mat->cells[c];
+                if (a->burn)
+                    change(w, x, y, a->burn);
+                else if (material_blocks(w->mat, c))
+                    change(w, x, y, a->hit);
+                else if (!c)
+                    change(w, x, y, w->mat->flame);
             }
-        change(w, cx, cy, NEW_FIRE);
+        change(w, cx, cy, w->mat->flame);
     }
 }
 
 // Relative weights in integer units, shared by settling and pressure.
-static int density(uint8_t c) {
-    return sim_is_water(c) ? 5 : c == OIL ? 4 : 0;
-}
-
-static bool displaces(uint8_t c, uint8_t dest) {
-    return sim_is_liquid(dest) && (c == GRAIN || density(c) > density(dest));
+static inline bool displaces(const World *w, uint8_t c, uint8_t dest) {
+    return material_liquid(w->mat, dest) && w->mat->cells[c].density > w->mat->cells[dest].density;
 }
 
 static void move(World *w, int x, int y, uint8_t c, int side, bool diagonal) {
-    bool rising = c >= SMOKE;
-    if (rising && c <= NEW_SMOKE) {
-        c = c == SMOKE ? AIR : c - 1;
-        sim_write(w, x, y, c);
-        if (!c) {
-            ++w->transfers.removed;
-            return;
-        }
-    }
+    bool rising = w->mat->cells[c].kind == GAS;
     int offsets[] = {diagonal ? side : 0, diagonal ? 0 : side, -side, side, -side};
     for (int i = 0; i < (rising ? 5 : 3); ++i) {
         int a = x + offsets[i], b = y + (i >= 3 ? 0 : rising ? -1 : 1);
         uint8_t dest = sim_at_for(w, a, b, c);
-        bool displace = (!rising && dest >= SMOKE && dest <= NEW_SMOKE) || displaces(c, dest);
+        bool displace = !rising && ((w->mat->cells[dest].kind == GAS && !w->mat->cells[dest].hot) ||
+                                    displaces(w, c, dest));
         if (dest != AIR && !displace)
             continue;
         // A diagonal gap between two touching solid corners is sealed.
-        if (a != x && b != y && sim_is_solid(sim_at_for(w, x, b, c)) &&
-            sim_is_solid(sim_at_for(w, a, y, c)))
+        if (a != x && b != y && material_solid(w->mat, sim_at_for(w, x, b, c)) &&
+            material_solid(w->mat, sim_at_for(w, a, y, c)))
             continue;
         int q = b * ROOM_W + a;
         if (displace && w->visited[q])
             continue;
-        if (sim_is_water(dest)) {
+        if (material_liquid(w->mat, dest) && w->mat->cells[dest].density >= 100) {
             // Water drag delays about one in four swaps. Stagger by cell and
             // tick to break up wide sheets of submerged sand.
             uint64_t sample = seed_event(w->seeds.drag, w->tick, sim_cell_key(w, a, b));
@@ -724,8 +748,7 @@ static void move(World *w, int x, int y, uint8_t c, int side, bool diagonal) {
                 return;
             }
         }
-        sim_write(w, x, y, dest);
-        sim_write(w, a, b, c);
+        exchange(w, x, y, c, a, b, dest);
         sim_visit(w, q, 1);
         if (displace)
             sim_visit(w, y * ROOM_W + x, 1);
@@ -739,37 +762,38 @@ static void flow(World *w, int x, int y, int direction, uint8_t liquid) {
     int edge = x + direction;
     for (int source = x; abs(edge - x) <= FLOW_RATE; source -= direction) {
         uint8_t dest = sim_at(w, edge, y);
-        if ((dest != AIR && !displaces(liquid, dest)) || w->visited[y * ROOM_W + edge])
+        if ((dest != AIR && !displaces(w, liquid, dest)) || w->visited[y * ROOM_W + edge])
             return;
         uint8_t supply = sim_at(w, source, y);
-        if (!sim_is_liquid(supply) || w->visited[y * ROOM_W + source])
+        if (!material_liquid(w->mat, supply) || w->visited[y * ROOM_W + source])
             return;
         uint8_t above = sim_at(w, source, y - 1);
         if (dest != AIR) {
             // Exchange with the layer above, so every submerged shift lifts
             // lighter liquid. Same-height swaps can churn indefinitely.
-            if (sim_physics(supply) != sim_physics(liquid))
+            if (material_pool(w->mat, supply) != material_pool(w->mat, liquid))
                 return;
-            if (sim_physics(above) != sim_physics(liquid) || w->visited[(y - 1) * ROOM_W + source])
+            if (material_pool(w->mat, above) != material_pool(w->mat, liquid) ||
+                w->visited[(y - 1) * ROOM_W + source])
                 continue;
             supply = above;
-        } else if (sim_physics(above) != sim_physics(supply) && !displaces(supply, above)) {
+        } else if (material_pool(w->mat, above) != material_pool(w->mat, supply) &&
+                   !displaces(w, supply, above)) {
             // Keep the last shallow layer feeding a drain. Pull from the tail
             // only when a one-cell shift puts the front back on the lip.
-            if (sim_is_liquid(sim_at(w, source - direction, y)) || edge != x + direction)
+            if (material_liquid(w->mat, sim_at(w, source - direction, y)) || edge != x + direction)
                 continue;
             int drop = edge + direction;
-            if (!sim_is_solid(sim_at(w, edge, y + 1)) || sim_at(w, drop, y) != AIR ||
+            if (!material_solid(w->mat, sim_at(w, edge, y + 1)) || sim_at(w, drop, y) != AIR ||
                 sim_at(w, drop, y + 1) != AIR)
                 return;
         }
         int from = dest == AIR ? y : y - 1;
-        sim_write(w, source, from, dest);
-        sim_write(w, edge, y, supply);
+        exchange(w, source, from, supply, edge, y, dest);
         sim_visit(w, from * ROOM_W + source, 1);
         sim_visit(w, y * ROOM_W + edge, 1);
         uint8_t below = sim_at(w, edge, y + 1);
-        if (below == AIR || displaces(supply, below))
+        if (below == AIR || displaces(w, supply, below))
             return;
         edge += direction;
     }
@@ -789,12 +813,12 @@ typedef struct {
 // side of the divider when the water underneath flows through a pipe.
 static void measure(const World *w, int x, int y, uint8_t liquid, Surface *high, Surface *low) {
     int top = y;
-    int pressure = (ROOM_H - y) * density(liquid);
-    while (top > 0 && displaces(liquid, sim_at(w, x, top - 1))) {
+    int pressure = (ROOM_H - y) * w->mat->cells[liquid].density;
+    while (top > 0 && displaces(w, liquid, sim_at(w, x, top - 1))) {
         --top;
         if (w->visited[top * ROOM_W + x])
             return;
-        pressure += density(sim_at(w, x, top));
+        pressure += w->mat->cells[sim_at(w, x, top)].density;
     }
     if (top && sim_at(w, x, top - 1) != AIR)
         return;
@@ -820,7 +844,7 @@ static void equalize(World *w, int start, uint8_t liquid) {
     for (int i = 0; i < n; ++i) {
         int p = w->component[i];
         int x = p % ROOM_W, y = p / ROOM_W;
-        uint8_t above = sim_physics(sim_at(w, x, y - 1));
+        uint8_t above = material_pool(w->mat, sim_at(w, x, y - 1));
         if (above != liquid)
             measure(w, x, y, liquid, &high, &low);
         else if (!w->visited[p - ROOM_W]) {
@@ -831,158 +855,202 @@ static void equalize(World *w, int start, uint8_t liquid) {
         // Reject previously queued cells before querying the collision map.
         for (int d = 1; d < 4; ++d) {
             int a = x + dx[d], b = y + dy[d], q = b * ROOM_W + a;
-            if (inside(a, b) && !w->visited[q] && sim_physics(sim_at(w, a, b)) == liquid) {
+            if (inside(a, b) && !w->visited[q] &&
+                material_pool(w->mat, sim_at(w, a, b)) == liquid) {
                 sim_visit(w, q, 1);
                 w->component[n++] = q;
             }
         }
     }
-    if (high.pressure - low.pressure <= density(liquid))
+    if (high.pressure - low.pressure <= w->mat->cells[liquid].density)
         return;
     for (int i = 0; i < high.count && i < low.count; ++i) {
         Column from = high.columns[i], to = low.columns[i];
-        uint8_t unit = sim_at(w, from.x, from.y);
+        CellUnit unit = sim_unit(w, from.x, from.y);
         if (from.top < from.y)
-            sim_write(w, from.x, from.y, sim_at(w, from.x, from.top));
+            sim_put(w, from.x, from.y, sim_unit(w, from.x, from.top));
         sim_write(w, from.x, from.top, AIR);
         if (to.top < to.y) {
-            sim_write(w, to.x, to.top - 1, sim_at(w, to.x, to.y - 1));
+            sim_put(w, to.x, to.top - 1, sim_unit(w, to.x, to.y - 1));
             sim_visit(w, (to.top - 1) * ROOM_W + to.x, 1);
         }
-        sim_write(w, to.x, to.y - 1, unit);
+        sim_put(w, to.x, to.y - 1, unit);
         sim_visit(w, (to.y - 1) * ROOM_W + to.x, 1);
     }
 }
 
-static TileSet wood_spread_sources(const World *w) {
-    TileSet sources = {0};
-    // Heat can consume grid wood but cannot add any. A source can only
-    // reach wood in its own tile or across one of the four edges.
-    for (int t = 0; t < TILES; ++t) {
-        if (!w->tiles[t].hot)
-            continue;
-        if (w->tiles[t].wood || (t % COLS && w->tiles[t - 1].wood) ||
-            (t % COLS < COLS - 1 && w->tiles[t + 1].wood) ||
-            (t >= COLS && w->tiles[t - COLS].wood) || (t < TILES - COLS && w->tiles[t + COLS].wood))
-            sim_mark(&sources, t);
+ContactEffect sim_contact(const World *w, uint8_t c, uint64_t tags, bool player, uint64_t key) {
+    if (!tags || !c || c > w->mat->count)
+        return CONTACT_NONE;
+    uint64_t rules = w->mat->contact_rules[c];
+    while (rules) {
+        const Contact *r = &w->mat->contacts[work_pop(&rules)];
+        if (r->player == player && (r->targets & tags))
+            return r->odds == 1 || seed_event(w->seeds.ignition, w->tick, key) % r->odds == 0
+                       ? r->effect
+                       : CONTACT_NONE;
     }
-    return sources;
+    return CONTACT_NONE;
 }
 
-bool sim_wood_ignites(const World *w, uint64_t source, int direction) {
+bool sim_ignites(const World *w, uint64_t source, int direction, uint8_t fuel) {
+    const Material *a = &w->mat->cells[fuel];
+    if (!a->burn)
+        return false;
+    if (a->ignition == 1)
+        return true;
     uint64_t sample = seed_event(w->seeds.ignition, w->tick, direction);
-    return seed_word(sample, source) % WOOD_IGNITION_ODDS == 0;
+    return seed_word(sample, source) % a->ignition == 0;
 }
 
-static void react(World *w, int x, int y, uint8_t c, bool wood_nearby) {
-    for (int d = 0; d < 4; ++d) {
-        int a = x + dx[d], b = y + dy[d];
-        if (sim_is_water(sim_at(w, a, b))) {
-            change(w, x, y, AIR);
-            change(w, a, b, NEW_SMOKE);
-            return;
+// Apply one directed rule per contact. Products cannot start another
+// reaction later in the same sweep. A consumed source stops immediately.
+static void react(World *w, int x, int y, uint8_t c) {
+    const Materials *m = w->mat;
+    const Material *a = &m->cells[c];
+    int t = sim_tile(x, y), k = sim_index(x, y);
+    if (!a->neighbors) {
+        if (w->ages[t][k] + 1 == a->lifetime)
+            change(w, x, y, a->expire);
+        else {
+            ++w->ages[t][k];
+            w->tiles[t].age_dirty = true;
         }
-    }
-    bool touching_wood = false;
-    uint64_t source = sim_cell_key(w, x, y);
-    uint64_t column = w->origin.x + x, row = w->origin.y + y;
-    for (int d = 0; d < 4; ++d) {
-        int a = x + dx[d], b = y + dy[d];
-        if (w->rigid && inside(a, b) && !sim_blocked(w, a, b) && rigid_at(w, a, b) == WOOD) {
-            touching_wood = true;
-            if (sim_wood_ignites(w, source, d))
-                rigid_edit(w, a, b, IGNITE);
-        }
-        uint8_t next = sim_at(w, a, b);
-        if (next == OIL) {
-            change(w, a, b, FUSE);
-        } else if (wood_nearby && next == WOOD) {
-            touching_wood = true;
-            if (!sim_wood_ignites(w, source, d))
-                continue;
-            change(w, a, b, NEW_FIRE);
-            // Fresh flames cannot propagate until the next tick.
-            sim_visit(w, b * ROOM_W + a, 1);
-        } else if (c == EMBER && d == 0 && next == AIR &&
-                   (w->tick + w->seeds.hearth + column + 3 * row) % 6 == 0) {
-            // Stagger the hearth's flames by world column across grid shifts.
-            change(w, a, b, NEW_FIRE - (column * 13 + w->tick / 6) % 25);
-            sim_visit(w, b * ROOM_W + a, 1);
-        }
-    }
-    if (c == EMBER)
         return;
-    change(w, x, y, c == FIRE ? NEW_SMOKE : c - 1);
-    // Give fresh flames time to ignite adjacent fuel before they lift off.
-    // A destination visit prevents a second heat reaction this tick.
-    if (c == FIRE || c == NEW_FIRE || (touching_wood && NEW_FIRE - c < FIRE_LINGER_TICKS))
+    }
+    bool flame = material_flame(m, c), touching = false;
+    if (flame || a->kind == SOURCE) {
+        for (int d = 0; d < 4; ++d) {
+            int u = x + dx[d], v = y + dy[d];
+            if (m->cells[sim_at(w, u, v)].quench) {
+                change(w, x, y, AIR);
+                change(w, u, v, m->vapor);
+                sim_visit(w, v * ROOM_W + u, 1);
+                return;
+            }
+        }
+    }
+    uint64_t source = sim_cell_key(w, x, y);
+    for (int d = 0; d < 4; ++d) {
+        int u = x + dx[d], v = y + dy[d];
+        uint8_t next = sim_at(w, u, v);
+        if (a->hot && w->rigid && inside(u, v) && !sim_blocked(w, u, v) &&
+            sim_marked(&w->prop_tiles, sim_tile(u, v))) {
+            uint8_t fuel = rigid_at(w, u, v);
+            touching |= m->cells[fuel].burn != 0;
+            if (sim_ignites(w, source, d, fuel))
+                rigid_edit(w, u, v, IGNITE);
+        }
+        if (next == BARRIER)
+            continue;
+        const Material *b = &m->cells[next];
+        Reaction r = m->pairs[c][next];
+        uint8_t product = BARRIER, initial_age = 0;
+        if (r.odds &&
+            (r.odds == 1 ||
+             seed_word(seed_event(w->seeds.ignition, w->tick, d), source) % r.odds == 0)) {
+            product = r.other;
+            if (r.self != BARRIER)
+                change(w, x, y, r.self);
+        } else if (a->hot && b->melt)
+            product = b->melt;
+        else if (a->hot && b->burn) {
+            touching = true;
+            if (sim_ignites(w, source, d, next))
+                product = b->burn;
+        } else if (a->kind == SOURCE && !d && !next) {
+            uint64_t column = (int64_t)w->origin.x + x, row = (int64_t)w->origin.y + y;
+            if ((w->tick + w->seeds.hearth + column + 3 * row) % 6 == 0) {
+                int span = m->cells[m->flame].lifetime;
+                product = m->flame;
+                initial_age = (column * 13 + w->tick / 6) % (span < 25 ? span : 25);
+            }
+        }
+        if (product != BARRIER && (product != next || (b->lifetime && sim_unit(w, u, v).age))) {
+            change(w, u, v, product);
+            if (initial_age)
+                w->ages[sim_tile(u, v)][sim_index(u, v)] = initial_age;
+            sim_visit(w, v * ROOM_W + u, 1);
+        }
+        if (w->cells[sim_tile(x, y)][sim_index(x, y)] != c)
+            return;
+    }
+    if (a->expire == BARRIER)
+        return;
+    uint8_t age = w->ages[t][k];
+    if (age + 1 == a->lifetime) {
+        change(w, x, y, a->expire);
+        return;
+    }
+    ++w->ages[t][k];
+    w->tiles[t].age_dirty = true;
+    if (!flame || !age || (touching && age < FIRE_LINGER_TICKS))
         return;
     uint64_t sample = seed_event(w->seeds.rise, w->tick, source);
-    if (sample % FIRE_RISE_ODDS == 0) {
-        // Half of the steps in open air drift left or right as they rise.
-        int side = sample >> 63 ? 1 : -1;
-        move(w, x, y, c - 1, side, (sample >> 62) & 1);
-    }
+    if (sample % FIRE_RISE_ODDS == 0)
+        move(w, x, y, c, sample >> 63 ? 1 : -1, (sample >> 62) & 1);
 }
 
 enum Pass { FALL, SPREAD, PRESSURE, RISE, HEAT };
 
-// A neighboring opening can be a diagonal fall or a horizontal outlet.
-// Test seams against the actual adjacent tile, including closed world edges.
-static bool outlet(uint8_t material, uint8_t dest) {
-    return dest == AIR || displaces(material, dest) || (dest >= SMOKE && dest <= NEW_SMOKE);
+// Check seam outlets against the real destination. The scalar pass
+// still checks reservations and the two sealed corners of a diagonal.
+static bool outlet(const World *w, uint8_t c, int x, int y) {
+    uint8_t dest = sim_at(w, x, y);
+    return !dest || displaces(w, c, dest) ||
+           (w->mat->cells[dest].kind == GAS && !w->mat->cells[dest].hot);
 }
 
-static WorkSet near_opening(const World *w, int left, int y, WorkSet sources, WorkSet open,
-                            uint8_t material) {
-    WorkSet result = open | (open << 1) | (open >> 1);
-    if ((sources & 1) && outlet(material, sim_at(w, left - 1, y)))
-        result |= 1;
-    if ((sources >> (TILE - 1)) && outlet(material, sim_at(w, left + TILE, y)))
-        work_add(&result, TILE - 1);
-    return sources & result;
+static WorkSet adjacent(WorkSet bits) {
+    return bits | bits << 1 | bits >> 1;
 }
 
-// Take a snapshot just before this span. A move may consume a candidate,
-// but both ends of a swap or lateral shift are reserved. No earlier source
-// can create a fresh, unvisited outlet in the same pass.
 static WorkSet candidates(const World *w, int t, int y, enum Pass pass) {
     const CellRows *rows = &w->rows;
     int row = y % TILE;
-    if (pass == HEAT || pass == RISE)
-        return rows->timed[t][row];
-    WorkSet water = rows->water[t][row], oil = rows->oil[t][row];
-    int left = t % COLS * TILE;
+    if (pass == HEAT)
+        return rows->reactive[t][row];
+    if (pass == RISE)
+        return rows->gas[t][row];
+    WorkSet liquids = rows->liquid[t][row];
     if (pass == PRESSURE) {
-        int above = sim_tile(left, y - 1);
-        WorkSet ceiling = sim_marked(&w->blocked, above) || sim_marked(&w->prop_tiles, above)
-                              ? UINT64_MAX
-                              : rows->solid[above][(y - 1) % TILE];
-        return (water | oil) & ceiling;
+        int above = sim_tile(t % COLS * TILE, y - 1);
+        return sim_marked(&w->blocked, above) || sim_marked(&w->prop_tiles, above)
+                   ? liquids
+                   : liquids & rows->solid[above][(y - 1) % TILE];
     }
-    WorkSet sand = pass == FALL ? rows->grain[t][row] : 0;
-    if (!(sand | water | oil))
+    WorkSet grains = pass == FALL ? rows->grain[t][row] : 0;
+    if (!(grains | liquids))
         return 0;
-    if (pass == FALL) {
-        ++y;
-        if (y == ROOM_H)
-            return 0;
-    }
-    int target = sim_tile(left, y);
+    if (pass == FALL && ++y == ROOM_H)
+        return 0;
+    int target = y / TILE * COLS + t % COLS;
     row = y % TILE;
-    // Exclude denser destinations in stages. The scalar rule still checks
-    // coverage, corner seals, timers and reservations for each candidate.
     WorkSet open = ~(rows->solid[target][row] | rows->grain[target][row]);
-    WorkSet result = 0;
-    if (sand)
-        result = near_opening(w, left, y, sand, open, GRAIN);
-    open &= ~rows->water[target][row];
-    if (water)
-        result |= near_opening(w, left, y, water, open, WATER);
-    open &= ~rows->oil[target][row];
-    if (oil)
-        result |= near_opening(w, left, y, oil, open, OIL);
-    return result;
+    WorkSet jobs = grains & adjacent(open);
+    WorkSet pools = rows->liquid[target][row];
+    jobs |= liquids & adjacent(open & ~pools);
+    // Filter the first two density groups exactly. With additional densities
+    // in either tile let the scalar comparison resolve liquid contacts.
+    if (liquids && pools) {
+        const TileInfo *src_tile = &w->tiles[t], *dst_tile = &w->tiles[target];
+        if (src_tile->extra_pools || dst_tile->extra_pools) {
+            if (src_tile->kinds > 1 || dst_tile->kinds > 1 ||
+                src_tile->liquid_xor != dst_tile->liquid_xor)
+                jobs |= liquids & adjacent(pools);
+        } else {
+            int src = (y - (pass == FALL)) % TILE;
+            jobs |= (liquids & ~rows->lighter[t][src]) & adjacent(rows->lighter[target][row]);
+        }
+    }
+    WorkSet edges = (liquids | grains) & ~jobs;
+    int left = t % COLS * TILE;
+    const uint8_t *source = w->cells[t] + ((y - (pass == FALL)) % TILE) * TILE;
+    if ((edges & 1) && outlet(w, source[0], left - 1, y))
+        jobs |= 1;
+    if ((edges >> 63) && outlet(w, source[63], left + TILE, y))
+        work_add(&jobs, 63);
+    return jobs;
 }
 
 static int pop_column(WorkSet *jobs, int direction) {
@@ -994,26 +1062,26 @@ static int pop_column(WorkSet *jobs, int direction) {
 }
 
 static inline void scan_cell(World *w, int x, int y, uint8_t c, enum Pass pass, int direction,
-                             int side, bool wood_nearby) {
+                             int side) {
     int p = y * ROOM_W + x;
     if (w->visited[p])
         return;
-    if ((pass == FALL && (c == GRAIN || sim_is_liquid(c))) ||
-        (pass == RISE && c >= SMOKE && c <= NEW_SMOKE))
+    if ((pass == FALL && (material_powder(w->mat, c) || material_liquid(w->mat, c))) ||
+        (pass == RISE && w->mat->cells[c].kind == GAS && !material_flame(w->mat, c)))
         move(w, x, y, c, side, false);
-    else if (pass == SPREAD && sim_is_liquid(c)) {
+    else if (pass == SPREAD && material_liquid(w->mat, c)) {
         flow(w, x, y, -direction, c);
         flow(w, x, y, direction, c);
-    } else if (pass == PRESSURE && sim_is_liquid(c) && sim_is_solid(sim_at(w, x, y - 1)))
-        equalize(w, p, sim_physics(c));
-    else if (pass == HEAT && (c == EMBER || c >= FIRE))
-        react(w, x, y, c, wood_nearby);
+    } else if (pass == PRESSURE && material_liquid(w->mat, c) &&
+               material_solid(w->mat, sim_at(w, x, y - 1)))
+        equalize(w, p, material_pool(w->mat, c));
+    else if (pass == HEAT && w->mat->cells[c].reactive)
+        react(w, x, y, c);
 }
 
 // Traverse each world row continuously. Skipping empty tile spans must never
 // change which neighbor gets first claim on a newly vacated cell.
-static void scan_row(World *w, int y, enum Pass pass, const int *columns, int count, bool full,
-                     const TileSet *wood_sources) {
+static void scan_row(World *w, int y, enum Pass pass, const int *columns, int count, bool full) {
     int direction = (w->tick & 1) ? 1 : -1;
     int side = ((seed_word(w->seeds.scan, w->tick) ^ y) & 1) ? -1 : 1;
     int left = 0, right = ROOM_W;
@@ -1046,23 +1114,23 @@ static void scan_row(World *w, int y, enum Pass pass, const int *columns, int co
         if (!jobs)
             continue;
         sim_mark(&w->work.scanned, t);
-        bool wood_nearby = full || (wood_sources && sim_marked(wood_sources, t));
+
         const uint8_t *row = &w->cells[t][y % TILE * TILE];
         // Dense spans and the reference sweep can walk the bytes directly.
         if (jobs == UINT64_MAX) {
             w->work.tested += TILE;
             for (int i = 0; i < TILE; ++i) {
                 int col = direction > 0 ? i : TILE - 1 - i;
-                if (row[col] >= GRAIN)
-                    scan_cell(w, tx * TILE + col, y, row[col], pass, direction, side, wood_nearby);
+                if (row[col])
+                    scan_cell(w, tx * TILE + col, y, row[col], pass, direction, side);
             }
             continue;
         }
         while (jobs) {
             int col = pop_column(&jobs, direction);
             ++w->work.tested;
-            if (row[col] >= GRAIN)
-                scan_cell(w, tx * TILE + col, y, row[col], pass, direction, side, wood_nearby);
+            if (row[col])
+                scan_cell(w, tx * TILE + col, y, row[col], pass, direction, side);
         }
     }
 }
@@ -1087,9 +1155,7 @@ static int source_columns(const World *w, int band, enum Pass pass, bool full, i
         int col = w->tick & 1 ? i : COLS - 1 - i;
         int t = band * COLS + col;
         const TileInfo *tile = &w->tiles[t];
-        int count = pass == HEAT   ? tile->hot
-                    : pass == RISE ? tile->smoke
-                                   : tile->mobile - tile->smoke;
+        int count = pass == HEAT ? tile->reactive : pass == RISE ? tile->gas : tile->mobile;
         if ((full || count) && !sim_marked(&w->blocked, t))
             columns[n++] = col;
     }
@@ -1100,7 +1166,7 @@ static void sweep(World *w, enum Pass pass, bool full) {
     // Pressure shares the fall marks. Only submerged ceilings can start a search.
     if (pass != PRESSURE)
         sim_clear_visits(w);
-    TileSet sources = pass == HEAT && !full ? wood_spread_sources(w) : (TileSet){0};
+
     for (int band = 0; band < ROWS; ++band) {
         int row = pass == RISE ? band : ROWS - 1 - band;
         int columns[COLS];
@@ -1111,9 +1177,9 @@ static void sweep(World *w, enum Pass pass, bool full) {
             int y = row * TILE + (pass == RISE ? line : TILE - 1 - line);
             if (pass == PRESSURE && !y)
                 break;
-            scan_row(w, y, pass, columns, count, full, pass == HEAT ? &sources : NULL);
+            scan_row(w, y, pass, columns, count, full);
             if (pass == FALL)
-                scan_row(w, y, SPREAD, columns, count, full, NULL);
+                scan_row(w, y, SPREAD, columns, count, full);
         }
     }
 }
@@ -1131,13 +1197,14 @@ static int pop_tile(TileSet *set) {
 static void stain_row(World *w, int t, int row) {
     int y = t / COLS * TILE + row;
     for (int col = 0; col < TILE; ++col) {
-        if (w->cells[t][row * TILE + col] != BLOOD)
+        uint8_t c = w->cells[t][row * TILE + col];
+        if (!w->mat->cells[c].stain)
             continue;
         int x = t % COLS * TILE + col;
         for (int d = 0; d < 4; ++d) {
             int a = x + dx[d], b = y + dy[d];
-            if (sim_is_solid(sim_at(w, a, b)))
-                sim_stain(w, a, b);
+            if (material_solid(w->mat, sim_at(w, a, b)))
+                sim_stain(w, a, b, c);
         }
     }
 }
@@ -1147,35 +1214,12 @@ static void stain_row(World *w, int t, int row) {
 static void stain_contacts(World *w) {
     for (int t = 0; t < TILES; ++t) {
         WorkSet rows = w->stain_rows[t];
-        if (!rows || sim_marked(&w->blocked, t) || !w->tiles[t].liquids[BLOOD - WATER])
+        if (!rows || sim_marked(&w->blocked, t))
             continue;
         while (rows)
             stain_row(w, t, work_pop(&rows));
     }
     memset(w->stain_rows, 0, sizeof w->stain_rows);
-}
-
-static bool has_liquid(const World *w, int t, uint8_t liquid, bool full) {
-    if (sim_marked(&w->blocked, t))
-        return false;
-    if (full)
-        return memchr(w->cells[t], liquid, TILE * TILE) != NULL;
-    return w->tiles[t].liquids[liquid - WATER] != 0;
-}
-
-// A pair belongs to the tile containing its left or top cell. Either
-// liquid can own the first cell, including at a tile seam.
-static void mixing_tiles(const World *w, uint8_t a, uint8_t b, bool full, TileSet *jobs) {
-    for (int t = 0; t < TILES; ++t) {
-        bool first = has_liquid(w, t, a, full);
-        bool second = has_liquid(w, t, b, full);
-        if (!first && !second)
-            continue;
-        uint8_t other = first ? b : a;
-        if ((first && second) || (t % COLS < COLS - 1 && has_liquid(w, t + 1, other, full)) ||
-            (t < TILES - COLS && has_liquid(w, t + COLS, other, full)))
-            sim_mark(jobs, t);
-    }
 }
 
 static void diffuse_tile(World *w, int t, int phase, uint64_t random) {
@@ -1191,29 +1235,53 @@ static void diffuse_tile(World *w, int t, int phase, uint64_t random) {
             int x = t % COLS * TILE + (vertical ? line : start);
             int y = t / COLS * TILE + (vertical ? start : line);
             uint8_t c = sim_at(w, x, y);
-            if (!sim_is_liquid(c))
+            if (!material_liquid(w->mat, c))
                 continue;
             int a = x + !vertical, b = y + vertical;
             uint8_t dest = sim_at(w, a, b);
-            if (dest == c || density(dest) != density(c))
+            if (dest == c || !material_liquid(w->mat, dest) ||
+                w->mat->cells[dest].density != w->mat->cells[c].density)
                 continue;
-            sim_write(w, x, y, dest);
-            sim_write(w, a, b, c);
+            exchange(w, x, y, c, a, b, dest);
         }
     }
+}
+
+// Only right and lower seams can be owned by this tile.
+static bool can_mix(const World *w, int t) {
+    MaterialSet near = w->tiles[t].present;
+    for (int i = 0; i < MATERIAL_WORDS; ++i) {
+        if (t % COLS < COLS - 1)
+            near.words[i] |= w->tiles[t + 1].present.words[i];
+        if (t < TILES - COLS)
+            near.words[i] |= w->tiles[t + COLS].present.words[i];
+    }
+    for (int i = 0; i < MATERIAL_WORDS; ++i) {
+        uint64_t local = w->tiles[t].present.words[i];
+        while (local) {
+            const MaterialSet *partners = &w->mat->mixes[64 * i + work_pop(&local)];
+            for (int j = 0; j < MATERIAL_WORDS; ++j)
+                if (partners->words[j] & near.words[j]) {
+                    return true;
+                }
+        }
+    }
+    return false;
 }
 
 // Pair adjacent cells along one axis with even or odd starting positions.
 // The four phases cover each edge once per round. Disjoint pairs avoid
 // scan-order bias and prevent a unit from moving twice during a pass.
-static void diffuse_liquids(World *w, bool full) {
+static void diffuse_liquids(World *w) {
     if (w->tick % MIX_INTERVAL)
         return;
     TileSet jobs = {0};
-    for (int a = WATER + 1; a <= OIL; ++a)
-        for (int b = WATER; b < a; ++b)
-            if (density(a) == density(b))
-                mixing_tiles(w, a, b, full, &jobs);
+    for (int t = 0; t < TILES; ++t) {
+        if (sim_marked(&w->blocked, t))
+            continue;
+        if (w->tiles[t].kinds && can_mix(w, t))
+            sim_mark(&jobs, t);
+    }
     unsigned count = sim_count(&jobs);
     if (!count)
         return;
@@ -1322,9 +1390,9 @@ static bool activate(World *w, const Frame *frame, const Footprint *neighbors, T
         } else if (frame_places_prop(in.op)) {
             sim_include(&area.active, sim_rect(in.x - 2 * TILE, in.y - 2 * TILE, in.x + 2 * TILE,
                                                in.y + 2 * TILE));
-        } else if ((in.op >= POUR_SAND && in.op <= CUT) || in.op == POUR_BLOOD || in.op == GRAB ||
+        } else if ((in.op >= IGNITE && in.op <= CUT) || frame_fills(in.op) || in.op == GRAB ||
                    in.op == DRAG || in.op == TOSS) {
-            int reach = in.op <= ERASE || in.op == POUR_BLOOD ? in.radius : CUT_RADIUS;
+            int reach = in.op <= ERASE || frame_fills(in.op) ? in.radius : CUT_RADIUS;
             if (reach < CUT_RADIUS)
                 reach = CUT_RADIUS;
             TileRect target = sim_rect(in.x - reach, in.y - reach, in.x + reach, in.y + reach);
@@ -1370,7 +1438,7 @@ static bool activate(World *w, const Frame *frame, const Footprint *neighbors, T
 
 bool sim_brush_reaches(Operation op, int64_t x, int64_t y) {
     bool stroke = op == PAINT || op == PAINT_END;
-    if (!stroke && !(op >= POUR_SAND && op <= CUT) && op != POUR_BLOOD && op != SPRAY)
+    if (!stroke && !(op >= IGNITE && op <= CUT) && !frame_fills(op) && op != SPRAY)
         return false;
     int dx = UINT8_MAX + (stroke ? VIEW_MAX_W : 0);
     int dy = UINT8_MAX + (stroke ? VIEW_MAX_H : 0);
@@ -1394,6 +1462,8 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     // before any player changes the grid.
     for (int i = 0; i < PLAYERS; ++i) {
         Input in = frame->slots[i];
+        if (frame_fills(in.op) && frame_material(in.op) > w->mat->count)
+            return false;
         if (!frame_local_slot(in) &&
             !(w->endless && (external & (1u << i)) && frame_valid_slot(in) &&
               sim_brush_reaches(in.op, in.x, in.y)))
@@ -1464,7 +1534,7 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     sweep(w, HEAT, full_scan);
     if (w->rigid && !rigid_step(w, frame, external, station))
         return false;
-    diffuse_liquids(w, full_scan);
+    diffuse_liquids(w);
     stain_contacts(w);
     int ignitions[PLAYERS], count = 0;
     for (int i = 0; i < PLAYERS; ++i) {
@@ -1491,9 +1561,9 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     for (int i = 0; i < count; ++i) {
         int x = ignitions[i] % ROOM_W, y = ignitions[i] / ROOM_W;
         uint8_t c = sim_at(w, x, y);
-        if (c == WOOD || c == OIL)
+        if (w->mat->cells[c].burn)
             sim_ignite_fuel(w, x, y);
-        else if (rigid_foreground_at(w, x, y) == WOOD)
+        else if (w->mat->cells[rigid_foreground_at(w, x, y)].burn)
             rigid_edit(w, x, y, IGNITE);
     }
     if (w->rigid && !rigid_impacts(w))

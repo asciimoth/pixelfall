@@ -11,7 +11,8 @@ static inline SDL_FRect view_debug_panel(float left, float top) {
 
 // Draw inside the current world clip. Borrow either the host snapshot or the
 // client stream and the displayed player poses. False on SDL failure.
-bool view_debug_draw(SDL_Renderer *renderer, SDL_FRect room, Camera camera, const Stats *stats,
-                     const Snapshot *snapshot, const StreamView *stream, const Player *players);
+bool view_debug_draw(const Materials *m, SDL_Renderer *renderer, SDL_FRect room, Camera camera,
+                     const Stats *stats, const Snapshot *snapshot, const StreamView *stream,
+                     const Player *players);
 
 #endif

@@ -124,11 +124,11 @@ bool session_beam(Session *s) {
         return false;
     for (int y = SURFACE_Y + 71; y < SURFACE_Y + 84; ++y)
         for (int x = 465; x < 600; ++x)
-            sim_write(w, x, y, WATER);
+            sim_write(w, x, y, w->mat->liquid);
     for (int y = SURFACE_Y + 38; y < SURFACE_Y + 44; ++y)
         for (int x = 480; x < 486; ++x) {
-            sim_write(w, x, y, ROCK);
-            sim_write(w, x + 98, y, ROCK);
+            sim_write(w, x, y, w->mat->solid);
+            sim_write(w, x + 98, y, w->mat->solid);
         }
     if (!rigid_add(w, 480, SURFACE_Y + 28, 104, 10, 0, 0)) {
         rigid_close(w);
@@ -260,6 +260,8 @@ MapPlayers session_map_players(const Snapshot *v, Camera chart) {
 static bool valid_slot(const Session *s, Input input) {
     if (!(s->frontier ? frame_valid_slot(input) : frame_local_slot(input)))
         return false;
+    if (frame_fills(input.op))
+        return frame_material(input.op) <= s->world.mat->count;
     if (!frame_places_prop(input.op))
         return true;
     const PropDef *def = prop_placement(s->world.textures, input.op);

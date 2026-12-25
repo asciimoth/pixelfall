@@ -1,3 +1,11 @@
+world.define_materials {
+  prop="wood",
+  materials={
+    {name="rock", type="solid", color=0x495573},
+    {name="wood", type="solid", color=0xbb663e, float=true},
+  },
+}
+
 game.name = "Gallery"
 game.seed = 7
 window.camera.x, window.camera.y = 320, 512

@@ -26,8 +26,9 @@ static inline bool player_occupies(const Player players[PLAYERS], int x, int y) 
 }
 // Resolve this tick's horizontal input before movement or a kick.
 bool player_faces_left(const Player *player, uint8_t controls);
-// Read an in-bounds cell. Report foreground props as GRAIN for prediction.
+// Read an in-bounds cell. Report foreground props as PROP_STEP for prediction.
 typedef struct {
+    const Materials *mat;
     const void *context;
     uint8_t (*at)(const void *context, int x, int y);
 } PlayerField;

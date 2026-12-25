@@ -1,3 +1,4 @@
+dofile("../../materials.lua")
 game.name = "Generator"
 local moss = asset.image("wJgg", 4, 1)
 local mask = asset.image(("G"):rep(8), 4, 2)

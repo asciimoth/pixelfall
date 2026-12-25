@@ -56,6 +56,22 @@ static void layouts(void) {
 
 int main(void) {
     layouts();
+    for (int id = 1; id <= MATERIAL_LIMIT; ++id) {
+        for (int wide = 0; wide <= 1; ++wide) {
+            uint8_t buf[WORLD_INPUT_BYTES];
+            size_t n = wide ? WORLD_INPUT_BYTES : INPUT_BYTES;
+            Input sent = {wide ? -1 : 0, 45, frame_fill(id), 3, id % 2, WALK_LEFT | MOVE_UP};
+            Input got;
+            assert(frame_write_input(buf, n, sent) && frame_read_input(&got, buf, n));
+            assert(frame_fills(got.op) && frame_material(got.op) == id &&
+                   !frame_places_prop(got.op));
+            assert(sent.controls == got.controls && sent.action == got.action);
+            buf[n - 7] = 0;
+            assert(!frame_read_input(&got, buf, n));
+            buf[n - 7] = 254;
+            assert(!frame_read_input(&got, buf, n));
+        }
+    }
     uint8_t empty[] = {1, 0, 0, 0, 0, 0, 0, 0, 0};
     fixture((Frame){.tick = 1}, empty, sizeof empty);
     uint8_t departure[] = {1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, DESPAWN, 0, 0, 0, 0, 0, 0};
@@ -65,19 +81,19 @@ int main(void) {
     assert(!frame_write_input(departure + 9, INPUT_BYTES, event));
     departure[14] = 1;
     assert(!frame_decode(&(Frame){0}, departure, sizeof departure));
-    uint8_t world[] = {1,   0,   0,   0,   0,   0, 0, 0, 129, 0, 0, 0,
-                       128, 255, 255, 255, 127, 3, 2, 1, 0,   0, 0, 0};
+    uint8_t world[] = {1,   0,   0,   0,   0,   0,    0, 0, 129, 0, 0, 0,
+                       128, 255, 255, 255, 127, ROCK, 2, 1, 0,   0, 0, 64};
     fixture((Frame){1, {{INT32_MIN, INT32_MAX, BUILD_ROCK, 2, 1, 0}}}, world, sizeof world);
     // Only coordinates outside the compact range can select the wide frame.
     memset(world + 9, 0, 8);
     assert(!frame_decode(&(Frame){0}, world, sizeof world));
     world[8] = 128;
     assert(!frame_decode(&(Frame){0}, world, 9));
-    uint8_t conflict[] = {0xa4, 1, 0, 0, 0,  0, 0,  0, 3, 63, 0, 64, 0, 8, 4, 1,
-                          0,    0, 0, 2, 63, 0, 64, 0, 5, 3,  0, 0,  0, 0, 0};
+    uint8_t conflict[] = {0xa4, 1, 0, 0, 0,  0, 0,  0, 3,      63, 0, 64, 0, CUT, 4, 1,
+                          0,    0, 0, 2, 63, 0, 64, 0, IGNITE, 3,  0, 0,  0, 0,   0};
     fixture((Frame){420, {{63, 64, CUT, 4, 1, WALK_RIGHT}, {63, 64, IGNITE, 3, 0, 0}}}, conflict,
             sizeof conflict);
-    uint8_t corner[] = {8, 7, 6, 5, 4, 3, 2, 1, 16, 64, 1, 0, 1, 3, 2, 4, 3, 2, 1, 0};
+    uint8_t corner[] = {8, 7, 6, 5, 4, 3, 2, 1, 16, 64, 1, 0, 1, ROCK, 2, 4, 3, 2, 1, 64};
     fixture((Frame){UINT64_C(0x0102030405060708), {[4] = {320, 256, BUILD_ROCK, 2, 0x01020304, 0}}},
             corner, sizeof corner);
     uint8_t prop[] = {2, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, 111, 16, 3, 0, 0, 0, 0};
@@ -92,20 +108,20 @@ int main(void) {
                 {{64, 32, SPAWN_BARREL(MAX_RADIUS), MAX_RADIUS, 3, BACKGROUND_PROP | MOVE_DOWN}}},
         prop, sizeof prop);
     assert(!frame_valid_slot((Input){.radius = 1, .op = SPAWN_BARREL(1)}));
-    prop[13] = 16;
+    prop[13] = SPRAY;
     prop[19] = MOVE_DOWN;
     fixture((Frame){2, {{64, 32, SPRAY, MAX_RADIUS, 3, MOVE_DOWN}}}, prop, sizeof prop);
     assert(!frame_valid_slot((Input){.radius = 1, .op = SPRAY}));
-    prop[13] = 17;
+    prop[13] = PAINT;
     fixture((Frame){2, {{64, 32, PAINT, MAX_RADIUS, 3, MOVE_DOWN}}}, prop, sizeof prop);
     prop[15] = 0;
     fixture((Frame){2, {{64, 32, PAINT, MAX_RADIUS, 0, MOVE_DOWN}}}, prop, sizeof prop);
-    prop[13] = 18;
+    prop[13] = PAINT_END;
     prop[15] = 4;
     fixture((Frame){2, {{64, 32, PAINT_END, MAX_RADIUS, 4, MOVE_DOWN}}}, prop, sizeof prop);
     assert(!frame_valid_slot((Input){.radius = 1, .op = PAINT_END}));
     assert(!frame_valid_slot((Input){.radius = 1, .op = PAINT, .controls = BACKGROUND_PROP}));
-    uint8_t blood[] = {2, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, 19, 6, 1, 0, 0, 0, 0};
+    uint8_t blood[] = {2, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, BLOOD, 6, 1, 0, 0, 0, 64};
     fixture((Frame){2, {{64, 32, POUR_BLOOD, DEFAULT_RADIUS, 1, 0}}}, blood, sizeof blood);
     blood[15] = 0;
     fixture((Frame){2, {{64, 32, POUR_BLOOD, DEFAULT_RADIUS, 0, 0}}}, blood, sizeof blood);
@@ -113,13 +129,13 @@ int main(void) {
     fixture((Frame){2, {{64, 32, SPAWN_FIR(MAX_RADIUS), MAX_RADIUS, 4, MOVE_DOWN}}}, prop,
             sizeof prop);
     assert(!frame_valid_slot((Input){.radius = 1, .op = SPAWN_FIR(1)}));
-    prop[13] = 20;
+    prop[13] = CUSTOM;
     fixture((Frame){2, {{64, 32, CUSTOM, MAX_RADIUS, 4, MOVE_DOWN}}}, prop, sizeof prop);
     assert(!frame_valid_slot((Input){.radius = 1, .op = CUSTOM}));
     prop[13] = 144;
     fixture((Frame){2, {{64, 32, SPAWN_BOMB, MAX_RADIUS, 4, MOVE_DOWN}}}, prop, sizeof prop);
     assert(!frame_valid_slot((Input){.radius = 1, .op = SPAWN_BOMB}));
-    uint8_t kick[] = {3, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, 15, 6, 4, 0, 0, 0, 1};
+    uint8_t kick[] = {3, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, KICK, 6, 4, 0, 0, 0, 1};
     fixture((Frame){3, {{64, 32, KICK, DEFAULT_RADIUS, 4, WALK_LEFT}}}, kick, sizeof kick);
     assert(!frame_valid_slot((Input){64, 32, POUR_WATER, 1, 1, BACKGROUND_PROP}));
     Frame f;

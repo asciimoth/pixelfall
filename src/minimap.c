@@ -63,7 +63,7 @@ static bool sample_tile(const Snapshot *full, const StreamView *local, int x, in
         for (int i = 0; i < SIDE; ++i) {
             int u = i * MAP_SCALE + MAP_SCALE / 2;
             uint8_t c = cells[v * TILE + u];
-            samples[j][i] = (mask >> u & 1) || c > OIL ? AIR : c;
+            samples[j][i] = (mask >> u & 1) ? AIR : c;
         }
     }
     return true;
@@ -125,19 +125,11 @@ bool minimap_update(Minimap *map, const Snapshot *full, const StreamView *local,
     return true;
 }
 
-bool minimap_render(Minimap *map) {
+bool minimap_render(Minimap *map, const Materials *m) {
     if (!map->dirty)
         return false;
     map->dirty = false;
     // A lighter rim along exposed surfaces keeps narrow ledges and pools readable.
-    static const struct {
-        uint32_t memory, body, rim;
-    } palette[] = {
-        [AIR] = {0x1b2942, 0x2c4264, 0x2c4264},   [ROCK] = {0x626e89, 0x889bb9, 0xc1d1e6},
-        [WOOD] = {0x926043, 0xd97744, 0xffaa66},  [GRAIN] = {0x997649, 0xffbb4e, 0xffdf81},
-        [WATER] = {0x265682, 0x288eee, 0x63d7ff}, [BLOOD] = {0x903e59, 0xe64c69, 0xff8193},
-        [OIL] = {0x70633e, 0xb39841, 0xedd86c},
-    };
     bool open[MAP_W] = {0};
     int left = map->center.x - MAP_W / 2, top = map->center.y - MAP_H / 2;
     for (int row = floor_div(top, SIDE); row * SIDE < top + MAP_H; ++row)
@@ -154,9 +146,14 @@ bool minimap_render(Minimap *map) {
                         continue;
                     }
                     uint8_t c = tile->cells[j][i];
-                    map->pixels[v][u] = !current  ? palette[c].memory
-                                        : open[u] ? palette[c].rim
-                                                  : palette[c].body;
+                    if (m->cells[c].kind == GAS || c > m->count)
+                        c = AIR;
+                    uint32_t rgb = c ? m->cells[c].color : 0x2c4264;
+                    if (!current)
+                        rgb = (rgb >> 1) & 0x7f7f7f;
+                    else if (c && open[u])
+                        rgb = 0x808080 + ((rgb >> 1) & 0x7f7f7f);
+                    map->pixels[v][u] = rgb;
                     open[u] = c == AIR;
                 }
         }

@@ -24,9 +24,9 @@ static Obstacle obstacle(PlayerField w, const Player *p, bool vertical, int sign
     for (int i = across / SUBCELL; i <= last; ++i) {
         int x = vertical ? i : edge, y = vertical ? edge : i;
         uint8_t c = w.at(w.context, x, y);
-        if (c == GRAIN)
+        if (material_powder(w.mat, c))
             result = STEP;
-        else if (c == ROCK || c == WOOD)
+        else if (material_solid(w.mat, c))
             return WALL;
     }
     return result;
@@ -85,7 +85,7 @@ static int submerged(PlayerField w, const Player *p) {
             next = bottom;
         int water = 0;
         for (int x = left; x < left + PLAYER_W; ++x)
-            water += sim_is_water(w.at(w.context, x, row));
+            water += material_buoyant(w.mat, w.at(w.context, x, row));
         if (2 * water >= PLAYER_W)
             depth += next - top;
         top = next;
@@ -177,19 +177,20 @@ static PlayerMotion control(Player *p, PlayerField w, Input in, int support_vx) 
         int x = walk < 0 ? p->x / SUBCELL : (p->x + PLAYER_W * SUBCELL - 1) / SUBCELL;
         int y = (p->y + PLAYER_H * SUBCELL - 1) / SUBCELL;
         int above = p->y / SUBCELL - 1;
-        if (above >= 0 && w.at(w.context, x, y) == GRAIN && w.at(w.context, x, y - 2) != GRAIN &&
-            w.at(w.context, p->x / SUBCELL + PLAYER_W / 2, above) != GRAIN)
+        if (above >= 0 && material_powder(w.mat, w.at(w.context, x, y)) &&
+            !material_powder(w.mat, w.at(w.context, x, y - 2)) &&
+            !material_powder(w.mat, w.at(w.context, p->x / SUBCELL + PLAYER_W / 2, above)))
             m.vy = -SUBCELL;
     }
     return m;
 }
 
 PlayerMotion player_control(Player *p, const World *w, Input in, int support_vx) {
-    return control(p, (PlayerField){.context = w, .at = terrain}, in, support_vx);
+    return control(p, (PlayerField){.mat = w->mat, .context = w, .at = terrain}, in, support_vx);
 }
 
 bool player_finish(Player *p, const World *w, int incoming_vy) {
-    int depth = submerged((PlayerField){.context = w, .at = terrain}, p);
+    int depth = submerged((PlayerField){.mat = w->mat, .context = w, .at = terrain}, p);
     // CCD can reach the bottom on the previous tick. Count immersion
     // there too, before the buoyancy force starts lifting the body away.
     bool hard = p->grounded && incoming_vy >= PLAYER_HARD_LANDING && !p->swimming &&
@@ -210,16 +211,18 @@ int player_heat(World *w, int slot) {
                 !covers(p, x, y, true))
                 continue;
             uint8_t c = sim_at(w, x, y);
-            if (c == ROCK && w->rigid)
+            if (c == BARRIER && w->rigid)
                 c = rigid_foreground_at(w, x, y);
             // A single wet contact wins over every heat source and fuel.
-            if (sim_is_water(c)) {
+            ContactEffect effect =
+                sim_contact(w, c, w->mat->players[slot], true, sim_cell_key(w, x, y));
+            if (effect == CONTACT_QUENCH) {
                 p->burning = false;
                 return -1;
             }
-            if (c == EMBER || c >= FIRE)
+            if (effect == CONTACT_BURN)
                 p->burning = true;
-            if (c == WOOD || c == OIL)
+            if (w->mat->cells[c].burn)
                 fuel[count++] = y * ROOM_W + x;
         }
     if (!p->burning)

@@ -24,7 +24,7 @@ function palette.layout(s, f)
     t.label = prepare(t, i)
     t.shift_label = t.alternate and prepare(t.alternate, i) or t.label
     local w = math.max(#t.label, #t.shift_label) * 8 + 10
-    if x + w > s.limit then x, s.pages = 0, s.pages + 1 end
+    if t.new_page or x + w > s.limit then x, s.pages = 0, s.pages + 1 end
     t.page, t.bounds = s.pages, {x=x+1, y=bar+4, w=w-2, h=20}
     x = x + w
   end
@@ -78,7 +78,7 @@ function palette.draw(s, f, ui, player)
   local op = current.op
   if (op == "paint" or op == "spray" or current.bottom) and tools[s.index].page == s.page then
     local key = op == "paint" and "DRAG" or "CLICK"
-    local message = current.bottom and "TO PLACE BASE" or "ON ROCK/WOOD/PROPS"
+    local message = current.bottom and "TO PLACE BASE" or "ON SOLIDS/PROPS"
     if last + 16 + 8 * (#key + #message) <= s.limit then
       hint(ui, last + 12, bar + 10, key, message)
     end

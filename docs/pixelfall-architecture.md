@@ -60,11 +60,11 @@ wall time nor rendering enters the CPU step.
    their new owners. It projects player footprints into overlapping grids before
    any grid steps.
 1. **Apply edits.** [sim.c](../src/sim.c) installs arrivals, determines activity
-   and resolves pending oil blasts. It applies player edits in ascending slot
+   and resolves pending explosions. It applies player edits in ascending slot
    order. [rigid.c](../src/rigid.c) advances prop fuses and burning masks,
    repairs fractures and resolves grips before kicks.
 1. **Move matter.** Each grid runs fall and lateral spread, pressure, rising
-   smoke and heat in order. Box2D advances players, props and projectiles. The
+   gases and reactions in order. Box2D advances players, props and projectiles. The
    solver stamps final masks, displaces matter, advances existing particles and
    checks leaks and heat contacts. The grid then handles liquid mixing, stains,
    player heat and outstanding impact damage.
@@ -83,6 +83,43 @@ unordered table iteration.
 
 ### Material and motion
 
+[Lua definitions](../LUA.md#defining-materials) supply the ordered catalog for
+both roles. [The compiler](../src/game_material.c) assigns IDs before
+resolving products, so the order of references and Lua hash keys cannot affect
+the result. Publication follows complete validation. Hosts check the catalog
+fingerprint on join. Rule and state hashes include simulation properties.
+Exact RGB and alpha values enter the join check separately. The threshold for
+picking through a liquid also affects simulation. The
+[default game](../demos/default/materials.lua) owns all named substances.
+
+The references for pair reactions and named groups were Noita's
+[material definitions](https://noita.wiki.gg/wiki/CellData) and
+[tag system](https://noita.wiki.gg/wiki/Modding:_Tags_System). Pixelfall uses
+flat Lua records with explicit solid, powder, liquid and gas behavior. A
+directed pair can change either or both cells. Assigning tags to props and
+player slots independently lets the game choose which entities respond to
+the same source.
+
+**Storage and cost.** The game has 253 IDs, in declaration order. Air and
+two collision markers occupy the remaining byte values. Timed powders, liquids
+and gases can each live for 1–255 active ticks. The material grid and elapsed
+ages occupy two contiguous byte arrays in tile order. The second array adds
+3,686,400 bytes (3.52 MiB) per simulation grid. The host can move an ID and age
+together as a [CellUnit](../src/sim.h). Ordinary swaps skip age storage when
+both inputs are untimed. Frozen chunks retain age data only for timed tiles.
+Drop ages pause in flight. Reservoirs emit fresh units.
+
+The engine indexes an array of 256 [material records](../src/material.h) by
+ID. Each record keeps motion, transitions and rendering data together. A
+timer tick leaves row masks, collision data and viewer IDs intact. Digests
+include ages for timed tiles. Startup expands tag selectors into a 254 × 254
+directed table of three-byte reaction records. Per-source bit masks retain
+contact rule order. Material groups and liquid presence use four 64-bit words.
+The simulation keeps each tile's liquid histogram outside the smaller records
+that it scans on every pass. Props and player slots have 64-bit tag sets.
+Prop masks carry a burn age per local pixel through fragmentation, sleep and
+checkpoints. Pair and contact lookups require no allocations or Lua calls.
+
 **Each unit of matter has one owner.** It resides in a grid cell, a prop mask, a
 reservoir or a particle. A splash removes liquid from the grid in the same
 transfer that creates a drop. Landing returns the unit. Coverage and paint add
@@ -91,10 +128,11 @@ landings and spill searches separately.
 
 - **Cells.** Each 64 × 64 tile stores one material byte per cell. Gravity scans
   whole rows bottom up, left to right on odd ticks and right to left on even
-  ticks. Sand sinks through water and blood, which sink through oil. Marking
-  both ends of a swap prevents a second move. Smoke rises in a top-down pass.
-  Water quenches heat before it can ignite nearby oil. Ignited oil waits until
-  the next tick to explode.
+  ticks. Denser grains and liquids sink through lighter liquids. Marking both
+  ends of a swap prevents a second move. Gas rises in a top-down pass. The
+  reaction sweep checks quenching, pair rules, heating and expiry. It reserves
+  new products to prevent chain propagation in scan order. Explosives queue
+  through their cell state until the next tick.
 - **Connected liquids.** A spreading edge can draw from anywhere along its row.
   Under an overhang, a flood fill compares column pressures across the connected
   pool and transfers up to 12 units per connected region per pass. An earlier
@@ -106,6 +144,60 @@ landings and spill searches separately.
   rows even if no material byte changed. The [full scan](../tests/sim.c) is the
   reference for these optimizations. Parallel work would need stable merge order
   and per-tick agreement with the serial scan.
+- **Density and contacts.** A packed row distinguishes the first two liquid
+  densities. Extra densities in either tile enable scalar comparisons on
+  candidate contacts. A presence mask limits diffusion to tiles with possible
+  equal-density partners. Tiles count sources of prop contacts so a game with
+  no matching material present can skip that pass. Active hot liquids and
+  reactive solids still require neighbor checks each tick. The room benchmark
+  compares optimized and full scans on every step, including the sample
+  chambers. Its separate box drops stress the solver and displacement searches.
+
+### Material performance review
+
+The layout experiment compared a packed 16-bit cell (ID in the low byte,
+age in the high byte) with separate byte arrays. Each trial covered 900
+tiles of 64 × 64 cells. It ran 512 vertical swaps per tile, incremented ages
+on timed tiles and copied the IDs into a viewer grid. Timed tiles contained
+only timed matter. The table reports median CPU milliseconds per pass across
+four trials, each averaging 64 passes with matching checksums.
+
+| Timed tiles | Packed swaps | Separate swaps | Packed aging | Separate aging | Packed copy | Separate copy |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1% | 0.579 | 0.442 | 0.002 | 0.001 | 0.161 | 0.125 |
+| 25% | 0.581 | 0.479 | 0.055 | 0.019 | 0.163 | 0.121 |
+| 100% | 0.580 | 0.611 | 0.234 | 0.115 | 0.166 | 0.122 |
+
+Packed cells won the all-timed swap test. Separate ages won the other swap
+tests and every viewer copy. The latter also keeps ID-only map generation,
+collision queries, snapshots and network deltas contiguous. This favored
+separate ages for the grid and compact records for definitions and transfers.
+
+The [room benchmark](../experiments/room.c) used the same sample chambers
+and seed for 600 ticks on an Intel Core i7-12800H with GCC `-O2` in the
+development shell. Each run checked the optimized grid and digest against a
+full scan every tick. These are individual CPU measurements in milliseconds.
+
+| Storage | Tile p50 | Tile p95 | Full scan p95 |
+| --- | ---: | ---: | ---: |
+| Shared ID and lifetime byte | 0.791 | 0.976 | 10.545 |
+| Separate ages, 23 definitions | 0.830 | 1.031 | 10.672 |
+| Separate ages, 253 definitions | 0.841 | 1.025 | 10.822 |
+
+The last run appended 230 liquids to the default catalog with 255-tick
+lifetimes, expiry to air and random selection disabled. Keeping the scene
+identical isolates the effect of a full catalog. The 0.006 ms difference
+between the two separate-age p95 results is too small to infer a speedup.
+The [capacity test](../tests/materials.c) separately mixes 244 distinct
+timed liquids in one pool, checks each age and restores a checkpoint.
+
+With separate ages the four-peer full-map estimate fell from 4.505 to
+3.004 Mbit/s. This measures compressed grids in the experiment, before
+transport overhead. On this build a world grew from 40,284,520 to
+44,370,520 bytes, including liquid counters. A catalog takes 230,552
+bytes. Snapshot and input sizes stayed constant. The 192-box stress test
+took 9.014 ms at p95 in water and 24.345 ms in oil. In oil 56 of 180 ticks
+exceeded the 16.67 ms budget. Dense prop scenes remain a performance limit.
 
 ### Rigid bodies and particles
 
@@ -123,15 +215,15 @@ receive new IDs and inherit motion at their centers of mass. A grip follows its
 local pixel until that pixel disappears.
 
 The solver rebuilds colliders from surviving pixels and refits dirty terrain
-before motion. It limits sand colliders to supported grains within reach of
+before motion. It limits powder colliders to supported grains within reach of
 props. Foreground props displace liquids and collide with players. Background
-props support sand while players and liquids pass through. Players can pass
+props support powder while players and liquids pass through. Players can pass
 through each other.
 
-Water and blood provide buoyancy. The solver samples both ends of each mask row
+Liquids with density at least 100 support buoyant shells. The solver samples both ends of each mask row
 to estimate displaced volume, then accounts for cargo and liquid trapped in
 recesses. An off-center load creates torque. Cutting the floor out of a boat
-changes both its collision shape and how much water it can displace.
+changes both its collision shape and how much liquid it can displace.
 
 Swept masks catch loose cargo and launch spray. The engine samples poses at
 1/256 cell and rotation components at 1/16,384, rounding ties away from zero.
@@ -254,7 +346,10 @@ frame, including empty frames. Both use the same chunk schedule.
 Frames and network messages encode multibyte integers in little-endian order. A
 frame starts with a 64-bit tick and a one-byte slot mask. If any input falls
 outside the starting rectangle, all slots switch from 16-bit to signed 32-bit
-coordinates for that frame. Each record carries the frame, post-step digest and
+coordinates for that frame. Bit 6 of each control byte selects a material
+brush. In that case the operation byte carries the material ID. Otherwise it
+selects an action or a prop placement. Local and wide samples use 11 and 15
+bytes respectively. Each record carries the frame, post-step digest and
 primary grid's tile hashes. Scripted gameplay also records lobby membership and
 incoming requests by slot, including host-local requests. An explicit end marker
 distinguishes a finished recording from a truncated one.
@@ -275,7 +370,7 @@ compare the optimized simulation and delayed views with a full scan.
 ### Local checkpoints
 
 A [checkpoint](../src/checkpoint.c) preserves enough state to resume a fixed
-room, including the completed frame, material and wall rows, activity, players,
+room, including the completed frame, material, age and wall rows, activity, players,
 masks, grips, paint, particles and the Box2D snapshot. Restoring contacts,
 sleeping bodies and warm-start impulses matters for the next collision. The
 reader checks the checksum, digest and solver references before replacing the
@@ -335,9 +430,9 @@ input sequences and a fresh baseline. The host queues the final view before
    and action acknowledgments, the grid origin, actors, cursors and grips. It
    sends XOR differences for changed material, art and four masks marking
    pickable pixels, airborne matter and both prop layers. Art uses uniform fills
-   or changed rows. Both endpoints predict fire aging and smoke motion for
-   compression. The transmitted differences correct every prediction. The host
-   compresses the update with Zstandard level 8.
+   or changed rows. Both endpoints XOR cell bytes directly against the
+   queued baseline. Age-only changes stay on the host. The host compresses
+   the update with Zstandard level 8.
 1. **Confirm.** The client checks lengths, ticks, acknowledgments, references
    and game data before publishing the layers together. It applies every queued
    delta in order. An invalid update ends the connection with the last complete

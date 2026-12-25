@@ -1,3 +1,9 @@
+world.define_materials {
+  materials={
+    {name="rock", type="solid", color=0x495573},
+  },
+}
+
 game.name = "Terraces"
 game.seed = 42
 

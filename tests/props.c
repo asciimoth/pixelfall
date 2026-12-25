@@ -473,7 +473,7 @@ static void background(Session *host, TestStream *peer) {
     // Burning background pixels lose their grain but stay behind the grid.
     step(host, peer, file, (Input){125, 30, SPAWN_BOX(8), 8, 9, BACKGROUND_PROP});
     v = step(host, peer, file, (Input){125, 30, IGNITE, 1, 0, 0});
-    assert(rigid_at(w, 125, 30) >= FIRE && rigid_marked(v->overlay.background, 125, 30));
+    assert(rigid_at(w, 125, 30) == FIRE && rigid_marked(v->overlay.background, 125, 30));
     assert(v->cells[sim_tile(125, 30)][sim_index(125, 30)] == AIR);
     assert(!snapshot_ink(v, 125, 30) && snapshot_ink(v, 128, 30));
     verify_replay(host, file);

@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 
 #include "game.h"
+#include "demo.h"
 #include "game_text.h"
 #include "log.h"
 #include "rigid.h"
@@ -420,7 +421,7 @@ static void check_textures(const char *dir, const char *path) {
 // Register after the world starts. The server uses the same scaled mask
 // and stencil as the preview. Retirement leaves already placed material intact.
 static void check_world_textures(const char *dir, const char *path) {
-    write_file(path, "game.name = 'Paint'\n"
+    write_file(path, "dofile('../../tests/materials.lua') game.name = 'Paint'\n"
                      "function window.on_open()\n"
                      "  texture.add('mask', 'P\\0', 2, 1)\n"
                      "  asset.bind_placement(64,asset.prop{mask='mask',width=11,height=11})\n"
@@ -435,7 +436,7 @@ static void check_world_textures(const char *dir, const char *path) {
     Game game = {0};
     assert(game_load(dir, GAME_HOST, &game));
     World *w = calloc(1, sizeof *w);
-    assert(w && sim_restore(w, 1, 0));
+    assert(w && demo_restore(w, 1, 0));
     w->textures = game.textures;
     Input bomb = {120, 30, PLACEMENT_FIRST, 1, 1, 0};
     assert(rigid_spawn(w, bomb) && !w->rigid);

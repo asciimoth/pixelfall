@@ -7,7 +7,7 @@
 
 static World *empty(DemoHits *events) {
     World *w = calloc(1, sizeof *w);
-    assert(w && sim_restore(w, 87, 0));
+    assert(w && demo_restore(w, 87, 0));
     if (events)
         demo_track_damage(w, events);
     return w;
@@ -89,7 +89,7 @@ static void fire_expiry(void) {
         assert(rigid_open(w) && rigid_add(w, 40, y, 4, 1, 0, 0));
         for (int x = 40; x < 44; ++x)
             rigid_edit(w, x, y, IGNITE);
-        for (int i = FIRE; i <= NEW_FIRE; ++i)
+        for (int i = 0; i < FIRE_TICKS; ++i)
             step(w);
         assert(events.prop_kinds[DAMAGE_BURN] == 4u * enabled);
         assert(w->transfers.converted == (enabled ? 0u : 4u));
@@ -104,11 +104,11 @@ static void burning(uint8_t liquid) {
     Player *p = &w->players[0];
     *p = (Player){.spawned = true, .x = 60 * SUBCELL, .y = 50 * SUBCELL, .flying = true};
     // A flame across a gap misses. Touching a side starts a lasting burn.
-    sim_write(w, 58, 55, NEW_FIRE);
+    sim_write(w, 58, 55, FIRE);
     step(w);
     assert(!p->burning && !events.players[0]);
     sim_write(w, 58, 55, AIR);
-    sim_write(w, 59, 55, NEW_FIRE);
+    sim_write(w, 59, 55, FIRE);
     step(w);
     assert(p->burning && events.players[0] == 1 && !w->transfers.ejected);
     sim_write(w, 59, 55, AIR);
@@ -156,7 +156,7 @@ static void spread(uint8_t fuel, bool prop) {
         if (prop)
             assert(rigid_stats(w).burning == (t == ignition_tick));
         else
-            assert(sim_at(w, 62, y) == (t < ignition_tick ? fuel : fuel == OIL ? FUSE : NEW_FIRE));
+            assert(sim_at(w, 62, y) == (t < ignition_tick ? fuel : fuel == OIL ? FUSE : FIRE));
     }
     if (fuel == WOOD) {
         step(w);

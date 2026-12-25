@@ -1,4 +1,5 @@
 #include "game_play.h"
+#include "material_ids.h"
 #include "game_local.h"
 #include "frontier.h"
 #include "game_data.h"

@@ -129,8 +129,8 @@ static bool chunks(SDL_Renderer *r, SDL_FRect room, Camera camera, const Snapsho
 
 // A joining player has the prediction field, without Box2D bodies or manifolds.
 // Mark transitions between blocked and passable cells in one scan of the crop.
-static bool prediction(SDL_Renderer *r, SDL_FRect room, Camera camera, const StreamView *stream,
-                       const Player *players) {
+static bool prediction(const Materials *m, SDL_Renderer *r, SDL_FRect room, Camera camera,
+                       const StreamView *stream, const Player *players) {
     bool above[VIEW_MAX_W] = {0};
     if (!ink(r, SHAPE))
         return false;
@@ -141,7 +141,7 @@ static bool prediction(SDL_Renderer *r, SDL_FRect room, Camera camera, const Str
         for (int col = 0; col < room.w; ++col) {
             int x = camera.left + col, y = camera.top + row;
             bool blocked = (unsigned)x < ROOM_W && (unsigned)y < ROOM_H &&
-                           sim_blocks_player(stream_collision(stream, x, y));
+                           material_blocks(m, stream_collision(stream, x, y));
             if ((col && blocked != left) || (row && blocked != above[col]))
                 edge[n++] = (SDL_FPoint){room.x + col, room.y + row};
             above[col] = left = blocked;
@@ -161,15 +161,16 @@ static bool prediction(SDL_Renderer *r, SDL_FRect room, Camera camera, const Str
     return true;
 }
 
-bool view_debug_draw(SDL_Renderer *r, SDL_FRect room, Camera camera, const Stats *stats,
-                     const Snapshot *s, const StreamView *stream, const Player *players) {
+bool view_debug_draw(const Materials *m, SDL_Renderer *r, SDL_FRect room, Camera camera,
+                     const Stats *stats, const Snapshot *s, const StreamView *stream,
+                     const Player *players) {
     const Session *host = stats->host;
     if (!chunks(r, room, camera, s, stream))
         return false;
     Origin origin = stream ? stream->state.origin : s->origin;
     Overlay o = {.renderer = r, .room = room, .ok = true};
     if (stream) {
-        if (!prediction(r, room, camera, stream, players))
+        if (!prediction(m, r, room, camera, stream, players))
             return false;
     } else if (host->regions) {
         origin = regions_visit_view(host, 0, solver, &o);

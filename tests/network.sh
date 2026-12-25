@@ -233,8 +233,15 @@ start_host interrupt 3600 --record "$dir/interrupt.pfr"
 host_pid=${pids[0]}
 check_role client false
 check_role client true --debug
+# Reject a different material catalog even when the game name matches.
+echo 'game.name = "Pixelfall"' >"$dir/custom/init.lua"
+if timeout 5s "$game" "$dir/custom" --headless --join 127.0.0.1 "$port" >"$dir/wrong-catalog.log" 2>&1; then
+    exit 1
+fi
+grep -q ' ERROR Incompatible protocol or room' "$dir/wrong-catalog.log"
+cp "$demo/materials.lua" "$dir/custom/"
 # Game names are case-sensitive even when the window titles match.
-echo 'game.name = "pixelfall"; window.title = "Pixelfall"' >"$dir/custom/init.lua"
+echo 'require("materials") game.name = "pixelfall"; window.title = "Pixelfall"' >"$dir/custom/init.lua"
 if timeout 5s "$game" "$dir/custom" --headless --join 127.0.0.1 "$port" >"$dir/wrong-game.log" 2>&1; then
     exit 1
 fi
@@ -242,7 +249,7 @@ grep -q ' ERROR Game name does not match host' "$dir/wrong-game.log"
 if grep -q ' INFO Joined as player ' "$dir/wrong-game.log"; then exit 1; fi
 if grep -Eq ' INFO Player [0-9]+ joined ' "$dir/interrupt.log"; then exit 1; fi
 
-echo 'game.name = "Pixelfall"; window.title = "Another title"' >"$dir/custom/init.lua"
+echo 'require("materials") game.name = "Pixelfall"; window.title = "Another title"' >"$dir/custom/init.lua"
 "$game" "$dir/custom" --headless --join 127.0.0.1 "$port" >"$dir/interrupt-peer.log" 2>&1 &
 peer_pid=$!
 pids+=("$peer_pid")

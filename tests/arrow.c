@@ -118,7 +118,7 @@ static void prop_hit(bool burning) {
     assert(rigid_spawn(w, (Input){45, 55, SPAWN_BOX(4), 4, 1, BACKGROUND_PROP}));
     assert(rigid_spawn(w, (Input){62, 55, SPAWN_BOX(4), 4, 2, 0}));
     step(w, shot(140, 55, burning));
-    assert((rigid_at(w, 44, 55) >= FIRE) == burning);
+    assert((rigid_at(w, 44, 55) == FIRE) == burning);
     assert(rigid_stats(w).bodies == 2);
     step(w, (Input){0});
     step(w, (Input){0});
@@ -126,7 +126,7 @@ static void prop_hit(bool burning) {
     assert(rigid_piece(w, 0, &background) && background.background && background.pixels == 16);
     assert(rigid_piece(w, 1, &foreground) && !foreground.background && foreground.pixels == 15);
     assert(rigid_piece(w, 2, &arrow) && arrow.background && !arrow.anchored);
-    assert((rigid_foreground_at(w, 61, 55) >= FIRE) == burning);
+    assert((rigid_foreground_at(w, 61, 55) == FIRE) == burning);
     close_room(w);
 }
 
@@ -168,7 +168,7 @@ static void burn_wood(void) {
     World *w = room(30, 50, false);
     sim_write(w, 41, 55, WOOD);
     step(w, shot(79, 55, true));
-    assert(sim_at(w, 41, 55) == NEW_FIRE);
+    assert(sim_at(w, 41, 55) == FIRE);
     PieceInfo arrow;
     assert(rigid_piece(w, 0, &arrow) && arrow.background && !arrow.anchored);
     close_room(w);
@@ -369,7 +369,8 @@ static void custom_projectile(void) {
     w->textures = catalog;
     Texture *image = texture_image(2, 1, (uint8_t[]){'J', 'P'}, 2);
     Texture *mask = texture_image(1, 3, (uint8_t[]){0, 'J', 0}, 3);
-    PropDef d = {.width = ARROW_W,
+    PropDef d = {.materials = demo_materials(),
+                 .width = ARROW_W,
                  .height = ARROW_H,
                  .image = image,
                  .mask = mask,

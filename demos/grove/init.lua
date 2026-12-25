@@ -1,3 +1,12 @@
+world.define_materials {
+  prop="wood",
+  materials={
+    {name="rock", type="solid", color=0x495573},
+    {name="wood", type="solid", color=0xbb663e, float=true},
+    {name="sand", type="powder", color=0xffbb4d},
+  },
+}
+
 game.name = "Grove"
 game.seed = 42
 

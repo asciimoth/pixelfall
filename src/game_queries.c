@@ -1,4 +1,5 @@
 #include "game_play.h"
+#include "game_material.h"
 #include "frontier.h"
 #include "game_assets.h"
 #include "game_helpers.h"
@@ -9,20 +10,6 @@
 #include <lauxlib.h>
 #include <stdlib.h>
 #include <string.h>
-
-static const char *const materials[] = {"air", "rock", "wood",  "sand",  "water", "blood",
-                                        "oil", "fuse", "ember", "smoke", "fire",  NULL};
-
-const char *game_play_cell_name(uint8_t cell) {
-    return materials[cell >= FIRE ? SMOKE + 1 : cell >= SMOKE ? SMOKE : cell];
-}
-
-uint8_t game_play_material(lua_State *L, int i) {
-    luaL_checktype(L, i, LUA_TSTRING);
-    luaL_argcheck(L, strlen(lua_tostring(L, i)) == lua_objlen(L, i), i, "invalid material");
-    int index = luaL_checkoption(L, i, NULL, materials);
-    return index == SMOKE + 1 ? NEW_FIRE : index == SMOKE ? NEW_SMOKE : index;
-}
 
 static void number(lua_State *L, const char *name, double n) {
     lua_pushnumber(L, n);
@@ -389,6 +376,7 @@ static bool props_block(const GameContext *c, Origin position, Position first, P
 
 static int player_fits(lua_State *L) {
     const GameContext *c = game_play_context(L);
+    const Materials *materials = game_materials(L);
     Origin position = rectangle_position(L, c, 1, PLAYER_W, PLAYER_H);
     Position first = regions_tile(position.x, position.y);
     Position last = regions_tile(position.x + (PLAYER_W - 1), position.y + (PLAYER_H - 1));
@@ -406,7 +394,7 @@ static int player_fits(lua_State *L) {
             for (int y = top < 0 ? 0 : top; y < top + PLAYER_H && y < TILE; ++y)
                 for (int x = left < 0 ? 0 : left; x < left + PLAYER_W && x < TILE; ++x) {
                     uint8_t cell = cells ? cells[sim_index(x, y)] : uniform;
-                    if (sim_blocks_player(cell))
+                    if (material_blocks(materials, cell))
                         clear = false;
                 }
         }
@@ -427,7 +415,7 @@ static int terrain(lua_State *L, bool single) {
     }
     if (single) {
         uint8_t v = cells ? cells[sim_index(x - o.x, y - o.y)] : uniform;
-        lua_pushstring(L, game_play_cell_name(v));
+        lua_pushstring(L, game_material_name(L, v));
         lua_pushinteger(L, v);
         return 2;
     }
@@ -446,12 +434,10 @@ static int chunk(lua_State *L) {
     return terrain(L, false);
 }
 
-// Smoke and fire encode their remaining lifetime in the material byte.
 static int count_span(const uint8_t *cells, int length, uint8_t material) {
-    uint8_t first = material == NEW_FIRE ? FIRE : material == NEW_SMOKE ? SMOKE : material;
     int count = 0;
     for (int i = 0; i < length; ++i)
-        count += cells[i] >= first && cells[i] <= material;
+        count += cells[i] == material;
     return count;
 }
 
@@ -529,7 +515,7 @@ static int cells(lua_State *L) {
 
 static int count_material(lua_State *L) {
     const GameContext *c = game_play_context(L);
-    uint8_t material = game_play_material(L, 1);
+    uint8_t material = game_material_id(L, 1);
     GameGridBounds r = game_helpers_grid_bounds(L, 2);
     int count = scan_rectangle(c, r, NULL, material);
     if (count < 0)
@@ -561,12 +547,12 @@ static int cell(lua_State *L) {
 }
 
 static int material_name(lua_State *L) {
-    lua_pushstring(L, game_play_cell_name(game_play_integer(L, 1, 0, NEW_FIRE)));
+    lua_pushstring(L, game_material_name(L, game_play_integer(L, 1, 0, UINT8_MAX)));
     return 1;
 }
 
 static int material_byte(lua_State *L) {
-    lua_pushinteger(L, game_play_material(L, 1));
+    lua_pushinteger(L, game_material_id(L, 1));
     return 1;
 }
 
@@ -585,11 +571,11 @@ static void add_piece(void *context, Origin o, const PieceInfo *p) {
     number(L, "damage_group", p->damage_group);
     number(L, "fuse", p->fuse);
     flag(L, "enabled", p->enabled);
-    lua_pushstring(L, game_play_cell_name(p->material));
+    lua_pushstring(L, game_material_name(L, p->material));
     lua_setfield(L, -2, "material");
     number(L, "pixels", p->pixels);
     number(L, "volume", p->volume);
-    lua_pushstring(L, game_play_cell_name(p->liquid));
+    lua_pushstring(L, game_material_name(L, p->liquid));
     lua_setfield(L, -2, "liquid");
     flag(L, "background", p->background);
     flag(L, "anchored", p->anchored);

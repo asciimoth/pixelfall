@@ -1,4 +1,5 @@
 #include "terrain.h"
+#include "material_ids.h"
 
 #include <assert.h>
 #include <string.h>
@@ -120,7 +121,12 @@ static void fade(Origin origin) {
 // the bed drops several cells in one column, no grain or water can escape
 // down, sideways or diagonally into the surrounding air.
 static void reservoir(Origin origin) {
-    Terrain t = {.kind = TERRAIN_RESERVOIR, .material = WATER, .ink = 'v', .sand = 5};
+    Terrain t = {.kind = TERRAIN_RESERVOIR,
+                 .lining = ROCK,
+                 .sediment = GRAIN,
+                 .material = WATER,
+                 .ink = 'v',
+                 .sand = 5};
     int64_t left = origin.x, top = origin.y;
     TerrainBounds bounds = {left + 56, top + 2, left + 72, top + 126};
     enum { N = 2 * TILE };
@@ -202,13 +208,14 @@ int main(void) {
     for (size_t i = 0; i < sizeof origins / sizeof *origins; ++i) {
         Origin o = origins[i];
         int base = o.y + 40;
-        clipped((Terrain){TERRAIN_LANDSCAPE, ROCK, 'g', 65535, base, 65535, 0, 0, 0, 0, 0}, o);
-        clipped((Terrain){TERRAIN_LANDSCAPE, ROCK, 'g', 4, base, 32, 0, 0, 0, 0, 0}, o);
-        clipped((Terrain){TERRAIN_CAVES, AIR, 0, 4, 0, 0, 128, 0, 0, 0, 0}, o);
-        clipped((Terrain){TERRAIN_CAVES, AIR, 0, 65535, 0, 0, 128, 0, 0, 0, 0}, o);
-        clipped((Terrain){TERRAIN_BUILDING, WOOD, 'w', 1024, base, 0, 0, 0, 32, 0, 0}, o);
-        clipped((Terrain){TERRAIN_BUILDING, WOOD, 'w', 48, base, 0, 0, 0, 1, 0, 0}, o);
-        clipped((Terrain){TERRAIN_DUNGEON, ROCK, 'm', 1024, 0, 0, 0, 341, 0, 0, 0}, o);
-        clipped((Terrain){TERRAIN_DUNGEON, ROCK, 'm', 48, 0, 0, 0, 4, 0, 0, 0}, o);
+        clipped((Terrain){TERRAIN_LANDSCAPE, ROCK, 'g', 0, 0, 65535, base, 65535, 0, 0, 0, 0, 0},
+                o);
+        clipped((Terrain){TERRAIN_LANDSCAPE, ROCK, 'g', 0, 0, 4, base, 32, 0, 0, 0, 0, 0}, o);
+        clipped((Terrain){TERRAIN_CAVES, AIR, 0, 0, 0, 4, 0, 0, 128, 0, 0, 0, 0}, o);
+        clipped((Terrain){TERRAIN_CAVES, AIR, 0, 0, 0, 65535, 0, 0, 128, 0, 0, 0, 0}, o);
+        clipped((Terrain){TERRAIN_BUILDING, WOOD, 'w', 0, 0, 1024, base, 0, 0, 0, 32, 0, 0}, o);
+        clipped((Terrain){TERRAIN_BUILDING, WOOD, 'w', 0, 0, 48, base, 0, 0, 0, 1, 0, 0}, o);
+        clipped((Terrain){TERRAIN_DUNGEON, ROCK, 'm', 0, 0, 1024, 0, 0, 0, 341, 0, 0, 0}, o);
+        clipped((Terrain){TERRAIN_DUNGEON, ROCK, 'm', 0, 0, 48, 0, 0, 0, 4, 0, 0, 0}, o);
     }
 }

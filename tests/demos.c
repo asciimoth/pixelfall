@@ -1,4 +1,5 @@
 #include "game_data.h"
+#include "material_ids.h"
 #include "game_local.h"
 #include "game_play.h"
 #include "map_loader.h"

@@ -114,9 +114,9 @@ local function header(f, ui, player)
   local label, ink
   if player then
     label, ink = tool_label(f, ui, player)
-    if #label > 12 then
-      if compact then label = s.current().name else x = x - (#label - 12)*8 end
-    end
+    -- Even without the radius, a material name can fill more than 12 columns.
+    if compact and #label > 12 then label = s.current().name end
+    if #label > 12 then x = x - (#label - 12)*8 end
   end
   local left = compact and 8 or 99
   local waiting = f.waiting and not hints

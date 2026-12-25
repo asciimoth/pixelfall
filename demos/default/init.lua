@@ -1,3 +1,4 @@
+require("materials")
 game.name = "Pixelfall"
 game.seed = 57017
 window.margin_top = 20

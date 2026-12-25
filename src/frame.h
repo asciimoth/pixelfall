@@ -25,12 +25,9 @@ enum {
 // Simulation operations. A placement ID occupies one opcode on the wire.
 typedef enum {
     IDLE,
-    POUR_SAND,
-    POUR_WATER,
-    BUILD_ROCK,
-    BUILD_WOOD,
     IGNITE,
-    POUR_OIL,
+    HEAT_TOOL,
+    COOL_TOOL,
     ERASE,
     CUT,
     DIG,
@@ -43,11 +40,12 @@ typedef enum {
     SPRAY,
     PAINT,
     PAINT_END,
-    POUR_BLOOD,
     CUSTOM, // A numbered press interpreted by the host script.
     SHOOT_ARROW,
     SHOOT_FIRE_ARROW,
-    DESPAWN, // Host-only frame event. All other input fields must be zero.
+    DESPAWN,            // Host-only frame event. All other input fields must be zero.
+    FILL_FLAG = 1 << 8, // Low byte is a material ID when this bit is set.
+    MATERIAL_LIMIT = 253,
     PLACEMENT_FIRST = 64,
     PLACEMENT_LAST = 254
 } Operation;
@@ -57,9 +55,22 @@ static inline bool frame_places_prop(int op) {
     return op >= PLACEMENT_FIRST && op <= PLACEMENT_LAST;
 }
 
+static inline bool frame_fills(int op) {
+    return op > FILL_FLAG && op <= FILL_FLAG + MATERIAL_LIMIT;
+}
+
+static inline int frame_fill(uint8_t id) {
+    return id ? FILL_FLAG | id : IDLE;
+}
+
+// Only for a validated fill operation.
+static inline uint8_t frame_material(int op) {
+    return (uint8_t)op;
+}
+
 // True when a player operation requires a numbered press.
 static inline bool frame_requires_tap(int op) {
-    return op >= CUT && op != DRAG && op != PAINT && op != POUR_BLOOD;
+    return op >= CUT && op != DRAG && op != PAINT && !frame_fills(op);
 }
 
 enum {
@@ -80,9 +91,10 @@ typedef struct {
 // a tile-aligned origin so even very distant bodies keep subcell precision.
 typedef struct {
     int32_t x, y;
-    uint8_t op, radius; // radius zero means absent unless op is DESPAWN
-    uint32_t action;    // nonzero for a single stamp, zero for held input
-    uint8_t controls;   // movement, cursor visibility and placement layer
+    uint16_t op;
+    uint8_t radius;   // radius zero means absent unless op is DESPAWN
+    uint32_t action;  // nonzero for a single stamp, zero for held input
+    uint8_t controls; // movement, cursor visibility and placement layer
 } Input;
 
 // Retain the pointer and movement when a numbered action has already run.

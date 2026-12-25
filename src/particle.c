@@ -8,8 +8,7 @@
 enum { TRAPPED = UINT8_MAX };
 
 static bool enqueue(World *w, Particles *p, Drop launch) {
-    if (p->count == DROPS || p->next == UINT64_MAX || launch.vx < INT8_MIN ||
-        launch.vx > INT8_MAX || launch.vy < INT8_MIN || launch.vy > INT8_MAX)
+    if (p->count == DROPS || p->next == UINT64_MAX || !particle_valid(w->mat, launch))
         return false;
     launch.id = ++p->next;
     launch.retries = 0;
@@ -19,7 +18,9 @@ static bool enqueue(World *w, Particles *p, Drop launch) {
 }
 
 bool particle_eject(World *w, Particles *p, int x, int y, Drop launch) {
-    launch.material = w->cells[sim_tile(x, y)][sim_index(x, y)];
+    CellUnit unit = sim_unit(w, x, y);
+    launch.material = unit.material;
+    launch.age = unit.age;
     if (!enqueue(w, p, launch))
         return false;
     sim_write(w, x, y, AIR);
@@ -69,7 +70,8 @@ void particle_blast(World *w, Particles *p, int cx, int cy, int reach, uint64_t 
                 dx * dx + dy * dy > reach * reach)
                 continue;
             uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
-            if ((c != GRAIN && !sim_is_liquid(c)) || sim_at_for(w, x, y - 1, c) != AIR)
+            if ((!material_powder(w->mat, c) && !material_liquid(w->mat, c)) ||
+                sim_at_for(w, x, y - 1, c) != AIR)
                 continue;
             Drop drop = {.x = x, .y = y - 1};
             scatter(&drop, dx, dy, reach, seed_word(cells, sim_cell_key(w, x, y)));
@@ -79,8 +81,7 @@ void particle_blast(World *w, Particles *p, int cx, int cy, int reach, uint64_t 
 }
 
 bool particle_spawn(World *w, Particles *p, Drop launch) {
-    if ((unsigned)launch.x >= ROOM_W || (unsigned)launch.y >= ROOM_H ||
-        (launch.material != GRAIN && !sim_is_liquid(launch.material)) || !enqueue(w, p, launch))
+    if (!enqueue(w, p, launch))
         return false;
     ++w->transfers.added;
     return true;
@@ -89,7 +90,7 @@ bool particle_spawn(World *w, Particles *p, Drop launch) {
 static bool deposit(World *w, const Drop *d) {
     if (sim_at_for(w, d->x, d->y, d->material) != AIR)
         return false;
-    sim_write(w, d->x, d->y, d->material);
+    sim_put(w, d->x, d->y, (CellUnit){d->material, d->age});
     return true;
 }
 
@@ -98,12 +99,12 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 enum Mark {
     VISITED = 1,
     EXCHANGE = 2,
-    FILL_WATER = 4,
-    OPEN_WATER = 8,
-    OPEN_OIL = 16,
+    SELECTED = 4,
+    OPEN_PRIMARY = 8,
+    OPEN_OTHER = 16,
     INTERIOR = 32, // Open liquid with four in-bounds neighbors.
     CLOSED = 64,   // Fixed wall or foreground mask during this displacement pass.
-    OPEN_LIQUID = OPEN_WATER | OPEN_OIL
+    OPEN_LIQUID = OPEN_PRIMARY | OPEN_OTHER
 };
 
 // Batch contiguous material covered by the new mask. These cells seed one
@@ -120,7 +121,8 @@ static int covered(World *w, int x, int y, uint8_t material) {
             int q = b * ROOM_W + a;
             if ((unsigned)a < ROOM_W && (unsigned)b < ROOM_H && !sim_blocked(w, a, b) &&
                 !(w->visited[q] & VISITED) &&
-                sim_physics(w->cells[sim_tile(a, b)][sim_index(a, b)]) == sim_physics(material) &&
+                material_pool(w->mat, w->cells[sim_tile(a, b)][sim_index(a, b)]) ==
+                    material_pool(w->mat, material) &&
                 rigid_same_piece(w, start, q)) {
                 sim_visit(w, q, VISITED);
                 w->component[count++] = q;
@@ -140,46 +142,61 @@ static uint8_t interior(int x, int y) {
     return x > 0 && x < ROOM_W - 1 && y > 0 && y < ROOM_H - 1 ? INTERIOR : 0;
 }
 
-// Pressure can reach air through the other liquid. Put displaced water
-// in the lowest available cells (oil in the highest), moving the other
-// liquid into the remaining openings. Only newly filled air and the other
-// liquid in this search participate. Break ties in queue order.
+// Exchange with displaced units in queue order. Use the row histogram
+// to choose the end of the column and preserve each exact material/age.
 static void settle_layers(World *w, int count, int surface, int rows[ROOM_H], uint8_t material,
                           int units) {
-    for (int i = 0; i < ROOM_H; ++i) {
-        int y = material == WATER ? ROOM_H - 1 - i : i;
-        if (rows[y] > units)
-            rows[y] = units;
-        units -= rows[y];
-    }
-    uint8_t other = material == WATER ? OIL : WATER;
-    int blood = 0;
+    int next = 0;
+    // Rank the inserted units between every lighter and heavier layer.
+    // Equal-density colors already share this pool and stay in place.
+    int lighter = 0;
     for (int i = 0; i < count + surface; ++i) {
         int pos = search_position(w, count, i);
         if (!(w->visited[pos] & EXCHANGE))
             continue;
-        int x = pos % ROOM_W, y = pos / ROOM_W;
-        uint8_t unit = rows[y] ? material : other;
-        if (rows[y])
-            --rows[y];
-        // Leave the colors of the untouched pool in place. Only blood
-        // displaced by oil can travel to a newly opened water site.
-        uint8_t old = w->cells[sim_tile(x, y)][sim_index(x, y)];
-        if (sim_physics(old) == unit)
-            continue;
-        if (unit == WATER)
-            w->visited[pos] = VISITED | FILL_WATER | OPEN_WATER | interior(x, y);
-        else {
-            w->visited[pos] = VISITED | OPEN_OIL | interior(x, y);
-            blood += old == BLOOD;
-        }
-        sim_write(w, x, y, unit);
+        uint8_t c =
+            w->cells[sim_tile(pos % ROOM_W, pos / ROOM_W)][sim_index(pos % ROOM_W, pos / ROOM_W)];
+        lighter += w->mat->cells[c].density < w->mat->cells[material].density;
     }
-    for (int i = 0; blood && i < count + surface; ++i) {
+    for (int y = 0; y < ROOM_H; ++y) {
+        int skip = lighter < rows[y] ? lighter : rows[y];
+        lighter -= skip;
+        rows[y] -= skip;
+        if (rows[y] > units)
+            rows[y] = units;
+        units -= rows[y];
+    }
+    for (int i = 0; i < count + surface; ++i) {
         int pos = search_position(w, count, i);
-        if (w->visited[pos] & FILL_WATER) {
-            sim_write(w, pos % ROOM_W, pos / ROOM_W, BLOOD);
-            --blood;
+        if (!(w->visited[pos] & EXCHANGE))
+            continue;
+        int y = pos / ROOM_W;
+        if (rows[y]) {
+            --rows[y];
+            w->visited[pos] |= SELECTED;
+        }
+    }
+    for (int i = 0; i < count + surface; ++i) {
+        int pos = search_position(w, count, i);
+        if (!(w->visited[pos] & SELECTED))
+            continue;
+        int x = pos % ROOM_W, y = pos / ROOM_W;
+        uint8_t old = w->cells[sim_tile(x, y)][sim_index(x, y)];
+        if (material_pool(w->mat, old) == material)
+            continue;
+        while (next < count + surface) {
+            int q = search_position(w, count, next++);
+            if ((w->visited[q] & (EXCHANGE | SELECTED)) != EXCHANGE)
+                continue;
+            int a = q % ROOM_W, b = q / ROOM_W;
+            uint8_t c = w->cells[sim_tile(a, b)][sim_index(a, b)];
+            if (material_pool(w->mat, c) != material)
+                continue;
+            CellUnit saved = sim_unit(w, x, y);
+            sim_put(w, x, y, sim_unit(w, a, b));
+            sim_put(w, a, b, saved);
+            w->visited[pos] = w->visited[q] = VISITED;
+            break;
         }
     }
 }
@@ -235,7 +252,8 @@ static int expand_pool(World *w, int *head, int count, int other) {
 // A fast player can overtake a grain by several cells. Let it escape through
 // that player's interior, excluding walls and overlapping background props.
 static const Player *sand_blocker(const World *w, int x, int y) {
-    if (sim_is_solid(w->cells[sim_tile(x, y)][sim_index(x, y)]) || (w->rigid && rigid_at(w, x, y)))
+    if (material_solid(w->mat, w->cells[sim_tile(x, y)][sim_index(x, y)]) ||
+        (w->rigid && rigid_at(w, x, y)))
         return NULL;
     return player_at(w->players, x, y);
 }
@@ -244,27 +262,32 @@ static const Player *sand_blocker(const World *w, int x, int y) {
 // Put newly filled sites at the opposite end of the scratch array so
 // pressure spreads along the surface before building a second layer.
 // Return the number of units still looking for space.
-static int spread(World *w, int n, int units, uint8_t material, enum Search search) {
+static int spread(World *w, int n, int units, CellUnit first, enum Search search) {
+    uint8_t material = first.material;
     int count = n, surface = 0;
     int head = 0, layer = 0;
-    uint8_t kind = sim_physics(material);
+    uint8_t kind = material_pool(w->mat, material);
+    bool powder = material_powder(w->mat, kind);
     const Player *player = NULL;
-    if (kind == GRAIN && search != POOL) {
+    if (powder && search != POOL) {
         int start = w->component[0];
         player = sand_blocker(w, start % ROOM_W, start / ROOM_W);
     }
-    int other = search == POOL ? (kind == WATER ? OPEN_OIL : OPEN_WATER) : 0;
+    int other = search == POOL ? (kind == w->mat->liquid      ? OPEN_OTHER
+                                  : kind == w->mat->secondary ? OPEN_PRIMARY
+                                                              : OPEN_LIQUID)
+                               : 0;
     int rows[ROOM_H] = {0};
     bool mixed = false;
     while (units) {
         // Grains also collide with background props and players. Only liquid
         // can reuse the cached neighbors of an unobstructed pool cell.
-        if (kind != GRAIN)
+        if (!powder)
             count = expand_pool(w, &head, count, other);
         if (head == count && layer == surface)
             break;
         int pos = head < count ? w->component[head++] : w->component[CELLS - 1 - layer++];
-        bool outside = kind != GRAIN && (w->visited[pos] & OPEN_LIQUID);
+        bool outside = !powder && (w->visited[pos] & OPEN_LIQUID);
         bool covered_now =
             !outside && w->rigid && rigid_at_for(w, pos % ROOM_W, pos / ROOM_W, material);
         for (int k = 0; k < 4 && units; ++k) {
@@ -282,7 +305,7 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
             if (covered_now && rigid_blocks_wake(w, x, y, material) &&
                 !(search == RETRY && rigid_same_piece(w, pos, q)))
                 continue;
-            if (kind != GRAIN && (w->visited[q] & OPEN_LIQUID)) {
+            if (!powder && (w->visited[q] & OPEN_LIQUID)) {
                 enqueue_open(w, q, &count, other, rows, &mixed);
                 continue;
             }
@@ -291,23 +314,22 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
                 --units;
                 // Consume the covered tail first. The prefix stays available
                 // for cavity search or retry with its original colors intact.
-                uint8_t unit = material;
-                if (n > 1 && kind == WATER) {
+                CellUnit unit = first;
+                if (n > 1) {
                     int src = w->component[units];
-                    unit = w->cells[sim_tile(src % ROOM_W, src / ROOM_W)]
-                                   [sim_index(src % ROOM_W, src / ROOM_W)];
+                    unit = sim_unit(w, src % ROOM_W, src / ROOM_W);
                 }
-                sim_write(w, x, y, unit);
+                sim_put(w, x, y, unit);
                 // Fill a submerged wake before raising the free surface.
-                if (sim_physics(sim_at(w, x, y - 1)) == kind)
+                if (material_pool(w->mat, sim_at(w, x, y - 1)) == kind)
                     w->component[count++] = q;
                 else
                     w->component[CELLS - 1 - surface++] = q;
             } else {
-                if (sim_is_solid(cell)) {
+                if (material_solid(w->mat, cell)) {
                     // Never cross a neighboring piece or a second player.
                     if (search == POOL) {
-                        if (kind != GRAIN)
+                        if (!powder)
                             sim_visit(w, q, CLOSED);
                         continue;
                     }
@@ -316,15 +338,18 @@ static int spread(World *w, int n, int units, uint8_t material, enum Search sear
                     if (!same_piece && !same_player)
                         continue;
                 }
-                if (search == POOL && sim_physics(cell) != kind &&
-                    (material == GRAIN || !sim_is_liquid(cell)))
+                if (search == POOL && material_pool(w->mat, cell) != kind &&
+                    (powder || !material_liquid(w->mat, cell)))
                     continue;
                 w->component[count++] = q;
             }
             int mark = VISITED;
-            if (sim_is_liquid(cell))
-                mark |= (cell == OIL ? OPEN_OIL : OPEN_WATER) | interior(x, y);
-            if (search == POOL && sim_physics(cell) != kind) {
+            if (material_liquid(w->mat, cell) && (material_pool(w->mat, cell) == w->mat->liquid ||
+                                                  material_pool(w->mat, cell) == w->mat->secondary))
+                mark |=
+                    (material_pool(w->mat, cell) != w->mat->liquid ? OPEN_OTHER : OPEN_PRIMARY) |
+                    interior(x, y);
+            if (search == POOL && material_pool(w->mat, cell) != kind) {
                 mixed |= cell != AIR;
                 mark |= EXCHANGE;
                 ++rows[y];
@@ -353,24 +378,24 @@ static bool relocate(World *w, const Drop *d) {
     // Prefer an outlet on the struck face before crossing the interior.
     // Otherwise a partly submerged beam can send a drop onto its dry top.
     if (w->rigid && rigid_at_for(w, d->x, d->y, d->material)) {
-        if (!spread(w, 1, 1, d->material, CAVITY))
+        if (!spread(w, 1, 1, (CellUnit){d->material, d->age}, CAVITY))
             return true;
         sim_visit(w, pos, VISITED);
     }
-    return spread(w, 1, 1, d->material, RETRY) == 0;
+    return spread(w, 1, 1, (CellUnit){d->material, d->age}, RETRY) == 0;
 }
 
 bool particle_displace(World *w, Particles *p, int x, int y) {
-    uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
-    int n = covered(w, x, y, c);
+    CellUnit unit = sim_unit(w, x, y);
+    int n = covered(w, x, y, unit.material);
     // Route pressure through the pool first. Going straight through a
     // partly immersed plank would deposit water on its dry top.
-    int left = spread(w, n, n, c, POOL);
+    int left = spread(w, n, n, unit, POOL);
     // An isolated pocket may push through other loose material.
     if (left) {
         for (int i = 0; i < n; ++i)
             sim_visit(w, w->component[i], VISITED);
-        left = spread(w, n, left, c, CAVITY);
+        left = spread(w, n, left, unit, CAVITY);
     }
     for (int i = n - 1; i >= 0; --i) {
         int pos = w->component[i];
@@ -396,8 +421,8 @@ static bool spill(World *w, Drop *d) {
 
 static bool blocked(World *w, const Drop *d, int x, int y) {
     uint8_t cell = sim_at_for(w, x, y, d->material);
-    if (sim_is_solid(cell) && d->material == BLOOD)
-        sim_stain(w, x, y);
+    if (material_solid(w->mat, cell) && w->mat->cells[d->material].stain)
+        sim_stain(w, x, y, d->material);
     return cell != AIR;
 }
 
@@ -405,9 +430,9 @@ static bool blocked(World *w, const Drop *d, int x, int y) {
 // occupied side blocks passage. A collision deposits at the last free cell.
 static bool advance(World *w, Drop *d) {
     if ((w->rigid && rigid_at_for(w, d->x, d->y, d->material)) ||
-        (d->material == GRAIN && player_occupies(w->players, d->x, d->y))) {
-        if (d->material == BLOOD)
-            sim_stain(w, d->x, d->y);
+        (material_powder(w->mat, d->material) && player_occupies(w->players, d->x, d->y))) {
+        if (w->mat->cells[d->material].stain)
+            sim_stain(w, d->x, d->y, d->material);
         return relocate(w, d);
     }
     if (d->retries == TRAPPED)
@@ -452,7 +477,7 @@ uint64_t particle_digest(const Particles *p) {
         hash = sim_mix(hash, d->y);
         hash = sim_mix(hash, d->vx);
         hash = sim_mix(hash, d->vy);
-        hash = sim_mix(hash, d->material);
+        hash = sim_mix(hash, d->material | d->age << 8);
         hash = sim_mix(hash, d->retries);
     }
     return hash;

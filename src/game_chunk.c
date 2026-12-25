@@ -1,4 +1,5 @@
 #include "game_chunk.h"
+#include "game_material.h"
 #include "game_assets.h"
 #include "game_helpers.h"
 #include "game_play.h"
@@ -9,6 +10,7 @@
 
 typedef struct {
     MapChunk **chunks;
+    const Materials *materials;
     uint64_t map_seed;
     int width, height, group, callback;
     bool station;
@@ -62,13 +64,13 @@ static int material(lua_State *L) {
     int x = game_play_integer(L, 2, 0, g->width - 1);
     int y = game_play_integer(L, 3, 0, g->height - 1);
     uint8_t cell = tile(g, x, y)->cells[sim_index(x, y)];
-    lua_pushstring(L, game_play_cell_name(cell));
+    lua_pushstring(L, game_material_name(L, cell));
     return 1;
 }
 
 static int fill(lua_State *L) {
     Generator *g = job(L);
-    uint8_t type = game_play_material(L, 2);
+    uint8_t type = game_material_id(L, 2);
     int x = game_play_integer(L, 3, 0, g->width - 1);
     int y = game_play_integer(L, 4, 0, g->height - 1);
     int width = game_play_integer(L, 5, 1, g->width - x);
@@ -101,7 +103,7 @@ static void draw(Generator *g, const uint8_t *pixels, int left, int top, int wid
             if (count > right - x)
                 count = right - x;
             for (int i = 0; i < count; ++i)
-                if (ink[i] && sim_is_solid(chunk->cells[k + i]))
+                if (ink[i] && material_solid(g->materials, chunk->cells[k + i]))
                     chunk->wall[k + i] = ink[i];
             x += count;
         }
@@ -174,7 +176,8 @@ static int invoke(lua_State *L) {
 
 bool game_chunk_generate(Game *game, int callback, uint64_t seed, bool station, MapChunk **chunks,
                          int width, int height, int group) {
-    Generator job = {chunks, seed, width, height, group, callback, station};
+    Generator job = {chunks, material_catalog(game->textures), seed, width, height, group, callback,
+                     station};
     lua_State *L = game->lua;
     game_play_generating(game, true, false);
     bool ok = lua_cpcall(L, invoke, &job) == 0;

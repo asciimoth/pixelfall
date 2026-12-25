@@ -1,6 +1,7 @@
 # Pixelfall Lua API
 
-Start a [minimal game](#startup), look up a [namespace](#namespaces) or check
+Start a [minimal game](#startup), look up a [namespace](#namespaces) or
+[define materials](#defining-materials). See
 [when callbacks run](#callback-execution). For debugging, see the
 [Lua console](#lua-console) and [logging](#logging).
 
@@ -309,10 +310,11 @@ restricted to the room in fixed-grid host sessions.
 - `left`, `right`, `up`, `down` and `hide_cursor` are booleans. Opposite
   directions conflict. `x` and `y` set the pointer (default 0, 0). Integer
   `radius` is 1 through 255 (default 6).
-- `op` defaults to `"idle"`. Hold `"fill"` with `material` set to `"sand"`,
-  `"water"`, `"rock"`, `"wood"`, `"oil"` or `"blood"`. Other held operations are
-  `"ignite"`, `"erase"`, `"paint"` and `"drag"`. Use `tap = true` for a single
-  application. Idle and drag reject taps.
+- `op` defaults to `"idle"`. Hold `"fill"` with `material` set to any declared
+  name except air. Hold `"heat"` to melt or ignite, `"cool"` to apply cooling or
+  extinguish flames, and `"ignite"` to light fuel or create the catalog flame in
+  air. Other held operations are `"erase"`, `"paint"` and `"drag"`. Use
+  `tap = true` for a single application. Idle and drag reject taps.
 - Discrete operations require `tap = true` (the default for these operations).
   Use `"cut"` (radius 16), `"dig"` (underfoot), `"jump"`, `"toggle_flight"`,
   `"grab"`, `"toss"`, `"kick"`, `"spray"`, `"paint_end"`, `"custom"`,
@@ -338,10 +340,10 @@ inside signed 32-bit cells or the fixed room. Vacant slots raise errors.
 - `world.remove_player(slot)` removes the character while keeping membership.
   Removing an absent character is harmless. Remove then place for a fresh start.
 - `world.player_fits(x, y)` returns `nil` if any covered chunk is unavailable,
-  `false` for rock, wood, sand or foreground props, otherwise `true`. It
-  includes sleeping props and reserves full bounds for generated foreground
-  props awaiting installation. Players, background props, liquids and fire pass.
-  Check `world.cell` for hazards.
+  `false` for solids, powders or foreground props, otherwise `true`. It includes
+  sleeping props and reserves full bounds for generated foreground props
+  awaiting installation. Players, background props, liquids and fire pass. Check
+  `world.cell` for hazards.
 
 After successful callbacks, the host applies removals and the last placement per
 slot before grid selection and input. Removing a character cancels any earlier
@@ -555,14 +557,15 @@ prefetch and predictions. Reads never load terrain or wake solvers.
 
 #### Material names and bytes
 
-Two local conversions also work during setup.
+Use the game's [catalog](#defining-materials) for all operations. Two local
+conversions also work during setup.
 
-- `world.material_name(byte)` maps 0–8 to `"air"`, `"rock"`, `"wood"`, `"sand"`,
-  `"water"`, `"blood"`, `"oil"`, `"fuse"` and `"ember"` respectively. Bytes 9–38
-  encode `"smoke"` and 39–98 `"fire"` with remaining lifetime. Other values
-  fail.
-- `world.material_byte(name)` returns the creation byte. Smoke and fire start at
-  full lifetime (38 and 98). Unknown names fail.
+- `world.material_name(byte)` returns the material name for a registered ID.
+  Byte zero is `"air"`.
+- `world.material_byte(name)` returns its ID. Unknown bytes and names raise
+  errors. IDs follow declaration order and stay constant as a material ages. The
+  host tracks elapsed time separately. A transformation changes the ID to the
+  product's ID.
 
 #### Cells and chunks
 
@@ -579,7 +582,7 @@ rectangle reads return `nil` if any required chunk is unavailable.
 - `world.cells(x, y, width, height)` copies a rectangle across chunks. Index the
   result with `bytes:byte(1 + dy * width + dx)`.
 - `world.count_material(name, x, y, width, height)` counts without copying.
-  Smoke and fire match all lifetimes. Zero means the whole area was available.
+  Counts include units of every age. Zero means the whole area was available.
   Both rectangle calls require positive integer dimensions, an area of at most
   2,147,483,647 cells and a last cell in range.
 
@@ -656,11 +659,11 @@ locations.
 
 - `world.spawn_material(name, x, y [, radius])` fills empty terrain in a disk.
   Integer radius ranges from 0 (default, one cell) to 2,147,483,647. Use a
-  lowercase [material name](#material-names-and-bytes). Air clears terrain while
-  leaving prop masks intact.
-- `world.cut(x, y, radius)` cuts a disk through terrain and props on both
-  layers, respecting cut resistance. Use an integer radius from 0 to
-  2,147,483,647. It requires no player or placement binding.
+  registered [material name](#material-names-and-bytes). Air clears terrain
+  while leaving prop masks intact.
+- `world.cut(x, y, radius)` applies the terrain's `hit` product (default air)
+  and cuts props on both layers, respecting cut resistance. Use an integer
+  radius from 0 to 2,147,483,647. It requires no player or placement binding.
 - `world.spawn(prop, x, y [, image])` queues a placement. An optional image
   handle or shared texture name replaces the skin. It returns a decimal instance
   string even if placement is blocked.
@@ -730,9 +733,10 @@ after restore.
 | `"blast"`  | Unavailable            | Per pixel center in a bomb crater |
 
 Landing on a prop can cause a player fall and prop impact without a second
-player hit. Intact expired fire cools to wood. Movement, impulses, ignition,
-extinguishing, fuses, explosions, craters and direct edits work independently of
-damage rules. Burning arrows can cause both arrow and burn hits in a tick.
+player hit. An intact pixel returns to its shell material when the flame
+expires. Movement, impulses, ignition, extinguishing, fuses, explosions, craters
+and direct edits work independently of damage rules. Burning arrows can cause
+both arrow and burn hits in a tick.
 
 ### Damage event fields
 
@@ -772,18 +776,123 @@ recursive hits and other commands to `game.on_tick`. Uncaught errors stop play
 before publishing the tick.
 
 Only in damage handlers, `world.particle(material, x, y, vx, vy)` emits one
-airborne `"sand"`, `"water"`, `"blood"` or `"oil"` unit. Use signed 32-bit world
-cells and integer velocities −128 to 127 cells per tick, Y down. Gravity adds
-one per tick while vertical velocity is below 8. Returns true on success or
-false if the grid cannot accept it, including unavailable cells or a full queue.
+airborne powder or liquid unit. Use signed 32-bit world cells and integer
+velocities −128 to 127 cells per tick, Y down. Gravity adds one per tick while
+vertical velocity is below 8. Returns true on success or false if the grid
+cannot accept it, including unavailable cells or a full queue.
+
+## Defining materials
+
+Call `world.define_materials(spec)` once in shared `init.lua` before using
+material names. Omit it for games that only need air. Both roles load the same
+ordered arrays. The host and client compare catalogs on connection. C copies the
+definitions and resolves names, including forward references, at setup. The
+function returns no values. Invalid declarations raise an error and leave the
+catalog unchanged. Editing the Lua tables later has no effect. See the
+[default catalog](demos/default/materials.lua) for a complete game.
+
+```lua
+world.define_materials {
+    tags = {"metal", "corrodible", "wet", "living"},
+    materials = {
+        {name="steel", type="solid", color=0x8fa1b8, tags={"metal", "corrodible"}},
+        {name="water", type="liquid", color=0x118af0, alpha=175, tags={"wet"}},
+        {name="rust", type="powder", color=0xb04c28},
+        {name="acid", type="liquid", density=110, color=0xa9ee40},
+    },
+    players = {{tags={"living"}}},
+    reactions = {
+        {source="#metal", target="water", self="rust", one_in=180},
+        {source="acid", target="#corrodible", other="air", one_in=3},
+    },
+    contacts = {
+        {source="#wet", player="living", effect="quench"},
+        {source="acid", prop="corrodible", effect="erase"},
+    },
+}
+```
+
+Use plain tables and dense, nonempty arrays. Omit unused arrays. Only
+`materials` is required. Names are case-sensitive strings of 1–47 bytes without
+NUL or a leading `#`. Material names must be unique and cannot be `air` or
+`random`. Declare up to **253 materials**. Each uses one ID, even when timed.
+The first declaration gets ID 1. The last possible ID is 253. Air occupies ID
+zero. The engine reserves 254 and 255 for collision queries. Brush IDs and prop
+placement numbers are independent.
+
+### Material fields
+
+Each entry requires `name` and `type`. Choose `"solid"` for fixed terrain,
+`"powder"` for falling grains, `"liquid"` for flowing pools or `"gas"` for
+rising particles. A `"source"` emits flames above itself. An `"explosive"`
+detonates during the next active blast pass. Both require a catalog `flame`.
+
+- `color` and `surface` are integer RGB values from 0 to 0xffffff. Color
+  defaults to white. Surface defaults to a lighter tint below a different
+  material. `alpha` ranges from 0 (transparent) to 255 (default, opaque).
+  Visibility leaves solid collisions intact. Solids accept `pattern="plain"`
+  (default), `"brick"` or `"plank"` independently of buoyancy.
+- `density` is an integer from 1 to 255, default 150 for powders and 100
+  otherwise. Heavier powders and liquids sink through lighter liquids. Liquids
+  of equal density share pressure and diffuse into each other. Liquids with
+  density at least 100 provide buoyancy. Set `float=true` on a solid for buoyant
+  props. Set `random=false` on a liquid to exclude it from random reservoir
+  contents.
+- `burn` names the ignition product. An adjacent hot cell ignites the material
+  with probability 1 in `one_in` per contact. Direct ignition always succeeds.
+  `hot=true` radiates heat to the four cardinal neighbors. `quench=true`
+  extinguishes adjacent flames and sources, converting the quenching cell to the
+  catalog's `vapor`. Player effects use contacts below.
+- `hit` names the grid product of a cut or impact, e.g. glass to shards. `melt`
+  is the product of heat, with priority over ignition. `cool` selects the
+  cooling brush product. Omit a transformation to disable it. An ordinary cut
+  removes the cell. Use `"air"` to clear a reaction input or expire a timer.
+- Pair `lifetime` (1–255 active grid ticks) with `expire` (product name) on
+  powders, liquids or gases. The timer travels with the unit. A phase change
+  starts its product at full lifetime. The timer pauses while the tile sleeps or
+  the unit is airborne as a particle. A timed liquid can cool to a solid or
+  evaporate into a gas.
+- `stain` sets a [paint byte](#byte-arrays-and-indexed-textures) for liquid
+  contact with solids and props. `edge` sets the surrounding spatter (defaults
+  to `stain`). Increase `stain_one_in` for sparser marks.
+- `tags` lists names declared in the catalog's `tags` array.
+
+The optional top-level `prop` selects the default solid shell (otherwise the
+first solid). Set `flame` to a hot gas with a lifetime of at least two ticks for
+ignition in air and burning props. Set `vapor` to a gas released by quenching
+(default air). All probability denominators are integers from 1 to 255 and
+default to 1. Random choices use the simulation seed.
+
+### Tags and interactions
+
+Declare up to 64 unique names in `tags`. Attach them independently to materials,
+[props](#defining-a-prop) and characters. The optional `players` array assigns
+one `{tags={...}}` table per slot in order, starting with slot zero. Omitted
+slots copy the first entry. Omit `players` for untagged characters.
+
+- `reactions` accepts up to 1,024 directed rules. Both `source` and `target`
+  select a material by name or a nonempty group with `"#tag"`. Air cannot be
+  selected. Each ordered pair may appear once. Give at least one product, `self`
+  for the source and `other` for the target. Omitted products leave that input
+  unchanged. Optional `one_in` sets the chance per adjacent pair. Each active
+  source visits up, left, right and down after movement. Quenching takes
+  priority, then successful rules, then heat. A changed source stops. Newly
+  formed products wait until the next reaction pass to act as sources.
+- `contacts` accepts up to 64 rules. Use the same `source` syntax, optional
+  `one_in` and exactly one target tag without `#`. With `player`, choose
+  `effect="burn"` or `"quench"`. Quenching wins across simultaneous contacts.
+  With `prop`, choose `"burn"` (requires a flame) or `"erase"` (respects
+  resistance). The first matching rule for each contact gets the roll. The
+  simulation applies effects directly. No Lua callback runs per pair.
 
 ## Map generation
 
 The host generates terrain on the main thread. Clients receive it in views. Omit
 the generator for empty terrain. For a fixed map use
 `world.map_generator("grotto.png")` in `game.on_world`. Each pixel at alpha 128
-or higher becomes rock painted with the nearest palette color, starting at world
-(0, 0). Transparent pixels and areas beyond the image stay empty.
+or higher becomes the first declared solid painted with the nearest palette
+color, starting at world (0, 0). Transparent pixels and areas beyond the image
+stay empty.
 
 ### Layer order and replacement
 
@@ -813,6 +922,19 @@ instance, save its parameters in [script state](#script-state) and reapply them
 in the first gameplay callback. Update `game.rules_version` for logic or
 captured data changes.
 
+Use exact PNG colors to encode material independently of the paint palette. For
+example, with the [sample catalog](#defining-materials), the two blues below
+both produce liquid even if both round to the same paint byte.
+
+```lua
+world.map_generator {
+    {kind="image", source="factory.png", material="air",
+     colors={[0x808080]="steel", [0x0080ff]="water", [0x0080fe]="acid"}},
+    {kind="reservoir", x=128, y=320, lining="steel", material="water",
+     sand=4, sediment="rust"},
+}
+```
+
 ### Layer fields
 
 Each layer requires `kind`. Numeric fields are integers in cells unless noted.
@@ -825,40 +947,45 @@ limit. Images and reservoirs have their own defaults. Optional `station` selects
 
 Use [material names](#material-names-and-bytes) for `material`. Replacement
 clears old paint. Fill, landscape, caves, dungeon and building layers accept a
-single [paint byte](#byte-arrays-and-indexed-textures) `ink` for rock or wood.
+single [paint byte](#byte-arrays-and-indexed-textures) `ink` for solids. The
+default solid or powder is air when that type is absent. Reservoirs require the
+specified types.
 
-- `"fill"` writes a solid rectangle (default rock).
+- `"fill"` writes a rectangle (default first solid).
 - `"image"` needs `source`, a [PNG](#reading-and-processing-images) within
   private image limits or a live image handle. Nonnegative source offsets
   `src_x`, `src_y` and destination coordinates default to zero. Size defaults to
   the remaining image and must fit it. Each nonzero byte writes one cell of
-  `material` (default rock). Override by single paint byte with a plain
-  `palette` table, e.g. `palette={g="wood", C="water", N="air"}`. Rock and wood
-  keep the paint.
-- `"landscape"` fills rock by default at and below a smooth height line. Set
-  signed `surface` (512), `amplitude` (48, range 0–65,535) and horizontal noise
-  spacing `scale` (128, range 4–65,535).
+  `material` (default first solid). Override by single paint byte with a plain
+  `palette` table, e.g. `palette={g="wood", C="water", N="air"}`. Solids keep
+  the paint. For PNG paths, `colors` maps exact integer RGB keys to bare
+  materials, including air. Matches take precedence over `palette` and
+  `material`. Source alpha below 128 skips the pixel in all cases.
+- `"landscape"` fills the first solid by default at and below a smooth height
+  line. Set signed `surface` (512), `amplitude` (48, range 0–65,535) and
+  horizontal noise spacing `scale` (128, range 4–65,535).
 - `"caves"` writes air by default where smooth 2D noise falls below `threshold`
   (128, range 0–256). Set `scale` (48, range 4–65,535) and `fade` (0, range
   0–65,535). A positive fade increases the threshold linearly from zero at the
   nearest layer edge to full strength that many cells inward, even across
   chunks. Narrow regions may never reach full strength. Without fade, zero
   threshold writes nothing and 256 writes everywhere.
-- `"dungeon"` builds rock vaults with open rooms, passages and shafts. Set room
-  spacing `scale` (96, range 48–1,024) and `passage` width (14, range 4 through
-  `floor(scale / 3)`).
-- `"building"` places pitched-roof wooden houses above signed baseline `surface`
-  (512). Set plot width `scale` (96, range 48–1,024) and maximum `floors` (3,
-  range 1–32). Floors are 26 cells high.
-- `"reservoir"` cuts an arched clearing and rock-lined basin at (0, 0) by
-  default. Set `width` (128, range 16–65,535), `height` (64, range 24–65,535)
-  and optional lining `ink`. Fill starts at `floor(height / 3)` with water
-  (default), blood, oil or sand. `sand` replaces up to that many bottom fill
-  cells per column with grains (0 through `floor(height / 2)`, default 0).
+- `"dungeon"` builds vaults (default first solid) with open rooms, passages and
+  shafts. Set room spacing `scale` (96, range 48–1,024) and `passage` width (14,
+  range 4 through `floor(scale / 3)`).
+- `"building"` places pitched-roof houses (default prop material) above signed
+  baseline `surface` (512). Set plot width `scale` (96, range 48–1,024) and
+  maximum `floors` (3, range 1–32). Floors are 26 cells high.
+- `"reservoir"` cuts an arched clearing and basin at (0, 0) by default. Set
+  `width` (128, range 16–65,535), `height` (64, range 24–65,535), solid `lining`
+  (first solid) and optional lining `ink`. Fill starts at `floor(height / 3)`
+  with a liquid or powder `material` (first liquid). `sand` sets the bottom
+  depth in cells (0 through `floor(height / 2)`, default 0). Use `sediment` to
+  choose that powder (first powder).
 - `"scatter"` tries one live `prop` per 64 × 64 tile with percentage `chance`
   (100, range 0–100). The prop must fit 64 × 63 cells. Each attempt checks up to
-  12 columns for air across the box, rock or wood below center and support under
-  an occupied bottom pixel. Box and floor must fit both tile and layer.
+  12 columns for air across the box, solid terrain below center and support
+  under an occupied bottom pixel. Box and floor must fit both tile and layer.
   Unsuitable sites are skipped and installation rechecks conflicts. Place after
   supporting terrain. See [Depths](demos/depths/world.lua) and its
   [biome props](demos/depths/props.lua).
@@ -921,11 +1048,11 @@ zero. The handle expires when the callback returns, even on error.
   inside the chunk and clears its paint.
 - `chunk:material(x, y)` returns the material name at an in-bounds cell.
 - `chunk:stamp(image, x, y)` copies nonzero paint from an image handle or shared
-  texture name onto rock and wood. The image may extend outside the chunk if it
+  texture name onto solids. The image may extend outside the chunk if it
   overlaps it.
 - `chunk:paint(pixels, x, y, width, height)` applies indexed paint in row-major
   order. The nonempty rectangle must fit in the chunk. It skips zero bytes and
-  cells other than rock and wood.
+  non-solid cells.
 - `chunk:spawn(prop, x, y [, image [, sample [, scope]]])` queues a live prop
   handle with an optional replacement image handle or shared texture name. Its
   pivot must be inside the chunk. The optional unsigned seed sample controls
@@ -1679,8 +1806,12 @@ table with these optional fields. Unknown fields raise a Lua error.
 - `anchor` — `"none"` (default) or `"bottom"` to fix fragments containing root
   cells.
 - `layer` — `"foreground"` (default) or `"background"`.
-- `material` — `"wood"` (default) or `"rock"`. Both accept Paint and Spray on
-  visible surfaces. Only wood burns.
+- `material` — Any declared solid (default catalog `prop`). Paint and Spray
+  affect visible surfaces. A flammable shell requires and uses the catalog flame
+  for its burn timer and the original material for intact pixels. Grid
+  transformations such as `hit` and `melt` apply to terrain.
+- `tags` — Array of declared [tags](#tags-and-interactions) for prop contacts.
+  Fragments keep these tags.
 - `collider` — `"mask"` (default) or `"circle"` for a square bounding box.
 - `spin` — Boolean, default false. Apply a seeded initial angular velocity.
   Incompatible with a bottom anchor.
@@ -1688,10 +1819,10 @@ table with these optional fields. Unknown fields raise a Lua error.
   fuse and false otherwise. It blocks carving and direct cuts.
 - `damage_group` — Integer from 0 (default, ungrouped) to 255 for shared
   [damage rules](#damage-events). All fragments inherit the group.
-- `liquid` — `"water"`, `"blood"`, `"oil"` or `"random"` for a seeded choice.
-  Supply exactly one of `volume` (1 to 65,535 cells) and `fill` (1 to 255 cells
-  per occupied mask pixel). The occupied pixel count after scaling times `fill`
-  must fit in 65,535.
+- `liquid` — Any declared liquid or `"random"` for a seeded choice from eligible
+  liquids. Supply exactly one of `volume` (1 to 65,535 cells) and `fill` (1 to
+  255 cells per occupied mask pixel). The occupied pixel count after scaling
+  times `fill` must fit in 65,535.
 - `fuse` — Set 1 to 255 active ticks for an explosive. Incompatible with
   anchoring and liquids. `radius` controls the crater in cells (default 28,
   maximum 251). `reach` controls the shock wave (default 80, maximum 255, at

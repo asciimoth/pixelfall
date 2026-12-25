@@ -1,3 +1,11 @@
+world.define_materials {
+  prop="wood",
+  materials={
+    {name="rock", type="solid", color=0x495573},
+    {name="wood", type="solid", color=0xbb663e, float=true},
+  },
+}
+
 game.name = "Previews"
 window.margin_top = 24
 window.margin_bottom = 0

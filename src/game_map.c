@@ -1,4 +1,5 @@
 #include "game_map.h"
+#include "game_material.h"
 #include "game_assets.h"
 #include "game_chunk.h"
 #include "game_helpers.h"
@@ -16,6 +17,8 @@ typedef struct {
     const Texture *source;
     int u, v;
     uint8_t materials[256];
+    const Materials *catalog;
+    uint8_t *exact;
 } Stamp;
 
 typedef enum {
@@ -66,6 +69,7 @@ static void release_plan(lua_State *L, Plan plan) {
         Layer *layer = &plan.items[i];
         if (layer->kind == IMAGE && layer->stamp) {
             texture_release(layer->stamp->source);
+            free(layer->stamp->exact);
             free(layer->stamp);
         }
         if (layer->kind == SCATTER && layer->prop) {
@@ -139,9 +143,9 @@ static uint8_t ink(lua_State *L, int index) {
     return (uint8_t)*byte;
 }
 
-static uint8_t material(lua_State *L, int table, uint8_t fallback) {
-    lua_getfield(L, table, "material");
-    uint8_t result = lua_isnil(L, -1) ? fallback : game_play_material(L, -1);
+static uint8_t binding(lua_State *L, int table, const char *key, uint8_t fallback) {
+    lua_getfield(L, table, key);
+    uint8_t result = lua_isnil(L, -1) ? fallback : game_material_id(L, -1);
     lua_pop(L, 1);
     return result;
 }
@@ -163,12 +167,54 @@ static void axis(lua_State *L, int table, const char *pos, const char *size, int
     *end = *first + length;
 }
 
-static void read_stamp(lua_State *L, Game *game, Layer *layer, int index) {
+static void read_stamp(lua_State *L, Game *game, Layer *layer, int index, int table) {
     Stamp *stamp = calloc(1, sizeof *stamp);
     if (!stamp)
         luaL_error(L, "cannot allocate map image");
     layer->stamp = stamp;
-    if (lua_type(L, index) == LUA_TSTRING) {
+    if (table)
+        lua_getfield(L, table, "colors");
+    else
+        lua_pushnil(L);
+    int colors = lua_gettop(L);
+    if (!lua_isnil(L, colors)) {
+        if (lua_type(L, index) != LUA_TSTRING || !lua_istable(L, colors) ||
+            lua_getmetatable(L, colors))
+            luaL_error(L, "colors requires a PNG path and a plain RGB table");
+        lua_newtable(L);
+        int lookup = lua_gettop(L);
+        lua_pushnil(L);
+        while (lua_next(L, colors)) {
+            int rgb = game_play_integer(L, -2, 0, 0xffffff);
+            lua_pushinteger(L, game_material_id(L, -1));
+            lua_rawseti(L, lookup, rgb);
+            lua_pop(L, 1);
+        }
+        int w, h;
+        const uint8_t *rgba = game_image_read(L, game, index, IMAGE_MAP, &w, &h);
+        size_t n = (size_t)w * h;
+        uint8_t *pixels = lua_newuserdata(L, n);
+        stamp->exact = malloc(n);
+        if (!stamp->exact)
+            luaL_error(L, "cannot allocate map colors");
+        uint32_t previous = UINT32_MAX;
+        uint8_t paint = 0, product = BARRIER;
+        for (size_t i = 0; i < n; ++i) {
+            const uint8_t *p = rgba + i * 4;
+            uint32_t rgb = p[0] << 16 | p[1] << 8 | p[2];
+            if (rgb != previous) {
+                previous = rgb;
+                lua_rawgeti(L, lookup, rgb);
+                product = lua_isnil(L, -1) ? BARRIER : lua_tointeger(L, -1);
+                lua_pop(L, 1);
+                paint = game_image_index(rgb);
+            }
+            pixels[i] = p[3] < 128 ? 0 : paint;
+            stamp->exact[i] = pixels[i] ? product : BARRIER;
+        }
+        stamp->source = texture_image(w, h, pixels, n);
+        lua_pop(L, 3);
+    } else if (lua_type(L, index) == LUA_TSTRING) {
         int w, h;
         const uint8_t *pixels = game_image_read(L, game, index, IMAGE_PRIVATE, &w, &h);
         stamp->source = texture_image(w, h, pixels, (size_t)w * h);
@@ -177,6 +223,7 @@ static void read_stamp(lua_State *L, Game *game, Layer *layer, int index) {
         stamp->source = game_texture_handle(L, index);
         texture_retain(stamp->source);
     }
+    lua_pop(L, 1);
     if (!stamp->source)
         luaL_error(L, "expected map PNG or live image");
 }
@@ -185,10 +232,14 @@ static void read_image(lua_State *L, Game *game, Layer *layer, int table) {
     layer->kind = IMAGE;
     if (table)
         lua_getfield(L, table, "source");
-    read_stamp(L, game, layer, lua_gettop(L));
+    read_stamp(L, game, layer, lua_gettop(L), table);
     Stamp *stamp = layer->stamp;
     const Texture *image = stamp->source;
-    memset(stamp->materials, table ? material(L, table, ROCK) : ROCK, sizeof stamp->materials);
+    stamp->catalog = game_materials(L);
+    uint8_t fallback = stamp->catalog->solid;
+    if (table)
+        fallback = binding(L, table, "material", fallback);
+    memset(stamp->materials, fallback, sizeof stamp->materials);
     if (!table) {
         layer->bounds.right = image->width;
         layer->bounds.bottom = image->height;
@@ -208,7 +259,7 @@ static void read_image(lua_State *L, Game *game, Layer *layer, int table) {
             luaL_error(L, "expected a plain palette");
         lua_pushnil(L);
         while (lua_next(L, -2)) {
-            stamp->materials[ink(L, -2)] = game_play_material(L, -1);
+            stamp->materials[ink(L, -2)] = game_material_id(L, -1);
             lua_pop(L, 1);
         }
     }
@@ -221,7 +272,7 @@ static void read_layer(lua_State *L, Game *game, Layer *layer) {
     static const char *const fields[][13] = {
         {"kind", "station", "x", "y", "width", "height", "material", "ink", NULL},
         {"kind", "station", "x", "y", "width", "height", "source", "material", "palette", "src_x",
-         "src_y"},
+         "src_y", "colors"},
         {"kind", "station", "x", "y", "width", "height", "generate", NULL},
 
         {"kind", "station", "x", "y", "width", "height", "material", "ink", "seed", "scale",
@@ -232,7 +283,8 @@ static void read_layer(lua_State *L, Game *game, Layer *layer) {
          "passage", NULL},
         {"kind", "station", "x", "y", "width", "height", "material", "ink", "seed", "scale",
          "surface", "floors", NULL},
-        {"kind", "station", "x", "y", "width", "height", "material", "ink", "seed", "sand", NULL},
+        {"kind", "station", "x", "y", "width", "height", "material", "ink", "seed", "sand",
+         "lining", "sediment", NULL},
         {"kind", "station", "x", "y", "width", "height", "prop", "chance", "seed", NULL},
     };
     int table = lua_gettop(L);
@@ -324,17 +376,23 @@ static void read_layer(lua_State *L, Game *game, Layer *layer) {
             break;
         }
     }
-    t->material = material(L, table,
-                           t->kind == TERRAIN_CAVES       ? AIR
-                           : t->kind == TERRAIN_BUILDING  ? WOOD
-                           : t->kind == TERRAIN_RESERVOIR ? WATER
-                                                          : ROCK);
-    if (layer->kind == RESERVOIR && !sim_is_liquid(t->material) && t->material != GRAIN)
-        luaL_error(L, "expected a liquid or sand in a reservoir");
+    const Materials *m = game_materials(L);
+    t->material = binding(L, table, "material",
+                          t->kind == TERRAIN_CAVES       ? AIR
+                          : t->kind == TERRAIN_BUILDING  ? m->prop
+                          : t->kind == TERRAIN_RESERVOIR ? m->liquid
+                                                         : m->solid);
+    if (layer->kind == RESERVOIR) {
+        t->lining = binding(L, table, "lining", m->solid);
+        t->sediment = binding(L, table, "sediment", m->powder);
+        if (!material_solid(m, t->lining) || (t->sand && !material_powder(m, t->sediment)) ||
+            (!material_liquid(m, t->material) && !material_powder(m, t->material)))
+            luaL_error(L, "expected a solid lining, powder sediment and liquid or powder fill");
+    }
     lua_getfield(L, table, "ink");
     if (!lua_isnil(L, -1)) {
-        if (layer->kind != RESERVOIR && !sim_is_solid(t->material))
-            luaL_error(L, "only rock and wood can be painted");
+        if (layer->kind != RESERVOIR && !material_solid(m, t->material))
+            luaL_error(L, "only solids can be painted");
         t->ink = ink(L, -1);
     }
     lua_pop(L, 1);
@@ -457,9 +515,15 @@ static void apply(const Layer *layer, MapChunk *chunk, uint64_t seed) {
             uint8_t pixel = pixels[i];
             if (!pixel)
                 continue;
+            // Exact source colors select bare material, preserving its own RGB and opacity.
+            if (stamp->exact && stamp->exact[row * image->width + col + i] != BARRIER) {
+                chunk->cells[k + i] = stamp->exact[row * image->width + col + i];
+                chunk->wall[k + i] = 0;
+                continue;
+            }
             uint8_t cell = stamp->materials[pixel];
             chunk->cells[k + i] = cell;
-            chunk->wall[k + i] = sim_is_solid(cell) ? pixel : 0;
+            chunk->wall[k + i] = material_solid(stamp->catalog, cell) ? pixel : 0;
         }
     }
 }
@@ -560,10 +624,10 @@ uint64_t game_map_hash(const Game *game) {
         const Layer *l = &map->plan.items[i];
         const Terrain *t = &l->terrain;
         uint64_t threshold = (uint64_t)t->fade << 32 | (unsigned)t->threshold;
-        const uint64_t fields[] = {l->kind,         l->target,        l->bounds.left, l->bounds.top,
-                                   l->bounds.right, l->bounds.bottom, l->salt,        t->kind,
-                                   t->material,     t->ink,           t->scale,       t->surface,
-                                   t->amplitude,    threshold,        t->passage,     t->floors};
+        const uint64_t fields[] = {
+            l->kind,  l->target,  l->bounds.left, l->bounds.top, l->bounds.right, l->bounds.bottom,
+            l->salt,  t->kind,    t->material,    t->lining,     t->sediment,     t->ink,
+            t->scale, t->surface, t->amplitude,   threshold,     t->passage,      t->floors};
         for (size_t j = 0; j < sizeof fields / sizeof fields[0]; ++j)
             h = sim_mix(h, fields[j]);
         if (l->kind == RESERVOIR)
@@ -579,7 +643,12 @@ uint64_t game_map_hash(const Game *game) {
             for (int row = 0; row < l->bounds.bottom - l->bounds.top; ++row) {
                 const uint8_t *pixels = image->pixels + (size_t)(s->v + row) * image->width + s->u;
                 for (int col = 0; col < l->bounds.right - l->bounds.left; ++col)
-                    h = sim_mix(h, pixels[col]);
+                    h = sim_mix(
+                        h, pixels[col] |
+                               (s->exact
+                                    ? (s->exact[(size_t)(s->v + row) * image->width + s->u + col] +
+                                       1) << 8
+                                    : 0));
             }
         }
     }

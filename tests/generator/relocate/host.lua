@@ -1,3 +1,4 @@
+dofile("../../tests/materials.lua")
 game.name = "Relocated castle"
 function game.on_world(saved_seed)
   world.map_generator({{kind="lua", generate=require("map")(saved_seed)}},

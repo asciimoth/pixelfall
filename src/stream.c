@@ -244,29 +244,6 @@ static bool read_actor(StreamState *s, int i, const uint8_t *data) {
            s->grips[i].x < ROOM_W && s->grips[i].y < ROOM_H;
 }
 
-// Predict short-lived materials from the previous tile alone. Fire usually
-// ages in place and smoke rises one row per tick. Walk top to bottom so the
-// source row is still intact. XOR corrects every miss, including tile edges,
-// obstructions and old sleeping tiles. No simulation state is needed.
-static void predict_cells(uint8_t *cells, uint64_t ticks) {
-    if (!ticks || ticks > NEW_SMOKE - SMOKE)
-        return;
-    int dt = (int)ticks;
-    for (int j = 0; j < PIXELS; ++j) {
-        int c = cells[j];
-        if (c >= FIRE + dt)
-            c -= dt;
-        else if (c >= SMOKE && c <= NEW_SMOKE)
-            c = AIR;
-        if (j + dt * TILE < PIXELS) {
-            int below = cells[j + dt * TILE];
-            if (below >= SMOKE + dt && below <= NEW_SMOKE)
-                c = below - dt;
-        }
-        cells[j] = c;
-    }
-}
-
 enum { SKIN_UPDATES = 128 }; // High bit of the actor mask.
 _Static_assert(PLAYERS < 8, "actor mask leaves room for the skin update flag");
 
@@ -420,13 +397,12 @@ static size_t write_art(StreamTile *old, const ArtGrid *grid, int t, uint8_t *fl
 
 // Only changed planes occupy space before compression. XOR keeps unchanged
 // pixels zero even when the underlying texture or terrain is noisy.
-static size_t write_tile(StreamTile *old, const Snapshot *v, int t, uint8_t *out, uint64_t ticks,
+static size_t write_tile(StreamTile *old, const Snapshot *v, int t, uint8_t *out,
                          StreamDemand *demand, WorkSet *image_rows, const Texel *frozen) {
     *out = 0;
     size_t n = 1;
     if (memcmp(old->cells, v->cells[t], PIXELS)) {
         *out |= 1;
-        predict_cells(old->cells, ticks);
         for (int j = 0; j < PIXELS; ++j)
             out[n++] = old->cells[j] ^ v->cells[t][j];
         memcpy(old->cells, v->cells[t], PIXELS);
@@ -540,9 +516,8 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
                 !active && view->overlay.skins.count && view->overlay.texel.slot[t] > LOADING_INK;
             if (freeze)
                 skin_bake(&view->overlay.skins, frozen, art_read(&view->overlay.texel, t));
-            used += write_tile(old, view, t, data + used, view->frame.tick - s->frame.tick,
-                               active ? &base->live : &base->prefetch, &base->image_rows[index],
-                               freeze ? frozen : NULL);
+            used += write_tile(old, view, t, data + used, active ? &base->live : &base->prefetch,
+                               &base->image_rows[index], freeze ? frozen : NULL);
         }
     size_t skin_bytes = write_skins(base, &view->overlay.skins, data + used);
     if (skin_bytes) {
@@ -580,7 +555,7 @@ static bool valid_art(const StreamTile *prior, const uint8_t *data, WorkSet rows
             TextureId id = texture_id(base) ^ art_half(data + 2 * plane + x, plane);
             if (!id) {
                 Texel ink = (uint16_t)base ^ art_half(data + x, plane);
-                if (ink > ARROW_LAST_INK && ink != BARE_INK && ink != BARE_ROCK_INK &&
+                if (ink > ARROW_LAST_INK && (ink < BARE_INK || ink >= BARE_INK + PROP_STEP) &&
                     !texture_is_paint(ink & ~OVERLAY_INK))
                     return false;
             } else if (texture_dynamic(id)) {
@@ -595,10 +570,9 @@ static bool valid_art(const StreamTile *prior, const uint8_t *data, WorkSet rows
     return true;
 }
 
-static void apply_tile(StreamTile *tile, const uint8_t *data, uint64_t ticks) {
+static void apply_tile(StreamTile *tile, const uint8_t *data) {
     uint8_t flags = *data++;
     if (flags & 1) {
-        predict_cells(tile->cells, ticks);
         for (int j = 0; j < PIXELS; ++j)
             tile->cells[j] ^= *data++;
     }
@@ -803,7 +777,7 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
             if (!stream_contains(prior, x, y))
                 memset(tile, 0, offsetof(StreamTile, texels));
             tile->has_skin |= has_skin[index];
-            apply_tile(tile, updates[index], next.frame.tick - s->frame.tick);
+            apply_tile(tile, updates[index]);
         }
     if (skins)
         for (unsigned i = 0; i < TEXTURE_DYNAMIC_COUNT; ++i)
@@ -816,11 +790,11 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
 static uint8_t collision(const void *context, int x, int y) {
     const StreamView *v = context;
     if (!stream_contains(v->state.live, x / TILE, y / TILE))
-        return ROCK;
+        return BARRIER;
     const StreamTile *tile = &v->tiles[stream_index(x / TILE, y / TILE)];
     uint64_t bit = UINT64_C(1) << (x % TILE);
     if (tile->foreground[y % TILE] & bit)
-        return GRAIN;
+        return PROP_STEP;
     if (tile->airborne[y % TILE] & bit)
         return AIR;
     return tile->cells[sim_index(x, y)];
@@ -830,7 +804,8 @@ uint8_t stream_collision(const StreamView *view, int x, int y) {
     return collision(view, x, y);
 }
 
-StreamPreview stream_predict(const StreamView *view, int slot, const Prediction *pending) {
+StreamPreview stream_predict(const Materials *m, const StreamView *view, int slot,
+                             const Prediction *pending) {
     const StreamState *s = &view->state;
     StreamPreview preview = {.player = s->players[slot], .kick = s->kicks[slot]};
     if (pending->sent <= s->sample)
@@ -839,7 +814,7 @@ StreamPreview stream_predict(const StreamView *view, int slot, const Prediction 
     if (!preview.player.spawned || preview.unconfirmed > STREAM_HISTORY ||
         !nearby(s->live, preview.player.x / SUBCELL, preview.player.y / SUBCELL))
         return preview;
-    PlayerField field = {view, collision};
+    PlayerField field = {m, view, collision};
     uint32_t action = s->accepted;
     while (preview.count < preview.unconfirmed && preview.count < STREAM_LEAD) {
         uint32_t seq = s->sample + preview.count + 1;

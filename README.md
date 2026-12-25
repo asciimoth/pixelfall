@@ -231,6 +231,13 @@ window.title = "My world"
 game.seed = 42
 ```
 
+Define the game's [materials and interactions](LUA.md#defining-materials) in
+shared startup code. Both roles need the same catalog. The host runs motion,
+mixing, heat and reactions in C. The [default game](demos/default/materials.lua)
+uses tags to let acid eat through several materials and tagged props. Map layers
+use the same names for terrain, liquids and
+[exact PNG colors](LUA.md#layer-order-and-replacement).
+
 Load static textures in `game.on_role` when the role is `"host"`. The
 [demo catalog](demos/default/assets/init.lua) registers seven PNG files from
 `demos/default/assets`. Once the world seed is known, `game.on_world(seed)`
@@ -417,7 +424,7 @@ arrow take fire damage without bleeding. Arrows in flight disappear when they
 leave the active area.
 
 Press **F** to toggle free flight. Use **WASD** to fly and release the keys to
-hover, even underwater. Rock, wood and sand still block movement.
+hover, even underwater. Solids and powders still block movement.
 
 The default demo's [Lua damage rules](demos/default/damage.lua) enable hits,
 chip props and show the damage you've taken as **DMG**. A kick, a regular arrow
@@ -433,9 +440,10 @@ nobody else is alive, the camera stays where you died. You respawn with **DMG
 0** in the starting tank or above it if the way is blocked. Pressing **R** while
 alive returns you to the tank and keeps your damage total.
 
-Touch fire or embers and you'll keep burning until you touch water or blood.
-While burning, you take one point of damage per tick and have a 1-in-50 chance
-each tick to ignite one pixel of wood, a foreground prop or oil you're touching.
+Touch fire, embers or lava and you'll keep burning until you touch water, brine
+or blood. While burning, you take one point of damage per tick and have a
+1-in-50 chance each tick to ignite a flammable pixel or foreground prop you're
+touching.
 
 For each point from a kick, regular arrow, hard landing or prop hit, the demo
 tries to spray a drop of blood from the hit cell. Blood flows and puts out fires
@@ -459,7 +467,27 @@ The viewer needs a Wayland or X11 session and a Vulkan driver. Use
 `vulkaninfo --summary` to inspect devices. For software rendering in the shell,
 run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
 
-## Paint rock, wood and props
+## Try the material samples
+
+Look above the sand hopper to the left of the starting tank for two rows of
+sample chambers. Press **F** to fly. Use the toolbar arrows or **Tab** to reach
+**HEAT**, **COOL** and the material brushes after **BOMB**. Shrink the brush
+with the wheel to work inside a chamber.
+
+- The lower row holds coal, wine, steel, rust, lava, acid and salt, from left to
+  right. Try **HEAT** on coal and wine. Wine mixes with water and leaves fewer
+  stains than blood.
+- Pour water over salt to make brine. Compare steel exposed to water with steel
+  exposed to brine. The salty side rusts faster. Acid eats through steel, wood,
+  beams, boxes, boats and barrels.
+- The upper row starts with brine, glass, shards, molten glass, liquid propane
+  and propane gas. The molten glass hardens and the propane evaporates within
+  two seconds. Use **COOL** to condense the gas again. Both phases ignite.
+- Cut glass with **Space** or shoot it to make shards. Touch glass, shards or
+  sand with lava, or paint over them with **HEAT**. **COOL** hardens the molten
+  glass immediately and turns lava into rock.
+
+## Paint solids and props
 
 Use **4** to build with wood. Like rock, it stays where you put it, even
 underwater or without support. Cut both ends of the gate and the middle stays in
@@ -471,12 +499,12 @@ drift sideways through open air. Burning pixels on props move with the prop.
 Burning or erasing wood removes its paint.
 
 To draw freehand, select **PAINT**. Hold the left button and drag to paint
-turquoise on rock, wood or props. Scroll over the room to resize the round
-brush. Moving onto the toolbar ends the stroke.
+turquoise on solids or props. Scroll over the room to resize the round brush.
+Moving onto the toolbar ends the stroke.
 
 Select **SPRAY** and left-click to stamp a neon heart. The preview shows where
-the ink will stick. The stamp is always 13 × 11 pixels and clips to rock, wood
-and visible props, even across their edges.
+the ink will stick. The stamp is always 13 × 11 pixels and clips to solids and
+visible props, even across their edges.
 
 Both tools change only the surface color. You can paint through water, but oil
 and flames block the ink. The paint moves with each piece when you cut or throw
@@ -503,7 +531,7 @@ fire can spread.
    with the beam selected to place a box. Scroll over the room to resize the
    outline and left-click to place the prop. A red outline means the prop won't
    fit. Stripes mark the blocked cells. Foreground props need room clear of
-   players. Rock and wood brushes skip cells occupied by a character.
+   players. Solid and powder brushes skip cells occupied by a character.
 1. Hold **Ctrl** as you left-click to place a dimmer background prop. It falls
    through water, oil, players and all other props. It still rests on solid
    walls and sand, and catches falling sand. You can see and grab it through

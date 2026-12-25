@@ -17,7 +17,7 @@ const uint32_t texture_palette[256] = {
     ['M'] = 0x85acc9,           ['D'] = 0x475775,          ['W'] = 0xe99542,
     ['P'] = 0xff2685,           ['L'] = 0xff9aca,          ['X'] = 0xc90869,
     [BRUSH_INK] = BRUSH_RGB,    ['N'] = 0x162f42,          ['f'] = 0x50b580,
-    ['J'] = 0x89df91,           [BLOOD_INK] = 0xb01031,    [BLOOD_EDGE] = 0x790e29,
+    ['J'] = 0x89df91,           ['K'] = 0xb01031,          ['k'] = 0x790e29,
     [FLASH_DARK] = 0x48314c,    [FLASH_SMOKE] = 0x86516a,  [FLASH_RED] = 0xe13436,
     [FLASH_ORANGE] = 0xff7021,  [FLASH_GOLD] = 0xffcf39,   [FLASH_WHITE] = 0xfffee1,
     [ARROW_FEATHER] = 0xffe5ac, [ARROW_SHAFT] = 0xc36a40,  [ARROW_EDGE] = 0xadb6cc,
@@ -57,6 +57,7 @@ typedef struct {
 } NameEntry;
 
 struct TextureCatalog {
+    Materials materials;
     TextureId bindings[TEXTURE_WORLD_LAST + 1];
     PropDef placements[PLACEMENT_LAST - PLACEMENT_FIRST + 1];
     PropDef projectile[2];
@@ -339,11 +340,21 @@ unsigned texture_revision(const TextureCatalog *catalog) {
     return catalog->revision;
 }
 
+static const Materials empty = {.names = {"air"},
+                                .cells = {[BARRIER] = {.kind = SOLID, .pool = BARRIER},
+                                          [PROP_STEP] = {.kind = POWDER, .pool = PROP_STEP}}};
+const Materials *material_catalog(const TextureCatalog *catalog) {
+    return catalog ? &catalog->materials : &empty;
+}
+void material_install(TextureCatalog *catalog, const Materials *materials) {
+    catalog->materials = *materials;
+}
 TextureCatalog *texture_create(void) {
     TextureCatalog *catalog = calloc(1, sizeof *catalog);
     // Use one lookup per pixel even when transparent and painted pixels
     // alternate unpredictably. Derive the table from the drawing palette.
     if (catalog) {
+        catalog->materials = empty;
         catalog->next_id = 1;
         catalog->presentation = texture_presentation(NULL);
         for (unsigned i = 0; i <= UINT8_MAX; ++i)

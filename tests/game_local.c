@@ -1,4 +1,5 @@
 #include "game_local.h"
+#include "material_ids.h"
 #include "game_data.h"
 #include "game_input.h"
 #include "game_play.h"
@@ -33,13 +34,13 @@ static void samples(void) {
     assert(game_load("tests/assets", GAME_CLIENT, &game));
     lua_State *L = game.lua;
     StreamManifest manifest = {0};
-    for (int op = IDLE; op <= PLACEMENT_LAST; ++op) {
+    for (int op = IDLE; op <= FILL_FLAG + material_catalog(game.textures)->count; ++op) {
         Input in = {INT32_MIN, INT32_MAX, op, UINT8_MAX, 0, WALK_RIGHT | MOVE_UP};
         if (frame_places_prop(op)) {
             manifest.placements[op] =
                 (StreamPlacement){.width = 1, .height = 1, .allow_background = true};
             in.controls |= BACKGROUND_PROP;
-        } else if (op >= DESPAWN)
+        } else if (op >= DESPAWN && !frame_fills(op))
             continue;
         if (!frame_valid_slot(in))
             in.action = 1;

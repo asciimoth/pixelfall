@@ -1,0 +1,282 @@
+#include "checkpoint.h"
+#include "game.h"
+#include "game_input.h"
+#include "game_material.h"
+#include "player.h"
+#include "particle.h"
+#include "rigid.h"
+
+#include <assert.h>
+#include <lauxlib.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint8_t id(Game *game, const char *name) {
+    return game_material_find(game->lua, material_catalog(game->textures), name);
+}
+
+static void generated(Game *game, World *w) {
+    assert(sim_init_assets(w, 7, ON_DEMAND, true, game->textures));
+    assert(sim_at(w, 0, 0) == id(game, "flux") && sim_at(w, 1, 0) == id(game, "slate"));
+    assert(!art_read(&w->wall, 0)[0] && art_read(&w->wall, 0)[1] == 'g');
+    assert(sim_at(w, 2, 0) == id(game, "foaming") && sim_at(w, 0, 100) == id(game, "fiber"));
+    assert(sim_at(w, 20, 20) == MATERIAL_LIMIT);
+    int counts[256] = {0};
+    for (int i = 0; i < TILE * TILE; ++i)
+        ++counts[w->cells[1][i]];
+    assert(counts[id(game, "dust")] && counts[id(game, "slate")] && counts[id(game, "flux")]);
+    sim_close(w);
+}
+
+static void solid_contacts(Game *game, World *w) {
+    memset(w->cells, 0, sizeof w->cells);
+    uint8_t wall = id(game, "slate");
+    memset(w->cells[0], wall, TILE);
+    assert(sim_resume_assets(w, 42, 0, (Activity){0}, game->textures));
+    assert(w->tiles[0].prop_sources == TILE);
+    // A scripted cut shatters slate. Spawning air simply clears it.
+    sim_material(w, 1, 0, 0, AIR, true);
+    sim_material(w, 2, 0, 0, AIR, false);
+    assert(sim_at(w, 1, 0) == id(game, "dust") && sim_at(w, 2, 0) == AIR);
+    assert(w->tiles[0].prop_sources == TILE - 2);
+    sim_rebuild(w);
+    assert(w->tiles[0].prop_sources == TILE - 2);
+    sim_close(w);
+}
+
+static void reactions(Game *game, World *w) {
+    memset(w->cells, 0, sizeof w->cells);
+    assert(sim_resume_assets(w, 42, 0, (Activity){0}, game->textures));
+    uint8_t flux = id(game, "flux"), fiber = id(game, "fiber"), mist = id(game, "mist");
+    uint8_t wall = id(game, "slate"), dust = id(game, "dust"), melt = id(game, "melt");
+    // Enclose a directed reaction spanning a tile edge, with the second
+    // input already behind the scan cursor on the first tick.
+    for (int x = 61; x <= 65; ++x)
+        sim_write(w, x, 81, wall);
+    sim_write(w, 62, 80, wall);
+    sim_write(w, 63, 80, flux);
+    sim_write(w, 64, 80, fiber);
+    sim_write(w, 4, 80, wall);
+    sim_write(w, 48, 80, wall);
+    sim_write(w, 56, 80, wall);
+    sim_write(w, 57, 80, id(game, "heater"));
+    sim_write(w, 25, 80, id(game, "foaming"));
+    World *full = malloc(sizeof *full);
+    assert(full);
+    *full = *w;
+    for (int i = 1; i <= 4; ++i) {
+        Frame f = {.tick = i};
+        if (i == 1) {
+            f.slots[0] = (Input){4, 80, CUT, 1, 1, 0};
+            f.slots[1] = (Input){48, 80, HEAT_TOOL, 1, 0, 0};
+        }
+        if (i == 2)
+            f.slots[0] = (Input){48, 81, COOL_TOOL, 1, 0, 0};
+        assert(sim_step(w, &f, false) && sim_step(full, &f, true));
+        assert(w->digest == full->digest);
+        if (i == 1) {
+            assert(sim_at(w, 63, 80) == mist && sim_at(w, 64, 80) == dust);
+            assert(sim_at(w, 4, 81) == dust && sim_at(w, 48, 81) == melt &&
+                   sim_unit(w, 48, 81).age == 1);
+            assert(sim_at(w, 56, 80) == melt);
+        }
+        if (i == 2)
+            assert(sim_at(w, 48, 81) == wall);
+        if (i == 3)
+            assert(sim_at(w, 25, 83) == mist);
+    }
+    free(full);
+    sim_close(w);
+}
+
+static void actors(Game *game, World *w) {
+    memset(w->cells, 0, sizeof w->cells);
+    assert(sim_resume_assets(w, 42, 0, (Activity){0}, game->textures));
+    for (int i = 0; i < 2; ++i) {
+        sim_place_player(w, i, (Player){0}, (Origin){10 + 20 * i, 40});
+        sim_write(w, 13 + 20 * i, 44, id(game, "mist"));
+        player_heat(w, i);
+        assert(w->players[i].burning == (i == 0));
+    }
+    assert(rigid_spawn(w, (Input){64, 64, 64, 1, 1, 0}));
+    PieceInfo info;
+    assert(rigid_piece(w, 0, &info) && info.material == id(game, "slate") &&
+           info.liquid == id(game, "flux"));
+    assert(sim_step(w, &(Frame){.tick = 1}, false));
+    sim_write(w, 59, 63, id(game, "flux"));
+    sim_commit(w, true);
+    size_t size;
+    uint8_t *data = checkpoint_encode(w, SIZE_MAX, &size);
+    assert(data);
+    World *peer = checkpoint_decode(data, size, 42, 1, true, game->textures);
+    free(data);
+    assert(peer && peer->digest == w->digest);
+    Frame f = {.tick = 2};
+    assert(sim_step(w, &f, false) && sim_step(peer, &f, false) && w->digest == peer->digest);
+    assert(rigid_piece(w, 0, &info) && info.pixels < 48);
+    sim_close(peer);
+    free(peer);
+    sim_close(w);
+}
+
+// Sealed pairs let each reaction run without neighboring samples or leakage.
+static void chamber(World *w, int x, uint8_t a, uint8_t b) {
+    uint8_t wall = w->mat->solid;
+    for (int i = x - 1; i <= x + 2; ++i) {
+        sim_write(w, i, 29, wall);
+        sim_write(w, i, 31, wall);
+    }
+    sim_write(w, x - 1, 30, wall);
+    sim_write(w, x + 2, 30, wall);
+    sim_write(w, x, 30, a);
+    sim_write(w, x + 1, 30, b);
+}
+
+// Fill every word of the presence mask. Matching density permits diffusion,
+// so check each ID carries its own age even when its position changes.
+static void capacity(Game *game, World *w) {
+    memset(w->cells, 0, sizeof w->cells);
+    memset(w->players, 0, sizeof w->players);
+    assert(sim_resume_assets(w, 42, 0, (Activity){0}, game->textures));
+    uint8_t wall = id(game, "slate");
+    int y = ROOM_H - 1;
+    sim_write(w, 8, y, wall);
+    sim_write(w, 253, y, wall);
+    for (int i = 9; i <= 252; ++i)
+        sim_put(w, i, y, (CellUnit){i, i - 9});
+
+    // A particle pauses its timer and deposits the same unit on impact.
+    Particles *drops = calloc(1, sizeof *drops);
+    assert(drops && !particle_spawn(w, drops, (Drop){.material = 252, .age = 255}));
+    assert(particle_eject(w, drops, 252, y, (Drop){.x = 252, .y = y, .vy = 1}));
+    assert(drops->items[0].material == 252 && drops->items[0].age == 243);
+    particle_step(w, drops, 1);
+    assert(!drops->count && sim_unit(w, 252, y).age == 243);
+    free(drops);
+
+    chamber(w, 10, MATERIAL_LIMIT, id(game, "fiber"));
+    Frame f = {.tick = 1, .slots = {{100, 20, frame_fill(MATERIAL_LIMIT), 1, 0, WALK_RIGHT}}};
+    assert(sim_step(w, &f, false));
+    assert(sim_at(w, 11, 30) == AIR && sim_at(w, 100, 19) == MATERIAL_LIMIT);
+    assert(sim_contact(w, MATERIAL_LIMIT, w->mat->players[1], true, 0) == CONTACT_BURN);
+    sim_put(w, 10, 30, (CellUnit){MATERIAL_LIMIT, 253});
+    sim_write(w, 11, 30, wall);
+    sim_commit(w, false);
+    size_t size;
+    uint8_t *data = checkpoint_encode(w, SIZE_MAX, &size);
+    assert(data);
+    World *peer = checkpoint_decode(data, size, 42, 1, false, game->textures);
+    free(data);
+    assert(peer && peer->digest == w->digest && peer->previous[0].op == f.slots[0].op);
+    bool mixed = false;
+    for (int tick = 2; tick <= 9; ++tick) {
+        f = (Frame){.tick = tick};
+        assert(sim_step(w, &f, false) && sim_step(peer, &f, true));
+        assert(w->digest == peer->digest);
+        assert(sim_at(w, 10, 30) == (tick == 2 ? MATERIAL_LIMIT : AIR));
+        if (tick == 2)
+            assert(sim_unit(w, 10, 30).age == 254);
+        bool seen[256] = {0};
+        for (int x = 9; x <= 252; ++x) {
+            CellUnit unit = sim_unit(w, x, y);
+            assert(unit.material >= 9 && unit.material <= 252 && !seen[unit.material]);
+            assert(unit.age == unit.material - 9 + tick);
+            seen[unit.material] = true;
+            mixed |= x != unit.material && x >= 192;
+        }
+    }
+    assert(mixed);
+    sim_close(peer);
+    free(peer);
+    sim_close(w);
+    // Reject invalid ages even in a uniform air row and at the byte boundary.
+    w->ages[0][0] = 1;
+    assert(!sim_restore_assets(w, 42, 0, (Activity){0}, game->textures));
+    w->cells[0][0] = MATERIAL_LIMIT;
+    w->ages[0][0] = 255;
+    assert(!sim_restore_assets(w, 42, 0, (Activity){0}, game->textures));
+}
+
+static void examples(World *w) {
+    Game game = {0};
+    assert(game_load("demos/default", GAME_HOST, &game));
+    memset(w, 0, sizeof *w);
+    assert(sim_resume_assets(w, 31, 0, (Activity){0}, game.textures));
+    w->hash_state = false;
+    uint8_t water = id(&game, "water"), salt = id(&game, "salt"), brine = id(&game, "brine");
+    uint8_t steel = id(&game, "steel"), acid = id(&game, "acid"), glass = id(&game, "glass");
+    uint8_t lava = id(&game, "lava"), hot = id(&game, "liquid_glass");
+    uint8_t fuel = id(&game, "liquid_propane"), gas = id(&game, "propane");
+    uint8_t wine = id(&game, "wine"), coal = id(&game, "coal");
+    assert(w->mat->cells[w->mat->prop].pattern == PATTERN_PLANK);
+    assert(w->mat->cells[w->mat->solid].pattern == PATTERN_BRICK);
+    assert(w->mat->cells[glass].pattern == PATTERN_PLAIN);
+    assert(material_pool(w->mat, water) == material_pool(w->mat, wine));
+    assert(w->mat->cells[wine].stain_odds > w->mat->cells[id(&game, "blood")].stain_odds);
+    chamber(w, 10, salt, water);
+    chamber(w, 20, steel, acid);
+    chamber(w, 30, id(&game, "wood"), acid);
+    chamber(w, 40, lava, glass);
+    chamber(w, 50, lava, id(&game, "sand"));
+    chamber(w, 60, lava, id(&game, "shards"));
+    chamber(w, 70, hot, hot);
+    chamber(w, 80, fuel, fuel);
+    chamber(w, 90, coal, wine);
+    for (int i = 0; i < 64; ++i) {
+        chamber(w, 100 + i * 4, steel, brine);
+        chamber(w, 400 + i * 4, steel, water);
+    }
+    for (int tick = 1; tick <= 90; ++tick) {
+        Frame f = {.tick = tick};
+        if (tick == 1)
+            f.slots[0] = (Input){90, 30, IGNITE, 1, 0, 0};
+        assert(sim_step(w, &f, false));
+        if (tick == 1) {
+            assert(sim_at(w, 10, 30) == AIR && sim_at(w, 11, 30) == brine);
+            for (int i = 41; i <= 61; i += 10)
+                assert(sim_at(w, i, 30) == hot);
+            assert(material_flame(w->mat, sim_at(w, 90, 30)));
+            assert(material_flame(w->mat, sim_at(w, 91, 30)));
+        }
+        if (tick == 60)
+            assert(sim_at(w, 80, 30) == gas && sim_at(w, 81, 30) == gas);
+    }
+    assert(sim_at(w, 20, 30) != steel && sim_at(w, 30, 30) != id(&game, "wood"));
+    assert(sim_at(w, 70, 30) == glass && sim_at(w, 71, 30) == glass);
+    assert(material_pool(w->mat, sim_at(w, 41, 30)) == material_pool(w->mat, hot));
+    int salted = 0, fresh = 0;
+    for (int i = 0; i < 64; ++i) {
+        salted += sim_at(w, 100 + i * 4, 30) == id(&game, "rust");
+        fresh += sim_at(w, 400 + i * 4, 30) == id(&game, "rust");
+    }
+    assert(salted > fresh && fresh > 0);
+    sim_close(w);
+    game_close(&game);
+}
+
+int main(void) {
+    Game game = {0}, client = {0};
+    assert(game_load("tests/materials", GAME_HOST, &game) && game_start_world(&game, 7));
+    assert(game_load("tests/materials", GAME_CLIENT, &client));
+    const Materials *m = material_catalog(game.textures);
+    assert(m->hash == material_catalog(client.textures)->hash);
+    assert(m->cells[id(&game, "slate")].alpha == 92);
+    assert(luaL_dostring(client.lua, "return {op='fill',material='flux'}") == 0);
+    Input in = game_input_read(client.lua, 1, &client, NULL, false);
+    assert(in.op == frame_fill(id(&game, "flux")));
+    assert(luaL_dostring(client.lua, "return {op='fill',material='last'}") == 0);
+    in = game_input_read(client.lua, 2, &client, NULL, false);
+    assert(in.op == frame_fill(MATERIAL_LIMIT) && frame_fills(in.op));
+    assert(m->pairs[MATERIAL_LIMIT][id(&game, "fiber")].odds == 1);
+    World *w = calloc(1, sizeof *w);
+    assert(w);
+    generated(&game, w);
+    solid_contacts(&game, w);
+    reactions(&game, w);
+    actors(&game, w);
+    capacity(&game, w);
+    examples(w);
+    free(w);
+    game_close(&client);
+    game_close(&game);
+}

@@ -1,3 +1,4 @@
+dofile("../../materials.lua")
 game.name = "Client replies"
 
 function window.on_event(e)

@@ -72,6 +72,7 @@ static void startup_group(void) {
     TextureCatalog *catalog = texture_create();
     Session *session = calloc(1, sizeof *session);
     assert(catalog && session);
+    material_install(catalog, demo_materials());
     texture_set_layout(catalog, &(WorldLayout){.initial = {0, 0, TILE, TILE}});
     MapGroup group = {{-TILE, 0}, 3, 1};
     Fixture fixture = {.source = {.groups = &group, .count = 1, .generate = generate},

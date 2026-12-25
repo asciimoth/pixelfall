@@ -1,3 +1,4 @@
+dofile("../materials.lua")
 game.name = "Damage tests"
 local sources, handlers = world.damage_sources, world.damage_handlers
 

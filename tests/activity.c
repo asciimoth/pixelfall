@@ -50,9 +50,9 @@ static void split(Session *s, Session *peer) {
     assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     assert(demo_room(peer, ROOM_SEED, false, ON_DEMAND, true));
     World *w = &s->world;
-    sim_write(w, 160, 210, NEW_FIRE);
+    sim_write(w, 160, 210, FIRE);
     advance(s, NULL, true);
-    assert(sim_at(w, 160, 210) == NEW_FIRE - 1);
+    assert(sim_at(w, 160, 210) == FIRE && sim_unit(w, 160, 210).age == 1);
     TileSet expected = {0};
     int center = w->players[0].y / SUBCELL + PLAYER_H / 2;
     int reach = VIEW_H / 2 + GUARD * TILE;
@@ -101,7 +101,7 @@ static void freeze(Session *s, Session *peer, bool vertical) {
         w->players[0].y = 500 * SUBCELL;
     }
     sim_write(w, 2850, 20, GRAIN);
-    sim_write(w, 2900, 20, NEW_FIRE);
+    sim_write(w, 2900, 20, FIRE);
     sim_write(w, 2940, 20, FUSE);
     assert(rigid_open(w) && rigid_add(w, 2800, 30, 16, 8, 5, 1));
     rigid_edit(w, 2804, 32, IGNITE);
@@ -115,15 +115,15 @@ static void freeze(Session *s, Session *peer, bool vertical) {
     assert(paused.x == start.x && paused.y == start.y && paused.sine == start.sine);
     assert(paused.vy == start.vy && paused.omega == start.omega);
     assert(rigid_stats(w).particles == before.particles && rigid_stats(w).burning == 1);
-    assert(rigid_at(w, 2804, 32) == NEW_FIRE);
-    assert(sim_at(w, 2850, 20) == GRAIN && sim_at(w, 2900, 20) == NEW_FIRE &&
+    assert(rigid_at(w, 2804, 32) == FIRE);
+    assert(sim_at(w, 2850, 20) == GRAIN && sim_at(w, 2900, 20) == FIRE &&
            sim_at(w, 2940, 20) == FUSE);
     assert(!sim_marked(&w->work.scanned, sim_tile(2850, 20)));
     join(s, peer);
     advance(s, peer, false);
     advance(s, peer, true);
-    assert(sim_at(w, 2850, 21) == GRAIN && sim_at(w, 2900, 20) == NEW_FIRE - 1 &&
-           sim_at(w, 2940, 20) >= FIRE);
+    assert(sim_at(w, 2850, 21) == GRAIN && sim_at(w, 2900, 20) == FIRE &&
+           sim_unit(w, 2900, 20).age == 1 && sim_at(w, 2940, 20) == FIRE);
     assert(rigid_stats(w).particles != before.particles);
     assert(rigid_piece(w, 0, &paused) && paused.y > start.y && paused.sine != start.sine);
     for (int i = 0; i < 12; ++i)
@@ -142,17 +142,18 @@ static void seam(World *w) {
     sim_write(w, edge - 1, 31, ROCK);
     sim_write(w, edge, 31, ROCK);
     sim_write(w, edge - 1, 30, WATER);
-    sim_write(w, edge, 20, NEW_SMOKE);
+    sim_write(w, edge, 20, SMOKE);
     Frame f = {.slots = {idle}};
     for (int i = 1; i <= 10; ++i) {
         f.tick = i;
         assert(sim_step(w, &f, false));
-        assert(sim_at(w, edge - 1, 30) == WATER && sim_at(w, edge, 20) == NEW_SMOKE);
+        assert(sim_at(w, edge - 1, 30) == WATER && sim_at(w, edge, 20) == SMOKE);
     }
     hover(&w->players[0], 500);
     ++f.tick;
     assert(sim_step(w, &f, false));
-    assert(sim_at(w, edge, 30) == WATER && sim_at(w, edge, 19) == NEW_SMOKE - 1);
+    assert(sim_at(w, edge, 30) == WATER && sim_at(w, edge, 19) == SMOKE &&
+           sim_unit(w, edge, 19).age == 1);
 }
 
 // A beam spanning the edge wakes a second prop beyond the guard. After
@@ -231,10 +232,10 @@ static void forest(Session *s, Session *peer) {
                 sim_write(w, i, y, AIR);
         assert(rigid_spawn(w, (Input){x, 90, SPAWN_FIR(MAX_RADIUS), MAX_RADIUS, 1, 0}));
     }
-    sim_write(w, ROOM_W - 2, 10, NEW_FIRE);
+    sim_write(w, ROOM_W - 2, 10, FIRE);
     advance(s, NULL, false);
     assert(active(w, edge - 1, 20) && !active(w, edge, 20));
-    assert(sim_at(w, ROOM_W - 2, 10) == NEW_FIRE);
+    assert(sim_at(w, ROOM_W - 2, 10) == FIRE);
     join(s, peer);
     int trees = rigid_stats(w).bodies;
     assert(session_input(s, 0, (Input){first, 85, ERASE, 3, 1, 0}));
@@ -259,10 +260,10 @@ static void vertical_split(Session *s, Session *peer) {
     hover(&w->players[0], 3157);
     hover(&w->players[1], 3157);
     w->players[1].y = 1100 * SUBCELL;
-    sim_write(w, 3160, 550, NEW_FIRE);
+    sim_write(w, 3160, 550, FIRE);
     advance(s, NULL, true);
     assert(active(w, 3160, 0) && active(w, 3160, ROOM_H - 1));
-    assert(!active(w, 3160, 550) && sim_at(w, 3160, 550) == NEW_FIRE);
+    assert(!active(w, 3160, 550) && sim_at(w, 3160, 550) == FIRE);
     w->players[0].y = 1030 * SUBCELL;
     for (int i = 0; i < GRACE / 2; ++i)
         advance(s, NULL, true);
@@ -280,7 +281,7 @@ static void vertical_split(Session *s, Session *peer) {
     assert(active(w, 3160, 180) && !active(w, 3160, 550));
     w->players[0].y = peer->world.players[0].y = 550 * SUBCELL;
     advance(s, peer, true);
-    assert(sim_at(w, 3160, 550) == NEW_FIRE - 1);
+    assert(sim_at(w, 3160, 550) == FIRE && sim_unit(w, 3160, 550).age == 1);
     session_close(s);
     session_close(peer);
 }
@@ -292,17 +293,18 @@ static void vertical_seam(World *w) {
     hover(&w->players[0], 100);
     int edge = 6 * TILE;
     sim_write(w, 100, edge - 1, GRAIN);
-    sim_write(w, 110, edge, NEW_SMOKE);
+    sim_write(w, 110, edge, SMOKE);
     Frame f = {.slots = {idle}};
     for (int i = 1; i <= 10; ++i) {
         f.tick = i;
         assert(sim_step(w, &f, false));
-        assert(sim_at(w, 100, edge - 1) == GRAIN && sim_at(w, 110, edge) == NEW_SMOKE);
+        assert(sim_at(w, 100, edge - 1) == GRAIN && sim_at(w, 110, edge) == SMOKE);
     }
     w->players[0].y = 100 * SUBCELL;
     ++f.tick;
     assert(sim_step(w, &f, false));
-    assert(sim_at(w, 100, edge) == GRAIN && sim_at(w, 110, edge - 1) == NEW_SMOKE - 1);
+    assert(sim_at(w, 100, edge) == GRAIN && sim_at(w, 110, edge - 1) == SMOKE &&
+           sim_unit(w, 110, edge - 1).age == 1);
 }
 
 static void clipped_tiles(void) {

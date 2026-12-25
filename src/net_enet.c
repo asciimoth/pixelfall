@@ -28,7 +28,7 @@ enum Message {
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
 enum {
-    PROTOCOL = 47,
+    PROTOCOL = 48,
     ACK_HEADER = 3 + STREAM_CAMERA_BYTES,
     VIEW_WINDOW = 3,
     HELLO_HEADER = 20 + STREAM_CAMERA_BYTES,
@@ -819,7 +819,9 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
         return;
     }
     if (!net->streams[slot] && channel == CONTROL && n > HELLO_HEADER && data[0] == HELLO) {
-        if (frame_get(data + 1, 8) != sim_fingerprint() || data[17] != net->script) {
+        if (frame_get(data + 1, 8) !=
+                (sim_fingerprint() ^ material_catalog(net->textures)->network_hash) ||
+            data[17] != net->script) {
             enet_peer_disconnect_now(peer, BAD_VERSION);
             return;
         }
@@ -921,7 +923,8 @@ bool net_pump(Net *net, Session *s) {
             enet_peer_timeout(ev.peer, 0, PEER_TIMEOUT_MIN_MS, 0);
             if (net->server) {
                 uint8_t data[HELLO_HEADER + GAME_NAME_MAX] = {HELLO};
-                frame_put(data + 1, sim_fingerprint(), 8);
+                frame_put(data + 1,
+                          (sim_fingerprint() ^ material_catalog(net->textures)->network_hash), 8);
                 frame_put(data + 9, net->join_limit, 8);
                 data[17] = net->script;
                 frame_put(data + 18, net->widths[0], 2);

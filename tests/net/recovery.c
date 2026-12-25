@@ -86,6 +86,7 @@ static void remote_previews(Session *s) {
     TextureCatalog *initial = host.textures;
     host.game->textures = host.textures = texture_create();
     assert(host.textures);
+    material_install(host.textures, demo_materials());
     enum { FIR = 1000, BOMB = 1500, STENCIL = UINT16_MAX };
     const Operation ids[] = {SPAWN_FIR(1), SPAWN_BOMB};
     for (int i = 0; i < 2; ++i) {

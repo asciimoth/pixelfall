@@ -37,7 +37,7 @@ static void conserved(World *w, PieceInfo original) {
     }
     for (int t = 0; t < TILES; ++t)
         for (int c = WATER; c <= OIL; ++c) {
-            int count = w->tiles[t].liquids[c - WATER];
+            int count = w->liquids[t][c];
             assert(!count || c == original.liquid);
             units += count;
         }
@@ -51,7 +51,7 @@ static void spawn(void) {
         Input in = {20 * r, 80, SPAWN_BARREL(r), r, 1, 0};
         assert(rigid_spawn(w, in));
         PieceInfo p = piece(w, r - 1);
-        assert(sim_is_liquid(p.liquid) && p.volume == 10 * p.pixels);
+        assert(material_liquid(demo_materials(), p.liquid) && p.volume == 10 * p.pixels);
         kinds |= 1u << p.liquid;
         assert(rigid_spawn(w, in)); // No reservoir for blocked placements.
     }
@@ -153,10 +153,11 @@ static void split(void) {
     assert(data && rigid_encode(w, data, size));
     World *peer = empty();
     memcpy(peer->cells, w->cells, CELLS);
-    assert(sim_resume_assets(peer, w->seeds.game, w->tick, (Activity){0}, demo_textures()));
+    memcpy(peer->ages, w->ages, CELLS);
+    assert(sim_restore_assets(peer, w->seeds.game, w->tick, w->activity, w->textures));
     // Corrupt just the hidden state in the first piece record.
     uint8_t *first =
-        data + 48 + 18 * PLAYERS + TILES * (17 + 8 * TILE) + 16 * frame_get(data + 8, 4);
+        data + 48 + 18 * PLAYERS + TILES * (17 + 8 * TILE) + 17 * frame_get(data + 8, 4);
     first[30] = GRAIN;
     assert(!rigid_decode(peer, data, size));
     first[30] = p.liquid;

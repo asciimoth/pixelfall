@@ -62,48 +62,12 @@ TileRect sim_rect(int left, int top, int right, int bottom);
 // Add the portion of a local tile rectangle inside this grid. True if the set grew.
 bool sim_include(TileSet *tiles, TileRect rect);
 
-// Fire and smoke count down to the first value of their respective ranges.
-enum Material {
-    AIR,
-    ROCK,
-    WOOD,
-    GRAIN,
-    // Keep the liquid range contiguous for per-material counts and mixing.
-    WATER,
-    BLOOD,
-    OIL,
-    FUSE,
-    EMBER,
-    SMOKE,
-    NEW_SMOKE = SMOKE + 29,
-    FIRE,
-    NEW_FIRE = FIRE + 59
-};
-
-// Preserve the actual byte when transferring a unit. Water and blood share
-// one connected pool for all physical queries.
-static inline uint8_t sim_physics(uint8_t c) {
-    return c == BLOOD ? WATER : c;
-}
-
-static inline bool sim_is_solid(uint8_t c) {
-    return c == ROCK || c == WOOD;
-}
-
-// Terrain that obstructs a character, including loose sand.
-static inline bool sim_blocks_player(uint8_t c) {
-    return sim_is_solid(c) || c == GRAIN;
-}
-
-static inline bool sim_is_water(uint8_t c) {
-    return sim_physics(c) == WATER;
-}
-
-static inline bool sim_is_liquid(uint8_t c) {
-    return sim_is_water(c) || c == OIL;
-}
-
 typedef uint8_t Grid[TILES][TILE * TILE];
+
+// Transfers carry the ID and elapsed active ticks together. Age zero is fresh.
+typedef struct {
+    uint8_t material, age;
+} CellUnit;
 
 typedef struct MapLoader MapLoader;
 typedef struct MapChunk MapChunk;
@@ -119,17 +83,16 @@ static inline int sim_index(int x, int y) {
 
 _Static_assert(TILE *TILE <= UINT16_MAX, "tile counters must hold a full tile");
 typedef struct {
-    uint16_t mobile, smoke, hot, wood, fuses;
-    uint16_t liquids[OIL - WATER + 1];
-    bool dirty;
+    uint16_t mobile, gas, hot, fuses, reactive, stationary, prop_sources;
+    uint16_t timed, extra_pools;
+    uint8_t kinds, liquid_xor; // With one liquid present its XOR identifies it.
+    bool dirty, age_dirty;
+    MaterialSet present;
 } TileInfo;
 
-// Derived from cells, indexed by tile and local row. Bit zero is the left edge.
-// Water includes blood. The solver reads the same solid and grain masks.
 typedef struct {
-    WorkSet solid[TILES][TILE], grain[TILES][TILE];
-    WorkSet water[TILES][TILE], oil[TILES][TILE];
-    WorkSet timed[TILES][TILE]; // Fuses, smoke, embers and flames.
+    WorkSet solid[TILES][TILE], grain[TILES][TILE], lighter[TILES][TILE];
+    WorkSet liquid[TILES][TILE], gas[TILES][TILE], reactive[TILES][TILE];
 } CellRows;
 
 enum { SUBCELL = 16, PLAYER_W = 6, PLAYER_H = 10 };
@@ -207,10 +170,11 @@ typedef struct {
 } DamageSink;
 
 // Heap allocate. Cells (including queued blasts), activity, players, seed and tick persist.
-// Rebuild derived caches with sim_resume after loading into a staging world.
+// Rebuild derived caches with sim_restore_assets after loading into a staging world.
 struct World {
-    DamageSink damage; // Borrowed host policy for this tick.
-    Grid cells;
+    DamageSink damage;    // Borrowed host policy for this tick.
+    const Materials *mat; // Borrowed from textures.
+    Grid cells, ages;
     Input previous[PLAYERS];    // Completed frame for brush continuity and checkpoints.
     struct RigidEvents *events; // Borrowed host queue during a tick.
     Rigid *rigid;               // optional, never shallow copy a world with a solver
@@ -225,6 +189,8 @@ struct World {
     const TextureCatalog *textures;
     uint64_t tick, digest;
     TileInfo tiles[TILES];
+    // Keep the full histograms out of the metadata scanned on every pass.
+    uint16_t liquids[TILES][MATERIAL_LIMIT + 1];
     uint64_t tile_hashes[TILES]; // Cached only while state hashing is enabled.
     CellRows rows;
     int active;
@@ -235,7 +201,7 @@ struct World {
     TileSet excluded;          // Owned by another simulation grid during split play.
     TileSet blocked;           // Temporary closed edges during a simulation step only.
     int stains;                // Cosmetic contacts handled this tick. Excluded from the digest.
-    WorkSet stain_rows[TILES]; // Rows that received blood or a new contact this tick.
+    WorkSet stain_rows[TILES]; // Rows that received staining liquid or a new contact this tick.
     SimWork work; // Per-tick diagnostics. Count distinct writes and scan visits separately.
     DirtySpan dirty[ROOM_H], next[ROOM_H];
     TileSet last_props;
@@ -297,19 +263,26 @@ int sim_view_left(const Player *player);
 // Active tiles for the completed tick, including grace and transfers.
 TileSet sim_active_tiles(const World *w);
 
-// Read grid and foreground masks, returning ROCK outside or in an unloaded tile.
-// Transfers use sim_write on in-bounds grid coordinates and account separately.
+// Read grid and foreground masks, returning BARRIER outside or in an unloaded tile.
+// Transfers use sim_put on in-bounds grid coordinates and account separately.
 uint8_t sim_at(const World *w, int x, int y);
-// Sand also collides with background props and spawned players.
+// Powder also collides with background props and spawned players.
 uint8_t sim_at_for(const World *w, int x, int y, uint8_t material);
+// Write fresh material or transfer an existing unit, bypassing collision masks.
+// The caller supplies valid in-bounds coordinates, material ID and age.
 void sim_write(World *w, int x, int y, uint8_t c);
-// Ignite grid wood or oil at an in-bounds cell.
+void sim_put(World *w, int x, int y, CellUnit unit);
+static inline CellUnit sim_unit(const World *w, int x, int y) {
+    int t = sim_tile(x, y), k = sim_index(x, y);
+    return (CellUnit){w->cells[t][k], w->ages[t][k]};
+}
+// Ignite grid fuel at an in-bounds cell.
 void sim_ignite_fuel(World *w, int x, int y);
 // Erase a terrain crater and light sampled fuel along its rim.
 // Call with an open solver before repairing the prop masks.
 void sim_crater(World *w, int x, int y, int radius);
-// Best-effort mark at a blood collision. Ignore out-of-room hits and excess contacts.
-void sim_stain(World *w, int x, int y);
+// Best-effort mark at a staining collision. Ignore out-of-room hits and excess contacts.
+void sim_stain(World *w, int x, int y, uint8_t material);
 // Publish dirty tiles and refresh activity counts. When hashing state, full rehashes every tile.
 void sim_commit(World *w, bool full);
 
@@ -320,7 +293,9 @@ static inline uint64_t sim_mix(uint64_t hash, uint64_t word) {
 
 // One ignition attempt per tick from a stable world or prop-local pixel key.
 // Directions are up, left, right, down (0..3).
-bool sim_wood_ignites(const World *w, uint64_t source, int direction);
+bool sim_ignites(const World *w, uint64_t source, int direction, uint8_t fuel);
+// First matching rule for this tagged actor and source. No callbacks.
+ContactEffect sim_contact(const World *w, uint8_t c, uint64_t tags, bool player, uint64_t key);
 uint64_t sim_fingerprint(void);
 // Rebuild derived grid state after moving a tile-aligned simulation window.
 // The caller has already restored materials, art and activity, with no solver attached.
@@ -336,24 +311,24 @@ void sim_despawn(World *w, int slot);
 // False if the map loader cannot start. Release resources with sim_close before reuse.
 bool sim_init_assets(World *world, uint64_t seed, LoadMode mode, bool hash_state,
                      const TextureCatalog *textures);
-bool sim_init_room(World *world, uint64_t seed, LoadMode mode, bool hash_state);
 void sim_close(World *world);
-void sim_init(World *world, uint64_t seed);
 // Bounded starting room for the independent region traces.
 bool sim_init_station(World *world, uint64_t seed, const TextureCatalog *textures);
 // Use fresh storage or call sim_close first. Initialize cells and players (zero for absent
-// slots). Clears wall textures and rebuilds caches. False for unknown material bytes.
-bool sim_restore(World *world, uint64_t seed, uint64_t tick);
-// Restore with saved player activity and load ages. False on invalid data or loader failure.
+// slots). Clears ages and wall textures and rebuilds caches. False for unknown material bytes.
+// Restore saved player activity and pending loads. False on invalid data or loader failure.
 bool sim_resume_assets(World *world, uint64_t seed, uint64_t tick, Activity activity,
                        const TextureCatalog *textures);
-bool sim_resume(World *world, uint64_t seed, uint64_t tick, Activity activity);
+// As above, but preserve and validate the caller's age grid during restoration.
+bool sim_restore_assets(World *world, uint64_t seed, uint64_t tick, Activity activity,
+                        const TextureCatalog *textures);
 // Start accounting for the next tick before applying optional host commands.
 // A step with no commands starts accounting itself.
 void sim_begin_edits(World *w);
 // Place material in empty, loaded cells in a disk of nonnegative radius.
 // The center is a signed world coordinate relative to this grid.
-// AIR clears terrain. With cut_props it also cuts nonresistant masks.
+// AIR clears terrain. With cut_props, use AIR to apply each cell's hit
+// product and cut nonresistant masks.
 void sim_material(World *w, int64_t x, int64_t y, int radius, uint8_t material, bool cut_props);
 
 // Reject invalid slots and out-of-sequence ticks without changing the world.

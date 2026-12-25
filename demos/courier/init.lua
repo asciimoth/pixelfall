@@ -1,3 +1,9 @@
+world.define_materials {
+  materials={
+    {name="rock", type="solid", color=0x495573},
+  },
+}
+
 game.name = "Courier"
 window.camera.x, window.camera.y = 320, 512
 window.margin_top = 24

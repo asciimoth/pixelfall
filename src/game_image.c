@@ -89,7 +89,7 @@ const uint8_t *game_image_read(lua_State *L, const Game *game, int index, ImageT
         *width = png.width;
         *height = png.height;
         lua_pushlightuserdata(L, &png);
-        lua_pushboolean(L, target == IMAGE_RGBA);
+        lua_pushboolean(L, target == IMAGE_RGBA || target == IMAGE_MAP);
         status = lua_pcall(L, 2, 1, 0);
     }
     png_image_free(&png);

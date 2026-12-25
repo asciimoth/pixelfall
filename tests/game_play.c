@@ -1,4 +1,5 @@
 #include "game_play.h"
+#include "material_ids.h"
 #include "checkpoint.h"
 #include "frontier.h"
 #include <assert.h>
@@ -140,9 +141,9 @@ static void client(void) {
     v->state.players[2] = (Player){.spawned = true, .x = 64 * SUBCELL + SUBCELL / 2};
     v->tiles[1].cells[63] = WATER;
     v->tiles[1].cells[0] = SMOKE;
-    v->tiles[1].cells[1] = NEW_SMOKE;
+    v->tiles[1].cells[1] = SMOKE;
     v->tiles[1].cells[2] = FIRE;
-    v->tiles[1].cells[3] = NEW_FIRE;
+    v->tiles[1].cells[3] = FIRE;
     v->tiles[1].foreground[0] = v->tiles[1].pickable[0] = 2;
     v->tiles[2].art = LOADING_INK;
     int count = 0;
@@ -155,15 +156,15 @@ static void client(void) {
     v->state.players[2] = (Player){0};
     v->state.frame.slots[2] = (Input){.x = 74, .radius = 1};
     v->state.accepted = 1;
-    // Add six patterned tiles below the loading tile. Vary both the material
-    // and its age across rows, columns and tile boundaries.
+    // Add six patterned tiles below the loading tile. Vary the material
+    // across rows, columns and tile boundaries.
     v->state.live = (TileRect){1, 0, 4, 3};
     v->state.cached = (TileRect){0, 0, 4, 3};
     for (int row = 1; row < 3; ++row)
         for (int col = 1; col < 4; ++col) {
             StreamTile *tile = &v->tiles[stream_index(col, row)];
             for (int i = 0; i < TILE * TILE; ++i)
-                tile->cells[i] = (i + 7 * col + 13 * row) % (NEW_FIRE + 1);
+                tile->cells[i] = (i + 7 * col + 13 * row) % (FIRE + 1);
         }
     v->tiles[stream_index(3, 2)].background[TILE - 1] = UINT64_C(1) << (TILE - 1);
     assert(game_play_view(&game, v, 2, 5, &update));

@@ -24,7 +24,7 @@ static int flames(const World *w) {
     int n = 0;
     for (int t = 0; t < TILES; ++t)
         for (int i = 0; i < TILE * TILE; ++i)
-            n += w->cells[t][i] >= FIRE;
+            n += w->cells[t][i] == FIRE;
     return n;
 }
 
@@ -161,7 +161,7 @@ int main(void) {
             const World *room = regions_page(a, -60 * TILE, -18 * TILE);
             bool burning = false;
             for (int x = 591 - 4; x <= 591 + 4; ++x)
-                burning |= sim_at(room, x, 300) >= FIRE;
+                burning |= sim_at(room, x, 300) == FIRE;
             assert(burning);
         }
         if (i == 169)

@@ -21,7 +21,7 @@ static void motion(World *w) {
         CELL(w, x, 64) = ROCK;
     Player *p = &w->players[0];
     *p = (Player){.spawned = true, .x = SUBCELL, .y = 52 * SUBCELL, .vy = PLAYER_FALL_SPEED};
-    assert(sim_restore(w, ROOM_SEED, 0));
+    assert(demo_restore(w, ROOM_SEED, 0));
     Input left = {.radius = 1, .controls = WALK_LEFT};
     advance(w, left, 8);
     assert(w->rigid && !p->x && p->y == (64 - PLAYER_H) * SUBCELL && p->grounded && !p->vy);
@@ -66,7 +66,7 @@ static void lost_support(World *w) {
         CELL(w, x, 60) = ROCK;
     Player *p = &w->players[0];
     *p = (Player){.spawned = true, .x = 60 * SUBCELL, .y = 50 * SUBCELL};
-    assert(sim_restore(w, ROOM_SEED, 0));
+    assert(demo_restore(w, ROOM_SEED, 0));
     advance(w, (Input){0}, 1);
     assert(p->grounded);
     Input jump = {.op = JUMP, .radius = 1, .action = 1};
@@ -80,7 +80,7 @@ static void placement(World *w) {
     memset(w, 0, sizeof *w);
     Player *p = &w->players[0];
     *p = (Player){.spawned = true, .x = 60 * SUBCELL, .y = 50 * SUBCELL, .flying = true};
-    assert(sim_restore(w, ROOM_SEED, 0));
+    assert(demo_restore(w, ROOM_SEED, 0));
     p->x += SUBCELL / 2;
     p->y += SUBCELL / 2;
     assert(!player_occupies(w->players, 60, 50)); // Outside the rounded corner.
@@ -116,7 +116,7 @@ static void push(World *w) {
     *a = (Player){.spawned = true, .x = 40 * SUBCELL, .y = 54 * SUBCELL};
     *b = *a;
     b->x += 10 * SUBCELL;
-    assert(sim_restore(w, ROOM_SEED, 0) && rigid_open(w));
+    assert(demo_restore(w, ROOM_SEED, 0) && rigid_open(w));
     assert(rigid_add(w, 62, 54, 10, 10, 0, 0));
     Input right = {.radius = 1, .controls = WALK_RIGHT};
     DemoHits events;
@@ -141,7 +141,7 @@ static void buried(World *w, int offset) {
     Player *p = &w->players[0];
     int start = 61 * SUBCELL + offset;
     *p = (Player){.spawned = true, .x = start, .y = 64 * SUBCELL};
-    assert(sim_restore(w, ROOM_SEED, 0));
+    assert(demo_restore(w, ROOM_SEED, 0));
     Input pour = {64, 52, POUR_SAND, DEFAULT_RADIUS, 0, 0};
     Input right = {.radius = 1, .controls = WALK_RIGHT};
     unsigned grains = 0;
@@ -169,7 +169,7 @@ static void sand_on_head(World *w) {
     for (int x = 60; x < 68; ++x)
         CELL(w, x, 76) = ROCK;
     CELL(w, 64, 62) = GRAIN;
-    assert(sim_restore(w, ROOM_SEED, 0));
+    assert(demo_restore(w, ROOM_SEED, 0));
     advance(w, (Input){0}, 6);
     assert(CELL(w, 64, 63) == GRAIN);
     assert(!w->work.tested);
@@ -205,7 +205,7 @@ static void dune(World *w) {
     }
     Player *p = &w->players[0];
     *p = (Player){.spawned = true, .x = 41 * SUBCELL, .y = (76 - PLAYER_H) * SUBCELL};
-    assert(sim_restore(w, ROOM_SEED, 0));
+    assert(demo_restore(w, ROOM_SEED, 0));
     Input right = {.radius = 1, .controls = WALK_RIGHT};
     DemoHits events;
     demo_track_damage(w, &events);
@@ -224,7 +224,7 @@ static void moving_platform(World *w) {
     memset(w, 0, sizeof *w);
     for (int x = 0; x < 256; ++x)
         CELL(w, x, 100) = ROCK;
-    assert(sim_restore(w, ROOM_SEED, 0) && rigid_open(w));
+    assert(demo_restore(w, ROOM_SEED, 0) && rigid_open(w));
     assert(rigid_add(w, 32, 94, 64, 6, 0, 0));
     Player *p = &w->players[0];
     *p = (Player){.spawned = true, .x = 61 * SUBCELL, .y = (94 - PLAYER_H) * SUBCELL};
@@ -258,7 +258,7 @@ static void ramp(World *w) {
     memset(w, 0, sizeof *w);
     CELL(w, 38, 76) = ROCK;
     CELL(w, 89, 66) = ROCK;
-    assert(sim_restore(w, ROOM_SEED, 0) && rigid_open(w));
+    assert(demo_restore(w, ROOM_SEED, 0) && rigid_open(w));
     assert(rigid_add(w, 32, 54, 64, 4, 0, 0));
     DemoHits events;
     demo_track_damage(w, &events);
@@ -280,7 +280,7 @@ static void uneven_prop(World *w) {
     memset(w, 0, sizeof *w);
     for (int x = 48; x < 80; ++x)
         CELL(w, x, 64) = ROCK;
-    assert(sim_restore(w, ROOM_SEED, 0) && rigid_open(w));
+    assert(demo_restore(w, ROOM_SEED, 0) && rigid_open(w));
     assert(rigid_add(w, 48, 58, 32, 6, 0, 0));
     // Carve a raised pixel and a ledge taller than the rounded feet.
     for (int x = 48; x < 70; ++x)
@@ -354,7 +354,7 @@ static void water(World *w) {
     memset(w->cells, 0, CELLS);
     for (int row = SURFACE_Y + 64; row < SURFACE_Y + 74; ++row)
         CELL(w, 305, row) = WATER;
-    assert(sim_restore(w, w->seeds.game, w->tick));
+    assert(demo_restore(w, w->seeds.game, w->tick));
     advance(w, idle, 1);
     assert(!p->swimming && p->vy == PLAYER_GRAVITY);
     rigid_close(w);
@@ -433,7 +433,7 @@ static void kick_box(World *w, bool background, int side) {
         CELL(w, x, 100) = ROCK;
     Player *p = &w->players[0];
     *p = (Player){.spawned = true, .x = 50 * SUBCELL, .y = (100 - PLAYER_H) * SUBCELL};
-    assert(sim_restore(w, ROOM_SEED, 0));
+    assert(demo_restore(w, ROOM_SEED, 0));
     w->textures = demo_textures();
     demo_damage(w);
     Input box = {side > 0 ? 65 : 44, 97, SPAWN_BOX(DEFAULT_RADIUS),
@@ -488,7 +488,7 @@ static void kick_loose(World *w, uint8_t material) {
         CELL(w, x, 99) = material;
     Player *p = &w->players[0];
     *p = (Player){.spawned = true, .y = (98 - PLAYER_H) * SUBCELL};
-    assert(sim_restore(w, ROOM_SEED, 0));
+    assert(demo_restore(w, ROOM_SEED, 0));
     Input kick = {60, 40, KICK, 1, 1, HIDE_CURSOR | WALK_LEFT};
     assert(sim_step(w, &(Frame){1, {kick}}, false) && !rigid_stats(w).airborne);
     p->x = 50 * SUBCELL;
@@ -517,7 +517,7 @@ static void kick_sand_face(World *w) {
     for (int y = 89; y < 100; ++y)
         CELL(w, 58, y) = GRAIN;
     w->players[0] = (Player){.spawned = true, .x = 50 * SUBCELL, .y = (100 - PLAYER_H) * SUBCELL};
-    assert(sim_restore(w, ROOM_SEED, 0));
+    assert(demo_restore(w, ROOM_SEED, 0));
     assert(sim_step(w, &(Frame){1, {{58, 90, KICK, 1, 1, 0}}}, false));
     assert(w->transfers.ejected == 3);
     rigid_close(w);
@@ -532,7 +532,7 @@ static void kick_sand_slope(World *w) {
         for (int y = 99 - (x - 56); y < 100; ++y)
             CELL(w, x, y) = GRAIN;
     w->players[0] = (Player){.spawned = true, .x = 50 * SUBCELL, .y = (100 - PLAYER_H) * SUBCELL};
-    assert(sim_restore(w, ROOM_SEED, 0));
+    assert(demo_restore(w, ROOM_SEED, 0));
     assert(sim_step(w, &(Frame){1, {{.op = KICK, .radius = 1, .action = 1}}}, false));
     assert(w->transfers.ejected == 3 && rigid_stats(w).airborne == 3);
     rigid_close(w);
@@ -543,14 +543,14 @@ static void snapshot(World *w) {
     uint8_t bytes[PLAYER_BYTES];
     *p = (Player){
         .spawned = true, .x = 0x1234, .y = 0x0102, .vx = 100, .vy = -4, .facing_left = true};
-    assert(sim_restore(w, w->seeds.game, w->tick));
+    assert(demo_restore(w, w->seeds.game, w->tick));
     uint64_t digest = w->digest;
     assert(player_encode(bytes, sizeof bytes, p));
     assert(!memcmp(bytes, (uint8_t[]){52, 18, 2, 1, 186, 1, 82, 1, 33}, PLAYER_BYTES));
     p->facing_left = false;
-    assert(sim_restore(w, w->seeds.game, w->tick) && w->digest != digest);
+    assert(demo_restore(w, w->seeds.game, w->tick) && w->digest != digest);
     assert(player_decode(p, bytes, sizeof bytes) && p->facing_left);
-    assert(sim_restore(w, w->seeds.game, w->tick) && w->digest == digest);
+    assert(demo_restore(w, w->seeds.game, w->tick) && w->digest == digest);
     assert(!player_decode(p, bytes, sizeof bytes - 1));
     p->vy = 0;
     p->flying = true;

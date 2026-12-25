@@ -112,8 +112,8 @@ static void join_boundaries(Session *host, Session *peer) {
 }
 
 static void solver_requirement(Session *host, Session *peer) {
-    assert(session_init_headless(host, ROOM_SEED));
-    assert(session_init_headless(peer, ROOM_SEED) && session_beam(peer));
+    assert(demo_room(host, ROOM_SEED, true, RESIDENT, true));
+    assert(demo_room(peer, ROOM_SEED, true, RESIDENT, true) && session_beam(peer));
     assert(session_seal(host) && !host->world.rigid);
     assert(session_seal(peer));
     uint64_t digest = peer->world.digest;
@@ -317,7 +317,7 @@ static void hidden_art(Session *host, Session *peer) {
     uint8_t pink = demo_spray(SPRAY_W / 2, SPRAY_H / 2);
     assert(rigid_paint(w, 430, SURFACE_Y + 222, pink));
     rigid_edit(w, 430, SURFACE_Y + 222, IGNITE);
-    assert(session_seal(host) && rigid_at(w, 430, SURFACE_Y + 222) >= FIRE);
+    assert(session_seal(host) && rigid_at(w, 430, SURFACE_Y + 222) == FIRE);
     join_room(host, peer);
     assert(!snapshot_ink(session_view(peer, UINT64_MAX), 430, SURFACE_Y + 222));
 
@@ -346,9 +346,10 @@ static void body_mapping(const World *source) {
     World *staged = calloc(1, sizeof *staged);
     assert(data && staged && rigid_encode(source, data, size));
     memcpy(staged->cells, source->cells, CELLS);
+    memcpy(staged->ages, source->ages, CELLS);
     memcpy(staged->players, source->players, sizeof staged->players);
-    assert(sim_resume_assets(staged, source->seeds.game, source->tick, source->activity,
-                             source->textures));
+    assert(sim_restore_assets(staged, source->seeds.game, source->tick, source->activity,
+                              source->textures));
 
     // The rigid header, grips and player body IDs precede the fixed-width tile records.
     enum {
@@ -381,13 +382,13 @@ static void body_mapping(const World *source) {
 
     // After fracture there are two body records and no airborne particles.
     // A duplicated reference must not give two pieces the same solver body.
-    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 52 };
+    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 61 };
     assert(size > FIRST_PIECE + 2 * HEADER);
     assert(frame_get(data, 4) == 2 && !frame_get(data + 8, 4));
     a = data + FIRST_PIECE;
     int area = a[24] * a[25], art = frame_get(a + 28, 2);
     assert(area == 104 * 10 && art > 0 && art < area);
-    b = a + HEADER + area + art;
+    b = a + HEADER + 2 * area + art;
     assert(!frame_get(b + 28, 2)); // The other fragment inherits only clean grain.
     assert(!rigid_decode(staged, data, b - data + HEADER - 1) && !staged->rigid);
     frame_put(a + 28, area + 1, 2);
@@ -416,7 +417,7 @@ static void body_mapping(const World *source) {
         ++local;
     assert(local < area);
     // A valid repaint leaves the wood and solver digest intact.
-    uint8_t *texel = a + HEADER + area;
+    uint8_t *texel = a + HEADER + 2 * area;
     uint8_t original = *texel;
     *texel = LOADING_INK;
     assert(!rigid_decode(staged, data, size) && !staged->rigid);
@@ -522,7 +523,7 @@ static void burning_box(Session *host, Session *peer) {
     assert(session_seal(host));
     assert(session_input(host, 0, (Input){319, 38, IGNITE, 1, 2, 0}));
     assert(session_seal(host) && session_seal(host));
-    assert(sim_at(w, 318, 39) == NEW_FIRE && sim_at(w, 320, 39) == FUSE);
+    assert(sim_at(w, 318, 39) == FIRE && sim_at(w, 320, 39) == FUSE);
     join_room(host, peer);
     advance(host, peer);
     assert(sim_at(&peer->world, 320, 40) == AIR);
@@ -550,7 +551,7 @@ static void burning_overlap(Session *host, Session *peer) {
         rigid_edit(w, x, 59, IGNITE);
     for (int i = 0; i < 12; ++i)
         assert(session_seal(host));
-    assert(rigid_stats(w).overlaps && sim_at(w, 72, 79) == NEW_FIRE);
+    assert(rigid_stats(w).overlaps && sim_at(w, 72, 79) == FIRE);
     join_room(host, peer);
     RigidSave *save = rigid_save(w);
     assert(save && rigid_restore(w, save));
@@ -613,7 +614,7 @@ static void first_drop(Session *host, Session *peer) {
     demo_track_damage(w, &events);
     w->damage.emit = launch_drop;
     // Land in a dying flame. The landing supplies the only drop.
-    sim_write(w, 202, 220, FIRE + 1);
+    sim_put(w, 202, 220, (CellUnit){FIRE, FIRE_TICKS - 2});
     assert(session_seal(host));
     assert(w->players[0].burning && events.players[0] == 2);
     assert(events.player_kinds[DAMAGE_BURN] == 1 && events.player_kinds[DAMAGE_FALL] == 1);
@@ -722,14 +723,18 @@ static void breaking_beam(Session *host, Session *peer) {
 // a liquid payload and a malformed pending record.
 static void pending_props(World *w) {
     TextureCatalog *first = texture_create(), *second = texture_create();
+    assert(first && second);
+    material_install(first, demo_materials());
+    material_install(second, demo_materials());
     uint8_t ink = 'J';
-    assert(first && second && texture_register(first, 7, "jar", 1, 1, &ink, 1));
+    assert(texture_register(first, 7, "jar", 1, 1, &ink, 1));
     assert(texture_register(second, 9, "jar", 1, 1, &ink, 1));
     texture_set_layout(first, &(WorldLayout){.initial = {0, 0, TILE, TILE}});
     assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, true, first) && rigid_open(w));
     Texture *art = texture_image(1, 1, &ink, 1);
     assert(art);
-    PropDef jar = {.width = 8, .height = 8, .volume = 8, .liquid = WATER};
+    PropDef jar = {
+        .materials = demo_materials(), .width = 8, .height = 8, .volume = 8, .liquid = WATER};
     for (int i = 0; i < 2; ++i) {
         MapProp prop = {0};
         jar.image = i ? art : texture_get(first, 7);

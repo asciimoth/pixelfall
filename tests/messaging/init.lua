@@ -1,3 +1,4 @@
+dofile("../materials.lua")
 game.name = "Messaging tests"
 
 assert(not pcall(net.send_host, "hello", ""))

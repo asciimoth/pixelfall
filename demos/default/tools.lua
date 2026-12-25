@@ -20,6 +20,12 @@ local tools = {
   {name="FIR", source="fir", color=0x89df91, first=128, count=16, bottom=true},
   {name="BOMB", source="bomb", color=0xff9155, first=144, count=1, background=true},
 }
+tools[#tools+1] = {name="HEAT", new_page=true, op="heat", color=0xff924b}
+tools[#tools+1] = {name="COOL", op="cool", color=0x73ecff}
+for _, m in ipairs(require("materials")) do
+  local title = m.name:gsub("_", " "):upper()
+  tools[#tools+1] = {name=title, material=m.name, color=m.color}
+end
 tools.grab = grab
 tools.erase = {name="ERASE", op="erase"}
 tools.drag = {name="GRAB", op="drag"}

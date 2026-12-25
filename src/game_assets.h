@@ -5,6 +5,8 @@
 #include "session.h"
 #include <lua.h>
 
+// Validate a dense nonempty array and return its length.
+int game_assets_array_length(lua_State *L, int index, int limit);
 // Require a plain table with keys from a NULL-terminated list of field names.
 void game_validate_fields(lua_State *L, int table, const char *const fields[]);
 

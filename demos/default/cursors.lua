@@ -25,7 +25,9 @@ local function pending(f, fx, player, sample)
     fx.paint(x, y, op == "paint" and radius or nil)
   elseif op == "fill" then
     fx.tint(x, y, radius, colors[sample.material], true)
-  elseif op == "ignite" then
+  elseif op == "cool" then
+    fx.tint(x, y, radius, 0x73ecff, false)
+  elseif op == "ignite" or op == "heat" then
     fx.tint(x, y, radius, 0xff8264, false)
   elseif op == "erase" or op == "cut" then
     fx.tint(x, y, op == "cut" and 16 or radius, 0x14213b, false)

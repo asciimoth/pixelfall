@@ -106,7 +106,7 @@ static void blast(void) {
     step(w);
     assert(sim_at(w, X, Y - DEFAULT_BLAST_RADIUS) == AIR);
     assert(sim_at(w, X, Y - DEFAULT_BLAST_RADIUS - 1) == ROCK);
-    assert(sim_at(w, X - DEFAULT_BLAST_RADIUS - 1, Y) >= FIRE);
+    assert(sim_at(w, X - DEFAULT_BLAST_RADIUS - 1, Y) == FIRE);
     assert(sim_at(w, X + DEFAULT_BLAST_RADIUS + 1, Y) == FUSE);
     assert(sim_at(w, X + DEFAULT_BLAST_REACH + 1, Y) == WOOD);
     assert(rigid_stats(w).bodies == 3);

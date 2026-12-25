@@ -1,5 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include "checkpoint.h"
+#include "material_ids.h"
 #include "game_map.h"
 #include "game_play.h"
 #include "map_loader.h"
@@ -18,7 +19,9 @@ enum { DIRECTORY = 32 };
 static void write_file(const char *path, const char *source) {
     FILE *out = fopen(path, "w");
     assert(out);
-    int wrote = fputs(source, out);
+    int wrote = fputs("dofile('../../tests/materials.lua') ", out);
+    assert(wrote >= 0);
+    wrote = fputs(source, out);
     int closed = fclose(out);
     assert(wrote >= 0 && !closed);
 }
@@ -76,16 +79,20 @@ static void file_map(World *w) {
     assert(mkdtemp(dir));
     snprintf(host, sizeof host, "%s/init.lua", dir);
     snprintf(file, sizeof file, "%s/cave.png", dir);
-    write_file(host, "game.name='PNG' world.map_generator('cave.png')");
+    write_file(host, "game.name='PNG' world.map_generator{{kind='image',source='cave.png',"
+                     "colors={[0x89df90]='water',[0x89df92]='wood'}}}");
     png_image png = {
         .version = PNG_IMAGE_VERSION, .width = 65, .height = 1, .format = PNG_FORMAT_RGBA};
     uint8_t pixels[65 * 4] = {0};
+    memcpy(pixels + 61 * 4, (uint8_t[]){0x89, 0xdf, 0x90, 255, 0x89, 0xdf, 0x92, 255}, 8);
     memcpy(pixels + 64 * 4, (uint8_t[]){0x89, 0xdf, 0x91, 255}, 4);
     assert(png_image_write_to_file(&png, file, 0, pixels, 0, NULL));
     assert(game_load(dir, GAME_HOST, &game));
     assert(!unlink(file));
     assert(game_start_world(&game, ROOM_SEED));
     assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, true, game.textures));
+    assert(sim_at(w, 61, 0) == WATER && sim_at(w, 62, 0) == WOOD);
+    assert(!art_read(&w->wall, 0)[61] && !art_read(&w->wall, 0)[62]);
     assert(!sim_at(w, 63, 0) && sim_at(w, 64, 0) == ROCK && art_read(&w->wall, 1)[0] == 'J');
     sim_close(w);
     finish(&game, dir);

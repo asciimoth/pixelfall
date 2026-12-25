@@ -1,6 +1,8 @@
 #include "frame.h"
 
-enum { WIDE = 1 << 7, SLOT_MASK = (1 << PLAYERS) - 1 };
+// Brushes share the operation byte with commands and placements. One spare
+// control bit selects the material namespace, preserving both packet strides.
+enum { FILL_WIRE = 1 << 6, WIDE = 1 << 7, SLOT_MASK = (1 << PLAYERS) - 1 };
 _Static_assert(SLOT_MASK < WIDE, "slot mask must leave room for coordinate width");
 
 bool frame_valid_slot(Input input) {
@@ -15,7 +17,7 @@ bool frame_valid_slot(Input input) {
         return false;
     if ((input.controls & MOVE_UP) && (input.controls & MOVE_DOWN))
         return false;
-    if (input.op > SHOOT_FIRE_ARROW && !frame_places_prop(input.op))
+    if (input.op > SHOOT_FIRE_ARROW && !frame_places_prop(input.op) && !frame_fills(input.op))
         return false;
     if (input.op == DRAG || input.op == IDLE)
         return !input.action;
@@ -39,14 +41,15 @@ static void write_slot(uint8_t *dst, bool wide, Input input) {
     dst[0] = input.op;
     dst[1] = input.radius;
     frame_put(dst + 2, input.action, 4);
-    dst[6] = input.controls;
+    dst[6] = input.controls | (frame_fills(input.op) ? FILL_WIRE : 0);
 }
 
 static Input read_slot(const uint8_t *src, bool wide) {
     int32_t x = wide ? frame_coord(src) : (int32_t)frame_get(src, 2);
     int32_t y = wide ? frame_coord(src + 4) : (int32_t)frame_get(src + 2, 2);
     src += wide ? 8 : 4;
-    return (Input){x, y, src[0], src[1], frame_get(src + 2, 4), src[6]};
+    int op = src[0] | ((src[6] & FILL_WIRE) ? FILL_FLAG : 0);
+    return (Input){x, y, op, src[1], frame_get(src + 2, 4), src[6] & ~FILL_WIRE};
 }
 
 bool frame_write_input(uint8_t *dst, size_t size, Input input) {

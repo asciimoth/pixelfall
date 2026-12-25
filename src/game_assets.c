@@ -1,4 +1,5 @@
 #include "game_assets.h"
+#include "game_material.h"
 #include "game_helpers.h"
 #include "game_map.h"
 #include "game_play.h"
@@ -331,9 +332,10 @@ void game_validate_fields(lua_State *L, int table, const char *const fields[]) {
 
 static PropDef parse_prop(lua_State *L, int table) {
     static const char *const fields[] = {
-        "name",     "image", "mask",      "width",        "height", "pivot",    "anchor",  "sample",
-        "layer",    "fuse",  "volume",    "liquid",       "fill",   "material", "radius",  "reach",
-        "collider", "spin",  "resistant", "damage_group", "speed",  "attach",   "burning", NULL};
+        "name",   "image",  "mask",     "width",  "height",    "pivot",        "anchor",
+        "sample", "layer",  "fuse",     "volume", "liquid",    "fill",         "material",
+        "radius", "reach",  "collider", "spin",   "resistant", "damage_group", "tags",
+        "speed",  "attach", "burning",  NULL};
     game_validate_fields(L, table, fields);
     PropDef def = {0};
     lua_getfield(L, table, "image");
@@ -359,7 +361,15 @@ static PropDef parse_prop(lua_State *L, int table) {
     def.spin = flag(L, table, "spin", false);
     def.damage_group = field(L, table, "damage_group", 0, UINT8_MAX);
     def.resistant = flag(L, table, "resistant", def.fuse != 0);
-    def.material = option(L, table, "material", "wood", "rock") ? ROCK : WOOD;
+    def.materials = game_materials(L);
+    def.tags = game_material_tags(L, table);
+    lua_getfield(L, table, "material");
+    def.material = lua_isnil(L, -1) ? def.materials->prop : game_material_id(L, -1);
+    lua_pop(L, 1);
+    if (!material_solid(def.materials, def.material))
+        luaL_error(L, "expected a solid prop material");
+    if (def.materials->cells[def.material].burn && !def.materials->flame)
+        luaL_error(L, "flammable props require a flame");
     def.speed = field(L, table, "speed", 0, UINT8_MAX);
     def.attach = flag(L, table, "attach", false);
     def.burning = flag(L, table, "burning", false);
@@ -367,11 +377,8 @@ static PropDef parse_prop(lua_State *L, int table) {
     if (!lua_isnil(L, -1)) {
         const char *s = string(L, -1);
         def.random_liquid = !strcmp(s, "random");
-        def.liquid = !strcmp(s, "water")   ? WATER
-                     : !strcmp(s, "blood") ? BLOOD
-                     : !strcmp(s, "oil")   ? OIL
-                                           : AIR;
-        if (!def.liquid && !def.random_liquid)
+        def.liquid = def.random_liquid ? AIR : game_material_id(L, -1);
+        if (!def.random_liquid && !material_liquid(def.materials, def.liquid))
             luaL_error(L, "unknown liquid");
     }
     lua_pop(L, 1);
@@ -399,7 +406,7 @@ static int bind_projectile(lua_State *L) {
 
 // Lua's length operator can stop at any hole. Count every key so a
 // malformed array cannot silently select only a prefix of the definitions.
-static int array_length(lua_State *L, int index, int limit) {
+int game_assets_array_length(lua_State *L, int index, int limit) {
     luaL_checktype(L, index, LUA_TTABLE);
     if (lua_getmetatable(L, index))
         luaL_error(L, "expected a plain array");
@@ -427,7 +434,7 @@ static int array_integer(lua_State *L, int index, int min, int max) {
 }
 
 static StartArea start_area(lua_State *L, int index) {
-    if (array_length(L, index, 4) != 4)
+    if (game_assets_array_length(L, index, 4) != 4)
         luaL_error(L, "expected {x, y, width, height}");
     lua_pushvalue(L, index);
     StartArea area;
@@ -713,7 +720,7 @@ uint64_t game_assets_prop_hash(uint64_t h, const PropDef *p) {
                               p->attach,        p->burning};
     for (size_t i = 0; i < sizeof fields; ++i)
         h = sim_mix(h, fields[i]);
-    return mask_digest(sim_mix(h, p->volume), p->mask);
+    return mask_digest(sim_mix(sim_mix(h, p->tags), p->volume), p->mask);
 }
 
 bool game_assets_freeze(Game *game) {
@@ -722,7 +729,7 @@ bool game_assets_freeze(Game *game) {
     if (!game_map_freeze(game))
         return false;
     uint64_t hash = sim_mix(game_map_hash(game), a->rules);
-    hash = sim_mix(hash, callbacks);
+    hash = sim_mix(sim_mix(hash, callbacks), material_catalog(game->textures)->hash);
     TextureCatalog *c = game->textures;
     for (int i = 0; i < 2; ++i) {
         const PropDef *p = prop_projectile(c, i);

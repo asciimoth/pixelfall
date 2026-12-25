@@ -14,7 +14,7 @@ typedef enum {
 // Parameters are in cells unless noted. Ink is zero or solid material paint.
 typedef struct {
     TerrainKind kind;
-    uint8_t material, ink;
+    uint8_t material, ink, lining, sediment;
     int scale;     // Noise spacing (4..65535) or room/plot size (48..1024).
     int surface;   // Landscape mean height or building baseline, in signed world coordinates.
     int amplitude; // Landscape displacement (0..65535).

@@ -2,6 +2,7 @@
 #define PIXELFALL_TEST_DEMO_H
 
 #include "game.h"
+#include "material_ids.h"
 #include "game_play.h"
 #include "session.h"
 
@@ -39,6 +40,12 @@ static inline const TextureCatalog *demo_textures(void) {
     return demo.textures;
 }
 
+static inline const Materials *demo_materials(void) {
+    return material_catalog(demo_textures());
+}
+static inline bool demo_restore(World *w, uint64_t seed, uint64_t tick) {
+    return sim_resume_assets(w, seed, tick, (Activity){0}, demo_textures());
+}
 static inline TextureId demo_id(TextureId role) {
     static const char *const names[] = {"grain", "barrel", "fir", "bomb", "arrow", "house"};
     if (role >= TEXTURE_GRAIN && role <= TEXTURE_HOUSE)
