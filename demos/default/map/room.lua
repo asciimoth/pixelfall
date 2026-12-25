@@ -62,6 +62,12 @@ return function(layout, layers, station)
     return
   end
 
+  -- The ice ceiling returns rising propane to the pool as droplets.
+  box(52, 145, 60, 64, "rock")
+  box(56, 149, 52, 55, "air")
+  box(56, 149, 52, 5, "ice")
+  box(56, 198, 52, 6, "liquid_propane")
+
   -- Ledges down to the lake, a stone viaduct and a high reservoir.
   box(405, 46, 40, 6, "rock")
   -- Hang the coal hopper over the first ledge. The wooden plug can burn away.

@@ -69,6 +69,7 @@ world.define_materials {
     {source="liquid_glass", target="#wet", self="shards", other="steam"},
     {source="burning_powder", target="#wet", self="coal", other="steam"},
     {source="salt", target="#frozen", self="air", other="brine"},
+    {source="propane", target="ice", self="liquid_propane"},
 
     -- A lime kiln, mortar and the return trip from lime to limestone.
     {source="quicklime", target="water", self="slaked_lime", other="steam"},

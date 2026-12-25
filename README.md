@@ -476,6 +476,10 @@ Above and to the right of the starting tank, a V-shaped stone hopper holds coal.
 Aim **HEAT** at the wooden tip to open it and watch the burning coal fall onto
 the ledge below.
 
+Below the sand hopper to the left of the starting tank is a propane condensation
+chamber. The liquid pool evaporates, the gas rises and condenses against the ice
+ceiling, and droplets fall back into the pool.
+
 Look above the sand hopper to the left of the starting tank for three rows of
 sample chambers. Press **F** to fly. Use the toolbar arrows or **Tab** to reach
 **HEAT**, **COOL** and the material brushes after **BOMB**. Shrink the brush
@@ -492,7 +496,8 @@ with the wheel to work inside a chamber.
 - The middle row holds brine, glass, shards, molten glass, liquid propane,
   propane gas and ice. Molten glass hardens in about a second. Liquid propane
   evaporates pixel by pixel between three and four seconds of active simulation.
-  Use **COOL** to condense the gas again. Both phases ignite.
+  The gas condenses on contact with ice or when you apply **COOL**. Both phases
+  ignite.
 - Cut glass with **Space** or shoot it to make shards. Touch glass, shards or
   sand with lava, or paint over them with **HEAT**. **COOL** hardens the molten
   glass immediately and turns lava into rock.

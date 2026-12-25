@@ -374,6 +374,53 @@ static void alchemy(Game *game, World *w) {
     sim_close(w);
 }
 
+static void propane_cycle(Game *game, World *w) {
+    enum {
+        LEFT = 56,
+        RIGHT = 108,
+        CEILING = SURFACE_Y + 154,
+        POOL = SURFACE_Y + 198,
+        FLOOR = SURFACE_Y + 204,
+        FUEL = (RIGHT - LEFT) * (FLOOR - POOL)
+    };
+    assert(game_start_world(game, ROOM_SEED));
+    assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, false, game->textures));
+    uint8_t ice = id(game, "ice"), fuel = id(game, "liquid_propane"), gas = id(game, "propane");
+    for (int x = LEFT; x < RIGHT; ++x) {
+        assert(sim_at(w, x, CEILING - 1) == ice);
+        assert(sim_at(w, x, CEILING) == AIR);
+        for (int y = POOL; y < FLOOR; ++y)
+            assert(sim_at(w, x, y) == fuel);
+    }
+
+    Footprint area = {0};
+    sim_include(&area.active, sim_rect(LEFT - 4, CEILING - 9, RIGHT + 3, FLOOR + 4));
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        bool rose = false, condensed = false, fell = false, refilled = false;
+        for (int i = 0; i < 6 * HZ; ++i) {
+            Frame f = {.tick = w->tick + 1};
+            assert(sim_step_room(w, &f, false, &area));
+            int total = 0, pooled = 0;
+            for (int y = CEILING; y < FLOOR; ++y) {
+                for (int x = LEFT; x < RIGHT; ++x) {
+                    uint8_t c = sim_at(w, x, y);
+                    total += c == gas || c == fuel;
+                    pooled += c == fuel && y >= POOL;
+                    rose |= c == gas && y == (CEILING + POOL) / 2;
+                    condensed |= c == fuel && y == CEILING;
+                    fell |= condensed && c == fuel && y == (CEILING + POOL) / 2;
+                }
+            }
+            assert(total == FUEL);
+            refilled |= fell && pooled == FUEL;
+        }
+        assert(rose && condensed && fell && refilled);
+    }
+    for (int x = LEFT; x < RIGHT; ++x)
+        assert(sim_at(w, x, CEILING - 1) == ice);
+    sim_close(w);
+}
+
 static void examples(World *w) {
     Game game = {0};
     assert(game_load("demos/default", GAME_HOST, &game));
@@ -457,6 +504,7 @@ static void examples(World *w) {
     alchemy(&game, w);
     powders_through_fire(&game, w);
     burning_coal(&game, w);
+    propane_cycle(&game, w);
     game_close(&game);
 }
 
