@@ -37,7 +37,8 @@ static void row_masks(World *w, World *full) {
     sim_write(w, 0, TILE - 2, FIRE);
     memcpy(full->cells, w->cells, CELLS);
     memset(full->players, 0, sizeof full->players);
-    assert(demo_restore(full, w->seeds.game, w->tick));
+    memcpy(full->ages, w->ages, CELLS);
+    assert(sim_restore_assets(full, w->seeds.game, w->tick, w->activity, w->textures));
     assert(!memcmp(&w->rows, &full->rows, sizeof w->rows));
     for (int t = 2; t <= 5; ++t) {
         Frame frame = {.tick = t};
@@ -618,8 +619,8 @@ static void stroke_edges(World *w) {
 }
 
 static void wooden_house(World *w, World *plain) {
-    demo_world(w, 3);
-    demo_world(plain, 3);
+    demo_world(w, 6);
+    demo_world(plain, 6);
     demo_place(w, 0);
     demo_place(plain, 0);
     art_reset(&plain->wall);

@@ -64,7 +64,7 @@ bool sim_include(TileSet *tiles, TileRect rect);
 
 typedef uint8_t Grid[TILES][TILE * TILE];
 
-// Transfers carry the ID and elapsed active ticks together. Age zero is fresh.
+// Transfers carry the ID and timer age, including the initial offset, together.
 typedef struct {
     uint8_t material, age;
 } CellUnit;
@@ -268,6 +268,17 @@ TileSet sim_active_tiles(const World *w);
 uint8_t sim_at(const World *w, int x, int y);
 // Powder also collides with background props and spawned players.
 uint8_t sim_at_for(const World *w, int x, int y, uint8_t material);
+// Fresh units start up to a quarter of the way through their lifetime.
+// Use tick zero for generated terrain so loading order cannot affect its timers.
+static inline uint8_t sim_initial_age(const World *w, int x, int y, uint8_t c, uint64_t tick) {
+    unsigned limit = w->mat->cells[c].lifetime / 4;
+    if (!limit)
+        return 0;
+    uint64_t seed = seed_word(w->seeds.lifetime, tick);
+    uint32_t sample = seed_xy(seed, (uint32_t)w->origin.x + x, (uint32_t)w->origin.y + y);
+    return ((uint64_t)sample * (limit + 1)) >> 32;
+}
+
 // Write fresh material or transfer an existing unit, bypassing collision masks.
 // The caller supplies valid in-bounds coordinates, material ID and age.
 void sim_write(World *w, int x, int y, uint8_t c);

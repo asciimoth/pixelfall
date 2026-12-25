@@ -35,6 +35,7 @@ GameSeeds seed_systems(uint64_t game) {
         .crater = seed_word(cells, 6),
         .diffusion = seed_word(cells, 7),
         .pairs = seed_word(cells, 8),
+        .lifetime = seed_word(cells, 9),
         .barrel = seed_word(rigid, 1),
         .spin = seed_word(rigid, 2),
         .blast = seed_word(rigid, 3),

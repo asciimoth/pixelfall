@@ -50,7 +50,7 @@ static void split(Session *s, Session *peer) {
     assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     assert(demo_room(peer, ROOM_SEED, false, ON_DEMAND, true));
     World *w = &s->world;
-    sim_write(w, 160, 210, FIRE);
+    sim_put(w, 160, 210, (CellUnit){FIRE, 0});
     advance(s, NULL, true);
     assert(sim_at(w, 160, 210) == FIRE && sim_unit(w, 160, 210).age == 1);
     TileSet expected = {0};
@@ -101,7 +101,7 @@ static void freeze(Session *s, Session *peer, bool vertical) {
         w->players[0].y = 500 * SUBCELL;
     }
     sim_write(w, 2850, 20, GRAIN);
-    sim_write(w, 2900, 20, FIRE);
+    sim_put(w, 2900, 20, (CellUnit){FIRE, 0});
     sim_write(w, 2940, 20, FUSE);
     assert(rigid_open(w) && rigid_add(w, 2800, 30, 16, 8, 5, 1));
     rigid_edit(w, 2804, 32, IGNITE);
@@ -142,7 +142,7 @@ static void seam(World *w) {
     sim_write(w, edge - 1, 31, ROCK);
     sim_write(w, edge, 31, ROCK);
     sim_write(w, edge - 1, 30, WATER);
-    sim_write(w, edge, 20, SMOKE);
+    sim_put(w, edge, 20, (CellUnit){SMOKE, 0});
     Frame f = {.slots = {idle}};
     for (int i = 1; i <= 10; ++i) {
         f.tick = i;
@@ -260,7 +260,7 @@ static void vertical_split(Session *s, Session *peer) {
     hover(&w->players[0], 3157);
     hover(&w->players[1], 3157);
     w->players[1].y = 1100 * SUBCELL;
-    sim_write(w, 3160, 550, FIRE);
+    sim_put(w, 3160, 550, (CellUnit){FIRE, 0});
     advance(s, NULL, true);
     assert(active(w, 3160, 0) && active(w, 3160, ROOM_H - 1));
     assert(!active(w, 3160, 550) && sim_at(w, 3160, 550) == FIRE);
@@ -293,7 +293,7 @@ static void vertical_seam(World *w) {
     hover(&w->players[0], 100);
     int edge = 6 * TILE;
     sim_write(w, 100, edge - 1, GRAIN);
-    sim_write(w, 110, edge, SMOKE);
+    sim_put(w, 110, edge, (CellUnit){SMOKE, 0});
     Frame f = {.slots = {idle}};
     for (int i = 1; i <= 10; ++i) {
         f.tick = i;

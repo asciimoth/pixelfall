@@ -81,6 +81,8 @@ void particle_blast(World *w, Particles *p, int cx, int cy, int reach, uint64_t 
 }
 
 bool particle_spawn(World *w, Particles *p, Drop launch) {
+    if (!launch.age)
+        launch.age = sim_initial_age(w, launch.x, launch.y, launch.material, w->tick);
     if (!enqueue(w, p, launch))
         return false;
     ++w->transfers.added;

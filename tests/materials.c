@@ -21,6 +21,8 @@ static void generated(Game *game, World *w) {
     assert(!art_read(&w->wall, 0)[0] && art_read(&w->wall, 0)[1] == 'g');
     assert(sim_at(w, 2, 0) == id(game, "foaming") && sim_at(w, 0, 100) == id(game, "fiber"));
     assert(sim_at(w, 20, 20) == MATERIAL_LIMIT);
+    assert(sim_unit(w, 20, 20).age > 0 && sim_unit(w, 20, 20).age <= 255 / 4);
+    assert(sim_unit(w, 2, 0).age == 0);
     int counts[256] = {0};
     for (int i = 0; i < TILE * TILE; ++i)
         ++counts[w->cells[1][i]];
@@ -76,8 +78,9 @@ static void reactions(Game *game, World *w) {
         assert(w->digest == full->digest);
         if (i == 1) {
             assert(sim_at(w, 63, 80) == mist && sim_at(w, 64, 80) == dust);
-            assert(sim_at(w, 4, 81) == dust && sim_at(w, 48, 81) == melt &&
-                   sim_unit(w, 48, 81).age == 1);
+            assert(sim_at(w, 4, 81) == dust && sim_at(w, 48, 81) == melt);
+            uint8_t age = sim_unit(w, 48, 81).age;
+            assert(age == 1 || age == 2);
             assert(sim_at(w, 56, 80) == melt);
         }
         if (i == 2)
@@ -152,6 +155,11 @@ static void capacity(Game *game, World *w) {
     assert(drops->items[0].material == 252 && drops->items[0].age == 243);
     particle_step(w, drops, 1);
     assert(!drops->count && sim_unit(w, 252, y).age == 243);
+    assert(particle_spawn(w, drops, (Drop){.material = 252, .x = 5, .y = y, .vy = 1}));
+    uint8_t age = drops->items[0].age;
+    assert(age > 0 && age <= 255 / 4);
+    particle_step(w, drops, 1);
+    assert(!drops->count && sim_unit(w, 5, y).age == age);
     free(drops);
 
     chamber(w, 10, MATERIAL_LIMIT, id(game, "fiber"));
@@ -220,7 +228,20 @@ static void examples(World *w) {
     chamber(w, 50, lava, id(&game, "sand"));
     chamber(w, 60, lava, id(&game, "shards"));
     chamber(w, 70, hot, hot);
-    chamber(w, 80, fuel, fuel);
+    // Seal a row of propane across a tile seam. Count transitions by tick
+    // so gas and liquid can trade places without changing the expectation.
+    enum { WIDTH = 128, LEFT = 700, LIFE = 240 };
+    int expires[LIFE + 1] = {0};
+    sim_write(w, LEFT - 1, 30, steel);
+    sim_write(w, LEFT + WIDTH, 30, steel);
+    for (int x = LEFT; x < LEFT + WIDTH; ++x) {
+        sim_write(w, x, 29, steel);
+        sim_write(w, x, 31, steel);
+        sim_write(w, x, 30, fuel);
+        uint8_t age = sim_unit(w, x, 30).age;
+        assert(age <= LIFE / 4);
+        ++expires[LIFE - age];
+    }
     chamber(w, 90, coal, wine);
     for (int i = 0; i < 64; ++i) {
         chamber(w, 100 + i * 4, steel, brine);
@@ -248,12 +269,21 @@ static void examples(World *w) {
         fresh += sim_at(w, 400 + i * 4, 30) == id(&game, "rust");
     }
     assert(salted > fresh && fresh > 0);
-    for (int tick = 91; tick <= 240; ++tick) {
+    int evaporated = 0, distinct = 0;
+    for (int tick = 91; tick <= LIFE; ++tick) {
         Frame f = {.tick = tick};
         assert(sim_step(w, &f, false));
-        uint8_t phase = tick < 240 ? fuel : gas;
-        assert(sim_at(w, 80, 30) == phase && sim_at(w, 81, 30) == phase);
+        evaporated += expires[tick];
+        distinct += expires[tick] > 0;
+        int vapor = 0;
+        for (int x = LEFT; x < LEFT + WIDTH; ++x) {
+            CellUnit unit = sim_unit(w, x, 30);
+            assert(unit.material == fuel || (unit.material == gas && !unit.age));
+            vapor += unit.material == gas;
+        }
+        assert(vapor == evaporated);
     }
+    assert(evaporated == WIDTH && distinct > 30);
     sim_close(w);
     game_close(&game);
 }

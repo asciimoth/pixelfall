@@ -848,10 +848,11 @@ detonates during the next active blast pass. Both require a catalog `flame`.
   cooling brush product. Omit a transformation to disable it. An ordinary cut
   removes the cell. Use `"air"` to clear a reaction input or expire a timer.
 - Pair `lifetime` (1–255 active grid ticks) with `expire` (product name) on
-  powders, liquids or gases. The timer travels with the unit. A phase change
-  starts its product at full lifetime. The timer pauses while the tile sleeps or
-  the unit is airborne as a particle. A timed liquid can cool to a solid or
-  evaporate into a gas.
+  powders, liquids or gases. Each new unit, including a reaction product, starts
+  with a random age from zero through `floor(lifetime / 4)`. For example, a
+  lifetime of 240 gives each pixel 180–240 active ticks before expiry. The timer
+  travels with the unit and pauses while the tile sleeps or the unit is airborne
+  as a particle.
 - `stain` sets a [paint byte](#byte-arrays-and-indexed-textures) for liquid
   contact with solids and props. `edge` sets the surrounding spatter (defaults
   to `stain`). Increase `stain_one_in` for sparser marks.

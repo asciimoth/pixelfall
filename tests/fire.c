@@ -10,7 +10,7 @@ static void drift(World *w) {
     // wander in both directions and expire on schedule wherever it ends up.
     int x = TILE, y = TILE;
     assert(demo_restore(w, 0, 0));
-    sim_write(w, x, y, FIRE);
+    sim_put(w, x, y, (CellUnit){FIRE, 0});
     bool left = false, right = false;
     for (int t = 1; t <= (FIRE_TICKS - 1); ++t) {
         assert(sim_step(w, &(Frame){.tick = t}, false));
@@ -37,7 +37,7 @@ static void linger(World *w) {
     // its life, then takes the next available upward step.
     memset(w->cells, AIR, CELLS);
     assert(demo_restore(w, 35, 0));
-    sim_write(w, 71, 64, FIRE);
+    sim_put(w, 71, 64, (CellUnit){FIRE, 0});
     sim_write(w, 71, 65, WOOD);
     for (int t = 1; t <= 33; ++t) {
         assert(sim_step(w, &(Frame){.tick = t}, false));

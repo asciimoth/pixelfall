@@ -102,12 +102,17 @@ the same source.
 
 **Storage and cost.** The game has 253 IDs, in declaration order. Air and
 two collision markers occupy the remaining byte values. Timed powders, liquids
-and gases can each live for 1–255 active ticks. The material grid and elapsed
-ages occupy two contiguous byte arrays in tile order. The second array adds
-3,686,400 bytes (3.52 MiB) per simulation grid. The host can move an ID and age
-together as a [CellUnit](../src/sim.h). Ordinary swaps skip age storage when
-both inputs are untimed. Frozen chunks retain age data only for timed tiles.
-Drop ages pause in flight. Reservoirs emit fresh units.
+and gases have a maximum lifetime of 1–255 active ticks. Each new unit gets
+a starting age from zero through one quarter of that maximum, rounded down.
+The simulation samples once from the world seed, world coordinates and creation
+tick. Generated terrain uses tick zero regardless of load order. This spreads
+expiry across ticks without a random draw on each timer update.
+
+The material grid and timer ages occupy two contiguous byte arrays in tile order.
+The second array adds 3,686,400 bytes (3.52 MiB) per simulation grid. The host
+can move an ID and age together as a [CellUnit](../src/sim.h). Ordinary swaps
+skip age storage when both inputs are untimed. Frozen chunks retain age data
+only for timed tiles. Drop ages pause in flight. Reservoirs emit fresh units.
 
 The engine indexes an array of 256 [material records](../src/material.h) by
 ID. Each record keeps motion, transitions and rendering data together. A

@@ -253,7 +253,7 @@ static void install(World *w, int t, const MapChunk *chunk) {
         int x = left + k % TILE, y = top + k / TILE;
         if (sim_marked(&w->prop_tiles, t) && rigid_at(w, x, y))
             continue;
-        sim_write(w, x, y, cell);
+        sim_put(w, x, y, (CellUnit){cell, sim_initial_age(w, x, y, cell, 0)});
         if (chunk->wall[k])
             art_edit(&w->wall, t)[k] = chunk->wall[k];
         ++w->transfers.added;

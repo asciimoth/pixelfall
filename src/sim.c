@@ -20,7 +20,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 82;
+    uint64_t hash = 83;
     const unsigned config[] = {ROOM_W,        ROOM_H,       TILE,           HZ,
                                PLAYERS,       CUT_RADIUS,   MATERIAL_LIMIT, FLOW_RATE,
                                PRESSURE_RATE, BLAST_RADIUS, SUBCELL,        PLAYER_W,
@@ -136,7 +136,7 @@ static void count(World *w, int t, int row, int col, uint8_t cell, int delta) {
 // Rebuild into cleared planes. Most rows in a generated or saved tile
 // contain only air or one inert solid. Reduce a contiguous row before handling
 // individual cells, including the validation required on checkpoint input.
-static bool index_tile(World *w, int t, bool stain) {
+static bool index_tile(World *w, int t, bool stain, bool fresh) {
     for (int y = 0; y < TILE; ++y) {
         const uint8_t *row = &w->cells[t][y * TILE];
         uint8_t diff = 0;
@@ -153,6 +153,9 @@ static bool index_tile(World *w, int t, bool stain) {
             if (row[x] > w->mat->count)
                 return false;
             count(w, t, y, x, row[x], 1);
+            if (fresh && w->mat->cells[row[x]].lifetime)
+                w->ages[t][y * TILE + x] =
+                    sim_initial_age(w, t % COLS * TILE + x, t / COLS * TILE + y, row[x], 0);
             if (stain && w->mat->cells[row[x]].stain)
                 work_add(&w->stain_rows[t], y);
         }
@@ -211,7 +214,7 @@ bool sim_restore_assets(World *w, uint64_t seed, uint64_t tick, Activity activit
     memset(&w->rows, 0, sizeof w->rows);
     static const uint8_t zero[TILE * TILE] = {0};
     for (int t = 0; t < TILES; ++t) {
-        if (!index_tile(w, t, !tick))
+        if (!index_tile(w, t, !tick, false))
             return false;
         if (memcmp(w->ages[t], zero, sizeof zero))
             for (int k = 0; k < TILE * TILE; ++k) {
@@ -238,7 +241,7 @@ void sim_rebuild(World *w) {
         w->tiles[t].dirty = true;
         // Relocation only copies previously validated cells.
         if (!w->activity.wait[t])
-            index_tile(w, t, false);
+            index_tile(w, t, false, false);
     }
 }
 
@@ -319,7 +322,7 @@ static inline void write_unit(World *w, int x, int y, uint8_t c, uint8_t age) {
 }
 
 void sim_write(World *w, int x, int y, uint8_t c) {
-    write_unit(w, x, y, c, 0);
+    write_unit(w, x, y, c, sim_initial_age(w, x, y, c, w->tick));
 }
 
 void sim_put(World *w, int x, int y, CellUnit unit) {
@@ -375,7 +378,7 @@ static bool init(World *w, uint64_t seed, LoadMode mode, bool station, bool hash
     if (!map_start(w, station))
         return false;
     for (int t = 0; t < TILES; ++t) {
-        if (!w->activity.wait[t] && !index_tile(w, t, false))
+        if (!w->activity.wait[t] && !index_tile(w, t, false, true))
             return false;
     }
     for (int y = 0; y < ROOM_H; ++y)
@@ -945,7 +948,7 @@ static void react(World *w, int x, int y, uint8_t c) {
             continue;
         const Material *b = &m->cells[next];
         Reaction r = m->pairs[c][next];
-        uint8_t product = BARRIER, initial_age = 0;
+        uint8_t product = BARRIER;
         if (r.odds &&
             (r.odds == 1 ||
              seed_word(seed_event(w->seeds.ignition, w->tick, d), source) % r.odds == 0)) {
@@ -960,16 +963,11 @@ static void react(World *w, int x, int y, uint8_t c) {
                 product = b->burn;
         } else if (a->kind == SOURCE && !d && !next) {
             uint64_t column = (int64_t)w->origin.x + x, row = (int64_t)w->origin.y + y;
-            if ((w->tick + w->seeds.hearth + column + 3 * row) % 6 == 0) {
-                int span = m->cells[m->flame].lifetime;
+            if ((w->tick + w->seeds.hearth + column + 3 * row) % 6 == 0)
                 product = m->flame;
-                initial_age = (column * 13 + w->tick / 6) % (span < 25 ? span : 25);
-            }
         }
         if (product != BARRIER && (product != next || (b->lifetime && sim_unit(w, u, v).age))) {
             change(w, u, v, product);
-            if (initial_age)
-                w->ages[sim_tile(u, v)][sim_index(u, v)] = initial_age;
             sim_visit(w, v * ROOM_W + u, 1);
         }
         if (w->cells[sim_tile(x, y)][sim_index(x, y)] != c)
