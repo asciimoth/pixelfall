@@ -214,12 +214,13 @@ pairs and the molten steel sample took 1.098 ms at p95. These are single runs of
 600 ticks each. The benchmark checks the optimized and full scans against
 one another on every tick.
 
-The [boiler](../demos/default/map/room.lua) has a 58-cell steel floor.
-A 10-cell-wide pipe extends 12 cells below it, with a six-cell-wide tip touching
-a single layer of lava. A layer of ice protects the cold edges from rust. The
-ice ceiling condenses rising steam and returns water to the reservoir. The
-longer pipe gives the player time to refill the reservoir after the tip starts
-melting.
+The [boiler](../demos/default/map/room.lua) has a steel floor 58 cells wide and
+two cells thick. Above the pipe, one-cell teeth alternate with one-cell gaps
+that let water reach the sides of each tooth. A 24-cell-wide pipe extends 12
+cells below the floor, with an eight-cell-wide tip touching a 16-cell-long
+layer of lava. Ice coats the teeth and floor to protect cold steel from rust.
+The ceiling condenses rising steam and returns water to the reservoir. The pipe
+gives the player time to refill the reservoir after the tip starts melting.
 
 In the initial layout, removing one heat unit per water contact every tick let
 part of the floor rust in one of 96 isolated runs. At one unit every four ticks

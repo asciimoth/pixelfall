@@ -63,22 +63,27 @@ return function(layout, layers, station)
   end
 
   -- The ice ceiling returns steam to the tank as droplets.
-  local ceiling, tank_floor, lava = -100, -41, -28
+  local ceiling, tank_floor, lava = -120, -41, -28
   box(216, ceiling, 68, -36 - ceiling, "rock")
   box(221, ceiling, 58, 4, "ice")
   box(221, ceiling + 4, 58, tank_floor - ceiling - 4, "air")
-  box(221, -61, 58, 20, "water")
+  box(221, tank_floor - 21, 58, 20, "water")
   box(213, ceiling, 8, 4, "rock")
   box(279, ceiling, 8, 4, "rock")
   box(226, -36, 48, 6, "rock")
   box(232, -30, 36, 12, "rock")
-  box(237, lava, 26, 1, "lava")
-  box(245, tank_floor + 1, 10, lava - tank_floor - 2, "steel")
+  box(242, lava, 16, 1, "lava")
+  local pipe_left, pipe_width = 238, 24
+  box(pipe_left, tank_floor + 1, pipe_width, lava - tank_floor - 2, "steel")
   -- A narrow tip limits the heat entering the longer pipe.
-  box(247, lava - 1, 6, 1, "steel")
-  box(221, tank_floor, 58, 1, "steel")
-  -- The ice seal protects the steel floor from rust as the pipe heats up.
-  box(221, tank_floor - 1, 58, 1, "ice")
+  box(246, lava - 1, 8, 1, "steel")
+  box(221, tank_floor - 1, 58, 2, "steel")
+  -- Ice protects the floor and teeth from rust while the steel heats up.
+  box(221, tank_floor - 2, 58, 1, "ice")
+  for x = pipe_left, pipe_left + pipe_width - 1, 2 do
+    box(x, tank_floor - 2, 1, 1, "steel")
+    box(x, tank_floor - 3, 1, 1, "ice")
+  end
 
   -- The ice ceiling returns rising propane to the pool as droplets.
   box(52, 145, 60, 64, "rock")

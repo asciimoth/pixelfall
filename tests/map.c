@@ -29,34 +29,45 @@ static void boiler(World *w) {
     uint8_t ice = game_material_find(demo.lua, w->mat, "ice");
     uint8_t lava = game_material_find(demo.lua, w->mat, "lava");
     enum {
-        LEFT = 245,
-        WIDTH = 10,
-        TIP_LEFT = 247,
-        TIP_WIDTH = 6,
+        LEFT = 238,
+        WIDTH = 24,
+        TIP_LEFT = 246,
+        TIP_WIDTH = 8,
+        LAVA_LEFT = 242,
+        LAVA_WIDTH = 16,
         TOP = SURFACE_Y - 41,
         BOTTOM = TOP + 12,
-        CEILING = SURFACE_Y - 96
+        CEILING = SURFACE_Y - 116
     };
-    for (int x = 237; x < 263; ++x) {
-        assert(sim_at(w, x, BOTTOM + 1) == lava);
+    for (int x = 232; x < 268; ++x) {
+        assert(sim_at(w, x, BOTTOM + 1) ==
+               (x >= LAVA_LEFT && x < LAVA_LEFT + LAVA_WIDTH ? lava : ROCK));
         assert(sim_at(w, x, BOTTOM + 2) == ROCK);
         assert(sim_at(w, x, BOTTOM) == (x >= TIP_LEFT && x < TIP_LEFT + TIP_WIDTH ? steel : ROCK));
     }
+    assert(sim_at(w, 220, CEILING) == ROCK);
+    assert(sim_at(w, 279, CEILING) == ROCK);
     for (int x = 221; x < 279; ++x) {
-        assert(sim_at(w, x, TOP) == steel);
-        assert((sim_at(w, x, TOP + 1) == steel) == (x >= LEFT && x < LEFT + WIDTH));
+        bool above_pipe = x >= LEFT && x < LEFT + WIDTH;
+        bool tooth = above_pipe && (x - LEFT) % 2 == 0;
+        assert(sim_at(w, x, TOP) == steel && sim_at(w, x, TOP - 1) == steel);
+        assert(sim_at(w, x, TOP - 2) == (tooth ? steel : ice));
+        assert(sim_at(w, x, TOP - 3) == (tooth ? ice : WATER));
+        assert((sim_at(w, x, TOP + 1) == steel) == above_pipe);
         assert(sim_at(w, x, CEILING - 1) == ice);
         assert(sim_at(w, x, CEILING) == AIR);
     }
     int boils = 0;
     bool uneven = false, condensed = false, fell = false, still_boiling = false;
+    bool wet_tooth = false;
     for (int tick = 1; tick <= 60 * HZ; ++tick) {
         step(w, (Input){.radius = 1});
         for (int x = LEFT; x < LEFT + WIDTH; ++x) {
             for (int y = TOP; y < BOTTOM; ++y)
                 assert(sim_at(w, x, y) == steel);
-            boils += sim_at(w, x, TOP - 1) == steam;
-            still_boiling |= tick > 55 * HZ && sim_at(w, x, TOP - 1) == steam;
+            bool boiling = sim_at(w, x, TOP - 2) == steam || sim_at(w, x, TOP - 3) == steam;
+            boils += boiling;
+            still_boiling |= tick > 55 * HZ && boiling;
         }
         for (int x = TIP_LEFT; x < TIP_LEFT + TIP_WIDTH; ++x) {
             assert(sim_at(w, x, BOTTOM) == steel);
@@ -69,14 +80,18 @@ static void boiler(World *w) {
             condensed |= sim_at(w, x, CEILING) == WATER;
             fell |= condensed && sim_at(w, x, CEILING + 4) == WATER;
         }
+        wet_tooth |= sim_at(w, 250, TOP - 2) == steel && sim_at(w, 249, TOP - 2) == WATER &&
+                     sim_at(w, 251, TOP - 2) == WATER;
     }
     for (int x = 221; x < 279; ++x) {
-        assert(sim_at(w, x, TOP) == steel);
+        assert(sim_at(w, x, TOP) == steel && sim_at(w, x, TOP - 1) == steel);
         assert(sim_at(w, x, CEILING - 1) == ice);
     }
+    for (int x = LEFT; x < LEFT + WIDTH; x += 2)
+        assert(sim_at(w, x, TOP - 2) == steel);
     assert(sim_unit(w, LEFT - 1, TOP).age && sim_unit(w, LEFT + WIDTH, TOP).age);
     assert(uneven && boils > 100);
-    assert(condensed && fell && still_boiling);
+    assert(wet_tooth && condensed && fell && still_boiling);
     assert(sim_unit(w, 250, BOTTOM).age > sim_unit(w, 250, TOP).age);
     for (int y = CEILING; y < TOP; ++y)
         for (int x = 221; x < 279; ++x) {
@@ -85,7 +100,7 @@ static void boiler(World *w) {
                 sim_write(w, x, y, AIR);
         }
     bool melted = false;
-    for (int tick = 0; tick < 5 * HZ && !melted; ++tick) {
+    for (int tick = 0; tick < 12 * HZ && !melted; ++tick) {
         step(w, (Input){.radius = 1});
         for (int x = TIP_LEFT; x < TIP_LEFT + TIP_WIDTH; ++x)
             melted |= sim_at(w, x, BOTTOM) == molten;
@@ -98,7 +113,7 @@ static void boiler(World *w) {
     for (int x = LEFT; x < LEFT + WIDTH; ++x)
         assert(sim_at(w, x, TOP + 1) == steel);
     uint8_t hot_floor = sim_unit(w, 250, TOP).age;
-    for (int y = TOP - 20; y < TOP; ++y)
+    for (int y = TOP - 21; y < TOP - 1; ++y)
         for (int x = 221; x < 279; ++x) {
             uint8_t c = sim_at(w, x, y);
             if (c == AIR || c == steam)
@@ -110,7 +125,7 @@ static void boiler(World *w) {
         step(w, (Input){.radius = 1});
         for (int x = LEFT; x < LEFT + WIDTH; ++x) {
             assert(sim_at(w, x, TOP + 1) == steel);
-            resumed |= sim_at(w, x, TOP - 1) == steam;
+            resumed |= sim_at(w, x, TOP - 2) == steam || sim_at(w, x, TOP - 3) == steam;
         }
     }
     assert(resumed && sim_unit(w, 250, TOP).age < hot_floor);

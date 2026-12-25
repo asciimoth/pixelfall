@@ -473,11 +473,11 @@ run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
 ## Try the material samples
 
 Look above and to the left of the starting tank for a lava boiler. A single
-layer of lava heats a steel pipe that warms the tank's one-pixel steel floor.
-The heat melts the ice above the pipe and boils the water. Steam rises to the
-ice ceiling, condenses and drips back into the tank. Drain the water to see the
-pipe start melting from the tip. Refill the tank promptly to cool the remaining
-steel and resume boiling.
+layer of lava heats a steel pipe under the tank's two-pixel steel floor.
+One-pixel teeth across the top give the water more surface to touch as the
+protective ice melts. Steam rises to the ice ceiling, condenses and drips back
+into the tank. Drain the water to see the pipe start melting from the tip.
+Refill the tank promptly to cool the remaining steel and resume boiling.
 
 Above and to the right of the starting tank, a V-shaped stone hopper holds coal.
 Aim **HEAT** at the wooden tip to open it and watch the burning coal fall onto
