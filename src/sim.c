@@ -19,7 +19,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 84;
+    uint64_t hash = 85;
     const unsigned config[] = {
         ROOM_W,           ROOM_H,    TILE,          HZ,           PLAYERS, CUT_RADIUS,
         MATERIAL_LIMIT,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL, PLAYER_W,
@@ -353,10 +353,30 @@ static void change(World *w, int x, int y, uint8_t c) {
     sim_write(w, x, y, c);
 }
 
+// A powder ignition can nudge the new grain sideways into empty space.
+// Return its final column so heat can reserve the actual product cell.
+static int ignite(World *w, int x, int y, uint8_t fuel) {
+    uint8_t product = w->mat->cells[fuel].burn;
+    if (product != fuel && material_powder(w->mat, fuel) && material_powder(w->mat, product)) {
+        unsigned roll = seed_event(w->seeds.ignition_scatter, w->tick, sim_cell_key(w, x, y)) & 3;
+        if (roll < 2) {
+            int u = x + (roll ? 1 : -1);
+            if (sim_at_for(w, u, y, product) == AIR) {
+                sim_write(w, x, y, AIR);
+                sim_write(w, u, y, product);
+                ++w->transfers.converted;
+                return u;
+            }
+        }
+    }
+    change(w, x, y, product);
+    return x;
+}
+
 void sim_ignite_fuel(World *w, int x, int y) {
     uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
     if (w->mat->cells[c].burn)
-        change(w, x, y, w->mat->cells[c].burn);
+        ignite(w, x, y, c);
 }
 
 void sim_close(World *w) {
@@ -601,13 +621,15 @@ static void stamp(World *w, Input in, bool station, bool edit_props) {
                 continue;
             const Material *def = &w->mat->cells[old];
             if (in.op == HEAT_TOOL) {
-                if (def->melt || def->burn)
-                    change(w, x, y, def->melt ? def->melt : def->burn);
+                if (def->melt)
+                    change(w, x, y, def->melt);
+                else if (def->burn)
+                    ignite(w, x, y, old);
             } else if (in.op == COOL_TOOL) {
                 if (def->cool || material_flame(w->mat, old))
                     change(w, x, y, def->cool);
             } else if (in.op == IGNITE && def->burn)
-                change(w, x, y, def->burn);
+                ignite(w, x, y, old);
             else if (old == AIR || erase)
                 change(w, x, y, erase && in.op == CUT ? def->hit : material);
         }
@@ -642,7 +664,7 @@ void sim_crater(World *w, int cx, int cy, int radius) {
         int x = targets[i].x, y = targets[i].y;
         uint8_t c = w->cells[sim_tile(x, y)][sim_index(x, y)];
         if (w->mat->cells[c].burn)
-            change(w, x, y, w->mat->cells[c].burn);
+            ignite(w, x, y, c);
         else
             rigid_edit(w, x, y, IGNITE);
     }
@@ -709,7 +731,7 @@ static void detonate(World *w, bool full) {
                 uint8_t c = sim_at(w, x, y);
                 const Material *a = &w->mat->cells[c];
                 if (a->burn)
-                    change(w, x, y, a->burn);
+                    ignite(w, x, y, c);
                 else if (material_blocks(w->mat, c))
                     change(w, x, y, a->hit);
                 else if (!c)
@@ -724,22 +746,27 @@ static inline bool displaces(const World *w, uint8_t c, uint8_t dest) {
     return material_liquid(w->mat, dest) && w->mat->cells[c].density > w->mat->cells[dest].density;
 }
 
+static inline bool fall_displaces(const World *w, uint8_t c, uint8_t dest) {
+    const Material *a = &w->mat->cells[dest];
+    if (a->kind == GAS)
+        return !a->hot || (dest == w->mat->flame && material_powder(w->mat, c));
+    return displaces(w, c, dest);
+}
+
 static void move(World *w, int x, int y, uint8_t c, int side, bool diagonal) {
     bool rising = w->mat->cells[c].kind == GAS;
     int offsets[] = {diagonal ? side : 0, diagonal ? 0 : side, -side, side, -side};
     for (int i = 0; i < (rising ? 5 : 3); ++i) {
         int a = x + offsets[i], b = y + (i >= 3 ? 0 : rising ? -1 : 1);
         uint8_t dest = sim_at_for(w, a, b, c);
-        bool displace = !rising && ((w->mat->cells[dest].kind == GAS && !w->mat->cells[dest].hot) ||
-                                    displaces(w, c, dest));
-        if (dest != AIR && !displace)
+        if (dest != AIR && (rising || !fall_displaces(w, c, dest)))
             continue;
         // A diagonal gap between two touching solid corners is sealed.
         if (a != x && b != y && material_solid(w->mat, sim_at_for(w, x, b, c)) &&
             material_solid(w->mat, sim_at_for(w, a, y, c)))
             continue;
         int q = b * ROOM_W + a;
-        if (displace && w->visited[q])
+        if (dest != AIR && w->visited[q])
             continue;
         if (material_liquid(w->mat, dest) && w->mat->cells[dest].density >= 100) {
             // Water drag delays about one in four swaps. Stagger by cell and
@@ -752,7 +779,7 @@ static void move(World *w, int x, int y, uint8_t c, int side, bool diagonal) {
         }
         exchange(w, x, y, c, a, b, dest);
         sim_visit(w, q, 1);
-        if (displace)
+        if (dest != AIR)
             sim_visit(w, y * ROOM_W + x, 1);
         return;
     }
@@ -948,6 +975,7 @@ static void react(World *w, int x, int y, uint8_t c) {
         const Material *b = &m->cells[next];
         Reaction r = m->pairs[c][next];
         uint8_t product = BARRIER;
+        bool ignited = false;
         if (r.odds &&
             (r.odds == 1 ||
              seed_word(seed_event(w->seeds.ignition, w->tick, d), source) % r.odds == 0)) {
@@ -958,15 +986,20 @@ static void react(World *w, int x, int y, uint8_t c) {
             product = b->melt;
         else if (a->hot && b->burn) {
             touching = true;
-            if (sim_ignites(w, source, d, next))
+            if (sim_ignites(w, source, d, next)) {
                 product = b->burn;
+                ignited = true;
+            }
         } else if (a->kind == SOURCE && !d && !next) {
             uint64_t column = (int64_t)w->origin.x + x, row = (int64_t)w->origin.y + y;
             if ((w->tick + w->seeds.hearth + column + 3 * row) % 6 == 0)
                 product = m->flame;
         }
         if (product != BARRIER && (product != next || (b->lifetime && sim_unit(w, u, v).age))) {
-            change(w, u, v, product);
+            if (ignited)
+                u = ignite(w, u, v, next);
+            else
+                change(w, u, v, product);
             sim_visit(w, v * ROOM_W + u, 1);
         }
         if (w->cells[sim_tile(x, y)][sim_index(x, y)] != c)
@@ -994,8 +1027,7 @@ enum Pass { FALL, SPREAD, PRESSURE, RISE, HEAT };
 // still checks reservations and the two sealed corners of a diagonal.
 static bool outlet(const World *w, uint8_t c, int x, int y) {
     uint8_t dest = sim_at(w, x, y);
-    return !dest || displaces(w, c, dest) ||
-           (w->mat->cells[dest].kind == GAS && !w->mat->cells[dest].hot);
+    return !dest || fall_displaces(w, c, dest);
 }
 
 static WorkSet adjacent(WorkSet bits) {

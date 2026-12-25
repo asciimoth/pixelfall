@@ -14,7 +14,7 @@ local materials = {
 
 -- The toolbar and map share the order and colors of these samples.
 local samples = {
-  {name="coal", type="powder", color=0x242238, burn="fire", one_in=5},
+  {name="coal", type="powder", color=0x242238, burn="burning_powder", one_in=5},
   {name="wine", type="liquid", color=0x9f3474, alpha=200, density=100, random=false,
    stain="r", stain_one_in=8, burn="fire", one_in=12},
   {name="steel", type="solid", color=0x8fa1b8, tags={"corrodible"}},
@@ -36,6 +36,10 @@ local samples = {
 
 for _, sample in ipairs(samples) do materials[#materials+1] = sample end
 
+-- Flammable powders can share this stage and keep falling as they burn.
+materials[#materials+1] = {name="burning_powder", type="powder", color=0xe87527,
+                          hot=true, lifetime=120, expire="fire", tags={"scorching"}}
+
 world.define_materials {
   materials=materials, prop="wood", flame="fire", vapor="smoke",
   tags={"wet", "scorching", "corrodible", "mortal"},
@@ -45,6 +49,8 @@ world.define_materials {
     {source="salt", target="water", self="air", other="brine"},
     {source="steel", target="water", self="rust", one_in=180},
     {source="steel", target="brine", self="rust", one_in=12},
+    -- Sand passes through flames intact. Lava and the heat brush still melt it.
+    {source="fire", target="sand", other="sand"},
   },
   contacts={
     {source="#scorching", player="mortal", effect="burn"},

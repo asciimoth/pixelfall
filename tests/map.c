@@ -1,5 +1,6 @@
 #include "checkpoint.h"
 #include "demo.h"
+#include "game_material.h"
 #include "map.h"
 #include "map_loader.h"
 #include "stream_check.h"
@@ -15,6 +16,33 @@ static Player hover(int x, int y) {
 static void step(World *w, Input in) {
     Frame frame = {.tick = w->tick + 1, .slots = {in}};
     assert(sim_step(w, &frame, false));
+}
+
+static void coal_hopper(World *w) {
+    assert(sim_init_assets(w, ROOM_SEED, ON_DEMAND, true, demo_textures()));
+    uint8_t coal = game_material_find(demo.lua, w->mat, "coal");
+    uint8_t burning = game_material_find(demo.lua, w->mat, "burning_powder");
+    int x = 420, top = SURFACE_Y - 100, outlet = top + 44;
+    assert(sim_at(w, x, top) == AIR && sim_at(w, x, top + 5) == coal);
+    assert(sim_at(w, x - 30, top) == ROCK && sim_at(w, x + 29, top) == ROCK);
+    assert(sim_at(w, x - 5, outlet) == ROCK && sim_at(w, x + 4, outlet) == ROCK);
+    assert(sim_at(w, x, outlet) == WOOD);
+    for (int i = 0; i < 12; ++i)
+        step(w, (Input){0});
+    assert(sim_at(w, x, outlet - 1) == coal);
+    assert(sim_at(w, x, outlet + 4) == AIR);
+
+    step(w, (Input){x, outlet + 1, HEAT_TOOL, 6, 0, 0});
+    assert(sim_at(w, x, outlet) != WOOD);
+    bool falling = false;
+    for (int tick = 0; tick < 24; ++tick) {
+        step(w, (Input){0});
+        for (int y = outlet + 8; y < outlet + 24; ++y)
+            for (int u = x - 8; u < x + 8; ++u)
+                falling |= sim_at(w, u, y) == burning;
+    }
+    assert(falling);
+    sim_close(w);
 }
 
 // Travel toward a bridge pier. It should be requested in advance, then
@@ -307,6 +335,7 @@ static void slow(Session *s, Session *peer) {
 int main(void) {
     Session *s = malloc(sizeof *s), *peer = malloc(sizeof *peer);
     assert(s && peer);
+    coal_hopper(&s->world);
     travel(&s->world);
     batch(&s->world);
     props(&s->world);

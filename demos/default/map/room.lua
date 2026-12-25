@@ -64,6 +64,19 @@ return function(layout, layers, station)
 
   -- Ledges down to the lake, a stone viaduct and a high reservoir.
   box(405, 46, 40, 6, "rock")
+  -- Hang the coal hopper over the first ledge. The wooden plug can burn away.
+  do
+    local center, top, depth, throat, wall = 420, -100, 44, 4, 5
+    for row = 0, depth - 1 do
+      local half = throat + floor((depth - 1 - row) * 3 / 5)
+      box(center - half - wall, top + row, wall, 1, "rock")
+      box(center + half, top + row, wall, 1, "rock")
+      if row >= 5 then box(center - half, top + row, 2 * half, 1, "coal") end
+    end
+    box(center - throat - wall, top + depth, wall, 4, "rock")
+    box(center + throat, top + depth, wall, 4, "rock")
+    box(center - throat, top + depth, 2 * throat, 4, "wood")
+  end
   box(640, 315, 170, 54, "rock")
   for i = 0, 6 do
     local x, y = 640 + 48 * i, 65 + 21 * i

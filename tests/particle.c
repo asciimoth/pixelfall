@@ -184,6 +184,21 @@ static void blood_impacts(World *w, Particles *p) {
     rigid_close(w);
 }
 
+static void sand_through_fire(World *w, Particles *p) {
+    memset(w->cells, AIR, CELLS);
+    assert(demo_restore(w, 0, 0));
+    for (int x = 63; x <= 64; ++x) {
+        sim_put(w, x, 64, (CellUnit){FIRE, 10});
+        sim_write(w, x, 67, ROCK);
+    }
+    assert(particle_spawn(w, p, (Drop){.x = 63, .y = 60, .vy = 8, .material = GRAIN}));
+    assert(particle_spawn(w, p, (Drop){.x = 64, .y = 60, .vy = 8, .material = WATER}));
+    particle_step(w, p, 2);
+    assert(!p->count && w->transfers.landed == 2);
+    assert(sim_at(w, 63, 66) == GRAIN && sim_at(w, 64, 63) == WATER);
+    assert(sim_at(w, 63, 64) == FIRE && sim_unit(w, 63, 64).age == 10);
+}
+
 static void sand_and_players(World *w, Particles *p) {
     memset(w->cells, AIR, CELLS);
     assert(sim_resume_assets(w, 0, 0, (Activity){0}, demo_textures()));
@@ -311,6 +326,7 @@ int main(void) {
     p->count = 0;
     rigid_close(w);
 
+    sand_through_fire(w, p);
     sand_and_players(w, p);
     layers(w, p, -1, false);
     layers(w, p, 1, false);

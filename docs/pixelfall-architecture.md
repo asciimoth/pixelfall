@@ -133,11 +133,14 @@ landings and spill searches separately.
 
 - **Cells.** Each 64 × 64 tile stores one material byte per cell. Gravity scans
   whole rows bottom up, left to right on odd ticks and right to left on even
-  ticks. Denser grains and liquids sink through lighter liquids. Marking both
-  ends of a swap prevents a second move. Gas rises in a top-down pass. The
-  reaction sweep checks quenching, pair rules, heating and expiry. It reserves
-  new products to prevent chain propagation in scan order. Explosives queue
-  through their cell state until the next tick.
+  ticks. Denser grains and liquids sink through lighter liquids. Falling grains
+  also swap with the catalog flame, preserving its timer. Marking both ends
+  of a swap prevents a second move in the same pass. Gas rises in a top-down
+  pass. The reaction sweep checks quenching, pair rules, heating and expiry.
+  An ignition that turns a powder into a different powder samples the seed,
+  tick and world cell to choose an optional one-cell sideways shift into air.
+  The sweep reserves the resulting cell to prevent chain propagation in scan
+  order. Explosives queue through their cell state until the next tick.
 - **Connected liquids.** A spreading edge can draw from anywhere along its row.
   Under an overhang, a flood fill compares column pressures across the connected
   pool and transfers up to 12 units per connected region per pass. An earlier

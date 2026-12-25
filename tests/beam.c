@@ -128,7 +128,7 @@ int main(void) {
     // Two remnants of the left side and the right fragment survive.
     RigidStats end = rigid_stats(w);
     PieceInfo left, right, chip;
-    assert(end.bodies == 3 && end.burning == 32);
+    assert(end.bodies == 3 && end.burning == 34);
     assert(rigid_piece(w, 0, &left) && left.id == 1 && left.pixels == 84);
     assert(rigid_piece(w, 1, &right) && right.id == 2 && right.pixels == 317);
     assert(rigid_piece(w, 2, &chip) && chip.id == 8 && chip.pixels == 7);

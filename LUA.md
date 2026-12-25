@@ -837,12 +837,14 @@ detonates during the next active blast pass. Both require a catalog `flame`.
   of equal density share pressure and diffuse into each other. Liquids with
   density at least 100 provide buoyancy. Set `float=true` on a solid for buoyant
   props. Set `random=false` on a liquid to exclude it from random reservoir
-  contents.
+  contents. Powders can fall through the catalog flame.
 - `burn` names the ignition product. An adjacent hot cell ignites the material
   with probability 1 in `one_in` per contact. Direct ignition always succeeds.
-  `hot=true` radiates heat to the four cardinal neighbors. `quench=true`
-  extinguishes adjacent flames and sources, converting the quenching cell to the
-  catalog's `vapor`. Player effects use contacts below.
+  When a powder burns into a different powder, the grain can shift one cell left
+  or right into open space. `hot=true` radiates heat to the four cardinal
+  neighbors. `quench=true` extinguishes adjacent flames and sources, converting
+  the quenching cell to the catalog's `vapor`. Player effects use contacts
+  below.
 - `hit` names the grid product of a cut or impact, e.g. glass to shards. `melt`
   is the product of heat, with priority over ignition. `cool` selects the
   cooling brush product. Omit a transformation to disable it. An ordinary cut

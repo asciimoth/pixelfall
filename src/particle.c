@@ -425,7 +425,7 @@ static bool blocked(World *w, const Drop *d, int x, int y) {
     uint8_t cell = sim_at_for(w, x, y, d->material);
     if (material_solid(w->mat, cell) && w->mat->cells[d->material].stain)
         sim_stain(w, x, y, d->material);
-    return cell != AIR;
+    return cell != AIR && !(material_flame(w->mat, cell) && material_powder(w->mat, d->material));
 }
 
 // Cross grid boundaries in parametric order. At an exact corner either

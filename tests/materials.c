@@ -205,6 +205,102 @@ static void capacity(Game *game, World *w) {
     assert(!sim_restore_assets(w, 42, 0, (Activity){0}, game->textures));
 }
 
+static void powders_through_fire(Game *game, World *w) {
+    memset(w, 0, sizeof *w);
+    assert(sim_resume_assets(w, 31, 0, (Activity){0}, game->textures));
+    uint8_t fire = w->mat->flame, rock = w->mat->solid;
+    uint8_t sand = id(game, "sand"), coal = id(game, "coal"), burning = id(game, "burning_powder");
+    sim_write(w, 20, 63, sand);
+    sim_put(w, 20, 64, (CellUnit){fire, 0});
+    sim_write(w, 40, 63, coal);
+    sim_put(w, 40, 64, (CellUnit){fire, 0});
+    // Both routes within this tile are closed. The diagonal through fire
+    // into the next tile must still be considered by the optimized sweep.
+    sim_put(w, 63, 63, (CellUnit){burning, 20});
+    sim_put(w, 64, 64, (CellUnit){fire, 0});
+    sim_write(w, 62, 64, rock);
+    sim_write(w, 63, 64, rock);
+    // This flame lights its neighbor. The new grain scatters later in the
+    // scan order and must keep its initial age until the next heat pass.
+    for (int x = 99; x <= 102; ++x)
+        sim_write(w, x, 91, rock);
+    sim_put(w, 100, 90, (CellUnit){fire, 0});
+    sim_write(w, 101, 90, coal);
+
+    World *full = malloc(sizeof *full);
+    assert(full);
+    *full = *w;
+    Frame frame = {.tick = 1};
+    assert(sim_step(w, &frame, false) && sim_step(full, &frame, true));
+    assert(w->digest == full->digest);
+    assert(sim_at(w, 20, 64) == sand && sim_at(w, 20, 63) == fire);
+    assert(sim_at(w, 40, 64) == coal && sim_at(w, 40, 63) == fire);
+    assert(sim_at(w, 64, 64) == burning && sim_unit(w, 64, 64).age == 21);
+    assert(sim_at(w, 63, 63) == fire && sim_unit(w, 63, 63).age == 1);
+    assert(sim_at(w, 101, 90) == AIR && sim_at(w, 102, 90) == burning);
+    assert(sim_unit(w, 102, 90).age == sim_initial_age(w, 102, 90, burning, 1));
+    assert(!w->transfers.added && !w->transfers.removed && w->transfers.converted == 1);
+    free(full);
+    sim_close(w);
+}
+
+static void burning_coal(Game *game, World *w) {
+    enum { LEFT = 48, TOP = 48, FLOOR = 154, GRAINS = 12, SPACING = 5 };
+    memset(w, 0, sizeof *w);
+    assert(sim_resume_assets(w, 31, 0, (Activity){0}, game->textures));
+    w->hash_state = false;
+    uint8_t coal = id(game, "coal"), burning = id(game, "burning_powder");
+    int life = w->mat->cells[burning].lifetime;
+    int columns[GRAINS], expires[GRAINS];
+    for (int x = LEFT - 2; x <= LEFT + (GRAINS - 1) * SPACING + 2; ++x)
+        sim_write(w, x, FLOOR, w->mat->solid);
+    for (int i = 0; i < GRAINS; ++i)
+        sim_write(w, LEFT + i * SPACING, TOP, coal);
+
+    // Ignite every grain on the same tick and track its timer across tile seams.
+    Frame heat = {
+        .tick = 1,
+        .slots = {{LEFT + 12, TOP, HEAT_TOOL, 13, 0, 0}, {LEFT + 42, TOP, HEAT_TOOL, 13, 0, 0}}};
+    assert(sim_step(w, &heat, false));
+    assert(w->transfers.converted == GRAINS && !w->transfers.added && !w->transfers.removed);
+    int left = 0, right = 0, straight = 0;
+    for (int i = 0; i < GRAINS; ++i) {
+        int x = LEFT + i * SPACING;
+        int found = 0;
+        for (int offset = -1; offset <= 1; ++offset) {
+            CellUnit unit = sim_unit(w, x + offset, TOP + 1);
+            if (unit.material == AIR)
+                continue;
+            assert(unit.material == burning && unit.age >= 1 && unit.age <= life / 4 + 1);
+            columns[i] = x + offset;
+            expires[i] = life - unit.age + 1;
+            left += offset < 0;
+            right += offset > 0;
+            straight += offset == 0;
+            ++found;
+        }
+        assert(found == 1);
+    }
+    assert(left && right && straight);
+    int airborne = 0, landed = 0;
+    for (int tick = 2; tick <= life; ++tick) {
+        assert(sim_step(w, &(Frame){.tick = tick}, false));
+        int y = TOP + tick < FLOOR ? TOP + tick : FLOOR - 1;
+        for (int i = 0; i < GRAINS; ++i) {
+            CellUnit unit = sim_unit(w, columns[i], y);
+            if (tick < expires[i]) {
+                assert(unit.material == burning && unit.age == life - (expires[i] - tick));
+            } else if (tick == expires[i]) {
+                assert(unit.material == w->mat->flame);
+                airborne += y < FLOOR - 1;
+                landed += y == FLOOR - 1;
+            }
+        }
+    }
+    assert(airborne && landed && airborne + landed == GRAINS);
+    sim_close(w);
+}
+
 static void examples(World *w) {
     Game game = {0};
     assert(game_load("demos/default", GAME_HOST, &game));
@@ -256,7 +352,7 @@ static void examples(World *w) {
             assert(sim_at(w, 10, 30) == AIR && sim_at(w, 11, 30) == brine);
             for (int i = 41; i <= 61; i += 10)
                 assert(sim_at(w, i, 30) == hot);
-            assert(material_flame(w->mat, sim_at(w, 90, 30)));
+            assert(sim_at(w, 90, 30) == id(&game, "burning_powder"));
             assert(material_flame(w->mat, sim_at(w, 91, 30)));
         }
     }
@@ -285,6 +381,8 @@ static void examples(World *w) {
     }
     assert(evaporated == WIDTH && distinct > 30);
     sim_close(w);
+    powders_through_fire(&game, w);
+    burning_coal(&game, w);
     game_close(&game);
 }
 

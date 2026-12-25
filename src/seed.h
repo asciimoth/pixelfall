@@ -29,7 +29,8 @@ static inline uint64_t seed_event(uint64_t rule, uint64_t tick, uint64_t key) {
 // so the inner loops need only the tick and a stable object or cell key.
 typedef struct {
     uint64_t game, map, regions, player, view;
-    uint64_t scan, drag, ignition, rise, hearth, crater, diffusion, pairs, lifetime;
+    uint64_t scan, drag, ignition, rise, hearth, crater, diffusion, pairs, lifetime,
+        ignition_scatter;
     uint64_t barrel, spin, blast, kick, leak, arrow;
     uint64_t splash, scatter;
     uint64_t splatter;
