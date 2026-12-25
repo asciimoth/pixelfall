@@ -494,7 +494,7 @@ Below the sand hopper to the left of the starting tank is a propane condensation
 chamber. The liquid pool evaporates, the gas rises and condenses against the ice
 ceiling, and droplets fall back into the pool.
 
-Look above the sand hopper to the left of the starting tank for three rows of
+Look above the sand hopper to the left of the starting tank for four rows of
 sample chambers. Press **F** to fly. Use the toolbar arrows or **Tab** to reach
 **HEAT**, **COOL** and the material brushes after **BOMB**. Shrink the brush
 with the wheel to work inside a chamber.
@@ -507,7 +507,7 @@ with the wheel to work inside a chamber.
   blood.
 - Pour water over salt to make brine. Compare cold steel exposed to water with
   steel exposed to brine. The salty side rusts faster. Acid eats through steel,
-  wood, beams, boxes, boats and barrels.
+  soil, wood, beams, boxes, boats and barrels.
 - Hold **HEAT** over steel or place fire or lava against it. Heat spreads
   through the steel, which glows red, orange and finally yellow. Air cools
   exposed faces. Water cools steel even below boiling. **COOL** instantly chills
@@ -526,8 +526,9 @@ with the wheel to work inside a chamber.
 - Cut glass with **Space** or shoot it to make shards. Touch glass, shards or
   sand with lava, or paint over them with **HEAT**. **COOL** hardens the molten
   glass immediately and turns lava into rock.
-- The top row holds snow, limestone, quicklime, slaked lime, mortar, clay and
-  brick. Use **HEAT** on loose clay to fire it into solid brick.
+- The row above that holds snow, limestone, quicklime, slaked lime, mortar, clay
+  and brick. Use **HEAT** on loose clay to fire it into solid brick.
+- The top chamber holds soil, a solid you can place with the **SOIL** brush.
 
 ### Mix materials
 

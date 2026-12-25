@@ -629,6 +629,8 @@ static void examples(World *w) {
     uint8_t lava = id(&game, "lava"), hot = id(&game, "liquid_glass");
     uint8_t fuel = id(&game, "liquid_propane"), gas = id(&game, "propane");
     uint8_t wine = id(&game, "wine"), coal = id(&game, "coal");
+    uint8_t soil = id(&game, "soil");
+    assert(material_solid(w->mat, soil));
     assert(w->mat->cells[w->mat->prop].pattern == PATTERN_PLANK);
     assert(w->mat->cells[w->mat->solid].pattern == PATTERN_BRICK);
     assert(w->mat->cells[glass].pattern == PATTERN_PLAIN);
@@ -641,6 +643,8 @@ static void examples(World *w) {
     chamber(w, 50, lava, id(&game, "sand"));
     chamber(w, 60, lava, id(&game, "shards"));
     chamber(w, 70, hot, hot);
+    chamber(w, 80, soil, acid);
+    chamber(w, 84, soil, AIR);
     // Seal a row of propane across a tile seam. Count transitions by tick
     // so gas and liquid can trade places without changing the expectation.
     enum { WIDTH = 128, LEFT = 700, LIFE = 240 };
@@ -674,6 +678,8 @@ static void examples(World *w) {
         }
     }
     assert(sim_at(w, 20, 30) != steel && sim_at(w, 30, 30) != id(&game, "wood"));
+    assert(sim_at(w, 80, 30) != soil && sim_at(w, 81, 30) != soil);
+    assert(sim_at(w, 84, 30) == soil);
     assert(sim_at(w, 70, 30) == glass && sim_at(w, 71, 30) == glass);
     assert(material_pool(w->mat, sim_at(w, 41, 30)) == material_pool(w->mat, hot));
     int salted = 0, fresh = 0;

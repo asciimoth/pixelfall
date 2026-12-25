@@ -44,6 +44,7 @@ local samples = {
   {name="brick", type="solid", color=0xb44e3e, surface=0xfdaa76, pattern="brick"},
   {name="molten_steel", type="liquid", color=0xffec95, density=180, conduct=true,
    random=false, cool="steel", tags={"scorching"}},
+  {name="soil", type="solid", color=0x8a603e, tags={"corrodible"}},
 }
 
 for _, sample in ipairs(samples) do materials[#materials+1] = sample end

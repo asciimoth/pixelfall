@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Keep this trace independent of the viewer demos. Include simultaneous edits,
+// Exercise the default demo without the viewer. Include simultaneous edits,
 // an action retry, held samples, timeouts and a stamp outside the starting area.
 static void sample(Session *s, int tick) {
     if (tick <= 2) {
@@ -60,17 +60,17 @@ static void compare(const Snapshot *v, const World *w, Snapshot *scratch) {
 }
 
 int main(void) {
-    // Rules revision 90. Compare every tick so a transient change cannot disappear
+    // Compare every tick so a transient change cannot disappear
     // before the final frame, even if recording and playback change together.
     static const uint64_t expected[] = {
-        0xeda8d530fa3ab52e, 0x3fb74c0f11f22ca1, 0xbcc06538abec3955, 0x305ec5b850710f86,
-        0xdf9844a99ac36ab8, 0x540c5c9ba8a18b48, 0x77c7d1862cfaf3ef, 0x59a51dcd4405945d,
-        0x27673473ad67caf5, 0x94f6ab5a99430274, 0x4b304cdf611d1b4e, 0xcdd40facb6a95785,
-        0x19acdfc20090d7bf, 0x57ff0c3b566ecace, 0x617b16d4a60a5ba9, 0xc20bdcf01e0df9e6,
-        0x9a47fac55d225dba, 0x72b85ee28575b913, 0x24d63c38e85dd73c, 0xb844cecf863bd741,
-        0xf6af749d3999bd42, 0x7e4b4ed8ac143666, 0x022f4418e572378a, 0xaf429ce6e353df48,
-        0x726e7d6f9245db87, 0x63ebbee989643383, 0x60eb3ff6ae495597, 0x1cd1c715c62cf54b,
-        0x710ee2397a593541, 0xb53711ff8db667a9, 0xb955727d6be41712, 0x7800d331a93f0053,
+        0x01e6afab84cc90e9, 0xc3ddabbec866d791, 0xe8a3267cb9447f24, 0x97e7d310ef6f597e,
+        0x6ef3176c40e95b78, 0xcdb17a65ea766019, 0x4f8c516a690935c6, 0x1f708e2ced685096,
+        0x799152b377b898de, 0x7036390ca43e8e5c, 0xb09d0e0ccb781d12, 0xb0d53d0d4a3c5942,
+        0xd2f8324e561fd940, 0x9405f778101d7e48, 0xf71014da00f3da8e, 0x7bf7fbfc11fe1d40,
+        0x60a83ee1ffe98a74, 0xe51f6983883e7e8f, 0x591ed69744a98b01, 0xb505a16cc4874ad6,
+        0x443c350a0f385ea3, 0x997448c5ef2a0a83, 0xd3a3eebdeed47583, 0x1b1444357c84d281,
+        0xbe0d2d35b61d2ba0, 0x2c58178936fc932c, 0x191482328641367a, 0xaf2506684b913ba4,
+        0x878eaea0f8104007, 0xa6f3ffb0a16a0607, 0x0c8dd509d4cb49b6, 0x929e9c4a31b4cbdf,
     };
     enum { TICKS = sizeof expected / sizeof *expected };
     Session *live = malloc(sizeof *live);
