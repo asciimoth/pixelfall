@@ -22,7 +22,8 @@ local samples = {
   {name="rust", type="powder", color=0xb04c28},
   {name="lava", type="liquid", color=0xff641f, density=180, hot=true, random=false,
    cool="rock", tags={"scorching"}},
-  {name="acid", type="liquid", color=0xa9ee40, density=110, alpha=210, random=false},
+  {name="acid", type="liquid", color=0xa9ee40, density=110, alpha=210, random=false,
+   lifetime=255, expire="air"},
   {name="salt", type="powder", color=0xfaffef},
   {name="brine", type="liquid", color=0x51cccf, alpha=185, density=108, quench=true,
    random=false, tags={"wet"}},
@@ -85,6 +86,7 @@ world.define_materials {
     {source="fire", target="carbon_dioxide", self="air"},
 
     {source="acid", target="#corrodible", other="air", one_in=3},
+    {source="acid", target="water", self="water", one_in=50},
     {source="salt", target="water", self="air", other="brine"},
     {source="steel", target="water", self="rust", one_in=180},
     {source="steel", target="brine", self="rust", one_in=12},

@@ -618,6 +618,38 @@ static void cool_molten(Game *game, World *w) {
     sim_close(w);
 }
 
+static void acid_lifetime(Game *game, World *w) {
+    enum { LIFE = 255, PAIRS = 32, FIRST = 16 };
+    memset(w, 0, sizeof *w);
+    assert(sim_resume_assets(w, 31, 0, (Activity){0}, game->textures));
+    w->hash_state = false;
+    uint8_t acid = id(game, "acid"), water = id(game, "water");
+    assert(w->mat->pairs[acid][water].odds == 50);
+    chamber(w, 10, acid, w->mat->solid);
+    sim_put(w, 10, 30, (CellUnit){acid, 0});
+    for (int i = 0; i < PAIRS; ++i)
+        chamber(w, FIRST + i * 4, acid, water);
+
+    for (int tick = 1; tick < LIFE; ++tick) {
+        assert(sim_step(w, &(Frame){.tick = tick}, false));
+        assert(sim_at(w, 10, 30) == acid && sim_unit(w, 10, 30).age == tick);
+        if (tick == HZ) {
+            int converted = 0;
+            for (int i = 0; i < PAIRS; ++i) {
+                int x = FIRST + i * 4;
+                uint8_t result = sim_at(w, x, 30);
+                assert(result == acid || result == water);
+                assert(sim_at(w, x + 1, 30) == water);
+                converted += result == water;
+            }
+            assert(converted > 0 && converted < PAIRS);
+        }
+    }
+    assert(sim_step(w, &(Frame){.tick = LIFE}, false));
+    assert(sim_at(w, 10, 30) == AIR);
+    sim_close(w);
+}
+
 static void examples(World *w) {
     Game game = {0};
     assert(game_load("demos/default", GAME_HOST, &game));
@@ -712,6 +744,7 @@ static void examples(World *w) {
     burning_coal(&game, w);
     gas_drift(&game, w);
     propane_cycle(&game, w);
+    acid_lifetime(&game, w);
     game_close(&game);
 }
 

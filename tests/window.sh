@@ -106,13 +106,13 @@ xdotool mousemove --window "$window" 828 "$((180 + room_dy))" click 1
 xdotool mousemove --window "$window" 728 "$((232 + room_dy))"
 # Both cameras frame the sun and a ridge in different sky tiles. These
 # colors distinguish delivered art from the fallback gradient. Check the
-# lava and acid chambers are visible alongside the minimap in both views.
+# lava chamber is visible alongside the minimap in both views.
 backdrop='p{854,480}.r > 0.95 && p{854,480}.g > 0.82 && p{854,480}.b < 0.7 &&
     p{574,640}.r < 0.45 && p{574,640}.b > 0.3'
 wait_for_frame "$pid" "$window" build/room.png "
     $backdrop &&
     p{788,198+$room_dy}.r > 0.9 && p{786,198+$room_dy}.r < 0.1 &&
-    p{312,92+$room_dy}.r > 0.95 && p{364,92+$room_dy}.g > 0.7 &&
+    p{312,92+$room_dy}.r > 0.95 &&
     p{228,260+$room_dy}.r > 0.8 && p{588,220+$room_dy}.b > 0.65 &&
     p{636,414}.g > 0.95 && p{642,418}.r > 0.95 &&
     p{828,168+$room_dy}.b > 0.65 && p{828,168+$room_dy}.r > 0.52"
@@ -154,7 +154,7 @@ done
 grep -q 'Joined as player 2' build/join.log
 wait_for_frame "$peer" "$joined" build/join.png "
     $backdrop &&
-    p{256,92+$host_dy}.r > 0.95 && p{308,92+$host_dy}.g > 0.7 &&
+    p{256,92+$host_dy}.r > 0.95 &&
     p{772,168+$host_dy}.b > 0.65 && p{772,168+$host_dy}.r > 0.52 &&
     p{580,414}.g > 0.95 && p{636,414}.r > 0.9 && p{642,418}.g > 0.95"
 

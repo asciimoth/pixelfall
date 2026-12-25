@@ -507,7 +507,10 @@ with the wheel to work inside a chamber.
   blood.
 - Pour water over salt to make brine. Compare cold steel exposed to water with
   steel exposed to brine. The salty side rusts faster. Acid eats through steel,
-  soil, wood, beams, boxes, boats and barrels.
+  soil, wood, beams, boxes, boats and barrels. Acid disappears after about three
+  to four seconds of active simulation. Use the acid brush to add more. Each
+  tick, an acid pixel touching water has a 1-in-50 chance per shared edge of
+  turning into water.
 - Hold **HEAT** over steel or place fire or lava against it. Heat spreads
   through the steel, which glows red, orange and finally yellow. Air cools
   exposed faces. Water cools steel even below boiling. **COOL** instantly chills
