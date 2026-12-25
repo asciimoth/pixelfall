@@ -57,6 +57,8 @@ local function pending(f, fx, player, sample)
     fx.tint(x, y, radius, colors[sample.material], true)
   elseif op == "cool" then
     fx.tint(x, y, radius, 0x73ecff, false)
+  elseif op == "mix" then
+    fx.tint(x, y, radius, tools.mix.color, false)
   elseif op == "ignite" or op == "heat" then
     fx.tint(x, y, radius, 0xff8264, false)
   elseif op == "erase" or op == "cut" then

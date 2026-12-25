@@ -22,6 +22,8 @@ local tools = {
 }
 tools[#tools+1] = {name="HEAT", new_page=true, op="heat", color=0xff924b}
 tools[#tools+1] = {name="COOL", op="cool", color=0x73ecff}
+tools.mix = {name="MIX", op="mix", color=0xd4a2ff}
+tools[#tools+1] = tools.mix
 for _, m in ipairs(require("materials")) do
   local title = m.name:gsub("_", " "):upper()
   tools[#tools+1] = {name=title, material=m.name, color=m.color}

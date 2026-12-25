@@ -21,7 +21,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 90;
+    uint64_t hash = 91;
     const unsigned config[] = {
         ROOM_W,           ROOM_H,    TILE,          HZ,           PLAYERS, CUT_RADIUS,
         MATERIAL_LIMIT,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL, PLAYER_W,
@@ -689,6 +689,51 @@ static void stamp(World *w, Input in, bool station, bool edit_props) {
         rigid_cut(w, in.x, in.y, r);
 }
 
+static void mix_exchange(World *w, int pos, int other) {
+    int x = pos % ROOM_W, y = pos / ROOM_W, u = other % ROOM_W, v = other / ROOM_W;
+    int tile = sim_tile(x, y), index = sim_index(x, y);
+    int dest = sim_tile(u, v), dest_index = sim_index(u, v);
+    uint8_t a = w->cells[tile][index], b = w->cells[dest][dest_index];
+    Texel ink = art_read(&w->wall, tile)[index], dest_ink = art_read(&w->wall, dest)[dest_index];
+    exchange(w, x, y, a, u, v, b);
+    // A material change clears its old paint. Keep the original paint with each unit.
+    if (art_read(&w->wall, tile)[index] != dest_ink) {
+        art_edit(&w->wall, tile)[index] = dest_ink;
+        sim_mark(&w->redraw, tile);
+    }
+    if (art_read(&w->wall, dest)[dest_index] != ink) {
+        art_edit(&w->wall, dest)[dest_index] = ink;
+        sim_mark(&w->redraw, dest);
+    }
+}
+
+static void mix_stamp(World *w, Input in, int slot, bool station) {
+    int r = in.radius, height = station ? STATION_H : ROOM_H;
+    int count = 0;
+    // The flood queue is idle during brush edits. Every target occurs once in row order.
+    for (int y = in.y - r; y <= in.y + r && y < height; ++y)
+        for (int x = in.x - r; x <= in.x + r; ++x) {
+            int dx = x - in.x, dy = y - in.y;
+            if (!inside(x, y) || dx * dx + dy * dy > r * r || sim_blocked(w, x, y))
+                continue;
+            int t = sim_tile(x, y);
+            if (!w->cells[t][sim_index(x, y)] || w->activity.wait[t] ||
+                (w->rigid && sim_marked(&w->prop_tiles, t) && rigid_at(w, x, y)) ||
+                player_occupies(w->players, x, y))
+                continue;
+            w->component[count++] = y * ROOM_W + x;
+        }
+
+    uint64_t seed = seed_event(w->seeds.mix, w->tick, slot);
+    seed = seed_xy(seed, (uint32_t)w->origin.x + in.x, (uint32_t)w->origin.y + in.y);
+    // Fisher–Yates gives each eligible cell one destination and conserves material.
+    for (int n = count; n > 1; --n) {
+        int j = seed_word(seed, n) % n;
+        if (j != n - 1)
+            mix_exchange(w, w->component[n - 1], w->component[j]);
+    }
+}
+
 // Sample without replacement so even a small patch of fuel gets a spark.
 // Finish choosing targets before turning oil into next tick's fuses.
 void sim_crater(World *w, int cx, int cy, int radius) {
@@ -726,6 +771,10 @@ static bool edit(World *w, Input in, int slot, bool external, bool station) {
     Player *player = &w->players[slot];
     if (!in.radius)
         return true;
+    if (in.op == MIX_TOOL) {
+        mix_stamp(w, in, slot, station);
+        return true;
+    }
     if (in.op == PAINT || in.op == PAINT_END)
         return brush(w, w->previous[slot], in);
     if (in.op == SPRAY)
@@ -1565,9 +1614,10 @@ static bool activate(World *w, const Frame *frame, const Footprint *neighbors, T
         } else if (frame_places_prop(in.op)) {
             sim_include(&area.active, sim_rect(in.x - 2 * TILE, in.y - 2 * TILE, in.x + 2 * TILE,
                                                in.y + 2 * TILE));
-        } else if ((in.op >= IGNITE && in.op <= CUT) || frame_fills(in.op) || in.op == GRAB ||
-                   in.op == DRAG || in.op == TOSS) {
-            int reach = in.op <= ERASE || frame_fills(in.op) ? in.radius : CUT_RADIUS;
+        } else if ((in.op >= IGNITE && in.op <= CUT) || frame_fills(in.op) || in.op == MIX_TOOL ||
+                   in.op == GRAB || in.op == DRAG || in.op == TOSS) {
+            int reach =
+                in.op <= ERASE || frame_fills(in.op) || in.op == MIX_TOOL ? in.radius : CUT_RADIUS;
             if (reach < CUT_RADIUS)
                 reach = CUT_RADIUS;
             TileRect target = sim_rect(in.x - reach, in.y - reach, in.x + reach, in.y + reach);
@@ -1613,7 +1663,8 @@ static bool activate(World *w, const Frame *frame, const Footprint *neighbors, T
 
 bool sim_brush_reaches(Operation op, int64_t x, int64_t y) {
     bool stroke = op == PAINT || op == PAINT_END;
-    if (!stroke && !(op >= IGNITE && op <= CUT) && !frame_fills(op) && op != SPRAY)
+    if (!stroke && !(op >= IGNITE && op <= CUT) && !frame_fills(op) && op != SPRAY &&
+        op != MIX_TOOL)
         return false;
     int dx = UINT8_MAX + (stroke ? VIEW_MAX_W : 0);
     int dy = UINT8_MAX + (stroke ? VIEW_MAX_H : 0);

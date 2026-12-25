@@ -462,9 +462,11 @@ use **1** sand, **2** water, **3** rock, **4** wood, **5** fire or **6** oil.
 Select **BLOOD** to pour blood. Oil floats on water. Pour more water on top and
 it sinks through the oil, then spreads beneath it. Light the oil with fire to
 start a chain reaction. Each blast can ignite nearby oil for the next tick. Hold
-the left button to paint, the right to erase. Scroll over the room to resize the
-brush. **Space** cuts a circle of radius 16 when the cursor is in the room. Try
-it at each end of the wooden gate under the starting tank. **Esc** quits.
+the left button to paint, the right to erase. Select **MIX** beside **COOL** and
+hold the left button to shuffle materials inside the cursor circle. Scroll over
+the room to resize the brush. **Space** cuts a circle of radius 16 when the
+cursor is in the room. Try it at each end of the wooden gate under the starting
+tank. **Esc** quits.
 
 The viewer needs a Wayland or X11 session and a Vulkan driver. Use
 `vulkaninfo --summary` to inspect devices. For software rendering in the shell,

@@ -30,7 +30,7 @@ static inline uint64_t seed_event(uint64_t rule, uint64_t tick, uint64_t key) {
 typedef struct {
     uint64_t game, map, regions, player, view;
     uint64_t scan, drag, ignition, rise, hearth, crater, diffusion, pairs, lifetime,
-        ignition_scatter, conduction;
+        ignition_scatter, conduction, mix;
     uint64_t barrel, spin, blast, kick, leak, arrow;
     uint64_t splash, scatter;
     uint64_t splatter;

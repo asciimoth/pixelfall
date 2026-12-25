@@ -92,7 +92,7 @@ function palette.draw(s, f, ui, player)
   elseif op == "spray" then hint(ui, x, y, "LMB", "STAMP")
   elseif current.background and s.ctrl then hint(ui, x, y, "CTRL", "BACK")
   elseif current.count == 1 then hint(ui, x, y, "LMB", "PLACE")
-  elseif current.first or op == "paint" then hint(ui, x, y, "WHEEL", "RESIZE")
+  elseif current.first or op == "paint" or op == "mix" then hint(ui, x, y, "WHEEL", "RESIZE")
   else
     hint(ui, x, y, "WASD", player.flying and "FLY" or "MOVE")
     hint(ui, s.width - 44, y, "Q", "KICK")

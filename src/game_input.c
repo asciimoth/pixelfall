@@ -28,6 +28,7 @@ static const char *const operations[DESPAWN] = {
     [CUSTOM] = "custom",
     [SHOOT_ARROW] = "shoot_arrow",
     [SHOOT_FIRE_ARROW] = "shoot_fire_arrow",
+    [MIX_TOOL] = "mix",
 };
 // Scripts can catch validation errors and record the message. Keep the first
 // invalid field in byte order, independent of Lua's table traversal order.

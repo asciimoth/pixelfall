@@ -313,8 +313,11 @@ restricted to the room in fixed-grid host sessions.
 - `op` defaults to `"idle"`. Hold `"fill"` with `material` set to any declared
   name except air. Hold `"heat"` to melt or ignite, `"cool"` to apply cooling or
   extinguish flames, and `"ignite"` to light fuel or create the catalog flame in
-  air. Other held operations are `"erase"`, `"paint"` and `"drag"`. Use
-  `tap = true` for a single application. Idle and drag reject taps.
+  air. Hold `"mix"` to shuffle occupied terrain cells in the brush disk once per
+  host tick. Heat, timers and paint move with each cell. The brush skips
+  unloaded terrain and cells covered by players or props. Other held operations
+  are `"erase"`, `"paint"` and `"drag"`. Use `tap = true` for a single
+  application. Idle and drag reject taps.
 - Discrete operations require `tap = true` (the default for these operations).
   Use `"cut"` (radius 16), `"dig"` (underfoot), `"jump"`, `"toggle_flight"`,
   `"grab"`, `"toss"`, `"kick"`, `"spray"`, `"paint_end"`, `"custom"`,

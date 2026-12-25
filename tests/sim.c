@@ -1,5 +1,6 @@
 #include "sim.h"
 #include "demo.h"
+#include "game_material.h"
 #include "rigid.h"
 #include "texture.h"
 
@@ -721,6 +722,56 @@ static void wood_spread_seams(World *w, World *full) {
     }
 }
 
+static void mix_terrain(World *w, World *full) {
+    enum { X = TILE - 20, Y = TILE, R = 24 };
+    memset(w->cells, AIR, CELLS);
+    memset(w->players, 0, sizeof w->players);
+    memset(full->players, 0, sizeof full->players);
+    for (int y = Y - R; y <= Y + R; ++y)
+        for (int x = X - R; x <= X + R; ++x)
+            CELL(w, x, y) = x < X ? WOOD : ROCK;
+    CELL(w, X, Y) = AIR;
+    memcpy(full->cells, w->cells, CELLS);
+    Activity activity = {.limited = true};
+    assert(sim_resume_assets(w, 7, 0, activity, demo_textures()));
+    assert(sim_resume_assets(full, 7, 0, activity, demo_textures()));
+    uint8_t steel = game_material_find(demo.lua, w->mat, "steel");
+    sim_put(w, X - 1, Y, (CellUnit){steel, 42});
+    sim_put(full, X - 1, Y, (CellUnit){steel, 42});
+    for (int y = Y - R; y <= Y + R; ++y)
+        for (int x = X - R; x < X; ++x) {
+            int t = sim_tile(x, y), k = sim_index(x, y);
+            art_edit(&w->wall, t)[k] = art_edit(&full->wall, t)[k] = BRUSH_INK;
+        }
+
+    int wood = total(w, WOOD), rock = total(w, ROCK);
+    Frame frame = {1, {{X, Y, MIX_TOOL, R, 1, 0}}};
+    for (; frame.tick <= 2; ++frame.tick) {
+        assert(sim_step(w, &frame, false) && sim_step(full, &frame, true));
+        assert(w->digest == full->digest && art_equal(&w->wall, &full->wall));
+        assert(total(w, WOOD) == wood && total(w, ROCK) == rock);
+        assert(total(w, steel) == 1);
+        assert(!w->transfers.added && !w->transfers.removed && !w->transfers.converted);
+        assert(CELL(w, X, Y) == AIR);
+        int mixed_far = 0;
+        for (int y = Y - R; y <= Y + R; ++y)
+            for (int x = X - R; x <= X + R; ++x) {
+                int dx = x - X, dy = y - Y;
+                uint8_t cell = CELL(w, x, y);
+                Texel ink = art_read(&w->wall, sim_tile(x, y))[sim_index(x, y)];
+                assert(ink == (cell == WOOD || cell == steel ? BRUSH_INK : 0));
+                if (cell == steel)
+                    assert(sim_unit(w, x, y).age == 42);
+                if (dx * dx + dy * dy > R * R)
+                    assert(cell == (x < X ? WOOD : ROCK));
+                else if (x >= TILE && cell == WOOD)
+                    ++mixed_far;
+            }
+        assert(mixed_far && w->work.changed);
+        frame.slots[0].action = 0;
+    }
+}
+
 int main(void) {
     // Validate the shared game fixture before the long full-scan comparisons.
     assert(demo_textures());
@@ -749,6 +800,7 @@ int main(void) {
     fixed_wood(w, other);
     rigid_close(w);
     rigid_close(other);
+    mix_terrain(w, other);
     memset(w->players, 0, sizeof w->players);
     sinking_sheet(w);
     wood_front(w);

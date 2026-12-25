@@ -121,6 +121,11 @@ int main(void) {
     fixture((Frame){2, {{64, 32, PAINT_END, MAX_RADIUS, 4, MOVE_DOWN}}}, prop, sizeof prop);
     assert(!frame_valid_slot((Input){.radius = 1, .op = PAINT_END}));
     assert(!frame_valid_slot((Input){.radius = 1, .op = PAINT, .controls = BACKGROUND_PROP}));
+    prop[13] = MIX_TOOL;
+    fixture((Frame){2, {{64, 32, MIX_TOOL, MAX_RADIUS, 4, MOVE_DOWN}}}, prop, sizeof prop);
+    prop[15] = 0;
+    fixture((Frame){2, {{64, 32, MIX_TOOL, MAX_RADIUS, 0, MOVE_DOWN}}}, prop, sizeof prop);
+    prop[15] = 4;
     uint8_t blood[] = {2, 0, 0, 0, 0, 0, 0, 0, 1, 64, 0, 32, 0, BLOOD, 6, 1, 0, 0, 0, 64};
     fixture((Frame){2, {{64, 32, POUR_BLOOD, DEFAULT_RADIUS, 1, 0}}}, blood, sizeof blood);
     blood[15] = 0;

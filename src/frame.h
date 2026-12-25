@@ -43,6 +43,7 @@ typedef enum {
     CUSTOM, // A numbered press interpreted by the host script.
     SHOOT_ARROW,
     SHOOT_FIRE_ARROW,
+    MIX_TOOL,
     DESPAWN,            // Host-only frame event. All other input fields must be zero.
     FILL_FLAG = 1 << 8, // Low byte is a material ID when this bit is set.
     MATERIAL_LIMIT = 253,
@@ -70,7 +71,7 @@ static inline uint8_t frame_material(int op) {
 
 // True when a player operation requires a numbered press.
 static inline bool frame_requires_tap(int op) {
-    return op >= CUT && op != DRAG && op != PAINT && !frame_fills(op);
+    return op >= CUT && op != DRAG && op != PAINT && op != MIX_TOOL && !frame_fills(op);
 }
 
 enum {

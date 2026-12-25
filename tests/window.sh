@@ -267,7 +267,7 @@ room_input "$joined" key Tab room 1100 650 click 1 room 900 600
 room_frame "$peer" "$joined" build/join-fir.png '
     p{490,820}.g > 0.8 && p{1100+dx,552+dy}.g > p{1100+dx,552+dy}.r &&
     p{1100+dx,640+dy}.r > 0.4 && p{1100+dx,640+dy}.g < 0.4 && p{1100+dx,640+dy}.b < 0.3'
-# Tab from Bomb opens the page of Heat, Cool and custom materials.
+# Tab from Bomb opens the page of Heat, Cool, Mix and custom materials.
 xdotool key Tab
 wait_for_frame "$peer" "$joined" build/bomb-tool.png '
     p{560,820}.r > 0.95 && p{560,820}.g > 0.5 && p{560,820}.b < 0.4'
@@ -277,6 +277,9 @@ wait_for_frame "$peer" "$joined" build/heat-tool.png '
 xdotool key Tab
 wait_for_frame "$peer" "$joined" build/cool-tool.png '
     p{90,820}.b > 0.95 && p{90,820}.r < 0.5'
+xdotool key Tab
+wait_for_frame "$peer" "$joined" build/mix-tool.png '
+    p{186,820}.b > 0.95 && p{186,820}.r > 0.75 && p{186,820}.g > 0.55'
 xdotool key 1 shift+Tab Tab
 wait_for_frame "$peer" "$joined" build/palette-keyboard.png "
     p{8,820}.r > 0.95 && p{290,820}.r > 0.09 && p{290,820}.r < 0.2"
