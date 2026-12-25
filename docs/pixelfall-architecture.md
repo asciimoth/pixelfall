@@ -215,14 +215,17 @@ pairs and the molten steel sample took 1.098 ms at p95. These are single runs of
 one another on every tick.
 
 The [boiler](../demos/default/map/room.lua) has a 58-cell steel floor.
-A 10-cell-wide pipe extends six cells below it to the lava. A layer of ice
-protects the cold edges from rust. An ice ceiling condenses rising steam and
-returns water to the reservoir. Removing one heat unit per water contact
-every tick let part of the floor rust in one of 96 isolated runs. At one
-unit every four ticks the floor survived all 18,000 ticks for seeds 0–95.
-With seed 57017 the first steam appeared at tick 203 and heat peaked at 225
-over 18,000 ticks. Draining the tank then melted the first steel 181 ticks
-later.
+A 10-cell-wide pipe extends 12 cells below it, with a six-cell-wide tip touching
+a single layer of lava. A layer of ice protects the cold edges from rust. The
+ice ceiling condenses rising steam and returns water to the reservoir. The
+longer pipe gives the player time to refill the reservoir after the tip starts
+melting.
+
+In the initial layout, removing one heat unit per water contact every tick let
+part of the floor rust in one of 96 isolated runs. At one unit every four ticks
+the floor survived all 18,000 ticks for seeds 0–95. With seed 57017 the first
+steam appeared at tick 203 and heat peaked at 225 over 18,000 ticks. Draining the
+tank then melted the first steel 181 ticks later.
 
 ### Material performance review
 
