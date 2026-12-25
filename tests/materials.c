@@ -332,6 +332,7 @@ static void alchemy(Game *game, World *w) {
     chamber(w, 80, water, w->mat->flame);
     chamber(w, 85, id(game, "acid"), id(game, "quicklime"));
     chamber(w, 90, id(game, "acid"), lime);
+    chamber(w, 95, steam, ice);
     Frame first = {.tick = 1,
                    .slots = {{49, 30, HEAT_TOOL, 1, 0, 0},
                              {57, 30, HEAT_TOOL, 1, 0, 0},
@@ -359,6 +360,7 @@ static void alchemy(Game *game, World *w) {
     assert(sim_at(w, 80, 30) == mist && sim_at(w, 81, 30) == AIR);
     assert(sim_at(w, 85, 30) == id(game, "brine") && sim_at(w, 86, 30) == steam);
     assert(sim_at(w, 90, 30) == id(game, "brine") && sim_at(w, 91, 30) == water);
+    assert(sim_at(w, 95, 30) == water && sim_at(w, 96, 30) == ice);
 
     sim_write(w, 51, 30, sand);
     sim_material(w, 55, 30, 0, AIR, true);
@@ -369,9 +371,54 @@ static void alchemy(Game *game, World *w) {
     assert(sim_at(w, 75, 30) == water);
     for (int tick = 3; tick <= 121; ++tick)
         assert(sim_step(w, &(Frame){.tick = tick}, false));
-    assert(sim_at(w, TILE - 1, 30) == water);
+    assert(sim_at(w, TILE - 1, 30) == steam);
     assert(sim_at(w, 36, 30) == AIR);
     assert(sim_at(w, 80, 30) == AIR && sim_at(w, 81, 30) == AIR);
+    sim_close(w);
+}
+
+static void gas_drift(Game *game, World *w) {
+    enum { SAMPLES = 64, FIRST = 2 * TILE, TOP = 30, SPACING = 4 };
+    memset(w, 0, sizeof *w);
+    assert(sim_resume_assets(w, 31, 0, (Activity){0}, game->textures));
+    uint8_t gases[] = {id(game, "steam"), id(game, "propane")};
+    for (int row = 0; row < 2; ++row) {
+        int y = TOP + row * SPACING;
+        for (int i = 0; i < SAMPLES; ++i)
+            sim_write(w, FIRST + i * SPACING, y, gases[row]);
+        // Leave only the outlet across the tile seam open for this unit.
+        for (int x = TILE - 2; x <= TILE; ++x)
+            sim_write(w, x, y - 1, w->mat->solid);
+        sim_write(w, TILE - 2, y, w->mat->solid);
+        sim_write(w, TILE - 1, y, gases[row]);
+    }
+
+    World *full = malloc(sizeof *full);
+    assert(full);
+    *full = *w;
+    Frame f = {.tick = 1};
+    assert(sim_step(w, &f, false) && sim_step(full, &f, true));
+    assert(w->digest == full->digest);
+    free(full);
+
+    for (int row = 0; row < 2; ++row) {
+        int y = TOP + row * SPACING;
+        uint8_t gas = gases[row];
+        assert(sim_at(w, TILE, y) == gas && sim_at(w, TILE - 1, y) == AIR);
+        int left = 0, right = 0, up = 0;
+        for (int i = 0; i < SAMPLES; ++i) {
+            int x = FIRST + i * SPACING;
+            bool moved_left = sim_at(w, x - 1, y) == gas;
+            bool moved_right = sim_at(w, x + 1, y) == gas;
+            bool rose = sim_at(w, x, y - 1) == gas;
+            assert(moved_left + moved_right + rose == 1);
+            assert(sim_at(w, x, y) == AIR);
+            left += moved_left;
+            right += moved_right;
+            up += rose;
+        }
+        assert(left && right && up);
+    }
     sim_close(w);
 }
 
@@ -657,6 +704,7 @@ static void examples(World *w) {
     alchemy(&game, w);
     powders_through_fire(&game, w);
     burning_coal(&game, w);
+    gas_drift(&game, w);
     propane_cycle(&game, w);
     game_close(&game);
 }

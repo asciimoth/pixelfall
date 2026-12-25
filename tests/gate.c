@@ -89,7 +89,7 @@ int main(void) {
            trace[peak].water, peak, trace[TICKS].embers, TICKS);
     assert(trace[1].exposed == -1 && trace[2].exposed == 260 && !trace[1].water);
     assert(release == 11 && trace[release].released == 275);
-    assert(peak == 161 && trace[peak].water == 5782 && trace[TICKS].embers == 168);
+    assert(peak == 161 && trace[peak].water == 5782 && trace[TICKS].embers == 169);
     rewind(file);
     assert(demo_replay(peer, file));
     demo_damage(&peer->world);

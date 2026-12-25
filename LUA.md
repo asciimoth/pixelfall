@@ -824,8 +824,9 @@ placement numbers are independent.
 
 Each entry requires `name` and `type`. Choose `"solid"` for fixed terrain,
 `"powder"` for falling grains, `"liquid"` for flowing pools or `"gas"` for
-rising particles. A `"source"` emits flames above itself. An `"explosive"`
-detonates during the next active blast pass. Both require a catalog `flame`.
+rising particles that can also drift sideways. A `"source"` emits flames above
+itself. An `"explosive"` detonates during the next active blast pass. Both
+require a catalog `flame`.
 
 - `color` and `surface` are integer RGB values from 0 to 0xffffff. Color
   defaults to white. Surface defaults to a lighter tint below a different

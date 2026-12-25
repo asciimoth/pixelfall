@@ -218,7 +218,7 @@ int main(void) {
     }
     printf("travel %016" PRIx64 " ejected %" PRIu64 " landed %" PRIu64 " crossings %" PRIu64 "\n",
            a->world.digest, ejected, landed, crossings);
-    assert(crossed && ejected == 65 && landed == ejected && crossings == 8095);
+    assert(crossed && ejected == 58 && landed == ejected && crossings == 8095);
     free(crop);
     free(link);
     close_route(a);

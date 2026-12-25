@@ -52,11 +52,11 @@ for _, sample in ipairs(samples) do materials[#materials+1] = sample end
 materials[#materials+1] = {name="burning_powder", type="powder", color=0xe87527,
                           hot=true, lifetime=120, expire="fire", tags={"scorching"}}
 
--- A quenched flame makes a short puff. Boiling water makes steam that rains back down.
+-- A quenched flame makes a short puff. Steam condenses against ice.
 materials[#materials+1] = {name="mist", type="gas", color=0xc6e7fa, alpha=110,
                           lifetime=30, expire="air", cool="water"}
 materials[#materials+1] = {name="steam", type="gas", color=0xd1f6ff, alpha=140,
-                          lifetime=120, expire="water", cool="water"}
+                          cool="water"}
 materials[#materials+1] = {name="carbon_dioxide", type="gas", color=0xb9efcb, alpha=100,
                           lifetime=90, expire="air"}
 
@@ -71,6 +71,7 @@ world.define_materials {
     {source="liquid_glass", target="#wet", self="shards", other="steam"},
     {source="burning_powder", target="#wet", self="coal", other="steam"},
     {source="salt", target="#frozen", self="air", other="brine"},
+    {source="steam", target="ice", self="water"},
     {source="propane", target="ice", self="liquid_propane"},
 
     -- A lime kiln, mortar and the return trip from lime to limestone.

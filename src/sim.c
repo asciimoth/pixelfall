@@ -21,7 +21,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 89;
+    uint64_t hash = 90;
     const unsigned config[] = {
         ROOM_W,           ROOM_H,    TILE,          HZ,           PLAYERS, CUT_RADIUS,
         MATERIAL_LIMIT,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL, PLAYER_W,
@@ -805,10 +805,15 @@ static inline bool fall_displaces(const World *w, uint8_t c, uint8_t dest) {
     return displaces(w, c, dest);
 }
 
-static void move(World *w, int x, int y, uint8_t c, int side, bool diagonal) {
+enum MoveFirst { VERTICAL, DIAGONAL, SIDEWAYS };
+
+static void move(World *w, int x, int y, uint8_t c, int side, enum MoveFirst first) {
     bool rising = w->mat->cells[c].kind == GAS;
+    bool diagonal = first == DIAGONAL;
     int offsets[] = {diagonal ? side : 0, diagonal ? 0 : side, -side, side, -side};
-    for (int i = 0; i < (rising ? 5 : 3); ++i) {
+    int start = first == SIDEWAYS ? 3 : 0;
+    for (int attempt = 0; attempt < (rising ? 5 : 3); ++attempt) {
+        int i = (start + attempt) % 5;
         int a = x + offsets[i], b = y + (i >= 3 ? 0 : rising ? -1 : 1);
         uint8_t dest = sim_at_for(w, a, b, c);
         if (dest != AIR && (rising || !fall_displaces(w, c, dest)))
@@ -1132,7 +1137,7 @@ static void react(World *w, int x, int y, uint8_t c) {
         return;
     uint64_t sample = seed_event(w->seeds.rise, w->tick, source);
     if (sample % FIRE_RISE_ODDS == 0)
-        move(w, x, y, c, sample >> 63 ? 1 : -1, (sample >> 62) & 1);
+        move(w, x, y, c, sample >> 63 ? 1 : -1, (sample >> 62) & 1 ? DIAGONAL : VERTICAL);
 }
 
 enum Pass { FALL, SPREAD, PRESSURE, RISE, HEAT };
@@ -1209,10 +1214,13 @@ static inline void scan_cell(World *w, int x, int y, uint8_t c, enum Pass pass, 
     int p = y * ROOM_W + x;
     if (w->visited[p])
         return;
-    if ((pass == FALL && (material_powder(w->mat, c) || material_liquid(w->mat, c))) ||
-        (pass == RISE && w->mat->cells[c].kind == GAS && !material_flame(w->mat, c)))
-        move(w, x, y, c, side, false);
-    else if (pass == SPREAD && material_liquid(w->mat, c)) {
+    if (pass == FALL && (material_powder(w->mat, c) || material_liquid(w->mat, c)))
+        move(w, x, y, c, side, VERTICAL);
+    else if (pass == RISE && w->mat->cells[c].kind == GAS && !material_flame(w->mat, c)) {
+        // Sample each cell independently so neighboring gas can drift in opposite directions.
+        uint64_t sample = seed_event(w->seeds.rise, w->tick, sim_cell_key(w, x, y));
+        move(w, x, y, c, sample >> 63 ? 1 : -1, (sample & 3) == 0 ? SIDEWAYS : VERTICAL);
+    } else if (pass == SPREAD && material_liquid(w->mat, c)) {
         flow(w, x, y, -direction, c);
         flow(w, x, y, direction, c);
     } else if (pass == PRESSURE && material_liquid(w->mat, c) &&

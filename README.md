@@ -474,8 +474,9 @@ run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
 
 Look just above and to the left of the starting tank for a lava boiler. The
 steel pipe warms a one-pixel steel floor across the tank. The heat melts the ice
-above the pipe and boils the water. Steam rises and rains back into the tank.
-Drain the water to see the pipe overheat and melt.
+above the pipe and boils the water. Steam rises, condenses against the ice
+ceiling and drips back into the tank. Drain the water to see the pipe overheat
+and melt.
 
 Above and to the right of the starting tank, a V-shaped stone hopper holds coal.
 Aim **HEAT** at the wooden tip to open it and watch the burning coal fall onto
@@ -524,8 +525,8 @@ with the wheel to work inside a chamber.
 
 - Pour water onto lava to build a rock crust. Each contact turns one cell of
   lava into rock and one cell of water into steam. Brine, blood, ice and snow
-  also work. Steam rises and rains back down after 1.5 to 2 seconds of active
-  simulation. Use **COOL** to condense it sooner.
+  also work. Steam condenses into water on contact with ice or when you apply
+  **COOL**.
 - Try water on molten glass to shatter it, or on burning coal to recover coal.
   Both release steam. Water puts out flames in a brief puff of mist. Use
   **COOL** to catch the mist as water before it disperses. A flame that burns

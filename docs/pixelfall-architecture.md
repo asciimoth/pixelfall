@@ -139,7 +139,9 @@ landings and spill searches separately.
   ticks. Denser grains and liquids sink through lighter liquids. Falling grains
   also swap with the catalog flame, preserving its timer. Marking both ends
   of a swap prevents a second move in the same pass. Gas rises in a top-down
-  pass. The reaction sweep checks quenching, pair rules, heating and expiry.
+  pass. Each non-flame gas cell samples the seed, tick and world position to
+  pick a side and has a one-in-four chance to try drifting sideways before
+  rising. The reaction sweep checks quenching, pair rules, heating and expiry.
   An ignition that turns a powder into a different powder samples the seed,
   tick and world cell to choose an optional one-cell sideways shift into air.
   The sweep reserves the resulting cell to prevent chain propagation in scan
@@ -214,7 +216,8 @@ one another on every tick.
 
 The [boiler](../demos/default/map/room.lua) has a 58-cell steel floor.
 A 10-cell-wide pipe extends six cells below it to the lava. A layer of ice
-protects the cold edges from rust. Removing one heat unit per water contact
+protects the cold edges from rust. An ice ceiling condenses rising steam and
+returns water to the reservoir. Removing one heat unit per water contact
 every tick let part of the floor rust in one of 96 isolated runs. At one
 unit every four ticks the floor survived all 18,000 ticks for seeds 0–95.
 With seed 57017 the first steam appeared at tick 203 and heat peaked at 225
@@ -631,7 +634,7 @@ In the [gate test](../tests/gate.c) with seed 57017, all five characters stand
 on a wooden gate. Two players cut opposite ends at tick 2. The first water
 crosses below the gate at (275, 516) on tick 11. The fall area peaks at 5,782
 water cells on tick 161. At tick 250 all five remain grounded and unharmed, with
-168 hearth embers left.
+169 hearth embers left.
 
 ### Beam trace
 
@@ -672,7 +675,7 @@ scanned resident copy. At tick 85 the players split into groups of two and
 three. At tick 169 five disjoint guarded footprints cover 700 tiles. A burning
 room freezes at 541, wakes remotely at 651 and receives its player at 701. At
 785 the groups approach a shared beam and water crosses a tile corner on the
-next tick. By tick 1,092 the combined footprint covers 150 tiles. All 65 ejected
+next tick. By tick 1,092 the combined footprint covers 150 tiles. All 58 ejected
 units have landed. `make test-regions` adds four loopback clients and a 100 ms
 delay on the first cold load.
 

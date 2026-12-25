@@ -142,6 +142,8 @@ static void seam(World *w) {
     sim_write(w, edge - 1, 31, ROCK);
     sim_write(w, edge, 31, ROCK);
     sim_write(w, edge - 1, 30, WATER);
+    sim_write(w, edge - 1, 20, ROCK);
+    sim_write(w, edge + 1, 20, ROCK);
     sim_put(w, edge, 20, (CellUnit){SMOKE, 0});
     Frame f = {.slots = {idle}};
     for (int i = 1; i <= 10; ++i) {
@@ -293,6 +295,8 @@ static void vertical_seam(World *w) {
     hover(&w->players[0], 100);
     int edge = 6 * TILE;
     sim_write(w, 100, edge - 1, GRAIN);
+    sim_write(w, 109, edge, ROCK);
+    sim_write(w, 111, edge, ROCK);
     sim_put(w, 110, edge, (CellUnit){SMOKE, 0});
     Frame f = {.slots = {idle}};
     for (int i = 1; i <= 10; ++i) {
