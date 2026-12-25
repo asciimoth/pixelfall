@@ -30,7 +30,7 @@ local samples = {
   {name="liquid_glass", type="liquid", color=0xffae54, density=170, random=false,
    lifetime=75, expire="glass", cool="glass", melt="liquid_glass"},
   {name="liquid_propane", type="liquid", color=0x98afff, density=58, random=false,
-   lifetime=60, expire="propane", burn="fire", melt="propane"},
+   lifetime=240, expire="propane", burn="fire", melt="propane"},
   {name="propane", type="gas", color=0xb1a3ef, alpha=100, burn="fire", cool="liquid_propane"},
 }
 

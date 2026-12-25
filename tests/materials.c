@@ -238,8 +238,6 @@ static void examples(World *w) {
             assert(material_flame(w->mat, sim_at(w, 90, 30)));
             assert(material_flame(w->mat, sim_at(w, 91, 30)));
         }
-        if (tick == 60)
-            assert(sim_at(w, 80, 30) == gas && sim_at(w, 81, 30) == gas);
     }
     assert(sim_at(w, 20, 30) != steel && sim_at(w, 30, 30) != id(&game, "wood"));
     assert(sim_at(w, 70, 30) == glass && sim_at(w, 71, 30) == glass);
@@ -250,6 +248,12 @@ static void examples(World *w) {
         fresh += sim_at(w, 400 + i * 4, 30) == id(&game, "rust");
     }
     assert(salted > fresh && fresh > 0);
+    for (int tick = 91; tick <= 240; ++tick) {
+        Frame f = {.tick = tick};
+        assert(sim_step(w, &f, false));
+        uint8_t phase = tick < 240 ? fuel : gas;
+        assert(sim_at(w, 80, 30) == phase && sim_at(w, 81, 30) == phase);
+    }
     sim_close(w);
     game_close(&game);
 }

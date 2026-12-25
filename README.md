@@ -484,8 +484,9 @@ with the wheel to work inside a chamber.
   exposed to brine. The salty side rusts faster. Acid eats through steel, wood,
   beams, boxes, boats and barrels.
 - The upper row starts with brine, glass, shards, molten glass, liquid propane
-  and propane gas. The molten glass hardens and the propane evaporates within
-  two seconds. Use **COOL** to condense the gas again. Both phases ignite.
+  and propane gas. The molten glass hardens in just over a second, and the
+  liquid propane evaporates after four seconds of active simulation. Use
+  **COOL** to condense the gas again. Both phases ignite.
 - Cut glass with **Space** or shoot it to make shards. Touch glass, shards or
   sand with lava, or paint over them with **HEAT**. **COOL** hardens the molten
   glass immediately and turns lava into rock.
