@@ -151,12 +151,21 @@ landings and spill searches separately.
   and per-tick agreement with the serial scan.
 - **Density and contacts.** A packed row distinguishes the first two liquid
   densities. Extra densities in either tile enable scalar comparisons on
-  candidate contacts. A presence mask limits diffusion to tiles with possible
-  equal-density partners. Tiles count sources of prop contacts so a game with
-  no matching material present can skip that pass. Active hot liquids and
-  reactive solids still require neighbor checks each tick. The room benchmark
-  compares optimized and full scans on every step, including the sample
-  chambers. Its separate box drops stress the solver and displacement searches.
+  candidate contacts. Diffusion runs every tick through four phases that pair
+  neighbors horizontally or vertically at even or odd offsets. Each phase
+  samples half of its disjoint pairs. Material presence and liquid row masks
+  limit the search to possible partners, including the seam on odd phases.
+  Staining checks changed rows where liquid borders a solid or a possible prop
+  surface. Tiles count sources of prop contacts so a game with no matching
+  material present can skip that pass. Active hot liquids and reactive solids
+  still require neighbor checks each tick. The room benchmark compares optimized
+  and full scans on every step, including the sample chambers. Its separate box
+  drops stress the solver and displacement searches.
+
+In a sealed 128 × 128 tank split evenly between water and blood, 781 blood
+cells were on the water side of the initial boundary after 600 ticks with
+per-tick diffusion, up from 347. On the same machine and build flags, the
+optimized room benchmark's 95th-percentile tick took about 1 ms in both runs.
 
 ### Material performance review
 

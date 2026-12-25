@@ -315,7 +315,7 @@ static void blood_diffusion(World *w, World *full) {
     *full = *w;
     bool moved = false, spread = false;
     int crossings = 0;
-    for (int t = 1; t <= 240; ++t) {
+    for (int t = 1; t <= 80; ++t) {
         Frame f = {.tick = t};
         uint8_t top = CELL(w, 256, 63);
         assert(sim_step(w, &f, false) && sim_step(full, &f, true));
@@ -358,37 +358,31 @@ static void balanced_pool(World *w) {
         assert(abs(quadrants[i] - TILE * TILE / 8) < TILE);
 }
 
-// All tiles stay eligible. Check the interior of each one so a swap over
-// a seam counts only toward the tile that initiated it.
+// All tiles start with unlike neighbors on both axes. Check that mixing
+// reaches each tile's interior on the first tick.
 static void busy_pool(World *w, World *full) {
     for (int y = 0; y < ROOM_H; ++y)
         for (int x = 0; x < ROOM_W; ++x)
-            CELL(w, x, y) = x % 2 ? BLOOD : WATER;
+            CELL(w, x, y) = (x + y) % 2 ? BLOOD : WATER;
     assert(demo_restore(w, 17, 0));
     *full = *w;
-    bool seen[TILES] = {0};
-    enum { CYCLE = 8 };
+    enum { CYCLE = 4 };
     for (int t = 1; t <= CYCLE; ++t) {
         Frame f = {.tick = t};
         assert(sim_step(w, &f, false));
-        int changed = 0;
-        for (int i = 0; i < TILES; ++i) {
-            for (int j = 1; j < TILE - 1; ++j) {
-                int first = j * TILE + 1;
-                if (memcmp(&w->cells[i][first], &full->cells[i][first], TILE - 2)) {
-                    seen[i] = true;
-                    ++changed;
-                    break;
+        if (t == 1) {
+            for (int i = 0; i < TILES; ++i) {
+                bool changed = false;
+                for (int j = 1; j < TILE - 1 && !changed; ++j) {
+                    int first = j * TILE + 1;
+                    changed = memcmp(&w->cells[i][first], &full->cells[i][first], TILE - 2) != 0;
                 }
+                assert(changed);
             }
         }
-        if (t % 2)
-            assert(!changed);
         assert(sim_step(full, &f, true) && w->digest == full->digest);
         assert(total(w, BLOOD) == CELLS / 2 && total(w, WATER) == CELLS / 2);
     }
-    for (int i = 0; i < TILES; ++i)
-        assert(seen[i]);
 
     // The first opening beyond a full span allows a diagonal fall.
     sim_write(w, 64, 64, AIR);

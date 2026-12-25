@@ -12,20 +12,19 @@ enum {
     PRESSURE_RATE = 12,
     BLAST_RADIUS = 4,
     FIRE_RISE_ODDS = 6,
-    FIRE_LINGER_TICKS = 30,
-    MIX_INTERVAL = 2
+    FIRE_LINGER_TICKS = 30
 };
 
 static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 83;
-    const unsigned config[] = {ROOM_W,        ROOM_H,       TILE,           HZ,
-                               PLAYERS,       CUT_RADIUS,   MATERIAL_LIMIT, FLOW_RATE,
-                               PRESSURE_RATE, BLAST_RADIUS, SUBCELL,        PLAYER_W,
-                               PLAYER_H,      MIX_INTERVAL, VIEW_W,         VIEW_H,
-                               GUARD,         GRACE,        FIRE_RISE_ODDS, FIRE_LINGER_TICKS};
+    uint64_t hash = 84;
+    const unsigned config[] = {
+        ROOM_W,           ROOM_H,    TILE,          HZ,           PLAYERS, CUT_RADIUS,
+        MATERIAL_LIMIT,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL, PLAYER_W,
+        PLAYER_H,         VIEW_W,    VIEW_H,        GUARD,        GRACE,   FIRE_RISE_ODDS,
+        FIRE_LINGER_TICKS};
     for (size_t i = 0; i < sizeof config / sizeof *config; ++i)
         hash = sim_mix(hash, config[i]);
     return hash;
@@ -1184,17 +1183,27 @@ static void sweep(World *w, enum Pass pass, bool full) {
 
 _Static_assert(TILE == 64, "one 64-bit mask per tile row");
 
-// Pop the lowest tile ID. The caller tracks the remaining count.
-static int pop_tile(TileSet *set) {
-    for (int i = 0; i < TILE_WORDS; ++i)
-        if (set->words[i])
-            return i * 64 + work_pop(&set->words[i]);
-    return TILES;
+static WorkSet stain_targets(const World *w, int t, int row) {
+    // A prop tile can also expose a paintable surface. Keep the exact
+    // coverage and activity checks in sim_at and sim_stain.
+    return sim_marked(&w->prop_tiles, t) ? UINT64_MAX : w->rows.solid[t][row];
 }
 
 static void stain_row(World *w, int t, int row) {
     int y = t / COLS * TILE + row;
-    for (int col = 0; col < TILE; ++col) {
+    WorkSet solid = stain_targets(w, t, row);
+    WorkSet contacts = (solid << 1) | (solid >> 1);
+    if (t % COLS)
+        contacts |= stain_targets(w, t - 1, row) >> (TILE - 1);
+    if (t % COLS < COLS - 1)
+        contacts |= (stain_targets(w, t + 1, row) & 1) << (TILE - 1);
+    if (y > 0)
+        contacts |= stain_targets(w, row ? t : t - COLS, (row + TILE - 1) % TILE);
+    if (y + 1 < ROOM_H)
+        contacts |= stain_targets(w, row + 1 < TILE ? t : t + COLS, (row + 1) % TILE);
+    contacts &= w->rows.liquid[t][row];
+    while (contacts) {
+        int col = work_pop(&contacts);
         uint8_t c = w->cells[t][row * TILE + col];
         if (!w->mat->cells[c].stain)
             continue;
@@ -1220,75 +1229,89 @@ static void stain_contacts(World *w) {
     memset(w->stain_rows, 0, sizeof w->stain_rows);
 }
 
-static void diffuse_tile(World *w, int t, int phase, uint64_t random) {
-    bool vertical = phase >= 2;
-    int parity = phase % 2;
-    uint64_t first = w->endless ? sim_tile_key(w, t) : (uint64_t)t * TILE;
-    for (int line = 0; line < TILE; ++line) {
-        // Matching set bits in both halves select each pair with probability 1/4.
-        uint64_t bits = seed_word(random, first + line);
-        WorkSet pairs = bits & (bits >> 32);
-        while (pairs) {
-            int start = 2 * work_pop(&pairs) + parity;
-            int x = t % COLS * TILE + (vertical ? line : start);
-            int y = t / COLS * TILE + (vertical ? start : line);
-            uint8_t c = sim_at(w, x, y);
-            if (!material_liquid(w->mat, c))
-                continue;
-            int a = x + !vertical, b = y + vertical;
-            uint8_t dest = sim_at(w, a, b);
-            if (dest == c || !material_liquid(w->mat, dest) ||
-                w->mat->cells[dest].density != w->mat->cells[c].density)
-                continue;
-            exchange(w, x, y, c, a, b, dest);
-        }
-    }
-}
-
-// Only right and lower seams can be owned by this tile.
-static bool can_mix(const World *w, int t) {
+// Odd phases can also pair the tile's right or bottom edge with its neighbor.
+static bool can_mix(const World *w, int t, int seam) {
     MaterialSet near = w->tiles[t].present;
-    for (int i = 0; i < MATERIAL_WORDS; ++i) {
-        if (t % COLS < COLS - 1)
-            near.words[i] |= w->tiles[t + 1].present.words[i];
-        if (t < TILES - COLS)
-            near.words[i] |= w->tiles[t + COLS].present.words[i];
-    }
+    if (seam >= 0)
+        for (int i = 0; i < MATERIAL_WORDS; ++i)
+            near.words[i] |= w->tiles[seam].present.words[i];
     for (int i = 0; i < MATERIAL_WORDS; ++i) {
         uint64_t local = w->tiles[t].present.words[i];
         while (local) {
             const MaterialSet *partners = &w->mat->mixes[64 * i + work_pop(&local)];
             for (int j = 0; j < MATERIAL_WORDS; ++j)
-                if (partners->words[j] & near.words[j]) {
+                if (partners->words[j] & near.words[j])
                     return true;
-                }
         }
     }
     return false;
 }
 
-// Pair adjacent cells along one axis with even or odd starting positions.
-// The four phases cover each edge once per round. Disjoint pairs avoid
-// scan-order bias and prevent a unit from moving twice during a pass.
-static void diffuse_liquids(World *w) {
-    if (w->tick % MIX_INTERVAL)
-        return;
-    TileSet jobs = {0};
-    for (int t = 0; t < TILES; ++t) {
-        if (sim_marked(&w->blocked, t))
+static void diffuse_tile(World *w, int t, int seam, int phase, uint64_t random) {
+    bool vertical = phase >= 2;
+    int parity = phase % 2;
+    bool uniform = w->tiles[t].kinds == 1;
+    int first = vertical ? (uniform ? TILE - 1 : parity) : 0;
+    int end = vertical && seam < 0 ? TILE - 1 : TILE;
+    int left = t % COLS * TILE, top = t / COLS * TILE;
+    uint64_t sample = seed_word(random, sim_tile_key(w, t));
+    for (int row = first; row < end; row += 1 + vertical) {
+        int next_tile = vertical && row == TILE - 1 ? seam : t;
+        int next_row = (row + vertical) % TILE;
+        WorkSet neighbors = w->rows.liquid[next_tile][next_row];
+        if (!vertical) {
+            neighbors >>= 1;
+            if (seam >= 0)
+                neighbors |= (w->rows.liquid[seam][row] & 1) << (TILE - 1);
+            neighbors &= UINT64_C(0x5555555555555555) << parity;
+            if (uniform)
+                neighbors &= UINT64_C(1) << (TILE - 1);
+        }
+        WorkSet pairs = w->rows.liquid[t][row] & neighbors;
+        if (!pairs)
             continue;
-        if (w->tiles[t].kinds && can_mix(w, t))
-            sim_mark(&jobs, t);
+        pairs &= seed_word(sample, row);
+        const uint8_t *source = &w->cells[t][row * TILE];
+        while (pairs) {
+            int col = work_pop(&pairs);
+            int next_col = (col + !vertical) % TILE;
+            int other = !vertical && col == TILE - 1 ? seam : next_tile;
+            uint8_t a = source[col], b = w->cells[other][next_row * TILE + next_col];
+            if (a == b || w->mat->cells[a].density != w->mat->cells[b].density)
+                continue;
+            int x = left + col, y = top + row;
+            int u = x + !vertical, v = y + vertical;
+            if ((sim_marked(&w->prop_tiles, t) && sim_at(w, x, y) != a) ||
+                (sim_marked(&w->prop_tiles, other) && sim_at(w, u, v) != b))
+                continue;
+            exchange(w, x, y, a, u, v, b);
+        }
     }
-    unsigned count = sim_count(&jobs);
-    if (!count)
-        return;
-    uint64_t pass = w->tick / MIX_INTERVAL - 1;
-    uint64_t round = pass / 4;
-    int phase = (pass ^ seed_word(w->seeds.diffusion, round)) & 3;
+}
+
+// Pair adjacent cells along one axis with even or odd starting positions.
+// The four tick phases cover each edge once per round. Disjoint pairs avoid
+// scan-order bias and prevent a unit from moving twice during diffusion.
+static void diffuse_liquids(World *w) {
+    uint64_t pass = w->tick - 1;
+    int phase = (pass ^ seed_word(w->seeds.diffusion, pass / 4)) & 3;
     uint64_t random = seed_word(w->seeds.pairs, w->tick);
-    for (unsigned i = count; i; --i)
-        diffuse_tile(w, pop_tile(&jobs), phase, random);
+    for (int t = 0; t < TILES; ++t) {
+        if (!w->tiles[t].kinds || sim_marked(&w->blocked, t) || w->activity.wait[t])
+            continue;
+        int seam = -1;
+        if (phase == 1 && t % COLS < COLS - 1)
+            seam = t + 1;
+        if (phase == 3 && t < TILES - COLS)
+            seam = t + COLS;
+        if (seam >= 0 &&
+            (!w->tiles[seam].kinds || sim_marked(&w->blocked, seam) || w->activity.wait[seam]))
+            seam = -1;
+        if (seam < 0 && w->tiles[t].kinds == 1)
+            continue;
+        if (can_mix(w, t, seam))
+            diffuse_tile(w, t, seam, phase, random);
+    }
 }
 
 static int view_left(int center) {
