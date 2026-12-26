@@ -1,6 +1,7 @@
 -- Both roles compile the same ordered definitions. Only the host simulates them.
 local materials = {
-  {name="rock", type="solid", hardness=2, color=0x495573, pattern="brick", surface=0x98a4b8},
+  {name="rock", type="solid", hardness=2, crack=2, color=0x495573,
+   pattern="brick", surface=0x98a4b8},
   {name="wood", type="solid", hardness=1, color=0xbb663e, pattern="plank", surface=0xffca80,
    float=true, burn="fire", one_in=24, tags={"corrodible"}},
   {name="sand", type="powder", color=0xffbb4d, melt="liquid_glass", heat_cost=144},
@@ -36,7 +37,8 @@ local samples = {
   {name="liquid_propane", type="liquid", color=0x98afff, density=58, random=false,
    lifetime=240, expire="propane", burn="fire", melt="propane"},
   {name="propane", type="gas", color=0xb1a3ef, alpha=100, burn="fire", cool="liquid_propane"},
-  {name="ice", type="solid", color=0x65c5ff, surface=0xe0faff, alpha=190,
+  {name="ice", type="solid", crack=8, shard_material="snow", float=true,
+   color=0x65c5ff, surface=0xe0faff, alpha=95,
    hit="snow", melt="water", heat_cost=16, tags={"frozen"}},
   {name="snow", type="powder", color=0xe8f5ff, density=90, melt="water", heat_cost=16, cool="ice", tags={"frozen"}},
   {name="limestone", type="solid", color=0xc8b581, melt="quicklime", tags={"carbonate"}},

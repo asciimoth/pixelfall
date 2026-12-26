@@ -1,6 +1,7 @@
 game.name = "Material lab"
 local define = world.define_materials
-local wall = {name="slate", type="solid", color=0x415363, alpha=92, hit="dust", melt="melt"}
+local wall = {name="slate", type="solid", color=0x415363, alpha=92, hit="dust", melt="melt",
+              crack=2, shard_material="dust", shard_min_pixels=6}
 local bad = {
     {materials={wall}},
     {materials={{name="air", type="solid"}}},
@@ -17,6 +18,17 @@ local bad = {
     {materials={{name="x", type="solid", hardness=256}}},
     {materials={{name="x", type="solid", hardness=1.5}}},
     {materials={{name="x", type="solid", deform=1}}},
+    {materials={{name="x", type="solid", crack=1}}},
+    {materials={{name="x", type="solid", crack=17}}},
+    {materials={{name="x", type="solid", crack=2.5}}},
+    {materials={{name="x", type="solid", crack=2, deform=true}}},
+    {materials={{name="x", type="powder", crack=2}}},
+    {materials={{name="x", type="solid", crack=2, shard_material="air"}}},
+    {materials={{name="x", type="solid", crack=2, shard_material="x"}}},
+    {materials={{name="x", type="solid", shard_material="dust"}, {name="dust", type="powder"}}},
+    {materials={{name="x", type="solid", crack=2, shard_min_pixels=10}}},
+    {materials={{name="x", type="solid", crack=2, shard_material="dust", shard_min_pixels=0},
+                {name="dust", type="powder"}}},
     {materials={{name="x", type="liquid", hardness=2}}},
     {materials={{name="x", type="powder", deform=true}}},
     {materials={{name="x", type="liquid", cool="y", conduct=true, lifetime=2, expire="air"},

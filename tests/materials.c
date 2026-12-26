@@ -36,6 +36,8 @@ static void solid_contacts(Game *game, World *w) {
     uint8_t wall = id(game, "slate");
     memset(w->cells[0], wall, TILE);
     assert(sim_resume_assets(w, 42, 0, (Activity){0}, game->textures));
+    assert(w->mat->props[wall].shard_material == id(game, "dust") &&
+           w->mat->props[wall].shard_min_pixels == 6);
     assert(w->tiles[0].prop_sources == TILE);
     // A scripted cut shatters slate. Spawning air simply clears it.
     sim_material(w, 1, 0, 0, AIR, true);

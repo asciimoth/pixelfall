@@ -1,6 +1,6 @@
 local assets = require("assets")
 local floor = math.floor
-local props = {beam = {}, box = {}, boat = {}, barrel = {}, fir = {}, stone = {},
+local props = {beam = {}, box = {}, boat = {}, barrel = {}, fir = {}, stone = {}, ice = {},
                background = {box = {}, barrel = {}}}
 
 -- Author the physical silhouette independently of the surface art.
@@ -45,6 +45,8 @@ end
 
 for size = 1, 16 do
   props.stone[size] = stone(size + 2)
+  local side = 2 * (size + 2)
+  props.ice[size] = asset.prop {width=side, height=side, material="ice"}
   props.beam[size] = asset.prop(plank(8 * size, size))
   local box = plank(size, size)
   props.box[size] = asset.prop(box)

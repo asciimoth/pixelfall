@@ -12,7 +12,9 @@ enum {
     MATERIAL_WORDS = MATERIAL_LIMIT / 64 + 1,
     TAG_LIMIT = 64,
     NAME_BYTES = 48,
-    CONTACT_LIMIT = 64
+    CONTACT_LIMIT = 64,
+    CRACK_LIMIT = 16,
+    SHARD_MIN_PIXELS = 4
 };
 _Static_assert(MATERIAL_LIMIT + 1 == PROP_STEP, "material IDs precede collision markers");
 _Static_assert(CONTACT_LIMIT <= 64, "one bit per contact rule");
@@ -59,6 +61,9 @@ typedef struct {
     // Prop hits use the solid shell even when a pixel is burning.
     struct {
         uint8_t hardness; // Minimum damage amount for a native carve.
+        uint8_t crack;    // Target fragment count. Zero disables cracking.
+        uint8_t shard_material;
+        uint16_t shard_min_pixels;
         bool deform;      // Move the pixel instead of deleting it.
         bool liquid_only; // A cold shell can only act on liquid neighbors.
     } props[256];

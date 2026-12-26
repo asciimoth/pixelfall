@@ -27,6 +27,10 @@ static inline bool particle_valid(const Materials *m, Drop d) {
 // Create one powder or liquid unit in bounds with signed 8-bit velocity per axis.
 // False leaves the queue unchanged.
 bool particle_spawn(World *w, Particles *p, Drop launch);
+// Convert one rigid pixel to a fresh particle at rest. False leaves the queue unchanged.
+bool particle_release(World *w, Particles *p, int x, int y, uint8_t material);
+// Deposit new particles from first onward wherever their launch cells are open.
+void particle_settle(World *w, Particles *p, int first);
 // Transfer one in-bounds powder or liquid cell into the ordered queue.
 // Supply an in-bounds launch position and signed 8-bit velocity in cells per tick.
 // False leaves the cell in place.

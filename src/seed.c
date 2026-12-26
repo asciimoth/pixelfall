@@ -45,6 +45,7 @@ GameSeeds seed_systems(uint64_t game) {
         .kick = seed_word(rigid, 4),
         .leak = seed_word(rigid, 5),
         .arrow = seed_word(rigid, 6),
+        .crack = seed_word(rigid, 7),
         .splash = seed_word(particles, 2),
         .scatter = seed_word(particles, 3),
         .splatter = seed_word(art, 2),

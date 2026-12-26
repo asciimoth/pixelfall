@@ -267,7 +267,7 @@ room_input "$joined" key Tab room 1100 650 click 1 room 900 600
 room_frame "$peer" "$joined" build/join-fir.png '
     p{490,820}.g > 0.8 && p{1100+dx,552+dy}.g > p{1100+dx,552+dy}.r &&
     p{1100+dx,640+dy}.r > 0.4 && p{1100+dx,640+dy}.g < 0.4 && p{1100+dx,640+dy}.b < 0.3'
-# Cycle through the last prop tools before opening the page of Heat, Cool and Mix.
+# Cycle through the last prop tools before opening the page of Ice Cube, Heat, Cool and Mix.
 xdotool key Tab
 wait_for_frame "$peer" "$joined" build/bomb-tool.png '
     p{560,820}.r > 0.95 && p{560,820}.g > 0.5 && p{560,820}.b < 0.4'
@@ -278,14 +278,17 @@ xdotool key Tab
 wait_for_frame "$peer" "$joined" build/trolley-tool.png '
     p{760,820}.g > 0.8 && p{760,820}.b > 0.95'
 xdotool key Tab
+wait_for_frame "$peer" "$joined" build/ice-cube-tool.png '
+    p{8,820}.r < 0.5 && p{8,820}.g > 0.7 && p{8,820}.b > 0.95'
+xdotool key Tab
 wait_for_frame "$peer" "$joined" build/heat-tool.png '
-    p{8,820}.r > 0.95 && p{8,820}.g > 0.5 && p{8,820}.b < 0.4'
+    p{156,820}.r > 0.95 && p{156,820}.g > 0.5 && p{156,820}.b < 0.4'
 xdotool key Tab
 wait_for_frame "$peer" "$joined" build/cool-tool.png '
-    p{90,820}.b > 0.95 && p{90,820}.r < 0.5'
+    p{238,820}.b > 0.95 && p{238,820}.r < 0.5'
 xdotool key Tab
 wait_for_frame "$peer" "$joined" build/mix-tool.png '
-    p{186,820}.b > 0.95 && p{186,820}.r > 0.75 && p{186,820}.g > 0.55'
+    p{334,820}.b > 0.95 && p{334,820}.r > 0.75 && p{334,820}.g > 0.55'
 xdotool key 1 shift+Tab Tab
 wait_for_frame "$peer" "$joined" build/palette-keyboard.png "
     p{8,820}.r > 0.95 && p{290,820}.r > 0.09 && p{290,820}.r < 0.2"

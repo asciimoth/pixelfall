@@ -31,7 +31,7 @@ typedef struct {
     uint64_t game, map, regions, player, view;
     uint64_t scan, drag, ignition, rise, hearth, crater, diffusion, pairs, lifetime,
         ignition_scatter, conduction, mix;
-    uint64_t barrel, spin, blast, kick, leak, arrow;
+    uint64_t barrel, spin, blast, kick, leak, arrow, crack;
     uint64_t splash, scatter;
     uint64_t splatter;
 } GameSeeds;

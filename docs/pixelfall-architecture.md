@@ -81,7 +81,7 @@ reports fracture and explosion events to Lua. The
 one of 1,024 buckets per tick. Gameplay must avoid wall time, viewport state and
 unordered table iteration.
 
-The native carve handler looks up hardness and deformation by shell material.
+The shell material sets hardness and the native response to damage.
 This keeps per-pixel blast processing in C and lets fragments use the same
 rules after a checkpoint. A dent searches a 9 × 9 neighborhood for a connected
 destination. Checking the ring around the source avoids a flood fill per hit.
@@ -336,6 +336,25 @@ rooted, the largest fragment keeps it. The first pixel breaks ties. This
 principal fragment inherits the script instance and timer. Other fragments
 receive new IDs and inherit motion at their centers of mass. A grip follows its
 local pixel until that pixel disappears.
+
+A crack splits the connected region containing the hit. The game seed, tick,
+piece ID and local hit index determine a jagged line through that pixel.
+Two adjacent pixels at the hit seed floods on opposite sides. A second pass
+assigns pockets to their nearest connected side so holes and narrow bridges
+cannot create extra shards. Further branches divide the largest shard near
+its center. Repair treats the resulting boundaries as broken bonds. This
+preserves the shell mass even on thin props. Shifting free fragments outward
+by 0.45 cells keeps touching collider corners from locking together. Their
+separation velocity is proportional to the offset from the original center
+of mass.
+
+A shell with a shard material converts undersized fragments to loose matter.
+It can also chip pixels from one side of a seam where the grid has room and
+the pixel's remaining neighbors stay connected around it. Each converted
+pixel transfers one unit to the particle queue before replacing the mask.
+After restamping, new debris settles into open cells. Covered debris follows the
+usual particle landing rules. The repair pass leaves pixels in the shell if
+their launch cells are outside the active window or the queue lacks capacity.
 
 The solver rebuilds colliders from surviving pixels and refits dirty terrain
 before motion. It limits powder colliders to supported grains within reach of

@@ -224,8 +224,9 @@ After message delivery, the host runs three more steps before simulation.
 
 1. `world.on_prop(instance, event, fragments)` reports the previous tick's
    scripted prop events in simulation order. `event` is `"fractured"` or
-   `"exploded"`. `fragments` counts survivors. The principal fragment keeps the
-   decimal instance ID. See [Halves](demos/halves/init.lua).
+   `"exploded"`. `fragments` counts surviving rigid pieces. A prop that cracks
+   into debris may report zero or one surviving piece. The principal fragment
+   keeps the decimal instance ID. See [Halves](demos/halves/init.lua).
 1. Due [timers][tick timers] run in scheduling order for equal deadlines.
 1. `game.on_tick(tick)` receives the tick as an unsigned decimal string starting
    at `"1"`.
@@ -721,10 +722,12 @@ after restore.
 - Native prop handler `"carve"` requests the shell material's response for one
   occupied pixel after successful dispatch. The original `amount` must reach
   `hardness`. Weaker hits do not accumulate. A qualifying hit removes the pixel
-  or moves it if `deform=true`. A `resistant` prop ignores both effects. Edits
-  to the event table do not affect the native request. Requests in one chain
-  combine into one, even if a later handler returns `false`. A chain containing
-  only `"carve"` runs in C and reads back as `"carve"`.
+  by default. The [shell material](#defining-materials) can instead move the
+  pixel with `deform=true` or split the prop with `crack`. A `resistant` prop
+  ignores all three effects. Edits to the event table do not affect the native
+  request. Requests in one chain combine into one, even if a later handler
+  returns `false`. A chain containing only `"carve"` runs in C and reads back as
+  `"carve"`.
 
 ### Built-in sources
 
@@ -876,6 +879,22 @@ require a catalog `flame`.
   follow the bend. A packed shell stays unchanged. Containers can only move
   pixels into holes in their original shell. These settings leave terrain,
   direct edits and contact rules alone.
+- On solids, set `crack` to an integer from 2 to 16 to aim for that many
+  fragments on a qualifying hit. Omit it to disable cracking. Combining it with
+  `deform=true` raises an error. For example, the default demo uses
+  `hardness=2, crack=2` for rock and `crack=8` for ice. The first qualifying hit
+  before mask repair starts a seeded crack. For a blast, the approved pixel
+  nearest the explosion starts it. Further branches split the largest piece.
+  Terrain and direct cuts are unaffected.
+- `shard_material` optionally names a powder or liquid for cracked props. A
+  fragment smaller than `shard_min_pixels` converts one unit per shell pixel.
+  The minimum is an integer from 1 to 2048 and defaults to 4. Set it to 1 to
+  keep every fragment. The crack can also shed pixels along seams where space
+  allows. Debris settles in open cells and enters the particle queue when its
+  cell is occupied. Conversion keeps pieces intact if their debris cannot be
+  held locally. Without a shard material, cracking preserves the shell pixels
+  and a hit on a single-pixel prop removes it. Using `shard_material` without
+  `crack`, or `shard_min_pixels` without `shard_material`, raises an error.
 - `hit` names the grid product of a cut or impact, e.g. glass to shards. `melt`
   is the product of heat, with priority over ignition. `cool` selects the
   cooling brush product. Omit a transformation to disable it. An ordinary cut
@@ -1903,7 +1922,8 @@ table with these optional fields. Unknown fields raise a Lua error.
 - `spin` — Boolean, default false. Apply a seeded initial angular velocity.
   Incompatible with a bottom anchor.
 - `resistant` — Boolean controlling damage resistance. Defaults to true with a
-  fuse and false otherwise. It blocks carving, denting and direct cuts.
+  fuse and false otherwise. It blocks carving, denting, cracking and direct
+  cuts.
 - `damage_group` — Integer from 0 (default, ungrouped) to 255 for shared
   [damage rules](#damage-events). All fragments inherit the group.
 - `liquid` — Any declared liquid or `"random"` for a seeded choice from eligible

@@ -5,6 +5,7 @@
 
 #include <assert.h>
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -369,14 +370,16 @@ static void hardness(void) {
     hit.amount = 1.99;
     assert(rigid_damage(w, hit, false) && w->transfers.removed == 1);
     hit.amount = 2;
-    assert(rigid_damage(w, hit, false) && w->transfers.removed == 2);
+    assert(rigid_damage(w, hit, false) && w->transfers.removed == 1);
     step(w);
-    assert(piece(w, 0).pixels == 35 && piece(w, 1).pixels == stone.pixels - 1);
+    assert(piece(w, 0).pixels == 35 && rigid_stats(w).bodies == 3);
+    assert(piece(w, 1).pixels + piece(w, 2).pixels == stone.pixels);
+    assert(piece(w, 2).pixels >= stone.pixels / 4);
     close_world(w);
 }
 
-// Both drops register a hard impact. Only the faster one chips stone.
-static void stone_drop(int floor_y, bool chip) {
+// Both drops register a hard impact. Only the faster one splits stone.
+static void stone_drop(int floor_y, bool split) {
     World *w = empty();
     DemoHits hits;
     demo_track_damage(w, &hits);
@@ -387,7 +390,8 @@ static void stone_drop(int floor_y, bool chip) {
     while (!hits.prop_kinds[DAMAGE_IMPACT] && w->tick < 90)
         step(w);
     assert(hits.prop_kinds[DAMAGE_IMPACT] == 1);
-    assert(piece(w, 0).pixels == pixels - chip && w->transfers.removed == chip);
+    assert(rigid_stats(w).bodies == 1 + split && !w->transfers.removed);
+    assert(piece(w, 0).pixels + (split ? piece(w, 1).pixels : 0) == pixels);
     close_world(w);
 }
 
@@ -573,6 +577,148 @@ static uint8_t material(const World *w, const char *name) {
     return game_material_find(demo.lua, w->mat, name);
 }
 
+// Inspect the seam before the solver moves the fragments apart.
+static uint64_t ice_crack(uint64_t seed) {
+    World *w = calloc(1, sizeof *w);
+    assert(w && demo_restore(w, seed, 0));
+    demo_damage(w);
+    const PropDef *cube = prop_placement(w->textures, SPAWN_ICE(6));
+    assert(cube && cube->material == material(w, "ice"));
+    assert(w->mat->cells[cube->material].alpha == w->mat->cells[material(w, "glass")].alpha);
+    assert(rigid_spawn_prop(w, cube, 100, 100, 42));
+    assert(piece(w, 0).pixels == 256);
+    RigidEvents *events = calloc(1, sizeof *events);
+    assert(events);
+    rigid_bind_events(w, events);
+    sim_begin_edits(w);
+    DamageEvent hit = {.kind = DAMAGE_MANUAL,
+                       .slot = -1,
+                       .instance = 42,
+                       .name = "tap",
+                       .amount = 1,
+                       .x = 91,
+                       .y = 93};
+    assert(rigid_damage(w, hit, true));
+    assert(rigid_prepare(w, &(Frame){0}) && !piece(w, 0).revision);
+    hit.x = 92;
+    assert(rigid_paint(w, hit.x, hit.y, 'P'));
+    assert(rigid_damage(w, hit, true) && rigid_prepare(w, &(Frame){0}));
+    RigidStats stats = rigid_stats(w);
+    assert(stats.bodies == 8 && !w->transfers.removed && !w->transfers.added);
+    assert(events->count == 1 && events->items[0].instance == 42 &&
+           events->items[0].fragments == 8);
+    assert(piece(w, 0).instance == 42 && ink(w, hit.x, hit.y) == 'P');
+    int at = hit.y * ROOM_W + hit.x;
+    assert(!rigid_same_piece(w, at, at + 1) || !rigid_same_piece(w, at, at - ROOM_W) ||
+           !rigid_same_piece(w, at, at + ROOM_W));
+    unsigned total = 0;
+    for (int i = 0; i < stats.bodies; ++i) {
+        PieceInfo shard = piece(w, i);
+        assert(shard.material == cube->material && shard.pixels >= SHARD_MIN_PIXELS &&
+               shard.pixels < 80);
+        total += shard.pixels;
+    }
+    uint8_t snow = material(w, "snow");
+    unsigned snow_cells = 0;
+    bool filled_seam = false;
+    for (int y = 92; y < 108; ++y) {
+        for (int x = 92; x < 108; ++x) {
+            if (sim_unit(w, x, y).material != snow)
+                continue;
+            ++snow_cells;
+            assert(!rigid_at(w, x, y));
+            int pos = y * ROOM_W + x;
+            filled_seam |= (rigid_at(w, x - 1, y) && rigid_at(w, x + 1, y) &&
+                            !rigid_same_piece(w, pos - 1, pos + 1)) ||
+                           (rigid_at(w, x, y - 1) && rigid_at(w, x, y + 1) &&
+                            !rigid_same_piece(w, pos - ROOM_W, pos + ROOM_W));
+        }
+    }
+    assert(filled_seam && total + snow_cells + stats.airborne == 256);
+    assert(snow_cells + stats.airborne == w->transfers.converted);
+    free(events);
+    close_world(w);
+    return stats.coverage;
+}
+
+static void crack_blast(void) {
+    World *w = empty();
+    DemoHits hits;
+    demo_track_damage(w, &hits);
+    PropDef bomb = {.width = 1, .height = 1, .fuse = 1, .radius = 40};
+    assert(rigid_spawn(w, (Input){100, 100, SPAWN_STONE(6), 6, 1, 0}));
+    unsigned pixels = piece(w, 0).pixels;
+    assert(rigid_spawn_prop(w, &bomb, 100, 85, 0));
+    step(w);
+    assert(hits.prop_kinds[DAMAGE_BLAST] == pixels && w->transfers.removed == 1);
+    assert(rigid_stats(w).bodies == 2 && piece(w, 0).pixels + piece(w, 1).pixels == pixels);
+    World *peer = restore(w);
+    demo_damage(peer);
+    step(w);
+    step(peer);
+    assert(w->digest == peer->digest);
+    close_world(peer);
+    close_world(w);
+}
+
+static void tiny_crack(void) {
+    World *w = empty();
+    demo_damage(w);
+    PropDef ice = {.width = 1, .height = 2, .material = material(w, "ice")};
+    assert(rigid_spawn_prop(w, &ice, 60, 60, 1));
+    ice.height = 1;
+    assert(rigid_spawn_prop(w, &ice, 70, 60, 3));
+    ice.height = 2;
+    ice.resistant = true;
+    assert(rigid_spawn_prop(w, &ice, 80, 60, 2));
+    // A grid cell that needs displacement keeps its unit when the ice breaks.
+    sim_write(w, 70, 60, WATER);
+    sim_begin_edits(w);
+    DamageEvent hit = {
+        .kind = DAMAGE_MANUAL, .slot = -1, .instance = 2, .name = "tap", .amount = 1};
+    assert(rigid_damage(w, hit, false));
+    hit.instance = 1;
+    assert(rigid_damage(w, hit, false));
+    hit.instance = 3;
+    assert(rigid_damage(w, hit, false) && rigid_prepare(w, &(Frame){0}));
+    assert(rigid_stats(w).bodies == 1 && piece(w, 0).pixels == 2 && !piece(w, 0).revision);
+    assert(rigid_stats(w).airborne == 1 && w->transfers.converted == 3);
+    assert(!w->transfers.added && !w->transfers.removed);
+    assert(sim_at(w, 60, 59) == material(w, "snow") && sim_at(w, 60, 60) == material(w, "snow"));
+    assert(sim_at(w, 70, 60) == WATER);
+    step(w);
+    World *peer = restore(w);
+    demo_damage(peer);
+    step(w);
+    step(peer);
+    assert(w->digest == peer->digest);
+    close_world(peer);
+    close_world(w);
+}
+
+static void floating_ice(void) {
+    World *w = empty();
+    assert(rigid_spawn(w, (Input){80, 96, SPAWN_ICE(6), 6, 1, 0}));
+    unsigned pixels = piece(w, 0).pixels;
+    for (int x = 39; x <= 120; ++x) {
+        sim_write(w, x, 130, ROCK);
+        for (int y = 40; y < 130; ++y) {
+            if (x == 39 || x == 120)
+                sim_write(w, x, y, ROCK);
+            else if (y >= 70 && !rigid_at(w, x, y))
+                sim_write(w, x, y, WATER);
+        }
+    }
+    step(w);
+    assert(piece(w, 0).vy < 0);
+    for (int i = 0; i < 240; ++i)
+        step(w);
+    PieceInfo ice = piece(w, 0);
+    assert(ice.y < 70 && ice.y + 16 > 70 && fabsf(ice.vy) < 0.5f);
+    assert(ice.pixels == pixels && rigid_stats(w).bodies == 1);
+    close_world(w);
+}
+
 // Keep a single contact stable through movement and across tile seams.
 static void contact(World *w, int x, uint8_t shell, uint8_t neighbor) {
     for (int i = x - 1; i <= x + 2; ++i) {
@@ -666,6 +812,12 @@ int main(void) {
     environment();
     prop_heat();
     hardness();
+    uint64_t coverage = ice_crack(42);
+    uint64_t repeated = ice_crack(42), other = ice_crack(43);
+    assert(coverage == repeated && coverage != other);
+    crack_blast();
+    tiny_crack();
+    floating_ice();
     stone_drop(120, false);
     stone_drop(200, true);
     blocked_dents();

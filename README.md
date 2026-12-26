@@ -420,24 +420,24 @@ can also scatter a little sand from a nearby pile or splash the surface of water
 or oil.
 
 Aim with the pointer and press **G** to shoot an arrow or **Shift+G** to shoot a
-burning arrow. Arrows damage players and chip foreground wood and stone, then
-fall as background props. They stick to walls and sand until the pixel they hit
-moves or disappears. Shots have slight spread, curve downward with gravity and
-stick at their impact angle. Burning arrows trail sparks and ignite players and
-flammable targets, including background props they pass through. Players hit by
-a burning arrow take fire damage without bleeding. Arrows in flight disappear
-when they leave the active area.
+burning arrow. Arrows damage players, chip wood and crack stone and ice in the
+foreground. They then fall as background props. They stick to walls and sand
+until the pixel they hit moves or disappears. Shots have slight spread, curve
+downward with gravity and stick at their impact angle. Burning arrows trail
+sparks and ignite players and flammable targets, including background props they
+pass through. Players hit by a burning arrow take fire damage without bleeding.
+Arrows in flight disappear when they leave the active area.
 
 Press **F** to toggle free flight. Use **WASD** to fly and release the keys to
 hover, even underwater. Solids and powders still block movement.
 
-The default demo's [Lua damage rules](demos/default/damage.lua) enable hits,
-chip props and show the damage you've taken as **DMG**. A kick, a regular arrow
-hit, a hard landing or a hit from a fast foreground prop adds one point. You can
-fall from one and a half times your jump height without taking damage. Water
-cushions harder landings if you're at least three cells deep. Pressing a prop
-against a surface is safe. A fast throw or a kick can chip a prop where it hits
-and even split it apart.
+The default demo's [Lua damage rules](demos/default/damage.lua) control prop
+damage and show the damage you've taken as **DMG**. A kick, a regular arrow hit,
+a hard landing or a hit from a fast foreground prop adds one point. You can fall
+from one and a half times your jump height without taking damage. Water cushions
+harder landings if you're at least three cells deep. Pressing a prop against a
+surface is safe. A fast throw or a kick can chip a prop where it hits and even
+split it apart.
 
 When your damage exceeds 100, your character dies and your screen shows a
 three-second countdown. You watch another living player until you respawn. If
@@ -603,12 +603,16 @@ see what drips out. Widen the hole for a faster stream. If you split a barrel,
 the pieces share what's left and leak from their own cut edges. Erasing a whole
 piece removes its contents too.
 
-After **BOMB**, select **STONE** to place a round boulder. Scroll to change its
-size. Select **TROLLEY** for an open steel cart you can fill with sand. Its
-wheels are part of the same rigid body. Try kicking a boulder or shooting it
-with **G**. Drop a bomb into the trolley to bow the deck between the wheels and
-bend the uprights outward. A blast beside the cart can fold the nearest rail
-inward and send the cart spinning.
+Select **STONE** to place a round boulder or **ICE CUBE** for a translucent
+block that floats in water. Scroll over the room to change the size. Shoot a
+boulder with **G** to split it into two large pieces. Try the same shot on ice
+to see the crack branch into up to eight pieces. Chips and tiny fragments turn
+into snow. Even a kick with **Q** can shatter ice.
+
+Select **TROLLEY** for an open steel cart you can fill with sand. Its wheels are
+part of the same rigid body. Drop a bomb into the trolley to bow the deck
+between the wheels and bend the uprights outward. A blast beside the cart can
+fold the nearest rail inward and send the cart spinning.
 
 Try filling the trolley with brine. Its steel rusts faster than in fresh water,
 and the rust falls away as powder. Hold **HEAT** over a wheel to watch the steel
@@ -616,9 +620,10 @@ glow, spread heat and melt into liquid steel. **COOL** chills the steel and
 reveals the paint again. Boulders use the same rock as the walls and withstand
 heat and acid.
 
-Wood chips at strength 1, stone at 2. Steel dents at 3 without losing pixels.
-Kicks have strength 1, arrows 2 and blasts 4. Impacts reach strength 2 at 18 m/s
-and 3 at 24 m/s. You can still cut or erase all three materials directly.
+Wood chips and ice cracks at strength 1. Stone cracks at 2. Steel dents at 3
+without losing pixels. Kicks have strength 1, arrows 2 and blasts 4. Impacts
+reach strength 2 at 18 m/s and 3 at 24 m/s. You can still cut or erase any of
+these materials directly.
 
 These props share the physics of the starting beam in `--beam`. Wooden props
 float in water and sink through oil. Props rest on settled sand, even after a
@@ -652,9 +657,9 @@ little random spin and sinks in water, blood and oil. Throw it with the middle
 mouse button or kick it with **Q**. It flashes faster as its three-second fuse
 runs down. Kicks, impacts, fire, cuts and other bombs leave the shell intact.
 
-The blast clears terrain in a 28-cell radius, chips away wood and stone on both
-layers and bends steel props. It can ignite wood and oil along the rim. The
-shock wave launches players, loose props, exposed sand and liquids within 80
+The blast clears terrain in a 28-cell radius, chips wood, cracks stone and ice
+and bends steel props on both layers. It can ignite wood and oil along the rim.
+The shock wave launches players, loose props, exposed sand and liquids within 80
 cells. The closer you are, the harder it throws you. The flash and smoke are
 purely visual. Like other props, a bomb pauses when its area goes to sleep.
 

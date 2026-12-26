@@ -21,8 +21,10 @@ local tools = {
   {name="BOMB", source="bomb", color=0xff9155, first=144, count=1, background=true},
   {name="STONE", source="stone", color=0xc0cce0, first=145, count=16, background=true},
   {name="TROLLEY", source="trolley", color=0xacdeff, first=161, count=1, background=true},
+  {name="ICE CUBE", source="ice", color=0x65c5ff, first=162, count=16, background=true,
+   new_page=true},
 }
-tools[#tools+1] = {name="HEAT", new_page=true, op="heat", color=0xff924b}
+tools[#tools+1] = {name="HEAT", op="heat", color=0xff924b}
 tools[#tools+1] = {name="COOL", op="cool", color=0x73ecff}
 tools.mix = {name="MIX", op="mix", color=0xd4a2ff}
 tools[#tools+1] = tools.mix

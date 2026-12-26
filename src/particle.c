@@ -89,11 +89,29 @@ bool particle_spawn(World *w, Particles *p, Drop launch) {
     return true;
 }
 
+bool particle_release(World *w, Particles *p, int x, int y, uint8_t material) {
+    Drop drop = {
+        .x = x, .y = y, .material = material, .age = sim_initial_age(w, x, y, material, w->tick)};
+    if (!enqueue(w, p, drop))
+        return false;
+    ++w->transfers.converted;
+    return true;
+}
+
 static bool deposit(World *w, const Drop *d) {
     if (sim_at_for(w, d->x, d->y, d->material) != AIR)
         return false;
     sim_put(w, d->x, d->y, (CellUnit){d->material, d->age});
     return true;
+}
+
+void particle_settle(World *w, Particles *p, int first) {
+    int kept = first;
+    for (int i = first; i < p->count; ++i)
+        if (!deposit(w, &p->items[i]))
+            p->items[kept++] = p->items[i];
+    w->transfers.landed += p->count - kept;
+    p->count = kept;
 }
 
 static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};

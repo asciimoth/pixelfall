@@ -36,6 +36,7 @@ typedef struct Piece {
     // Half-open bounds of surviving pixels in the original local frame.
     int left, top, right, bottom;
     bool dirty, background;
+    uint16_t crack;        // First qualifying local pixel + 1 until the next mask repair.
     TileRect reach, sweep; // Tiles that wake this body and those needed once awake.
     int first, end;        // Range in touched[] at the pre-solve pose.
     int draft, torque;     // Support and moment at the last solve, for waking on changes.
@@ -1030,6 +1031,11 @@ static void cut_pixel(World *w, Piece *p, int local) {
         carve_pixel(w, p, local);
 }
 
+static bool cracks(const World *w, const Piece *p) {
+    return w->mat->props[p->material].crack &&
+           (p->pixels > 1 || w->mat->props[p->material].shard_material);
+}
+
 static b2Vec2 local_center(const Piece *p, int local);
 
 static Origin pixel_cell(const Piece *p, int local) {
@@ -1328,7 +1334,11 @@ static bool emit_hit(World *w, DamageEvent event, Piece *target, int local, uint
         event.amount >= w->mat->props[target->material].hardness) {
         if (blast)
             blast[local] = 1;
-        else if (w->mat->props[target->material].deform)
+        else if (cracks(w, target)) {
+            if (!target->crack)
+                target->crack = local + 1;
+            target->dirty = true;
+        } else if (w->mat->props[target->material].deform)
             dent(target, local);
         else
             carve_pixel(w, target, local);
@@ -1462,11 +1472,13 @@ static bool cut_disk(World *w, int64_t x, int64_t y, int radius, const Piece *bo
         if (x + radius < b.left || x - radius > b.right || y + radius < b.top ||
             y - radius > b.bottom)
             continue;
-        // Dispatch against the untouched shell, then bend only approved
-        // pixels. No displaced cell receives a second hit from this bomb.
+        // Dispatch against the untouched shell. A blast starts one crack
+        // at the nearest approved pixel, with row-major ties.
         uint8_t hit[PIXELS];
         bool deform = bomb && w->mat->props[p->material].deform && !p->resistant;
-        if (deform)
+        bool crack = bomb && cracks(w, p) && !p->resistant && !p->crack;
+        int64_t nearest = INT64_MAX;
+        if (deform || crack)
             memset(hit, 0, p->width * p->height * sizeof *hit);
         for (int row = p->top; row < p->bottom; ++row)
             for (int col = p->left; col < p->right; ++col) {
@@ -1489,8 +1501,13 @@ static bool cut_disk(World *w, int64_t x, int64_t y, int radius, const Piece *bo
                                      .source_instance = bomb->instance,
                                      .x = px,
                                      .y = py};
-                if (!emit_hit(w, event, p, j, deform ? hit : NULL))
+                if (!emit_hit(w, event, p, j, deform || crack ? hit : NULL))
                     return false;
+                if (crack && hit[j] && dx * dx + dy * dy < nearest) {
+                    nearest = dx * dx + dy * dy;
+                    p->crack = j + 1;
+                    p->dirty = true;
+                }
             }
         if (deform && !p->anchor && memchr(hit, 1, p->width * p->height)) {
             b2Pos center = {(x + 0.5f) / SCALE, (y + 0.5f) / SCALE};
@@ -2121,6 +2138,227 @@ static bool queue_event(World *w, uint64_t instance, bool exploded, unsigned fra
     return true;
 }
 
+// Flood only across intact bonds. Before repair, zero means untouched and
+// negative labels distinguish the two sides of each procedural crack.
+static int flood(const Piece *p, int start, int *label, int mark, int *queue) {
+    int match = label[start], area = p->width * p->height;
+    label[start] = mark;
+    queue[0] = start;
+    int tail = 1;
+    for (int head = 0; head < tail; ++head) {
+        int near[4];
+        neighbors(queue[head], p->width, near);
+        for (int j = 0; j < 4; ++j) {
+            int q = near[j];
+            if (q >= 0 && q < area && p->mask[q] && label[q] == match) {
+                label[q] = mark;
+                queue[tail++] = q;
+            }
+        }
+    }
+    return tail;
+}
+
+// The first crack runs through the hit toward the center. Branches cross
+// the largest remaining shard near its center and end at the earlier seams.
+static int branch(const Piece *p, int *label, int *queue, int part, int next, int count,
+                  uint64_t seed) {
+    int width = p->width, area = width * p->height;
+    int sum_x = 0, sum_y = 0;
+    for (int k = 0; k < area; ++k) {
+        if (label[k] == -part) {
+            sum_x += k % width;
+            sum_y += k / width;
+        }
+    }
+    int start = p->crack - 1;
+    if (next > 2) {
+        int nearest = INT_MAX;
+        for (int k = 0; k < area; ++k) {
+            if (label[k] != -part)
+                continue;
+            int u = k % width - sum_x / count, v = k / width - sum_y / count;
+            if (u * u + v * v < nearest) {
+                nearest = u * u + v * v;
+                start = k;
+            }
+        }
+    }
+    int x = start % width, y = start / width;
+    int dx = sum_x - count * x, dy = sum_y - count * y;
+    // Use a random direction for central hits. Otherwise tilt the line
+    // slightly so even repeated edge hits have different slopes.
+    if (next > 2 || b2MaxInt(abs(dx), abs(dy)) < count) {
+        dx = 2 * (int)(seed & 255) - 255;
+        dy = 2 * (int)((seed >> 8) & 255) - 255;
+    }
+    int scale = b2MaxInt(abs(dx), abs(dy));
+    int tilt = (int)(seed % 33) - 16;
+    int ax = 64 * dx / scale, ay = 64 * dy / scale;
+    dx = ax - tilt * ay / 64;
+    dy = ay + tilt * ax / 64;
+    // Keep the line heading inward at a corner of a stepped silhouette.
+    if (dx * ax < 0 || dy * ay < 0) {
+        dx = ax;
+        dy = ay;
+    }
+
+    // Break a bond right at the origin, choosing the neighbor farthest
+    // across the line. Even a one-cell-wide strip gets two distinct seeds.
+    int near[4], other = -1, cross = 0;
+    neighbors(start, width, near);
+    for (int j = 0; j < 4; ++j) {
+        int q = near[j];
+        if (q < 0 || q >= area || label[q] != -part)
+            continue;
+        int offset = dx * (q / width - y) - dy * (q % width - x);
+        if (other < 0 || abs(offset) > abs(cross)) {
+            other = q;
+            cross = offset;
+        }
+    }
+    // Positive labels are preferences. Grow connected sides from both
+    // seeds, then absorb unreachable pockets without creating loose specks.
+    for (int k = 0; k < area; ++k) {
+        if (label[k] != -part)
+            continue;
+        int u = k % width - x, v = k / width - y;
+        int along = abs(dx) > abs(dy) ? u : v;
+        int jitter = abs(along) < 2 ? 0 : (int)(seed_word(seed, along) % 129) - 64;
+        label[k] = (dx * v - dy * u + jitter) * cross > 0 ? next : part;
+    }
+    queue[0] = start;
+    queue[1] = other;
+    label[start] = -part;
+    label[other] = -next;
+    int tail = 2, added = 1;
+    for (int pass = 0; pass < 2 && tail < count; ++pass) {
+        for (int head = 0; head < tail; ++head) {
+            int side = label[queue[head]];
+            neighbors(queue[head], width, near);
+            for (int j = 0; j < 4; ++j) {
+                int q = near[j];
+                if (q < 0 || q >= area || label[q] <= 0 || (!pass && label[q] != -side))
+                    continue;
+                label[q] = side;
+                added += side == -next;
+                queue[tail++] = q;
+            }
+        }
+    }
+    return added;
+}
+
+static int crack(const World *w, const Piece *p, int *label, int *queue, int *sizes) {
+    int local = p->crack - 1;
+    if (!p->mask[local])
+        return 0;
+    uint64_t seed = seed_event(w->seeds.crack, w->tick, (uint64_t)p->id << 32 | (unsigned)local);
+    sizes[1] = flood(p, local, label, -1, queue);
+    int parts = b2MinInt(sizes[1], w->mat->props[p->material].crack);
+    for (int next = 2; next <= parts; ++next) {
+        int largest = 1;
+        for (int i = 2; i < next; ++i)
+            if (sizes[i] > sizes[largest])
+                largest = i;
+        sizes[next] = branch(p, label, queue, largest, next, sizes[largest], seed_word(seed, next));
+        sizes[largest] -= sizes[next];
+    }
+    return parts;
+}
+
+enum { CRACK_DEBRIS = INT_MAX };
+
+static int debris_site(const World *w, const Piece *p, int local) {
+    Origin at = pixel_cell(p, local);
+    if ((unsigned)at.x >= ROOM_W || (unsigned)at.y >= ROOM_H || sim_blocked(w, at.x, at.y) ||
+        w->activity.wait[sim_tile(at.x, at.y)])
+        return -1;
+    return at.y * ROOM_W + at.x;
+}
+
+// After removing the center, all its same-piece cardinal neighbors must
+// still reach each other around the eight-pixel ring.
+static bool seam_connected(const Piece *p, const int *label, int local) {
+    static const int dx[] = {-1, 0, 1, 1, 1, 0, -1, -1}, dy[] = {-1, -1, -1, 0, 1, 1, 1, 0};
+    int x = local % p->width, y = local / p->width, part = label[local];
+    unsigned ring = 0;
+    for (int i = 0; i < 8; ++i) {
+        int u = x + dx[i], v = y + dy[i];
+        if (u >= 0 && u < p->width && v >= 0 && v < p->height && label[v * p->width + u] == part)
+            ring |= 1u << i;
+    }
+    if (ring == 255)
+        return true;
+    int start = 0, runs = 0;
+    while (ring & (1u << start))
+        ++start;
+    bool connected = false;
+    for (int i = 1; i < 8; ++i) {
+        int k = (start + i) % 8;
+        if (!(ring & (1u << k)))
+            connected = false;
+        else if ((k & 1) && !connected) {
+            connected = true;
+            ++runs;
+        }
+    }
+    return runs == 1;
+}
+
+static int crack_debris(const World *w, const Piece *p, int index, int *label, int *sizes,
+                        int parts) {
+    const Particles *drops = &w->rigid->state.drops;
+    int available = DROPS - drops->count, count = 0, area = p->width * p->height;
+    if (drops->next > UINT64_MAX - (unsigned)available)
+        available = UINT64_MAX - drops->next;
+    int minimum = w->mat->props[p->material].shard_min_pixels;
+    for (int part = 1; part <= parts; ++part) {
+        if (sizes[part] >= minimum || sizes[part] > available)
+            continue;
+        int fits = 0;
+        for (int k = 0; k < area; ++k)
+            if (label[k] == -part && debris_site(w, p, k) >= 0 && !(p->anchor && k == ARROW_TIP))
+                ++fits;
+        if (fits != sizes[part])
+            continue;
+        for (int k = 0; k < area; ++k)
+            if (label[k] == -part)
+                label[k] = CRACK_DEBRIS;
+        available -= fits;
+        count += fits;
+    }
+    // Take pixels from one side of each seam. Leave thin bridges and the
+    // struck pixel in place, and make room only where the grid is open.
+    for (int k = 0; available && k < area; ++k) {
+        int part = -label[k];
+        if (part <= 0 || sizes[part] <= minimum || k == p->crack - 1 ||
+            (p->rooted && k / p->width == p->height - 1) || (p->anchor && k == ARROW_TIP))
+            continue;
+        int near[4];
+        bool edge = false;
+        neighbors(k, p->width, near);
+        for (int j = 0; j < 4; ++j) {
+            int q = near[j];
+            edge |= q >= 0 && q < area && label[q] < -part;
+        }
+        if (!edge)
+            continue;
+        int pos = debris_site(w, p, k);
+        if (pos < 0 || sim_unit(w, pos % ROOM_W, pos / ROOM_W).material ||
+            player_occupies(w->players, pos % ROOM_W, pos / ROOM_W))
+            continue;
+        int code = w->rigid->map[pos] - 1;
+        if ((code >= 0 && code / PIXELS != index) || !seam_connected(p, label, k))
+            continue;
+        label[k] = CRACK_DEBRIS;
+        --sizes[part];
+        --available;
+        ++count;
+    }
+    return count;
+}
+
 // Retain the local coordinate system across splits, including empty margins.
 static bool fracture(World *w, int index) {
     Rigid *r = w->rigid;
@@ -2128,23 +2366,18 @@ static bool fracture(World *w, int index) {
     int label[PIXELS] = {0}, queue[PIXELS];
     Piece *children[PIXELS + 1];
     int n = 0, keeper = 0, surviving = 0, area = p->width * p->height;
+    int debris = 0;
+    uint8_t shard_material = w->mat->props[p->material].shard_material;
+    if (p->crack) {
+        int sizes[CRACK_LIMIT + 1];
+        int parts = crack(w, p, label, queue, sizes);
+        if (parts && shard_material)
+            debris = crack_debris(w, p, index, label, sizes, parts);
+    }
     for (int start = 0; start < area; ++start) {
-        if (!p->mask[start] || label[start])
+        if (!p->mask[start] || label[start] > 0)
             continue;
-        label[start] = ++n;
-        queue[0] = start;
-        int tail = 1;
-        for (int head = 0; head < tail; ++head) {
-            int near[4];
-            neighbors(queue[head], p->width, near);
-            for (int j = 0; j < 4; ++j) {
-                int q = near[j];
-                if (q >= 0 && q < area && p->mask[q] && !label[q]) {
-                    label[q] = n;
-                    queue[tail++] = q;
-                }
-            }
-        }
+        int tail = flood(p, start, label, ++n, queue);
         surviving += tail;
         children[n] = fragment(p, queue, tail);
         if (!children[n])
@@ -2156,7 +2389,7 @@ static bool fracture(World *w, int index) {
     State *s = &r->state;
     if (n > 1 && !reserve_pieces(r, n - 1))
         goto fail;
-    if (n != 1 && !queue_event(w, p->instance, false, n))
+    if ((n != 1 || debris) && !queue_event(w, p->instance, false, n))
         goto fail;
     b2WorldTransform pose = b2Body_GetTransform(p->body);
     float omega = b2Body_GetAngularVelocity(p->body);
@@ -2182,7 +2415,19 @@ static bool fracture(World *w, int index) {
         // Sample v + omega cross offset at the new center of mass.
         if (!anchored(p)) {
             b2Pos center = b2Body_GetWorldCenter(child->body);
-            b2Body_SetLinearVelocity(child->body, b2Body_GetWorldPointVelocity(p->body, center));
+            b2Vec2 velocity = b2Body_GetWorldPointVelocity(p->body, center);
+            // Opposite fragments separate in proportion to their distance
+            // from the mass center.
+            if (p->crack && n > 1) {
+                b2Vec2 offset = b2Sub(center, b2Body_GetWorldCenter(p->body));
+                float rate = 6.f * SCALE / b2MaxInt(p->right - p->left, p->bottom - p->top);
+                velocity = b2MulAdd(velocity, rate, offset);
+                // Separate touching fixture corners before the first contact
+                // solve. Keep the shift below half a cell.
+                b2Vec2 gap = b2MulSV(0.45f / SCALE, b2Normalize(offset));
+                b2Body_SetTransform(child->body, b2OffsetPos(pose.p, gap), pose.q);
+            }
+            b2Body_SetLinearVelocity(child->body, velocity);
         }
         int slot = k == keeper ? index : s->count++;
         r->pieces[slot] = child;
@@ -2191,10 +2436,20 @@ static bool fracture(World *w, int index) {
         Grip *g = &s->grips[i];
         if (g->id == p->id) {
             int k = label[g->local];
-            if (k)
+            if (k && k != CRACK_DEBRIS)
                 g->id = children[k]->id;
             else
                 *g = (Grip){0};
+        }
+    }
+    if (debris) {
+        for (int k = 0; k < area; ++k) {
+            if (label[k] != CRACK_DEBRIS)
+                continue;
+            Origin at = pixel_cell(p, k);
+            bool released = particle_release(w, &s->drops, at.x, at.y, shard_material);
+            assert(released); // Crack planning reserves a slot for every converted pixel.
+            (void)released;
         }
     }
     b2DestroyBody(p->body);
@@ -2631,7 +2886,7 @@ static bool repair(World *w, enum RasterPass pass, bool cleanup) {
     Rigid *r = w->rigid;
     State *s = &r->state;
     uint64_t start = b2GetTicks();
-    int original = s->count;
+    int original = s->count, first_shard = s->drops.count;
     for (int i = 0; i < original; ++i)
         if (r->pieces[i]->dirty && !fracture(w, i))
             return false;
@@ -2643,6 +2898,7 @@ static bool repair(World *w, enum RasterPass pass, bool cleanup) {
     compact_pieces(r);
     r->stats.build_ms += b2GetMilliseconds(start);
     stamp(w, pass);
+    particle_settle(w, &s->drops, first_shard);
     return true;
 }
 

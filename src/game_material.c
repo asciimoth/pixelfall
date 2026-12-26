@@ -196,11 +196,37 @@ enum { MAP_COLOR_DISABLED = 0x1000001 };
 
 // Assign IDs in array order before resolving any product names.
 static void declare(lua_State *L, Materials *m, int i, int t) {
-    static const char *const fields[] = {
-        "name",    "type",    "color",     "alpha",     "density",      "tags",   "lifetime",
-        "expire",  "burn",    "one_in",    "hit",       "melt",         "cool",   "hot",
-        "quench",  "float",   "stain",     "edge",      "stain_one_in", "random", "surface",
-        "pattern", "conduct", "heat_cost", "map_color", "hardness",     "deform", NULL};
+    static const char *const fields[] = {"name",
+                                         "type",
+                                         "color",
+                                         "alpha",
+                                         "density",
+                                         "tags",
+                                         "lifetime",
+                                         "expire",
+                                         "burn",
+                                         "one_in",
+                                         "hit",
+                                         "melt",
+                                         "cool",
+                                         "hot",
+                                         "quench",
+                                         "float",
+                                         "stain",
+                                         "edge",
+                                         "stain_one_in",
+                                         "random",
+                                         "surface",
+                                         "pattern",
+                                         "conduct",
+                                         "heat_cost",
+                                         "map_color",
+                                         "hardness",
+                                         "deform",
+                                         "crack",
+                                         "shard_material",
+                                         "shard_min_pixels",
+                                         NULL};
     static const char *const kinds[] = {"solid",  "powder",    "liquid", "gas",
                                         "source", "explosive", NULL};
     game_validate_fields(L, t, fields);
@@ -235,8 +261,11 @@ static void declare(lua_State *L, Materials *m, int i, int t) {
                     .stain_odds = integer(L, t, "stain_one_in", 1, 1, 255)};
     m->props[i].hardness = integer(L, t, "hardness", kind == SOLID, 1, 255);
     m->props[i].deform = flag(L, t, "deform");
+    m->props[i].crack = integer(L, t, "crack", 0, 2, CRACK_LIMIT);
+    if (m->props[i].crack && m->props[i].deform)
+        luaL_error(L, "crack and deform are mutually exclusive");
     m->props[i].liquid_only = !a->hot;
-    if (kind != SOLID && (m->props[i].hardness || m->props[i].deform))
+    if (kind != SOLID && (m->props[i].hardness || m->props[i].deform || m->props[i].crack))
         luaL_error(L, "prop damage settings require a solid");
     lua_getfield(L, t, "map_color");
     if (lua_isboolean(L, -1)) {
@@ -332,7 +361,9 @@ static uint64_t fingerprint(const Materials *m) {
         const Material *a = &m->cells[i];
         h = hash_name(sim_mix(h, m->tags[i]), m->names[i]);
         h = sim_mix(h, m->contact_rules[i]);
-        h = sim_mix(h, m->props[i].hardness | m->props[i].deform << 8);
+        h = sim_mix(h, m->props[i].hardness | m->props[i].deform << 8 | m->props[i].crack << 9);
+        if (m->props[i].shard_material)
+            h = sim_mix(h, m->props[i].shard_material | m->props[i].shard_min_pixels << 8);
         const uint32_t fields[] = {a->kind,    a->lifetime,  a->density,
                                    a->burn,    a->ignition,  a->hit,
                                    a->melt,    a->cool,      a->expire,
@@ -416,6 +447,15 @@ static int define(lua_State *L) {
         a->melt = reference(L, m, t, "melt", 0);
         a->cool = reference(L, m, t, "cool", 0);
         a->expire = reference(L, m, t, "expire", BARRIER);
+        uint8_t shard = reference(L, m, t, "shard_material", BARRIER);
+        int minimum = integer(L, t, "shard_min_pixels", 0, 1, PROP_MAX_PIXELS);
+        if (shard != BARRIER) {
+            if (!m->props[i].crack || (!material_powder(m, shard) && !material_liquid(m, shard)))
+                luaL_error(L, "shard_material requires crack and must name a powder or liquid");
+            m->props[i].shard_material = shard;
+            m->props[i].shard_min_pixels = minimum ? minimum : SHARD_MIN_PIXELS;
+        } else if (minimum)
+            luaL_error(L, "shard_min_pixels requires shard_material");
         if ((a->expire != BARRIER) != (a->lifetime != 0))
             luaL_error(L, "lifetime and expire must be specified together");
         if ((a->kind == SOURCE || a->kind == EXPLOSIVE) && !m->flame)
