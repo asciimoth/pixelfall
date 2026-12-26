@@ -293,6 +293,9 @@ static inline CellUnit sim_unit(const World *w, int x, int y) {
 }
 // Add heat to an in-bounds conductor. True if a solid melted.
 bool sim_heat(World *w, int x, int y, uint8_t amount);
+// Process one exposed reactive solid after the grid sweep. The borrowed
+// age byte belongs to the local mask and remains valid until fracture.
+void sim_react_prop(World *w, int x, int y, uint8_t material, uint8_t *age);
 // Ignite grid fuel at an in-bounds cell.
 void sim_ignite_fuel(World *w, int x, int y);
 // Erase a terrain crater and light sampled fuel along its rim.

@@ -1,5 +1,6 @@
 #include "checkpoint.h"
 #include "demo.h"
+#include "game_material.h"
 #include "rigid.h"
 
 #include <assert.h>
@@ -464,7 +465,102 @@ static void trolley(void) {
     close_world(w);
 }
 
+static uint8_t material(const World *w, const char *name) {
+    return game_material_find(demo.lua, w->mat, name);
+}
+
+// Keep a single contact stable through movement and across tile seams.
+static void contact(World *w, int x, uint8_t shell, uint8_t neighbor) {
+    for (int i = x - 1; i <= x + 2; ++i) {
+        sim_write(w, i, 29, ROCK);
+        sim_write(w, i, 31, ROCK);
+    }
+    sim_write(w, x - 1, 30, ROCK);
+    sim_write(w, x + 2, 30, ROCK);
+    PropDef def = {.width = 1, .height = 1, .material = shell, .rooted = true};
+    assert(rigid_spawn_prop(w, &def, x, 30, 0));
+    sim_write(w, x + 1, 30, neighbor);
+}
+
+static void environment(void) {
+    World *w = empty();
+    uint8_t steel = prop_placement(w->textures, SPAWN_TROLLEY)->material;
+    uint8_t brine = material(w, "brine"), acid = material(w, "acid"), lava = material(w, "lava");
+    contact(w, TILE - 1, steel, brine);
+    contact(w, 10, ROCK, lava);
+    contact(w, 20, material(w, "glass"), lava);
+    contact(w, 30, material(w, "ice"), lava);
+    contact(w, 40, material(w, "limestone"), acid);
+    contact(w, 50, WOOD, acid);
+    contact(w, 80, steel, lava);
+    contact(w, 90, steel, WATER);
+    assert(!rigid_heat(w, 80, 30, 240));
+    assert(!rigid_heat(w, 90, 30, 160));
+    step(w);
+    assert(rigid_at(w, 10, 30) == ROCK && sim_at(w, 11, 30) == lava);
+    assert(sim_at(w, 20, 30) == material(w, "liquid_glass"));
+    assert(sim_at(w, 30, 30) == material(w, "steam") && sim_at(w, 31, 30) == ROCK);
+    assert(sim_at(w, 40, 30) == material(w, "carbon_dioxide") && sim_at(w, 41, 30) == brine);
+    assert(rigid_temperature(w, 80, 30) == 244);
+    assert(rigid_temperature(w, 90, 30) == 96 && sim_at(w, 91, 30) == material(w, "steam"));
+    assert(!w->transfers.added);
+    for (int i = 2; i <= 4; ++i)
+        step(w);
+    assert(!rigid_at(w, 80, 30) && sim_at(w, 80, 30) == material(w, "molten_steel"));
+    assert(sim_unit(w, 80, 30).age == 256 - LIQUID_BASE);
+    for (int i = 5; i <= 59; ++i)
+        step(w);
+    assert(!rigid_at(w, 50, 30) && sim_at(w, 51, 30) == acid);
+    assert(!rigid_at(w, TILE - 1, 30) && sim_at(w, TILE - 1, 30) == material(w, "rust"));
+    assert(sim_at(w, TILE, 30) == brine);
+    close_world(w);
+}
+
+static void prop_heat(void) {
+    World *w = empty();
+    uint8_t steel = material(w, "steel");
+    PropDef def = {.width = 4, .height = 1, .material = steel, .rooted = true};
+    assert(rigid_spawn_prop(w, &def, TILE, 30, 0));
+    assert(rigid_paint(w, TILE, 30, 'P'));
+    sim_put(w, TILE - 3, 30, (CellUnit){steel, 224});
+    assert(sim_step(w, &(Frame){.tick = 1, .slots = {{TILE, 30, HEAT_TOOL, 1, 0, 0}}}, false));
+    assert(rigid_temperature(w, TILE, 30) == 16);
+    assert(ink(w, TILE, 30) == 'P');
+    assert(!rigid_heat(w, TILE, 30, 144));
+    assert(ink(w, TILE, 30) != 'P');
+    sim_commit(w, false);
+    World *peer = restore(w);
+    for (int tick = 2; tick <= 7; ++tick) {
+        step(w);
+        assert(sim_step(peer, &(Frame){.tick = tick}, true));
+        assert(w->digest == peer->digest);
+        int total = sim_unit(w, TILE - 3, 30).age;
+        for (int x = TILE - 2; x <= TILE + 1; ++x)
+            total += rigid_temperature(w, x, 30);
+        assert(total == 224 + 3 * 16 + 144);
+    }
+    assert(sim_unit(w, TILE - 3, 30).age < 224);
+    assert(rigid_temperature(w, TILE + 1, 30) > 16);
+    close_world(peer);
+    assert(sim_step(w, &(Frame){.tick = 8, .slots = {{TILE, 30, COOL_TOOL, 1, 0, 0}}}, false));
+    assert(ink(w, TILE, 30) == 'P');
+
+    // Melting a bridge transfers one unit to the grid and preserves both
+    // remaining pieces, their temperatures and their original paint.
+    sim_begin_edits(w);
+    int heat = rigid_temperature(w, TILE - 2, 30);
+    assert(rigid_heat(w, TILE - 1, 30, MELT_HEAT));
+    assert(!w->transfers.removed && !w->transfers.added && w->transfers.converted == 1);
+    assert(sim_at(w, TILE - 1, 30) == material(w, "molten_steel"));
+    step(w);
+    assert(rigid_stats(w).bodies == 2 && piece(w, 0).pixels + piece(w, 1).pixels == 3);
+    assert(rigid_temperature(w, TILE - 2, 30) == heat && ink(w, TILE, 30) == 'P');
+    close_world(w);
+}
+
 int main(void) {
+    environment();
+    prop_heat();
     hardness();
     stone_drop(120, false);
     stone_drop(200, true);

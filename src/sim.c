@@ -21,7 +21,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 92;
+    uint64_t hash = 93;
     const unsigned config[] = {
         ROOM_W,           ROOM_H,    TILE,          HZ,           PLAYERS, CUT_RADIUS,
         MATERIAL_LIMIT,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL, PLAYER_W,
@@ -1051,21 +1051,37 @@ static int heat_partner(const World *w, int x, int y) {
     return ((x ^ phase) & 1) ? 1 : 2;
 }
 
-static int share_heat(World *w, int x, int y, int heat) {
+static int share_heat(World *w, int x, int y, int heat, bool prop) {
     int t = sim_tile(x, y), k = sim_index(x, y);
     const Material *b = &w->mat->cells[w->cells[t][k]];
-    int other = temperature(b, w->ages[t][k]);
+    int other = prop ? rigid_temperature(w, x, y) : temperature(b, w->ages[t][k]);
     if (heat <= other + 1)
         return heat;
     int transfer = (heat - other) / 2;
-    if (store_heat(w, x, y, b, other + transfer))
+    if (prop ? rigid_heat(w, x, y, transfer) : store_heat(w, x, y, b, other + transfer))
         sim_visit(w, y * ROOM_W + x, 1);
     return heat - transfer;
 }
 
+// The grid owns any liquid or gas in front of a background prop.
+// An exposed shell occupies an otherwise empty reaction site.
+typedef struct {
+    uint8_t grid, shell;
+} ContactCell;
+
+static inline ContactCell contact_cell(const World *w, int x, int y, const uint8_t *source_age) {
+    if (!inside(x, y) || sim_blocked(w, x, y))
+        return (ContactCell){BARRIER, AIR};
+    int t = sim_tile(x, y);
+    if (w->activity.wait[t])
+        return (ContactCell){BARRIER, AIR};
+    uint8_t shell = sim_marked(&w->prop_tiles, t) ? rigid_neighbor(w, x, y, source_age) : AIR;
+    return (ContactCell){w->cells[t][sim_index(x, y)], shell};
+}
+
 // Apply one directed rule per contact. Products cannot start another
 // reaction later in the same sweep. A consumed source stops immediately.
-static void react(World *w, int x, int y, uint8_t c) {
+static void react(World *w, int x, int y, uint8_t c, uint8_t *prop_age) {
     const Materials *m = w->mat;
     const Material *a = &m->cells[c];
     int t = sim_tile(x, y), k = sim_index(x, y);
@@ -1082,37 +1098,43 @@ static void react(World *w, int x, int y, uint8_t c) {
     if (flame || a->kind == SOURCE) {
         for (int d = 0; d < 4; ++d) {
             int u = x + dx[d], v = y + dy[d];
-            if (m->cells[sim_at(w, u, v)].quench) {
+            ContactCell cell = contact_cell(w, u, v, NULL);
+            if (m->cells[cell.grid ? cell.grid : cell.shell].quench) {
                 change(w, x, y, AIR);
-                change(w, u, v, m->vapor);
+                if (cell.grid)
+                    change(w, u, v, m->vapor);
+                else
+                    rigid_convert(w, u, v, m->vapor);
                 sim_visit(w, v * ROOM_W + u, 1);
                 return;
             }
         }
     }
     bool molten = a->conduct && a->kind == LIQUID;
-    int heat = a->conduct ? temperature(a, w->ages[t][k]) : 0;
+    int heat = prop_age ? *prop_age : a->conduct ? temperature(a, w->ages[t][k]) : 0;
     int partner = heat ? heat_partner(w, x, y) : -1;
     uint64_t source = sim_cell_key(w, x, y);
     for (int d = 0; d < 4; ++d) {
         int u = x + dx[d], v = y + dy[d];
-        uint8_t next = sim_at(w, u, v);
+        ContactCell cell = contact_cell(w, u, v, prop_age);
+        bool prop = !cell.grid && cell.shell;
+        uint8_t next = prop ? cell.shell : cell.grid;
+        // Flames on props have their own burn and quench pass.
+        if (next == BARRIER || (prop && material_flame(m, next)))
+            continue;
         bool hot = a->hot || heat >= IGNITION_HEAT;
-        if (hot && w->rigid && inside(u, v) && !sim_blocked(w, u, v) &&
-            sim_marked(&w->prop_tiles, sim_tile(u, v))) {
-            uint8_t fuel = rigid_at(w, u, v);
-            touching |= m->cells[fuel].burn != 0;
-            if (sim_ignites(w, source, d, fuel))
+        if (hot && cell.shell && cell.grid) {
+            // Fire can still catch wood behind an overlapping liquid.
+            touching |= m->cells[cell.shell].burn != 0;
+            if (sim_ignites(w, source, d, cell.shell))
                 rigid_edit(w, u, v, IGNITE);
         }
-        if (next == BARRIER)
-            continue;
         if (!next && heat && !(w->tick % 8))
             --heat;
         const Material *b = &m->cells[next];
         if (heat && b->conduct) {
             if (d == partner)
-                heat = share_heat(w, u, v, heat);
+                heat = share_heat(w, u, v, heat, prop);
             if (molten && heat < LIQUID_BASE)
                 break;
             continue;
@@ -1130,18 +1152,23 @@ static void react(World *w, int x, int y, uint8_t c) {
         if (!r.odds && !heat && !a->hot && a->kind != SOURCE)
             continue;
         uint8_t product = BARRIER;
-        bool ignited = false;
+        bool ignited = false, consumed = false;
         if (!heat && r.odds &&
             (r.odds == 1 ||
              seed_word(seed_event(w->seeds.ignition, w->tick, d), source) % r.odds == 0)) {
             product = r.other;
             if (r.self != BARRIER) {
-                change(w, x, y, r.self);
+                consumed = r.self != c;
+                if (prop_age)
+                    rigid_convert(w, x, y, r.self);
+                else
+                    change(w, x, y, r.self);
                 if (a->hot && material_solid(m, r.self) && m->cells[r.self].conduct)
                     set_heat(w, t, k, QUENCHED_HEAT);
             }
         } else if (a->hot && b->conduct) {
-            if (sim_heat(w, u, v, a->kind == LIQUID ? 4 : FLAME_HEAT))
+            uint8_t amount = a->kind == LIQUID ? 4 : FLAME_HEAT;
+            if (prop ? rigid_heat(w, u, v, amount) : sim_heat(w, u, v, amount))
                 sim_visit(w, v * ROOM_W + u, 1);
         } else if (a->hot && b->melt)
             product = b->melt;
@@ -1160,7 +1187,11 @@ static void react(World *w, int x, int y, uint8_t c) {
                 product = m->flame;
         }
         if (product != BARRIER && (product != next || (b->lifetime && sim_unit(w, u, v).age))) {
-            if (ignited)
+            if (prop && ignited)
+                rigid_edit(w, u, v, IGNITE);
+            else if (prop)
+                rigid_convert(w, u, v, product);
+            else if (ignited)
                 u = ignite(w, u, v, next);
             else
                 change(w, u, v, product);
@@ -1168,8 +1199,12 @@ static void react(World *w, int x, int y, uint8_t c) {
             if (molten)
                 break;
         }
-        if (w->cells[sim_tile(x, y)][sim_index(x, y)] != c)
+        if (consumed)
             return;
+    }
+    if (prop_age) {
+        *prop_age = heat;
+        return;
     }
     if (a->conduct)
         store_heat(w, x, y, a, heat);
@@ -1187,6 +1222,10 @@ static void react(World *w, int x, int y, uint8_t c) {
     uint64_t sample = seed_event(w->seeds.rise, w->tick, source);
     if (sample % FIRE_RISE_ODDS == 0)
         move(w, x, y, c, sample >> 63 ? 1 : -1, (sample >> 62) & 1 ? DIAGONAL : VERTICAL);
+}
+
+void sim_react_prop(World *w, int x, int y, uint8_t material, uint8_t *age) {
+    react(w, x, y, material, age);
 }
 
 enum Pass { FALL, SPREAD, PRESSURE, RISE, HEAT };
@@ -1276,7 +1315,7 @@ static inline void scan_cell(World *w, int x, int y, uint8_t c, enum Pass pass, 
                material_solid(w->mat, sim_at(w, x, y - 1)))
         equalize(w, p, material_pool(w->mat, c));
     else if (pass == HEAT && w->mat->cells[c].reactive)
-        react(w, x, y, c);
+        react(w, x, y, c, NULL);
 }
 
 // Traverse each world row continuously. Skipping empty tile spans must never
@@ -1622,7 +1661,7 @@ static bool activate(World *w, const Frame *frame, const Footprint *neighbors, T
                 reach = CUT_RADIUS;
             TileRect target = sim_rect(in.x - reach, in.y - reach, in.x + reach, in.y + reach);
             sim_include(&area.active, target);
-            if (in.op == ERASE || in.op == CUT)
+            if (in.op == ERASE || in.op == CUT || in.op == HEAT_TOOL || in.op == COOL_TOOL)
                 sim_include(&cuts, target);
         }
     }

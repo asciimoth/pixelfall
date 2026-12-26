@@ -238,8 +238,8 @@ game.seed = 42
 Define the game's [materials and interactions](LUA.md#defining-materials) in
 shared startup code. Both roles need the same catalog. The host runs motion,
 mixing, heat and reactions in C. The [default game](demos/default/materials.lua)
-uses tags to let acid eat through several materials and tagged props. Map layers
-use the same names for terrain, liquids and
+uses material tags to let acid eat through steel and wood in terrain and props.
+Map layers use the same names for terrain, liquids and
 [exact PNG colors](LUA.md#layer-order-and-replacement).
 
 Load static textures in `game.on_role` when the role is `"host"`. The
@@ -607,6 +607,12 @@ After **BOMB**, select **STONE** to place a round boulder. Scroll to change its
 size. Select **TROLLEY** for an open steel cart you can fill with sand. Its
 wheels are part of the same rigid body. Try kicking a boulder, shooting it with
 **G**, then dropping a bomb into the trolley.
+
+Try filling the trolley with brine. Its steel rusts faster than in fresh water,
+and the rust falls away as powder. Hold **HEAT** over a wheel to watch the steel
+glow, spread heat and melt into liquid steel. **COOL** chills the steel and
+reveals the paint again. Boulders use the same rock as the walls and withstand
+heat and acid.
 
 Wood chips at strength 1, stone at 2. Steel dents at 3, moving pixels into
 nearby gaps without losing any. Kicks have strength 1, arrows 2 and blasts 4.

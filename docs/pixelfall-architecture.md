@@ -133,8 +133,22 @@ records. Per-source bit masks retain contact rule order. Material groups and
 liquid presence use four 64-bit words.
 The simulation keeps each tile's liquid histogram outside the smaller records
 that it scans on every pass. Props and player slots have 64-bit tag sets.
-Prop masks carry a burn age per local pixel through fragmentation, sleep and
-checkpoints. Pair and contact lookups require no allocations or Lua calls.
+Each mask pixel carries a burn age or stored heat through movement, dents,
+fragmentation, sleep and checkpoints. Pair and contact lookups require no
+allocations or Lua calls.
+
+The grid reaction sweep reads exposed prop pixels through the collision raster.
+Before movement, the solver visits active pieces in storage order and
+applies the same directed rules and heat pairing to reactive materials.
+Rotation can map one local pixel to two cells. A bounded bit set keeps only
+the first exposed sample in row order for each source pixel. Cold shells
+with only liquid targets skip the pass when no tile in reach contains liquid.
+The catalog flame stays on the mask for the burn pass. Other products leave
+the mask and enter empty grid cells, so a liquid covering a background pixel
+keeps priority. The solver
+repairs reaction damage alongside impacts after movement. Detached roots
+start moving on the next active tick. This keeps the fall space of intact
+trees out of the active area until a cut or fracture needs it.
 
 **Each unit of matter has one owner.** It resides in a grid cell, a prop mask, a
 reservoir or a particle. A splash removes liquid from the grid in the same
@@ -221,6 +235,14 @@ support on the same original scripts. The initial boiler with synchronized
 pairs and the molten steel sample took 1.098 ms at p95. These are single runs of
 600 ticks each. The benchmark checks the optimized and full scans against
 one another on every tick.
+
+A separate test used 96 anchored default trolleys in air (32,832 steel
+pixels). A tick took 1.63 ms for cold carts and
+2.88 ms for carts starting at 160 heat per pixel. One heated cart took
+0.124 ms. These are medians of three 300-tick runs on one i7-12800H core
+with GCC `-O2` and hashing disabled. The same brush inputs before prop
+reactions took 1.62 ms for 96 carts and 0.109 ms for one. The test isolates
+heat processing and excludes fracture and liquid displacement.
 
 The [boiler](../demos/default/map/room.lua) has a steel floor 58 cells wide and
 two cells thick. Above the pipe, one-cell teeth alternate with one-cell gaps

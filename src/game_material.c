@@ -133,6 +133,8 @@ static void reactions(lua_State *L, Materials *m) {
                         if (m->pairs[a][b].odds)
                             luaL_error(L, "overlapping reaction");
                         m->pairs[a][b] = r;
+                        if (!material_liquid(m, b))
+                            m->props[a].liquid_only = false;
                     }
                 }
             }
@@ -233,6 +235,7 @@ static void declare(lua_State *L, Materials *m, int i, int t) {
                     .stain_odds = integer(L, t, "stain_one_in", 1, 1, 255)};
     m->props[i].hardness = integer(L, t, "hardness", kind == SOLID, 1, 255);
     m->props[i].deform = flag(L, t, "deform");
+    m->props[i].liquid_only = !a->hot;
     if (kind != SOLID && (m->props[i].hardness || m->props[i].deform))
         luaL_error(L, "prop damage settings require a solid");
     lua_getfield(L, t, "map_color");

@@ -182,6 +182,15 @@ bool rigid_paint(World *w, int x, int y, uint8_t texel);
 // Mark a foreground contact on the current mask. Ignore cosmetic allocation failure.
 void rigid_stain(World *w, int x, int y, uint8_t material);
 void rigid_edit(World *w, int x, int y, Operation op);
+// Like rigid_at, returning BARRIER for a second sample of the same local
+// pixel. Pass NULL for a grid source.
+uint8_t rigid_neighbor(const World *w, int x, int y, const uint8_t *source_age);
+// For an occupied mask sample over empty terrain during the reaction pass.
+// A new material leaves the mask for the grid, except the catalog flame.
+void rigid_convert(World *w, int x, int y, uint8_t product);
+// Read or add heat on a conducting shell. True if the pixel melted.
+uint8_t rigid_temperature(const World *w, int x, int y);
+bool rigid_heat(World *w, int x, int y, uint8_t amount);
 // Cut around a signed world coordinate relative to this grid. Radius is nonnegative.
 void rigid_cut(World *w, int64_t x, int64_t y, int radius);
 // Retire an unloaded tile collider before writing new cells. Requires an open solver.

@@ -927,7 +927,11 @@ slots copy the first entry. Omit `players` for untagged characters.
   unchanged. Optional `one_in` sets the chance per adjacent pair. Each active
   source visits up, left, right and down after movement. Quenching takes
   priority, then successful rules, then heat. A changed source stops. Newly
-  formed products wait until the next reaction pass to act as sources.
+  formed products wait until the next reaction pass to act as sources. Exposed
+  [prop pixels](#defining-a-prop) participate as either input using the shell
+  material and its material tags. Grid sources act first, then prop sources in
+  piece order. A liquid or gas covering a background pixel takes priority at
+  that cell.
 - `contacts` accepts up to 64 rules. Use the same `source` syntax, optional
   `one_in` and exactly one target tag without `#`. With `player`, choose
   `effect="burn"` or `"quench"`. Quenching wins across simultaneous contacts.
@@ -1883,8 +1887,13 @@ table with these optional fields. Unknown fields raise a Lua error.
 - `layer` — `"foreground"` (default) or `"background"`.
 - `material` — Any declared solid (default catalog `prop`). Paint and Spray
   affect visible surfaces. A flammable shell requires and uses the catalog flame
-  for its burn timer and the original material for intact pixels. Grid
-  transformations such as `hit` and `melt` apply to terrain.
+  for its burn timer. Conducting shells store heat per pixel, exchange it with
+  neighboring conductors and glow over their paint. Heat and cooling tools apply
+  the same material rules as on terrain. When a
+  [reaction](#tags-and-interactions), `melt` or `cool` changes a pixel, the new
+  material enters the grid at that position. Air leaves a hole and the catalog
+  flame burns on the prop. Disconnected pieces split. The `hit` product applies
+  to terrain only.
 - `tags` — Array of declared [tags](#tags-and-interactions) for prop contacts.
   Fragments keep these tags.
 - `collider` — `"mask"` (default) or `"circle"` for a square bounding box.

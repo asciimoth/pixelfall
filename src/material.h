@@ -60,6 +60,7 @@ typedef struct {
     struct {
         uint8_t hardness; // Minimum damage amount for a native carve.
         bool deform;      // Move the pixel instead of deleting it.
+        bool liquid_only; // A cold shell can only act on liquid neighbors.
     } props[256];
     Reaction pairs[MATERIAL_LIMIT + 1][MATERIAL_LIMIT + 1];
     uint64_t tags[MATERIAL_LIMIT + 1], players[PLAYERS];

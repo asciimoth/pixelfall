@@ -116,7 +116,6 @@ world.define_materials {
   contacts={
     {source="#scorching", player="mortal", effect="burn"},
     {source="#wet", player="mortal", effect="quench"},
-    {source="acid", prop="corrodible", effect="erase", one_in=3},
   },
 }
 return samples

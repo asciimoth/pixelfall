@@ -15,7 +15,7 @@ local function silhouette(width, height, inset)
 end
 
 local function plank(width, height, mask)
-  return {tags={"corrodible"}, width = width, height = height, mask = mask, image = assets.grain, sample = "tile"}
+  return {width = width, height = height, mask = mask, image = assets.grain, sample = "tile"}
 end
 
 -- Sample cell centers so the painted rim matches the rolling collider.
@@ -66,7 +66,7 @@ for size = 1, 16 do
     if distance < floor(height / 3) then return 1 end
     return 0
   end)
-  local barrel = {tags={"corrodible"}, image = assets.barrel, mask = mask, liquid = "random", fill = 10}
+  local barrel = {image = assets.barrel, mask = mask, liquid = "random", fill = 10}
   props.barrel[size] = asset.prop(barrel)
   barrel.layer = "background"
   props.background.barrel[size] = asset.prop(barrel)
@@ -108,7 +108,7 @@ local pixels, width, height = texture.rows({
 }, ".")
 local trolley = asset.image(pixels, width, height, "trolley", true)
 props.trolley = asset.prop {
-  image=trolley, mask=trolley, material="steel", tags={"corrodible"},
+  image=trolley, mask=trolley, material="steel",
 }
 
 props.bomb = asset.prop {

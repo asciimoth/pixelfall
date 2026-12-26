@@ -37,6 +37,7 @@ typedef struct Piece {
     int left, top, right, bottom;
     bool dirty, background;
     TileRect reach, sweep; // Tiles that wake this body and those needed once awake.
+    int first, end;        // Range in touched[] at the pre-solve pose.
     int draft, torque;     // Support and moment at the last solve, for waking on changes.
     // Pre-solve motion, retained while disabled for a lossless restart.
     b2WorldTransform previous;
@@ -60,14 +61,14 @@ typedef struct Piece {
     uint8_t liquid, fuse; // Active ticks left, including the placement tick.
     uint8_t radius, blast_reach;
     uint16_t volume;
-    // Material mask, burn ages, optional baked image, original footprint for
+    // Material mask, pixel ages, optional baked image, original footprint for
     // containers with their initial capacity, then cropped paint overrides.
     // A zero override inherits from the original image, even after a split.
     uint8_t mask[];
 } Piece;
 
-// A prop has one solid shell. Only burning pixels have nonzero age.
-static uint8_t *burn_ages(Piece *p) {
+// Flames use this plane for burn age, conducting solids for stored heat.
+static uint8_t *pixel_ages(Piece *p) {
     return p->mask + p->width * p->height;
 }
 
@@ -471,7 +472,7 @@ void rigid_activate(World *w, TileSet *active, const TileSet *cuts) {
             int x = (int)floorf(origin.x * SCALE), y = (int)floorf(origin.y * SCALE);
             p->reach = sim_rect(x + p->left, y + p->top, x + p->right - 1, y + p->bottom - 1);
             if (!intersects(&possible_cuts, p->reach) && !p->dirty && !p->tags &&
-                (!w->mat->flame || !memchr(burn_ages(p), w->mat->cells[w->mat->flame].lifetime - 1,
+                (!w->mat->flame || !memchr(pixel_ages(p), w->mat->cells[w->mat->flame].lifetime - 1,
                                            p->width * p->height)))
                 p->sweep = p->reach;
         }
@@ -641,15 +642,25 @@ static uint8_t *pixel(Rigid *r, int pos) {
     return code < 0 ? NULL : &r->pieces[code / PIXELS]->mask[code % PIXELS];
 }
 
-// The caller has already found a burning pixel at this raster position.
-static uint8_t *burn_age_at(Rigid *r, int pos) {
+// The caller has already found an occupied pixel at this raster position.
+static uint8_t *pixel_age_at(Rigid *r, int pos) {
     int code = r->map[pos] - 1;
-    return burn_ages(r->pieces[code / PIXELS]) + code % PIXELS;
+    return pixel_ages(r->pieces[code / PIXELS]) + code % PIXELS;
 }
 
 uint8_t rigid_at(const World *w, int x, int y) {
     const uint8_t *c = pixel(w->rigid, y * ROOM_W + x);
     return c ? *c : AIR;
+}
+
+uint8_t rigid_neighbor(const World *w, int x, int y, const uint8_t *source_age) {
+    int pos = y * ROOM_W + x;
+    uint8_t *c = pixel(w->rigid, pos);
+    if (!c || !*c)
+        return AIR;
+    if (source_age && pixel_age_at(w->rigid, pos) == source_age)
+        return BARRIER;
+    return *c;
 }
 
 static int foreground_code(const Rigid *r, int pos) {
@@ -812,6 +823,8 @@ static const uint16_t *source_offsets(const World *w, const Piece *p) {
     return scale->offsets;
 }
 
+static const uint8_t glow[] = {0, 'r', 'R', FLASH_RED, FLASH_ORANGE, 'a', FLASH_GOLD, 'Y'};
+
 static TileSet composite(const World *w, Grid cells, RigidOverlay *overlay) {
     const Rigid *r = w->rigid;
     TileSet covered = w->prop_tiles;
@@ -866,7 +879,11 @@ static TileSet composite(const World *w, Grid cells, RigidOverlay *overlay) {
             *cell = p->mask[local];
         }
         // The original mask coordinates survive both rotation and fracture.
-        Texel ink = overrides ? overrides[local] : paint(p, local);
+        Texel ink = 0;
+        if (w->mat->cells[p->mask[local]].conduct)
+            ink = glow[p->mask[p->width * p->height + local] / HEAT_PER_SHADE];
+        if (!ink)
+            ink = overrides ? overrides[local] : paint(p, local);
         if (!ink) {
             if (offsets)
                 ink = texture_ref(p->texture, offsets[local]);
@@ -933,7 +950,6 @@ bool rigid_overlay_equal(const RigidOverlay *a, const RigidOverlay *b) {
 
 // Inline ink travels with the snapshot. Cooling reveals the original wall paint.
 static void draw_heat(const World *w, RigidOverlay *overlay, int t) {
-    static const uint8_t glow[] = {0, 'r', 'R', FLASH_RED, FLASH_ORANGE, 'a', FLASH_GOLD, 'Y'};
     static const uint8_t molten[] = {'a', FLASH_GOLD,  'Y',         'Y',
                                      'Y', FLASH_WHITE, FLASH_WHITE, FLASH_WHITE};
     if (!w->tiles[t].conductors)
@@ -989,17 +1005,23 @@ TileSet rigid_refresh(const World *w, Grid cells, RigidOverlay *overlay, const T
     return composite(w, cells, overlay);
 }
 
-static void ignite(World *w, uint8_t *c) {
+static void ignite(World *w, Piece *p, int local) {
+    uint8_t *c = &p->mask[local];
     if (w->mat->cells[*c].burn && w->mat->flame) {
+        pixel_ages(p)[local] = 0;
         *c = w->mat->flame;
         ++w->transfers.converted;
     }
 }
 
-static void carve_pixel(World *w, Piece *p, int local) {
+static void clear_pixel(Piece *p, int local) {
     p->mask[local] = AIR;
-    burn_ages(p)[local] = 0;
+    pixel_ages(p)[local] = 0;
     p->dirty = true;
+}
+
+static void carve_pixel(World *w, Piece *p, int local) {
+    clear_pixel(p, local);
     ++w->transfers.removed;
 }
 
@@ -1071,8 +1093,8 @@ static void dent(Piece *p, int local, const BlastMask *blast) {
         return;
     }
     p->mask[best] = cell;
-    burn_ages(p)[best] = burn_ages(p)[local];
-    burn_ages(p)[local] = 0;
+    pixel_ages(p)[best] = pixel_ages(p)[local];
+    pixel_ages(p)[local] = 0;
     if (p->painted) {
         p->mask[art_index(p, best)] = paint(p, local);
         p->mask[art_index(p, local)] = 0;
@@ -1137,22 +1159,75 @@ static bool release_arrows(Rigid *r) {
     return true;
 }
 
+void rigid_convert(World *w, int x, int y, uint8_t product) {
+    int code = w->rigid->map[y * ROOM_W + x] - 1;
+    Piece *p = w->rigid->pieces[code / PIXELS];
+    int local = code % PIXELS;
+    if (p->mask[local] == product)
+        return;
+    if (!product) {
+        carve_pixel(w, p, local);
+        return;
+    }
+    if (material_flame(w->mat, product)) {
+        p->mask[local] = product;
+        pixel_ages(p)[local] = 0;
+    } else {
+        // Transfer ownership exactly once, including when a rotated pixel
+        // covers two cells. The next mask repair handles any fracture.
+        assert(sim_unit(w, x, y).material == AIR);
+        clear_pixel(p, local);
+        sim_write(w, x, y, product);
+    }
+    ++w->transfers.converted;
+}
+
+uint8_t rigid_temperature(const World *w, int x, int y) {
+    return *pixel_age_at(w->rigid, y * ROOM_W + x);
+}
+
+bool rigid_heat(World *w, int x, int y, uint8_t amount) {
+    uint8_t *age = pixel_age_at(w->rigid, y * ROOM_W + x);
+    int heat = *age + amount;
+    if (heat < MELT_HEAT) {
+        *age = heat;
+        return false;
+    }
+    uint8_t product = w->mat->cells[rigid_at(w, x, y)].melt;
+    rigid_convert(w, x, y, product);
+    if (heat > MELT_HEAT && w->mat->cells[product].conduct)
+        sim_heat(w, x, y, heat - MELT_HEAT);
+    return true;
+}
+
 void rigid_edit(World *w, int x, int y, Operation op) {
     Rigid *r = w->rigid;
-    int pos = y * ROOM_W + x;
-    uint8_t *c = pixel(r, pos);
-    if (!c || !*c)
+    int code = r->map[y * ROOM_W + x] - 1;
+    if (code < 0)
         return;
-    if (op == IGNITE || op == HEAT_TOOL)
-        ignite(w, c);
-    else if (op == COOL_TOOL && material_flame(w->mat, *c)) {
-        *burn_age_at(r, pos) = 0;
-        *c = r->pieces[(r->map[pos] - 1) / PIXELS]->material;
-        ++w->transfers.converted;
-    } else if (op == CUT || op == ERASE) {
-        int code = r->map[pos] - 1;
-        cut_pixel(w, r->pieces[code / PIXELS], code % PIXELS);
-    }
+    Piece *p = r->pieces[code / PIXELS];
+    int local = code % PIXELS;
+    uint8_t c = p->mask[local];
+    if (!c)
+        return;
+    const Material *a = &w->mat->cells[c];
+    if (op == HEAT_TOOL && a->conduct)
+        rigid_heat(w, x, y, 16);
+    else if (op == HEAT_TOOL && a->melt)
+        rigid_convert(w, x, y, a->melt);
+    else if (op == IGNITE || op == HEAT_TOOL)
+        ignite(w, p, local);
+    else if (op == COOL_TOOL) {
+        if (a->conduct)
+            pixel_ages(p)[local] = 0;
+        else if (material_flame(w->mat, c)) {
+            pixel_ages(p)[local] = 0;
+            p->mask[local] = p->material;
+            ++w->transfers.converted;
+        } else if (a->cool)
+            rigid_convert(w, x, y, a->cool);
+    } else if (op == CUT || op == ERASE)
+        cut_pixel(w, p, local);
 }
 
 // Inclusive cell bounds. The two-cell raster margin also covers rounding
@@ -1354,7 +1429,7 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
                     }
                 } else {
                     if (w->mat->cells[cell].hot)
-                        ignite(w, &p->mask[local]);
+                        ignite(w, p, local);
                     sim_write(w, x, y, AIR);
                     ++w->transfers.removed;
                 }
@@ -1404,7 +1479,11 @@ static void stamp(World *w, enum RasterPass pass) {
             enum RasterPass mode = b2Body_IsEnabled(p->body) ? pass : RESTORE;
             if (mode == FINAL_POSE)
                 sweep_piece(w, i, pose);
+            if (pass == BEFORE_STEP)
+                p->first = r->used;
             raster(w, i, pose, mode);
+            if (pass == BEFORE_STEP)
+                p->end = r->used;
         }
         if (!layer)
             r->foreground = r->used;
@@ -1956,6 +2035,7 @@ static void prop_contacts(World *w) {
                 break;
             }
             if (effect == CONTACT_BURN && w->mat->flame && !material_flame(w->mat, p->mask[k])) {
+                pixel_ages(p)[k] = 0;
                 p->mask[k] = w->mat->flame;
                 ++w->transfers.converted;
                 break;
@@ -1978,7 +2058,7 @@ static void quench(World *w) {
             w->mat->cells[sim_at(w, x + 1, y)].quench ||
             w->mat->cells[sim_at(w, x, y - 1)].quench ||
             w->mat->cells[sim_at(w, x, y + 1)].quench) {
-            *burn_age_at(r, pos) = 0;
+            *pixel_age_at(r, pos) = 0;
             *c = r->pieces[(r->map[pos] - 1) / PIXELS]->material;
             ++w->transfers.converted;
         }
@@ -1995,7 +2075,7 @@ static void heat_grid(World *w) {
         if (sim_blocked(w, pos % ROOM_W, pos / ROOM_W))
             continue;
         uint8_t c = *pixel(r, pos);
-        if (!material_flame(w->mat, c) || *burn_age_at(r, pos) <= 1)
+        if (!material_flame(w->mat, c) || *pixel_age_at(r, pos) <= 1)
             continue;
         int near[4];
         neighbors(pos, ROOM_W, near);
@@ -2005,6 +2085,17 @@ static void heat_grid(World *w) {
             if ((unsigned)q >= CELLS)
                 continue;
             int x = q % ROOM_W, y = q / ROOM_W;
+            if (sim_blocked(w, x, y))
+                continue;
+            uint8_t shell = rigid_at(w, x, y);
+            if (shell && !sim_unit(w, x, y).material) {
+                const Material *a = &w->mat->cells[shell];
+                if (a->conduct)
+                    rigid_heat(w, x, y, FLAME_HEAT);
+                else if (a->melt)
+                    rigid_convert(w, x, y, a->melt);
+                continue; // spread_fire already handled flammable neighbors.
+            }
             uint8_t fuel = sim_at(w, x, y);
             const Material *target = &w->mat->cells[fuel];
             if (target->conduct)
@@ -2026,7 +2117,7 @@ static void spread_fire(World *w) {
         if (sim_blocked(w, pos % ROOM_W, pos / ROOM_W))
             continue;
         uint8_t c = *pixel(r, pos);
-        if (!material_flame(w->mat, c) || !*burn_age_at(r, pos))
+        if (!material_flame(w->mat, c) || !*pixel_age_at(r, pos))
             continue;
         int near[4];
         neighbors(pos, ROOM_W, near);
@@ -2037,7 +2128,7 @@ static void spread_fire(World *w) {
             if ((unsigned)q >= CELLS || !r->map[q] || sim_blocked(w, q % ROOM_W, q / ROOM_W))
                 continue;
             if ((r->map[q] - 1) / PIXELS != body && sim_ignites(w, source, d, *pixel(r, q)))
-                ignite(w, pixel(r, q));
+                rigid_edit(w, q % ROOM_W, q / ROOM_W, IGNITE);
         }
     }
     // Fresh ignitions have age zero. Finish spreading before aging any
@@ -2049,14 +2140,14 @@ static void spread_fire(World *w) {
         int area = p->width * p->height;
         for (int k = 0; k < area; ++k) {
             uint8_t c = p->mask[k];
-            if (!material_flame(w->mat, c) || !burn_ages(p)[k])
+            if (!material_flame(w->mat, c) || !pixel_ages(p)[k])
                 continue;
             int near[4];
             neighbors(k, p->width, near);
             uint64_t source = (uint64_t)p->id << 32 | (unsigned)k;
             for (int d = 0; d < 4; ++d)
                 if (near[d] >= 0 && near[d] < area && sim_ignites(w, source, d, p->mask[near[d]]))
-                    ignite(w, &p->mask[near[d]]);
+                    ignite(w, p, near[d]);
         }
     }
 }
@@ -2079,8 +2170,8 @@ static bool burn(World *w) {
         for (int k = 0; k < p->width * p->height; ++k) {
             if (!material_flame(w->mat, p->mask[k]))
                 continue;
-            if (++burn_ages(p)[k] == w->mat->cells[w->mat->flame].lifetime) {
-                burn_ages(p)[k] = 0;
+            if (++pixel_ages(p)[k] == w->mat->cells[w->mat->flame].lifetime) {
+                pixel_ages(p)[k] = 0;
                 // Expiry is a single event even if the script leaves the pixel intact.
                 p->mask[k] = p->material;
                 if (!emit(w, (DamageEvent){.kind = DAMAGE_BURN, .source_slot = -1}, p, k))
@@ -3509,7 +3600,49 @@ static void release_cargo(World *w, int pos, int owner) {
 static bool launch_arrows(World *w, const Frame *frame, unsigned external);
 static bool sweep_arrows(World *w, bool station);
 
+// For example, cold steel only reacts with water and brine. The raster
+// bounds include the one-cell halo, even across a tile seam.
+static bool reactive_shell(const World *w, Piece *p) {
+    if (!w->mat->cells[p->material].reactive || !b2Body_IsEnabled(p->body))
+        return false;
+    static const uint8_t cold[PIXELS] = {0};
+    if (!w->mat->props[p->material].liquid_only ||
+        memcmp(pixel_ages(p), cold, p->width * p->height))
+        return true;
+    PixelBounds b = pixel_bounds(p, pixel_transform(b2Body_GetTransform(p->body)));
+    TileRect area = sim_rect(b.left, b.top, b.right, b.bottom);
+    for (int y = area.top; y < area.bottom; ++y)
+        for (int x = area.left; x < area.right; ++x)
+            if (w->tiles[y * COLS + x].kinds)
+                return true;
+    return false;
+}
+
+// Grid sources have already acted. Under rotation, use the first exposed
+// raster sample of each local pixel so it cannot cool or react twice.
+static void react_props(World *w) {
+    Rigid *r = w->rigid;
+    for (int i = 0; i < r->state.count; ++i) {
+        Piece *p = r->pieces[i];
+        if (!reactive_shell(w, p))
+            continue;
+        WorkSet seen[PIXELS / 64] = {0};
+        for (int j = p->first; j < p->end; ++j) {
+            int pos = r->touched[j], k = (r->map[pos] - 1) % PIXELS;
+            int x = pos % ROOM_W, y = pos / ROOM_W;
+            if (p->mask[k] != p->material || sim_blocked(w, x, y) || sim_unit(w, x, y).material ||
+                (seen[k / 64] >> (k % 64) & 1))
+                continue;
+            work_add(&seen[k / 64], k % 64);
+            sim_react_prop(w, x, y, p->material, pixel_ages(p) + k);
+        }
+    }
+}
+
 bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
+    // Reactions change the mask immediately. Rebuild colliders together
+    // with impacts so detached roots first move on the next active tick.
+    react_props(w);
     Rigid *r = w->rigid;
     State *s = &r->state;
     int existing = s->drops.count;
@@ -3674,17 +3807,17 @@ static bool arrow_hits_prop(World *w, DamageEvent event, bool *hit) {
             p->fuse = 1;
     } else if (p->background) {
         if (burning)
-            ignite(w, &p->mask[local]);
+            ignite(w, p, local);
     } else {
         // Ignite adjacent wood when the target was chipped, otherwise ignite the hit.
         if (burning && p->mask[local])
-            ignite(w, &p->mask[local]);
+            ignite(w, p, local);
         else if (burning) {
             int near[4];
             neighbors(local, p->width, near);
             for (int d = 0; d < 4; ++d)
                 if ((unsigned)near[d] < (unsigned)(p->width * p->height))
-                    ignite(w, &p->mask[near[d]]);
+                    ignite(w, p, near[d]);
         }
     }
     return true;
@@ -4504,8 +4637,8 @@ static bool decode_piece(const World *w, Piece *p, const uint8_t *data, b2WorldI
     memcpy(p->mask, data + PIECE_HEADER, base_size(p));
     for (int j = 0; j < area; ++j) {
         uint8_t c = p->mask[j];
-        uint8_t age = burn_ages(p)[j];
-        if (age && (!material_flame(w->mat, c) || age >= w->mat->cells[c].lifetime))
+        uint8_t age = pixel_ages(p)[j];
+        if (!material_valid_age(&w->mat->cells[c], age))
             return false;
         if (!c)
             continue;
