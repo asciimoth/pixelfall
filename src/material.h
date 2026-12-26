@@ -56,6 +56,11 @@ static inline void material_add(MaterialSet *set, uint8_t c) {
 // The first two distinct density groups also have packed row masks.
 typedef struct {
     Material cells[256];
+    // Prop hits use the solid shell even when a pixel is burning.
+    struct {
+        uint8_t hardness; // Minimum damage amount for a native carve.
+        bool deform;      // Move the pixel instead of deleting it.
+    } props[256];
     Reaction pairs[MATERIAL_LIMIT + 1][MATERIAL_LIMIT + 1];
     uint64_t tags[MATERIAL_LIMIT + 1], players[PLAYERS];
     MaterialSet mixes[MATERIAL_LIMIT + 1];

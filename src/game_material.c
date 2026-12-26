@@ -195,11 +195,10 @@ enum { MAP_COLOR_DISABLED = 0x1000001 };
 // Assign IDs in array order before resolving any product names.
 static void declare(lua_State *L, Materials *m, int i, int t) {
     static const char *const fields[] = {
-        "name",         "type",   "color",   "alpha",   "density", "tags",
-        "lifetime",     "expire", "burn",    "one_in",  "hit",     "melt",
-        "cool",         "hot",    "quench",  "float",   "stain",   "edge",
-        "stain_one_in", "random", "surface", "pattern", "conduct", "heat_cost",
-        "map_color",    NULL};
+        "name",    "type",    "color",     "alpha",     "density",      "tags",   "lifetime",
+        "expire",  "burn",    "one_in",    "hit",       "melt",         "cool",   "hot",
+        "quench",  "float",   "stain",     "edge",      "stain_one_in", "random", "surface",
+        "pattern", "conduct", "heat_cost", "map_color", "hardness",     "deform", NULL};
     static const char *const kinds[] = {"solid",  "powder",    "liquid", "gas",
                                         "source", "explosive", NULL};
     game_validate_fields(L, t, fields);
@@ -232,6 +231,10 @@ static void declare(lua_State *L, Materials *m, int i, int t) {
                     .floating = flag(L, t, "float"),
                     .stain = ink(L, t, "stain", 0),
                     .stain_odds = integer(L, t, "stain_one_in", 1, 1, 255)};
+    m->props[i].hardness = integer(L, t, "hardness", kind == SOLID, 1, 255);
+    m->props[i].deform = flag(L, t, "deform");
+    if (kind != SOLID && (m->props[i].hardness || m->props[i].deform))
+        luaL_error(L, "prop damage settings require a solid");
     lua_getfield(L, t, "map_color");
     if (lua_isboolean(L, -1)) {
         if (!lua_toboolean(L, -1))
@@ -326,6 +329,7 @@ static uint64_t fingerprint(const Materials *m) {
         const Material *a = &m->cells[i];
         h = hash_name(sim_mix(h, m->tags[i]), m->names[i]);
         h = sim_mix(h, m->contact_rules[i]);
+        h = sim_mix(h, m->props[i].hardness | m->props[i].deform << 8);
         const uint32_t fields[] = {a->kind,    a->lifetime,  a->density,
                                    a->burn,    a->ignition,  a->hit,
                                    a->melt,    a->cool,      a->expire,

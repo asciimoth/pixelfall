@@ -1,6 +1,6 @@
 local assets = require("assets")
 local floor = math.floor
-local props = {beam = {}, box = {}, boat = {}, barrel = {}, fir = {},
+local props = {beam = {}, box = {}, boat = {}, barrel = {}, fir = {}, stone = {},
                background = {box = {}, barrel = {}}}
 
 -- Author the physical silhouette independently of the surface art.
@@ -18,7 +18,33 @@ local function plank(width, height, mask)
   return {tags={"corrodible"}, width = width, height = height, mask = mask, image = assets.grain, sample = "tile"}
 end
 
+-- Sample cell centers so the painted rim matches the rolling collider.
+local function stone(radius)
+  local pixels = {}
+  for row = 0, 2 * radius - 1 do
+    for col = 0, 2 * radius - 1 do
+      local x, y = col + 0.5 - radius, row + 0.5 - radius
+      local d = x*x + y*y
+      local ink = "\0"
+      if d <= radius*radius then
+        local light = x + y + d / radius
+        local fleck = (col*17 + row*31 + col*row) % 23
+        if d > (radius-1)^2 then ink = light < 0 and "l" or "#"
+        elseif light < 0 then ink = fleck < 3 and "S" or "l"
+        elseif light < radius then ink = fleck < 4 and "D" or "m"
+        else ink = fleck < 3 and "m" or "d" end
+      end
+      pixels[#pixels+1] = ink
+    end
+  end
+  local image = asset.image(table.concat(pixels), 2 * radius, 2 * radius)
+  local prop = asset.prop {image=image, mask=image, material="rock", collider="circle"}
+  image:release()
+  return prop
+end
+
 for size = 1, 16 do
+  props.stone[size] = stone(size + 2)
   props.beam[size] = asset.prop(plank(8 * size, size))
   local box = plank(size, size)
   props.box[size] = asset.prop(box)
@@ -52,6 +78,38 @@ for size = 1, 16 do
     pivot = "bottom_center", anchor = "bottom",
   }
 end
+
+local pixels, width, height = texture.rows({
+  "GGGGGGGG................................",
+  "WaaaaaaGld..............................",
+  "......dSSld.............................",
+  ".......dSlm.............................",
+  ".......dSlm.............................",
+  ".......dSlm..........................SSl",
+  ".......dSlm..........................lMD",
+  ".......dSlm..........................lMD",
+  ".......dSlm..........................lMD",
+  ".......dSlm..........................lMD",
+  ".......dSlm..........................lMD",
+  ".......dSlm..........................lMD",
+  ".......dSlm..........................lMD",
+  ".......dSlSSSSSSSSSSSSSSSSSSSSSSSSSSSlMD",
+  ".......dMllllllllllllllllllllllllllllMMD",
+  ".......dD#MGGDDGGDDGGDDGGDDGGDDGGDDGM#DD",
+  ".......dD#GGDDGGDDGGDDGGDDGGDDGGDDGGD#DD",
+  ".......ddddddddddddddddddddddddddddddddd",
+  "..........DmmmD................DmmmD....",
+  ".........Dm###mD..............Dm###mD...",
+  ".........m#lSl#m..............m#lSl#m...",
+  ".........d#lMl#d..............d#lMl#d...",
+  ".........d#mlm#d..............d#mlm#d...",
+  ".........#d###d#..............#d###d#...",
+  "..........#####................#####....",
+}, ".")
+local trolley = asset.image(pixels, width, height, "trolley", true)
+props.trolley = asset.prop {
+  image=trolley, mask=trolley, material="steel", tags={"corrodible"},
+}
 
 props.bomb = asset.prop {
   image = assets.bomb, mask = assets.bomb, width = 11, height = 11,

@@ -81,6 +81,14 @@ reports fracture and explosion events to Lua. The
 one of 1,024 buckets per tick. Gameplay must avoid wall time, viewport state and
 unordered table iteration.
 
+The native carve handler looks up hardness and deformation by shell material.
+This keeps per-pixel blast processing in C and lets fragments use the same
+rules after a checkpoint. A dent searches a 9 × 9 neighborhood for a connected
+destination. Checking the ring around the source avoids a flood fill per hit.
+A blast snapshots the original occupancy of each deformable mask so a moved
+pixel cannot be hit twice. The existing repair pass rebuilds the collider once
+after the batch.
+
 ### Material and motion
 
 [Lua definitions](../LUA.md#defining-materials) supply the ordered catalog for

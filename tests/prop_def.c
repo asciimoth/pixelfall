@@ -352,7 +352,124 @@ static void short_fuse(void) {
     close_world(w);
 }
 
+static void hardness(void) {
+    World *w = empty();
+    demo_damage(w);
+    assert(rigid_spawn(w, (Input){60, 60, SPAWN_BOX(6), 6, 1, 0}));
+    assert(rigid_spawn(w, (Input){100, 60, SPAWN_STONE(6), 6, 1, 0}));
+    PieceInfo stone = piece(w, 1);
+    assert(stone.material == ROCK && stone.width == 16 && stone.height == 16);
+    assert(!rigid_at(w, 92, 52) && rigid_at(w, 100, 52) == ROCK);
+    sim_begin_edits(w);
+    DamageEvent hit = {.kind = DAMAGE_MANUAL, .slot = -1, .name = "chip", .amount = 1};
+    hit.piece = piece(w, 0).id;
+    assert(rigid_damage(w, hit, false) && w->transfers.removed == 1);
+    hit.piece = stone.id;
+    hit.amount = 1.99;
+    assert(rigid_damage(w, hit, false) && w->transfers.removed == 1);
+    hit.amount = 2;
+    assert(rigid_damage(w, hit, false) && w->transfers.removed == 2);
+    step(w);
+    assert(piece(w, 0).pixels == 35 && piece(w, 1).pixels == stone.pixels - 1);
+    close_world(w);
+}
+
+// Both drops register a hard impact. Only the faster one chips stone.
+static void stone_drop(int floor_y, bool chip) {
+    World *w = empty();
+    DemoHits hits;
+    demo_track_damage(w, &hits);
+    for (int x = 80; x < 120; ++x)
+        sim_write(w, x, floor_y, ROCK);
+    assert(rigid_spawn(w, (Input){100, 40, SPAWN_STONE(6), 6, 1, 0}));
+    unsigned pixels = piece(w, 0).pixels;
+    while (!hits.prop_kinds[DAMAGE_IMPACT] && w->tick < 90)
+        step(w);
+    assert(hits.prop_kinds[DAMAGE_IMPACT] == 1);
+    assert(piece(w, 0).pixels == pixels - chip && w->transfers.removed == chip);
+    close_world(w);
+}
+
+// Neither a packed section nor a one-cell bridge can yield to a dent.
+// An explicit cut can still split the bridge into two separate pieces.
+static void blocked_dents(void) {
+    World *w = empty();
+    demo_damage(w);
+    const PropDef *cart = prop_placement(w->textures, SPAWN_TROLLEY);
+    PropDef bar = {.width = 7, .height = 3, .material = cart->material, .rooted = true};
+    assert(rigid_spawn_prop(w, &bar, 100, 100, 1));
+    DamageEvent hit = {.kind = DAMAGE_MANUAL,
+                       .slot = -1,
+                       .instance = 1,
+                       .name = "hammer",
+                       .amount = 255,
+                       .x = 100,
+                       .y = 100};
+    sim_begin_edits(w);
+    assert(rigid_damage(w, hit, true));
+    step(w);
+    assert(!piece(w, 0).revision && piece(w, 0).pixels == 21);
+    sim_begin_edits(w);
+    rigid_edit(w, 100, 99, ERASE);
+    rigid_edit(w, 100, 101, ERASE);
+    assert(rigid_damage(w, hit, true));
+    step(w);
+    assert(rigid_stats(w).bodies == 1 && piece(w, 0).pixels == 19);
+    assert(w->transfers.removed == 2 && rigid_at(w, 100, 100) == cart->material);
+    rigid_edit(w, 100, 100, CUT);
+    step(w);
+    assert(rigid_stats(w).bodies == 2 && piece(w, 0).pixels == 9 && piece(w, 1).pixels == 9);
+    close_world(w);
+}
+
+static void trolley(void) {
+    World *w = empty();
+    DemoHits hits;
+    demo_track_damage(w, &hits);
+    const PropDef *def = prop_placement(w->textures, SPAWN_TROLLEY);
+    assert(def && !strcmp(w->mat->names[def->material], "steel"));
+    assert(rigid_spawn(w, (Input){100, 100, SPAWN_TROLLEY, 1, 1, 0}));
+    PieceInfo cart = piece(w, 0);
+    assert(rigid_at(w, 100, 101) == def->material && !rigid_at(w, 99, 100));
+    assert(rigid_paint(w, 100, 101, 'P'));
+    sim_begin_edits(w);
+    DamageEvent hit = {.kind = DAMAGE_MANUAL,
+                       .slot = -1,
+                       .piece = cart.id,
+                       .name = "hammer",
+                       .x = 100,
+                       .y = 101,
+                       .amount = 2};
+    assert(rigid_damage(w, hit, true) && rigid_at(w, 100, 101) == def->material);
+    hit.amount = 3;
+    assert(rigid_damage(w, hit, true));
+    step(w);
+    assert(!rigid_at(w, 100, 101) && rigid_at(w, 99, 100) == def->material);
+    assert(ink(w, 99, 100) == 'P');
+    assert(!w->transfers.removed && !w->transfers.added && piece(w, 0).pixels == cart.pixels);
+    World *peer = restore(w);
+    demo_damage(peer);
+
+    // Cover the entire mask, including destinations later in traversal order.
+    PropDef bomb = {.width = 1, .height = 1, .fuse = 1, .radius = 40};
+    assert(rigid_spawn_prop(w, &bomb, 100, 96, 0));
+    assert(rigid_spawn_prop(peer, &bomb, 100, 96, 0));
+    step(w);
+    step(peer);
+    assert(hits.prop_kinds[DAMAGE_BLAST] == cart.pixels);
+    assert(w->digest == peer->digest && w->transfers.removed == 1);
+    assert(rigid_stats(w).bodies == 1 && piece(w, 0).pixels == cart.pixels);
+    assert(piece(w, 0).revision == 2 && piece(w, 0).id == cart.id);
+    close_world(peer);
+    close_world(w);
+}
+
 int main(void) {
+    hardness();
+    stone_drop(120, false);
+    stone_drop(200, true);
+    blocked_dents();
+    trolley();
     templates();
     long_props();
     masked_fill();

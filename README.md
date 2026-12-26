@@ -414,18 +414,19 @@ with **W**, then hold **D** to see new chunks arrive toward the bridge.
 Use **A** or **D** to face left or right. Your player keeps facing that way when
 you stop. Press **Q** to kick in the direction you face. You can hit a player as
 you pass through them. A kick reaches from head height to three cells below your
-feet and sends the other player flying. Kicking a prop on either layer chips off
-one pixel and sends a default-size box flying with a small spin. You can also
-scatter a little sand from a nearby pile or splash the surface of water or oil.
+feet and sends the other player flying. Kicking a wooden prop on either layer
+chips off one pixel and sends a default-size box flying with a small spin. You
+can also scatter a little sand from a nearby pile or splash the surface of water
+or oil.
 
 Aim with the pointer and press **G** to shoot an arrow or **Shift+G** to shoot a
-burning arrow. Arrows damage players and chip foreground props, then fall as
-background props. They stick to walls and sand until the pixel they hit moves or
-disappears. Shots have slight spread, curve downward with gravity and stick at
-their impact angle. Burning arrows trail sparks and ignite players and flammable
-targets, including background props they pass through. Players hit by a burning
-arrow take fire damage without bleeding. Arrows in flight disappear when they
-leave the active area.
+burning arrow. Arrows damage players and chip foreground wood and stone, then
+fall as background props. They stick to walls and sand until the pixel they hit
+moves or disappears. Shots have slight spread, curve downward with gravity and
+stick at their impact angle. Burning arrows trail sparks and ignite players and
+flammable targets, including background props they pass through. Players hit by
+a burning arrow take fire damage without bleeding. Arrows in flight disappear
+when they leave the active area.
 
 Press **F** to toggle free flight. Use **WASD** to fly and release the keys to
 hover, even underwater. Solids and powders still block movement.
@@ -602,6 +603,16 @@ see what drips out. Widen the hole for a faster stream. If you split a barrel,
 the pieces share what's left and leak from their own cut edges. Erasing a whole
 piece removes its contents too.
 
+After **BOMB**, select **STONE** to place a round boulder. Scroll to change its
+size. Select **TROLLEY** for an open steel cart you can fill with sand. Its
+wheels are part of the same rigid body. Try kicking a boulder, shooting it with
+**G**, then dropping a bomb into the trolley.
+
+Wood chips at strength 1, stone at 2. Steel dents at 3, moving pixels into
+nearby gaps without losing any. Kicks have strength 1, arrows 2 and blasts 4.
+Impacts reach strength 2 at 18 m/s and 3 at 24 m/s. You can still cut or erase
+all three materials directly.
+
 These props share the physics of the starting beam in `--beam`. Wooden props
 float in water and sink through oil. Props rest on settled sand, even after a
 hard throw. You can pour sand onto a resting beam and stack a box on the pile.
@@ -634,11 +645,11 @@ little random spin and sinks in water, blood and oil. Throw it with the middle
 mouse button or kick it with **Q**. It flashes faster as its three-second fuse
 runs down. Kicks, impacts, fire, cuts and other bombs leave the shell intact.
 
-The blast erases a circle 28 cells in radius, including wood and props on both
-layers. It can ignite wood and oil along the rim. The shock wave launches
-players, loose props, exposed sand and liquids within 80 cells. The closer you
-are, the harder it throws you. The flash and smoke are purely visual. Like other
-props, a bomb pauses when its area goes to sleep.
+The blast clears terrain in a 28-cell radius, chips away wood and stone on both
+layers and dents steel props. It can ignite wood and oil along the rim. The
+shock wave launches players, loose props, exposed sand and liquids within 80
+cells. The closer you are, the harder it throws you. The flash and smoke are
+purely visual. Like other props, a bomb pauses when its area goes to sleep.
 
 ## Plant and cut firs
 

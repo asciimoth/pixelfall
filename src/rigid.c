@@ -46,7 +46,8 @@ typedef struct Piece {
     // pixels until all players have moved against the same unbroken mask.
     struct {
         float impulse;
-        int pixel;
+        int16_t pixel;
+        uint8_t strength;
     } strikes[PLAYERS + 1];
     uint8_t surrounding; // A continuous bath can flow back into the wake.
     bool circle, spin, resistant;
@@ -1014,13 +1015,84 @@ static Origin pixel_cell(const Piece *p, int local) {
     return (Origin){(int)floorf(at.x * SCALE), (int)floorf(at.y * SCALE)};
 }
 
-static bool emit(World *w, DamageEvent event, Piece *target, int local) {
+// A blast visits the original pixels once. Newly dented edges are neither
+// fresh targets nor a source of space to refill earlier holes in this blast.
+typedef struct {
+    int x, y; // Blast center in local cells.
+    uint8_t original[PIXELS];
+} BlastMask;
+
+// Only move a pixel if its four neighbors stay connected around it. Each
+// occupied corner joins two sides. A bridge in a thin strut must stay put.
+static bool movable_pixel(const Piece *p, int k) {
+    int w = p->width;
+    const uint8_t *m = p->mask;
+    bool up = k >= w && m[k - w], down = k + w < w * p->height && m[k + w];
+    bool left = k % w && m[k - 1], right = (k + 1) % w && m[k + 1];
+    int sides = up + down + left + right;
+    int links = (up && left && m[k - w - 1]) + (up && right && m[k - w + 1]) +
+                (down && left && m[k + w - 1]) + (down && right && m[k + w + 1]);
+    return sides && links >= sides - 1;
+}
+
+// Bound work per hit even for large blasts. Prefer a nearby recess with
+// support on multiple sides, breaking ties in local row-major order. Stay
+// inside the current crop so paint moves without resizing its storage.
+static void dent(Piece *p, int local, const BlastMask *blast) {
+    if (!movable_pixel(p, local))
+        return;
+    enum { REACH = 4 };
+    int w = p->width, x = local % w, y = local / w;
+    int best = -1, score = INT_MAX;
+    uint8_t cell = p->mask[local];
+    p->mask[local] = AIR;
+    for (int row = b2MaxInt(y - REACH, p->top); row < p->bottom && row <= y + REACH; ++row) {
+        for (int col = b2MaxInt(x - REACH, p->left); col < p->right && col <= x + REACH; ++col) {
+            int k = row * w + col;
+            if (k == local || p->mask[k] || (blast && blast->original[k]))
+                continue;
+            int dx = col - x, dy = row - y;
+            if (blast && dx * (x - blast->x) + dy * (y - blast->y) < 0)
+                continue;
+            // Reservoir holes are defined relative to the original shell.
+            if (p->liquid && !p->mask[w * p->height * (2 + p->baked) + k])
+                continue;
+            int sides = (col && p->mask[k - 1]) + (col + 1 < w && p->mask[k + 1]) +
+                        (row && p->mask[k - w]) + (row + 1 < p->height && p->mask[k + w]);
+            int cost = dx * dx + dy * dy - 3 * sides;
+            if (sides && cost < score) {
+                best = k;
+                score = cost;
+            }
+        }
+    }
+    if (best < 0) {
+        p->mask[local] = cell;
+        return;
+    }
+    p->mask[best] = cell;
+    burn_ages(p)[best] = burn_ages(p)[local];
+    burn_ages(p)[local] = 0;
+    if (p->painted) {
+        p->mask[art_index(p, best)] = paint(p, local);
+        p->mask[art_index(p, local)] = 0;
+    }
+    p->dirty = true;
+}
+
+static bool emit_hit(World *w, DamageEvent event, Piece *target, int local,
+                     const BlastMask *blast) {
     if (event.kind != DAMAGE_MANUAL) {
         unsigned sources = target ? w->damage.props : w->damage.players;
         if (!(sources & (1u << event.kind)))
             return true;
         event.tick = w->tick;
-        event.amount = 1;
+        if (target && event.kind == DAMAGE_BLAST)
+            event.amount = 4;
+        else if (target && event.kind == DAMAGE_ARROW)
+            event.amount = 2;
+        else if (!target || event.kind != DAMAGE_IMPACT)
+            event.amount = 1;
     }
     if (target) {
         event.slot = -1;
@@ -1036,9 +1108,18 @@ static bool emit(World *w, DamageEvent event, Piece *target, int local) {
     bool carve = false;
     if (!w->damage.emit(w->damage.context, w, &event, &carve))
         return false;
-    if (target && carve)
-        cut_pixel(w, target, local);
+    if (target && carve && !target->resistant && local >= 0 && target->mask[local] &&
+        event.amount >= w->mat->props[target->material].hardness) {
+        if (w->mat->props[target->material].deform)
+            dent(target, local, blast);
+        else
+            carve_pixel(w, target, local);
+    }
     return true;
+}
+
+static bool emit(World *w, DamageEvent event, Piece *target, int local) {
+    return emit_hit(w, event, target, local, NULL);
 }
 
 static bool release_arrows(Rigid *r) {
@@ -1110,10 +1191,19 @@ static bool cut_disk(World *w, int64_t x, int64_t y, int radius, const Piece *bo
         if (x + radius < b.left || x - radius > b.right || y + radius < b.top ||
             y - radius > b.bottom)
             continue;
+        BlastMask blast;
+        bool deform = bomb && w->mat->props[p->material].deform;
+        if (deform) {
+            b2Pos center = {(x + 0.5f) / SCALE, (y + 0.5f) / SCALE};
+            b2Vec2 at = b2Body_GetLocalPoint(p->body, center);
+            blast.x = (int)floorf(at.x * SCALE);
+            blast.y = (int)floorf(at.y * SCALE);
+            memcpy(blast.original, p->mask, p->width * p->height);
+        }
         for (int row = p->top; row < p->bottom; ++row)
             for (int col = p->left; col < p->right; ++col) {
                 int j = row * p->width + col;
-                if (!p->mask[j])
+                if (!p->mask[j] || (deform && !blast.original[j]))
                     continue;
                 b2Vec2 center = {(col + 0.5f) / SCALE, (row + 0.5f) / SCALE};
                 b2Pos point = b2TransformWorldPoint(pose, center);
@@ -1131,7 +1221,7 @@ static bool cut_disk(World *w, int64_t x, int64_t y, int radius, const Piece *bo
                                      .source_instance = bomb->instance,
                                      .x = px,
                                      .y = py};
-                if (!emit(w, event, p, j))
+                if (!emit_hit(w, event, p, j, deform ? &blast : NULL))
                     return false;
             }
     }
@@ -1995,7 +2085,8 @@ static bool burn(World *w) {
                 p->mask[k] = p->material;
                 if (!emit(w, (DamageEvent){.kind = DAMAGE_BURN, .source_slot = -1}, p, k))
                     return false;
-                if (p->mask[k])
+                // A dent can move the restored shell away from the expired flame.
+                if (p->mask[k] || w->mat->props[p->material].deform)
                     ++w->transfers.converted;
             }
         }
@@ -2852,6 +2943,9 @@ static bool contacts(World *w, bool collect_hits) {
                 }
                 p->strikes[slot].impulse = pt->totalNormalImpulse;
                 p->strikes[slot].pixel = contact_pixel(p, anchor);
+                // One point at the hard-contact threshold, another per 6 m/s.
+                float strength = 1 + (-pt->normalVelocity - HIT_SPEED) / 6;
+                p->strikes[slot].strength = b2ClampFloat(strength, 1, UINT8_MAX);
             }
         }
     }
@@ -2907,7 +3001,9 @@ bool rigid_impacts(World *w) {
         for (int slot = 0; prop_hits && slot <= PLAYERS; ++slot) {
             if (p->strikes[slot].impulse <= 0)
                 continue;
-            DamageEvent event = {.kind = DAMAGE_IMPACT, .source_slot = slot < PLAYERS ? slot : -1};
+            DamageEvent event = {.kind = DAMAGE_IMPACT,
+                                 .amount = p->strikes[slot].strength,
+                                 .source_slot = slot < PLAYERS ? slot : -1};
             if (!emit(w, event, p, p->strikes[slot].pixel))
                 return false;
         }

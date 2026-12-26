@@ -1,7 +1,8 @@
 -- Both roles compile the same ordered definitions. Only the host simulates them.
 local materials = {
-  {name="rock", type="solid", color=0x495573, pattern="brick", surface=0x98a4b8},
-  {name="wood", type="solid", color=0xbb663e, pattern="plank", surface=0xffca80, float=true, burn="fire", one_in=24, tags={"corrodible"}},
+  {name="rock", type="solid", hardness=2, color=0x495573, pattern="brick", surface=0x98a4b8},
+  {name="wood", type="solid", hardness=1, color=0xbb663e, pattern="plank", surface=0xffca80,
+   float=true, burn="fire", one_in=24, tags={"corrodible"}},
   {name="sand", type="powder", color=0xffbb4d, melt="liquid_glass", heat_cost=144},
   {name="water", type="liquid", color=0x118af0, surface=0x90faff, alpha=145,
    quench=true, melt="steam", cool="ice", tags={"wet"}},
@@ -18,7 +19,8 @@ local samples = {
   {name="coal", type="powder", color=0x242238, burn="burning_powder", one_in=5},
   {name="wine", type="liquid", color=0x9f3474, alpha=200, density=100, random=false,
    stain="r", stain_one_in=8, burn="fire", one_in=12},
-  {name="steel", type="solid", color=0x8fa1b8, conduct=true, melt="molten_steel", tags={"corrodible"}},
+  {name="steel", type="solid", hardness=3, deform=true, color=0x8fa1b8,
+   conduct=true, melt="molten_steel", tags={"corrodible"}},
   {name="rust", type="powder", color=0xb04c28},
   {name="lava", type="liquid", color=0xff641f, density=180, hot=true, random=false,
    cool="rock", tags={"scorching"}},

@@ -81,6 +81,9 @@ function palette.draw(s, f, ui, player)
     local message = current.bottom and "TO PLACE BASE" or "ON SOLIDS/PROPS"
     if last + 16 + 8 * (#key + #message) <= s.limit then
       hint(ui, last + 12, bar + 10, key, message)
+    elseif last + 6 + 10 * 8 <= s.limit then
+      hint(ui, last + 6, bar + 4, key, current.bottom and "TO" or "ON")
+      ui.text(last + 6, bar + 16, current.bottom and "SET BASE" or "SOLID/PROP", 0x99abc9)
     end
   end
   arrow(f, ui, s.prev, "<", s.page > 1)

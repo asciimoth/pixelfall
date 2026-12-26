@@ -165,7 +165,7 @@ typedef struct {
 typedef struct {
     unsigned players, props; // Built-in sources per target category, bit (1u << kind).
     void *context;
-    // False stops the tick. Set carve to request removal of the hit prop pixel.
+    // False stops the tick. Set carve to apply the shell material's damage response.
     bool (*emit)(void *context, World *w, const DamageEvent *event, bool *carve);
 } DamageSink;
 

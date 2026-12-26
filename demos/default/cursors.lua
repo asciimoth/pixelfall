@@ -8,7 +8,8 @@ for _, t in ipairs(tools) do
   if t.material then colors[t.material], names[t.material] = t.color, t.name end
 end
 
-local props = {barrel="BARREL", fir="FIR", bomb="BOMB", arrow="ARROW", grain="WOOD PROP"}
+local props = {barrel="BARREL", fir="FIR", bomb="BOMB", arrow="ARROW", grain="WOOD PROP",
+               trolley="TROLLEY"}
 
 local function inspect(f, fx, x, y)
   -- Use displayed body positions, including local movement prediction.

@@ -718,11 +718,13 @@ after restore.
 - Handlers run from specific to general on the same event table. Edits reach
   later functions. Return `false` to stop, `true` or `nil` to continue. Other
   results raise errors.
-- Native prop handler `"carve"` requests removal of one occupied pixel after
-  successful dispatch. It respects `resistant` and uses the original hit
-  regardless of edits or amount. Repeated requests for the same pixel have no
-  extra effect. A later `false` keeps the request. A chain containing only
-  `"carve"` runs in C and reads back as `"carve"`.
+- Native prop handler `"carve"` applies the shell material's response to one
+  occupied pixel after successful dispatch. The original `amount` must reach
+  `hardness`. Weaker hits do not accumulate. A qualifying hit removes the pixel
+  or moves it if `deform=true`. A `resistant` prop ignores both effects. Edits
+  to the event table do not affect the native request. Requests in one chain
+  combine into one, even if a later handler returns `false`. A chain containing
+  only `"carve"` runs in C and reads back as `"carve"`.
 
 ### Built-in sources
 
@@ -743,10 +745,15 @@ both arrow and burn hits in a tick.
 
 ### Damage event fields
 
-Each event has `kind`, `amount` (1 for built-ins), `manual` (boolean), `tick`
-(decimal string), and integer world cell `x`, `y`. Falls use the feet, player
-burns use the center and prop impacts use the struck pixel. Arrow events also
-have a boolean `burning`.
+Built-in player hits have `amount=1`. For props, kicks and burns have strength
+1, arrows 2 and blasts 4. A prop impact starts at 1 and gains a point for every
+full 6 m/s of normal closing speed above 12 m/s, up to 255. These amounts reach
+handlers even when the shell resists the hit.
+
+Each event has `kind`, `amount`, `manual` (boolean), `tick` (decimal string),
+and integer world cell `x`, `y`. Falls use the feet, player burns use the center
+and prop impacts use the struck pixel. Arrow events also have a boolean
+`burning`.
 
 - `target` is `"player"` with `slot`, or `"prop"` with `piece`, `group` (zero if
   ungrouped) and optional `instance`. Piece numbers are local to the current
@@ -858,6 +865,14 @@ require a catalog `flame`.
   neighbors. `quench=true` extinguishes adjacent flames and sources, converting
   the quenching cell to the catalog's `vapor`. Player effects use contacts
   below.
+- On solids, `hardness` (integer 1–255, default 1) sets the minimum
+  [damage amount](#damage-events) for `"carve"` on props. Set `deform=true`
+  (boolean, default false) to dent the shell without losing pixels. Leave space
+  in the silhouette. A hit can move one pixel up to four cells per axis inside
+  the occupied bounding box, keeping it connected. Blasts push pixels away from
+  the center. A packed shell or a hit with no safe destination stays unchanged.
+  Containers can only move pixels into holes in their original shell. These
+  settings leave terrain, direct edits and contact rules alone.
 - `hit` names the grid product of a cut or impact, e.g. glass to shards. `melt`
   is the product of heat, with priority over ignition. `cool` selects the
   cooling brush product. Omit a transformation to disable it. An ordinary cut
@@ -1876,7 +1891,7 @@ table with these optional fields. Unknown fields raise a Lua error.
 - `spin` — Boolean, default false. Apply a seeded initial angular velocity.
   Incompatible with a bottom anchor.
 - `resistant` — Boolean controlling damage resistance. Defaults to true with a
-  fuse and false otherwise. It blocks carving and direct cuts.
+  fuse and false otherwise. It blocks carving, denting and direct cuts.
 - `damage_group` — Integer from 0 (default, ungrouped) to 255 for shared
   [damage rules](#damage-events). All fragments inherit the group.
 - `liquid` — Any declared liquid or `"random"` for a seeded choice from eligible

@@ -15,6 +15,8 @@
 #define SPAWN_BARREL(size) (112 + (size) - 1)
 #define SPAWN_FIR(size) (128 + (size) - 1)
 #define SPAWN_BOMB 144
+#define SPAWN_STONE(size) (145 + (size) - 1)
+#define SPAWN_TROLLEY 161
 enum { MAX_RADIUS = 16, BOMB_SIZE = 11 };
 enum {
     TEXTURE_GRAIN = TEXTURE_WORLD_LAST + 1,
