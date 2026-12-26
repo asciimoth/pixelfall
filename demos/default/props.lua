@@ -79,33 +79,36 @@ for size = 1, 16 do
   }
 end
 
-local pixels, width, height = texture.rows({
-  "GGGGGGGG................................",
+local rows = {
+  "hGGGGGGh................................",
   "WaaaaaaGld..............................",
   "......dSSld.............................",
   ".......dSlm.............................",
   ".......dSlm.............................",
-  ".......dSlm..........................SSl",
-  ".......dSlm..........................lMD",
-  ".......dSlm..........................lMD",
-  ".......dSlm..........................lMD",
-  ".......dSlm..........................lMD",
-  ".......dSlm..........................lMD",
-  ".......dSlm..........................lMD",
-  ".......dSlm..........................lMD",
-  ".......dSlSSSSSSSSSSSSSSSSSSSSSSSSSSSlMD",
-  ".......dMllllllllllllllllllllllllllllMMD",
-  ".......dD#MGGDDGGDDGGDDGGDDGGDDGGDDGM#DD",
-  ".......dD#GGDDGGDDGGDDGGDDGGDDGGDDGGD#DD",
-  ".......ddddddddddddddddddddddddddddddddd",
-  "..........DmmmD................DmmmD....",
-  ".........Dm###mD..............Dm###mD...",
+  ".......dSMD..........................SSl",
+  ".......dlMD..........................lMD",
+  ".......dlMD..........................lMD",
+  ".......dMSm..........................SSD",
+  ".......dSSl..........................SlD",
+  ".......dlMD..........................lMD",
+  ".......dMmD..........................MmD",
+  ".......dMmD..........................MmD",
+  ".......dSlSSSSSllSSSSSSSSSSSlllSSSSSSSlD",
+  ".......dMSlMMMlSlMMMMllllMMlSSlMMllllMMD",
+  ".......d#lDGGDDGGDDGGDDGGDDGGDDGGDDGDl#D",
+  ".......d#DGGDDGGDDGGDDGGDDGGDDGGDDGGDD#D",
+  ".......dDDdddddddddddddddddddddddddddDDd",
+  "..........DmllD................DmllD....",
+  ".........ml###mD..............ml###mD...",
   ".........m#lSl#m..............m#lSl#m...",
   ".........d#lMl#d..............d#lMl#d...",
   ".........d#mlm#d..............d#mlm#d...",
   ".........#d###d#..............#d###d#...",
   "..........#####................#####....",
-}, ".")
+}
+-- Leave room for the uprights to flare out without moving the placement pivot.
+for i, row in ipairs(rows) do rows[i] = "....." .. row .. "....." end
+local pixels, width, height = texture.rows(rows, ".")
 local trolley = asset.image(pixels, width, height, "trolley", true)
 props.trolley = asset.prop {
   image=trolley, mask=trolley, material="steel",

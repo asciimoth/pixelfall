@@ -465,6 +465,110 @@ static void trolley(void) {
     close_world(w);
 }
 
+static bool spare_rivet(void *context, World *w, const DamageEvent *event, bool *carve) {
+    if (!demo_hit(context, w, event, carve))
+        return false;
+    if (event->x == 100 && event->y == 99)
+        *carve = false;
+    return true;
+}
+
+// A veto in the back of a thin plate braces both faces. The spans on
+// either side can still buckle, with no preferred traversal direction.
+static void braced_plate(void) {
+    World *w = empty();
+    demo_damage(w);
+    w->damage.emit = spare_rivet;
+    uint8_t pixels[8][17] = {0};
+    memset(pixels[2], 'S', 17);
+    memset(pixels[3], 'D', 17);
+    for (int y = 4; y < 8; ++y)
+        pixels[y][0] = pixels[y][16] = 'D';
+    Texture *mask = texture_image(17, 8, (uint8_t *)pixels, sizeof pixels);
+    assert(mask);
+    PropDef plate = {.width = 17,
+                     .height = 8,
+                     .rooted = true,
+                     .mask = mask,
+                     .material = prop_placement(w->textures, SPAWN_TROLLEY)->material};
+    assert(rigid_spawn_prop(w, &plate, 100, 100, 1));
+    texture_release(mask);
+    PropDef bomb = {.width = 1, .height = 1, .fuse = 1};
+    assert(rigid_spawn_prop(w, &bomb, 100, 92, 0));
+    step(w);
+    assert(rigid_stats(w).bodies == 1 && piece(w, 0).pixels == 42);
+    assert(rigid_at(w, 100, 98) && rigid_at(w, 100, 99));
+    assert(!rigid_at(w, 96, 98) && !rigid_at(w, 104, 98));
+    for (int y = 98; y <= 103; ++y)
+        for (int dx = 1; dx <= 8; ++dx)
+            assert(rigid_at(w, 100 - dx, y) == rigid_at(w, 100 + dx, y));
+    close_world(w);
+}
+
+// Fix the wheels in place to measure deformation separately from launch.
+static void trolley_blast(void) {
+    World *w = empty();
+    demo_damage(w);
+    PropDef cart = *prop_placement(w->textures, SPAWN_TROLLEY);
+    cart.rooted = true;
+    PropDef bomb = *prop_placement(w->textures, SPAWN_BOMB);
+    bomb.fuse = 1;
+    assert(rigid_spawn_prop(w, &cart, 100, 100, 1));
+    unsigned pixels = piece(w, 0).pixels;
+    assert(rigid_paint(w, 103, 102, 'P'));
+    assert(!rigid_heat(w, 103, 105, 96));
+    assert(rigid_spawn_prop(w, &bomb, 103, 95, 0));
+    unsigned charge = piece(w, 1).pixels;
+    step(w);
+    assert(rigid_stats(w).bodies == 1 && piece(w, 0).pixels == pixels);
+    assert(w->transfers.removed == charge && !w->transfers.added);
+
+    // A continuous five-cell deck bows down between the wheel mounts.
+    int previous = 102;
+    for (int x = 96; x < 110; ++x) {
+        int top = 101;
+        while (top <= 106 && !rigid_at(w, x, top))
+            ++top;
+        assert(top <= 106 && abs(top - previous) <= 1);
+        for (int y = top; y < top + 5; ++y)
+            assert(rigid_at(w, x, y) == cart.material);
+        assert(!rigid_at(w, x, top + 5));
+        if (x == 103)
+            assert(top >= 104 && rigid_temperature(w, x, top + 4) > 0);
+        previous = top;
+    }
+    // Both uprights flare away from the blast. The wheel hubs stay put.
+    assert(!rigid_at(w, 90, 95) && rigid_at(w, 86, 95) == cart.material);
+    assert(!rigid_at(w, 117, 95) && rigid_at(w, 121, 95) == cart.material);
+    assert(rigid_at(w, 92, 109) == cart.material && rigid_at(w, 113, 109) == cart.material);
+    World *peer = restore(w);
+    demo_damage(peer);
+    for (int i = 0; i < FLASH_TICKS; ++i) {
+        step(w);
+        step(peer);
+        assert(peer->digest == w->digest);
+    }
+    // The bright lip and painted stripe follow the steel after the flash.
+    assert(ink(w, 103, 105) == 'S' && ink(peer, 103, 105) == 'S');
+    assert(ink(w, 103, 106) == 'P' && ink(peer, 103, 106) == 'P');
+    close_world(peer);
+    close_world(w);
+}
+
+static float trolley_spin(int x) {
+    World *w = empty();
+    demo_damage(w);
+    PropDef bomb = *prop_placement(w->textures, SPAWN_BOMB);
+    bomb.fuse = 1;
+    assert(rigid_spawn(w, (Input){100, 100, SPAWN_TROLLEY, 1, 1, 0}));
+    assert(rigid_spawn_prop(w, &bomb, x, 95, 0));
+    step(w);
+    PieceInfo cart = piece(w, 0);
+    assert(cart.revision && rigid_stats(w).bodies == 1);
+    close_world(w);
+    return cart.omega;
+}
+
 static uint8_t material(const World *w, const char *name) {
     return game_material_find(demo.lua, w->mat, name);
 }
@@ -566,6 +670,10 @@ int main(void) {
     stone_drop(200, true);
     blocked_dents();
     trolley();
+    braced_plate();
+    trolley_blast();
+    float left = trolley_spin(96), right = trolley_spin(111);
+    assert(left < -0.5f && right > 0.5f);
     templates();
     long_props();
     masked_fill();

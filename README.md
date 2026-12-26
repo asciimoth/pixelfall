@@ -605,8 +605,10 @@ piece removes its contents too.
 
 After **BOMB**, select **STONE** to place a round boulder. Scroll to change its
 size. Select **TROLLEY** for an open steel cart you can fill with sand. Its
-wheels are part of the same rigid body. Try kicking a boulder, shooting it with
-**G**, then dropping a bomb into the trolley.
+wheels are part of the same rigid body. Try kicking a boulder or shooting it
+with **G**. Drop a bomb into the trolley to bow the deck between the wheels and
+bend the uprights outward. A blast beside the cart can fold the nearest rail
+inward and send the cart spinning.
 
 Try filling the trolley with brine. Its steel rusts faster than in fresh water,
 and the rust falls away as powder. Hold **HEAT** over a wheel to watch the steel
@@ -614,10 +616,9 @@ glow, spread heat and melt into liquid steel. **COOL** chills the steel and
 reveals the paint again. Boulders use the same rock as the walls and withstand
 heat and acid.
 
-Wood chips at strength 1, stone at 2. Steel dents at 3, moving pixels into
-nearby gaps without losing any. Kicks have strength 1, arrows 2 and blasts 4.
-Impacts reach strength 2 at 18 m/s and 3 at 24 m/s. You can still cut or erase
-all three materials directly.
+Wood chips at strength 1, stone at 2. Steel dents at 3 without losing pixels.
+Kicks have strength 1, arrows 2 and blasts 4. Impacts reach strength 2 at 18 m/s
+and 3 at 24 m/s. You can still cut or erase all three materials directly.
 
 These props share the physics of the starting beam in `--beam`. Wooden props
 float in water and sink through oil. Props rest on settled sand, even after a
@@ -652,7 +653,7 @@ mouse button or kick it with **Q**. It flashes faster as its three-second fuse
 runs down. Kicks, impacts, fire, cuts and other bombs leave the shell intact.
 
 The blast clears terrain in a 28-cell radius, chips away wood and stone on both
-layers and dents steel props. It can ignite wood and oil along the rim. The
+layers and bends steel props. It can ignite wood and oil along the rim. The
 shock wave launches players, loose props, exposed sand and liquids within 80
 cells. The closer you are, the harder it throws you. The flash and smoke are
 purely visual. Like other props, a bomb pauses when its area goes to sleep.

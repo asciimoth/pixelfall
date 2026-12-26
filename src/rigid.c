@@ -1037,12 +1037,204 @@ static Origin pixel_cell(const Piece *p, int local) {
     return (Origin){(int)floorf(at.x * SCALE), (int)floorf(at.y * SCALE)};
 }
 
-// A blast visits the original pixels once. Newly dented edges are neither
-// fresh targets nor a source of space to refill earlier holes in this blast.
+// A strip spans the thickness of a wall or plate. Move it as a unit so
+// compression on the near face produces a matching bulge on the far face.
+enum { MAX_BEND = 5 };
 typedef struct {
-    int x, y; // Blast center in local cells.
-    uint8_t original[PIXELS];
-} BlastMask;
+    uint8_t first, last, bend;
+    int8_t direction;
+} Strip;
+
+// Approximate normal pressure with linear range falloff and a squared
+// incidence factor. The two-cell spread softens very close blasts.
+static int deflection(int depth, int lateral, int thickness, int radius) {
+    int spread = depth + 2;
+    if (depth <= 0 || depth >= radius || abs(lateral) > 2 * spread)
+        return 0;
+    // Thin rails yield easily. A thick joint can brace a whole panel.
+    int flex = 9 - thickness * thickness / 6;
+    if (flex <= 0)
+        return 0;
+    int load = flex * (radius - depth) * spread * spread;
+    int scale = radius * (spread * spread + lateral * lateral);
+    return b2MinInt(MAX_BEND, (load + scale / 2) / scale);
+}
+
+// Only the first surface facing the blast on each side takes the load.
+// Stop at the next occupied strip or the edge of the authored mask.
+static int strip_travel(const Piece *p, const int16_t *source, int base, int length, int step,
+                        Strip s, int center, int lateral, int radius) {
+    int front = s.direction > 0 ? s.first : s.last;
+    int back = s.direction > 0 ? s.last : s.first;
+    int depth = (front - center) * s.direction;
+    int want = deflection(depth, lateral, s.last - s.first + 1, radius);
+    if (!want)
+        return 0;
+    // A gap opened in the first pass cannot expose a new target.
+    for (int i = front - s.direction; i != center && i >= 0 && i < length; i -= s.direction)
+        if (p->mask[base + i * step])
+            return 0;
+    int gap = 0;
+    while (gap < want) {
+        int i = back + (gap + 1) * s.direction;
+        if (i < 0 || i >= length)
+            break;
+        int k = base + i * step;
+        // A detached fragment must never grow a new bottom anchor.
+        int area = p->width * p->height;
+        if (source[k] >= 0 || (p->rooted && k >= area - p->width) ||
+            (p->liquid && !p->mask[area * (2 + p->baked) + k]))
+            break;
+        ++gap;
+    }
+    return gap;
+}
+
+// Pin single-cell joints. Wider seams can slip by one cell without breaking
+// four-way connectivity. Overlapping strips both move in the same direction
+// unless one crosses the blast center, in which case that strip is fixed.
+static void brace_strips(Strip *strips, const int16_t *owner, int area, int stride) {
+    for (int k = stride; k < area; ++k) {
+        if (owner[k] < 0 || owner[k - stride] < 0)
+            continue;
+        Strip *a = &strips[owner[k]], *b = &strips[owner[k - stride]];
+        if (b2MinInt(a->last, b->last) == b2MaxInt(a->first, b->first))
+            a->bend = b->bend = 0;
+    }
+    // Propagate supports outwards, one cell of allowed slope per line.
+    for (int level = 0; level < MAX_BEND - 1; ++level)
+        for (int k = stride; k < area; ++k) {
+            if (owner[k] < 0 || owner[k - stride] < 0)
+                continue;
+            Strip *a = &strips[owner[k]], *b = &strips[owner[k - stride]];
+            if (a->bend == level && b->bend > level + 1)
+                b->bend = level + 1;
+            if (b->bend == level && a->bend > level + 1)
+                a->bend = level + 1;
+        }
+}
+
+// The source index follows each cell through both passes. A vetoed hit,
+// a root or a cell already displaced along the other axis pins its strip.
+static bool bend_axis(const Piece *p, const uint8_t *hit, const int16_t *source, int16_t *out,
+                      bool vertical, int center, int across, int radius) {
+    int length = vertical ? p->height : p->width, lines = vertical ? p->width : p->height;
+    int step = vertical ? p->width : 1, stride = vertical ? 1 : p->width;
+    int area = p->width * p->height;
+    Strip strips[PIXELS];
+    int16_t owner[PIXELS] = {0};
+    int count = 0;
+    for (int line = 0; line < lines; ++line) {
+        int base = line * stride;
+        for (int i = 0; i < length;) {
+            if (source[base + i * step] < 0) {
+                owner[base + i * step] = -1;
+                ++i;
+                continue;
+            }
+            Strip s = {.first = i, .direction = i > center ? 1 : -1};
+            bool movable = true;
+            do {
+                int k = base + i * step;
+                owner[k] = count;
+                movable &= source[k] == k && hit[k] && !(p->rooted && k >= area - p->width);
+                ++i;
+            } while (i < length && source[base + i * step] >= 0);
+            s.last = i - 1;
+            if (movable)
+                s.bend =
+                    strip_travel(p, source, base, length, step, s, center, line - across, radius);
+            strips[count++] = s;
+        }
+    }
+    brace_strips(strips, owner, area, stride);
+    bool changed = false;
+    for (int k = 0; k < area; ++k)
+        out[k] = -1;
+    for (int k = 0; k < area; ++k) {
+        if (owner[k] < 0)
+            continue;
+        Strip s = strips[owner[k]];
+        changed |= s.bend != 0;
+        out[k + step * s.direction * s.bend] = source[k];
+    }
+    return changed;
+}
+
+static bool bend_shell(World *w, Piece **slot, const uint8_t *hit, b2Pos center, int radius) {
+    Piece *p = *slot;
+    int area = p->width * p->height;
+    b2Vec2 at = b2Body_GetLocalPoint(p->body, center);
+    int x = (int)floorf(at.x * SCALE), y = (int)floorf(at.y * SCALE);
+    int16_t source[PIXELS] = {0}, tmp[PIXELS];
+    for (int i = 0; i < area; ++i)
+        source[i] = p->mask[i] ? i : -1;
+    bool changed = bend_axis(p, hit, source, tmp, true, y, x, radius);
+    changed |= bend_axis(p, hit, tmp, source, false, x, y, radius);
+    if (!changed)
+        return true;
+
+    // Bake the displaced skin once. Its original texture coordinates no
+    // longer describe this piece. Keep player paint in its own cropped plane.
+    Piece header = *p;
+    header.dirty = true;
+    header.baked |= p->texture != 0;
+    header.texture = 0;
+    header.pixels = 0;
+    header.right = header.bottom = 0;
+    for (int k = 0; k < area; ++k)
+        if (source[k] >= 0)
+            include_pixel(&header, k);
+    Piece *bent = calloc(1, piece_bytes(&header));
+    if (!bent)
+        return false;
+    *bent = header;
+    if (p->liquid)
+        memcpy(bent->mask + base_size(bent) - area - 2, p->mask + base_size(p) - area - 2,
+               area + 2);
+    float moment = 0;
+    b2Vec2 mass_center = b2Body_GetLocalCenter(p->body);
+    for (int k = 0; k < area; ++k) {
+        int from = source[k];
+        if (from < 0)
+            continue;
+        if (from != k) {
+            b2Vec2 pos = local_center(p, from);
+            b2Vec2 shift = b2Sub(local_center(p, k), pos);
+            moment += b2Cross(b2Sub(pos, mass_center), shift);
+        }
+        bent->mask[k] = p->mask[from];
+        pixel_ages(bent)[k] = pixel_ages(p)[from];
+        if (bent->baked)
+            bent->mask[2 * area + k] =
+                texture_resolve(w->textures, base_texel(w->textures, p, from));
+        if (p->painted)
+            bent->mask[art_index(bent, k)] = paint(p, from);
+    }
+    for (int i = 0; i < PLAYERS; ++i) {
+        Grip *g = &w->rigid->state.grips[i];
+        if (g->id != p->id)
+            continue;
+        int k = 0;
+        while (k < area && source[k] != g->local)
+            ++k;
+        if (k < area)
+            g->local = k;
+        else
+            *g = (Grip){0};
+    }
+    // The radial launch acts at the center of mass. Add the turning
+    // effect of uneven loading, using each cell's bend as a proxy for
+    // its normal impulse (6 m/s per displaced cell, capped for tiny parts).
+    if (!anchored(p) && b2Body_IsEnabled(p->body)) {
+        float impulse = 6.f * SCALE * moment * b2Body_GetMass(p->body) / bent->pixels;
+        float limit = 8.f * b2Body_GetRotationalInertia(p->body);
+        b2Body_ApplyAngularImpulse(p->body, b2ClampFloat(impulse, -limit, limit), true);
+    }
+    *slot = bent;
+    free(p);
+    return true;
+}
 
 // Only move a pixel if its four neighbors stay connected around it. Each
 // occupied corner joins two sides. A bridge in a thin strut must stay put.
@@ -1060,7 +1252,7 @@ static bool movable_pixel(const Piece *p, int k) {
 // Bound work per hit even for large blasts. Prefer a nearby recess with
 // support on multiple sides, breaking ties in local row-major order. Stay
 // inside the current crop so paint moves without resizing its storage.
-static void dent(Piece *p, int local, const BlastMask *blast) {
+static void dent(Piece *p, int local) {
     if (!movable_pixel(p, local))
         return;
     enum { REACH = 4 };
@@ -1071,11 +1263,9 @@ static void dent(Piece *p, int local, const BlastMask *blast) {
     for (int row = b2MaxInt(y - REACH, p->top); row < p->bottom && row <= y + REACH; ++row) {
         for (int col = b2MaxInt(x - REACH, p->left); col < p->right && col <= x + REACH; ++col) {
             int k = row * w + col;
-            if (k == local || p->mask[k] || (blast && blast->original[k]))
+            if (k == local || p->mask[k])
                 continue;
             int dx = col - x, dy = row - y;
-            if (blast && dx * (x - blast->x) + dy * (y - blast->y) < 0)
-                continue;
             // Reservoir holes are defined relative to the original shell.
             if (p->liquid && !p->mask[w * p->height * (2 + p->baked) + k])
                 continue;
@@ -1095,6 +1285,11 @@ static void dent(Piece *p, int local, const BlastMask *blast) {
     p->mask[best] = cell;
     pixel_ages(p)[best] = pixel_ages(p)[local];
     pixel_ages(p)[local] = 0;
+    if (p->baked) {
+        uint8_t *skin = p->mask + 2 * w * p->height;
+        skin[best] = skin[local];
+        skin[local] = 0;
+    }
     if (p->painted) {
         p->mask[art_index(p, best)] = paint(p, local);
         p->mask[art_index(p, local)] = 0;
@@ -1102,8 +1297,7 @@ static void dent(Piece *p, int local, const BlastMask *blast) {
     p->dirty = true;
 }
 
-static bool emit_hit(World *w, DamageEvent event, Piece *target, int local,
-                     const BlastMask *blast) {
+static bool emit_hit(World *w, DamageEvent event, Piece *target, int local, uint8_t *blast) {
     if (event.kind != DAMAGE_MANUAL) {
         unsigned sources = target ? w->damage.props : w->damage.players;
         if (!(sources & (1u << event.kind)))
@@ -1132,8 +1326,10 @@ static bool emit_hit(World *w, DamageEvent event, Piece *target, int local,
         return false;
     if (target && carve && !target->resistant && local >= 0 && target->mask[local] &&
         event.amount >= w->mat->props[target->material].hardness) {
-        if (w->mat->props[target->material].deform)
-            dent(target, local, blast);
+        if (blast)
+            blast[local] = 1;
+        else if (w->mat->props[target->material].deform)
+            dent(target, local);
         else
             carve_pixel(w, target, local);
     }
@@ -1266,19 +1462,16 @@ static bool cut_disk(World *w, int64_t x, int64_t y, int radius, const Piece *bo
         if (x + radius < b.left || x - radius > b.right || y + radius < b.top ||
             y - radius > b.bottom)
             continue;
-        BlastMask blast;
-        bool deform = bomb && w->mat->props[p->material].deform;
-        if (deform) {
-            b2Pos center = {(x + 0.5f) / SCALE, (y + 0.5f) / SCALE};
-            b2Vec2 at = b2Body_GetLocalPoint(p->body, center);
-            blast.x = (int)floorf(at.x * SCALE);
-            blast.y = (int)floorf(at.y * SCALE);
-            memcpy(blast.original, p->mask, p->width * p->height);
-        }
+        // Dispatch against the untouched shell, then bend only approved
+        // pixels. No displaced cell receives a second hit from this bomb.
+        uint8_t hit[PIXELS];
+        bool deform = bomb && w->mat->props[p->material].deform && !p->resistant;
+        if (deform)
+            memset(hit, 0, p->width * p->height * sizeof *hit);
         for (int row = p->top; row < p->bottom; ++row)
             for (int col = p->left; col < p->right; ++col) {
                 int j = row * p->width + col;
-                if (!p->mask[j] || (deform && !blast.original[j]))
+                if (!p->mask[j])
                     continue;
                 b2Vec2 center = {(col + 0.5f) / SCALE, (row + 0.5f) / SCALE};
                 b2Pos point = b2TransformWorldPoint(pose, center);
@@ -1296,9 +1489,14 @@ static bool cut_disk(World *w, int64_t x, int64_t y, int radius, const Piece *bo
                                      .source_instance = bomb->instance,
                                      .x = px,
                                      .y = py};
-                if (!emit_hit(w, event, p, j, deform ? &blast : NULL))
+                if (!emit_hit(w, event, p, j, deform ? hit : NULL))
                     return false;
             }
+        if (deform && !p->anchor && memchr(hit, 1, p->width * p->height)) {
+            b2Pos center = {(x + 0.5f) / SCALE, (y + 0.5f) / SCALE};
+            if (!bend_shell(w, &r->pieces[i], hit, center, radius))
+                return false;
+        }
     }
     return true;
 }

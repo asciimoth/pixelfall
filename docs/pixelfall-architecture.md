@@ -85,9 +85,19 @@ The native carve handler looks up hardness and deformation by shell material.
 This keeps per-pixel blast processing in C and lets fragments use the same
 rules after a checkpoint. A dent searches a 9 × 9 neighborhood for a connected
 destination. Checking the ring around the source avoids a flood fill per hit.
-A blast snapshots the original occupancy of each deformable mask so a moved
-pixel cannot be hit twice. The existing repair pass rebuilds the collider once
-after the batch.
+
+A blast collects approved hits before moving any metal. To preserve the
+thickness of a rail, [the solver](../src/rigid.c) moves contiguous strips in
+local columns, then rows. A strip already displaced in the first pass stays
+put in the second. Distance, angle and thickness limit travel to five cells.
+Single-cell joints stay fixed. Adjacent strips can slide by at most one cell
+relative to each other, keeping their overlap. This bounds work per mask
+without adding joints or a solver pass to ordinary ticks.
+
+Each moved cell carries its temperature, paint and grip. The piece stores the
+bent image as a private skin so shared art stays intact. The moment of the
+displacements about the center of mass gives an off-center blast a bounded
+angular impulse. The regular repair pass refits the collider after the batch.
 
 ### Material and motion
 

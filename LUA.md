@@ -718,7 +718,7 @@ after restore.
 - Handlers run from specific to general on the same event table. Edits reach
   later functions. Return `false` to stop, `true` or `nil` to continue. Other
   results raise errors.
-- Native prop handler `"carve"` applies the shell material's response to one
+- Native prop handler `"carve"` requests the shell material's response for one
   occupied pixel after successful dispatch. The original `amount` must reach
   `hardness`. Weaker hits do not accumulate. A qualifying hit removes the pixel
   or moves it if `deform=true`. A `resistant` prop ignores both effects. Edits
@@ -867,12 +867,15 @@ require a catalog `flame`.
   below.
 - On solids, `hardness` (integer 1–255, default 1) sets the minimum
   [damage amount](#damage-events) for `"carve"` on props. Set `deform=true`
-  (boolean, default false) to dent the shell without losing pixels. Leave space
-  in the silhouette. A hit can move one pixel up to four cells per axis inside
-  the occupied bounding box, keeping it connected. Blasts push pixels away from
-  the center. A packed shell or a hit with no safe destination stays unchanged.
-  Containers can only move pixels into holes in their original shell. These
-  settings leave terrain, direct edits and contact rules alone.
+  (boolean, default false) to dent the shell without losing pixels. A point hit
+  can move one pixel up to four cells per axis inside the occupied bounding box.
+  Blasts first dispatch all hits on a piece, then bend exposed sections away
+  from the explosion by up to five cells. A section can move only if every pixel
+  through its thickness qualified for carving. Thin sections bend more easily.
+  Leave empty space in the mask for the metal to move into. The image and paint
+  follow the bend. A packed shell stays unchanged. Containers can only move
+  pixels into holes in their original shell. These settings leave terrain,
+  direct edits and contact rules alone.
 - `hit` names the grid product of a cut or impact, e.g. glass to shards. `melt`
   is the product of heat, with priority over ignition. `cool` selects the
   cooling brush product. Omit a transformation to disable it. An ordinary cut
