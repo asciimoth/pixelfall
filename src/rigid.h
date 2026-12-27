@@ -6,6 +6,9 @@
 #include "skin.h"
 #include "texture.h"
 
+// Maximum distance in world cells for a grab that misses.
+enum { RIGID_GRAB_RADIUS = 6 };
+
 // Diagnostics for the last tick. Timing is excluded from simulation state.
 typedef struct {
     uint64_t solver, masks, contacts, impulses, particles, coverage;

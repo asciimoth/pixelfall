@@ -744,7 +744,7 @@ static void pending_props(World *w) {
         prop.piece = rigid_make_prop(&jar, 63, 12 + 20 * i, 0, &prop.bounds);
         assert(map_append_prop(&w->pending_props[0], prop));
     }
-    PropDef bottle = *prop_placement(demo_textures(), SPAWN_BOTTLE);
+    PropDef bottle = *prop_placement(demo_textures(), SPAWN_BOTTLE(0, BOTTLE_SAMPLE_SIZE));
     bottle.image = art;
     MapProp prop = {0};
     prop.piece = rigid_make_prop(&bottle, 63, 61, 0, &prop.bounds);

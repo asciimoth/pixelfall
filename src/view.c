@@ -1262,7 +1262,15 @@ static bool grab_ready(const Picture *s, int holder, unsigned blocked, int x, in
     for (int i = 0; i < PLAYERS; ++i)
         if (i != holder && player_covers(&s->players[i], x, y))
             return !(blocked & (1u << i));
-    return sample(s, x, y).pickable;
+    Pixel cell = sample(s, x, y);
+    if (cell.foreground || cell.background)
+        return cell.pickable;
+    for (int dy = -RIGID_GRAB_RADIUS; dy <= RIGID_GRAB_RADIUS; ++dy)
+        for (int dx = -RIGID_GRAB_RADIUS; dx <= RIGID_GRAB_RADIUS; ++dx)
+            if (dx * dx + dy * dy <= RIGID_GRAB_RADIUS * RIGID_GRAB_RADIUS &&
+                in_world(x + dx, y + dy) && sample(s, x + dx, y + dy).pickable)
+                return true;
+    return false;
 }
 
 // Keep the wider horizontal strip and the terrain canvas centered on the same map pixel.

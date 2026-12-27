@@ -417,7 +417,8 @@ static void boat(Session *host, TestStream *peer) {
     step(host, peer, file, (Input){200, 30, SPAWN_BOAT(MAX_RADIUS), MAX_RADIUS, 3, 0});
     assert(rigid_stats(w).bodies == 1);
 
-    const Snapshot *s = step(host, peer, file, (Input){200, 25, GRAB, 1, 4, 0});
+    // A click high in the hollow is beyond reach of its floor and walls.
+    const Snapshot *s = step(host, peer, file, (Input){200, 22, GRAB, 1, 4, 0});
     assert(!s->grips[0].id);
     s = step(host, peer, file, (Input){138, 25, GRAB, 1, 5, 0});
     assert(s->grips[0].id == p.id);

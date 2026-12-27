@@ -433,11 +433,12 @@ room_input "$window" room 880 380
 room_frame "$pid" "$window" build/placement.png '
     p{846+dx,482+dy}.r > 0.6 && p{846+dx,482+dy}.g < 0.55 && p{846+dx,482+dy}.b < 0.4 &&
     p{704,820}.r > 0.9'
-# Grab mode outlines free props in the player's color, leaving grid wood alone.
-room_input "$window" key 8 room 868 486
+# Grab mode outlines free props and accepts a click just above the beam.
+room_input "$window" key 8 room 868 476
 room_frame "$pid" "$window" build/grab-ready.png '
     p{846+dx,480+dy}.r < 0.5 && p{846+dx,480+dy}.g > 0.95 && p{846+dx,480+dy}.b > 0.8 &&
-    p{660+dx,286+dy}.r > 0.9 && p{660+dx,286+dy}.b < 0.6'
+    p{660+dx,286+dy}.r > 0.9 && p{660+dx,286+dy}.b < 0.6 &&
+    p{712,12}.g > 0.95 && p{712,12}.b > 0.8'
 xdotool key 7 mousedown 2
 room_input "$window" room 880 380
 room_frame "$pid" "$window" build/grab.png '

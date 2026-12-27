@@ -482,7 +482,8 @@ run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
 Two glass water bottles sit on the platform below and to the right of the
 starting tank. A hard hit cracks the glass and spills the contents. After
 **MIX**, the bottle tools place glass bottles filled with water, oil, wine,
-acid, or molten potassium salt.
+acid, or molten potassium salt. Scroll over the room to resize the bottle before
+placing it. Larger bottles hold more liquid.
 
 Look above and to the left of the starting tank for a lava boiler. A single
 layer of lava heats a steel pipe under the tank's two-pixel steel floor.
@@ -654,9 +655,10 @@ fire can spread.
    with the beam tool.
 1. Select **8** to outline available props and other players in your player
    color. When the status bar reads **READY**, hold the **left button** to grab.
-   You can also hold the **middle mouse button** with any tool. Grab near the
-   center to lift a prop or near an end to swing it. A player can grab back once
-   their holder lets go.
+   A click that misses can grab the closest available prop within six world
+   cells. You can also hold the **middle mouse button** with any tool. Grab near
+   the center to lift a prop or near an end to swing it. A player can grab back
+   once their holder lets go.
 1. Drag and release while moving to throw. Hold still first for a gentle drop.
    Try cutting a beam with **Space** and throwing the pieces separately.
 

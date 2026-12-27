@@ -1427,7 +1427,8 @@ boolean `background` where shown. True requires `allow_background`.
 - `fx.tint(x, y, radius, color, empty_only)` blends a disk of radius 0 through
   2,147,483,647 at half strength. Set `empty_only` to true to tint only air.
 - `fx.pickable(x, y, slot, color)` highlights grabbable props and characters for
-  slot 0 through 4 and returns whether the target can be grabbed.
+  slot 0 through 4 and returns whether the target can be grabbed. On a miss, it
+  reports whether an available prop is within six world cells.
 
 ### Building buttons in Lua
 

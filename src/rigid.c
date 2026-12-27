@@ -2864,6 +2864,41 @@ static int pick_player(const World *w, int holder, int x, int y) {
     return -1;
 }
 
+// Return the raster code for a visible prop pixel, or zero on a miss.
+static int visible_prop(const World *w, int x, int y) {
+    const Rigid *r = w->rigid;
+    int code = r->map[y * ROOM_W + x];
+    if (!code)
+        return 0;
+    const Piece *p = r->pieces[(code - 1) / PIXELS];
+    return visible(w, p, w->cells[sim_tile(x, y)][sim_index(x, y)]) ? code : 0;
+}
+
+static int pick_prop(const World *w, int x, int y) {
+    const Rigid *r = w->rigid;
+    int code = visible_prop(w, x, y);
+    if (code)
+        return pickable(&r->state, r->pieces[(code - 1) / PIXELS]) ? code : 0;
+
+    // Compare cell centers. Equal distances keep the first pixel in row order.
+    int best = RIGID_GRAB_RADIUS * RIGID_GRAB_RADIUS + 1;
+    for (int dy = -RIGID_GRAB_RADIUS; dy <= RIGID_GRAB_RADIUS; ++dy) {
+        if ((unsigned)(y + dy) >= ROOM_H)
+            continue;
+        for (int dx = -RIGID_GRAB_RADIUS; dx <= RIGID_GRAB_RADIUS; ++dx) {
+            int distance = dx * dx + dy * dy;
+            if (distance >= best || (unsigned)(x + dx) >= ROOM_W)
+                continue;
+            int candidate = visible_prop(w, x + dx, y + dy);
+            if (candidate && pickable(&r->state, r->pieces[(candidate - 1) / PIXELS])) {
+                best = distance;
+                code = candidate;
+            }
+        }
+    }
+    return code;
+}
+
 static void manipulate(World *w, const Frame *frame) {
     Rigid *r = w->rigid;
     State *s = &r->state;
@@ -2902,15 +2937,12 @@ static void manipulate(World *w, const Frame *frame) {
             }
             continue;
         }
-        int code = r->map[in.y * ROOM_W + in.x] - 1;
+        int code = pick_prop(w, in.x, in.y) - 1;
         if (code < 0)
             continue;
         const Piece *p = r->pieces[code / PIXELS];
-        uint8_t cell = w->cells[sim_tile(in.x, in.y)][sim_index(in.x, in.y)];
-        if (visible(w, p, cell) && pickable(s, p)) {
-            s->grips[i] = (Grip){p->id, code % PIXELS, in.x, in.y};
-            pull_grip(w, s->grips[i], in.op);
-        }
+        s->grips[i] = (Grip){p->id, code % PIXELS, in.x, in.y};
+        pull_grip(w, s->grips[i], in.op);
     }
 }
 

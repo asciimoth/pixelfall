@@ -671,7 +671,8 @@ static unsigned water_in_room(const World *w) {
 static void water_bottle(void) {
     World *w = empty();
     enum { X = 100, BASE = 100, FLOOR = 107 };
-    const PropDef *bottle = prop_placement(w->textures, SPAWN_BOTTLE);
+    const int op = SPAWN_BOTTLE(0, BOTTLE_SAMPLE_SIZE);
+    const PropDef *bottle = prop_placement(w->textures, op);
     uint8_t glass = material(w, "glass"), shards = material(w, "shards");
     assert(bottle && bottle->cavity && bottle->material == glass && bottle->liquid == WATER);
     assert(w->mat->props[glass].hardness > w->mat->props[material(w, "ice")].hardness);
@@ -683,7 +684,7 @@ static void water_bottle(void) {
     for (int x = X - 30; x <= X + 30; ++x)
         sim_write(w, x, FLOOR, ROCK);
     sim_write(w, X, BASE - 2, ROCK);
-    Input in = {X, BASE, SPAWN_BOTTLE, 1, 1, 0};
+    Input in = {X, BASE, op, BOTTLE_SAMPLE_SIZE, 1, 0};
     assert(rigid_spawn(w, in) && !w->rigid && !water_in_room(w));
     assert(sim_at(w, X, BASE - 2) == ROCK);
     sim_write(w, X, BASE - 2, AIR);
@@ -737,8 +738,9 @@ static void water_bottle(void) {
 // Count only water between glass walls on the same row, excluding the wake.
 static void drag_bottle(void) {
     World *w = empty();
-    const PropDef *bottle = prop_placement(w->textures, SPAWN_BOTTLE);
-    assert(rigid_spawn(w, (Input){200, 200, SPAWN_BOTTLE, 1, 1, 0}));
+    const int op = SPAWN_BOTTLE(0, BOTTLE_SAMPLE_SIZE);
+    const PropDef *bottle = prop_placement(w->textures, op);
+    assert(rigid_spawn(w, (Input){200, 200, op, BOTTLE_SAMPLE_SIZE, 1, 0}));
     bool sideways = false;
     for (int t = 0; t <= 60; ++t) {
         Input in = t ? (Input){(t / 20) % 2 ? 140 : 270, t < 30 ? 150 : 225, DRAG, 1, 0, 0}
@@ -771,22 +773,34 @@ static void drag_bottle(void) {
 
 static void bottle_fills(void) {
     World *w = empty();
-    const PropDef *water = prop_placement(w->textures, SPAWN_BOTTLE);
-    const char *const liquids[] = {"oil", "wine", "acid", "molten_potassium_salt"};
-    for (int i = 0; i < (int)(sizeof liquids / sizeof *liquids); ++i) {
-        int op = SPAWN_BOTTLE + 1 + i;
-        uint8_t liquid = material(w, liquids[i]);
-        const PropDef *bottle = prop_placement(w->textures, op);
-        assert(bottle && bottle->cavity && bottle->bottom && bottle->liquid == liquid &&
-               bottle->volume == water->volume && bottle->material == water->material);
-        int x = 100 + 24 * i, y = 100;
-        assert(rigid_spawn(w, (Input){x, y, op, 1, 1, 0}));
-        assert(piece(w, i).pixels == piece(w, 0).pixels);
-        assert(sim_at(w, x, y - 2) == liquid && sim_at(w, x, y - bottle->height + 4) == AIR);
-        unsigned count = 0;
-        for (int t = 0; t < TILES; ++t)
-            count += w->liquids[t][liquid];
-        assert(count == bottle->volume);
+    const char *const liquids[] = {"water", "oil", "wine", "acid", "molten_potassium_salt"};
+    const PropDef *previous = NULL;
+    int index = 0;
+    for (int size = 1; size <= BOTTLE_SIZES; ++size) {
+        const PropDef *water = prop_placement(w->textures, SPAWN_BOTTLE(0, size));
+        assert(water && water->material == material(w, "glass"));
+        if (previous)
+            assert(water->width > previous->width && water->height > previous->height &&
+                   water->volume > previous->volume);
+        previous = water;
+        for (int i = 0; i < (int)(sizeof liquids / sizeof *liquids); ++i) {
+            uint8_t liquid = material(w, liquids[i]);
+            Input in = {40 * size, 60 * (i + 1), SPAWN_BOTTLE(i, size), size, 1, 0};
+            const PropDef *bottle = prop_placement(w->textures, in.op);
+            assert(bottle && bottle->cavity && bottle->bottom && bottle->liquid == liquid &&
+                   bottle->width == water->width && bottle->height == water->height &&
+                   bottle->volume == water->volume && bottle->material == water->material);
+            unsigned before = 0, after = 0;
+            for (int t = 0; t < TILES; ++t)
+                before += w->liquids[t][liquid];
+            assert(rigid_spawn(w, in));
+            PieceInfo glass = piece(w, index++);
+            assert(glass.width == bottle->width && glass.height == bottle->height &&
+                   glass.material == bottle->material);
+            for (int t = 0; t < TILES; ++t)
+                after += w->liquids[t][liquid];
+            assert(after == before + bottle->volume);
+        }
     }
     close_world(w);
 }

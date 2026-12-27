@@ -104,18 +104,26 @@ local bottle_rows = {
   ".MSSllMMMD.",
   "..MMMMMMM..",
 }
-local capacity = 0
-for y, row in ipairs(bottle_rows) do
-  -- Spaces mark the enclosed cavity. Dots mark the air outside the bottle.
-  local pixels, count = row:gsub(" ", ".")
-  bottle_rows[y], capacity = pixels, capacity + count
-end
-local bottle = asset.image(texture.rows(bottle_rows, "."))
-for _, liquid in ipairs({"water", "oil", "wine", "acid", "molten_potassium_salt"}) do
-  props["bottle_" .. liquid] = asset.prop {
-    image = bottle, mask = bottle, material = "glass", pivot = "bottom_center",
-    liquid = liquid, volume = floor(2 * capacity / 3), cavity = true,
-  }
+-- Spaces mark the enclosed cavity. Dots mark the air outside the bottle.
+local marked, base_width, base_height = texture.rows(bottle_rows, ".")
+local pixels = marked:gsub(" ", "\0")
+local bottle = asset.image(pixels, base_width, base_height)
+local liquids = {"water", "oil", "wine", "acid", "molten_potassium_salt"}
+for _, liquid in ipairs(liquids) do props["bottle_" .. liquid] = {} end
+
+-- Keep the cavity growing at each step after nearest-neighbor sampling.
+local widths = {5, 6, 7, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 21, 22}
+for size, width in ipairs(widths) do
+  local height = floor(base_height * width / base_width + 0.5)
+  local scaled = texture.resize(marked, base_width, base_height, width, height)
+  local _, capacity = scaled:gsub(" ", "")
+  for _, liquid in ipairs(liquids) do
+    props["bottle_" .. liquid][size] = asset.prop {
+      image = bottle, mask = bottle, width = width, height = height,
+      material = "glass", pivot = "bottom_center",
+      liquid = liquid, volume = floor(2 * capacity / 3), cavity = true,
+    }
+  end
 end
 bottle:release()
 

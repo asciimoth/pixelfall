@@ -51,8 +51,9 @@ function game.on_world(seed)
   local props = require("props")
   function game.on_tick(tick)
     if tick == "1" then
-      world.spawn(props.bottle_water, 392, layout.surface + 225)
-      world.spawn(props.bottle_water, 481, layout.surface + 225)
+      local sample = props.bottle_water[6]
+      world.spawn(sample, 392, layout.surface + 225)
+      world.spawn(sample, 481, layout.surface + 225)
     end
     damage.tick(spawn)
   end

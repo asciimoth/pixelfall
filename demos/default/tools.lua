@@ -28,6 +28,7 @@ tools[#tools+1] = {name="HEAT", op="heat", color=0xff924b}
 tools[#tools+1] = {name="COOL", op="cool", color=0x73ecff}
 tools.mix = {name="MIX", op="mix", color=0xd4a2ff}
 tools[#tools+1] = tools.mix
+local bottle_count = 15
 for i, bottle in ipairs({
   {name="WATER BOTTLE", source="bottle_water", color=0xb8fcff},
   {name="OIL BOTTLE", source="bottle_oil", color=0xd6cf69},
@@ -35,7 +36,7 @@ for i, bottle in ipairs({
   {name="ACID BOTTLE", source="bottle_acid", color=0xa9ee40},
   {name="POTASSIUM SALT BOTTLE", source="bottle_molten_potassium_salt", color=0xff88dc},
 }) do
-  bottle.first, bottle.count, bottle.bottom = 177 + i, 1, true
+  bottle.first, bottle.count, bottle.bottom = 178 + (i - 1) * bottle_count, bottle_count, true
   tools[#tools+1] = bottle
 end
 for _, m in ipairs(require("materials")) do

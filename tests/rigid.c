@@ -40,6 +40,38 @@ static RigidStats step(World *w, Input in) {
     return rigid_stats(w);
 }
 
+static void nearby_grab(void) {
+    const struct {
+        int x, y;
+        uint8_t material;
+        unsigned expected;
+    } cases[] = {
+        {0, 64, AIR, 1},  // Direct hit.
+        {8, 64, ROCK, 2}, // Grid material with two props in range.
+        {6, 64, AIR, 3},  // Equal distances favor the upper pixel.
+        {0, 58, AIR, 1},  // The radius includes its boundary at the world edge.
+        {0, 57, AIR, 0},  // One cell outside the radius.
+        {16, 58, AIR, 0}, // Within the bounding square, outside the disk.
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        World *w = empty();
+        assert(rigid_add(w, 0, 64, 1, 1, 0, 0));
+        assert(rigid_add(w, 10, 64, 1, 1, 0, 0));
+        assert(rigid_add(w, 6, 60, 1, 1, 0, 0));
+        int x = cases[i].x, y = cases[i].y;
+        if (cases[i].material != AIR)
+            sim_write(w, x, y, cases[i].material);
+        step(w, (Input){x, y, GRAB, 1, 1, 0});
+        GripPose grip = rigid_grip(w, 0);
+        assert(grip.id == cases[i].expected);
+        Input drag = {.radius = 1};
+        assert(rigid_resume_drag(w, 0, &drag) == (grip.id != 0));
+        if (grip.id)
+            assert(drag.x == x && drag.y == y);
+        release(w);
+    }
+}
+
 // Exercise both cached source offsets and the fallback after the table fills.
 static void prop_scales(void) {
     World *w = empty();
@@ -1352,6 +1384,7 @@ static void last_root(void) {
 }
 
 int main(void) {
+    nearby_grab();
     prop_scales();
     firs();
     last_root();

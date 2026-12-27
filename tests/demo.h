@@ -18,8 +18,8 @@
 #define SPAWN_STONE(size) (145 + (size) - 1)
 #define SPAWN_TROLLEY 161
 #define SPAWN_ICE(size) (162 + (size) - 1)
-#define SPAWN_BOTTLE 178
-enum { MAX_RADIUS = 16, BOMB_SIZE = 11 };
+#define SPAWN_BOTTLE(liquid, size) (178 + (liquid) * BOTTLE_SIZES + (size) - 1)
+enum { MAX_RADIUS = 16, BOMB_SIZE = 11, BOTTLE_SIZES = 15, BOTTLE_SAMPLE_SIZE = 6 };
 enum {
     TEXTURE_GRAIN = TEXTURE_WORLD_LAST + 1,
     TEXTURE_BARREL,
