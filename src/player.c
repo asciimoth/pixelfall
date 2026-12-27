@@ -170,18 +170,6 @@ static PlayerMotion control(Player *p, PlayerField w, Input in, int support_vx) 
             m.vy = p->vy + (delta < -16 ? -16 : delta > 16 ? 16 : delta);
         }
     }
-    // Help the rounded feet over stair-stepped sand, including wet slopes.
-    // Loose sand overhead has no solver contact. Suppress the extra lift
-    // there so walking cannot keep pushing a buried player up through it.
-    if (walk && p->grounded && m.vy > -SUBCELL && p->vy <= SUBCELL) {
-        int x = walk < 0 ? p->x / SUBCELL : (p->x + PLAYER_W * SUBCELL - 1) / SUBCELL;
-        int y = (p->y + PLAYER_H * SUBCELL - 1) / SUBCELL;
-        int above = p->y / SUBCELL - 1;
-        if (above >= 0 && material_powder(w.mat, w.at(w.context, x, y)) &&
-            !material_powder(w.mat, w.at(w.context, x, y - 2)) &&
-            !material_powder(w.mat, w.at(w.context, p->x / SUBCELL + PLAYER_W / 2, above)))
-            m.vy = -SUBCELL;
-    }
     return m;
 }
 

@@ -1919,7 +1919,9 @@ table with these optional fields. Unknown fields raise a Lua error.
   to terrain only.
 - `tags` — Array of declared [tags](#tags-and-interactions) for prop contacts.
   Fragments keep these tags.
-- `collider` — `"mask"` (default) or `"circle"` for a square bounding box.
+- `collider` — `"mask"` (default) or `"circle"` for a square bounding box. Mask
+  colliders can smooth stepped slopes between cell centers. The original pixels
+  determine placement, mass, cuts and liquid cavities.
 - `spin` — Boolean, default false. Apply a seeded initial angular velocity.
   Incompatible with a bottom anchor.
 - `resistant` — Boolean controlling damage resistance. Defaults to true with a

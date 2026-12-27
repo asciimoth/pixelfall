@@ -734,8 +734,86 @@ static void water_bottle(void) {
     close_world(w);
 }
 
-// A grip at the neck turns the bottle as it crosses several cells per tick.
+// Drop the sample bottle onto a two-to-one rock slope. The glass must
+// fracture on impact and release water onto the flat ground below.
+static void bottle_impact(void) {
+    World *w = empty();
+    DemoHits hits;
+    demo_track_damage(w, &hits);
+    for (int x = 192; x < 512; ++x) {
+        int top = x < 256 ? 256 + (x - 192) / 2 : 288;
+        for (int y = top; y < 320; ++y)
+            sim_write(w, x, y, ROCK);
+    }
+    const int op = SPAWN_BOTTLE(0, BOTTLE_SAMPLE_SIZE);
+    assert(rigid_spawn(w, (Input){224, 80, op, BOTTLE_SAMPLE_SIZE, 1, 0}));
+    unsigned filled = water_in_room(w);
+    while (!hits.prop_kinds[DAMAGE_IMPACT] && w->tick < 2 * HZ) {
+        assert(rigid_stats(w).bodies == 1 && water_in_room(w) == filled);
+        step(w);
+    }
+    assert(hits.prop_kinds[DAMAGE_IMPACT] && rigid_stats(w).bodies == 2);
+    assert(w->transfers.converted);
+    for (int i = 0; i < 2 * HZ; ++i)
+        step(w);
+    assert(water_in_room(w) == filled);
+    unsigned downhill = 0;
+    for (int x = 256; x < 512; ++x)
+        downhill += sim_at(w, x, 287) == WATER;
+    assert(downhill);
+    close_world(w);
+}
+
 // Count only water between glass walls on the same row, excluding the wake.
+static unsigned held_water(const World *w, PieceInfo p) {
+    unsigned held = 0;
+    int reach = p.width + p.height;
+    for (int y = (int)p.y - reach; y <= (int)p.y + reach; ++y) {
+        bool wall = false;
+        unsigned row = 0;
+        for (int x = (int)p.x - reach; x <= (int)p.x + reach; ++x) {
+            if (rigid_at(w, x, y)) {
+                held += row;
+                row = 0;
+                wall = true;
+            } else if (wall && sim_at(w, x, y) == WATER) {
+                ++row;
+            }
+        }
+    }
+    return held;
+}
+
+// The small bottle has single-pixel corners. Roll it onto its side
+// across a tile seam without letting the neck leak during rotation.
+static void tip_bottle(void) {
+    World *w = empty();
+    demo_damage(w);
+    for (int x = 320; x < 448; ++x)
+        for (int y = 270 + (x - 320) / 8; y < 320; ++y)
+            sim_write(w, x, y, ROCK);
+    int op = SPAWN_BOTTLE(0, 2);
+    const PropDef *bottle = prop_placement(w->textures, op);
+    assert(rigid_spawn(w, (Input){384, 272, op, 2, 1, 0}));
+    bool restored = false;
+    for (int t = 0; t < 3 * HZ; ++t) {
+        step(w);
+        PieceInfo p = piece(w, 0);
+        assert(!p.revision && !rigid_stats(w).airborne);
+        assert(water_in_room(w) == bottle->volume);
+        assert(held_water(w, p) == bottle->volume);
+        if (!restored && fabsf(p.sine) > 0.6f) {
+            World *peer = restore(w);
+            assert(held_water(peer, piece(peer, 0)) == bottle->volume);
+            close_world(peer);
+            restored = true;
+        }
+    }
+    assert(restored && fabsf(piece(w, 0).sine) > 0.95f);
+    close_world(w);
+}
+
+// A grip at the neck turns the bottle as it crosses several cells per tick.
 static void drag_bottle(void) {
     World *w = empty();
     const int op = SPAWN_BOTTLE(0, BOTTLE_SAMPLE_SIZE);
@@ -749,21 +827,7 @@ static void drag_bottle(void) {
         PieceInfo p = piece(w, 0);
         assert(rigid_grip(w, 0).id == p.id && !p.revision);
         sideways |= fabsf(p.sine) > 0.95f;
-        unsigned held = 0;
-        int reach = p.width + p.height;
-        for (int y = (int)p.y - reach; y <= (int)p.y + reach; ++y) {
-            bool wall = false;
-            unsigned row = 0;
-            for (int x = (int)p.x - reach; x <= (int)p.x + reach; ++x) {
-                if (rigid_at(w, x, y)) {
-                    held += row;
-                    row = 0;
-                    wall = true;
-                } else if (wall && sim_at(w, x, y) == WATER) {
-                    ++row;
-                }
-            }
-        }
+        unsigned held = held_water(w, p);
         assert(held == bottle->volume && water_in_room(w) == held);
         assert(!rigid_stats(w).airborne && !w->transfers.ejected);
     }
@@ -960,6 +1024,8 @@ int main(void) {
     uint64_t repeated = ice_crack(42), other = ice_crack(43);
     assert(coverage == repeated && coverage != other);
     water_bottle();
+    bottle_impact();
+    tip_bottle();
     drag_bottle();
     bottle_fills();
     crack_blast();

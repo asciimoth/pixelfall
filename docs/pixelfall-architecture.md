@@ -362,11 +362,123 @@ interior cells before installing either the shell or the liquid. Pending map
 placements preserve this operation through checkpoint restore. Once installed,
 the liquid belongs to the grid and can flow out through breaks in the shell.
 
+When a thin shell rotates, adjacent grid cells can sample diagonally touching
+pixels on opposite sides of a corner. The rasterizer covers the exterior cell
+with the wall pixel on its local row. This keeps a small bottle sealed through
+the turn and gives a hit on that corner a stable target. A cut that connects
+the pocket to the outside removes the seal.
+
 The solver rebuilds colliders from surviving pixels and refits dirty terrain
-before motion. It limits powder colliders to supported grains within reach of
-props. Foreground props displace liquids and collide with players. Background
-props support powder while players and liquids pass through. Players can pass
-through each other.
+before motion. Foreground props displace liquids and collide with players.
+Background props support powder while players and liquids pass through.
+Players can pass through each other.
+
+A rooted background fir can only contact terrain. Both bodies are static,
+so the solver keeps the tree's pose without creating shapes for its branches.
+Its mask still supports sand and takes cuts and fire damage. Fracture creates
+shapes for detached pieces before they start moving.
+
+#### Terrain surfaces
+
+Support propagates upwards from solids through powder. Exposed piles need
+colliders within reach of a player or prop. Outside that reach a second pass
+tracks covered columns downwards. At tile seams it follows grain columns up
+to the first solid or gap. Supported grains under a solid roof join the
+surrounding solid, so a sand deposit inside soil can share a single box with
+it. Digging underneath opens the gap and lets the grains fall. Sand on a
+stationary prop keeps its carrier's collision group.
+
+The [surface fitter](../src/rigid.c) scans each 64-cell tile for neighboring
+columns with a common base. It splits at gaps, height changes greater than
+one cell, changes of carrier and transitions between exposed powder and
+solid. That last split keeps a glass shard from changing friction along a
+whole rock ramp. The fitter considers spans at least six columns wide.
+It leaves straight rock faces that fit in one taper to the row pass.
+
+On a shallow ramp, two or more evenly spaced steps at least three columns
+apart define one line through the midpoints of the risers. Extending the
+line to the tile boundary keeps the incline continuous across a seam.
+Longer plateaus at either end stay flat.
+
+For other profiles with at least three cells of relief, each segment connects
+column centers from left to right as far as the intermediate heights stay
+within three quarters of a cell of the line.
+Each segment forms a convex polygon down to the base. At the outer ends the
+low side extends half a column. The high end keeps up to one cell level to
+support a box at a narrow crest. On a 45-degree incline that ledge narrows
+to half a cell to preserve the angle. The grid retains the original pixels.
+Cliffs, thin ledges and irregular overhangs can still need several shapes.
+
+Sand slopes use friction 2. With the default prop friction of 0.6, the
+geometric mean exceeds 1 and holds a resting beam on a 45-degree pile. A
+walking player follows the surface without a separate upward push on each
+step. The horizontal motor steadies an idle character on walkable static
+slopes and leaves steeper faces free to slide.
+
+#### Prop masks and remaining terrain
+
+The row fitter consumes 64-bit rows from top to bottom, starting at the
+leftmost remaining run. It follows overlapping runs downwards
+and fits a straight line to each side. At row distance `y`, an edge displaced
+by `x` cells admits slopes strictly between `(2x - 1) / (2y)` and
+`(2x + 1) / (2y)`. Integer cross products intersect those bounds. The longest
+accepted prefix keeps every occupied cell center inside and every empty center
+outside, including holes. Each side extends half a row at either end and clips
+to the mask boundary. Box2D gets one convex polygon with up to six vertices.
+
+One edge must move at least three cells across at least four terrain rows or
+five prop rows. If either side moves four or more cells per row, the ends
+cross or Box2D merges a corner, the fitter can use a shorter slope or a
+rectangle. Rectangles extend down as far as the original run fits. Masks wider
+than 64 cells and remaining cells in tiles with cargo groups use labeled
+rectangles.
+
+For smoothed props, each surviving pixel contributes its own mass, center and
+moment of inertia. The same mask handles grips, damage, buoyancy and liquid
+containment. The default glass bottles retain their short rectangular steps.
+The [bottle tests](../tests/prop_def.c) exercise transport through rotation,
+breakage and spills.
+
+#### Collider measurements
+
+The [room benchmark](../experiments/room.c) drops 96 diamond masks onto 32
+rock ridges. Toggling one buried cell per ridge forces a refit every tick.
+The table shows initial polygon counts and median times in milliseconds over
+seven runs of 120 ticks on one Intel Core i7-12800H core with GCC `-O2`.
+The triangle experiment split each fitted polygon into a fan. Collider and
+solver times use Box2D's timer. Total CPU time includes the rest of the tick.
+
+| Fitting method | Polygons | Colliders | Solver | Total CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Rectangles from cell labels | 4,256 | 165.99 | 82.06 | 575.66 |
+| Rectangles from bit rows | 4,256 | 147.83 | 82.48 | 549.80 |
+| Triangulated slopes | 896 | 30.43 | 48.17 | 290.61 |
+| Convex slopes | 256 | 24.39 | 9.07 | 268.64 |
+
+The largest savings came from rebuilding long slopes and solving contacts
+between sloped masks. Each flat box already uses one polygon. In three runs
+of the room benchmark, median tile p95 was 1.192 ms with labeled rectangles
+and 1.191 ms with convex slopes. For 192 boxes in water the corresponding
+figures were 9.043 and 9.014 ms, and in oil 25.876 and 25.415 ms. These
+differences were within run-to-run variation.
+
+A second comparison measures the surface pass against the row fitter alone.
+Each run edits one buried cell in each of 32 tiles every tick. Each dune has
+one falling box. The rounded hills isolate terrain rebuilds. The table gives
+initial polygon counts and median total CPU milliseconds per 120 ticks for
+seven alternating runs on the same core.
+
+| Scene | Row polygons | Surface polygons | Row CPU | Surface CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Sand dunes | 2,076 | 100 | 160.92 | 42.34 |
+| Rounded hills | 288 | 192 | 29.18 | 22.90 |
+| Diamonds on rock ridges | 256 | 256 | 256.80 | 255.96 |
+
+Most of the gain on dunes came from refits, which fell from 129.75 to
+14.20 ms. The diamond case was within run-to-run variation. These timings
+measure repeated edits. A stationary landscape can reuse its colliders.
+
+#### Buoyancy and cargo
 
 Liquids with density at least 100 support buoyant shells. The solver samples both ends of each mask row
 to estimate displaced volume, then accounts for cargo and liquid trapped in
@@ -772,7 +884,7 @@ scanned resident copy. At tick 85 the players split into groups of two and
 three. At tick 169 five disjoint guarded footprints cover 700 tiles. A burning
 room freezes at 541, wakes remotely at 651 and receives its player at 701. At
 785 the groups approach a shared beam and water crosses a tile corner on the
-next tick. By tick 1,092 the combined footprint covers 150 tiles. All 58 ejected
+next tick. By tick 1,092 the combined footprint covers 150 tiles. All 80 ejected
 units have landed. `make test-regions` adds four loopback clients and a 100 ms
 delay on the first cold load.
 

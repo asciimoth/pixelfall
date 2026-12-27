@@ -272,10 +272,10 @@ static void rectangle(b2BodyId body, int x, int y, int width, int height, int ca
 }
 
 // Consume maximal horizontal runs, extending down through complete rows.
-// Both terrain and body masks use this exact fixture creation order.
+// Use the labeled grid for wide masks and mixed cargo groups.
 // Zero is empty, one is ordinary terrain. A negative group prevents
 // contact between a prop and the sand it carries.
-static void fit(b2BodyId body, int *solid, int width, int height, int category) {
+static void fit_boxes(b2BodyId body, int *solid, int width, int height, int category) {
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x) {
             int group = solid[y * width + x];
@@ -297,6 +297,137 @@ static void fit(b2BodyId body, int *solid, int width, int height, int category) 
             }
             rectangle(body, x, y, end - x, bottom - y, category, group < 0 ? group : 0);
         }
+}
+
+// Maximal half-open run in a 64-bit row containing its first shared cell.
+typedef struct {
+    int left, right;
+} Run;
+
+static Run run_at(uint64_t row, uint64_t shared) {
+    int x = __builtin_ctzll(shared);
+    uint64_t before = ~row & ((UINT64_C(1) << x) - 1);
+    uint64_t after = ~row & (UINT64_MAX << x);
+    return (Run){before ? TILE - __builtin_clzll(before) : 0,
+                 after ? __builtin_ctzll(after) : TILE};
+}
+
+static uint64_t run_bits(Run run) {
+    return (UINT64_MAX << run.left) & (UINT64_MAX >> (TILE - run.right));
+}
+
+// Intersect open bounds on a straight line through the first sample.
+// Measure the allowed error in quarter cells. Integer comparisons exclude
+// ties and give the same segment endpoints on every replay.
+typedef struct {
+    int low, low_den, high, high_den;
+} Slopes;
+
+static bool constrain(Slopes *s, int offset, int distance, int tolerance) {
+    int low = 4 * offset - tolerance, high = 4 * offset + tolerance, den = 4 * distance;
+    if (low * s->low_den > s->low * den) {
+        s->low = low;
+        s->low_den = den;
+    }
+    if (high * s->high_den < s->high * den) {
+        s->high = high;
+        s->high_den = den;
+    }
+    return s->low * s->high_den < s->high * s->low_den;
+}
+
+static bool fits_slope(Slopes s, int offset, int distance) {
+    return s.low * distance < offset * s.low_den && offset * s.high_den < s.high * distance;
+}
+
+// Follow overlapping runs. Keep the longest prefix whose two straight
+// sides reproduce all runs. Keep short ledges and any remaining grain steps.
+static int taper(const uint64_t *rows, const uint64_t *grains, int height, Run top, Run *bottom,
+                 uint64_t *runs) {
+    // Require three steps on terrain and four rows of travel on a prop.
+    // Smaller changes give little savings on thin shells and branches.
+    int min_dy = grains ? 3 : 4;
+    runs[0] = run_bits(top);
+    if (height <= min_dy || (grains && (runs[0] & grains[0])))
+        return 0;
+    // Limit the half-row extrapolation to less than two cells.
+    Slopes left = {-4, 1, 4, 1}, right = left;
+    int length = 0;
+    for (int y = 1; y < height; ++y) {
+        uint64_t shared = rows[y] & runs[y - 1];
+        if (!shared)
+            break;
+        Run next = run_at(rows[y], shared);
+        runs[y] = run_bits(next);
+        int dl = next.left - top.left, dr = next.right - top.right;
+        if ((grains && (runs[y] & grains[y])) || !constrain(&left, dl, y, 2) ||
+            !constrain(&right, dr, y, 2))
+            break;
+        if (y >= min_dy && (abs(dl) >= 3 || abs(dr) >= 3) && fits_slope(left, dl, y) &&
+            fits_slope(right, dr, y)) {
+            *bottom = next;
+            length = y + 1;
+        }
+    }
+    return length;
+}
+
+// Extend each sloping side half a row beyond the first and last samples.
+// At the wider end clip it vertically to the mask bounds. A point at the
+// tip is valid. Revert to boxes if the sides cross or Box2D welds a corner.
+static bool add_taper(b2BodyId body, int y, int height, Run top, Run bottom, int category,
+                      int group) {
+    float dl = 0.5f * (bottom.left - top.left) / (height - 1);
+    float dr = 0.5f * (bottom.right - top.right) / (height - 1);
+    float left = top.left - fminf(dl, 0), right = top.right - fmaxf(dr, 0);
+    float end_left = bottom.left + fmaxf(dl, 0), end_right = bottom.right + fminf(dr, 0);
+    if (left > right || end_left > end_right)
+        return false;
+    int end = y + height;
+    b2Vec2 points[6] = {{left, y}, {right, y}, {end_right, end}, {end_left, end}};
+    int count = 4;
+    if (dl)
+        points[count++] = dl > 0 ? (b2Vec2){top.left, y + 0.5f} : (b2Vec2){bottom.left, end - 0.5f};
+    if (dr)
+        points[count++] =
+            dr < 0 ? (b2Vec2){top.right, y + 0.5f} : (b2Vec2){bottom.right, end - 0.5f};
+    for (int i = 0; i < count; ++i)
+        points[i] = b2MulSV(1.f / SCALE, points[i]);
+    b2Hull hull = b2ComputeHull(points, count);
+    if (hull.count != count - (left == right) - (end_left == end_right))
+        return false;
+    b2Polygon polygon = b2MakePolygon(&hull, 0);
+    b2ShapeDef def = fixture(category, group);
+    b2CreatePolygonShape(body, &def, &polygon);
+    return true;
+}
+
+// Consume the scratch rows top to bottom, left to right. Report whether
+// the body's mass properties need to come from the original pixels.
+static bool fit_rows(b2BodyId body, uint64_t *rows, const uint64_t *grains, int height,
+                     int category, int group) {
+    uint64_t runs[PROP_MAX_HEIGHT];
+    bool smoothed = false;
+    for (int y = 0; y < height; ++y) {
+        while (rows[y]) {
+            Run top = run_at(rows[y], rows[y]), bottom = top;
+            int length =
+                taper(rows + y, grains ? grains + y : NULL, height - y, top, &bottom, runs);
+            if (length && add_taper(body, y, length, top, bottom, category, group)) {
+                smoothed = true;
+                for (int i = 0; i < length; ++i)
+                    rows[y + i] ^= runs[i];
+                continue;
+            }
+            int end = y;
+            while (end < height && (rows[end] & runs[0]) == runs[0]) {
+                rows[end] ^= runs[0];
+                ++end;
+            }
+            rectangle(body, top.left, y, top.right - top.left, end - y, category, group);
+        }
+    }
+    return smoothed;
 }
 
 static void init_terrain(Rigid *r, const World *w) {
@@ -378,32 +509,69 @@ static b2BodyType body_type(const Piece *p) {
     return anchored(p) ? b2_staticBody : b2_dynamicBody;
 }
 
+// Each occupied cell has unit area and polar moment 1/6 about its center.
+// Compute in cell units, translating to the centroid before scaling to meters.
+static b2MassData mask_mass(const Piece *p) {
+    int sum_x = 0, sum_y = 0, squares = 0;
+    for (int y = p->top; y < p->bottom; ++y)
+        for (int x = p->left; x < p->right; ++x)
+            if (p->mask[y * p->width + x]) {
+                sum_x += x;
+                sum_y += y;
+                squares += x * x + y * y;
+            }
+    double x = (double)sum_x / p->pixels, y = (double)sum_y / p->pixels;
+    double inertia = squares - x * sum_x - y * sum_y + p->pixels / 6.0;
+    return (b2MassData){.mass = (float)p->pixels / (SCALE * SCALE),
+                        .center = {(x + 0.5) / SCALE, (y + 0.5) / SCALE},
+                        .rotationalInertia = inertia / (SCALE * SCALE * SCALE * SCALE)};
+}
+
 static void create(Rigid *r, Piece *p, b2WorldTransform pose, b2Vec2 v, float omega) {
     b2BodyDef def = b2DefaultBodyDef();
     def.position = pose.p;
     def.rotation = pose.q;
     def.type = body_type(p);
     p->body = b2CreateBody(r->solver, &def);
+    ++r->stats.builds;
+    // A rooted background prop can only collide with static terrain.
+    // The mask holds sand and takes damage. Fracture builds the colliders
+    // as soon as a fragment loses its last root.
+    if (p->background && p->rooted && anchored(p))
+        return;
     int group = cargo_group(p->body);
     int category = p->background ? BACKGROUND : FOREGROUND;
+    bool smoothed = false;
     if (p->circle) {
         // A continuous rim rolls over flat terrain without catching on mask corners.
         float radius = p->width / (2.f * SCALE);
         b2Circle circle = {{radius, radius}, radius};
         b2ShapeDef shape = fixture(category, group);
         b2CreateCircleShape(p->body, &shape, &circle);
-    } else {
+    } else if (p->pixels == (unsigned)((p->right - p->left) * (p->bottom - p->top))) {
+        rectangle(p->body, p->left, p->top, p->right - p->left, p->bottom - p->top, category,
+                  group);
+    } else if (p->width > TILE) {
         int solid[PIXELS];
         for (int i = 0; i < p->width * p->height; ++i)
             solid[i] = p->mask[i] ? group : 0;
-        fit(p->body, solid, p->width, p->height, category);
+        fit_boxes(p->body, solid, p->width, p->height, category);
+    } else {
+        uint64_t rows[PROP_MAX_HEIGHT] = {0};
+        for (int y = p->top; y < p->bottom; ++y)
+            for (int x = p->left; x < p->right; ++x)
+                if (p->mask[y * p->width + x])
+                    work_add(&rows[y], x);
+        smoothed = fit_rows(p->body, rows, NULL, p->bottom, category, group);
     }
     if (!anchored(p)) {
-        b2Body_UpdateMassFromShapes(p->body);
+        if (smoothed)
+            b2Body_SetMassData(p->body, mask_mass(p));
+        else
+            b2Body_UpdateMassFromShapes(p->body);
         b2Body_SetLinearVelocity(p->body, v);
         b2Body_SetAngularVelocity(p->body, omega);
     }
-    ++r->stats.builds;
 }
 
 void rigid_load_tile(World *w, int t) {
@@ -428,7 +596,7 @@ void rigid_update_cell(World *w, int x, int y, uint8_t cell) {
     // Falling grains only invalidate geometry when they gain or lose support.
     if (material_solid(w->mat, w->cells[t][sim_index(x, y)]) == material_solid(w->mat, cell))
         return;
-    // Tiles own disjoint rectangles. Invalidate the seam on both sides,
+    // Tiles own disjoint colliders. Invalidate the seam on both sides,
     // including the diagonal neighbor at a four-tile corner.
     for (int j = y - 1; j <= y + 1; ++j)
         for (int i = x - 1; i <= x + 1; ++i)
@@ -556,10 +724,22 @@ static void sand_cargo(World *w, const TileSet *near, uint64_t hashes[TILES]) {
     }
 }
 
+// Follow only columns that continue through the top seam. A grain in
+// the tile above may itself belong to an exposed pile.
+static uint64_t powder_roof(const World *w, int t) {
+    uint64_t pending = w->rows.grain[t][0], roof = 0;
+    for (t -= COLS; pending && t >= 0 && !sim_marked(&w->blocked, t); t -= COLS)
+        for (int y = TILE - 1; pending && y >= 0; --y) {
+            roof |= pending & w->rows.solid[t][y];
+            pending &= w->rows.grain[t][y];
+        }
+    return roof;
+}
+
 static void sand_support(World *w) {
     Rigid *r = w->rigid;
     // Bound every possible rotation about the center of mass, plus a full
-    // tick at the speed limit. Distant sand needn't create solver contacts.
+    // tick at the speed limit. Omit exposed piles beyond that reach.
     TileSet near = {0};
     for (int i = 0; i < r->state.count; ++i) {
         const Piece *p = r->pieces[i];
@@ -589,10 +769,22 @@ static void sand_support(World *w) {
         tile->dirty |= tile->cargo_hash != cargo[t];
         tile->cargo_hash = cargo[t];
         const int *groups = w->component + t * TILE * TILE;
+        // Join buried powder to the surrounding solids even outside the
+        // sweep. The roof can continue from the tile above. Removing
+        // support below still opens the column in the bottom-up pass.
+        uint64_t covered[TILE];
+        bool distant = !sim_marked(&near, t) && w->tiles[t].mobile;
+        if (distant) {
+            uint64_t roof = powder_roof(w, t);
+            for (int y = 0; y < TILE; ++y) {
+                roof = w->rows.solid[t][y] | (roof & w->rows.grain[t][y]);
+                covered[y] = roof;
+            }
+        }
         uint64_t below = support[t % COLS];
         for (int y = TILE - 1; y >= 0; --y) {
             below = w->rows.solid[t][y] | (w->rows.grain[t][y] & below);
-            uint64_t solid = sim_marked(&near, t) ? below : w->rows.solid[t][y];
+            uint64_t solid = distant ? below & covered[y] : below;
             if (cargo[t]) {
                 WorkSet loose = w->rows.grain[t][y] & ~below;
                 while (loose) {
@@ -610,6 +802,176 @@ static void sand_support(World *w) {
 
 static b2Pos tile_origin(int t) {
     return (b2Pos){t % COLS * TILE / SCALE, t / COLS * TILE / SCALE};
+}
+
+static void add_surface(b2BodyId body, const b2ShapeDef *def, b2Vec2 *points, int count) {
+    for (int i = 0; i < count; ++i)
+        points[i] = b2MulSV(1.f / SCALE, points[i]);
+    // All four corners are separated by at least half a cell. Box2D
+    // may simplify a nearly collinear crest on a shallow slope.
+    b2Hull hull = b2ComputeHull(points, count);
+    b2Polygon polygon = b2MakePolygon(&hull, 0);
+    b2CreatePolygonShape(body, def, &polygon);
+}
+
+// Evenly spaced steps sample a straight line halfway up each riser.
+// Extending that line to the tile boundary keeps the two sides of a
+// shallow ramp aligned even when a step lies exactly on the seam.
+static bool fit_stairs(b2BodyId body, const int *top, Run span, int base, const b2ShapeDef *def) {
+    int left = span.left, right = span.right;
+    int direction = top[right - 1] > top[left] ? 1 : -1;
+    int first = 0, last = 0, stride = 0;
+    for (int x = left + 1; x < right; ++x) {
+        int step = top[x] - top[x - 1];
+        if (!step)
+            continue;
+        if (step != direction || (stride && x - last != stride))
+            return false;
+        if (!first)
+            first = x;
+        else {
+            stride = x - last;
+            if (stride < 3)
+                return false;
+        }
+        last = x;
+    }
+    if (!stride)
+        return false;
+
+    // Long plateaus stay flat. End the ramp half a tread beyond the step.
+    if (first - left > stride) {
+        int end = first - stride / 2;
+        rectangle(body, left, top[left], end - left, base - top[left], TERRAIN, 0);
+        left = end;
+    }
+    if (right - last > stride) {
+        int start = last + stride / 2;
+        rectangle(body, start, top[start], right - start, base - top[start], TERRAIN, 0);
+        right = start;
+    }
+    float y0 = top[left] + direction * (0.5f - (float)(first - left) / stride);
+    float y1 = top[right - 1] - direction * (0.5f - (float)(right - last) / stride);
+    b2Vec2 points[] = {{left, fmaxf(0, y0)}, {right, fmaxf(0, y1)}, {right, base}, {left, base}};
+    add_surface(body, def, points, 4);
+    return true;
+}
+
+// Join neighboring segments at the center of the column they share.
+// Extend the low end out to the edge of the last cell. Leave up to one
+// level cell at the crest for a resting box. Reserve at least as much
+// horizontal run as rise so a walkable slope never exceeds 45 degrees.
+static void surface_segment(b2BodyId body, const int *top, Run span, int a, int b, int base,
+                            const b2ShapeDef *def) {
+    float slope = (float)(top[b] - top[a]) / (b - a);
+    bool left = a == span.left, right = b + 1 == span.right;
+    float x0 = left ? (float)a : a + 0.5f;
+    float x1 = right ? b + 1.f : b + 0.5f;
+    float y0 = top[a] - (left ? 0.5f * fminf(slope, 0) : 0);
+    float y1 = top[b] + (right ? 0.5f * fmaxf(slope, 0) : 0);
+    b2Vec2 points[5] = {{x0, y0}, {x1, y1}, {x1, base}, {x0, base}};
+    int count = 4;
+    float crest = fminf(1.f, x1 - x0 - fabsf(y1 - y0));
+    if (left && slope > 0)
+        points[count++] = (b2Vec2){x0 + crest, y0};
+    if (right && slope < 0)
+        points[count++] = (b2Vec2){x1 - crest, y1};
+    add_surface(body, def, points, count);
+}
+
+static bool fit_surface(b2BodyId body, const int *top, Run span, int base, int relief, bool powder,
+                        int group) {
+    b2ShapeDef def = fixture(TERRAIN, group);
+    // Box2D mixes friction geometrically. With the default prop friction
+    // of 0.6, the combined value must exceed 1 to hold a beam at 45 degrees.
+    if (powder)
+        def.material.friction = 2.f;
+    if (!group && fit_stairs(body, top, span, base, &def))
+        return true;
+    if (relief < 3)
+        return false;
+    for (int a = span.left; a + 1 < span.right;) {
+        // Fit the longest chord within three quarters of a cell of the
+        // intervening heights. Each adjacent pair differs by at most one.
+        Slopes slopes = {-2, 1, 2, 1};
+        int b = a + 1;
+        for (int x = a + 1; x < span.right; ++x) {
+            int dy = top[x] - top[a], dx = x - a;
+            if (!constrain(&slopes, dy, dx, 3))
+                break;
+            if (fits_slope(slopes, dy, dx))
+                b = x;
+        }
+        surface_segment(body, top, span, a, b, base, &def);
+        a = b;
+    }
+    return true;
+}
+
+// Find adjacent columns with a common base. Only exposed materials
+// determine friction. A pocket of sand inside rock adds no surface.
+static void fit_surfaces(b2BodyId body, uint64_t *rows, const uint64_t *grains, const int *groups) {
+    int top[TILE];
+    uint64_t prev = 0, mixed = 0;
+    for (int y = 0; y < TILE; ++y) {
+        uint64_t row = rows[y];
+        uint64_t starts = row & ~prev;
+        while (starts)
+            top[work_pop(&starts)] = y;
+        // Leave any column crossing a cargo boundary to the labeled fitter.
+        if (groups) {
+            mixed &= row;
+            uint64_t continuing = row & prev & ~mixed;
+            while (continuing) {
+                int x = work_pop(&continuing);
+                if (groups[y * TILE + x] != groups[top[x] * TILE + x])
+                    work_add(&mixed, x);
+            }
+        }
+        prev = row;
+        uint64_t below = y + 1 < TILE ? rows[y + 1] : 0;
+        uint64_t ends = row & ~below & ~mixed;
+        while (ends) {
+            int start = work_pop(&ends);
+            int lo = top[start], hi = lo;
+            int group = groups ? groups[y * TILE + start] : 0;
+            bool powder = (grains[lo] >> start) & 1;
+            int end = start + 1;
+            while (ends && __builtin_ctzll(ends) == end && abs(top[end] - top[end - 1]) <= 1 &&
+                   ((grains[top[end]] >> end) & 1) == powder &&
+                   (!groups || groups[y * TILE + end] == group)) {
+                if (top[end] < lo)
+                    lo = top[end];
+                if (top[end] > hi)
+                    hi = top[end];
+                ++end;
+                work_pop(&ends);
+            }
+            int rise = hi - lo;
+            if (rise < 2 || end - start < 6)
+                continue;
+            Run span = {start, end};
+            uint64_t bits = run_bits(span);
+            // An uninterrupted 45-degree face is already exact in row
+            // order. A hole deep below it can split the column span without
+            // splitting the face. Leave these slopes to the row fitter.
+            if (!groups && !powder) {
+                if (rise == end - start - 1)
+                    continue;
+                Run first = run_at(rows[lo], rows[lo] & bits), bottom;
+                uint64_t runs[TILE];
+                if (taper(rows + lo, grains + lo, rise + 1, first, &bottom, runs) == rise + 1)
+                    continue;
+            }
+            if (!fit_surface(body, top, span, y + 1, rise, powder, group))
+                continue;
+            // Stop each column at its first gap, leaving overhangs intact.
+            for (int j = y; j >= lo; --j) {
+                bits &= rows[j];
+                rows[j] ^= bits;
+            }
+        }
+    }
 }
 
 static void terrain(World *w) {
@@ -631,14 +993,22 @@ static void terrain(World *w) {
         b2BodyDef def = b2DefaultBodyDef();
         def.position = tile_origin(t);
         tile->body = b2CreateBody(r->solver, &def);
-        int solid[TILE * TILE];
-        const int *groups = w->component + t * TILE * TILE;
-        for (int i = 0; i < TILE * TILE; ++i) {
-            int group = tile->cargo_hash ? groups[i] : 0;
-            solid[i] = group ? group : (int)((tile->solid[i / TILE] >> (i % TILE)) & 1);
-        }
-        fit(tile->body, solid, TILE, TILE, TERRAIN);
         ++r->stats.builds;
+        uint64_t rows[TILE];
+        memcpy(rows, tile->solid, sizeof rows);
+        const int *groups = tile->cargo_hash ? w->component + t * TILE * TILE : NULL;
+        fit_surfaces(tile->body, rows, w->rows.grain[t], groups);
+        if (!groups) {
+            fit_rows(tile->body, rows, w->rows.grain[t], TILE, TERRAIN, 0);
+            continue;
+        }
+        int solid[TILE * TILE] = {0};
+        for (int y = 0; y < TILE; ++y)
+            while (rows[y]) {
+                int i = y * TILE + work_pop(&rows[y]);
+                solid[i] = groups[i] ? groups[i] : 1;
+            }
+        fit_boxes(tile->body, solid, TILE, TILE, TERRAIN);
     }
 }
 
@@ -1595,6 +1965,30 @@ static PropRect player_bounds(const Player *p) {
 
 enum RasterPass { BEFORE_STEP, SWEEP, FINAL_POSE, RESTORE };
 
+static bool label_cavities(const uint8_t *mask, int width, int height, int *label);
+
+static bool may_have_pockets(const Piece *p) {
+    return !p->background && (!p->open_mask || p->dirty) &&
+           p->pixels < (unsigned)(p->width * p->height);
+}
+
+// A rotation can map two grid neighbors to diagonally touching air
+// pixels on opposite sides of a thin wall. Stamp the intervening wall
+// on the exterior side, leaving the pocket's capacity intact.
+static int seal_corner(const Piece *p, PixelTransform t, const int *label, int x, int y,
+                       int local) {
+    const int dx[] = {1, -1, 0, 0}, dy[] = {0, 0, 1, -1};
+    for (int i = 0; i < 4; ++i) {
+        int near = local_pixel(t, p->width, p->height, x + dx[i], y + dy[i]);
+        if (near >= 0 && label[near] > 0) {
+            // Both shared neighbors must be wall pixels. Pick the one
+            // on the exterior sample's row for a stable damage target.
+            return local / p->width * p->width + near % p->width;
+        }
+    }
+    return local;
+}
+
 // Quantize once, then inverse-map world cell centers to half-open local
 // pixels. Never rotate a raster from the preceding tick.
 static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass pass) {
@@ -1604,14 +1998,27 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
     bool sweep = !p->background && (pass == SWEEP || pass == FINAL_POSE);
     PixelTransform t = pixel_transform(pose);
     PixelBounds bounds = pixel_bounds(p, t);
+    int label[PIXELS];
+    bool seal = final && t.c && t.s && may_have_pockets(p) &&
+                label_cavities(p->mask, p->width, p->height, label);
     int left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom;
     for (int y = top < 0 ? 0 : top; y <= bottom && y < ROOM_H; ++y)
         for (int x = left < 0 ? 0 : left; x <= right && x < ROOM_W; ++x) {
-            int local = local_pixel(t, p->width, p->height, x, y);
-            if (local < 0 || !p->mask[local])
-                continue;
-            int pos = y * ROOM_W + x;
             uint8_t cell = w->cells[sim_tile(x, y)][sim_index(x, y)];
+            // Intermediate poses only interact with matter along the sweep.
+            if (!final && !cell)
+                continue;
+            int local = local_pixel(t, p->width, p->height, x, y);
+            if (local < 0)
+                continue;
+            if (!p->mask[local]) {
+                if (!seal || label[local] >= 0)
+                    continue;
+                local = seal_corner(p, t, label, x, y, local);
+                if (!p->mask[local])
+                    continue;
+            }
+            int pos = y * ROOM_W + x;
             // After the solve, heat_grid can turn overlapping wood into fire.
             // Restore its original priority until the next terrain refit.
             if (material_solid(w->mat, cell) ||
@@ -3121,7 +3528,7 @@ static bool hard_contact(const Rigid *r, const b2ContactData *c, const b2Manifol
     return pt->normalVelocity - b2Dot(b2Sub(b, a), c->manifold.normal) <= -HIT_SPEED;
 }
 
-static b2BodyId footing(Rigid *r, b2BodyId body, int vy, bool impact_only) {
+static b2BodyId footing(Rigid *r, b2BodyId body, int vy, bool impact_only, bool *incline) {
     int n = b2Body_GetContactData(body, r->contacts, CONTACTS);
     for (int j = 0; j < n; ++j) {
         const b2ContactData *c = &r->contacts[j];
@@ -3132,8 +3539,11 @@ static b2BodyId footing(Rigid *r, b2BodyId body, int vy, bool impact_only) {
         for (int k = 0; k < c->manifold.pointCount; ++k) {
             const b2ManifoldPoint *pt = &c->manifold.points[k];
             bool support = pt->totalNormalImpulse > 0 || (pt->separation < 0.01f && !vy);
-            if (impact_only ? hard_contact(r, c, pt) : support)
+            if (impact_only ? hard_contact(r, c, pt) : support) {
+                if (incline)
+                    *incline = down < 1 && down >= 0.7f; // Walkable slopes through 45 degrees.
                 return b2Shape_GetBody(first ? c->shapeIdB : c->shapeIdA);
+            }
         }
     }
     return b2_nullBodyId;
@@ -3169,7 +3579,9 @@ static void drive(World *w, const Frame *frame, b2Vec2 forces[PLAYERS], b2JointI
             continue;
         Player *p = &w->players[i];
         // This tick's edits may have removed last tick's support.
-        b2BodyId support = p->grounded ? footing(w->rigid, body, p->vy, false) : b2_nullBodyId;
+        bool incline = false;
+        b2BodyId support =
+            p->grounded ? footing(w->rigid, body, p->vy, false, &incline) : b2_nullBodyId;
         p->grounded = B2_IS_NON_NULL(support);
         float speed = 0;
         if (p->grounded && b2Body_GetType(support) == b2_dynamicBody) {
@@ -3183,8 +3595,11 @@ static void drive(World *w, const Frame *frame, b2Vec2 forces[PLAYERS], b2JointI
         b2Vec2 v = b2Body_GetLinearVelocity(body);
         b2Vec2 target = {m.vx * speed_unit, m.vy * speed_unit};
         // Keep walking forces on the player so they can push against a ledge
-        // on the same prop. Leave stationary supports free to sleep.
-        if (speed && !p->flying && !m.jump && !(in.controls & (WALK_LEFT | WALK_RIGHT)))
+        // on the same prop. On a static incline the motor also holds an
+        // idle player against gravity without adding friction to walls.
+        bool standing = incline && !m.vx && b2Body_GetType(support) == b2_staticBody;
+        if ((speed || standing) && !p->flying && !m.jump &&
+            !(in.controls & (WALK_LEFT | WALK_RIGHT)))
             rides[i] = ride(w->rigid, i, support, speed);
         if (B2_IS_NON_NULL(rides[i]))
             target.x = v.x;
@@ -3219,7 +3634,7 @@ static bool finish_players(World *w, const b2BodyId impacts[PLAYERS]) {
         p->vy = (int)roundf(v.y / speed_unit);
         if (b2Body_GetContactCapacity(body) > CONTACTS)
             return false;
-        p->grounded = B2_IS_NON_NULL(footing(r, body, p->vy, false));
+        p->grounded = B2_IS_NON_NULL(footing(r, body, p->vy, false, NULL));
         if (player_finish(p, w, B2_IS_NON_NULL(impacts[i]) ? incoming : 0)) {
             r->landings[i] = impacts[i];
             DamageEvent event = {.kind = DAMAGE_FALL,
@@ -3704,8 +4119,8 @@ bool rigid_impacts(World *w) {
         return false;
     for (int slot = 0; slot < PLAYERS; ++slot)
         if (w->players[slot].grounded && B2_IS_NON_NULL(r->state.players[slot]))
-            w->players[slot].grounded =
-                B2_IS_NON_NULL(footing(r, r->state.players[slot], w->players[slot].vy, false));
+            w->players[slot].grounded = B2_IS_NON_NULL(
+                footing(r, r->state.players[slot], w->players[slot].vy, false, NULL));
     return true;
 }
 
@@ -4116,8 +4531,7 @@ static void carry_cargo(World *w) {
         const Piece *p = r->pieces[i];
         // A falling container can outrun its contents. Check sealed pockets
         // even when no unit was resting directly on a support pixel.
-        bool pockets = !p->background && (!p->open_mask || p->dirty) &&
-                       p->pixels < (unsigned)(p->width * p->height);
+        bool pockets = may_have_pockets(p);
         if ((!p->loaded && !pockets) || !b2Body_IsEnabled(p->body))
             continue;
         PixelTransform old = pixel_transform(p->previous);
@@ -4442,7 +4856,7 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
         for (int i = 0; check_landings && i < PLAYERS; ++i)
             if (B2_IS_NON_NULL(s->players[i]) && w->players[i].vy >= PLAYER_HARD_LANDING &&
                 B2_IS_NULL(impacts[i]))
-                impacts[i] = footing(r, s->players[i], w->players[i].vy, true);
+                impacts[i] = footing(r, s->players[i], w->players[i].vy, true, NULL);
         if (step + 1 < steps && !contacts(w, true))
             return false;
     }

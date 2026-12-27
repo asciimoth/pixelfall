@@ -196,6 +196,41 @@ static void sand_on_head(World *w) {
     rigid_close(w);
 }
 
+// Start near the left tile edge. The short descent tests the level
+// crest where the incline meets the adjacent tile's plateau.
+static void walk_slope(World *w, int length, int run, uint8_t material, bool uphill_left) {
+    memset(w, 0, sizeof *w);
+    for (int x = 32; x < 160; ++x) {
+        int dx = x < TILE ? 0 : x >= TILE + length ? length - 1 : x - TILE;
+        int rise = (uphill_left ? length - 1 - dx : dx) / run;
+        for (int y = 127 - rise; y <= 130; ++y)
+            CELL(w, x, y) = y < 130 ? material : ROCK;
+    }
+    for (int y = 60; y <= 130; ++y)
+        CELL(w, 32, y) = CELL(w, 159, y) = ROCK;
+    Player *p = &w->players[0];
+    int height = (uphill_left ? 15 : 12) / run;
+    *p = (Player){.spawned = true, .x = 70 * SUBCELL, .y = (127 - height - PLAYER_H) * SUBCELL};
+    assert(demo_restore(w, ROOM_SEED, 0));
+    advance(w, (Input){0}, 8);
+    int x = p->x;
+    advance(w, (Input){0}, 90);
+    assert(p->grounded && abs(p->x - x) < SUBCELL);
+    Input walk = {.radius = 1, .controls = uphill_left ? WALK_LEFT : WALK_RIGHT};
+    if (uphill_left) {
+        advance(w, walk, 24);
+        assert(p->x < 55 * SUBCELL && p->grounded);
+    } else {
+        int airborne = 0, goal = (TILE + length - 13) * SUBCELL;
+        for (int i = 0; i < 50 && p->x < goal; ++i) {
+            advance(w, walk, 1);
+            airborne += !p->grounded;
+        }
+        assert(p->x >= goal && airborne <= 4);
+    }
+    rigid_close(w);
+}
+
 static void dune(World *w) {
     memset(w, 0, sizeof *w);
     for (int x = 32; x <= 96; ++x) {
@@ -587,6 +622,12 @@ int main(void) {
     placement(&s->world);
     push(&s->world);
     dune(&s->world);
+    walk_slope(&s->world, TILE, 1, GRAIN, false);
+    walk_slope(&s->world, TILE, 16, ROCK, false);
+    walk_slope(&s->world, TILE + 20, 8, GRAIN, false);
+    walk_slope(&s->world, TILE + 20, 8, ROCK, false);
+    walk_slope(&s->world, 20, 1, ROCK, true);
+    walk_slope(&s->world, 20, 1, GRAIN, true);
     moving_platform(&s->world);
     ramp(&s->world);
     uneven_prop(&s->world);

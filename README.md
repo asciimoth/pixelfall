@@ -311,9 +311,11 @@ collision readout.
 - Dotted lines mark 64 × 64 chunk borders. Blue marks active chunks on the host
   and live chunks on a client.
 - In solo play, on a host or during replay, green outlines trace Box2D shapes.
-  Yellow squares mark contact points and red lines show their normals. The panel
-  shows the camera center in world cells, shape and contact point counts, active
-  chunks and step time.
+  Slanted edges follow hills and supported sand. Short steps, overhangs and thin
+  details can appear as rows of rectangles. Rooted background trees acquire
+  collision shapes when pieces break free. Yellow squares mark contact points
+  and red lines show their normals. The panel shows the camera center in world
+  cells, shape and contact point counts, active chunks and step time.
 - A joining client shows the edges that block predicted movement in green.
   Player boxes turn yellow when grounded and red otherwise. The panel includes
   the confirmed tick and round trip time.
@@ -954,15 +956,19 @@ excludes the viewer, network transport and standalone probe.
 
 For longer checks run `make test-replay` (10,000 ticks replayed twice) and
 `make bench-room` (tile skipping versus full scans and full-map compression).
-The room benchmark also drops 49 and 192 wooden boxes into water and oil and
-reports how many ticks exceed the 60 Hz budget. `make bench-textures` measures
-five-player brush strokes and 320 barrels at rest, sprayed, leaking or removed.
-It also cycles through every barrel size, checking that each batch releases its
-paint storage after removal. It compares each restored view with the host and
-reports tick time, live prop paint bytes and checkpoint sizes. A final scene
-times five simultaneous explosion flashes and hashes the visible art. It then
-measures creating and releasing 100,000 anonymous image and prop pairs in Lua
-and checks that the shared catalog stays the same size.
+The room benchmark also times 96 diamond-shaped props falling onto rock ridges,
+boxes falling onto sand dunes and rounded hills. Each scene edits 32 tiles every
+tick. It reports the initial polygon count, total CPU time and time spent
+rebuilding colliders and stepping Box2D. It then drops 49 and 192 wooden boxes
+into water and oil and reports how many ticks exceed the 60 Hz budget.
+`make bench-textures` measures five-player brush strokes and 320 barrels at
+rest, sprayed, leaking or removed. It also cycles through every barrel size,
+checking that each batch releases its paint storage after removal. It compares
+each restored view with the host and reports tick time, live prop paint bytes
+and checkpoint sizes. A final scene times five simultaneous explosion flashes
+and hashes the visible art. It then measures creating and releasing 100,000
+anonymous image and prop pairs in Lua and checks that the shared catalog stays
+the same size.
 
 `make bench-canvas` measures CPU time and pixel throughput for 256 × 256 Lua
 canvas operations, including gradients, alpha composition, layered noise, blur

@@ -17,7 +17,7 @@ static void step(Session *s, FILE *file, Input in) {
 // Walk from the starting gate to the eastern dunes. Jump over the tank rims,
 // between the tanks, up the porch and across the shaft.
 static unsigned cross_world(Session *s, FILE *file) {
-    const int jumps[] = {343, 381, 430, 557, 603, 1784, 1823, 3138};
+    const int jumps[] = {343, 381, 430, 557, 603, 1784, 1823, 3136};
     unsigned next = 0;
     const Player *p = &s->world.players[0];
     int last = 306 - VIEW_W / 2;

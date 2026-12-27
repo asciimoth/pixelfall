@@ -161,6 +161,189 @@ static void debug_draw(const World *w) {
     assert(rigid_digest(w) == digest);
 }
 
+typedef struct {
+    int polygons, slopes;
+    uint8_t coverage[TILE][TILE];
+} Colliders;
+
+// Check the solver's actual convex boundaries at each cell center of tile (1, 1).
+static void sample_polygon(b2WorldTransform pose, const b2Vec2 *vertices, int count, float radius,
+                           b2HexColor color, void *context) {
+    (void)color;
+    Colliders *c = context;
+    assert(!radius && count >= 3 && count <= B2_MAX_POLYGON_VERTICES);
+    b2Hull hull = {.count = count};
+    memcpy(hull.points, vertices, count * sizeof *vertices);
+    assert(b2ValidateHull(&hull));
+    ++c->polygons;
+    for (int i = 0; i < count; ++i) {
+        b2Vec2 edge = b2Sub(vertices[(i + 1) % count], vertices[i]);
+        c->slopes += edge.x != 0 && edge.y != 0;
+    }
+    for (int y = 0; y < TILE; ++y)
+        for (int x = 0; x < TILE; ++x) {
+            b2Pos center = {(TILE + x + 0.5f) / RIGID_CELLS_PER_METER,
+                            (TILE + y + 0.5f) / RIGID_CELLS_PER_METER};
+            b2Vec2 p = b2InvTransformWorldPoint(pose, center);
+            bool inside = true;
+            for (int i = 0; i < count; ++i) {
+                b2Vec2 edge = b2Sub(vertices[(i + 1) % count], vertices[i]);
+                if (b2Cross(edge, b2Sub(p, vertices[i])) < 0) {
+                    inside = false;
+                    break;
+                }
+            }
+            c->coverage[y][x] += inside;
+        }
+}
+
+static Colliders tile_colliders(const World *w) {
+    Colliders c = {0};
+    b2DebugDraw draw = b2DefaultDebugDraw();
+    draw.context = &c;
+    draw.drawShapes = true;
+    draw.DrawSolidPolygonFcn = sample_polygon;
+    float side = (float)TILE / RIGID_CELLS_PER_METER;
+    draw.drawingBounds = (b2AABB){{side, side}, {2 * side, 2 * side}};
+    rigid_debug_draw(w, &draw);
+    return c;
+}
+
+static int check_colliders(const World *w) {
+    Colliders c = tile_colliders(w);
+    assert(c.slopes);
+    for (int y = 0; y < TILE; ++y)
+        for (int x = 0; x < TILE; ++x) {
+            bool solid = sim_at(w, TILE + x, TILE + y) == ROCK || rigid_at(w, TILE + x, TILE + y);
+            assert(c.coverage[y][x] == solid);
+        }
+    return c.polygons;
+}
+
+static void terrain_surfaces(void) {
+    World *w = empty();
+    // A distant inclusion must not split a solid tile. Open a tunnel
+    // below it and make sure the sand can fall and the gap reappears.
+    for (int x = 64; x < 128; ++x)
+        for (int y = 64; y < 128; ++y)
+            sim_write(w, x, y, x >= 84 && x < 104 && y >= 80 && y < 96 ? GRAIN : ROCK);
+    step(w, (Input){0});
+    Colliders c = tile_colliders(w);
+    assert(c.polygons == 1 && c.coverage[22][30] && sim_at(w, 94, 86) == GRAIN);
+    for (int x = 84; x < 104; ++x)
+        for (int y = 96; y < 110; ++y)
+            sim_write(w, x, y, AIR);
+    step(w, (Input){0});
+    c = tile_colliders(w);
+    assert(!c.coverage[40][30] && c.coverage[48][30]);
+    assert(sim_at(w, 94, 96) == GRAIN);
+    release(w);
+
+    // A distant exposed pile crosses a tile seam. Only a solid roof
+    // should join it to the floor, even several rows above the seam.
+    w = empty();
+    for (int x = 64; x < 128; ++x) {
+        for (int y = 56; y < 80; ++y)
+            sim_write(w, x, y, x == 64 || x == 127 ? ROCK : GRAIN);
+        sim_write(w, x, 80, ROCK);
+    }
+    step(w, (Input){0});
+    c = tile_colliders(w);
+    assert(!c.coverage[8][32] && c.coverage[16][32]);
+    for (int x = 64; x < 128; ++x)
+        sim_write(w, x, 55, ROCK);
+    step(w, (Input){0});
+    c = tile_colliders(w);
+    assert(c.coverage[8][32] && sim_at(w, 96, 72) == GRAIN);
+    sim_write(w, 96, 55, AIR);
+    step(w, (Input){0});
+    c = tile_colliders(w);
+    assert(!c.coverage[8][32] && c.coverage[8][31]);
+    release(w);
+
+    // The player is within reach but outside the sampled tile. A settled
+    // pile should have one continuous incline on each side.
+    w = empty();
+    w->players[0] = (Player){.spawned = true, .flying = true, .x = 48 * SUBCELL, .y = 80 * SUBCELL};
+    for (int x = 64; x < 128; ++x) {
+        for (int y = 80 + abs(x - 96); y < 111; ++y)
+            sim_write(w, x, y, GRAIN);
+        sim_write(w, x, 111, ROCK);
+    }
+    step(w, (Input){0});
+    c = tile_colliders(w);
+    assert(c.slopes == 2 && c.polygons <= 4);
+    release(w);
+
+    // A rounded hill may differ at the surface by one pixel. Check the
+    // whole width for gaps below the line or obstacles above it.
+    w = empty();
+    for (int x = 64; x < 128; ++x) {
+        int top = 84 + ((x - 96) * (x - 96) + 40) / 80;
+        for (int y = top; y < 128; ++y)
+            sim_write(w, x, y, ROCK);
+    }
+    step(w, (Input){0});
+    c = tile_colliders(w);
+    assert(c.slopes >= 2 && c.polygons <= 8);
+    for (int x = 0; x < TILE; ++x) {
+        int top = 20 + ((x - 32) * (x - 32) + 40) / 80;
+        for (int y = 0; y < TILE; ++y) {
+            if (y < top - 1)
+                assert(!c.coverage[y][x]);
+            if (y > top)
+                assert(c.coverage[y][x]);
+        }
+    }
+    release(w);
+}
+
+static void sloped_colliders(void) {
+    World *w = empty();
+    // One gentle incline through the risers, eight cells apart.
+    for (int x = 0; x < TILE; ++x)
+        for (int y = 16 + x / 8; y < TILE; ++y)
+            sim_write(w, TILE + x, TILE + y, ROCK);
+    step(w, (Input){0});
+    assert(check_colliders(w) == 1);
+    release(w);
+
+    w = empty();
+    for (int y = 0; y < TILE / 2; ++y)
+        for (int x = TILE - 2 * (y + 1); x < TILE; ++x)
+            sim_write(w, TILE + x, TILE + y, ROCK);
+    step(w, (Input){0});
+    assert(check_colliders(w) == 1);
+    // A one-cell hole and a split must survive a refit.
+    sim_write(w, TILE + 40, TILE + 20, AIR);
+    for (int y = 0; y < TILE / 2; ++y)
+        sim_write(w, TILE + 52, TILE + y, AIR);
+    step(w, (Input){0});
+    assert(check_colliders(w) > 1);
+    release(w);
+
+    // A hollow diamond has sloping inner and outer edges. Its response to
+    // an impulse depends on the occupied pixels, including the narrow tips.
+    w = empty();
+    enum { SIDE = 24 };
+    uint8_t pixels[SIDE * SIDE] = {0};
+    for (int y = 0; y < SIDE; ++y)
+        for (int x = 0; x < SIDE; ++x) {
+            int d = abs(2 * x + 1 - SIDE) + abs(2 * y + 1 - SIDE);
+            if (d >= 14 && d <= SIDE)
+                pixels[y * SIDE + x] = 'w';
+        }
+    Texture *mask = texture_image(SIDE, SIDE, pixels, sizeof pixels);
+    PropDef prop = {.width = SIDE, .height = SIDE, .mask = mask};
+    assert(mask && rigid_spawn_prop(w, &prop, 96, 96, 1));
+    texture_release(mask);
+    assert(check_colliders(w) < SIDE);
+    float mass = (float)piece(w, 0).pixels / (RIGID_CELLS_PER_METER * RIGID_CELLS_PER_METER);
+    rigid_force(w, 1, 0, HZ * mass, 0);
+    assert(fabsf(piece(w, 0).vx - 1) < 1e-5f);
+    release(w);
+}
+
 static void seams(void) {
     World *w = empty();
     assert(!rigid_open(w) && !rigid_add(w, -1, 0, 32, 4, 0, 0));
@@ -1351,7 +1534,11 @@ static void firs(void) {
         for (int x = b.x; x < b.x + b.width; ++x)
             rigid_edit(w, x, in.y - 5, ERASE);
     }
+    // All trunks still have roots until the cuts are resolved. Only
+    // detached crowns need terrain contact in the solver.
+    assert(!tile_colliders(w).polygons);
     RigidStats stats = step(w, (Input){0});
+    assert(tile_colliders(w).polygons);
     assert(stats.bodies == 2 * MAX_RADIUS && stats.awake == MAX_RADIUS);
     for (int i = 0; i < MAX_RADIUS; ++i) {
         PieceInfo stump = piece(w, i), crown = piece(w, MAX_RADIUS + i);
@@ -1388,6 +1575,8 @@ int main(void) {
     prop_scales();
     firs();
     last_root();
+    sloped_colliders();
+    terrain_surfaces();
     seams();
     background_contacts();
     background_liquid(WATER);

@@ -1,6 +1,7 @@
 #include "../tests/demo.h"
 #include "session.h"
 
+#include <box2d/box2d.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,87 @@ enum { STEPS = 600 };
 static int compare(const void *a, const void *b) {
     double x = *(const double *)a, y = *(const double *)b;
     return (x > y) - (x < y);
+}
+
+static void count_polygon(b2WorldTransform pose, const b2Vec2 *vertices, int count, float radius,
+                          b2HexColor color, void *context) {
+    (void)pose;
+    (void)vertices;
+    (void)count;
+    (void)radius;
+    (void)color;
+    ++*(int *)context;
+}
+
+enum { RIDGES = 32, FLOOR = 384 };
+typedef enum { DIAMONDS, DUNES, HILLS } Scene;
+
+static bool diamonds(World *w) {
+    enum { SIDE = 24 };
+    uint8_t pixels[SIDE * SIDE];
+    for (int y = 0; y < SIDE; ++y)
+        for (int x = 0; x < SIDE; ++x)
+            pixels[y * SIDE + x] = abs(2 * x + 1 - SIDE) + abs(2 * y + 1 - SIDE) <= SIDE ? 'w' : 0;
+    Texture *mask = texture_image(SIDE, SIDE, pixels, sizeof pixels);
+    if (!mask)
+        return false;
+    PropDef prop = {.mask = mask, .width = SIDE, .height = SIDE, .materials = w->mat};
+    bool ok = true;
+    for (int row = 0; row < 3; ++row)
+        for (int i = 0; ok && i < RIDGES; ++i)
+            ok = rigid_spawn_prop(w, &prop, (i + 1) * TILE + 24 + row * 7, 300 - 60 * row, 0);
+    texture_release(mask);
+    return ok;
+}
+
+// Edit a buried cell in each tile to force a refit without cutting through
+// the surface. Each dune has a falling box to keep the sand in reach.
+static bool slopes(World *w, Scene scene) {
+    enum { TICKS = 120 };
+    if (!demo_restore(w, ROOM_SEED, 0) || !rigid_open(w))
+        return false;
+    w->hash_state = false;
+    for (int i = 1; i <= RIDGES; ++i) {
+        for (int x = 0; x < TILE; ++x) {
+            int dx = abs(x - TILE / 2);
+            int top = dx;
+            if (scene == DUNES)
+                top += 16;
+            if (scene == HILLS)
+                top = 20 + (dx * dx + 40) / 80;
+            for (int y = top; y < TILE; ++y) {
+                bool sand = scene == DUNES && y < TILE - 8;
+                sim_write(w, i * TILE + x, FLOOR + y, sand ? GRAIN : ROCK);
+            }
+        }
+        if (scene == DUNES && !rigid_add(w, i * TILE + 15, FLOOR - 20, 8, 8, 0, 0))
+            return false;
+    }
+    if ((scene == DIAMONDS && !diamonds(w)) || !sim_step(w, &(Frame){.tick = 1}, false))
+        return false;
+    int polygons = 0;
+    b2DebugDraw draw = b2DefaultDebugDraw();
+    draw.context = &polygons;
+    draw.drawShapes = true;
+    draw.DrawSolidPolygonFcn = count_polygon;
+    draw.drawingBounds = (b2AABB){
+        {1, 1},
+        {(RIDGES + 2) * TILE / RIGID_CELLS_PER_METER, (FLOOR + TILE * 2) / RIGID_CELLS_PER_METER}};
+    rigid_debug_draw(w, &draw);
+    RigidProfile profile = {0};
+    clock_t start = clock();
+    for (int t = 0; t < TICKS; ++t) {
+        for (int i = 0; i < RIDGES; ++i)
+            sim_write(w, (i + 1) * TILE + TILE / 2, FLOOR + TILE - 4, t % 2 ? ROCK : AIR);
+        if (!sim_step(w, &(Frame){.tick = w->tick + 1}, false))
+            return false;
+        rigid_accumulate(w, &profile);
+    }
+    double total = (clock() - start) * 1000.0 / CLOCKS_PER_SEC;
+    const char *names[] = {"Slopes", "Dunes", "Hills"};
+    printf("%s: %d polygons, %d ticks CPU %.2f ms, colliders %.2f ms, solver %.2f ms\n",
+           names[scene], polygons, TICKS, total, profile.build_ms, profile.step_ms);
+    return true;
 }
 
 // Impact bursts exercise displacement and retries that a steady pour misses.
@@ -70,9 +152,24 @@ static size_t compressed(const uint8_t *cells) {
 
 int main(void) {
     World *worlds = calloc(2, sizeof *worlds);
-    uint8_t *baseline = malloc(CELLS), *delta = malloc(CELLS);
-    if (!worlds || !baseline || !delta)
+    if (!worlds)
         return EXIT_FAILURE;
+    for (Scene scene = DIAMONDS; scene <= HILLS; ++scene) {
+        bool complete = slopes(worlds, scene);
+        sim_close(worlds);
+        if (!complete) {
+            free(worlds);
+            return EXIT_FAILURE;
+        }
+        memset(worlds, 0, sizeof *worlds);
+    }
+    uint8_t *baseline = malloc(CELLS), *delta = malloc(CELLS);
+    if (!baseline || !delta) {
+        free(baseline);
+        free(delta);
+        free(worlds);
+        return EXIT_FAILURE;
+    }
     for (int i = 0; i < 2; ++i) {
         demo_world(&worlds[i], ROOM_SEED);
         for (int slot = 0; slot < PLAYERS; ++slot)
@@ -126,6 +223,8 @@ int main(void) {
     printf("Four peers full-map state Mbit/s: %.3f\n", state * scale);
     free(delta);
     free(baseline);
+    for (int i = 0; i < 2; ++i)
+        sim_close(&worlds[i]);
     free(worlds);
     Session *s = malloc(sizeof *s);
     if (!s)
