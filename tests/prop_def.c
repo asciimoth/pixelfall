@@ -733,6 +733,42 @@ static void water_bottle(void) {
     close_world(w);
 }
 
+// A grip at the neck turns the bottle as it crosses several cells per tick.
+// Count only water between glass walls on the same row, excluding the wake.
+static void drag_bottle(void) {
+    World *w = empty();
+    const PropDef *bottle = prop_placement(w->textures, SPAWN_BOTTLE);
+    assert(rigid_spawn(w, (Input){200, 200, SPAWN_BOTTLE, 1, 1, 0}));
+    bool sideways = false;
+    for (int t = 0; t <= 60; ++t) {
+        Input in = t ? (Input){(t / 20) % 2 ? 140 : 270, t < 30 ? 150 : 225, DRAG, 1, 0, 0}
+                     : (Input){200, 180, GRAB, 1, 1, 0};
+        assert(sim_step(w, &(Frame){w->tick + 1, {in}}, false));
+        PieceInfo p = piece(w, 0);
+        assert(rigid_grip(w, 0).id == p.id && !p.revision);
+        sideways |= fabsf(p.sine) > 0.95f;
+        unsigned held = 0;
+        int reach = p.width + p.height;
+        for (int y = (int)p.y - reach; y <= (int)p.y + reach; ++y) {
+            bool wall = false;
+            unsigned row = 0;
+            for (int x = (int)p.x - reach; x <= (int)p.x + reach; ++x) {
+                if (rigid_at(w, x, y)) {
+                    held += row;
+                    row = 0;
+                    wall = true;
+                } else if (wall && sim_at(w, x, y) == WATER) {
+                    ++row;
+                }
+            }
+        }
+        assert(held == bottle->volume && water_in_room(w) == held);
+        assert(!rigid_stats(w).airborne && !w->transfers.ejected);
+    }
+    assert(sideways);
+    close_world(w);
+}
+
 static void bottle_fills(void) {
     World *w = empty();
     const PropDef *water = prop_placement(w->textures, SPAWN_BOTTLE);
@@ -910,6 +946,7 @@ int main(void) {
     uint64_t repeated = ice_crack(42), other = ice_crack(43);
     assert(coverage == repeated && coverage != other);
     water_bottle();
+    drag_bottle();
     bottle_fills();
     crack_blast();
     tiny_crack();

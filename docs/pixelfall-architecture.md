@@ -378,8 +378,16 @@ rounding ties away from zero. Foreground coverage takes priority, then lower
 piece IDs. A central grip on a loaded prop pulls through its center of mass and
 damps spin. An end grip still applies torque.
 
-Loose cargo stays in the grid. After the solve, each moving, loaded prop
-matches upward-facing pixels to the same local pixels in its previous mask.
+Loose cargo stays in the grid. After the solve, moving foreground props
+first account for sealed pockets. A flood fill labels each pocket in the
+local mask. Open masks skip this work until edited. Liquid and powder that
+still fit inside the same pocket stay put. When a wall overtakes a unit,
+the engine tries to move it to a free cell in that pocket, bottom row first
+and left to right. This also handles rotation and loads clear of the floor.
+A blocked route or a lack of space leaves the unit for ordinary displacement.
+
+For the remaining cargo, each loaded prop matches upward-facing pixels to
+the same local pixels in its previous mask.
 In piece ID order, working from the leading column back, the engine shifts
 each supported stack by its floor pixel's displacement. It checks the route
 and destination before moving any part of a stack. Arrivals cannot move

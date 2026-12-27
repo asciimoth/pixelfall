@@ -53,6 +53,7 @@ typedef struct Piece {
     } strikes[PLAYERS + 1];
     uint8_t surrounding;   // A continuous bath can flow back into the wake.
     bool immersed, loaded; // Recomputed before carrying loose material each tick.
+    bool open_mask;        // No enclosed air found since the last mask repair.
     bool circle, spin, resistant;
     uint64_t tags;
     uint8_t damage_group;
@@ -1730,35 +1731,52 @@ static void neighbors(int k, int width, int near[4]) {
     near[3] = k + width;
 }
 
-// Flood exterior air using the same sealed-corner rule as liquid flow.
-// Select enclosed cells bottom-up, with left-to-right order within each row.
-static bool cavity_cells(const uint8_t *mask, int width, int height, int volume, int *cells) {
-    bool outside[PIXELS] = {0};
-    int queue[PIXELS], tail = 0, area = width * height;
-    for (int y = 0; y < height; ++y)
-        for (int x = 0; x < width; ++x) {
-            int k = y * width + x;
-            if ((x == 0 || x == width - 1 || y == 0 || y == height - 1) && !mask[k]) {
-                outside[k] = true;
-                queue[tail++] = k;
+// Label four-connected air pockets by their first local pixel + 1. Air
+// reaching the perimeter is exterior, even after a one-pixel cut.
+static bool label_cavities(const uint8_t *mask, int width, int height, int *label) {
+    int queue[PIXELS], area = width * height;
+    memset(label, 0, area * sizeof *label);
+    bool enclosed = false;
+    for (int start = 0; start < area; ++start) {
+        if (mask[start] || label[start])
+            continue;
+        int tail = 1;
+        queue[0] = start;
+        label[start] = start + 1;
+        bool outside = false;
+        for (int head = 0; head < tail; ++head) {
+            int near[4];
+            neighbors(queue[head], width, near);
+            for (int i = 0; i < 4; ++i) {
+                int k = near[i];
+                if ((unsigned)k >= (unsigned)area) {
+                    outside = true;
+                } else if (!mask[k] && !label[k]) {
+                    label[k] = start + 1;
+                    queue[tail++] = k;
+                }
             }
         }
-    for (int head = 0; head < tail; ++head) {
-        int near[4];
-        neighbors(queue[head], width, near);
-        for (int i = 0; i < 4; ++i) {
-            int k = near[i];
-            if ((unsigned)k < (unsigned)area && !mask[k] && !outside[k]) {
-                outside[k] = true;
-                queue[tail++] = k;
-            }
+        if (outside) {
+            for (int i = 0; i < tail; ++i)
+                label[queue[i]] = -1;
+        } else {
+            enclosed = true;
         }
     }
+    return enclosed;
+}
+
+// Select enclosed cells bottom-up, with left-to-right order within each row.
+static bool cavity_cells(const uint8_t *mask, int width, int height, int volume, int *cells) {
+    int label[PIXELS];
+    if (!label_cavities(mask, width, height, label))
+        return false;
     int count = 0;
     for (int y = height - 1; y >= 0; --y)
         for (int x = 0; x < width; ++x) {
             int k = y * width + x;
-            if (mask[k] || outside[k])
+            if (label[k] <= 0)
                 continue;
             if (cells)
                 cells[count] = k;
@@ -3994,6 +4012,68 @@ static int previous_cell(PixelTransform t, int width, int local) {
     return y / UNIT * ROOM_W + x / UNIT;
 }
 
+// A rotating wall can cross a whole column without a matching floor pixel.
+// Keep units that still fit in their pocket, and move only those overtaken
+// by the shell. A swept hit on either kind must not launch spray outside.
+static void carry_enclosed(World *w, int index, PixelTransform old, PixelTransform now) {
+    Rigid *r = w->rigid;
+    Piece *p = r->pieces[index];
+    int label[PIXELS];
+    if (!label_cavities(p->mask, p->width, p->height, label)) {
+        p->open_mask = true;
+        return;
+    }
+
+    // Link empty sites per pocket, bottom row first. A rotated unit square
+    // can sample at most two grid centers. Index zero ends each list.
+    struct {
+        int pos, next;
+    } sites[2 * PIXELS + 1];
+    int first[PIXELS + 1] = {0}, count = 0;
+    PixelBounds bounds = pixel_bounds(p, now);
+    for (int y = b2MaxInt(0, bounds.top); y <= bounds.bottom && y < ROOM_H; ++y)
+        for (int x = b2MinInt(ROOM_W - 1, bounds.right); x >= bounds.left && x >= 0; --x) {
+            int k = local_pixel(now, p->width, p->height, x, y);
+            if (k < 0 || label[k] <= 0 || sim_at(w, x, y) != AIR)
+                continue;
+            int pocket = label[k];
+            assert(count < 2 * PIXELS);
+            sites[++count].pos = y * ROOM_W + x;
+            sites[count].next = first[pocket];
+            first[pocket] = count;
+        }
+
+    bounds = pixel_bounds(p, old);
+    for (int y = b2MaxInt(0, bounds.top); y <= bounds.bottom && y < ROOM_H; ++y)
+        for (int x = b2MaxInt(0, bounds.left); x <= bounds.right && x < ROOM_W; ++x) {
+            int k = local_pixel(old, p->width, p->height, x, y);
+            if (k < 0 || label[k] <= 0)
+                continue;
+            int pos = y * ROOM_W + x, pocket = label[k];
+            CellUnit unit = sim_unit(w, x, y);
+            uint8_t c = unit.material;
+            if (w->visited[pos] || (!material_liquid(w->mat, c) && !material_powder(w->mat, c)) ||
+                cargo_blocked(w, index, x, y, c))
+                continue;
+            r->impact[pos / 64] &= ~(UINT64_C(1) << (pos % 64));
+            int dest = local_pixel(now, p->width, p->height, x, y);
+            if (dest >= 0 && label[dest] == pocket) {
+                sim_visit(w, pos, 1);
+                continue;
+            }
+            int site = first[pocket];
+            if (!site)
+                continue;
+            int q = sites[site].pos, a = q % ROOM_W, b = q / ROOM_W;
+            if (sim_at_for(w, a, b, c) != AIR || !cargo_path(w, index, x, y, a - x, b - y, c))
+                continue;
+            first[pocket] = sites[site].next;
+            sim_put(w, a, b, unit);
+            sim_write(w, x, y, AIR);
+            sim_visit(w, q, 1);
+        }
+}
+
 // Match each upward-facing pixel to the same local pixel before the solve.
 // Rotation can skip or duplicate a sample. Only exact matches can transfer
 // a stack, and marking arrivals prevents a second ride in the same tick.
@@ -4002,11 +4082,19 @@ static void carry_cargo(World *w) {
     sim_clear_visits(w);
     for (int i = 0; i < r->state.count; ++i) {
         const Piece *p = r->pieces[i];
-        if (!p->loaded || !b2Body_IsEnabled(p->body))
+        // A falling container can outrun its contents. Check sealed pockets
+        // even when no unit was resting directly on a support pixel.
+        bool pockets = !p->background && (!p->open_mask || p->dirty) &&
+                       p->pixels < (unsigned)(p->width * p->height);
+        if ((!p->loaded && !pockets) || !b2Body_IsEnabled(p->body))
             continue;
         PixelTransform old = pixel_transform(p->previous);
         PixelTransform now = pixel_transform(b2Body_GetTransform(p->body));
         if (old.ox == now.ox && old.oy == now.oy && old.c == now.c && old.s == now.s)
+            continue;
+        if (pockets)
+            carry_enclosed(w, i, old, now);
+        if (!p->loaded)
             continue;
         // Start at the leading edge so a neighboring column can move
         // into the vacated space without pushing or copying its contents.

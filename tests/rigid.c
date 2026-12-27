@@ -732,6 +732,24 @@ static void tow(int op, uint8_t material, bool background) {
     release(w);
 }
 
+// Two carved compartments fall farther than their height. Neither unit
+// reaches a floor before the solve, and the lower pocket has room for both.
+static void enclosed_cargo(void) {
+    World *w = empty();
+    assert(rigid_add(w, 64, 64, 7, 11, 50, 0));
+    for (int y = 65; y <= 68; ++y) {
+        rigid_edit(w, 67, y, ERASE);
+        rigid_edit(w, 67, y + 5, ERASE);
+    }
+    sim_write(w, 67, 65, WATER);
+    sim_write(w, 67, 70, GRAIN);
+    RigidStats stats = step(w, (Input){0});
+    int top = (int)roundf(piece(w, 0).y);
+    assert(top > 74 && stats.bodies == 1 && !stats.airborne && w->active == 2);
+    assert(sim_at(w, 67, top + 4) == WATER && sim_at(w, 67, top + 9) == GRAIN);
+    release(w);
+}
+
 // The beam slides under the wall. It can take the drop along but must
 // leave the grain on the near side even when the destination is empty.
 static void obstructed_cargo(void) {
@@ -1364,6 +1382,7 @@ int main(void) {
     tow(SPAWN_TROLLEY, game_material_find(demo.lua, demo_materials(), "coal"), false);
     tow(SPAWN_BEAM(8), GRAIN, false);
     tow(SPAWN_BEAM(8), GRAIN, true);
+    enclosed_cargo();
     obstructed_cargo();
     cargo(POUR_SAND, GRAIN, false);
     cargo(POUR_WATER, WATER, false);
