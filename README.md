@@ -614,6 +614,11 @@ part of the same rigid body. Drop a bomb into the trolley to bow the deck
 between the wheels and bend the uprights outward. A blast beside the cart can
 fold the nearest rail inward and send the cart spinning.
 
+To haul a load, grab near the center of the floor and fly with **WASD**. The
+grip steadies the prop, and loose powder and liquid travel with the surface
+beneath them. Keep liquid below the rim. It can still flow off a flat beam or
+through a hole. Grab near an end to tip the load out.
+
 Try filling the trolley with brine. Its steel rusts faster than in fresh water,
 and the rust falls away as powder. Hold **HEAT** over a wheel to watch the steel
 glow, spread heat and melt into liquid steel. **COOL** chills the steel and

@@ -1,5 +1,7 @@
 #include "rigid.h"
 #include "demo.h"
+#include "game_material.h"
+#include "player.h"
 #include "texture.h"
 
 #include <assert.h>
@@ -687,6 +689,67 @@ static void cargo(int op, uint8_t material, bool carved) {
     release(w);
 }
 
+// Keep the pointer at a fixed offset from a flying character. Cross tile
+// seams, reverse, and descend faster than the grid can fall on its own.
+static void tow(int op, uint8_t material, bool background) {
+    World *w = empty();
+    Player *player = &w->players[0];
+    *player = (Player){.spawned = true, .flying = true, .x = 400 * SUBCELL, .y = 200 * SUBCELL};
+    int flags = background ? BACKGROUND_PROP : 0;
+    assert(rigid_spawn(w, (Input){320, 256, op, op == SPAWN_TROLLEY ? 1 : 8, 1, flags}));
+    PieceInfo start = piece(w, 0);
+    int floor = (int)start.y;
+    while (floor < start.y + start.height && !rigid_at(w, 320, floor))
+        ++floor;
+    assert(floor < start.y + start.height);
+    int center = op == SPAWN_TROLLEY ? 324 : 320;
+    int half = op == SPAWN_BOAT(8) ? 28 : op == SPAWN_TROLLEY ? 13 : 9;
+    for (int x = center - half; x < center + half; ++x)
+        for (int y = floor - 2; y < floor; ++y)
+            sim_write(w, x, y, material);
+    step(w, (Input){320, floor, GRAB, 1, 2, 0});
+    for (int i = 0; i < 160; ++i) {
+        int controls = i < 80 ? WALK_RIGHT : WALK_LEFT;
+        controls |= i < 40 ? MOVE_UP : i >= 80 && i < 120 ? MOVE_DOWN : 0;
+        int x = player->x / SUBCELL - 80, y = player->y / SUBCELL + floor - 200;
+        RigidStats stats = step(w, (Input){x, y, DRAG, 1, 0, controls});
+        PieceInfo p = piece(w, 0);
+        assert(rigid_grip(w, 0).id == p.id && !stats.airborne && !w->transfers.ejected);
+        if (i == 79) {
+            assert(player->vx == PLAYER_SPEED);
+            assert(p.x > start.x + 110 && p.y < start.y - 55);
+        }
+        if (i == 159)
+            assert(fabsf(p.x - start.x) < 10 && fabsf(p.y - start.y) < 2);
+        int deck = floor + (int)roundf(p.y - start.y);
+        int middle = center + (int)roundf(p.x - start.x);
+        int carried = 0;
+        for (int a = middle - half - 2; a < middle + half + 2; ++a)
+            for (int b = deck - 2; b < deck; ++b)
+                carried += sim_unit(w, a, b).material == material;
+        assert(carried == 4 * half && w->active == carried);
+    }
+    release(w);
+}
+
+// The beam slides under the wall. It can take the drop along but must
+// leave the grain on the near side even when the destination is empty.
+static void obstructed_cargo(void) {
+    World *w = empty();
+    uint8_t liquid = game_material_find(demo.lua, w->mat, "liquid_propane");
+    assert(rigid_add(w, 32, 64, 64, 4, 0, 0));
+    sim_put(w, 48, 63, (CellUnit){liquid, 90});
+    sim_write(w, 64, 63, GRAIN);
+    sim_write(w, 65, 63, ROCK);
+    step(w, (Input){64, 66, GRAB, 1, 1, 0});
+    step(w, (Input){124, 66, DRAG, 1, 0, 0});
+    int dx = (int)roundf(piece(w, 0).x) - 32;
+    assert(dx >= 2 && sim_at(w, 64, 63) == GRAIN && sim_at(w, 65, 63) == ROCK);
+    CellUnit drop = sim_unit(w, 48 + dx, 63);
+    assert(drop.material == liquid && drop.age == 92 && w->active == 2);
+    release(w);
+}
+
 // A rising shelf moves one row into a full layer. Its old row is empty
 // and closer than the free surface, but on the wrong side of the shelf.
 static void thin_shelf(uint8_t material) {
@@ -1296,6 +1359,12 @@ int main(void) {
     buoyancy();
     passenger();
     boats();
+    tow(SPAWN_BOAT(8), WATER, false);
+    tow(SPAWN_TROLLEY, OIL, false);
+    tow(SPAWN_TROLLEY, game_material_find(demo.lua, demo_materials(), "coal"), false);
+    tow(SPAWN_BEAM(8), GRAIN, false);
+    tow(SPAWN_BEAM(8), GRAIN, true);
+    obstructed_cargo();
     cargo(POUR_SAND, GRAIN, false);
     cargo(POUR_WATER, WATER, false);
     cargo(POUR_OIL, OIL, false);

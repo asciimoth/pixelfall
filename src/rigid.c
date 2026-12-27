@@ -51,7 +51,8 @@ typedef struct Piece {
         int16_t pixel;
         uint8_t strength;
     } strikes[PLAYERS + 1];
-    uint8_t surrounding; // A continuous bath can flow back into the wake.
+    uint8_t surrounding;   // A continuous bath can flow back into the wake.
+    bool immersed, loaded; // Recomputed before carrying loose material each tick.
     bool circle, spin, resistant;
     uint64_t tags;
     uint8_t damage_group;
@@ -206,9 +207,9 @@ struct Rigid {
     int foreground; // Foreground samples precede all background samples in touched[].
     TileSet anchor_tiles;
     bool release_arrows, arrow_props_added;
-    // Positive owner (index + 1) at the old pose, negative on the swept path.
-    int path[CELLS];
-    ScratchBlocks paths;
+    // Pre-solve coverage for matching supports and keeping displacement out of the wake.
+    int old_map[CELLS];
+    ScratchBlocks old_blocks;
     // First swept pixel to touch each exposed mobile cell this tick.
     WorkSet impact[CELLS / 64];
     int hits;
@@ -682,10 +683,10 @@ bool rigid_same_piece(const World *w, int a, int b) {
 
 bool rigid_blocks_wake(const World *w, int x, int y, uint8_t material) {
     const Rigid *r = w->rigid;
-    int owner = r->path[y * ROOM_W + x];
-    if (owner <= 0)
+    int code = r->old_map[y * ROOM_W + x];
+    if (!code)
         return false;
-    const Piece *p = r->pieces[owner - 1];
+    const Piece *p = r->pieces[(code - 1) / PIXELS];
     return p->background ? material_powder(w->mat, material)
                          : p->surrounding != (material_buoyant(w->mat, material) ? 1 : 2);
 }
@@ -1618,14 +1619,6 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
                 continue;
             }
             int code = 1 + index * PIXELS + local;
-            if (!final) {
-                // A foreground sweep can carry liquid through an old background pose.
-                int old = r->path[pos];
-                if (!old || (old > 0 && !p->background && r->pieces[old - 1]->background)) {
-                    sim_touch(&r->paths, pos);
-                    r->path[pos] = -(index + 1);
-                }
-            }
             if (sweep && cell && !material_powder(w->mat, cell)) {
                 if (material_liquid(w->mat, cell)) {
                     // Capture the striking pixel before displacement moves
@@ -1660,9 +1653,6 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
 static void sweep_piece(World *w, int i, b2WorldTransform b) {
     const Piece *p = w->rigid->pieces[i];
     b2WorldTransform a = p->previous;
-    // Background sweeps only need the path for lifting loose sand.
-    if (p->background && b.p.y >= a.p.y && a.q.s == b.q.s && a.q.c == b.q.c)
-        return;
     // In addition to solver CCD against solid fixtures, sample the
     // moving mask along its translation and rotation for loose matter.
     float travel = b2Distance(a.p, b.p) * SCALE;
@@ -1692,7 +1682,7 @@ static void stamp(World *w, enum RasterPass pass) {
             }
             b2WorldTransform pose = b2Body_GetTransform(p->body);
             enum RasterPass mode = b2Body_IsEnabled(p->body) ? pass : RESTORE;
-            if (mode == FINAL_POSE)
+            if (mode == FINAL_POSE && !p->background)
                 sweep_piece(w, i, pose);
             if (pass == BEFORE_STEP)
                 p->first = r->used;
@@ -2699,7 +2689,7 @@ bool rigid_resume_drag(const World *w, int slot, Input *input) {
 // Drive the picked point toward the cursor. Limit the target speed even
 // for a one-tick flick across the screen. Correct the tangential impulse
 // for rotation about the center so a long lever cannot amplify the pull.
-static void pull(Rigid *r, b2BodyId body, b2Vec2 local, Grip g, bool drag) {
+static void pull(Rigid *r, b2BodyId body, b2Vec2 local, Grip g, bool drag, bool steady) {
     b2Pos point = b2Body_GetWorldPoint(body, local);
     b2Pos target = {(g.x + 0.5f) / SCALE, (g.y + 0.5f) / SCALE};
     b2Vec2 desired = b2MulSV(20, b2Sub(target, point));
@@ -2710,6 +2700,8 @@ static void pull(Rigid *r, b2BodyId body, b2Vec2 local, Grip g, bool drag) {
     float limit = drag ? fminf(32, b2Length(velocity) + 16) : 32;
     if (speed > limit)
         desired = b2MulSV(limit / speed, desired);
+    if (steady)
+        point = b2Body_GetWorldCenter(body);
     b2Vec2 delta = b2Sub(desired, velocity);
     b2Vec2 tangent = b2LeftPerp(b2Sub(point, b2Body_GetWorldCenter(body)));
     float mass = b2Body_GetMass(body);
@@ -2723,15 +2715,35 @@ static void pull(Rigid *r, b2BodyId body, b2Vec2 local, Grip g, bool drag) {
     change->body = body;
     b2Vec2 before = b2Body_GetLinearVelocity(body);
     float spin = b2Body_GetAngularVelocity(body);
+    if (steady)
+        b2Body_SetAngularVelocity(body, 0.5f * spin);
     b2Body_ApplyLinearImpulse(body, b2MulSV(0.5f * mass, delta), point, true);
     change->linear = b2Sub(b2Body_GetLinearVelocity(body), before);
     change->angular = b2Body_GetAngularVelocity(body) - spin;
 }
 
-static void pull_grip(Rigid *r, Grip g, Operation op) {
+// Even a half-cell lever arm spins a suspended load over a long drag.
+// Pull through the center of mass for a central grip on a loaded prop.
+// Grabbing an end still gives the player leverage to tip out the load.
+static bool steady_grip(const World *w, const Piece *p, b2Vec2 local) {
+    float reach = (p->right - p->left) / (4.f * SCALE);
+    if (b2Distance(local, b2Body_GetLocalCenter(p->body)) > reach)
+        return false;
+    for (int j = p->first; j < p->end; ++j) {
+        int pos = w->rigid->touched[j];
+        uint8_t c = sim_at(w, pos % ROOM_W, pos / ROOM_W - 1);
+        if (material_powder(w->mat, c) || (!p->background && material_liquid(w->mat, c)))
+            return true;
+    }
+    return false;
+}
+
+static void pull_grip(World *w, Grip g, Operation op) {
+    Rigid *r = w->rigid;
     if (g.id) {
         const Piece *p = find_piece(r, g.id);
-        pull(r, p->body, local_center(p, g.local), g, op == DRAG);
+        b2Vec2 local = local_center(p, g.local);
+        pull(r, p->body, local, g, op == DRAG, op != TOSS && steady_grip(w, p, local));
     } else {
         // Apply after computing the player's motor forces so the motor
         // doesn't immediately cancel a drag or the final flick of a toss.
@@ -2776,7 +2788,7 @@ static void manipulate(World *w, const Frame *frame) {
         if (in.op == DRAG || (in.op == TOSS && (in.x != g->x || in.y != g->y))) {
             g->x = in.x;
             g->y = in.y;
-            pull_grip(r, *g, in.op);
+            pull_grip(w, *g, in.op);
         }
         if (in.op != DRAG)
             *g = (Grip){0};
@@ -2793,7 +2805,7 @@ static void manipulate(World *w, const Frame *frame) {
                 int y = b2MinInt(in.y - p->y / SUBCELL, PLAYER_H - 1);
                 int local = 1 + player * PLAYER_GRIP_PIXELS + y * PLAYER_W + x;
                 s->grips[i] = (Grip){0, local, in.x, in.y};
-                pull_grip(r, s->grips[i], in.op);
+                pull_grip(w, s->grips[i], in.op);
             }
             continue;
         }
@@ -2804,7 +2816,7 @@ static void manipulate(World *w, const Frame *frame) {
         uint8_t cell = w->cells[sim_tile(in.x, in.y)][sim_index(in.x, in.y)];
         if (visible(w, p, cell) && pickable(s, p)) {
             s->grips[i] = (Grip){p->id, code % PIXELS, in.x, in.y};
-            pull_grip(r, s->grips[i], in.op);
+            pull_grip(w, s->grips[i], in.op);
         }
     }
 }
@@ -3606,6 +3618,7 @@ typedef struct {
     int64_t moment, wet_moment, load_moment;
     int bottom, supported, light_above, dense_above, dense_below, clearance;
     int light_sides;
+    bool outside_liquid;
 } Support;
 
 // A one-row change in draft raises the free surface much farther in a
@@ -3660,6 +3673,7 @@ static Support measure_support(const World *w, int index, int start, int end) {
             ++next;
         int left = r->touched[start] % ROOM_W, right = r->touched[next - 1] % ROOM_W;
         uint8_t a = support_at(w, left - 1, y), b = support_at(w, right + 1, y);
+        s.outside_liquid |= material_liquid(w->mat, a) || material_liquid(w->mat, b);
         int lift = 5 * buoyant_sides(w, a, b);
         if (lift && !s.clearance)
             s.clearance = clearance(w, left - 1, y, -1) + clearance(w, right + 1, y, 1);
@@ -3676,6 +3690,7 @@ static Support measure_support(const World *w, int index, int start, int end) {
             if (!covers(r, index, pos + ROOM_W)) {
                 ++s.bottom;
                 uint8_t c = support_at(w, x, y + 1);
+                s.outside_liquid |= material_liquid(w->mat, c);
                 s.dense_below += material_buoyant(w->mat, c);
                 s.supported += material_buoyant(w->mat, c) || material_solid(w->mat, c) ||
                                (c == AIR && material_buoyant(w->mat, sim_at(w, x, y + 2)));
@@ -3697,6 +3712,9 @@ static void buoyancy(const World *w) {
             continue;
         Support s = measure_support(w, i, start, next);
         Piece *p = r->pieces[i];
+        // A partial bath can cover the deck before the whole piece is
+        // submerged. Liquid in a recess doesn't count as exposed above.
+        p->immersed = (s.dense_above || s.light_above) && s.outside_liquid;
         p->surrounding = AIR;
         if (s.wet == 10 * s.volume && s.dense_above == s.bottom)
             p->surrounding = 1;
@@ -3807,63 +3825,133 @@ static bool splash(World *w, int pos, int code) {
     return true;
 }
 
-// If a thin floor rises farther than its thickness, cargo can end up
-// entirely behind it. Follow the swept column back to the same floor.
-// Lift a free stack in order, leaving confined material to pressure.
-static void lift_stack(World *w, int pos) {
-    Rigid *r = w->rigid;
-    int owner = 1 + (r->map[pos] - 1) / PIXELS;
-    int old = pos + ROOM_W;
-    if (old >= CELLS || r->path[old] > 0)
-        return;
-    const Piece *p = r->pieces[owner - 1];
-    // A prop pushing up a shelf can fill its wake before the shelf's
-    // sweep is recorded. Still require a continuous path to the old mask.
-    bool pushed = false;
-    while (old < CELLS && r->path[old] <= 0) {
-        int code = p->background ? r->map[old] : foreground_code(r, old);
-        if (code) {
-            if (p->background || covers(r, owner - 1, old))
-                return;
-            pushed = true;
-        } else if (r->path[old] != -owner)
-            return;
-        old += ROOM_W;
+// Use the old masks along the route. A second prop can push a shelf
+// upward and finish in the space its load has already crossed.
+static bool cargo_blocked(const World *w, int index, int x, int y, uint8_t c) {
+    bool powder = material_powder(w->mat, c);
+    if (sim_blocked(w, x, y) || w->activity.wait[sim_tile(x, y)] ||
+        (powder && player_occupies(w->players, x, y)))
+        return true;
+    int old = w->rigid->old_map[y * ROOM_W + x] - 1;
+    if (old >= 0 && old / PIXELS != index &&
+        (powder || !w->rigid->pieces[old / PIXELS]->background))
+        return true;
+    uint8_t cell = sim_unit(w, x, y).material;
+    return cell && !material_liquid(w->mat, cell) && !material_powder(w->mat, cell);
+}
+
+// Check intermediate cells in crossing order, including both sides of
+// an exact corner. The caller checks the destination against final poses.
+static bool cargo_path(const World *w, int index, int x, int y, int dx, int dy, uint8_t c) {
+    int ax = abs(dx), ay = abs(dy);
+    int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
+    int i = 0, j = 0;
+    while (i < ax || j < ay) {
+        int a = (2 * i + 1) * ay, b = (2 * j + 1) * ax;
+        if (a == b &&
+            (cargo_blocked(w, index, x + sx, y, c) || cargo_blocked(w, index, x, y + sy, c)))
+            return false;
+        if (a <= b) {
+            x += sx;
+            ++i;
+        }
+        if (b <= a) {
+            y += sy;
+            ++j;
+        }
+        if ((i < ax || j < ay) && cargo_blocked(w, index, x, y, c))
+            return false;
     }
-    if (old >= CELLS || r->path[old] != owner)
-        return;
-    while (pos >= ROOM_W && covers(r, owner - 1, pos - ROOM_W))
-        pos -= ROOM_W;
-    int x = pos % ROOM_W, floor = pos / ROOM_W, from = old / ROOM_W;
-    // Only sand resting directly on the shelf can bridge a second prop.
-    if (pushed && !material_powder(w->mat, w->cells[sim_tile(x, from - 1)][sim_index(x, from - 1)]))
-        return;
-    // Liquid surrounding a submerged body can circulate into its wake.
-    // Lifting it as cargo would raise the entire column to the surface.
-    int top = from;
+    return true;
+}
+
+// Move one contiguous column, keeping all units in the grid. An obstructed
+// stack stays put for ordinary pressure and impact handling.
+static void carry_stack(World *w, int index, int x, int floor, int dx, int dy) {
+    Rigid *r = w->rigid;
+    const Piece *p = r->pieces[index];
+    int top = floor;
     while (top > 0 && !sim_blocked(w, x, top - 1)) {
-        uint8_t c = w->cells[sim_tile(x, top - 1)][sim_index(x, top - 1)];
-        if (top <= floor && rigid_at_for(w, x, top - 1, c))
-            break;
+        int y = top - 1, pos = y * ROOM_W + x;
+        uint8_t c = sim_unit(w, x, y).material;
         bool liquid = material_liquid(w->mat, c);
-        if ((liquid && (material_buoyant(w->mat, c) ? 1 : 2) == p->surrounding) ||
-            (!material_powder(w->mat, c) && (!liquid || p->background)))
+        if (!material_powder(w->mat, c) && (!liquid || p->background))
+            break;
+        // Liquid surrounding a submerged piece circulates into its wake.
+        if (liquid && p->immersed)
+            break;
+        int old = r->old_map[pos];
+        if (old && (!liquid || !r->pieces[(old - 1) / PIXELS]->background))
+            break;
+        if (w->visited[pos])
             break;
         --top;
     }
-    if (top == from)
-        return;
-    int rise = from - floor;
-    for (int y = top - rise; y < top && y < floor; ++y) {
-        uint8_t cargo = w->cells[sim_tile(x, y + rise)][sim_index(x, y + rise)];
-        if (sim_at_for(w, x, y, cargo) != AIR)
+    for (int y = top; y < floor; ++y) {
+        uint8_t c = sim_unit(w, x, y).material;
+        uint8_t dest = sim_at_for(w, x + dx, y + dy, c);
+        bool overlap = !dx && y + dy >= top && y + dy < floor;
+        if ((dest != AIR && (!overlap || dest == BARRIER)) ||
+            !cargo_path(w, index, x, y, dx, dy, c))
             return;
     }
-    for (int y = top; y < from; ++y) {
-        int source = y * ROOM_W + x;
-        r->impact[source / 64] &= ~(UINT64_C(1) << (source % 64));
-        sim_put(w, x, y - rise, sim_unit(w, x, y));
+    // Copy the leading end first when source and destination overlap.
+    for (int i = 0; i < floor - top; ++i) {
+        int y = dy > 0 ? floor - 1 - i : top + i;
+        int pos = y * ROOM_W + x;
+        r->impact[pos / 64] &= ~(UINT64_C(1) << (pos % 64));
+        sim_put(w, x + dx, y + dy, sim_unit(w, x, y));
         sim_write(w, x, y, AIR);
+        sim_visit(w, pos + dy * ROOM_W + dx, 1);
+    }
+}
+
+// Project a local pixel center with the same precision as pixel_bounds.
+// Subtract one fixed-point unit so half-cell translations agree with the
+// half-open intervals in local_pixel. Return -1 outside the room.
+static int previous_cell(PixelTransform t, int width, int local) {
+    enum { UNIT = 2 * ROT_Q };
+    int u = 2 * (local % width) + 1, v = 2 * (local / width) + 1;
+    int x = t.ox * (UNIT / PIXEL_Q) + t.c * u - t.s * v - 1;
+    int y = t.oy * (UNIT / PIXEL_Q) + t.s * u + t.c * v - 1;
+    if ((unsigned)x >= ROOM_W * UNIT || (unsigned)y >= ROOM_H * UNIT)
+        return -1;
+    return y / UNIT * ROOM_W + x / UNIT;
+}
+
+// Match each upward-facing pixel to the same local pixel before the solve.
+// Rotation can skip or duplicate a sample. Only exact matches can transfer
+// a stack, and marking arrivals prevents a second ride in the same tick.
+static void carry_cargo(World *w) {
+    Rigid *r = w->rigid;
+    sim_clear_visits(w);
+    for (int i = 0; i < r->state.count; ++i) {
+        const Piece *p = r->pieces[i];
+        if (!p->loaded || !b2Body_IsEnabled(p->body))
+            continue;
+        PixelTransform old = pixel_transform(p->previous);
+        PixelTransform now = pixel_transform(b2Body_GetTransform(p->body));
+        if (old.ox == now.ox && old.oy == now.oy && old.c == now.c && old.s == now.s)
+            continue;
+        // Start at the leading edge so a neighboring column can move
+        // into the vacated space without pushing or copying its contents.
+        PixelBounds bounds = pixel_bounds(p, now);
+        int left = b2MaxInt(0, bounds.left), right = b2MinInt(ROOM_W - 1, bounds.right);
+        int top = b2MaxInt(1, bounds.top), bottom = b2MinInt(ROOM_H - 1, bounds.bottom);
+        for (int col = left; col <= right; ++col) {
+            int x = now.ox > old.ox ? right - (col - left) : col;
+            for (int row = top; row <= bottom; ++row) {
+                int y = now.oy > old.oy ? bottom - (row - top) : row;
+                int pos = y * ROOM_W + x;
+                if (!covers(r, i, pos) || covers(r, i, pos - ROOM_W))
+                    continue;
+                int from = previous_cell(old, p->width, (r->map[pos] - 1) % PIXELS);
+                if (from < 0 || from == pos || r->old_map[from] != r->map[pos])
+                    continue;
+                int a = from % ROOM_W, b = from / ROOM_W;
+                carry_stack(w, i, a, b, x - a, y - b);
+            }
+        }
     }
 }
 
@@ -3871,9 +3959,7 @@ static bool displace(World *w) {
     Rigid *r = w->rigid;
     Particles *drops = &r->state.drops;
     int start = drops->count;
-    for (int i = 0; i < r->used; ++i)
-        if (!sim_blocked(w, r->touched[i] % ROOM_W, r->touched[i] / ROOM_W))
-            lift_stack(w, r->touched[i]);
+    carry_cargo(w);
     if (r->hits) {
         sim_clear_visits(w);
         for (int i = 0; i < r->hits; i += 2) {
@@ -4032,12 +4118,16 @@ static int contact_steps(const Rigid *r, b2BodyId body, float spin) {
 // A push from below can start a resting shelf moving during the solve.
 // Let its grains move before stamping either piece. A restore before
 // the next refit must likewise give the swept mask priority here.
-static void release_cargo(World *w, int pos, int owner) {
+static void release_cargo(World *w, int pos, Piece *p) {
     int x = pos % ROOM_W, y = pos / ROOM_W - 1;
-    if (y < 0 || !w->rigid->state.terrain[sim_tile(x, y)].cargo_hash ||
-        !material_powder(w->mat, w->cells[sim_tile(x, y)][sim_index(x, y)]))
+    if (y < 0)
         return;
-    b2BodyId body = w->rigid->pieces[owner - 1]->body;
+    uint8_t c = sim_unit(w, x, y).material;
+    bool powder = material_powder(w->mat, c);
+    p->loaded |= powder || (!p->background && !p->immersed && material_liquid(w->mat, c));
+    if (!powder || !w->rigid->state.terrain[sim_tile(x, y)].cargo_hash)
+        return;
+    b2BodyId body = p->body;
     if (supports_sand(body))
         return;
     int group = cargo_group(body);
@@ -4117,7 +4207,7 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
     for (int i = 0; i < r->pull_count; ++i) {
         Grip g = r->pulls[i];
         b2BodyId body = s->players[grip_player(g)];
-        pull(r, body, player_anchor(g), g, false);
+        pull(r, body, player_anchor(g), g, false, false);
         b2Body_SetBullet(body, true);
     }
     int steps = 1;
@@ -4126,6 +4216,7 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
     bool check_landings = impacts_enabled || (w->damage.players & (1u << DAMAGE_FALL));
     for (int i = 0; i < s->count; ++i) {
         Piece *p = r->pieces[i];
+        p->loaded = false;
         if (!b2Body_IsEnabled(p->body))
             continue;
         leaking |= p->volume && p->revision;
@@ -4163,12 +4254,17 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
     for (int i = 0; i < PLAYERS; ++i)
         if (B2_IS_NON_NULL(rides[i]))
             b2DestroyJoint(rides[i]);
-    sim_clear_blocks(&r->paths, r->path, sizeof *r->path);
+    sim_clear_blocks(&r->old_blocks, r->old_map, sizeof *r->old_map);
     for (int i = 0; i < r->used; ++i) {
         int pos = r->touched[i];
-        sim_touch(&r->paths, pos);
-        r->path[pos] = 1 + (r->map[pos] - 1) / PIXELS;
-        release_cargo(w, pos, r->path[pos]);
+        sim_touch(&r->old_blocks, pos);
+        // A reaction may have replaced this sample with loose material.
+        int code = r->map[pos] - 1;
+        Piece *p = r->pieces[code / PIXELS];
+        if (p->mask[code % PIXELS]) {
+            r->old_map[pos] = code + 1;
+            release_cargo(w, pos, p);
+        }
     }
     // Use all final poses for displacement and particle landings. Sample
     // immersion and damage only after the displaced liquid has settled.

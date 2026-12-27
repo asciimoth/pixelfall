@@ -367,12 +367,24 @@ to estimate displaced volume, then accounts for cargo and liquid trapped in
 recesses. An off-center load creates torque. Cutting the floor out of a boat
 changes both its collision shape and how much liquid it can displace.
 
-Swept masks catch loose cargo and launch spray. The engine samples poses at
-1/256 cell and rotation components at 1/16,384, rounding ties away from zero.
-Foreground coverage takes priority, then lower piece IDs. A breadth-first search
-moves covered material into nearby space. A sealed cavity retains blocked units
-for retry. [Particles](../src/particle.c) travel in ID order and check crossed
-cells to prevent tunneling.
+The engine samples poses at 1/256 cell and rotation components at 1/16,384,
+rounding ties away from zero. Foreground coverage takes priority, then lower
+piece IDs. A central grip on a loaded prop pulls through its center of mass and
+damps spin. An end grip still applies torque.
+
+Loose cargo stays in the grid. After the solve, each moving, loaded prop
+matches upward-facing pixels to the same local pixels in its previous mask.
+In piece ID order, working from the leading column back, the engine shifts
+each supported stack by its floor pixel's displacement. It checks the route
+and destination before moving any part of a stack. Arrivals cannot move
+again during this pass. A carried drop cancels the pending splash at its
+source. Liquid exposed above the prop and around its exterior counts as
+surrounding fluid. This keeps sinking props from pulling a pool along.
+
+Swept masks launch spray from remaining impacts. A breadth-first search moves
+covered material into nearby space. A sealed cavity retains blocked units for
+retry. [Particles](../src/particle.c) travel in ID order and check crossed cells
+to prevent tunneling.
 
 ## World storage and activity
 
