@@ -21,7 +21,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 97;
+    uint64_t hash = 98;
     const unsigned config[] = {
         ROOM_W,           ROOM_H,    TILE,          HZ,           PLAYERS, CUT_RADIUS,
         MATERIAL_LIMIT,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL, PLAYER_W,
@@ -96,6 +96,7 @@ static void count(World *w, int t, int row, int col, uint8_t cell, int delta) {
     TileInfo *tile = &w->tiles[t];
     const Material *a = &w->mat->cells[cell];
     WorkSet bit = UINT64_C(1) << col;
+    tile->occupied += delta;
     if (a->reactive) {
         w->rows.reactive[t][row] ^= bit;
         tile->reactive += delta;
@@ -148,11 +149,15 @@ static bool index_tile(World *w, int t, bool stain, bool fresh) {
         const Material *first = &w->mat->cells[row[0]];
         if (!diff && row[0] <= w->mat->count &&
             (!row[0] || (first->kind == SOLID && !first->reactive && !first->prop_source))) {
-            if (row[0])
+            if (row[0]) {
                 w->rows.solid[t][y] = UINT64_MAX;
+                w->tiles[t].occupied += TILE;
+            }
             continue;
         }
         for (int x = 0; x < TILE; ++x) {
+            if (!row[x])
+                continue;
             if (row[x] > w->mat->count)
                 return false;
             count(w, t, y, x, row[x], 1);
@@ -857,6 +862,21 @@ static inline bool fall_displaces(const World *w, uint8_t c, uint8_t dest) {
 
 enum MoveFirst { VERTICAL, DIAGONAL, SIDEWAYS };
 
+static bool gas_outlet(const World *w, int x, int y) {
+    int col = x / TILE;
+    if (y < 0 || !col || col == COLS - 1)
+        return false;
+    int above = sim_tile(x, y);
+    // Use the loaded halo: one chunk of clearance upward and room to drift
+    // one chunk to either side. A split or an ungenerated tile cannot certify air.
+    for (int t = above - 1; t <= above + 1; ++t)
+        if (!sim_marked(&w->blocked, t) || sim_marked(&w->excluded, t) || w->activity.wait[t] ||
+            w->tiles[t].occupied)
+            return false;
+    // Props do not count toward terrain clearance, but the exit cell must be open.
+    return !sim_marked(&w->prop_tiles, above) || !rigid_foreground_at(w, x, y);
+}
+
 static void move(World *w, int x, int y, uint8_t c, int side, enum MoveFirst first) {
     bool rising = w->mat->cells[c].kind == GAS;
     bool diagonal = first == DIAGONAL;
@@ -866,6 +886,10 @@ static void move(World *w, int x, int y, uint8_t c, int side, enum MoveFirst fir
         int i = (start + attempt) % 5;
         int a = x + offsets[i], b = y + (i >= 3 ? 0 : rising ? -1 : 1);
         uint8_t dest = sim_at_for(w, a, b, c);
+        if (dest == BARRIER && rising && a == x && y % TILE == 0 && gas_outlet(w, a, b)) {
+            change(w, x, y, AIR);
+            return;
+        }
         if (dest != AIR && (rising || !fall_displaces(w, c, dest)))
             continue;
         // A diagonal gap between two touching solid corners is sealed.

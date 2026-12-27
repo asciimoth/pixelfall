@@ -557,6 +557,13 @@ immediately. Paused edges close to transfers, bodies retain velocity and timers
 on frozen matter stop. Reactivation resumes from that state without catching up
 missed ticks. The global clock and Lua timers continue.
 
+Rising gas can vent at the top edge of an active tile. The tile above and its
+left and right neighbors must all be loaded, inactive and empty of grid
+material. This uses the prefetched halo and allows one tile of upward clearance
+and one tile of drift in either direction. Props are ignored for that clearance
+check. A foreground prop can still block the exit cell. Venting removes the
+source cell and writes nothing into the paused tiles.
+
 Camera position, window size and prefetched data never activate terrain. A
 viewer can follow another slot or hold a world position on an existing grid.
 

@@ -83,6 +83,7 @@ static inline int sim_index(int x, int y) {
 
 _Static_assert(TILE *TILE <= UINT16_MAX, "tile counters must hold a full tile");
 typedef struct {
+    uint16_t occupied; // Non-air grid cells, excluding props.
     uint16_t mobile, gas, hot, fuses, reactive, stationary, prop_sources;
     uint16_t timed, conductors, extra_pools;
     uint8_t kinds, liquid_xor; // With one liquid present its XOR identifies it.

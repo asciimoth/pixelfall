@@ -1,5 +1,6 @@
 #include "stream_check.h"
 #include "demo.h"
+#include "game_material.h"
 #include "session.h"
 
 #include <assert.h>
@@ -311,6 +312,54 @@ static void vertical_seam(World *w) {
            sim_unit(w, 110, edge - 1).age == 1);
 }
 
+static void gas_vent(World *w, bool full_scan) {
+    enum {
+        EDGE = 2 * TILE,
+        SKY = 2,
+        ROOF = 6,
+        BLOCKED = 10,
+        COLD_SIDE = 14,
+        SPLIT = 18,
+        OPEN = 22,
+        PROP = 26
+    };
+    const int columns[] = {SKY, ROOF, BLOCKED, COLD_SIDE, SPLIT, OPEN, PROP};
+    Activity activity = {.mode = ON_DEMAND, .limited = true};
+    activity.wait[sim_tile((COLD_SIDE - 1) * TILE, EDGE - 1)] = COLD;
+    memset(w->cells, AIR, sizeof w->cells);
+    // The roof uses the uniform-solid indexing path when the grid is restored.
+    memset(w->cells[sim_tile(ROOF * TILE, EDGE - 1)], ROCK, TILE * TILE);
+    assert(sim_resume_assets(w, ROOM_SEED, 0, activity, demo_textures()));
+    sim_mark(&w->excluded, sim_tile((SPLIT + 1) * TILE, EDGE - 1));
+    sim_write(w, (BLOCKED + 1) * TILE, EDGE - TILE, ROCK);
+
+    Footprint area = {0};
+    sim_include(&area.active, sim_rect(0, EDGE, ROOM_W - 1, EDGE));
+    sim_mark(&area.active, sim_tile(OPEN * TILE, EDGE - 1));
+    uint8_t steam = game_material_find(demo.lua, w->mat, "steam");
+    assert(steam != AIR && !w->mat->cells[steam].lifetime);
+    for (size_t i = 0; i < sizeof columns / sizeof *columns; ++i) {
+        int x = columns[i] * TILE + TILE / 2;
+        sim_write(w, x - 1, EDGE, ROCK);
+        sim_write(w, x + 1, EDGE, ROCK);
+        sim_put(w, x, EDGE, (CellUnit){i ? steam : SMOKE, i ? 0 : 6});
+    }
+    int prop_x = PROP * TILE + 8, prop_y = EDGE - 52;
+    assert(rigid_open(w) && rigid_add(w, prop_x, prop_y, 8, 8, 0, 0));
+
+    assert(sim_step_room(w, &(Frame){.tick = 1}, full_scan, &area));
+    assert(w->transfers.removed == 2 && w->active == 5);
+    for (size_t i = 0; i < sizeof columns / sizeof *columns; ++i) {
+        int col = columns[i], x = col * TILE + TILE / 2;
+        bool stays = col == ROOF || col == BLOCKED || col == COLD_SIDE || col == SPLIT;
+        CellUnit unit = sim_unit(w, x, EDGE);
+        assert(unit.material == (stays ? steam : AIR) && !unit.age);
+        assert(sim_at(w, x, EDGE - 1) == (col == OPEN ? steam : col == ROOF ? ROCK : AIR));
+    }
+    assert(!active(w, prop_x, prop_y) && rigid_foreground_at(w, prop_x, prop_y) == WOOD);
+    sim_close(w);
+}
+
 static void clipped_tiles(void) {
     TileSet tiles = {0};
     assert(sim_include(&tiles, (TileRect){INT32_MIN, INT32_MIN, 1, 1}));
@@ -328,6 +377,8 @@ int main(void) {
     split(s, peer);
     vertical_split(s, peer);
     vertical_seam(&s->world);
+    gas_vent(&s->world, false);
+    gas_vent(&s->world, true);
     freeze(s, peer, false);
     freeze(s, peer, true);
     seam(&s->world);

@@ -63,14 +63,14 @@ int main(void) {
     // Compare every tick so a transient change cannot disappear
     // before the final frame, even if recording and playback change together.
     static const uint64_t expected[] = {
-        0x336c15e810843a08, 0x7138bdd692cccf94, 0xc8462c613e600a08, 0x2f39cb4976db7e6d,
-        0x7c22bd23b751c5e8, 0x332c21395b36b470, 0x2a04e9cefdc0d6cd, 0x9ba8f987a7ce91af,
-        0x1558e25cde0d67bf, 0x35d92d834a51b817, 0x613d37e2dfc4d267, 0x63bbecb50d057002,
-        0x44d569a2d9d8aa99, 0x59a7381d7a2fa6cd, 0x47a9a1c17446e92d, 0x8ecc359dbae0bb4a,
-        0xb37895d72d6a9771, 0xcce4fd60ce80def6, 0x3912414bc2356c29, 0xb5460d42f9f72153,
-        0x03872d9e62525953, 0x410b62ff61d7df5b, 0x4891f666c6c8402b, 0xe84e89daa3be048e,
-        0x7a3a103a4d262832, 0x52a0d8e93080abf4, 0x675b46374ebb8eba, 0xb3cb1a05d76febbf,
-        0xe690b8e91291767d, 0x2a7adf3e0a3cdb33, 0x0a5094b77b4cfd41, 0xeb97bf821df6660f,
+        0x6d82196357e8a858, 0xb71e06cbd2d864b0, 0xaa47ab6957b28d45, 0x2a1881a6aa7097ac,
+        0xea0befc4139bf7eb, 0xca7ab784023e0a77, 0x22fb68e41820057e, 0x71c2a18cadc7f9bf,
+        0x027f87cb36f81746, 0xa99a0cd85c971ff1, 0x525c8eca1eaa489e, 0xbb5596899b40f152,
+        0x2f6f865519278a4c, 0x1d75a63c2010ef89, 0x78eea06c7df22365, 0x43206d1ff64e5fae,
+        0x9aa10289ea4a6e4b, 0x988f5db819dfa4d1, 0x6c0d86e4f224d43a, 0x174e180a84c0baef,
+        0x4fe31a9a01263363, 0x64c8a0f912068904, 0x09a76e2d9431a060, 0xb27e8c09e9763127,
+        0x7e185a1cfdedc149, 0xcb77f66379bd879d, 0x45045b5f2f3e259d, 0xf7e703636cfd24b6,
+        0x7053134efc12d89d, 0x0ea383086d6824be, 0x7e5f6a3990379ac4, 0x619d9b6fc3a12667,
     };
     enum { TICKS = sizeof expected / sizeof *expected };
     Session *live = malloc(sizeof *live);
