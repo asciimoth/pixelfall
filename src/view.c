@@ -935,10 +935,17 @@ static uint8_t picture_ink(const View *v, const Picture *s, Texel ref) {
     return skin_resolve(skins, v->textures, ref);
 }
 
+static uint32_t fire_color(const Picture *s, uint32_t rgb, unsigned noise) {
+    return blend(rgb, 0xffed83, (noise + s->frame.tick / 3) % 6, 7);
+}
+
 static uint32_t background_prop(const View *v, const Picture *s, int x, int y, Texel ref) {
-    uint8_t c = !ref                                            ? v->mat->flame
-                : ref >= BARE_INK && ref < BARE_INK + PROP_STEP ? ref - BARE_INK
-                                                                : v->mat->prop;
+    if (!ref) {
+        const Material *fire = &v->mat->cells[v->mat->flame];
+        unsigned noise = seed_xy(s->seeds.material, v->origin.x + x, v->origin.y + y);
+        return blend(sky(v, x, y), fire_color(s, fire->color, noise), fire->alpha, 255);
+    }
+    uint8_t c = ref >= BARE_INK && ref < BARE_INK + PROP_STEP ? ref - BARE_INK : v->mat->prop;
     const Material *a = &v->mat->cells[c];
     uint8_t ink = ref >= BARE_INK && ref < BARE_INK + PROP_STEP ? 0 : picture_ink(v, s, ref);
     bool surface = !y || !sample(s, x, y - 1).background;
@@ -970,7 +977,7 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell)
     if (ink)
         rgb = texture_color(surface && ink >= GRAIN_EDGE && ink <= GRAIN_GOLD ? GRAIN_LIGHT : ink);
     else if (material_flame(v->mat, c))
-        rgb = blend(rgb, 0xffed83, (n + s->frame.tick / 3) % 6, 7);
+        rgb = fire_color(s, rgb, n);
     else if (surface)
         rgb = a->surface == UINT32_MAX ? blend(rgb, 0xe2fcff, 1, 3) : a->surface;
     else if (a->pattern == PATTERN_BRICK &&
@@ -1216,8 +1223,8 @@ static void avatar(const View *view, const Picture *s, int slot, bool local, Ava
     }
 }
 
-// Short flickering tips above exposed fire are cosmetic. Never obscure material.
-static void flames(View *v, const Picture *s, int x, int y) {
+// Short flickering tips above exposed fire stop at material in their layer or in front.
+static void flames(View *v, const Picture *s, int x, int y, bool background) {
     unsigned t = s->frame.tick / 5;
     int wx = v->origin.x + x;
     unsigned flicker = seed_xy(s->seeds.flicker, pattern_group(wx, 9), t);
@@ -1226,7 +1233,8 @@ static void flames(View *v, const Picture *s, int x, int y) {
     int h =
         3 + peak * (5 - abs(pattern_index(wx, 9) - center)) / 5 + seed_xy(s->seeds.tips, wx, t) % 3;
     for (int i = 1; i <= h && i <= y && i <= y - v->camera.top; ++i) {
-        if (pixel(s, x, y - i) != AIR)
+        Pixel above = sample(s, x, y - i);
+        if (above.material != AIR || (background && above.background))
             break;
         uint32_t hot = blend(0xffed75, 0xff4227, i, h);
         v->pixels[y - v->camera.top - i][x - v->camera.left] =
@@ -2087,8 +2095,9 @@ static bool draw(View *v, const Picture *s, const Stats *stats) {
                         continue;
                     }
                     pixels[x - left] = shade(v, s, x, y, cell);
-                    if (material_flame(v->mat, cell.material))
-                        flames(v, s, x, y);
+                    bool background_fire = cell.material == AIR && cell.background && !cell.texel;
+                    if (material_flame(v->mat, cell.material) || background_fire)
+                        flames(v, s, x, y, background_fire);
                     if (emit_embers && cell.texel == ARROW_FLAME)
                         emit_arrow_ember(v, s, x, y, now);
                 }

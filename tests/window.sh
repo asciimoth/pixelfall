@@ -283,6 +283,13 @@ wait_for_frame "$peer" "$joined" build/ice-cube-tool.png '
 xdotool key Tab
 wait_for_frame "$peer" "$joined" build/heat-tool.png '
     p{156,820}.r > 0.95 && p{156,820}.g > 0.5 && p{156,820}.b < 0.4'
+# Heat ignites the fir without placing fire in the air above it. Check the
+# flame tip and two distinct fire shades on the fir itself.
+room_input "$joined" room 1100 552 click 1 room 900 600
+room_frame "$peer" "$joined" build/join-fir-burning.png '
+    p{1100+dx,548+dy}.r > 0.6 && p{1100+dx,548+dy}.r > p{1100+dx,548+dy}.b + 0.25 &&
+    p{1100+dx,552+dy}.r > 0.95 && p{1100+dx,554+dy}.r > 0.95 &&
+    abs(p{1100+dx,552+dy}.g - p{1100+dx,554+dy}.g) > 0.02'
 xdotool key Tab
 wait_for_frame "$peer" "$joined" build/cool-tool.png '
     p{238,820}.b > 0.95 && p{238,820}.r < 0.5'
@@ -390,7 +397,7 @@ wait "$late"
 grep -Eq 'actions=[1-9][0-9]*$' build/late-prop.log
 late=
 grep -q 'actions=4$' "$log"
-grep -q 'actions=19$' build/join.log
+grep -q 'actions=20$' build/join.log
 grep -q ' INFO room ejected=' "$log"
 grep -Eq ' INFO Joined as player 3 at tick [1-9]' build/late-prop.log
 result=$(awk '/ INFO tick=[0-9]+ dropped=/ { print $3 }' "$log")
