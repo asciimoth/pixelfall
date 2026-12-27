@@ -661,6 +661,100 @@ static void crack_blast(void) {
     close_world(w);
 }
 
+static unsigned water_in_room(const World *w) {
+    unsigned count = 0;
+    for (int t = 0; t < TILES; ++t)
+        count += w->liquids[t][WATER];
+    return count;
+}
+
+static void water_bottle(void) {
+    World *w = empty();
+    enum { X = 100, BASE = 100, FLOOR = 107 };
+    const PropDef *bottle = prop_placement(w->textures, SPAWN_BOTTLE);
+    uint8_t glass = material(w, "glass"), shards = material(w, "shards");
+    assert(bottle && bottle->cavity && bottle->material == glass && bottle->liquid == WATER);
+    assert(w->mat->props[glass].hardness > w->mat->props[material(w, "ice")].hardness);
+    assert(w->mat->props[glass].crack == 2 && w->mat->props[glass].shard_material == shards);
+    PropDef invalid = *bottle;
+    invalid.volume = bottle->width * bottle->height;
+    assert(!rigid_valid_prop(&invalid));
+
+    for (int x = X - 30; x <= X + 30; ++x)
+        sim_write(w, x, FLOOR, ROCK);
+    sim_write(w, X, BASE - 2, ROCK);
+    Input in = {X, BASE, SPAWN_BOTTLE, 1, 1, 0};
+    assert(rigid_spawn(w, in) && !w->rigid && !water_in_room(w));
+    assert(sim_at(w, X, BASE - 2) == ROCK);
+    sim_write(w, X, BASE - 2, AIR);
+    sim_begin_edits(w);
+    assert(rigid_spawn(w, in));
+    PieceInfo intact = piece(w, 0);
+    assert(!intact.volume && w->transfers.added == intact.pixels + bottle->volume);
+    PropShape shape = rigid_prop_shape(in, bottle);
+    const PropRect b = shape.bounds;
+    unsigned filled = 0;
+    for (int y = b.y; y <= BASE; ++y)
+        for (int x = b.x; x < b.x + b.width; ++x)
+            if (sim_at(w, x, y) == WATER) {
+                assert(x > b.x && x < b.x + b.width - 1 && y > b.y && y < BASE);
+                ++filled;
+            }
+    assert(filled == bottle->volume && water_in_room(w) == filled);
+    assert(sim_at(w, X, b.y + 3) == AIR && sim_at(w, X, BASE - 2) == WATER);
+
+    for (int i = 0; i < HZ; ++i)
+        step(w);
+    assert(water_in_room(w) == filled && !rigid_stats(w).airborne);
+    assert(sim_at(w, X, FLOOR - 3) == WATER && sim_at(w, X - 6, FLOOR - 1) == AIR);
+    World *peer = restore(w);
+    assert(water_in_room(peer) == filled && !piece(peer, 0).volume);
+    close_world(peer);
+
+    demo_damage(w);
+    DamageEvent hit = {.kind = DAMAGE_MANUAL,
+                       .slot = -1,
+                       .piece = intact.id,
+                       .name = "tap",
+                       .amount = 1,
+                       .x = X - 5,
+                       .y = FLOOR - 5};
+    assert(rigid_damage(w, hit, true) && rigid_prepare(w, &(Frame){0}));
+    assert(!piece(w, 0).revision && rigid_stats(w).bodies == 1);
+    hit.amount = 2;
+    sim_begin_edits(w);
+    assert(rigid_damage(w, hit, true) && rigid_prepare(w, &(Frame){0}));
+    assert(rigid_stats(w).bodies == 2 && w->transfers.converted);
+    assert(piece(w, 0).pixels + piece(w, 1).pixels + w->transfers.converted == intact.pixels);
+    for (int i = 0; i < HZ; ++i)
+        step(w);
+    assert(water_in_room(w) == filled && !rigid_stats(w).airborne);
+    assert(sim_at(w, X - 6, FLOOR - 1) == WATER || sim_at(w, X + 6, FLOOR - 1) == WATER);
+    close_world(w);
+}
+
+static void bottle_fills(void) {
+    World *w = empty();
+    const PropDef *water = prop_placement(w->textures, SPAWN_BOTTLE);
+    const char *const liquids[] = {"oil", "wine", "acid", "molten_potassium_salt"};
+    for (int i = 0; i < (int)(sizeof liquids / sizeof *liquids); ++i) {
+        int op = SPAWN_BOTTLE + 1 + i;
+        uint8_t liquid = material(w, liquids[i]);
+        const PropDef *bottle = prop_placement(w->textures, op);
+        assert(bottle && bottle->cavity && bottle->bottom && bottle->liquid == liquid &&
+               bottle->volume == water->volume && bottle->material == water->material);
+        int x = 100 + 24 * i, y = 100;
+        assert(rigid_spawn(w, (Input){x, y, op, 1, 1, 0}));
+        assert(piece(w, i).pixels == piece(w, 0).pixels);
+        assert(sim_at(w, x, y - 2) == liquid && sim_at(w, x, y - bottle->height + 4) == AIR);
+        unsigned count = 0;
+        for (int t = 0; t < TILES; ++t)
+            count += w->liquids[t][liquid];
+        assert(count == bottle->volume);
+    }
+    close_world(w);
+}
+
 static void tiny_crack(void) {
     World *w = empty();
     demo_damage(w);
@@ -815,6 +909,8 @@ int main(void) {
     uint64_t coverage = ice_crack(42);
     uint64_t repeated = ice_crack(42), other = ice_crack(43);
     assert(coverage == repeated && coverage != other);
+    water_bottle();
+    bottle_fills();
     crack_blast();
     tiny_crack();
     floating_ice();

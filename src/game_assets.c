@@ -335,7 +335,7 @@ static PropDef parse_prop(lua_State *L, int table) {
         "name",   "image",  "mask",     "width",  "height",    "pivot",        "anchor",
         "sample", "layer",  "fuse",     "volume", "liquid",    "fill",         "material",
         "radius", "reach",  "collider", "spin",   "resistant", "damage_group", "tags",
-        "speed",  "attach", "burning",  NULL};
+        "speed",  "attach", "burning",  "cavity", NULL};
     game_validate_fields(L, table, fields);
     PropDef def = {0};
     lua_getfield(L, table, "image");
@@ -357,6 +357,7 @@ static PropDef parse_prop(lua_State *L, int table) {
     def.reach = field(L, table, "reach", 0, MAX_BLAST_REACH);
     def.volume = field(L, table, "volume", 0, UINT16_MAX);
     def.fill = field(L, table, "fill", 0, UINT8_MAX);
+    def.cavity = flag(L, table, "cavity", false);
     def.circle = option(L, table, "collider", "mask", "circle");
     def.spin = flag(L, table, "spin", false);
     def.damage_group = field(L, table, "damage_group", 0, UINT8_MAX);
@@ -606,7 +607,7 @@ static int bind_placement(lua_State *L) {
     if (!lua_isnoneornil(L, 3))
         luaL_checktype(L, 3, LUA_TBOOLEAN);
     bool allow_background = lua_toboolean(L, 3);
-    if (!source || source->speed || (allow_background && source->background))
+    if (!source || source->speed || (allow_background && (source->background || source->cavity)))
         return luaL_error(L, "expected a live placement prop with a compatible layer");
     PropDef def = *source;
     def.allow_background = allow_background;
@@ -720,7 +721,8 @@ uint64_t game_assets_prop_hash(uint64_t h, const PropDef *p) {
                               p->attach,        p->burning};
     for (size_t i = 0; i < sizeof fields; ++i)
         h = sim_mix(h, fields[i]);
-    return mask_digest(sim_mix(sim_mix(h, p->tags), p->volume), p->mask);
+    return mask_digest(sim_mix(sim_mix(h, p->tags), p->volume | (uint32_t)p->cavity << 16),
+                       p->mask);
 }
 
 bool game_assets_freeze(Game *game) {

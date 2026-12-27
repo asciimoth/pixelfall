@@ -744,15 +744,20 @@ static void pending_props(World *w) {
         prop.piece = rigid_make_prop(&jar, 63, 12 + 20 * i, 0, &prop.bounds);
         assert(map_append_prop(&w->pending_props[0], prop));
     }
+    PropDef bottle = *prop_placement(demo_textures(), SPAWN_BOTTLE);
+    bottle.image = art;
+    MapProp prop = {0};
+    prop.piece = rigid_make_prop(&bottle, 63, 61, 0, &prop.bounds);
+    assert(map_append_prop(&w->pending_props[0], prop));
     texture_release(art);
     assert(sim_step(w, &(Frame){.tick = 1}, false));
-    assert(w->pending_props[0] && w->pending_props[0]->count == 2);
+    assert(w->pending_props[0] && w->pending_props[0]->count == 3);
     size_t size;
     uint8_t *data = checkpoint_encode(w, SIZE_MAX, &size);
     assert(data);
     World *restored = checkpoint_decode(data, size, ROOM_SEED, 1, true, second);
     free(data);
-    assert(restored && restored->pending_props[0] && restored->pending_props[0]->count == 2);
+    assert(restored && restored->pending_props[0] && restored->pending_props[0]->count == 3);
     RigidSave *save = rigid_save(w);
     assert(save && rigid_restore(w, save));
     free(save);
@@ -770,12 +775,14 @@ static void pending_props(World *w) {
     PieceInfo piece;
     assert(rigid_piece(restored, 0, &piece) && piece.texture == 9 && piece.volume == 8);
     assert(rigid_piece(restored, 1, &piece) && !piece.texture && piece.volume == 8);
+    assert(rigid_piece(restored, 2, &piece) && piece.material == bottle.material && !piece.volume);
+    assert(sim_at(restored, 63, 59) == WATER);
+    assert(restored->liquids[0][WATER] + restored->liquids[1][WATER] == bottle.volume);
     assert(!rigid_decode_pending(restored, encoded, n - 1, NULL));
-    // Corrupt the second jar's stored capacity. The first jar must remain
-    // owned by the staging world even when decoding the second fails.
-    encoded[n - 1] ^= 1;
+    // Corrupt the bottle's baked ink. The jars stay owned by the staging world.
+    encoded[n - 1] = 1;
     assert(!rigid_decode_pending(restored, encoded, n, NULL));
-    assert(restored->pending_props[0] && restored->pending_props[0]->count == 1);
+    assert(restored->pending_props[0] && restored->pending_props[0]->count == 2);
     free(encoded);
     sim_close(restored);
     free(restored);

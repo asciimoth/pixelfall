@@ -63,6 +63,7 @@ typedef struct Piece {
     uint8_t liquid, fuse; // Active ticks left, including the placement tick.
     uint8_t radius, blast_reach;
     uint16_t volume;
+    bool cavity; // Pending placement only. Once installed, the grid owns the liquid.
     // Material mask, pixel ages, optional baked image, original footprint for
     // containers with their initial capacity, then cropped paint overrides.
     // A zero override inherits from the original image, even after a split.
@@ -80,7 +81,7 @@ static int art_size(const Piece *p) {
 
 static int base_size(const Piece *p) {
     int area = p->width * p->height;
-    return area * (2 + p->baked) + (p->liquid ? area + 2 : 0);
+    return area * (2 + p->baked) + (p->liquid && !p->cavity ? area + 2 : 0);
 }
 
 static size_t piece_bytes(const Piece *p) {
@@ -96,7 +97,8 @@ uint64_t rigid_hash_pending(const Piece *p, uint64_t hash) {
     hash = sim_mix(hash, p->background | p->rooted << 1 | p->circle << 2 | p->spin << 3 |
                              p->resistant << 4 | p->damage_group << 5);
     hash = sim_mix(hash, p->fuse | p->liquid << 8 | (uint64_t)p->volume << 16 |
-                             (uint64_t)p->radius << 32 | (uint64_t)p->blast_reach << 40);
+                             (uint64_t)p->radius << 32 | (uint64_t)p->blast_reach << 40 |
+                             (uint64_t)p->cavity << 48);
     for (int i = 0; i < p->width * p->height; ++i)
         hash = sim_mix(hash, p->mask[i]);
     return hash;
@@ -1720,11 +1722,59 @@ static bool valid_blast(int radius, int reach) {
            reach <= MAX_BLAST_REACH;
 }
 
+// Out-of-range indices mark missing neighbors.
+static void neighbors(int k, int width, int near[4]) {
+    near[0] = k - width;
+    near[1] = k % width ? k - 1 : -1;
+    near[2] = (k + 1) % width ? k + 1 : -1;
+    near[3] = k + width;
+}
+
+// Flood exterior air using the same sealed-corner rule as liquid flow.
+// Select enclosed cells bottom-up, with left-to-right order within each row.
+static bool cavity_cells(const uint8_t *mask, int width, int height, int volume, int *cells) {
+    bool outside[PIXELS] = {0};
+    int queue[PIXELS], tail = 0, area = width * height;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+            int k = y * width + x;
+            if ((x == 0 || x == width - 1 || y == 0 || y == height - 1) && !mask[k]) {
+                outside[k] = true;
+                queue[tail++] = k;
+            }
+        }
+    for (int head = 0; head < tail; ++head) {
+        int near[4];
+        neighbors(queue[head], width, near);
+        for (int i = 0; i < 4; ++i) {
+            int k = near[i];
+            if ((unsigned)k < (unsigned)area && !mask[k] && !outside[k]) {
+                outside[k] = true;
+                queue[tail++] = k;
+            }
+        }
+    }
+    int count = 0;
+    for (int y = height - 1; y >= 0; --y)
+        for (int x = 0; x < width; ++x) {
+            int k = y * width + x;
+            if (mask[k] || outside[k])
+                continue;
+            if (cells)
+                cells[count] = k;
+            if (++count == volume)
+                return true;
+        }
+    return false;
+}
+
 static bool prop_parameters(const PropDef *def) {
     if (!def || !valid_dimensions(def->width, def->height) ||
         (def->materials && def->material && !material_solid(def->materials, def->material)) ||
         (def->circle && def->width != def->height) || (def->rooted && (def->spin || def->fuse)) ||
-        (def->volume && def->fill))
+        (def->volume && def->fill) ||
+        (def->cavity &&
+         (!def->mask || !def->volume || def->background || def->allow_background || def->spin)))
         return false;
     if (def->fuse) {
         if (!valid_blast(def->radius ? def->radius : DEFAULT_BLAST_RADIUS,
@@ -1756,6 +1806,14 @@ bool rigid_valid_prop(const PropDef *def) {
     bool count_fill = def->fill * def->width * def->height > UINT16_MAX;
     if (!def->mask)
         return !count_fill;
+    if (def->cavity) {
+        uint8_t mask[PIXELS] = {0};
+        for (int y = 0; y < def->height; ++y)
+            for (int x = 0; x < def->width; ++x)
+                mask[y * def->width + x] = texture_sample(def->mask, x, y, def->width, def->height);
+        if (!cavity_cells(mask, def->width, def->height, def->volume, NULL))
+            return false;
+    }
     // Only count the entire scaled mask if a full rectangle would overflow.
     // Otherwise one occupied pixel (on the bottom row for roots) suffices.
     unsigned occupied = 0;
@@ -1904,6 +1962,7 @@ Piece *rigid_make_prop(const PropDef *def, int x, int y, uint64_t sample, PropRe
                                   ? def->materials->liquids[sample % def->materials->liquid_count]
                                   : def->liquid,
                     .volume = def->volume,
+                    .cavity = def->cavity,
                     .fuse = def->fuse};
     Piece *piece = calloc(1, piece_bytes(&header));
     if (!piece)
@@ -1915,7 +1974,9 @@ Piece *rigid_make_prop(const PropDef *def, int x, int y, uint64_t sample, PropRe
     }
     fill_mask(piece, def->mask);
     if (!piece->pixels || (piece->rooted && !anchored(piece)) ||
-        def->fill * piece->pixels > UINT16_MAX) {
+        def->fill * piece->pixels > UINT16_MAX ||
+        (piece->cavity &&
+         !cavity_cells(piece->mask, piece->width, piece->height, piece->volume, NULL))) {
         free(piece);
         return NULL;
     }
@@ -1925,7 +1986,7 @@ Piece *rigid_make_prop(const PropDef *def, int x, int y, uint64_t sample, PropRe
     int area = piece->width * piece->height;
     if (piece->baked)
         sample_image(piece->mask + 2 * area, image, piece->width, piece->height, def->tile);
-    if (piece->liquid) {
+    if (piece->liquid && !piece->cavity) {
         if (def->fill)
             piece->volume = def->fill * piece->pixels;
         memcpy(piece->mask + area * (2 + piece->baked), piece->mask, area);
@@ -1962,9 +2023,32 @@ static bool available(const World *w, const Piece *piece, PropRect b) {
 }
 
 static bool install_piece(World *w, Piece *p, PropRect b, bool batch) {
+    int contents[PIXELS];
+    if (p->cavity) {
+        if (!cavity_cells(p->mask, p->width, p->height, p->volume, contents)) {
+            free(p);
+            return false;
+        }
+        for (int i = 0; i < p->volume; ++i) {
+            int x = b.x + contents[i] % p->width, y = b.y + contents[i] / p->width;
+            if (sim_at(w, x, y) != AIR || (w->rigid && rigid_at(w, x, y)) ||
+                player_occupies(w->players, x, y)) {
+                free(p);
+                return true;
+            }
+        }
+    }
     if ((!w->rigid && !rigid_open(w)) || !reserve_pieces(w->rigid, 1)) {
         free(p);
         return false;
+    }
+    w->transfers.added += p->pixels + p->volume;
+    if (p->cavity) {
+        for (int i = 0; i < p->volume; ++i)
+            sim_write(w, b.x + contents[i] % p->width, b.y + contents[i] / p->width, p->liquid);
+        p->liquid = AIR;
+        p->volume = 0;
+        p->cavity = false;
     }
     uint64_t start = b2GetTicks();
     Rigid *r = w->rigid;
@@ -1988,7 +2072,6 @@ static bool install_piece(World *w, Piece *p, PropRect b, bool batch) {
         stamp(w, BEFORE_STEP);
     }
     r->stats.build_ms += b2GetMilliseconds(start);
-    w->transfers.added += p->pixels + p->volume;
     return true;
 }
 
@@ -2055,14 +2138,6 @@ bool rigid_add(World *w, int x, int y, int width, int height, float vy, float om
     stamp(w, BEFORE_STEP);
     sim_commit(w, false);
     return true;
-}
-
-// Shared by heat and fracture. Out-of-range indices mark missing neighbors.
-static void neighbors(int k, int width, int near[4]) {
-    near[0] = k - width;
-    near[1] = k % width ? k - 1 : -1;
-    near[2] = (k + 1) % width ? k + 1 : -1;
-    near[3] = k + width;
 }
 
 // The flood queue contains exactly the surviving local pixels. Find their
@@ -5001,7 +5076,12 @@ static bool valid_contents(const World *w, const Piece *p) {
         return false;
     if (p->anchor && (p->width != ARROW_W || p->height != ARROW_H || !p->mask[ARROW_TIP]))
         return false;
-    if (p->liquid) {
+    if (p->cavity) {
+        if (p->background || p->spin || p->fuse || !p->volume ||
+            !material_liquid(w->mat, p->liquid) ||
+            !cavity_cells(p->mask, p->width, p->height, p->volume, NULL))
+            return false;
+    } else if (p->liquid) {
         unsigned capacity = frame_get(p->mask + base_size(p) - 2, 2);
         if (!material_liquid(w->mat, p->liquid) || !capacity || p->volume > capacity ||
             (!p->revision && p->volume != capacity))
@@ -5016,7 +5096,7 @@ static bool valid_contents(const World *w, const Piece *p) {
             if (ink && !texture_is_paint(ink))
                 return false;
         }
-        if (p->liquid) {
+        if (p->liquid && !p->cavity) {
             uint8_t original = p->mask[area * (2 + p->baked) + i];
             if ((original && original != p->material) || (!original && p->mask[i]) ||
                 (!p->revision && original && !p->mask[i]))
@@ -5028,7 +5108,7 @@ static bool valid_contents(const World *w, const Piece *p) {
 
 // An anchor can be loaded before the neighboring tile under its mask. Save
 // the generated piece itself so restore never calls the game's generator.
-enum { PENDING_SIZE = 8, PENDING_HEADER = 27 };
+enum { PENDING_SIZE = 8, PENDING_HEADER = 28 };
 _Static_assert(TILES <= UINT16_MAX, "pending tile index must fit");
 
 size_t rigid_encode_pending(const World *w, uint8_t *out, size_t capacity) {
@@ -5056,13 +5136,14 @@ size_t rigid_encode_pending(const World *w, uint8_t *out, size_t capacity) {
                             p->resistant << 4 | p->baked << 5 | p->tile << 6 | prop->endless << 7;
                 record[9] = p->material;
                 record[10] = p->damage_group;
-                frame_put(record + 19, p->tags, 8);
                 record[11] = p->fuse;
                 record[12] = p->radius;
                 record[13] = p->blast_reach;
                 record[14] = p->liquid;
                 frame_put(record + 15, p->volume, 2);
                 frame_put(record + 17, p->texture, 2);
+                frame_put(record + 19, p->tags, 8);
+                record[27] = p->cavity;
                 memcpy(record + PENDING_HEADER, p->mask, base_size(p));
             }
             size += bytes;
@@ -5122,12 +5203,14 @@ size_t rigid_decode_pending(World *w, const uint8_t *data, size_t size, const Te
                         .blast_reach = record[13],
                         .liquid = record[14],
                         .volume = frame_get(record + 15, 2),
+                        .cavity = record[27] != 0,
                         .texture = remap ? remap[id] : id};
         int width = header.width, height = header.height;
         // The pivot is at the center or the bottom center of the mask.
         if (t < previous || t >= TILES || w->activity.wait[t] || w->activity.mode == RESIDENT ||
             !valid_dimensions(width, height) || (unsigned)(x + width / 2) >= TILE ||
             ((unsigned)(y + height / 2) >= TILE && (unsigned)(y + height - 1) >= TILE) ||
+            record[27] > 1 ||
             (id && (!header.texture || header.baked || texture_dynamic(header.texture))))
             return 0;
         size_t bytes = PENDING_HEADER + base_size(&header);

@@ -26,6 +26,7 @@ typedef struct PropDef {
     bool random_liquid;
     uint8_t liquid, fill;
     uint16_t volume;
+    bool cavity; // Place a fixed liquid volume in enclosed grid cells at spawn.
     // Projectile launch speed in cells per tick and impact behavior.
     uint8_t speed;
     bool attach, burning;

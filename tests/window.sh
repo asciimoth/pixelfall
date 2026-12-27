@@ -289,6 +289,11 @@ wait_for_frame "$peer" "$joined" build/cool-tool.png '
 xdotool key Tab
 wait_for_frame "$peer" "$joined" build/mix-tool.png '
     p{334,820}.b > 0.95 && p{334,820}.r > 0.75 && p{334,820}.g > 0.55'
+xdotool key Tab
+room_frame "$peer" "$joined" build/bottle-tool.png '
+    p{393,820}.g > 0.9 && p{393,820}.b > 0.95 &&
+    p{784+dx,484+dy}.b > p{784+dx,461+dy}.b + 0.15 &&
+    p{962+dx,484+dy}.b > p{962+dx,461+dy}.b + 0.15'
 xdotool key 1 shift+Tab Tab
 wait_for_frame "$peer" "$joined" build/palette-keyboard.png "
     p{8,820}.r > 0.95 && p{290,820}.r > 0.09 && p{290,820}.r < 0.2"

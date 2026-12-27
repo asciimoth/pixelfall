@@ -48,11 +48,15 @@ function game.on_world(seed)
       end
     end
   end
-  function game.on_tick()
+  local props = require("props")
+  function game.on_tick(tick)
+    if tick == "1" then
+      world.spawn(props.bottle_water, 392, layout.surface + 225)
+      world.spawn(props.bottle_water, 481, layout.surface + 225)
+    end
     damage.tick(spawn)
   end
 
-  local props = require("props")
   require("tools").bind(props)
 
   require("map.terrain")(layout, props)

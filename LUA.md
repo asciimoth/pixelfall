@@ -1929,7 +1929,14 @@ table with these optional fields. Unknown fields raise a Lua error.
 - `liquid` — Any declared liquid or `"random"` for a seeded choice from eligible
   liquids. Supply exactly one of `volume` (1 to 65,535 cells) and `fill` (1 to
   255 cells per occupied mask pixel). The occupied pixel count after scaling
-  times `fill` must fit in 65,535.
+  times `fill` must fit in 65,535. By default the prop stores the liquid and
+  leaks it after damage.
+- `cavity` — Boolean, default false. With `liquid` and a fixed `volume`, place
+  the liquid in the grid when the host spawns the prop. The scaled mask must
+  enclose at least `volume` empty cells. Filling starts at the bottom and works
+  left to right within each row. If any cell to be filled is occupied, the
+  placement is skipped. Requires a foreground prop without initial spin or a
+  background placement binding.
 - `fuse` — Set 1 to 255 active ticks for an explosive. Incompatible with
   anchoring and liquids. `radius` controls the crater in cells (default 28,
   maximum 251). `reach` controls the shock wave (default 80, maximum 255, at

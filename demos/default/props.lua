@@ -81,6 +81,44 @@ for size = 1, 16 do
   }
 end
 
+local bottle_rows = {
+  "...SSMMM...",
+  "...lMMDD...",
+  "...MS lM...",
+  "...MS lM...",
+  "...MS lM...",
+  "..MS   lM..",
+  ".MS     lM.",
+  "MS       lM",
+  "MS       lM",
+  "MS       lM",
+  "MS       lM",
+  "Ml       lM",
+  "Ml       lM",
+  "MS       lM",
+  "MS       lM",
+  "MS       lM",
+  "Ml       lM",
+  "Ml       lM",
+  "MS       lM",
+  ".MSSllMMMD.",
+  "..MMMMMMM..",
+}
+local capacity = 0
+for y, row in ipairs(bottle_rows) do
+  -- Spaces mark the enclosed cavity. Dots mark the air outside the bottle.
+  local pixels, count = row:gsub(" ", ".")
+  bottle_rows[y], capacity = pixels, capacity + count
+end
+local bottle = asset.image(texture.rows(bottle_rows, "."))
+for _, liquid in ipairs({"water", "oil", "wine", "acid", "molten_potassium_salt"}) do
+  props["bottle_" .. liquid] = asset.prop {
+    image = bottle, mask = bottle, material = "glass", pivot = "bottom_center",
+    liquid = liquid, volume = floor(2 * capacity / 3), cavity = true,
+  }
+end
+bottle:release()
+
 local rows = {
   "hGGGGGGh................................",
   "WaaaaaaGld..............................",

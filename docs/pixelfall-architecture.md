@@ -356,6 +356,12 @@ After restamping, new debris settles into open cells. Covered debris follows the
 usual particle landing rules. The repair pass leaves pixels in the shell if
 their launch cells are outside the active window or the queue lacks capacity.
 
+A prop can deposit liquid in an enclosed cavity when it spawns. A flood fill
+from the mask perimeter identifies exterior air. Placement checks the selected
+interior cells before installing either the shell or the liquid. Pending map
+placements preserve this operation through checkpoint restore. Once installed,
+the liquid belongs to the grid and can flow out through breaks in the shell.
+
 The solver rebuilds colliders from surviving pixels and refits dirty terrain
 before motion. It limits powder colliders to supported grains within reach of
 props. Foreground props displace liquids and collide with players. Background

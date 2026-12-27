@@ -479,6 +479,11 @@ run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
 
 ## Try the material samples
 
+Two glass water bottles sit on the platform below and to the right of the
+starting tank. A hard hit cracks the glass and spills the contents. After
+**MIX**, the bottle tools place glass bottles filled with water, oil, wine,
+acid, or molten potassium salt.
+
 Look above and to the left of the starting tank for a lava boiler. A single
 layer of lava heats a steel pipe under the tank's two-pixel steel floor.
 One-pixel teeth across the top give the water more surface to touch as the
