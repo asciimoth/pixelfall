@@ -312,10 +312,11 @@ collision readout.
   and live chunks on a client.
 - In solo play, on a host or during replay, green outlines trace Box2D shapes.
   Slanted edges follow hills and supported sand. Short steps, overhangs and thin
-  details can appear as rows of rectangles. Rooted background trees acquire
-  collision shapes when pieces break free. Yellow squares mark contact points
-  and red lines show their normals. The panel shows the camera center in world
-  cells, shape and contact point counts, active chunks and step time.
+  details can appear as rows of rectangles. Powder passes through rooted firs,
+  and detached pieces collide with terrain and powder. Yellow squares mark
+  contact points and red lines show their normals. The panel shows the camera
+  center in world cells, shape and contact point counts, active chunks and step
+  time.
 - A joining client shows the edges that block predicted movement in green.
   Player boxes turn yellow when grounded and red otherwise. The panel includes
   the confirmed tick and round trip time.

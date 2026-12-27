@@ -1573,6 +1573,7 @@ static void firs(void) {
         PieceInfo fir = piece(w, r - 1);
         assert(fir.anchored && fir.background && !fir.awake);
         assert(rigid_at(w, in.x, b.y) == WOOD && rigid_at(w, in.x, in.y) == WOOD);
+        assert(sim_at_for(w, in.x, b.y, GRAIN) == AIR);
         assert(!rigid_foreground_at(w, in.x, in.y) && !rigid_at(w, b.x, b.y));
         // A clean slice through the bare trunk must leave exactly two
         // components, even at scales that skip rows of the source art.

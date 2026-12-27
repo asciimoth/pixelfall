@@ -78,6 +78,7 @@ for size = 1, 16 do
     image = assets.fir, mask = assets.fir, layer = "background",
     width = 15 + 2 * floor(size / 3), height = 32 + 3 * size,
     pivot = "bottom_center", anchor = "bottom",
+    collide_while_anchored = false,
   }
 end
 

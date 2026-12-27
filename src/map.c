@@ -240,7 +240,7 @@ static bool loaded(const World *w, PropRect b) {
 }
 
 // Import through the regular write path to update row masks, collider seams,
-// and material hashes. Live edits and both layers of a prop take precedence
+// and material hashes. Live edits and colliding prop masks take precedence
 // over pristine terrain, including when a load finishes after a teleport.
 static void install(World *w, int t, const MapChunk *chunk) {
     if (w->rigid)
@@ -251,7 +251,7 @@ static void install(World *w, int t, const MapChunk *chunk) {
         if (!cell || w->cells[t][k])
             continue;
         int x = left + k % TILE, y = top + k / TILE;
-        if (sim_marked(&w->prop_tiles, t) && rigid_at(w, x, y))
+        if (sim_marked(&w->prop_tiles, t) && rigid_blocking_at(w, x, y))
             continue;
         sim_put(w, x, y, (CellUnit){cell, sim_initial_age(w, x, y, cell, 0)});
         if (chunk->wall[k])

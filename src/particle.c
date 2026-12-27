@@ -273,7 +273,7 @@ static int expand_pool(World *w, int *head, int count, int other) {
 // that player's interior, excluding walls and overlapping background props.
 static const Player *sand_blocker(const World *w, int x, int y) {
     if (material_solid(w->mat, w->cells[sim_tile(x, y)][sim_index(x, y)]) ||
-        (w->rigid && rigid_at(w, x, y)))
+        (w->rigid && rigid_blocking_at(w, x, y)))
         return NULL;
     return player_at(w->players, x, y);
 }

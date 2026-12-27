@@ -331,12 +331,16 @@ void game_validate_fields(lua_State *L, int table, const char *const fields[]) {
 }
 
 static PropDef parse_prop(lua_State *L, int table) {
-    static const char *const fields[] = {
-        "name",      "image",           "mask",   "width", "height",   "pivot",
-        "anchor",    "sample",          "layer",  "fuse",  "volume",   "liquid",
-        "fill",      "material",        "radius", "reach", "collider", "spin",
-        "resistant", "damage_group",    "tags",   "speed", "attach",   "burning",
-        "cavity",    "roller_diameter", NULL};
+    static const char *const fields[] = {"name",      "image",           "mask",
+                                         "width",     "height",          "pivot",
+                                         "anchor",    "sample",          "layer",
+                                         "fuse",      "volume",          "liquid",
+                                         "fill",      "material",        "radius",
+                                         "reach",     "collider",        "spin",
+                                         "resistant", "damage_group",    "tags",
+                                         "speed",     "attach",          "burning",
+                                         "cavity",    "roller_diameter", "collide_while_anchored",
+                                         NULL};
     game_validate_fields(L, table, fields);
     PropDef def = {0};
     lua_getfield(L, table, "image");
@@ -353,6 +357,9 @@ static PropDef parse_prop(lua_State *L, int table) {
     def.rooted = option(L, table, "anchor", "none", "bottom");
     def.tile = option(L, table, "sample", "stretch", "tile");
     def.background = option(L, table, "layer", "foreground", "background");
+    def.pass_through = !flag(L, table, "collide_while_anchored", true);
+    if (def.pass_through && (!def.rooted || !def.background))
+        luaL_error(L, "collide_while_anchored=false requires a bottom-anchored background prop");
     def.fuse = field(L, table, "fuse", 0, UINT8_MAX);
     def.radius = field(L, table, "radius", 0, MAX_BLAST_RADIUS);
     def.reach = field(L, table, "reach", 0, MAX_BLAST_REACH);
@@ -725,6 +732,8 @@ uint64_t game_assets_prop_hash(uint64_t h, const PropDef *p) {
         h = sim_mix(h, fields[i]);
     if (p->roller_diameter)
         h = sim_mix(h, p->roller_diameter);
+    if (p->pass_through)
+        h = sim_mix(h, p->pass_through);
     return mask_digest(sim_mix(sim_mix(h, p->tags), p->volume | (uint32_t)p->cavity << 16),
                        p->mask);
 }

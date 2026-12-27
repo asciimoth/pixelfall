@@ -1908,6 +1908,11 @@ table with these optional fields. Unknown fields raise a Lua error.
 - `anchor` — `"none"` (default) or `"bottom"` to fix fragments containing root
   cells.
 - `layer` — `"foreground"` (default) or `"background"`.
+- `collide_while_anchored` — Boolean, default true. Set to false on a
+  bottom-anchored background prop to let powder and other bodies pass through
+  its rooted pieces. Those pieces still draw, take cuts and can burn. A fragment
+  that loses its last root gains normal background collisions with terrain and
+  powder.
 - `material` — Any declared solid (default catalog `prop`). Paint and Spray
   affect visible surfaces. A flammable shell requires and uses the catalog flame
   for its burn timer. Conducting shells store heat per pixel, exchange it with

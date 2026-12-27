@@ -148,11 +148,14 @@ size_t rigid_texture_bytes(const World *w);
 
 // Grid integration requires an open solver. Cell coordinates are in bounds
 // unless stated otherwise. Coverage is never grid mass. Draw into a view copy.
-// Players and liquids see foreground only. rigid_at includes both layers.
+// Players and liquids see foreground only. rigid_at includes both layers,
+// including pass-through props. rigid_blocking_at excludes pass-through props.
 uint8_t rigid_foreground_at(const World *w, int x, int y);
 uint8_t rigid_at(const World *w, int x, int y);
+uint8_t rigid_blocking_at(const World *w, int x, int y);
 static inline uint8_t rigid_at_for(const World *w, int x, int y, uint8_t material) {
-    return material_powder(w->mat, material) ? rigid_at(w, x, y) : rigid_foreground_at(w, x, y);
+    return material_powder(w->mat, material) ? rigid_blocking_at(w, x, y)
+                                             : rigid_foreground_at(w, x, y);
 }
 // Are both in-bounds row-major cell indices covered by the same piece?
 bool rigid_same_piece(const World *w, int a, int b);

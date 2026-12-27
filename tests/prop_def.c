@@ -159,6 +159,43 @@ static void rock_surfaces(void) {
     close_world(w);
 }
 
+static void pass_through_roots(void) {
+    World *w = empty();
+    PropDef def = {
+        .width = 16, .height = 20, .rooted = true, .background = true, .pass_through = true};
+    assert(rigid_spawn_prop(w, &def, 100, 50, 1) && piece(w, 0).anchored);
+    assert(ink(w, 100, 40) == BARE_INK + WOOD);
+    uint8_t salt = game_material_find(demo.lua, w->mat, "salt");
+    assert(material_powder(w->mat, salt));
+    for (int x = 92; x < 108; ++x)
+        sim_write(w, x, 59, ROCK);
+
+    // Brush both powders into the mask. They settle on the real floor inside it.
+    Frame fill = {.tick = 1,
+                  .slots = {{.x = 96, .y = 45, .op = frame_fill(GRAIN), .radius = 1},
+                            {.x = 104, .y = 45, .op = frame_fill(salt), .radius = 1}}};
+    assert(sim_step(w, &fill, false));
+    for (int i = 0; i < 25; ++i)
+        step(w);
+    assert(sim_at_for(w, 96, 58, GRAIN) == GRAIN && sim_at_for(w, 104, 58, salt) == salt);
+    assert(rigid_at(w, 96, 58) == WOOD && rigid_at(w, 104, 58) == WOOD);
+    assert(!rigid_stats(w).airborne && !w->transfers.ejected);
+
+    World *peer = restore(w);
+    for (int x = 92; x < 108; ++x) {
+        rigid_edit(w, x, 50, CUT);
+        rigid_edit(peer, x, 50, CUT);
+    }
+    step(w);
+    step(peer);
+    assert(peer->digest == w->digest && rigid_stats(w).bodies == 2);
+    assert(piece(w, 0).anchored && !piece(w, 1).anchored && piece(w, 1).vy > 0);
+    assert(sim_at_for(w, 100, 42, GRAIN) == BARRIER && sim_at_for(w, 100, 42, salt) == BARRIER);
+    assert(sim_at_for(w, 100, 55, GRAIN) == AIR);
+    close_world(peer);
+    close_world(w);
+}
+
 static void split_and_sleep(void) {
     World *w = empty();
     RigidEvents *events = calloc(1, sizeof *events);
@@ -1017,6 +1054,7 @@ static void prop_heat(void) {
 }
 
 int main(void) {
+    pass_through_roots();
     environment();
     prop_heat();
     hardness();

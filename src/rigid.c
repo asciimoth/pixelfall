@@ -60,7 +60,7 @@ typedef struct Piece {
     uint8_t damage_group;
     uint8_t material;
     TextureId texture;
-    bool painted, rooted, tile, baked;
+    bool painted, rooted, pass_through, tile, baked;
     uint64_t instance;    // Stable for the life of the principal fragment.
     uint8_t liquid, fuse; // Active ticks left, including the placement tick.
     uint8_t radius, blast_reach;
@@ -97,7 +97,7 @@ void rigid_free_piece(Piece *piece) {
 uint64_t rigid_hash_pending(const Piece *p, uint64_t hash) {
     hash = sim_mix(hash, p->tags);
     hash = sim_mix(hash, p->background | p->rooted << 1 | p->circle << 2 | p->spin << 3 |
-                             p->resistant << 4 | p->damage_group << 5);
+                             p->resistant << 4 | p->damage_group << 5 | p->pass_through << 13);
     if (p->roller_diameter)
         hash = sim_mix(hash, p->roller_diameter);
     hash = sim_mix(hash, p->fuse | p->liquid << 8 | (uint64_t)p->volume << 16 |
@@ -210,7 +210,8 @@ struct Rigid {
     b2BodyId landings[PLAYERS];
     // Zero or 1 + piece index * PIXELS + local pixel. Only clear touched cells.
     int map[CELLS], touched[CELLS], used;
-    int foreground; // Foreground samples precede all background samples in touched[].
+    // Prefix lengths in touched[]. Pass-through samples are last.
+    int foreground, blocking;
     TileSet anchor_tiles;
     bool release_arrows, arrow_props_added;
     // Pre-solve coverage for matching supports and keeping displacement out of the wake.
@@ -508,6 +509,10 @@ static bool anchored(const Piece *p) {
     return p->anchor || (p->rooted && p->bottom == p->height);
 }
 
+static bool collisionless(const Piece *p) {
+    return p->pass_through && anchored(p);
+}
+
 static b2BodyType body_type(const Piece *p) {
     return anchored(p) ? b2_staticBody : b2_dynamicBody;
 }
@@ -580,8 +585,7 @@ static void create(Rigid *r, Piece *p, b2WorldTransform pose, b2Vec2 v, float om
     p->body = b2CreateBody(r->solver, &def);
     ++r->stats.builds;
     // A rooted background prop can only collide with static terrain.
-    // The mask holds sand and takes damage. Fracture builds the colliders
-    // as soon as a fragment loses its last root.
+    // Fracture builds the colliders as soon as a fragment loses its last root.
     if (p->background && p->rooted && anchored(p))
         return;
     int group = cargo_group(p->body);
@@ -749,7 +753,7 @@ static bool supports_sand(b2BodyId body) {
 // group. The coverage map includes both layers, even across a tile seam.
 static void sand_cargo(World *w, const TileSet *near, uint64_t hashes[TILES]) {
     const Rigid *r = w->rigid;
-    for (int i = 0; i < r->used; ++i) {
+    for (int i = 0; i < r->blocking; ++i) {
         int pos = r->touched[i], x = pos % ROOM_W, y = pos / ROOM_W;
         if (!y || !material_powder(w->mat, w->cells[sim_tile(x, y - 1)][sim_index(x, y - 1)]))
             continue;
@@ -1095,6 +1099,17 @@ static int foreground_code(const Rigid *r, int pos) {
 uint8_t rigid_foreground_at(const World *w, int x, int y) {
     const Rigid *r = w->rigid;
     int code = foreground_code(r, y * ROOM_W + x) - 1;
+    return code < 0 ? AIR : r->pieces[code / PIXELS]->mask[code % PIXELS];
+}
+
+static int blocking_code(const Rigid *r, int pos) {
+    int code = r->map[pos];
+    return code && collisionless(r->pieces[(code - 1) / PIXELS]) ? 0 : code;
+}
+
+uint8_t rigid_blocking_at(const World *w, int x, int y) {
+    const Rigid *r = w->rigid;
+    int code = blocking_code(r, y * ROOM_W + x) - 1;
     return code < 0 ? AIR : r->pieces[code / PIXELS]->mask[code % PIXELS];
 }
 
@@ -2045,6 +2060,7 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
     Rigid *r = w->rigid;
     Piece *p = r->pieces[index];
     bool sweep = !p->background && (pass == SWEEP || pass == FINAL_POSE);
+    bool blocking = !collisionless(p);
     PixelTransform t = pixel_transform(pose);
     PixelBounds bounds = pixel_bounds(p, t);
     int label[PIXELS];
@@ -2072,7 +2088,8 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
             // Restore its original priority until the next terrain refit.
             if (material_solid(w->mat, cell) ||
                 (w->mat->cells[cell].kind == EXPLOSIVE && !p->background) || r->map[pos] ||
-                ((material_powder(w->mat, cell) || pass == RESTORE) && terrain_at(r, x, y))) {
+                (blocking && (material_powder(w->mat, cell) || pass == RESTORE) &&
+                 terrain_at(r, x, y))) {
                 // Overlap between layers or two background props is intentional.
                 r->stats.overlaps += final && !(p->background && r->map[pos]);
                 continue;
@@ -2129,11 +2146,13 @@ static void stamp(World *w, enum RasterPass pass) {
     clear_map(r);
     w->prop_tiles = (TileSet){0};
     r->anchor_tiles = (TileSet){0};
-    // One map serves both layers. Foreground wins even when spawned later.
-    for (int layer = 0; layer < 2; ++layer) {
+    // One map serves both layers. Colliding masks take priority over pass-through art.
+    enum { FRONT, BACK, PASS_THROUGH };
+    for (int layer = FRONT; layer <= PASS_THROUGH; ++layer) {
         for (int i = 0; i < r->state.count; ++i) {
             Piece *p = r->pieces[i];
-            if (p->background != layer)
+            int order = !p->background ? FRONT : collisionless(p) ? PASS_THROUGH : BACK;
+            if (order != layer)
                 continue;
             if (p->anchor) {
                 int pos = abs(p->anchor) - 1;
@@ -2149,8 +2168,10 @@ static void stamp(World *w, enum RasterPass pass) {
             if (pass == BEFORE_STEP)
                 p->end = r->used;
         }
-        if (!layer)
+        if (layer == FRONT)
             r->foreground = r->used;
+        if (layer == BACK)
+            r->blocking = r->used;
     }
 }
 
@@ -2251,6 +2272,7 @@ static bool prop_parameters(const PropDef *def) {
     if (!def || !valid_dimensions(def->width, def->height) ||
         (def->materials && def->material && !material_solid(def->materials, def->material)) ||
         (def->circle && def->width != def->height) || (def->rooted && (def->spin || def->fuse)) ||
+        (def->pass_through && (!def->rooted || !def->background)) ||
         (def->roller_diameter && !def->mask) ||
         !valid_rollers(def->roller_diameter, def->width, def->height, def->circle) ||
         (def->volume && def->fill) ||
@@ -2439,6 +2461,7 @@ Piece *rigid_make_prop(const PropDef *def, int x, int y, uint64_t sample, PropRe
                     .baked = image && !image->id,
                     .tile = def->tile,
                     .rooted = def->rooted,
+                    .pass_through = def->pass_through,
                     .background = def->background,
                     .liquid = def->random_liquid
                                   ? def->materials->liquids[sample % def->materials->liquid_count]
@@ -2513,7 +2536,7 @@ static bool install_piece(World *w, Piece *p, PropRect b, bool batch) {
         }
         for (int i = 0; i < p->volume; ++i) {
             int x = b.x + contents[i] % p->width, y = b.y + contents[i] / p->width;
-            if (sim_at(w, x, y) != AIR || (w->rigid && rigid_at(w, x, y)) ||
+            if (sim_at(w, x, y) != AIR || (w->rigid && rigid_blocking_at(w, x, y)) ||
                 player_occupies(w->players, x, y)) {
                 free(p);
                 return true;
@@ -2635,6 +2658,7 @@ static Piece *fragment(const Piece *parent, const int *locals, int count) {
                     .tags = parent->tags,
                     .texture = parent->texture,
                     .rooted = parent->rooted,
+                    .pass_through = parent->pass_through,
                     .baked = parent->baked,
                     .tile = parent->tile,
                     .liquid = parent->liquid};
@@ -2896,7 +2920,7 @@ static int crack_debris(const World *w, const Piece *p, int index, int *label, i
         if (pos < 0 || sim_unit(w, pos % ROOM_W, pos / ROOM_W).material ||
             player_occupies(w->players, pos % ROOM_W, pos / ROOM_W))
             continue;
-        int code = w->rigid->map[pos] - 1;
+        int code = blocking_code(w->rigid, pos) - 1;
         if ((code >= 0 && code / PIXELS != index) || !seam_connected(p, label, k))
             continue;
         label[k] = CRACK_DEBRIS;
@@ -3896,8 +3920,8 @@ bool rigid_kick(World *w, int slot, bool facing_left) {
             }
             if (y > lowest)
                 continue;
-            if (w->rigid->map[pos]) {
-                int code = w->rigid->map[pos] - 1;
+            int code = blocking_code(w->rigid, pos) - 1;
+            if (code >= 0) {
                 Piece *target = w->rigid->pieces[code / PIXELS];
                 if (!anchored(target))
                     kick_piece(w, target, slot, side);
@@ -4649,7 +4673,7 @@ static bool displace(World *w) {
     // Only the final mask needs space. The rest of a submerged sweep
     // leaves liquid in place. Relocation can now reuse the impact scratch.
     sim_clear_visits(w);
-    for (int i = 0; i < r->used; ++i) {
+    for (int i = 0; i < r->blocking; ++i) {
         int pos = r->touched[i], x = pos % ROOM_W, y = pos / ROOM_W;
         if (sim_blocked(w, x, y))
             continue;
@@ -4929,7 +4953,7 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
         if (B2_IS_NON_NULL(rides[i]))
             b2DestroyJoint(rides[i]);
     sim_clear_blocks(&r->old_blocks, r->old_map, sizeof *r->old_map);
-    for (int i = 0; i < r->used; ++i) {
+    for (int i = 0; i < r->blocking; ++i) {
         int pos = r->touched[i];
         sim_touch(&r->old_blocks, pos);
         // A reaction may have replaced this sample with loose material.
@@ -5016,7 +5040,7 @@ static bool land_arrow(World *w, b2WorldTransform pose, int x, int y, bool fixed
 static bool arrow_hits_prop(World *w, DamageEvent event, bool *hit) {
     Rigid *r = w->rigid;
     bool burning = event.burning;
-    int code = r->map[event.y * ROOM_W + event.x] - 1;
+    int code = blocking_code(r, event.y * ROOM_W + event.x) - 1;
     if (code < 0)
         return true;
     Piece *p = r->pieces[code / PIXELS];
@@ -5307,8 +5331,9 @@ RigidStats rigid_stats(const World *w) {
         hash = sim_mix(hash, p->width);
         hash = sim_mix(hash, p->height);
         hash = sim_mix(sim_mix(hash, p->material), p->tags);
-        hash = sim_mix(hash, p->background | (anchored(p) << 1) |
-                                 (!b2Body_IsEnabled(p->body) << 2) | p->damage_group << 3);
+        hash =
+            sim_mix(hash, p->background | (anchored(p) << 1) | (!b2Body_IsEnabled(p->body) << 2) |
+                              p->damage_group << 3 | p->pass_through << 11);
         if (!b2Body_IsEnabled(p->body)) {
             hash = sim_mix(hash, bits(p->velocity.x));
             hash = sim_mix(hash, bits(p->velocity.y));
@@ -5514,6 +5539,7 @@ enum {
     PIECE_ARMED = 16,
     PIECE_INSTANCE = 32,
     PIECE_TILED = 64,
+    PIECE_PASS_THROUGH = 128,
     PIECE_CIRCLE = 1, // Second flag byte.
     PIECE_RESISTANT = 2,
     PIECE_ROLLER_SHIFT = 2, // Remaining six bits store the diameter.
@@ -5618,7 +5644,7 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         data[26] = (p->background ? PIECE_BACKGROUND : 0) | (p->tmp_since ? PIECE_TMP : 0) |
                    (p->tile ? PIECE_TILED : 0) | (p->baked ? PIECE_BAKED : 0) |
                    (p->rooted ? PIECE_ROOTED : 0) | (p->fuse ? PIECE_ARMED : 0) |
-                   (p->instance ? PIECE_INSTANCE : 0);
+                   (p->instance ? PIECE_INSTANCE : 0) | (p->pass_through ? PIECE_PASS_THROUGH : 0);
         data[27] = (p->circle ? PIECE_CIRCLE : 0) | (p->resistant ? PIECE_RESISTANT : 0) |
                    (p->roller_diameter << PIECE_ROLLER_SHIFT);
         frame_put(data + 28, art_size(p), 2);
@@ -5678,6 +5704,8 @@ static bool valid_contents(const World *w, const Piece *p) {
     if (!valid_rollers(p->roller_diameter, p->width, p->height, p->circle))
         return false;
     if (p->rooted && (p->fuse || (!p->revision && !anchored(p))))
+        return false;
+    if (p->pass_through && (!p->rooted || !p->background))
         return false;
     if (p->anchor && (p->width != ARROW_W || p->height != ARROW_H || !p->mask[ARROW_TIP]))
         return false;
@@ -5748,7 +5776,7 @@ size_t rigid_encode_pending(const World *w, uint8_t *out, size_t capacity) {
                 frame_put(record + 15, p->volume, 2);
                 frame_put(record + 17, p->texture, 2);
                 frame_put(record + 19, p->tags, 8);
-                record[27] = p->cavity | (p->roller_diameter << 1);
+                record[27] = p->cavity | (p->roller_diameter << 1) | (p->pass_through << 7);
                 memcpy(record + PENDING_HEADER, p->mask, base_size(p));
             }
             size += bytes;
@@ -5809,7 +5837,8 @@ size_t rigid_decode_pending(World *w, const uint8_t *data, size_t size, const Te
                         .liquid = record[14],
                         .volume = frame_get(record + 15, 2),
                         .cavity = (record[27] & 1) != 0,
-                        .roller_diameter = record[27] >> 1,
+                        .roller_diameter = (record[27] >> 1) & 63,
+                        .pass_through = record[27] & 128,
                         .texture = remap ? remap[id] : id};
         int width = header.width, height = header.height;
         // The pivot is at the center or the bottom center of the mask.
@@ -5859,6 +5888,7 @@ static bool decode_piece(const World *w, Piece *p, const uint8_t *data, b2WorldI
                  .baked = data[26] & PIECE_BAKED,
                  .rooted = data[26] & PIECE_ROOTED,
                  .tile = data[26] & PIECE_TILED,
+                 .pass_through = data[26] & PIECE_PASS_THROUGH,
                  .liquid = data[26] & PIECE_ARMED ? AIR : data[30],
                  .fuse = data[26] & PIECE_ARMED ? data[30] : 0,
                  .radius = data[26] & PIECE_ARMED ? data[31] : 0,
@@ -5866,8 +5896,6 @@ static bool decode_piece(const World *w, Piece *p, const uint8_t *data, b2WorldI
                  .volume = data[26] & PIECE_ARMED ? 0 : frame_get(data + 31, 2)};
     uint64_t anchor = frame_get(data + 45, 4);
     if (p->id <= previous || p->id > last || texture_dynamic(p->texture) ||
-        data[26] & ~(PIECE_BACKGROUND | PIECE_TMP | PIECE_BAKED | PIECE_ROOTED | PIECE_ARMED |
-                     PIECE_INSTANCE | PIECE_TILED) ||
         (data[26] & PIECE_ARMED && !p->fuse) || anchor > CELLS)
         return false;
     p->anchor = anchor;

@@ -373,10 +373,12 @@ before motion. Foreground props displace liquids and collide with players.
 Background props support powder while players and liquids pass through.
 Players can pass through each other.
 
-A rooted background fir can only contact terrain. Both bodies are static,
-so the solver keeps the tree's pose without creating shapes for its branches.
-Its mask still supports sand and takes cuts and fire damage. Fracture creates
-shapes for detached pieces before they start moving.
+Rooted background props are static, so the solver keeps their pose without
+creating shapes. The Lua option `collide_while_anchored = false` also excludes
+them from powder support and displacement. Their masks still draw behind
+colliding props and take cuts and fire damage. The default firs use this
+option. Fracture creates shapes for detached pieces before they start moving,
+and their masks start blocking powder.
 
 #### Terrain surfaces
 

@@ -15,6 +15,7 @@ typedef struct PropDef {
     const Texture *image, *mask;
     int width, height;
     bool tile, bottom, rooted, background, allow_background;
+    bool pass_through; // A background prop ignores collisions while rooted.
     bool circle, spin, resistant;
     uint8_t roller_diameter;    // Diameter in cells of round feet on the bottom of the mask.
     uint8_t damage_group;       // Optional game-defined category. Zero has no group.

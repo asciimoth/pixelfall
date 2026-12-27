@@ -625,7 +625,7 @@ void sim_material(World *w, int64_t x, int64_t y, int radius, uint8_t material, 
             if (material &&
                 (w->cells[sim_tile(a, b)][sim_index(a, b)] ||
                  (w->rigid && (material_liquid(w->mat, material) ? rigid_foreground_at(w, a, b)
-                                                                 : rigid_at(w, a, b))) ||
+                                                                 : rigid_blocking_at(w, a, b))) ||
                  (material_blocks(w->mat, material) && player_occupies(w->players, a, b))))
                 continue;
             if (cut_props && w->rigid)
@@ -657,7 +657,8 @@ static void stamp(World *w, Input in, bool station, bool edit_props) {
                 // and an ignition in oil targets the oil in front of the prop.
                 if (erase) {
                     rigid_edit(w, x, y, in.op);
-                } else if ((old == AIR && !material_liquid(w->mat, material)) ||
+                } else if ((old == AIR && !material_liquid(w->mat, material) &&
+                            (!frame_fills(in.op) || rigid_blocking_at(w, x, y))) ||
                            rigid_foreground_at(w, x, y)) {
                     if (in.op == IGNITE || in.op == HEAT_TOOL || in.op == COOL_TOOL)
                         rigid_edit(w, x, y, in.op);
@@ -718,7 +719,7 @@ static void mix_stamp(World *w, Input in, int slot, bool station) {
                 continue;
             int t = sim_tile(x, y);
             if (!w->cells[t][sim_index(x, y)] || w->activity.wait[t] ||
-                (w->rigid && sim_marked(&w->prop_tiles, t) && rigid_at(w, x, y)) ||
+                (w->rigid && sim_marked(&w->prop_tiles, t) && rigid_blocking_at(w, x, y)) ||
                 player_occupies(w->players, x, y))
                 continue;
             w->component[count++] = y * ROOM_W + x;

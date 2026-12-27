@@ -741,6 +741,7 @@ static void pending_props(World *w) {
     for (int i = 0; i < 2; ++i) {
         MapProp prop = {0};
         jar.image = i ? art : texture_get(first, 7);
+        jar.background = jar.rooted = jar.pass_through = i != 0;
         prop.piece = rigid_make_prop(&jar, 63, 12 + 20 * i, 0, &prop.bounds);
         assert(map_append_prop(&w->pending_props[0], prop));
     }
@@ -775,6 +776,8 @@ static void pending_props(World *w) {
     PieceInfo piece;
     assert(rigid_piece(restored, 0, &piece) && piece.texture == 9 && piece.volume == 8);
     assert(rigid_piece(restored, 1, &piece) && !piece.texture && piece.volume == 8);
+    assert(piece.anchored && rigid_at(restored, 63, 32) == WOOD);
+    assert(sim_at_for(restored, 63, 32, GRAIN) == AIR);
     assert(rigid_piece(restored, 2, &piece) && piece.material == bottle.material && !piece.volume);
     assert(sim_at(restored, 63, 59) == WATER);
     assert(restored->liquids[0][WATER] + restored->liquids[1][WATER] == bottle.volume);
