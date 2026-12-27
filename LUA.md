@@ -1922,6 +1922,13 @@ table with these optional fields. Unknown fields raise a Lua error.
 - `collider` — `"mask"` (default) or `"circle"` for a square bounding box. Mask
   colliders can smooth stepped slopes between cell centers. The original pixels
   determine placement, mass, cuts and liquid cavities.
+- `roller_diameter` — Wheel diameter in cells, from 3 to 63. Zero (default)
+  disables rollers. Requires a mask at most 64 cells wide and a diameter that
+  fits both dimensions. For each round foot touching the bottom row, the physics
+  solver fits a low-friction circle to approximate a free-turning wheel. The
+  rest of the prop uses mask contacts. A foot that no longer fits after damage
+  uses mask contacts too. Dragging within one roller radius of the grab point's
+  height pulls through the center of mass. Use with `collider = "mask"`.
 - `spin` — Boolean, default false. Apply a seeded initial angular velocity.
   Incompatible with a bottom anchor.
 - `resistant` — Boolean controlling damage resistance. Defaults to true with a

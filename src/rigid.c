@@ -55,6 +55,7 @@ typedef struct Piece {
     bool immersed, loaded; // Recomputed before carrying loose material each tick.
     bool open_mask;        // No enclosed air found since the last mask repair.
     bool circle, spin, resistant;
+    uint8_t roller_diameter;
     uint64_t tags;
     uint8_t damage_group;
     uint8_t material;
@@ -97,6 +98,8 @@ uint64_t rigid_hash_pending(const Piece *p, uint64_t hash) {
     hash = sim_mix(hash, p->tags);
     hash = sim_mix(hash, p->background | p->rooted << 1 | p->circle << 2 | p->spin << 3 |
                              p->resistant << 4 | p->damage_group << 5);
+    if (p->roller_diameter)
+        hash = sim_mix(hash, p->roller_diameter);
     hash = sim_mix(hash, p->fuse | p->liquid << 8 | (uint64_t)p->volume << 16 |
                              (uint64_t)p->radius << 32 | (uint64_t)p->blast_reach << 40 |
                              (uint64_t)p->cavity << 48);
@@ -527,6 +530,48 @@ static b2MassData mask_mass(const Piece *p) {
                         .rotationalInertia = inertia / (SCALE * SCALE * SCALE * SCALE)};
 }
 
+// Allow half a cell of rounding at the rim. Test in half-cell units so a
+// damaged foot with a missing core falls back to the surviving mask.
+static bool round_foot(const uint64_t *rows, int top, Run run, int diameter) {
+    int inner = (diameter - 1) * (diameter - 1);
+    int outer = (diameter + 1) * (diameter + 1);
+    for (int y = 0; y < diameter; ++y)
+        for (int x = 0; x < diameter; ++x) {
+            int dx = 2 * x + 1 - diameter, dy = 2 * y + 1 - diameter;
+            int distance = dx * dx + dy * dy;
+            bool filled = (rows[top + y] >> (run.left + x)) & 1;
+            if ((!filled && distance <= inner) || (filled && distance > outer))
+                return false;
+        }
+    return true;
+}
+
+static bool fit_rollers(const Piece *p, uint64_t *rows, int category, int group) {
+    int diameter = p->roller_diameter;
+    if (!diameter || p->bottom != p->height)
+        return false;
+    int top = p->height - diameter;
+    uint64_t middle = rows[top + diameter / 2];
+    b2ShapeDef def = fixture(category, group);
+    // Approximate a free-turning rim with a little rolling resistance.
+    def.material.friction = 0.01f;
+    float radius = diameter / (2.f * SCALE);
+    bool fitted = false;
+    while (middle) {
+        Run run = run_at(middle, middle);
+        uint64_t bits = run_bits(run);
+        middle &= ~bits;
+        if (run.right - run.left != diameter || !round_foot(rows, top, run, diameter))
+            continue;
+        b2Circle circle = {{run.left / (float)SCALE + radius, top / (float)SCALE + radius}, radius};
+        b2CreateCircleShape(p->body, &def, &circle);
+        for (int y = top; y < p->height; ++y)
+            rows[y] &= ~bits;
+        fitted = true;
+    }
+    return fitted;
+}
+
 static void create(Rigid *r, Piece *p, b2WorldTransform pose, b2Vec2 v, float omega) {
     b2BodyDef def = b2DefaultBodyDef();
     def.position = pose.p;
@@ -548,7 +593,8 @@ static void create(Rigid *r, Piece *p, b2WorldTransform pose, b2Vec2 v, float om
         b2Circle circle = {{radius, radius}, radius};
         b2ShapeDef shape = fixture(category, group);
         b2CreateCircleShape(p->body, &shape, &circle);
-    } else if (p->pixels == (unsigned)((p->right - p->left) * (p->bottom - p->top))) {
+    } else if (!p->roller_diameter &&
+               p->pixels == (unsigned)((p->right - p->left) * (p->bottom - p->top))) {
         rectangle(p->body, p->left, p->top, p->right - p->left, p->bottom - p->top, category,
                   group);
     } else if (p->width > TILE) {
@@ -562,7 +608,10 @@ static void create(Rigid *r, Piece *p, b2WorldTransform pose, b2Vec2 v, float om
             for (int x = p->left; x < p->right; ++x)
                 if (p->mask[y * p->width + x])
                     work_add(&rows[y], x);
-        smoothed = fit_rows(p->body, rows, NULL, p->bottom, category, group);
+        smoothed = fit_rollers(p, rows, category, group);
+        if (!smoothed)
+            p->roller_diameter = 0;
+        smoothed |= fit_rows(p->body, rows, NULL, p->bottom, category, group);
     }
     if (!anchored(p)) {
         if (smoothed)
@@ -2193,10 +2242,17 @@ static bool cavity_cells(const uint8_t *mask, int width, int height, int volume,
     return false;
 }
 
+static bool valid_rollers(int diameter, int width, int height, bool circle) {
+    return !diameter || (!circle && diameter >= 3 && diameter <= PROP_MAX_ROLLER_DIAMETER &&
+                         diameter <= width && diameter <= height && width <= TILE);
+}
+
 static bool prop_parameters(const PropDef *def) {
     if (!def || !valid_dimensions(def->width, def->height) ||
         (def->materials && def->material && !material_solid(def->materials, def->material)) ||
         (def->circle && def->width != def->height) || (def->rooted && (def->spin || def->fuse)) ||
+        (def->roller_diameter && !def->mask) ||
+        !valid_rollers(def->roller_diameter, def->width, def->height, def->circle) ||
         (def->volume && def->fill) ||
         (def->cavity &&
          (!def->mask || !def->volume || def->background || def->allow_background || def->spin)))
@@ -2375,6 +2431,7 @@ Piece *rigid_make_prop(const PropDef *def, int x, int y, uint64_t sample, PropRe
                     .material = def->material ? def->material : def->materials->prop,
                     .tags = def->tags,
                     .circle = def->circle,
+                    .roller_diameter = def->roller_diameter,
                     .spin = def->spin,
                     .resistant = def->resistant,
                     .damage_group = def->damage_group,
@@ -2573,6 +2630,7 @@ static Piece *fragment(const Piece *parent, const int *locals, int count) {
                     .background = parent->background,
                     .material = parent->material,
                     .resistant = parent->resistant,
+                    .roller_diameter = parent->roller_diameter,
                     .damage_group = parent->damage_group,
                     .tags = parent->tags,
                     .texture = parent->texture,
@@ -3243,7 +3301,14 @@ static void pull_grip(World *w, Grip g, Operation op) {
     if (g.id) {
         const Piece *p = find_piece(r, g.id);
         b2Vec2 local = local_center(p, g.local);
-        pull(r, p->body, local, g, op == DRAG, op != TOSS && steady_grip(w, p, local));
+        bool rolling = false;
+        if (op == DRAG && p->roller_diameter) {
+            // Pull through the chassis during a rolling drag. A larger
+            // vertical movement still lets the handle lift or tip the prop.
+            float height = b2Body_GetWorldPoint(p->body, local).y * SCALE;
+            rolling = fabsf(g.y + 0.5f - height) < 0.5f * p->roller_diameter;
+        }
+        pull(r, p->body, local, g, op == DRAG, rolling || (op != TOSS && steady_grip(w, p, local)));
     } else {
         // Apply after computing the player's motor forces so the motor
         // doesn't immediately cancel a drag or the final flick of a toss.
@@ -5257,6 +5322,8 @@ RigidStats rigid_stats(const World *w) {
             hash = sim_mix(hash, p->liquid | (p->volume << 8));
         if (p->rooted || p->resistant || p->circle)
             hash = sim_mix(hash, p->rooted | p->resistant << 1 | p->circle << 2);
+        if (p->roller_diameter)
+            hash = sim_mix(hash, p->roller_diameter);
         if (p->instance)
             hash = sim_mix(hash, p->instance);
         if (p->liquid) {
@@ -5449,6 +5516,7 @@ enum {
     PIECE_TILED = 64,
     PIECE_CIRCLE = 1, // Second flag byte.
     PIECE_RESISTANT = 2,
+    PIECE_ROLLER_SHIFT = 2, // Remaining six bits store the diameter.
 
     INSTANCE_BYTES = 8,
     TMP_TICK_BYTES = 8,
@@ -5551,7 +5619,8 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
                    (p->tile ? PIECE_TILED : 0) | (p->baked ? PIECE_BAKED : 0) |
                    (p->rooted ? PIECE_ROOTED : 0) | (p->fuse ? PIECE_ARMED : 0) |
                    (p->instance ? PIECE_INSTANCE : 0);
-        data[27] = (p->circle ? PIECE_CIRCLE : 0) | (p->resistant ? PIECE_RESISTANT : 0);
+        data[27] = (p->circle ? PIECE_CIRCLE : 0) | (p->resistant ? PIECE_RESISTANT : 0) |
+                   (p->roller_diameter << PIECE_ROLLER_SHIFT);
         frame_put(data + 28, art_size(p), 2);
         // Timers and reservoirs are mutually exclusive.
         data[30] = p->fuse ? p->fuse : p->liquid;
@@ -5605,6 +5674,8 @@ static bool valid_contents(const World *w, const Piece *p) {
     if (p->fuse && !valid_blast(p->radius, p->blast_reach))
         return false;
     if (p->circle && (p->width != p->height || p->revision))
+        return false;
+    if (!valid_rollers(p->roller_diameter, p->width, p->height, p->circle))
         return false;
     if (p->rooted && (p->fuse || (!p->revision && !anchored(p))))
         return false;
@@ -5677,7 +5748,7 @@ size_t rigid_encode_pending(const World *w, uint8_t *out, size_t capacity) {
                 frame_put(record + 15, p->volume, 2);
                 frame_put(record + 17, p->texture, 2);
                 frame_put(record + 19, p->tags, 8);
-                record[27] = p->cavity;
+                record[27] = p->cavity | (p->roller_diameter << 1);
                 memcpy(record + PENDING_HEADER, p->mask, base_size(p));
             }
             size += bytes;
@@ -5737,14 +5808,14 @@ size_t rigid_decode_pending(World *w, const uint8_t *data, size_t size, const Te
                         .blast_reach = record[13],
                         .liquid = record[14],
                         .volume = frame_get(record + 15, 2),
-                        .cavity = record[27] != 0,
+                        .cavity = (record[27] & 1) != 0,
+                        .roller_diameter = record[27] >> 1,
                         .texture = remap ? remap[id] : id};
         int width = header.width, height = header.height;
         // The pivot is at the center or the bottom center of the mask.
         if (t < previous || t >= TILES || w->activity.wait[t] || w->activity.mode == RESIDENT ||
             !valid_dimensions(width, height) || (unsigned)(x + width / 2) >= TILE ||
             ((unsigned)(y + height / 2) >= TILE && (unsigned)(y + height - 1) >= TILE) ||
-            record[27] > 1 ||
             (id && (!header.texture || header.baked || texture_dynamic(header.texture))))
             return 0;
         size_t bytes = PENDING_HEADER + base_size(&header);
@@ -5779,6 +5850,7 @@ static bool decode_piece(const World *w, Piece *p, const uint8_t *data, b2WorldI
                  .background = (data[26] & PIECE_BACKGROUND) != 0,
                  .circle = data[27] & PIECE_CIRCLE,
                  .resistant = data[27] & PIECE_RESISTANT,
+                 .roller_diameter = data[27] >> PIECE_ROLLER_SHIFT,
                  .material = data[52],
                  .tags = frame_get(data + 53, 8),
                  .texture = frame_get(data + 49, 2),
@@ -5796,8 +5868,7 @@ static bool decode_piece(const World *w, Piece *p, const uint8_t *data, b2WorldI
     if (p->id <= previous || p->id > last || texture_dynamic(p->texture) ||
         data[26] & ~(PIECE_BACKGROUND | PIECE_TMP | PIECE_BAKED | PIECE_ROOTED | PIECE_ARMED |
                      PIECE_INSTANCE | PIECE_TILED) ||
-        (data[26] & PIECE_ARMED && !p->fuse) || data[27] & ~(PIECE_CIRCLE | PIECE_RESISTANT) ||
-        anchor > CELLS)
+        (data[26] & PIECE_ARMED && !p->fuse) || anchor > CELLS)
         return false;
     p->anchor = anchor;
     int area = p->width * p->height;

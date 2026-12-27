@@ -159,7 +159,7 @@ for i, row in ipairs(rows) do rows[i] = "....." .. row .. "....." end
 local pixels, width, height = texture.rows(rows, ".")
 local trolley = asset.image(pixels, width, height, "trolley", true)
 props.trolley = asset.prop {
-  image=trolley, mask=trolley, material="steel",
+  image=trolley, mask=trolley, material="steel", roller_diameter=7,
 }
 
 props.bomb = asset.prop {

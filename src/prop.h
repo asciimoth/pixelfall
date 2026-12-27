@@ -6,6 +6,7 @@
 // Checkpoints and placement manifests store each dimension in one byte.
 // Mask processing uses a fixed number of cells per piece.
 enum { PROP_MAX_WIDTH = UINT8_MAX, PROP_MAX_HEIGHT = UINT8_MAX, PROP_MAX_PIXELS = 2048 };
+enum { PROP_MAX_ROLLER_DIAMETER = 63 };
 
 // Immutable, validated at publication. Dimensions and pivot are in simulation
 // cells. The owner holds both source images through the last placement call.
@@ -15,6 +16,7 @@ typedef struct PropDef {
     int width, height;
     bool tile, bottom, rooted, background, allow_background;
     bool circle, spin, resistant;
+    uint8_t roller_diameter;    // Diameter in cells of round feet on the bottom of the mask.
     uint8_t damage_group;       // Optional game-defined category. Zero has no group.
     const Materials *materials; // Borrowed through placement.
     uint64_t tags;

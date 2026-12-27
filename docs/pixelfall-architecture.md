@@ -439,6 +439,15 @@ containment. The default glass bottles retain their short rectangular steps.
 The [bottle tests](../tests/prop_def.c) exercise transport through rotation,
 breakage and spills.
 
+Props can declare a roller diameter to replace round feet at the bottom of the
+mask with circles. The default trolley uses this to cross tile seams and slopes
+without catching on the stepped wheel outline. Low rim friction approximates
+a freely turning wheel on the same rigid body as the chassis. Drags with
+less than one roller radius of vertical error pull through the center of mass
+to avoid levering the handle up or down over small changes in height.
+Refitting after a cut uses the surviving mask to decide whether each foot
+still fits a circle.
+
 #### Collider measurements
 
 The [room benchmark](../experiments/room.c) drops 96 diamond masks onto 32

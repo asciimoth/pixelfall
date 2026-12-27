@@ -947,6 +947,51 @@ static void tow(int op, uint8_t material, bool background) {
     release(w);
 }
 
+static int trolley_surface(int x, int grade) {
+    int run = 64 - abs(x - 192);
+    return 184 - (run > 0 ? run * grade / 4 : 0);
+}
+
+// Cross several tile seams on level ground, then repeat over a soil hill
+// and a sand pile. Keep the grab target at a fixed height above the surface.
+static void roll_trolley(int grade, bool sand, float min_cosine, int min_cargo) {
+    World *w = empty();
+    uint8_t soil = game_material_find(demo.lua, w->mat, "soil");
+    uint8_t coal = game_material_find(demo.lua, w->mat, "coal");
+    for (int x = 32; x < 360; ++x)
+        for (int y = trolley_surface(x, grade); y < 200; ++y)
+            sim_write(w, x, y, sand ? (y < 196 ? GRAIN : ROCK) : soil);
+
+    assert(rigid_spawn(w, (Input){80, 167, SPAWN_TROLLEY, 1, 1, 0}));
+    for (int tick = 0; tick < 55; ++tick)
+        step(w, (Input){0});
+    PieceInfo start = piece(w, 0);
+    int left = (int)roundf(start.x), top = (int)roundf(start.y);
+    for (int x = left + 24; x < left + 32; ++x)
+        for (int y = top + 10; y < top + 13; ++y)
+            sim_write(w, x, y, coal);
+
+    int handle = left + 12;
+    step(w, (Input){handle, top + 1, GRAB, 1, 1, 0});
+    enum { TRAVEL = 235 };
+    for (int dx = 1; dx <= TRAVEL; ++dx) {
+        int x = handle + dx;
+        int y = top + 1 + trolley_surface(x, grade) - trolley_surface(handle, grade);
+        RigidStats stats = step(w, (Input){x, y, DRAG, 1, 0, 0});
+        PieceInfo cart = piece(w, 0);
+        assert(stats.bodies == 1 && cart.pixels == start.pixels && rigid_grip(w, 0).id == start.id);
+        assert(cart.cosine > min_cosine);
+    }
+    PieceInfo end = piece(w, 0);
+    assert(fabsf(end.x - start.x - TRAVEL) < 4 && fabsf(end.y - start.y) < 1);
+    int carried = 0;
+    for (int x = (int)end.x + 12; x < end.x + 44; ++x)
+        for (int y = (int)end.y + 2; y < end.y + 13; ++y)
+            carried += sim_at(w, x, y) == coal;
+    assert(carried >= min_cargo);
+    release(w);
+}
+
 // Two carved compartments fall farther than their height. Neither unit
 // reaches a floor before the solve, and the lower pocket has room for both.
 static void enclosed_cargo(void) {
@@ -1602,6 +1647,11 @@ int main(void) {
     tow(SPAWN_BOAT(8), WATER, false);
     tow(SPAWN_TROLLEY, OIL, false);
     tow(SPAWN_TROLLEY, game_material_find(demo.lua, demo_materials(), "coal"), false);
+    roll_trolley(0, false, 0.995f, 24);
+    roll_trolley(1, false, 0.8f, 24);
+    roll_trolley(2, true, 0.8f, 24);
+    // The 45-degree pile can shed loose cargo without overturning the cart.
+    roll_trolley(4, true, 0.6f, 12);
     tow(SPAWN_BEAM(8), GRAIN, false);
     tow(SPAWN_BEAM(8), GRAIN, true);
     enclosed_cargo();

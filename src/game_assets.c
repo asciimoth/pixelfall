@@ -332,10 +332,11 @@ void game_validate_fields(lua_State *L, int table, const char *const fields[]) {
 
 static PropDef parse_prop(lua_State *L, int table) {
     static const char *const fields[] = {
-        "name",   "image",  "mask",     "width",  "height",    "pivot",        "anchor",
-        "sample", "layer",  "fuse",     "volume", "liquid",    "fill",         "material",
-        "radius", "reach",  "collider", "spin",   "resistant", "damage_group", "tags",
-        "speed",  "attach", "burning",  "cavity", NULL};
+        "name",      "image",           "mask",   "width", "height",   "pivot",
+        "anchor",    "sample",          "layer",  "fuse",  "volume",   "liquid",
+        "fill",      "material",        "radius", "reach", "collider", "spin",
+        "resistant", "damage_group",    "tags",   "speed", "attach",   "burning",
+        "cavity",    "roller_diameter", NULL};
     game_validate_fields(L, table, fields);
     PropDef def = {0};
     lua_getfield(L, table, "image");
@@ -359,6 +360,7 @@ static PropDef parse_prop(lua_State *L, int table) {
     def.fill = field(L, table, "fill", 0, UINT8_MAX);
     def.cavity = flag(L, table, "cavity", false);
     def.circle = option(L, table, "collider", "mask", "circle");
+    def.roller_diameter = field(L, table, "roller_diameter", 0, PROP_MAX_ROLLER_DIAMETER);
     def.spin = flag(L, table, "spin", false);
     def.damage_group = field(L, table, "damage_group", 0, UINT8_MAX);
     def.resistant = flag(L, table, "resistant", def.fuse != 0);
@@ -721,6 +723,8 @@ uint64_t game_assets_prop_hash(uint64_t h, const PropDef *p) {
                               p->attach,        p->burning};
     for (size_t i = 0; i < sizeof fields; ++i)
         h = sim_mix(h, fields[i]);
+    if (p->roller_diameter)
+        h = sim_mix(h, p->roller_diameter);
     return mask_digest(sim_mix(sim_mix(h, p->tags), p->volume | (uint32_t)p->cavity << 16),
                        p->mask);
 }
