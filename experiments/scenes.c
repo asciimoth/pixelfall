@@ -1,0 +1,251 @@
+#define _POSIX_C_SOURCE 200809L
+#include "frontier.h"
+#include "game_play.h"
+#include "stream.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <zstd.h>
+
+enum { MAX_TICKS = 600 };
+
+typedef struct {
+    const char *path;
+    int ticks, peers;
+    bool cave;
+} Scene;
+
+static const Scene scenes[] = {
+    {"experiments/falling_props", 480, 0, true},
+    {"experiments/floodworks", 540, 0, false},
+    {"experiments/sawmill_fire", 540, 0, false},
+    {"experiments/survey_expedition", MAX_TICKS, 2, false},
+};
+
+typedef struct {
+    RigidProfile profile;
+    uint64_t changed, tested, support, ejected, landed, spills, converted;
+    int peak_active, peak_props, peak_falling, props;
+} Workload;
+
+typedef struct {
+    StreamSender *senders;
+    uint8_t *raw, *packet;
+    size_t capacity, bytes, peak_packet;
+} Streams;
+
+static double now_ms(void) {
+    struct timespec t;
+    return clock_gettime(CLOCK_MONOTONIC, &t) ? -1 : 1000.0 * t.tv_sec + t.tv_nsec / 1e6;
+}
+
+static int compare(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+static void report(const char *label, double *times, int count) {
+    qsort(times, count, sizeof *times, compare);
+    printf("%-12s %3d samples   p50 %.3f   p95 %.3f   p99 %.3f   max %.3f ms\n", label, count,
+           times[(count * 50 - 1) / 100], times[(count * 95 - 1) / 100],
+           times[(count * 99 - 1) / 100], times[count - 1]);
+}
+
+static int observe(const Session *s, int peers, Workload *work) {
+    const World *grids[PLAYERS];
+    int count = 0, active = 0, falling = 0;
+    work->props = 0;
+    for (int slot = 0; slot <= peers; ++slot) {
+        const World *w = frontier_world(s, slot);
+        int j = 0;
+        while (j < count && grids[j] != w)
+            ++j;
+        if (j < count)
+            continue;
+        grids[count++] = w;
+
+        if (w->rigid)
+            rigid_accumulate(w, &work->profile);
+        work->changed += w->work.changed;
+        work->tested += w->work.tested;
+        work->support += w->work.support_visits;
+        work->ejected += w->transfers.ejected;
+        work->landed += w->transfers.landed;
+        work->spills += w->transfers.spills;
+        work->converted += w->transfers.converted;
+        active += w->active;
+        PieceInfo piece;
+        for (int i = 0; rigid_piece(w, i, &piece); ++i) {
+            if (piece.background || piece.anchored || !piece.enabled)
+                continue;
+            ++work->props;
+            falling += piece.vy > 0.5f;
+        }
+    }
+    if (active > work->peak_active)
+        work->peak_active = active;
+    if (work->props > work->peak_props)
+        work->peak_props = work->props;
+    if (falling > work->peak_falling)
+        work->peak_falling = falling;
+    return count;
+}
+
+static bool send_views(Streams *stream, const Session *s, int peers) {
+    for (int slot = 1; slot <= peers; ++slot) {
+        const Snapshot *view = frontier_view(s, slot);
+        size_t size =
+            stream_write(&stream->senders[slot - 1], view, slot, s->controls[slot].accepted,
+                         s->verified, stream->raw, STREAM_BYTES);
+        if (!size)
+            return false;
+        size_t n =
+            ZSTD_compress(stream->packet, stream->capacity, stream->raw, size, STREAM_COMPRESSION);
+        if (ZSTD_isError(n))
+            return false;
+        stream->bytes += n;
+        if (n > stream->peak_packet)
+            stream->peak_packet = n;
+    }
+    return true;
+}
+
+static void count_chunk(void *context, Origin origin) {
+    (void)origin;
+    ++*(unsigned *)context;
+}
+
+static bool measure(const Scene *scene, Session *s, Streams *stream) {
+    double tick_ms[MAX_TICKS], cut_ms[MAX_TICKS], move_ms[MAX_TICKS], stream_ms[MAX_TICKS / 2];
+    int cuts = 0, moves = 0, streams = 0, peak_grids = 0, split_ticks = 0, over_budget = 0;
+    Origin previous[PLAYERS] = {0};
+    Workload work = {0};
+    World *w = &s->world;
+    for (int i = 0; i < scene->ticks; ++i) {
+        double start = now_ms();
+        if (start < 0 || !session_seal(s)) {
+            fprintf(stderr, "%s stopped before tick %d\n", scene->path, i + 1);
+            return false;
+        }
+        double end = now_ms();
+        if (end < 0)
+            return false;
+        tick_ms[i] = end - start;
+        over_budget += tick_ms[i] > 1000.0 / HZ;
+        if (scene->cave && w->previous[0].op == CUSTOM)
+            cut_ms[cuts++] = tick_ms[i];
+
+        if (scene->peers) {
+            bool moved = false;
+            for (int slot = 0; slot <= scene->peers; ++slot) {
+                Origin origin = frontier_world(s, slot)->origin;
+                moved |= origin.x != previous[slot].x || origin.y != previous[slot].y;
+                previous[slot] = origin;
+            }
+            if (i && moved)
+                move_ms[moves++] = tick_ms[i];
+        }
+        if (scene->peers && (i + 1) % 2 == 0) {
+            start = now_ms();
+            if (start < 0 || !send_views(stream, s, scene->peers))
+                return false;
+            end = now_ms();
+            if (end < 0)
+                return false;
+            stream_ms[streams++] = end - start;
+        }
+
+        int grids = observe(s, scene->peers, &work);
+        split_ticks += grids > 1;
+        if (grids > peak_grids)
+            peak_grids = grids;
+    }
+
+    if ((scene->cave && (!cuts || !work.peak_falling)) || (scene->peers && !split_ticks))
+        return false;
+    // Hash the final primary grid after the timing samples.
+    w->hash_state = true;
+    sim_commit(w, true);
+    printf("%s   seed=%" PRIu64 "   world_digest=%016" PRIx64 "\n", scene->path, w->seeds.game,
+           w->digest);
+    report("Host tick", tick_ms, scene->ticks);
+    printf("Over 60 Hz budget   %d/%d ticks\n", over_budget, scene->ticks);
+    if (cuts)
+        report("Cut tick", cut_ms, cuts);
+    if (moves)
+        report("Grid move", move_ms, moves);
+    printf("Terrain   peak_active=%d   changed=%" PRIu64 "   tested=%" PRIu64
+           "   support_visits=%" PRIu64 "\n",
+           work.peak_active, work.changed, work.tested, work.support);
+    printf("Loose props   peak=%d   peak_falling=%d   final=%d\n", work.peak_props,
+           work.peak_falling, work.props);
+    printf("Matter   ejected=%" PRIu64 "   landed=%" PRIu64 "   spills=%" PRIu64
+           "   converted=%" PRIu64 "\n",
+           work.ejected, work.landed, work.spills, work.converted);
+    printf("Physics   builds=%" PRIu64 "   collider_ms=%.3f   solver_ms=%.3f\n",
+           work.profile.builds, work.profile.build_ms, work.profile.step_ms);
+    if (streams) {
+        unsigned sleeping = 0;
+        frontier_chunks(s, count_chunk, &sleeping);
+        report("Peer views", stream_ms, streams);
+        printf("Frontier   peak_grids=%d   split_ticks=%d   sleeping_chunks=%u\n", peak_grids,
+               split_ticks, sleeping);
+        printf("Compressed peer views   peers=%d   total_bytes=%zu   peak_packet_bytes=%zu\n",
+               scene->peers, stream->bytes, stream->peak_packet);
+    }
+    return true;
+}
+
+static bool run(const Scene *scene) {
+    Game game = {0};
+    Session *s = calloc(1, sizeof *s);
+    Streams stream = {0};
+    bool ok = false;
+    if (!s || !game_load(scene->path, GAME_HOST, &game) || !game_start_world(&game, game.seed) ||
+        !session_init_assets(s, game.seed, !scene->peers, ON_DEMAND, false, game.textures))
+        goto done;
+
+    game_play_attach(&game, s);
+    if (!frontier_open(s))
+        goto done;
+    s->members = (1u << (scene->peers + 1)) - 1;
+    if (scene->peers) {
+        stream.capacity = ZSTD_compressBound(STREAM_BYTES);
+        stream.senders = calloc(scene->peers, sizeof *stream.senders);
+        stream.raw = malloc(STREAM_BYTES);
+        stream.packet = malloc(stream.capacity);
+        if (!stream.senders || !stream.raw || !stream.packet)
+            goto done;
+        for (int i = 0; i < scene->peers; ++i)
+            stream_manifest(&stream.senders[i].view.manifest, game.textures);
+    }
+    ok = measure(scene, s, &stream);
+
+done:
+    free(stream.packet);
+    free(stream.raw);
+    free(stream.senders);
+    if (s)
+        session_close(s);
+    game_close(&game);
+    free(s);
+    if (!ok)
+        fprintf(stderr, "%s benchmark failed\n", scene->path);
+    return ok;
+}
+
+int main(int argc, char **argv) {
+    for (size_t i = 0; i < sizeof scenes / sizeof *scenes; ++i) {
+        if (argc == 1 && !run(&scenes[i]))
+            return EXIT_FAILURE;
+        if (argc == 2 && !strcmp(argv[1], scenes[i].path))
+            return run(&scenes[i]) ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    if (argc == 1)
+        return EXIT_SUCCESS;
+    fprintf(stderr, "Usage: %s [scene directory]\n", argv[0]);
+    return EXIT_FAILURE;
+}

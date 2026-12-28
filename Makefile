@@ -20,7 +20,8 @@ SOURCES := $(wildcard src/*.c tests/*.c tests/ui/*.c tests/net/*.c tests/net/*.h
 NIX_SOURCES := flake.nix
 MARKDOWN := README.md LUA.md
 
-.PHONY: bench-queries bench-map bench-codec bench-topics bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures bench-canvas
+.PHONY: bench-falling-props bench-queries bench-map bench-codec bench-topics bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures bench-canvas
+.PHONY: bench-scenes bench-floodworks bench-sawmill-fire bench-survey-expedition
 .PHONY: fuzz-codec demos test-demos check fmt fmt-check lint typos hooks commit clean coverage
 
 help: ## List available commands
@@ -41,7 +42,8 @@ build/:
 GAME_TESTS := cut materials fire prop_def minimap canvas console codec demos game_damage game_local game_data messaging game_play map_loader seed barrel damage particle player travel session frontier beam gate regions vertical oil stream replay assets generator activity arrow bomb checkpoint game link map props regression rigid sim texture
 LUA_TESTS := $(addprefix build/test-,$(GAME_TESTS))
 LUA_COVER := $(addprefix build/coverage/test-,$(GAME_TESTS))
-LUA_TARGETS := build/pixelfall build/recovery build/assets build/textures build/room build/stream build/topics build/map build/codec $(LUA_TESTS) $(LUA_COVER)
+LUA_BENCHMARKS := build/textures build/room build/stream build/topics build/map build/codec build/scenes
+LUA_TARGETS := build/pixelfall build/recovery build/assets $(LUA_BENCHMARKS) $(LUA_TESTS) $(LUA_COVER)
 LUA_MODULE_DIR ?= $(shell pkg-config --variable=libdir luajit)/lua/5.1
 LUA_UTF8_LIB ?= $(LUA_MODULE_DIR)/lua-utf8.so
 LUA_LPEG_LIB ?= $(LUA_MODULE_DIR)/lpeg.so
@@ -56,7 +58,7 @@ build/test-timers: src/timers.c
 build/coverage/test-timers: build/coverage/timers.o
 build/test-motion: src/motion.c
 build/test-minimap: src/minimap.c
-$(LUA_TESTS) build/recovery build/assets build/textures build/room build/stream build/topics build/map build/codec: $(GAME)
+$(LUA_TESTS) build/recovery build/assets $(LUA_BENCHMARKS): $(GAME)
 $(LUA_COVER): $(GAME_OBJECTS)
 
 build/test-link build/coverage/test-link: tests/net/link.c tests/net/link.h
@@ -74,7 +76,7 @@ build/assets build/recovery: src/net_enet.c $(CORE) $(HEADERS) Makefile | build/
 build/test-%: tests/%.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(RIGID_LIBS) $(LDLIBS) -o $@
 
-build/room build/textures build/stream build/topics build/map build/codec: build/%: experiments/%.c $(CORE) $(HEADERS) Makefile | build/
+$(LUA_BENCHMARKS): build/%: experiments/%.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) -lzstd $(RIGID_LIBS) $(LDLIBS) -o $@
 
 bench-codec: build/codec ## Measure Lua binary encoding, validation, decoding and delivery
@@ -100,6 +102,21 @@ bench-map: build/map ## Time cold terrain batches for the default and Depths dem
 
 bench-room: build/room ## Compare tile and full scans and measure full-map compression
 	./$<
+
+bench-scenes: build/scenes ## Run all scripted game scene benchmarks
+	./$<
+
+bench-falling-props: build/scenes ## Measure circular cuts and falling props in a generated cave
+	./$< experiments/falling_props
+
+bench-floodworks: build/scenes ## Measure staged reservoir releases through a harbor
+	./$< experiments/floodworks
+
+bench-sawmill-fire: build/scenes ## Measure fire, timber collapse and firefighting in connected mills
+	./$< experiments/sawmill_fire
+
+bench-survey-expedition: build/scenes ## Measure terrain streaming and peer views during a three-player expedition
+	./$< experiments/survey_expedition
 
 bench-assets: build/assets ## Measure ENet texture delivery to four loopback viewers
 	./$<

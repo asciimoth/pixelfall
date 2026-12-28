@@ -1,6 +1,8 @@
 #include "game_data.h"
 #include "material_ids.h"
+#include "frontier.h"
 #include "game_local.h"
+#include "game_material.h"
 #include "game_play.h"
 #include "map_loader.h"
 #include "rigid.h"
@@ -318,6 +320,143 @@ static void halves(void) {
     finish(s, &game);
 }
 
+static int count_cells(const World *w, PropRect area, uint8_t material) {
+    int count = 0;
+    for (int y = area.y; y < area.y + area.height; ++y)
+        for (int x = area.x; x < area.x + area.width; ++x)
+            count += sim_at(w, x - w->origin.x, y - w->origin.y) == material;
+    return count;
+}
+
+static Session *start_scene(Game *game, const char *path, unsigned members) {
+    Session *s = calloc(1, sizeof *s);
+    assert(s && game_load(path, GAME_HOST, game));
+    assert(game_start_world(game, game->seed));
+    assert(session_init_assets(s, game->seed, members == 1, ON_DEMAND, false, game->textures));
+    game_play_attach(game, s);
+    assert(frontier_open(s));
+    s->members = members;
+    return s;
+}
+
+static void falling_props(void) {
+    Game game = {0};
+    Session *s = start_scene(&game, "experiments/falling_props", 1);
+    const World *w = &s->world;
+    uint8_t sand = game_material_find(game.lua, w->mat, "sand");
+    uint8_t burning = game_material_find(game.lua, w->mat, "burning_powder");
+    // Probe beneath the upper west pond and around the coal and lava chamber.
+    PropRect below_pond = {155, 198, 69, 28};
+    PropRect hot_pocket = {515, 390, 114, 130};
+    for (int i = 0; i < 12; ++i)
+        assert(session_seal(s));
+    assert(!count_cells(w, below_pond, w->mat->liquid) && !count_cells(w, hot_pocket, burning));
+    int initial_sand = count_cells(w, below_pond, sand);
+    int mushrooms = 0;
+    PieceInfo piece;
+    for (int i = 0; rigid_piece(w, i, &piece); ++i)
+        mushrooms += piece.background && piece.anchored;
+    assert(mushrooms > 0);
+
+    bool drained = false, sediment = false, ignition = false;
+    int peak_falling = 0;
+    for (int tick = 13; tick <= 132; ++tick) {
+        assert(session_seal(s));
+        const Input input = w->previous[0];
+        if ((tick - 13) % 3 == 0)
+            assert(input.op == CUSTOM && input.radius == 32);
+        else
+            assert(input.op == IDLE);
+        const Player *player = &w->players[0];
+        assert(player->spawned && w->origin.x + player->x / SUBCELL == 381);
+        assert(abs(w->origin.y + player->y / SUBCELL - 310) <= 1);
+        drained |= count_cells(w, below_pond, w->mat->liquid) > 0;
+        sediment |= count_cells(w, below_pond, sand) > initial_sand;
+        ignition |= count_cells(w, hot_pocket, burning) > 0;
+        int falling = 0;
+        for (int i = 0; rigid_piece(w, i, &piece); ++i)
+            falling += !piece.background && !piece.anchored && piece.enabled && piece.vy > 0.5f;
+        if (falling > peak_falling)
+            peak_falling = falling;
+    }
+    assert(drained && sediment && ignition && peak_falling >= 25);
+    finish(s, &game);
+}
+
+static void floodworks(void) {
+    Game game = {0};
+    Session *s = start_scene(&game, "experiments/floodworks", 1);
+    const World *w = &s->world;
+    uint8_t oil = game_material_find(game.lua, w->mat, "oil");
+    PropRect dock = {369, 468, 140, 34}; // Above the harbor's original waterline.
+    for (int i = 0; i < 12; ++i)
+        assert(session_seal(s));
+    assert(!count_cells(w, dock, w->mat->liquid) && !count_cells(w, dock, oil));
+    unsigned spills = 0;
+    while (s->verified < 360) {
+        assert(session_seal(s));
+        spills += w->transfers.spills;
+    }
+    assert(count_cells(w, dock, w->mat->liquid) > 500);
+    assert(count_cells(w, dock, oil) > 500 && spills > 0);
+    finish(s, &game);
+}
+
+static void sawmill_fire(void) {
+    Game game = {0};
+    Session *s = start_scene(&game, "experiments/sawmill_fire", 1);
+    const World *w = &s->world;
+    uint8_t smoke = game_material_find(game.lua, w->mat, "smoke");
+    uint8_t water = game_material_find(game.lua, w->mat, "water");
+    uint8_t wood = game_material_find(game.lua, w->mat, "wood");
+    PropRect mill = {280, 309, 200, 207}; // The central mill below the cistern.
+    uint64_t support = 0;
+    bool collapse = false;
+    while (s->verified < 350) {
+        assert(session_seal(s));
+        support += w->work.support_visits;
+        if (s->verified == 180) {
+            assert(count_cells(w, mill, smoke) > 0);
+            assert(!count_cells(w, mill, water));
+        }
+        PieceInfo p;
+        for (int i = 0; !collapse && rigid_piece(w, i, &p); ++i)
+            collapse = !p.instance && p.material == wood && p.pixels > 30;
+    }
+    assert(count_cells(w, mill, water) > 500 && support > 100000 && collapse);
+    finish(s, &game);
+}
+
+static void survey_expedition(void) {
+    Game game = {0};
+    Session *s = start_scene(&game, "experiments/survey_expedition", 7);
+    const Origin west = {-1472, 448};
+    bool three_grids = false;
+    for (int tick = 1; tick <= 560; ++tick) {
+        assert(session_seal(s));
+        const World *home = frontier_world(s, 0);
+        const World *left = frontier_world(s, 1), *right = frontier_world(s, 2);
+        three_grids |= left != right && left != home && right != home;
+        if (tick == 90 || tick == 315 || tick == 560) {
+            assert(left == home && right == home);
+        } else if (tick == 150 || tick == 450) {
+            assert(left != right);
+            assert(left->players[1].spawned && right->players[2].spawned);
+            assert(left->origin.x + left->players[1].x / SUBCELL < -1480);
+            assert(right->origin.x + right->players[2].x / SUBCELL > 2232);
+            assert(frontier_view(s, 1)->players[1].spawned);
+            assert(frontier_view(s, 2)->players[2].spawned);
+        }
+        if (tick == 315 || tick == 560) {
+            const uint8_t *cells;
+            uint8_t uniform;
+            assert(frontier_chunk(s, west, &cells, &uniform) == CHUNK_READY);
+        }
+    }
+    assert(three_grids);
+    finish(s, &game);
+}
+
 // Flood the air with a player-sized rectangle. Reaching the landmarks by
 // flight must not depend on the travel shortcuts, digging or moving water.
 static void depths(uint64_t seed) {
@@ -401,6 +540,10 @@ static void depths(uint64_t seed) {
 int main(void) {
     depths(713);
     depths(7);
+    falling_props();
+    floodworks();
+    sawmill_fire();
+    survey_expedition();
     reservoirs();
     salvage();
     gallery();

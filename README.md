@@ -993,6 +993,42 @@ tick. It reports the initial polygon count, total CPU time and time spent
 rebuilding colliders and stepping Box2D. It then drops 49 and 192 wooden boxes
 into water and oil and reports how many ticks exceed the 60 Hz budget.
 
+### Game scene benchmarks
+
+Run `make bench-scenes` for all four scripted scenes or use an individual
+target. Each uses seed 57017 and measures the normal host tick without a display
+or a real-time delay.
+
+- `make bench-falling-props` runs 480 ticks. A stationary player makes radius-32
+  cuts through a cave with vines, mushrooms, sand-bottomed ponds, and a coal
+  pocket above lava.
+- `make bench-floodworks` runs 540 ticks. A harbor operator opens three sluices
+  in stages. Water and oil descend through a terraced channel into a dock with
+  boats and floating cargo.
+- `make bench-sawmill-fire` runs 540 ticks. Fires spread across three connected
+  timber mills, breaking supports and dropping floors and lumber. The operator
+  opens a firefighting cistern while the mills burn.
+- `make bench-survey-expedition` runs 600 ticks. Three players start at a depot.
+  Two scouts use travel gates to reach cold terrain, fly in opposite directions,
+  return, then revisit their sites. Two peer views are encoded and compressed
+  every other tick.
+
+The reports give elapsed tick percentiles, ticks over the 60 Hz budget, terrain
+work, loose prop counts, matter transfers, and collider and solver time. A prop
+counts as falling when it moves downward faster than 0.5 m/s. The cave also
+reports cut ticks. The expedition reports ticks where a player's simulation grid
+moves. Its host time includes snapshot publication, and it reports the time and
+compressed bytes for peer views separately. It runs without network sockets or
+rendering. Setup and the final primary-grid digest are outside the timed ticks.
+Compare runs with the same build flags on the same machine.
+
+After `make build`, watch a scene with
+`build/pixelfall experiments/floodworks --solo --ticks 540`. The other script
+directories are `falling_props`, `sawmill_fire`, and `survey_expedition`. In the
+solo expedition the camera follows the west scout's route.
+
+### Other performance tools
+
 `make bench-textures` measures five-player brush strokes and 320 barrels at
 rest, sprayed, leaking or removed. It also cycles through every barrel size,
 checking that each batch releases its paint storage after removal. It compares

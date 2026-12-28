@@ -322,6 +322,24 @@ bytes. Snapshot and input sizes stayed constant. The 192-box stress test
 took 9.014 ms at p95 in water and 24.345 ms in oil. In oil 56 of 180 ticks
 exceeded the 16.67 ms budget. Dense prop scenes remain a performance limit.
 
+### Game scene benchmarks
+
+Sampled `-O2 -pg` host runs of the default demo, Depths, the regions travel trace
+and the falling-props cave showed different costs as the worlds changed.
+The default run sampled liquid equalization, flow and material reactions. The
+cave spent most of its sampled time rasterizing and stepping bodies. Depths
+also sampled terrain generation when the player jumped between landmarks.
+
+The [game scene benchmarks](../README.md#game-scene-benchmarks) preserve these
+interactions in fixed input traces. Floodworks runs equalization with two
+liquids, breakwaters and floating cargo. Sawmill Fire drives reactions and
+support searches while collapsing structures alter the same tiles. The survey
+expedition exercises generation, freezing and reinstallation along with the
+snapshot and peer-view pipeline. The host and two scouts share terrain before
+splitting, and later return to their original sites. Encoding and Zstandard
+compression use the transport's stream format and level, with a baseline for
+each scout.
+
 ### Rigid bodies and particles
 
 The [Nix build](../flake.nix) pins Box2D 3.2.0 in scalar single precision with
