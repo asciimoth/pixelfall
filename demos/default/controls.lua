@@ -88,7 +88,7 @@ local function wheel(e)
   end
   if not state.inside_world then return end
   local t = state.button == 3 and tools.erase or state.selected()
-  if t.op == "spray" or t.count == 1 then return end
+  if t.op == "spray" or t.count == 1 or t.screen_cut then return end
   local limit = t.count or 16
   if e.dy < 0 then
     state.radius = max(1, min(state.radius, limit) - 1)
@@ -106,6 +106,11 @@ local function press(e)
   finish()
   state.button = e.button
   local t = e.button == 3 and tools.erase or e.button == 2 and tools.grab or state.selected()
+  if t.screen_cut then
+    cut.press_screen(e)
+    state.held = nil
+    return
+  end
   window.press(sample(t))
   if t.op == "grab" then
     state.held = tools.drag

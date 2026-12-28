@@ -502,6 +502,11 @@ piece with the middle button. The cutter leaves a one-pixel gap inside the
 outline so you can pull pieces free. Existing props stay intact.
 
 - **CRACK 4** and **CRACK 16** break each section into large or small shards.
+- **SCREEN CRACK** applies the 16-shard cut to the entire visible world
+  rectangle in one click. Press **1**, then **Shift+Tab** to select it. It uses
+  the crop shown when you click, independent of brush size and shape. The usual
+  cut rules apply, including skipping soil and loose matter. Use
+  [record and replay](#record-and-replay) to repeat the same cut for benchmarks.
 - **ROCK CUT** selects rock. **ICE CUT** selects the frozen tag and leaves loose
   snow in place.
 - The cutter skips soil by default. **SOIL CAST** gives it a rock shell with its

@@ -188,6 +188,9 @@ function cursors.draw(f, ui)
         local color = f.loading and 0x99abc9 or f.blocked and 0xff6356 or player.color
         ui.outline(x, y, s.prop(t), t.background and s.ctrl or false, color, 0x111827)
         if f.hover then caption(f, ui, x, y, s.radius, f.hover) end
+      elseif t.screen_cut then
+        ui.rect(0, f.top, f.width, f.height, player.color, true)
+        cursor(f, ui, player, x, y, nil, 2, false, f.hover)
       else
         local radius = t.cut and cut.encode(t, s.radius, s.shift) or s.radius
         cursor(f, ui, player, x, y, t.op, radius, false, f.hover)

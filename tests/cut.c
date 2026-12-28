@@ -1,6 +1,7 @@
 #include "rigid.h"
 #include "checkpoint.h"
 #include "demo.h"
+#include "game_local.h"
 #include "game_material.h"
 #include "stream_check.h"
 
@@ -408,6 +409,47 @@ static void host(void) {
     game_close(&game);
 }
 
+static bool cutter_press(void *queue, Input input) {
+    return session_input(queue, 0, input);
+}
+
+static void screen_cutter(Game *game, Session *s) {
+    World *w = &s->world;
+    fill(w, (PropRect){360, 340, 40, 20}, ROCK);
+    fill(w, (PropRect){400, 340, 9, 20}, ROCK);
+    GameLocal local = {.game = game, .queue = s, .press = cutter_press};
+    GameEvent e = {.kind = "key_down",
+                   .key = "C",
+                   .size = session_viewport(512),
+                   .camera = {-112, -110},
+                   .x = 200,
+                   .y = 10};
+    bool quit = false;
+    assert(game_local_event(&local, &e, &quit) && !quit);
+    e.key = "Tab";
+    for (int i = 0; i < 7; ++i)
+        assert(game_local_event(&local, &e, &quit) && !quit);
+    e.kind = "button_down";
+    e.button = 1;
+    assert(game_local_event(&local, &e, &quit) && !quit && session_seal(s));
+    assert(sim_unit(w, 380, 350).material == ROCK); // The title bar cannot cut.
+
+    e.y = 200;
+    e.shift = true;
+    assert(game_local_event(&local, &e, &quit) && !quit && session_seal(s));
+    assert(sim_unit(w, 360, 340).material == AIR);
+    assert(sim_unit(w, 399, 350).material == AIR);
+    assert(sim_unit(w, 400, 350).material == ROCK);
+    PieceInfo p;
+    int shards = 0;
+    for (int i = 0; rigid_piece(w, i, &p); ++i)
+        if (p.material == ROCK && p.x >= 360 && p.x < 400 && p.y >= 340 && p.y < 360)
+            ++shards;
+    assert(shards > 1 && shards <= 16);
+    Input held;
+    assert(game_local_sample(&local, 2, 0, false, true, &held) && held.op == IDLE);
+}
+
 // Send the demo's recorded tap format through its actual host callback.
 static void cutters(void) {
     Game game = {0};
@@ -462,6 +504,7 @@ static void cutters(void) {
             }
         assert(count == bodies[i]);
     }
+    screen_cutter(&game, s);
     session_close(s);
     free(s);
     game_close(&game);

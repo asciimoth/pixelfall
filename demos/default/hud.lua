@@ -100,6 +100,8 @@ local function tool_label(f, ui, player)
   elseif t.cut then
     local r = cut.radius(s.radius)
     return t.name .. (s.shift and " SQ" .. (2*r+1) or " R" .. r)
+  elseif t.screen_cut then
+    return t.name
   elseif t.op == "spray" then
     return format("SPRAY %dx%d", f.spray_width, f.spray_height)
   elseif t.op == "grab" or t.op == "drag" then

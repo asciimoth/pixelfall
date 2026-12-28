@@ -14,6 +14,38 @@ for i, tool in ipairs(cut) do
   tool.op, tool.cut = "custom", i
 end
 
+cut.screen = {name="SCREEN CRACK", color=0xff9155, screen_cut=true}
+local screen_topic = "screen_cut"
+local coord_min, coord_max = -2^31, 2^31-1
+
+function cut.press_screen(e)
+  local x, y = math.max(coord_min, e.left), math.max(coord_min, e.world_top)
+  local right = math.min(coord_max, e.left + e.width - 1)
+  local bottom = math.min(coord_max, e.world_top + e.height - 1)
+  if x <= right and y <= bottom then
+    net.send_host(screen_topic, {x=x, y=y, width=right-x+1, height=bottom-y+1})
+  end
+end
+
+local function integer(n, low, high)
+  return type(n) == "number" and n >= low and n <= high and n == math.floor(n)
+end
+
+function cut.setup_screen(can_cut)
+  net.on_message[screen_topic] = function(slot, area)
+    if type(area) ~= "table" then return end
+    local x, y, width, height = area.x, area.y, area.width, area.height
+    -- Bound requests by the maximum render crop, including the viewport guard.
+    if not integer(width, 1, 896) or not integer(height, 1, 640)
+       or not integer(x, coord_min, coord_max - width + 1)
+       or not integer(y, coord_min, coord_max - height + 1) then return end
+    local player = world.player[slot]
+    if player and player.x and can_cut(slot) then
+      world.cut_into_prop(x, y, width, height, {shards=16})
+    end
+  end
+end
+
 function cut.encode(tool, size, square)
   return 16 + (tool.cut - 1) * 32 + (square and 16 or 0) + size
 end

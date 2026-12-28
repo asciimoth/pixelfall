@@ -75,6 +75,7 @@ function damage.tick(spawn)
 end
 
 function damage.setup(seed)
+  cut.setup_screen(function(slot) return status(slot) <= limit end)
   world.damage_sources.props = {"impact", "kick", "arrow", "burn", "blast"}
   world.damage_handlers.props = "carve"
 
