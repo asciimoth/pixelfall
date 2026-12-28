@@ -24,7 +24,7 @@ static bool update(Link *link, const Session *host, int slot, int interval, uint
                                raw, STREAM_BYTES);
     if (!used)
         return false;
-    size_t n = ZSTD_compress(packet, capacity, raw, used, STREAM_COMPRESSION);
+    size_t n = ZSTD_compress(packet, capacity, raw, used, stream_compression(used));
     if (ZSTD_isError(n))
         return false;
     ++n; // Include the message type.

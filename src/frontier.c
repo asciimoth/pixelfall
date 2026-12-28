@@ -37,7 +37,8 @@ typedef struct {
 
 typedef struct Frontier {
     GridWindow *windows;
-    World **worlds; // Scratch for calls that borrow all live grids.
+    Snapshot *views[PLAYERS]; // Reuse the additional player views across splits.
+    World **worlds;           // Scratch for calls that borrow all live grids.
     size_t capacity;
     int count;
     Chunk *chunks[BUCKETS];
@@ -184,8 +185,14 @@ static void restore(Frontier *f, World *w, Origin origin, TileSet excluded) {
     w->endless = true;
     w->origin = origin;
     w->excluded = excluded;
-    memset(w->cells, 0, sizeof w->cells);
-    memset(w->ages, 0, sizeof w->ages);
+    // Empty tiles already contain zero cells and ages. In particular, a
+    // newly allocated grid need not fault in pages outside the loaded area.
+    for (int t = 0; t < TILES; ++t) {
+        if (w->tiles[t].occupied)
+            memset(w->cells[t], 0, TILE_BYTES);
+        if (w->tiles[t].timed || w->tiles[t].conductors)
+            memset(w->ages[t], 0, TILE_BYTES);
+    }
     art_reset(&w->wall);
     memset(w->activity.wait, COLD, TILES);
     memset(w->activity.remaining, 0, TILES);
@@ -512,7 +519,6 @@ static void release(GridWindow *grid) {
     if (grid->world)
         sim_close(grid->world);
     free(grid->world);
-    free(grid->view);
     *grid = (GridWindow){0};
 }
 
@@ -625,15 +631,24 @@ static bool arrange(Session *s, const Frame *frame, const CharacterEdit edits[PL
         // A visitor can enter or leave an existing zone without moving
         // the solver. Capture a complete first image on each visit.
         if (j && !s->headless && grid->layout.slots && !grid->view) {
-            grid->view = calloc(1, sizeof *grid->view);
-            if (!grid->view)
-                return false;
-            art_reset(&grid->view->overlay.texel);
+            // Player grids precede any grids owned only by script zones.
+            // Keep at most PLAYERS - 1 extra images. Refresh every tile and
+            // start the new visit without a previous player's kick animation.
+            if (!f->views[j]) {
+                Snapshot *v = calloc(1, sizeof *v);
+                if (!v)
+                    return false;
+                art_reset(&v->overlay.texel);
+                memset(v->cells, BARRIER, sizeof v->cells);
+                for (int t = 0; t < TILES; ++t)
+                    art_fill(&v->overlay.texel, t, LOADING_INK);
+                f->views[j] = v;
+            }
+            grid->view = f->views[j];
+            memset(grid->view->kicks, 0, sizeof grid->view->kicks);
             sim_include(&grid->pending, (TileRect){0, 0, COLS, ROWS});
-        } else if (!grid->layout.slots && grid->view) {
-            free(grid->view);
+        } else if (!grid->layout.slots)
             grid->view = NULL;
-        }
         World *w = grid->world;
         if (grid->move) {
             restore(f, w, grid->layout.origin, grid->excluded);
@@ -696,6 +711,8 @@ void frontier_close(Session *s) {
         release(&f->windows[i]);
     free(f->worlds);
     free(f->windows);
+    for (int i = 1; i < PLAYERS; ++i)
+        free(f->views[i]);
     for (int i = 0; i < BUCKETS; ++i)
         while (f->chunks[i]) {
             Chunk *c = f->chunks[i];

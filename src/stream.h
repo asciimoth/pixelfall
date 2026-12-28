@@ -130,9 +130,16 @@ static inline int stream_index(int col, int row) {
 enum {
     STREAM_SKIN_BYTES = 4 + TEXTURE_DYNAMIC_COUNT * (7 + SKIN_PIXELS),
     STREAM_BYTES = 256 + STREAM_SKIN_BYTES +
-                   STREAM_TILES * (1 + TILE * TILE + 4 * TILE * 8 + 8 + sizeof(ArtTile)),
-    STREAM_COMPRESSION = 8 // Zstandard level shared by the transport and benchmark.
+                   STREAM_TILES * (1 + TILE * TILE + 4 * TILE * 8 + 8 + sizeof(ArtTile))
 };
+
+// Spend more time compressing small deltas. Large refreshes after a grid
+// move often coincide with expensive terrain loads for several players.
+static inline int stream_compression(size_t bytes) {
+    if (bytes > 512 * 1024)
+        return 2;
+    return bytes > 192 * 1024 ? 5 : 8;
+}
 
 // Camera fields shared by acknowledgments and confirmed views.
 enum { STREAM_CAMERA_BYTES = 9, STREAM_HEADER = 34 + STREAM_CAMERA_BYTES };

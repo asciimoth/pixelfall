@@ -616,7 +616,7 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     if (capacity > net->host->maximumPacketSize)
         capacity = net->host->maximumPacketSize;
     size_t n = ZSTD_compress(net->compressed + header, capacity - header, net->raw, game + size,
-                             STREAM_COMPRESSION);
+                             stream_compression(game + size));
     if (ZSTD_isError(n) || !send_packet(net, peer, CONTROL, net->compressed, n + header))
         return false;
     base->messages.size = base->messages.count = 0;

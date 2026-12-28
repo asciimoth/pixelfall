@@ -21,7 +21,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 102;
+    uint64_t hash = 103;
     const unsigned config[] = {
         ROOM_W,           ROOM_H,    TILE,          HZ,           PLAYERS, CUT_RADIUS,
         MATERIAL_LIMIT,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL, PLAYER_W,
@@ -121,12 +121,11 @@ static void count(World *w, int t, int row, int col, uint8_t cell, int delta) {
         if (a->pool == w->mat->lighter)
             w->rows.lighter[t][row] ^= bit;
         if (a->pool != w->mat->liquid && a->pool != w->mat->secondary)
-            tile->extra_pools += delta;
+            w->rows.extra[t][row] ^= bit;
         uint16_t *n = &w->liquids[t][cell];
         *n += delta;
         if (*n == (delta > 0 ? 1 : 0)) {
             tile->kinds += delta;
-            tile->liquid_xor ^= cell;
             tile->present.words[cell / 64] ^= UINT64_C(1) << (cell % 64);
         }
         tile->mobile += delta;
@@ -238,9 +237,21 @@ bool sim_restore_assets(World *w, uint64_t seed, uint64_t tick, Activity activit
 }
 
 void sim_rebuild(World *w) {
+    // Empty tiles have no set bits or liquid counts. Clear the old index
+    // before replacing the metadata, leaving cold pages of new grids alone.
+    for (int t = 0; t < TILES; ++t) {
+        if (!w->tiles[t].occupied)
+            continue;
+        memset(w->liquids[t], 0, sizeof w->liquids[t]);
+        memset(w->rows.solid[t], 0, sizeof w->rows.solid[t]);
+        memset(w->rows.grain[t], 0, sizeof w->rows.grain[t]);
+        memset(w->rows.lighter[t], 0, sizeof w->rows.lighter[t]);
+        memset(w->rows.extra[t], 0, sizeof w->rows.extra[t]);
+        memset(w->rows.liquid[t], 0, sizeof w->rows.liquid[t]);
+        memset(w->rows.gas[t], 0, sizeof w->rows.gas[t]);
+        memset(w->rows.reactive[t], 0, sizeof w->rows.reactive[t]);
+    }
     memset(w->tiles, 0, sizeof w->tiles);
-    memset(w->liquids, 0, sizeof w->liquids);
-    memset(&w->rows, 0, sizeof w->rows);
     memset(w->stain_rows, 0, sizeof w->stain_rows);
     w->last_props = w->prop_tiles = (TileSet){0};
     memset(w->last_players, 0, sizeof w->last_players);
@@ -259,21 +270,26 @@ static bool inside(int x, int y) {
     return (unsigned)x < ROOM_W && (unsigned)y < ROOM_H;
 }
 
-uint8_t sim_at_for(const World *w, int x, int y, uint8_t material) {
-    if (!inside(x, y) || sim_blocked(w, x, y))
+static inline uint8_t sample_cell(const World *w, int x, int y, bool powder) {
+    if (!inside(x, y))
         return BARRIER;
     int t = sim_tile(x, y);
-    if (w->activity.wait[t])
+    if (sim_marked(&w->blocked, t) || w->activity.wait[t])
         return BARRIER;
-    if (sim_marked(&w->prop_tiles, t) && rigid_at_for(w, x, y, material))
+    if (sim_marked(&w->prop_tiles, t) &&
+        (powder ? rigid_blocking_at(w, x, y) : rigid_foreground_at(w, x, y)))
         return BARRIER;
-    if (material && material_powder(w->mat, material) && player_occupies(w->players, x, y))
+    if (powder && player_occupies(w->players, x, y))
         return BARRIER;
     return w->cells[t][sim_index(x, y)];
 }
 
+uint8_t sim_at_for(const World *w, int x, int y, uint8_t material) {
+    return sample_cell(w, x, y, material_powder(w->mat, material));
+}
+
 uint8_t sim_at(const World *w, int x, int y) {
-    return sim_at_for(w, x, y, AIR);
+    return sample_cell(w, x, y, false);
 }
 
 static void include(DirtySpan *span, int left, int right) {
@@ -372,6 +388,51 @@ void sim_write(World *w, int x, int y, uint8_t c) {
 
 void sim_put(World *w, int x, int y, CellUnit unit) {
     write_unit(w, x, y, unit.material, unit.age);
+}
+
+void sim_install_tile(World *w, int t, const MapChunk *chunk) {
+    bool clear = !w->rigid || rigid_load_tile(w, t);
+    bool props = sim_marked(&w->prop_tiles, t);
+    bool bulk = clear && !w->tiles[t].occupied && !props;
+    int left = t % COLS * TILE, top = t / COLS * TILE;
+    // Interior cells of pristine tiles cannot touch an existing stain,
+    // anchor or collider seam. Use ordinary writes at the edges and
+    // wherever live state can overlap.
+    for (int row = 0; row < TILE; ++row) {
+        int y = top + row;
+        WorkSet added = 0;
+        for (int col = 0; col < TILE; ++col) {
+            int k = row * TILE + col, x = left + col;
+            uint8_t cell = chunk->cells[k];
+            if (!cell || w->cells[t][k] || (props && rigid_blocking_at(w, x, y)))
+                continue;
+            uint8_t age = sim_initial_age(w, x, y, cell, 0);
+            if (bulk && row && row < TILE - 1 && col && col < TILE - 1) {
+                w->cells[t][k] = cell;
+                if (age)
+                    w->ages[t][k] = age;
+                count(w, t, row, col, cell, 1);
+                if (w->mat->cells[cell].stain)
+                    work_add(&w->stain_rows[t], row);
+                work_add(&added, col);
+            } else
+                write_unit(w, x, y, cell, age);
+            if (chunk->wall[k])
+                art_edit(&w->wall, t)[k] = chunk->wall[k];
+            ++w->transfers.added;
+        }
+        if (added) {
+            int first = left + __builtin_ctzll(added), end = left + TILE - __builtin_clzll(added);
+            include(&w->dirty[y], first, end);
+            include(&w->next[y], first, end);
+            WorkSet *written = &w->work.written[y * COLS + t % COLS];
+            w->work.changed += work_count(added & ~*written);
+            *written |= added;
+            w->tiles[t].dirty = true;
+        }
+    }
+    // Even an empty tile replaces a visible, solid placeholder.
+    sim_mark(&w->redraw, t);
 }
 
 // Most motion needs only IDs. Timers and temperatures travel with the material.
@@ -1315,18 +1376,13 @@ static WorkSet candidates(const World *w, int t, int y, enum Pass pass) {
     WorkSet jobs = grains & adjacent(open);
     WorkSet pools = rows->liquid[target][row];
     jobs |= liquids & adjacent(open & ~pools);
-    // Filter the first two density groups exactly. With additional densities
-    // in either tile let the scalar comparison resolve liquid contacts.
+    // Compare the first two densities in parallel. Only pairs touching
+    // another density need the scalar check, even in a deeply mixed pool.
     if (liquids && pools) {
-        const TileInfo *src_tile = &w->tiles[t], *dst_tile = &w->tiles[target];
-        if (src_tile->extra_pools || dst_tile->extra_pools) {
-            if (src_tile->kinds > 1 || dst_tile->kinds > 1 ||
-                src_tile->liquid_xor != dst_tile->liquid_xor)
-                jobs |= liquids & adjacent(pools);
-        } else {
-            int src = (y - (pass == FALL)) % TILE;
-            jobs |= (liquids & ~rows->lighter[t][src]) & adjacent(rows->lighter[target][row]);
-        }
+        int src = (y - (pass == FALL)) % TILE;
+        jobs |= (liquids & ~rows->lighter[t][src]) & adjacent(rows->lighter[target][row]);
+        jobs |= rows->extra[t][src] & adjacent(pools);
+        jobs |= liquids & adjacent(rows->extra[target][row]);
     }
     WorkSet edges = (liquids | grains) & ~jobs;
     int left = t % COLS * TILE;
@@ -1407,10 +1463,18 @@ static void scan_row(World *w, int y, enum Pass pass, const int *columns, int co
         // Dense spans and the reference sweep can walk the bytes directly.
         if (jobs == UINT64_MAX) {
             w->work.tested += TILE;
+            // Even the reference scan can reject a uniform inert row by
+            // comparing its bytes directly, independent of the row masks.
+            if (full &&
+                (!row[0] || (material_solid(w->mat, row[0]) &&
+                             (pass != HEAT || !w->mat->cells[row[0]].reactive))) &&
+                !memcmp(row, row + 1, TILE - 1))
+                continue;
             for (int i = 0; i < TILE; ++i) {
                 int col = direction > 0 ? i : TILE - 1 - i;
-                if (row[col])
-                    scan_cell(w, tx * TILE + col, y, row[col], pass, direction, side);
+                uint8_t c = row[col];
+                if (c && (pass == HEAT || !material_solid(w->mat, c)))
+                    scan_cell(w, tx * TILE + col, y, c, pass, direction, side);
             }
             continue;
         }

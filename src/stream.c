@@ -395,6 +395,11 @@ static size_t write_art(StreamTile *old, const ArtGrid *grid, int t, uint8_t *fl
     return 8 + sizeof(Texel) * plane;
 }
 
+static void xor_cells(uint8_t *restrict out, const uint8_t *old, const uint8_t *current) {
+    for (int j = 0; j < PIXELS; ++j)
+        out[j] = old[j] ^ current[j];
+}
+
 // Only changed planes occupy space before compression. XOR keeps unchanged
 // pixels zero even when the underlying texture or terrain is noisy.
 static size_t write_tile(StreamTile *old, const Snapshot *v, int t, uint8_t *out,
@@ -403,8 +408,8 @@ static size_t write_tile(StreamTile *old, const Snapshot *v, int t, uint8_t *out
     size_t n = 1;
     if (memcmp(old->cells, v->cells[t], PIXELS)) {
         *out |= 1;
-        for (int j = 0; j < PIXELS; ++j)
-            out[n++] = old->cells[j] ^ v->cells[t][j];
+        xor_cells(out + n, old->cells, v->cells[t]);
+        n += PIXELS;
         memcpy(old->cells, v->cells[t], PIXELS);
     }
     n += write_art(old, &v->overlay.texel, t, out, out + n, demand, image_rows, frozen);

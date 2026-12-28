@@ -271,6 +271,33 @@ static void moving_grid(World *w, Particles *expected) {
     assert(!store.drops);
 }
 
+// At a deep fork prefer the path up, but keep the side branch available
+// when the first unit has filled the top outlet.
+static void deep_outlet(World *w, Particles *p) {
+    memset(w->cells, ROCK, CELLS);
+    assert(demo_restore(w, 0, 0) && rigid_open(w));
+    // A full chamber leads to a narrow pipe with two outlets.
+    sim_write(w, 64, 192, AIR);
+    assert(rigid_add(w, 64, 192, 1, 1, 0, 0));
+    for (int y = 128; y < 192; ++y)
+        for (int x = 64; x < 128; ++x)
+            sim_write(w, x, y, WATER);
+    for (int y = 70; y < 128; ++y)
+        sim_write(w, 127, y, WATER);
+    sim_write(w, 127, 69, AIR);
+    sim_write(w, 126, 88, WATER);
+    sim_write(w, 125, 88, AIR);
+    sim_write(w, 64, 192, WATER);
+    assert(particle_displace(w, p, 64, 192));
+    assert(!p->count && sim_at(w, 127, 69) == WATER && sim_at(w, 125, 88) == AIR);
+    sim_clear_visits(w);
+    sim_write(w, 64, 192, WATER);
+    assert(particle_displace(w, p, 64, 192));
+    assert(!p->count && sim_at(w, 125, 88) == WATER && !w->transfers.ejected);
+    rigid_close(w);
+    assert(sim_at(w, 64, 192) == AIR);
+}
+
 int main(void) {
     World *w = calloc(1, sizeof *w);
     Particles *p = calloc(1, sizeof *p);
@@ -333,6 +360,7 @@ int main(void) {
     layers(w, p, -1, true);
     layers(w, p, 1, true);
     crowded_pool(w, p);
+    deep_outlet(w, p);
     closed_face(w, p);
     blood_impacts(w, p);
     adjacent_wall(w, p, false);

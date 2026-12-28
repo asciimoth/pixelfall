@@ -239,29 +239,6 @@ static bool loaded(const World *w, PropRect b) {
     return true;
 }
 
-// Import through the regular write path to update row masks, collider seams,
-// and material hashes. Live edits and colliding prop masks take precedence
-// over pristine terrain, including when a load finishes after a teleport.
-static void install(World *w, int t, const MapChunk *chunk) {
-    if (w->rigid)
-        rigid_load_tile(w, t);
-    int left = t % COLS * TILE, top = t / COLS * TILE;
-    for (int k = 0; k < TILE * TILE; ++k) {
-        uint8_t cell = chunk->cells[k];
-        if (!cell || w->cells[t][k])
-            continue;
-        int x = left + k % TILE, y = top + k / TILE;
-        if (sim_marked(&w->prop_tiles, t) && rigid_blocking_at(w, x, y))
-            continue;
-        sim_put(w, x, y, (CellUnit){cell, sim_initial_age(w, x, y, cell, 0)});
-        if (chunk->wall[k])
-            art_edit(&w->wall, t)[k] = chunk->wall[k];
-        ++w->transfers.added;
-    }
-    // Even an empty tile replaces a visible, solid placeholder.
-    sim_mark(&w->redraw, t);
-}
-
 // Installation is the first writer of the tick. The write mask distinguishes
 // newly imported terrain from live pixels, even when both are the same material.
 static bool imported(const World *w, int x, int y) {
@@ -342,7 +319,7 @@ bool map_complete(World *w) {
         if (chunk) {
             w->activity.wait[t] = 0;
             sim_mark(&ready, t);
-            install(w, t, chunk);
+            sim_install_tile(w, t, chunk);
             w->pending_props[t] = chunk->props;
             free(chunk);
             w->incoming[t] = NULL;

@@ -146,7 +146,9 @@ static void flashes(Session *s, const TextureCatalog *textures) {
     for (int i = 1; i < prop_placement(textures, SPAWN_BOMB)->fuse; ++i)
         if (!session_seal(s))
             exit(EXIT_FAILURE);
-    if (rigid_stats(&s->world).bodies != PLAYERS)
+    PieceInfo last_bomb;
+    if (rigid_stats(&s->world).bodies != PLAYERS ||
+        !rigid_piece(&s->world, PLAYERS - 1, &last_bomb))
         exit(EXIT_FAILURE);
     double times[FLASH_TICKS], total = 0;
     uint64_t hash = 0;
@@ -157,11 +159,18 @@ static void flashes(Session *s, const TextureCatalog *textures) {
         times[i] = (clock() - start) * 1000.0 / CLOCKS_PER_SEC;
         total += times[i];
         const Snapshot *view = session_view(s, UINT64_MAX);
+        if (!i)
+            for (int j = 0; j < PLAYERS; ++j)
+                if (!(session_texel(view, 64 + 128 * j, 122) & OVERLAY_INK))
+                    exit(EXIT_FAILURE);
         for (int y = 0; y < VIEW_H; ++y)
             for (int x = 0; x < VIEW_W; ++x)
                 hash = sim_mix(hash, session_texel(view, x, y));
     }
-    if (rigid_stats(&s->world).bodies)
+    // Blasts can cut the floor into new bodies. IDs are in ascending order,
+    // so even the oldest survivor must be newer than all five bombs.
+    PieceInfo first;
+    if (rigid_piece(&s->world, 0, &first) && first.id <= last_bomb.id)
         exit(EXIT_FAILURE);
     qsort(times, FLASH_TICKS, sizeof *times, compare);
     printf("five flashes tick ms mean %.3f p95 %.3f art %016" PRIx64 "\n", total / FLASH_TICKS,

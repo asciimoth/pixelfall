@@ -37,11 +37,11 @@ typedef struct {
     WorkSet words[TILE_WORDS];
 } TileSet;
 
-static inline void sim_mark(TileSet *set, int tile) {
+static inline void sim_mark(TileSet *set, unsigned tile) {
     work_add(&set->words[tile / 64], tile % 64);
 }
 
-static inline bool sim_marked(const TileSet *set, int tile) {
+static inline bool sim_marked(const TileSet *set, unsigned tile) {
     return (set->words[tile / 64] >> (tile % 64)) & 1;
 }
 
@@ -73,11 +73,12 @@ typedef struct MapLoader MapLoader;
 typedef struct MapChunk MapChunk;
 typedef struct MapProps MapProps;
 
-static inline int sim_tile(int x, int y) {
+// Tile addressing requires in-bounds grid coordinates.
+static inline int sim_tile(unsigned x, unsigned y) {
     return (y / TILE) * COLS + x / TILE;
 }
 
-static inline int sim_index(int x, int y) {
+static inline int sim_index(unsigned x, unsigned y) {
     return (y % TILE) * TILE + x % TILE;
 }
 
@@ -85,15 +86,15 @@ _Static_assert(TILE *TILE <= UINT16_MAX, "tile counters must hold a full tile");
 typedef struct {
     uint16_t occupied; // Non-air grid cells, excluding props.
     uint16_t mobile, gas, hot, fuses, reactive, stationary, prop_sources;
-    uint16_t timed, conductors, extra_pools;
-    uint8_t kinds, liquid_xor; // With one liquid present its XOR identifies it.
+    uint16_t timed, conductors;
+    uint8_t kinds;
     bool dirty, age_dirty;
     MaterialSet present;
 } TileInfo;
 
 typedef struct {
     WorkSet solid[TILES][TILE], grain[TILES][TILE], lighter[TILES][TILE];
-    WorkSet liquid[TILES][TILE], gas[TILES][TILE], reactive[TILES][TILE];
+    WorkSet extra[TILES][TILE], liquid[TILES][TILE], gas[TILES][TILE], reactive[TILES][TILE];
 } CellRows;
 
 // Host edits can precede grid relocation. Carry candidates with their tiles
@@ -294,6 +295,9 @@ static inline uint8_t sim_initial_age(const World *w, int x, int y, uint8_t c, u
     uint32_t sample = seed_xy(seed, (uint32_t)w->origin.x + x, (uint32_t)w->origin.y + y);
     return ((uint64_t)sample * (limit + 1)) >> 32;
 }
+
+// Import a generated chunk as the first write of a tick, preserving live edits and props.
+void sim_install_tile(World *w, int tile, const MapChunk *chunk);
 
 // Write fresh material or transfer an existing unit, bypassing collision masks.
 // The caller supplies valid in-bounds coordinates, material ID and age.

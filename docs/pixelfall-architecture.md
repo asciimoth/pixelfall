@@ -190,11 +190,12 @@ landings and spill searches separately.
   reference for these optimizations. Parallel work would need stable merge order
   and per-tick agreement with the serial scan.
 - **Density and contacts.** A packed row distinguishes the first two liquid
-  densities. Extra densities in either tile enable scalar comparisons on
-  candidate contacts. Diffusion runs every tick through four phases that pair
-  neighbors horizontally or vertically at even or odd offsets. Each phase
-  samples half of its disjoint pairs. Material presence and liquid row masks
-  limit the search to possible partners, including the seam on odd phases.
+  densities. Another mask identifies cells at other densities so only their
+  neighboring contacts need scalar density checks. Diffusion runs every tick
+  through four phases that pair neighbors horizontally or vertically at even or
+  odd offsets. Each phase samples half of its disjoint pairs. Material presence
+  and liquid row masks limit the search to possible partners, including the
+  seam on odd phases.
   Staining checks changed rows where liquid borders a solid or a possible prop
   surface. Tiles count sources of prop contacts so a game with no matching
   material present can skip that pass. Active hot liquids and reactive solids
@@ -320,7 +321,8 @@ transport overhead. On this build a world grew from 40,284,520 to
 44,370,520 bytes, including liquid counters. A catalog takes 230,552
 bytes. Snapshot and input sizes stayed constant. The 192-box stress test
 took 9.014 ms at p95 in water and 24.345 ms in oil. In oil 56 of 180 ticks
-exceeded the 16.67 ms budget. Dense prop scenes remain a performance limit.
+exceeded the 16.67 ms budget. These measurements predate the displacement
+search changes below.
 
 ### Game scene benchmarks
 
@@ -357,6 +359,46 @@ player grids busy while the outposts are staffed and checks that edited gates
 and deployed booms survive regrouping at the depot and a return to the
 outposts. Split and regroup tick timings expose the cost of transferring active
 world state alongside the per-peer view timings.
+
+#### Tick costs with local displacement searches
+
+We ran `make bench-scenes` on an Intel Core i7-12800H with GCC 16.2, `-O2` and
+seed 57017. The baseline is one run with rules revision 102. The updated
+columns report the higher value from two runs of revision 103 with the same
+scripts and settings. Times are in milliseconds. P99 covers host simulation.
+Peak includes view encoding and compression on ticks that publish peer views.
+
+| Scene             | Old p99 | New p99 | Old peak | New peak |
+| ----------------- | ------: | ------: | -------: | -------: |
+| Falling Props     |  14.306 |  10.264 |  17.083 |  10.707 |
+| Floodworks        |   1.220 |   1.147 |   3.158 |   2.313 |
+| Sawmill Fire      |   5.954 |   2.746 |   7.256 |   3.032 |
+| Survey Expedition |   8.413 |   6.559 |  22.635 |  14.209 |
+| Quarry Blasts     |   7.887 |   5.481 |   8.860 |   8.930 |
+| Freight Yard      |   3.042 |   2.465 |  10.805 |   6.564 |
+| Castle Siege      |   1.869 |   1.606 |   7.182 |   4.675 |
+| Foundry           |   2.283 |   2.184 |   6.184 |   5.061 |
+| Salvage Docks     |  16.011 |  11.359 |  21.806 |  15.875 |
+| Timber Slide      |   1.891 |   1.610 |   4.168 |   3.285 |
+| Storm Response    |   8.904 |   6.535 |  27.927 |  13.267 |
+
+Each updated run stayed within 16.67 ms for all 5,910 host ticks, including
+1,365 ticks with peer views. The two runs matched on every final primary-grid
+digest. Liquid landing order can change subsequent interactions, so the same
+inputs may produce different work counts across rules revisions. With the
+new search and compression settings the combined compressed views grew from
+18,391,819 to 19,445,073 bytes across the five publishing scenes.
+
+In two runs of `make bench-room` the tile and full scans agreed on all 600
+ticks. The 192-box oil test went from 19.828 ms p95 and 38 overruns in 180
+ticks to at most 12.081 ms p95 and zero overruns. All four box tests repeated
+their final digests. These CPU measurements exclude network and display latency.
+
+The five-process split trace in `make bench-regions` measured 9.729 ms host
+p99 and 11.625 ms peak on loopback. All four viewers reached tick 840.
+The host sent 1,686,328 application bytes over 14 seconds of play, averaging
+0.964 Mbit/s including joins. This average does not isolate steady traffic or
+measure presentation latency on a physical LAN.
 
 ### Rigid bodies and particles
 
@@ -616,10 +658,16 @@ again during this pass. A carried drop cancels the pending splash at its
 source. Liquid exposed above the prop and around its exterior counts as
 surrounding fluid. This keeps sinking props from pulling a pool along.
 
-Swept masks launch spray from remaining impacts. A breadth-first search moves
-covered material into nearby space. A sealed cavity retains blocked units for
-retry. [Particles](../src/particle.c) travel in ID order and check crossed cells
-to prevent tunneling.
+Intermediate poses test rows containing liquid, gas or sources before mapping
+the swept mask to local pixels. Swept masks launch spray from remaining impacts.
+Displacement starts with a breadth-first search for nearby space. After the
+covered cells and 4,096 more positions, liquid searches follow the first newly
+queued neighbor in up, left, right, down order. The local search lets water
+flow around a submerged lift to refill the space behind it. The upward
+preference often reaches the surface without scanning the whole pool.
+Alternatives stay queued for dead ends. Grains keep breadth-first order.
+A sealed cavity retains blocked units for retry. [Particles](../src/particle.c)
+travel in ID order and check crossed cells to prevent tunneling.
 
 ## World storage and activity
 
@@ -635,6 +683,13 @@ because each grid applies the part on its own installed tiles. Physics stops at
 the partition until the grids reunite. A rigid prop must fit in one grid. During
 rearrangement the host transfers masks, poses, velocities, grips and drops and
 rebuilds collision geometry. A grip ends if its prop enters cold storage.
+
+A grid move clears occupied terrain and the age planes of timed or conducting
+tiles. New chunks enter empty tiles in batches by row. Tile edges, anchored
+objects and existing edits use individual writes to preserve seam collisions,
+staining and ownership. The host keeps up to four extra snapshots until the
+session ends. Each new visit refreshes every tile, reusing unchanged loading
+pages and their clear masks.
 
 ### What advances
 
@@ -828,7 +883,9 @@ input sequences and a fresh baseline. The host queues the final view before
    pickable pixels, airborne matter and both prop layers. Art uses uniform fills
    or changed rows. Both endpoints XOR cell bytes directly against the
    queued baseline. Age-only changes stay on the host. The host compresses
-   the update with Zstandard level 8.
+   the update with Zstandard. It uses level 8 through 192 KiB of raw data,
+   level 5 through 512 KiB and level 2 above that. Large refreshes can take
+   more bandwidth to keep compression time down during grid moves.
 1. **Confirm.** The client checks lengths, ticks, acknowledgments, references
    and game data before publishing the layers together. It applies every queued
    delta in order. An invalid update ends the connection with the last complete

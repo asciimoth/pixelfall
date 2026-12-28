@@ -124,8 +124,8 @@ static bool send_views(Streams *stream, const Session *s, int peers) {
                          s->verified, stream->raw, STREAM_BYTES);
         if (!size)
             return false;
-        size_t n =
-            ZSTD_compress(stream->packet, stream->capacity, stream->raw, size, STREAM_COMPRESSION);
+        size_t n = ZSTD_compress(stream->packet, stream->capacity, stream->raw, size,
+                                 stream_compression(size));
         if (ZSTD_isError(n))
             return false;
         stream->bytes += n;

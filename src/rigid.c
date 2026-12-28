@@ -721,12 +721,13 @@ static void create(World *w, Piece *p, b2WorldTransform pose, b2Vec2 v, float om
     }
 }
 
-void rigid_load_tile(World *w, int t) {
+bool rigid_load_tile(World *w, int t) {
     Terrain *tile = &w->rigid->state.terrain[t];
     // Drop the placeholder from raster tests even when this prefetched tile
     // is asleep. Its solver geometry is refitted before the first active step.
     memset(tile->solid, 0, sizeof tile->solid);
     tile->dirty = true;
+    return !sim_marked(&w->rigid->anchor_tiles, t);
 }
 
 void rigid_update_cell(World *w, int x, int y, uint8_t cell) {
@@ -1530,6 +1531,10 @@ TileSet rigid_refresh(const World *w, Grid cells, RigidOverlay *overlay, const T
         while (tiles) {
             int t = 64 * i + work_pop(&tiles);
             if (w->activity.wait[t]) {
+                // Drawing over a placeholder allocates a private art page.
+                // An unchanged loading page still has its original clear masks.
+                if (overlay->texel.slot[t] == LOADING_INK)
+                    continue;
                 placeholder(cells, overlay, t);
             } else {
                 memcpy(cells[t], w->cells[t], TILE * TILE);
@@ -2167,7 +2172,7 @@ static PropRect player_bounds(const Player *p) {
                       PLAYER_H + (p->y % SUBCELL != 0)};
 }
 
-enum RasterPass { BEFORE_STEP, SWEEP, FINAL_POSE, RESTORE };
+enum RasterPass { BEFORE_STEP, FINAL_POSE, RESTORE };
 
 static bool label_cavities(const uint8_t *mask, int width, int height, int *label);
 
@@ -2193,26 +2198,77 @@ static int seal_corner(const Piece *p, PixelTransform t, const int *label, int x
     return local;
 }
 
+static void sweep_contact(World *w, Piece *p, int code, int local, uint8_t cell, int x, int y) {
+    Rigid *r = w->rigid;
+    int pos = y * ROOM_W + x;
+    if (material_liquid(w->mat, cell)) {
+        // Capture the striking pixel before displacement moves
+        // the entire connected patch, including submerged hits.
+        if (w->mat->cells[cell].stain)
+            stain_piece(w, code - 1, cell);
+        if (!((r->impact[pos / 64] >> (pos % 64)) & 1) && exposed(w, x, y)) {
+            // Each hit requires air directly above it. No liquid moves
+            // during rasterization, so at most half the cells can hit.
+            assert(r->hits <= CELLS - 2);
+            work_add(&r->impact[pos / 64], pos % 64);
+            w->component[r->hits++] = pos;
+            w->component[r->hits++] = code;
+        }
+    } else {
+        if (w->mat->cells[cell].hot)
+            ignite(w, p, local);
+        sim_write(w, x, y, AIR);
+        ++w->transfers.removed;
+    }
+}
+
+// Intermediate poses only touch liquids, gases and sources (always reactive).
+// Skip empty stretches of the swept rectangle before inverse mapping any pixels.
+static void sweep_mask(World *w, int index, PixelTransform t, PixelBounds bounds) {
+    Rigid *r = w->rigid;
+    Piece *p = r->pieces[index];
+    int left = b2MaxInt(bounds.left, 0), right = b2MinInt(bounds.right, ROOM_W - 1);
+    for (int y = b2MaxInt(bounds.top, 0); y <= bounds.bottom && y < ROOM_H; ++y) {
+        int row = y % TILE;
+        for (int start = left; start <= right; start += TILE - start % TILE) {
+            int tile = sim_tile(start, y);
+            WorkSet jobs = w->rows.liquid[tile][row] | w->rows.gas[tile][row] |
+                           (w->rows.reactive[tile][row] & ~w->rows.solid[tile][row]);
+            jobs &= UINT64_MAX << (start % TILE);
+            int base = start - start % TILE;
+            while (jobs) {
+                int x = base + work_pop(&jobs);
+                if (x > right)
+                    break;
+                int local = local_pixel(t, p->width, p->height, x, y);
+                if (local < 0 || !p->mask[local] || r->map[y * ROOM_W + x])
+                    continue;
+                uint8_t cell = w->cells[tile][sim_index(x, y)];
+                MaterialKind kind = w->mat->cells[cell].kind;
+                if (kind == LIQUID || kind == GAS || kind == SOURCE) {
+                    sweep_contact(w, p, 1 + index * PIXELS + local, local, cell, x, y);
+                    p = r->pieces[index];
+                }
+            }
+        }
+    }
+}
+
 // Quantize once, then inverse-map world cell centers to half-open local
 // pixels. Never rotate a raster from the preceding tick.
 static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass pass) {
-    bool final = pass != SWEEP;
     Rigid *r = w->rigid;
     Piece *p = r->pieces[index];
-    bool sweep = !p->background && (pass == SWEEP || pass == FINAL_POSE);
+    bool sweep = !p->background && pass == FINAL_POSE;
     bool blocking = !collisionless(p);
     PixelTransform t = pixel_transform(pose);
     PixelBounds bounds = pixel_bounds(p, t);
     int label[PIXELS];
-    bool seal = final && t.c && t.s && may_have_pockets(p) &&
-                label_cavities(p->mask, p->width, p->height, label);
+    bool seal =
+        t.c && t.s && may_have_pockets(p) && label_cavities(p->mask, p->width, p->height, label);
     int left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom;
     for (int y = top < 0 ? 0 : top; y <= bottom && y < ROOM_H; ++y)
         for (int x = left < 0 ? 0 : left; x <= right && x < ROOM_W; ++x) {
-            uint8_t cell = w->cells[sim_tile(x, y)][sim_index(x, y)];
-            // Intermediate poses only interact with matter along the sweep.
-            if (!final && !cell)
-                continue;
             int local = local_pixel(t, p->width, p->height, x, y);
             if (local < 0)
                 continue;
@@ -2224,6 +2280,7 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
                     continue;
             }
             int pos = y * ROOM_W + x;
+            uint8_t cell = w->cells[sim_tile(x, y)][sim_index(x, y)];
             // After the solve, heat_grid can turn overlapping wood into fire.
             // Restore its original priority until the next terrain refit.
             if (material_solid(w->mat, cell) ||
@@ -2231,38 +2288,17 @@ static void raster(World *w, int index, b2WorldTransform pose, enum RasterPass p
                 (blocking && (material_powder(w->mat, cell) || pass == RESTORE) &&
                  terrain_at(r, x, y))) {
                 // Overlap between layers or two background props is intentional.
-                r->stats.overlaps += final && !(p->background && r->map[pos]);
+                r->stats.overlaps += !(p->background && r->map[pos]);
                 continue;
             }
             int code = 1 + index * PIXELS + local;
             if (sweep && cell && !material_powder(w->mat, cell)) {
-                if (material_liquid(w->mat, cell)) {
-                    // Capture the striking pixel before displacement moves
-                    // the entire connected patch, including submerged hits.
-                    if (w->mat->cells[cell].stain) {
-                        stain_piece(w, code - 1, cell);
-                        p = r->pieces[index]; // First paint can relocate the piece.
-                    }
-                    if (!((r->impact[pos / 64] >> (pos % 64)) & 1) && exposed(w, x, y)) {
-                        // Each hit requires air directly above it. No liquid moves
-                        // during rasterization, so at most half the cells can hit.
-                        assert(r->hits <= CELLS - 2);
-                        work_add(&r->impact[pos / 64], pos % 64);
-                        w->component[r->hits++] = pos;
-                        w->component[r->hits++] = code;
-                    }
-                } else {
-                    if (w->mat->cells[cell].hot)
-                        ignite(w, p, local);
-                    sim_write(w, x, y, AIR);
-                    ++w->transfers.removed;
-                }
+                sweep_contact(w, p, code, local, cell, x, y);
+                p = r->pieces[index]; // First paint can relocate the piece.
             }
-            if (final) {
-                r->map[pos] = code;
-                sim_mark(&w->prop_tiles, sim_tile(x, y));
-                r->touched[r->used++] = pos;
-            }
+            r->map[pos] = code;
+            sim_mark(&w->prop_tiles, sim_tile(x, y));
+            r->touched[r->used++] = pos;
         }
 }
 
@@ -2277,7 +2313,9 @@ static void sweep_piece(World *w, int i, b2WorldTransform b) {
     for (int k = 1; k < steps; ++k) {
         float t = (float)k / steps;
         b2WorldTransform pose = {b2LerpPos(a.p, b.p, t), b2NLerp(a.q, b.q, t)};
-        raster(w, i, pose, SWEEP);
+        PixelTransform transform = pixel_transform(pose);
+        sweep_mask(w, i, transform, pixel_bounds(p, transform));
+        p = w->rigid->pieces[i];
     }
 }
 

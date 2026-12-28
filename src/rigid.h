@@ -225,7 +225,8 @@ bool rigid_heat(World *w, int x, int y, uint8_t amount);
 // Cut around a signed world coordinate relative to this grid. Radius is nonnegative.
 void rigid_cut(World *w, int64_t x, int64_t y, int radius);
 // Retire an unloaded tile collider before writing new cells. Requires an open solver.
-void rigid_load_tile(World *w, int t);
+// Returns true if the tile is free of anchors and can be filled in bulk.
+bool rigid_load_tile(World *w, int t);
 // Notify anchors and collider seams before sim_write replaces powder or solid terrain.
 void rigid_update_cell(World *w, int x, int y, uint8_t cell);
 // Include swept prop bounds and suspend bodies outside the resulting tiles.

@@ -563,9 +563,46 @@ static void slow(Session *s, Session *peer) {
     free(link);
 }
 
+// A pristine tile uses batched interior writes. Check the resulting indexes
+// and wakeups against individual writes, including a stain across the seam.
+static void install(World *w, World *reference) {
+    World *worlds[] = {w, reference};
+    for (int i = 0; i < 2; ++i) {
+        World *v = worlds[i];
+        memset(v->cells, 0, CELLS);
+        memset(v->players, 0, sizeof v->players);
+        assert(demo_restore(v, ROOM_SEED, 0) && rigid_open(v));
+        sim_write(v, TILE - 1, TILE, BLOOD);
+        memset(v->stain_rows, 0, sizeof v->stain_rows);
+    }
+    MapChunk chunk = {0};
+    uint8_t cells[] = {ROCK,  FIRE,  BLOOD, OIL,
+                       WATER, GRAIN, AIR,   game_material_find(demo.lua, w->mat, "molten_steel")};
+    int t = COLS + 1;
+    assert(rigid_load_tile(reference, t));
+    for (int k = 0; k < TILE * TILE; ++k) {
+        uint8_t c = k < TILE * 2 ? ROCK : cells[k % sizeof cells];
+        chunk.cells[k] = c;
+        sim_write(reference, TILE + k % TILE, TILE + k / TILE, c);
+        reference->transfers.added += c != AIR;
+    }
+    sim_install_tile(w, t, &chunk);
+    assert(w->transfers.added == reference->transfers.added);
+    assert(!memcmp(w->cells, reference->cells, CELLS));
+    assert(!memcmp(w->ages, reference->ages, CELLS));
+    assert(!memcmp(w->stain_rows, reference->stain_rows, sizeof w->stain_rows));
+    assert(!memcmp(w->next, reference->next, sizeof w->next));
+    assert(!memcmp(&w->rows, &reference->rows, sizeof w->rows));
+    assert(!memcmp(w->tiles, reference->tiles, sizeof w->tiles));
+    assert(!memcmp(&w->work, &reference->work, sizeof w->work));
+    sim_close(w);
+    sim_close(reference);
+}
+
 int main(void) {
     Session *s = malloc(sizeof *s), *peer = malloc(sizeof *peer);
     assert(s && peer);
+    install(&s->world, &peer->world);
     boiler(&s->world);
     propane_boiler(&s->world);
     coal_hopper(&s->world);

@@ -344,6 +344,28 @@ static void split_boat(Session *s) {
     step(s, 0, (Input){1040, y, CUT, 3, 1, 0});
     w->players[0].x -= 6 * TILE * SUBCELL;
     step(s, 0, idle);
+    // After regrouping, a reused view must match a fresh composite, including
+    // the cells and prop masks behind unloaded tiles.
+    World *east = frontier_world(s, 1);
+    assert(east != w);
+    const Snapshot *view = frontier_view(s, 1);
+    Snapshot *fresh = calloc(1, sizeof *fresh);
+    assert(fresh);
+    memcpy(fresh->cells, east->cells, CELLS);
+    rigid_draw(east, fresh->cells, &fresh->overlay);
+    for (int t = 0; t < TILES; ++t) {
+        // The published view borrows the active edge from the other grid.
+        if (sim_marked(&east->excluded, t) && sim_marked(&view->active_tiles, t))
+            continue;
+        assert(!memcmp(view->cells[t], fresh->cells[t], TILE * TILE));
+        const RigidOverlay *a = &view->overlay, *b = &fresh->overlay;
+        assert(!memcmp(art_read(&a->texel, t), art_read(&b->texel, t), sizeof(ArtTile)));
+        for (int i = t * TILE; i < (t + 1) * TILE; ++i) {
+            assert(a->foreground[i] == b->foreground[i] && a->background[i] == b->background[i]);
+            assert(a->pickable[i] == b->pickable[i] && a->airborne[i] == b->airborne[i]);
+        }
+    }
+    free(fresh);
     w->players[0].x += 6 * TILE * SUBCELL;
     step(s, 0, idle);
     assert(!rigid_at(w, 1040 - w->origin.x, y - w->origin.y));

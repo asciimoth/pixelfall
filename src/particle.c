@@ -154,6 +154,10 @@ static int covered(World *w, int x, int y, uint8_t material) {
 
 enum Search { POOL, CAVITY, RETRY };
 
+// Search one tile's worth of nearby sites first so submerged shelves
+// can refill the space behind them before lifting the free surface.
+enum { LOCAL_SEARCH = TILE * TILE };
+
 static int search_position(const World *w, int count, int i) {
     return i < count ? w->component[i] : w->component[CELLS - 1 - (i - count)];
 }
@@ -247,9 +251,19 @@ static inline void expand_open(World *w, int pos, uint8_t mark, int *count) {
     }
 }
 
-// Drain runs of previously explored liquid without touching the grid or
-// the layer counters. Stop before the first unknown or exchange.
-static int expand_pool(World *w, int *head, int count, int other) {
+// Both search paths enqueue up, left, right, down. Follow the first new
+// neighbor immediately, keeping every alternative queued for dead ends.
+// Never reorder the covered prefix or the separate surface layer.
+static void prioritize(int *queue, int head, int first, int count) {
+    if (first == count)
+        return;
+    int tmp = queue[head];
+    queue[head] = queue[first];
+    queue[first] = tmp;
+}
+
+// Drain previously explored liquid up to the first unknown or exchange.
+static int expand_pool(World *w, int *head, int count, int other, int climb) {
     int i = *head;
     while (i < count) {
         int pos = w->component[i];
@@ -259,11 +273,14 @@ static int expand_pool(World *w, int *head, int count, int other) {
         uint8_t right = w->visited[pos + 1], down = w->visited[pos + ROOM_W];
         if (!up || !left || !right || !down || ((up | left | right | down) & other))
             break;
+        int first = count;
         expand_open(w, pos - ROOM_W, up, &count);
         expand_open(w, pos - 1, left, &count);
         expand_open(w, pos + 1, right, &count);
         expand_open(w, pos + ROOM_W, down, &count);
         ++i;
+        if (i >= climb)
+            prioritize(w->component, i, first, count);
     }
     *head = i;
     return count;
@@ -299,14 +316,16 @@ static int spread(World *w, int n, int units, CellUnit first, enum Search search
                                : 0;
     int rows[ROOM_H] = {0};
     bool mixed = false;
+    int climb = n + LOCAL_SEARCH;
     while (units) {
         // Grains also collide with background props and players. Only liquid
         // can reuse the cached neighbors of an unobstructed pool cell.
         if (!powder)
-            count = expand_pool(w, &head, count, other);
+            count = expand_pool(w, &head, count, other, climb);
         if (head == count && layer == surface)
             break;
         int pos = head < count ? w->component[head++] : w->component[CELLS - 1 - layer++];
+        int first_new = count;
         bool outside = !powder && (w->visited[pos] & OPEN_LIQUID);
         bool covered_now =
             !outside && w->rigid && rigid_at_for(w, pos % ROOM_W, pos / ROOM_W, material);
@@ -376,6 +395,8 @@ static int spread(World *w, int n, int units, CellUnit first, enum Search search
             }
             sim_visit(w, q, mark);
         }
+        if (!powder && head >= climb)
+            prioritize(w->component, head, first_new, count);
     }
     // Later landings only consume air. Cache sealed cavities for this pass.
     if (search == RETRY && units)
