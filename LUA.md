@@ -669,6 +669,8 @@ locations.
 - `world.cut(x, y, radius)` applies the terrain's `hit` product (default air)
   and cuts props on both layers, respecting cut resistance. Use an integer
   radius from 0 to 2,147,483,647. It requires no player or placement binding.
+- [`world.cut_into_prop(x, y, width, height [, options])`](#cutting-terrain-into-props)
+  detaches selected terrain as free foreground props.
 - `world.spawn(prop, x, y [, image])` queues a placement. An optional image
   handle or shared texture name replaces the skin. It returns a decimal instance
   string even if placement is blocked.
@@ -682,6 +684,64 @@ locations.
 
 [Salvage](demos/salvage/init.lua) applies force by current `ref` and removes
 crates by instance ID.
+
+#### Cutting terrain into props
+
+Call `world.cut_into_prop(x, y, width, height [, options])` during live host
+gameplay. It queues one command and returns no values. The rectangle starts at
+the top left. Both dimensions must be positive integers. All coordinates and the
+cell count must fit signed 32-bit integers.
+
+Only loaded cells in the last completed tick's active tiles participate. Each
+live simulation grid handles its own intersection. The command skips existing
+prop coverage and leaves players clear of new bodies. It never requests chunks
+or applies terrain hit products.
+
+The cut clears one cell from the inside of the rim to give the pieces room to
+move. A 13 × 13 square of solid terrain yields an 11 × 11 prop. The rim follows
+mask holes, clipped edges and solids left in place, including diagonal contacts.
+A selection only one or two cells wide clears the selected solids without
+producing a prop. Air and loose matter inside the selection do not create extra
+rims.
+
+Each remaining four-connected region of one source solid becomes a loose prop.
+Larger regions split automatically to fit 255 cells per axis and 2,048 cells per
+bounding box. Pieces carry their wall art, paint and material patterns. Use
+[`world.props()`](#prop-queries) on later ticks to find the pieces. They have no
+script instance. The normal once-per-second cleanup removes enabled pieces of
+three pixels or fewer. Highly fragmented masks can create many bodies even with
+cracks disabled.
+
+The optional plain table accepts these fields.
+
+- `mask` is a string of exactly `width * height` bytes in row-major order. Zero
+  skips a cell and any other byte selects it. Omit to select the rectangle.
+- `filter` is a material name or a `"#tag"` selector. It restricts all effects,
+  including deletion, to matching original materials. Omit for all materials.
+- `shards` is an integer from 2 to 16. Each bounded region splits along
+  procedural cracks into this many pieces, up to its pixel count. The seed, tick
+  and region position determine the cracks. Narrow gaps remove some seam pixels
+  while preserving connectivity. Omit to keep regions intact.
+- `fallback` names a supported solid shell for solids marked `no_cut_prop`.
+  These keep their original appearance. By default unsupported solids and all
+  non-solids stay in place.
+- `delete="solids"` clears unsupported solids. `delete="others"` clears
+  non-solids, including powders, liquids and gases. `delete="all"` does both.
+  Only `"others"` can accompany `fallback`.
+
+Invalid arguments, unknown options, unknown names and selectors matching no
+materials raise errors. Storage failure during execution stops the tick.
+
+```lua
+-- Cut a cross from rock, then break a tagged section into four pieces.
+local arm = string.rep(string.char(0,1,1,1,1,1,0), 2)
+world.cut_into_prop(80, 120, 7, 7, {
+    mask = arm .. string.rep(string.char(1), 21) .. arm, filter = "rock",
+})
+world.cut_into_prop(100, 120, 32, 24, {filter = "#frozen", shards = 4})
+```
+
+See the [default cutters](demos/default/cut.lua) for circular masks.
 
 ## Damage events
 
@@ -869,6 +929,9 @@ require a catalog `flame`.
   neighbors. `quench=true` extinguishes adjacent flames and sources, converting
   the quenching cell to the catalog's `vapor`. Player effects use contacts
   below.
+- On solids, `no_cut_prop=true` disables automatic use as a shell when
+  [cutting terrain into props](#cutting-terrain-into-props). It defaults to
+  false and leaves explicit `asset.prop` definitions available.
 - On solids, `hardness` (integer 1–255, default 1) sets the minimum
   [damage amount](#damage-events) for `"carve"` on props. Set `deform=true`
   (boolean, default false) to dent the shell without losing pixels. A point hit

@@ -53,6 +53,27 @@ static inline bool rigid_footprint(PropShape shape, const Texture *mask, int x, 
            (mask && texture_sample(mask, x, y, shape.bounds.width, shape.bounds.height));
 }
 
+// World-cell rectangle with an optional borrowed row-major byte mask (nonzero selects).
+// Dimensions are positive and their product and last coordinates must fit int32.
+// Filter by original material before any replacement or deletion. Zero initialization
+// selects every material, leaves unsupported cells alone and makes intact pieces.
+typedef struct {
+    PropRect area;
+    const uint8_t *mask;
+    size_t mask_size;
+    MaterialSet filter;
+    bool filtered, delete_solids, delete_others;
+    uint8_t fallback; // AIR or a supported shell, used only for unsupported solids.
+    uint8_t shards;   // 0 or 2..CRACK_LIMIT per bounded connected region.
+} PropCut;
+
+// Transfer active, loaded terrain to free foreground bodies during host edits.
+// The outer pixel layer is removed before partitioning, even for thin selections
+// with no interior. Mask edges and uncut solid obstacles also leave clearance.
+// Call once per live grid. False on invalid input or storage failure. On storage
+// failure earlier components may be committed, so stop before publishing the tick.
+bool rigid_cut_into_prop(World *w, const PropCut *cut);
+
 // Placement checks use the same grid rules in the viewer and the solver.
 // The caller checks overlap with other props separately.
 static inline bool rigid_can_place(const Materials *m, PropShape shape, uint8_t cell) {

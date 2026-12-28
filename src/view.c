@@ -972,7 +972,10 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell)
     const Material *a = &v->mat->cells[c];
     if (c == BARRIER)
         return (x + y) % 16 < 4 ? 0x293854 : 0x1d2941;
-    uint8_t ink = a->kind == SOLID ? picture_ink(v, s, cell.texel) : 0;
+    bool cut = a->kind == SOLID && texture_cut(cell.texel);
+    if (cut)
+        a = &v->mat->cells[(uint8_t)cell.texel];
+    uint8_t ink = a->kind == SOLID && !cut ? picture_ink(v, s, cell.texel) : 0;
     uint32_t rgb = a->color;
     if (ink)
         rgb = texture_color(surface && ink >= GRAIN_EDGE && ink <= GRAIN_GOLD ? GRAIN_LIGHT : ink);
@@ -980,12 +983,15 @@ static uint32_t shade(const View *v, const Picture *s, int x, int y, Pixel cell)
         rgb = fire_color(s, rgb, n);
     else if (surface)
         rgb = a->surface == UINT32_MAX ? blend(rgb, 0xe2fcff, 1, 3) : a->surface;
-    else if (a->pattern == PATTERN_BRICK &&
-             ((wx + 8LL * pattern_group(wy, 7)) % 17 == 0 || wy % 7 == 0))
-        rgb = blend(rgb, 0x10162c, 2, 5);
-    else if (a->pattern == PATTERN_PLANK && pattern_index(wx, 14) < 2)
-        rgb = blend(rgb, 0x46283c, 1, 2);
-    else if (a->kind == LIQUID && (n + s->frame.tick / 4) % 99 == 0)
+    else if (a->kind == SOLID) {
+        uint8_t shade =
+            cut ? 1 + (cell.texel - CUT_INK) / 256 : texture_pattern(a->pattern, wx, wy, n);
+        if (shade == PATTERN_LINE)
+            rgb = a->pattern == PATTERN_BRICK ? blend(rgb, 0x10162c, 2, 5)
+                                              : blend(rgb, 0x46283c, 1, 2);
+        else
+            rgb = blend(rgb, (shade - 1) % 2 ? 0xffffff : 0x10162c, shade - 1, 24);
+    } else if (a->kind == LIQUID && (n + s->frame.tick / 4) % 99 == 0)
         rgb = blend(rgb, 0xffffff, 1, 4);
     else if (a->kind != LIQUID)
         rgb = blend(rgb, n % 2 ? 0xffffff : 0x10162c, n % 4, 24);

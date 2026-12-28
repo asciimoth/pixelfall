@@ -141,7 +141,7 @@ host_dy=$room_dy
 # Give the joining viewer only the local Lua modules. The sky, player robe
 # and all other images must come from the host.
 mkdir -p build/window-client
-cp "$demo"/{init,damage,hud,controls,palette,cursors,tools,materials}.lua build/window-client/
+cp "$demo"/{init,damage,hud,controls,palette,cursors,tools,materials,cut}.lua build/window-client/
 "$1" build/window-client >build/join.log 2>&1 &
 peer=$!
 joined=$(demo_window "$peer" client)
@@ -364,7 +364,7 @@ xdotool windowsize --sync "$joined" 384 688
 wait_for_frame "$peer" "$joined" build/portrait.png '
     p{190,335}.r > 0.95 && p{190,335}.b > 0.7 && p{5,665}.r > 0.95'
 # Select Liquid Propane from Sand. Leave a full column before the damage counter.
-xdotool key --repeat 13 shift+Tab
+xdotool key --repeat 20 shift+Tab
 wait_for_frame "$peer" "$joined" build/portrait-material.png '
     p{184,6}.r > 0.7 && p{296,6}.r < 0.1 && p{304,6}.r > 0.5 && p{5,665}.b > 0.95'
 xdotool key 1
@@ -496,7 +496,7 @@ fi
 # then cut it while hovering. The map should still follow the player.
 log=build/scroll.log
 mkdir -p build/scroll
-cp "$demo"/{damage,hud,controls,palette,cursors,tools,materials}.lua build/scroll/
+cp "$demo"/{damage,hud,controls,palette,cursors,tools,materials,cut}.lua build/scroll/
 cat >build/scroll/init.lua <<'LUA'
 game.name = "Westward"
 require("materials")

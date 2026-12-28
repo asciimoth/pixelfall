@@ -138,6 +138,36 @@ static void solver_requirement(Session *host, Session *peer) {
     session_close(host);
 }
 
+static void cut_art(Session *host, Session *peer) {
+    demo_session(host, ROOM_SEED);
+    demo_session(peer, ROOM_SEED);
+    assert(session_input(host, 0, (Input){.radius = 1}) && session_seal(host));
+    World *w = &host->world;
+    for (int y = 420; y < 437; ++y)
+        for (int x = 230; x < 253; ++x) {
+            sim_write(w, x, y, ROCK);
+            if (x % 2)
+                art_edit(&w->wall, sim_tile(x, y))[sim_index(x, y)] = 'C';
+        }
+    sim_begin_edits(w);
+    assert(rigid_cut_into_prop(w, &(PropCut){.area = {230, 420, 23, 17}, .shards = 4}));
+    assert(!sim_unit(w, 231, 422).material && session_seal(host));
+    const Snapshot *view = session_view(host, UINT64_MAX);
+    int paint = 0, samples = 0;
+    for (int y = 420; y < 437; ++y)
+        for (int x = 230; x < 253; ++x) {
+            Texel ink = session_texel(view, x, y);
+            paint += ink == 'C';
+            samples += texture_cut(ink);
+        }
+    assert(paint && samples);
+    join_room(host, peer);
+    for (int i = 0; i < 8; ++i)
+        advance(host, peer);
+    session_close(host);
+    session_close(peer);
+}
+
 // Alternating rows force both planes to use every bit of every tile mask.
 static void dense_paint(Session *host, Session *peer) {
     assert(session_init_headless(host, ROOM_SEED));
@@ -382,7 +412,7 @@ static void body_mapping(const World *source) {
 
     // After fracture there are two body records and no airborne particles.
     // A duplicated reference must not give two pieces the same solver body.
-    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 61 };
+    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 62 };
     assert(size > FIRST_PIECE + 2 * HEADER);
     assert(frame_get(data, 4) == 2 && !frame_get(data + 8, 4));
     a = data + FIRST_PIECE;
@@ -800,6 +830,7 @@ int main(void) {
     pending_props(&host->world);
     join_boundaries(host, peer);
     solver_requirement(host, peer);
+    cut_art(host, peer);
     dense_paint(host, peer);
     rooted_fir(host, peer);
     shared_barrels(host, peer);

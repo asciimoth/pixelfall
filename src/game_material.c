@@ -86,7 +86,7 @@ uint64_t game_material_tags(lua_State *L, int t) {
     return tags(L, game_materials(L), t, "tags");
 }
 
-static MaterialSet selector(lua_State *L, const Materials *m, int t, const char *key) {
+MaterialSet game_material_selector(lua_State *L, const Materials *m, int t, const char *key) {
     lua_getfield(L, t, key);
     const char *s = game_helpers_string(L, -1);
     if (!s || !*s || strlen(s + (*s == '#')) >= NAME_BYTES)
@@ -116,7 +116,8 @@ static void reactions(lua_State *L, Materials *m) {
         lua_rawgeti(L, -1, i);
         int t = lua_gettop(L);
         game_validate_fields(L, t, fields);
-        MaterialSet sources = selector(L, m, t, "source"), targets = selector(L, m, t, "target");
+        MaterialSet sources = game_material_selector(L, m, t, "source"),
+                    targets = game_material_selector(L, m, t, "target");
         Reaction r = {.self = reference(L, m, t, "self", BARRIER),
                       .other = reference(L, m, t, "other", BARRIER),
                       .odds = integer(L, t, "one_in", 1, 1, 255)};
@@ -154,7 +155,7 @@ static void contacts(lua_State *L, Materials *m) {
         int t = lua_gettop(L);
         game_validate_fields(L, t, fields);
         Contact *c = &m->contacts[i];
-        MaterialSet sources = selector(L, m, t, "source");
+        MaterialSet sources = game_material_selector(L, m, t, "source");
         lua_getfield(L, t, "player");
         lua_getfield(L, t, "prop");
         c->player = !lua_isnil(L, -2);
@@ -221,6 +222,7 @@ static void declare(lua_State *L, Materials *m, int i, int t) {
                                          "conduct",
                                          "heat_cost",
                                          "map_color",
+                                         "no_cut_prop",
                                          "hardness",
                                          "deform",
                                          "crack",
@@ -259,6 +261,9 @@ static void declare(lua_State *L, Materials *m, int i, int t) {
                     .floating = flag(L, t, "float"),
                     .stain = ink(L, t, "stain", 0),
                     .stain_odds = integer(L, t, "stain_one_in", 1, 1, 255)};
+    m->props[i].no_cut_prop = flag(L, t, "no_cut_prop");
+    if (m->props[i].no_cut_prop && kind != SOLID)
+        luaL_error(L, "no_cut_prop requires a solid");
     m->props[i].hardness = integer(L, t, "hardness", kind == SOLID, 1, 255);
     m->props[i].deform = flag(L, t, "deform");
     m->props[i].crack = integer(L, t, "crack", 0, 2, CRACK_LIMIT);
@@ -361,7 +366,8 @@ static uint64_t fingerprint(const Materials *m) {
         const Material *a = &m->cells[i];
         h = hash_name(sim_mix(h, m->tags[i]), m->names[i]);
         h = sim_mix(h, m->contact_rules[i]);
-        h = sim_mix(h, m->props[i].hardness | m->props[i].deform << 8 | m->props[i].crack << 9);
+        h = sim_mix(h, m->props[i].hardness | m->props[i].deform << 8 | m->props[i].crack << 9 |
+                           m->props[i].no_cut_prop << 14);
         if (m->props[i].shard_material)
             h = sim_mix(h, m->props[i].shard_material | m->props[i].shard_min_pixels << 8);
         const uint32_t fields[] = {a->kind,    a->lifetime,  a->density,

@@ -480,6 +480,25 @@ static void demo_controls(void) {
     assert(game_local_event(&local, &e, &quit));
     assert(game_local_sample(&local, 3, 0, false, true, &held));
     assert(held.op == IDLE && held.controls == HIDE_CURSOR && !quit);
+
+    // Cut presses carry size and shape once. A held button cannot repeat the cut.
+    e.kind = "key_down";
+    e.key = "C";
+    e.x = 500;
+    e.y = 200;
+    assert(game_local_event(&local, &e, &quit));
+    for (int square = 0; square <= 1; ++square) {
+        last = (Input){0};
+        e.kind = "button_down";
+        e.button = 1;
+        e.shift = square;
+        assert(game_local_event(&local, &e, &quit));
+        assert(last.op == CUSTOM && last.radius == 16 + 16 * square + DEFAULT_RADIUS + 1);
+        assert(last.x == 60 && last.y == -60);
+        assert(game_local_sample(&local, 4 + square, 0, false, true, &held) && held.op == IDLE);
+        e.kind = "button_up";
+        assert(game_local_event(&local, &e, &quit));
+    }
     game_close(&game);
 }
 

@@ -556,7 +556,7 @@ static bool valid_art(const StreamTile *prior, const uint8_t *data, WorkSet rows
             if (!id) {
                 Texel ink = (uint16_t)base ^ art_half(data + x, plane);
                 if (ink > ARROW_LAST_INK && (ink < BARE_INK || ink >= BARE_INK + PROP_STEP) &&
-                    !texture_is_paint(ink & ~OVERLAY_INK))
+                    !texture_cut(ink) && !texture_is_paint(ink & ~OVERLAY_INK))
                     return false;
             } else if (texture_dynamic(id)) {
                 unsigned offset = (uint16_t)base ^ art_half(data + x, plane);

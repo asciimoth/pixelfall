@@ -20,7 +20,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef enum { SPAWN, REMOVE, MATERIAL, CARVE, FORCE, LOAD_CHUNK, DAMAGE } CommandKind;
+typedef enum {
+    SPAWN,
+    REMOVE,
+    MATERIAL,
+    CARVE,
+    CUT_INTO_PROP,
+    FORCE,
+    LOAD_CHUNK,
+    DAMAGE
+} CommandKind;
 typedef struct {
     CommandKind kind;
     uint64_t instance;
@@ -29,6 +38,8 @@ typedef struct {
     unsigned grid, piece;
     float fx, fy;
     PropDef def;
+    PropCut cut;
+    int mask_ref; // Keep the immutable Lua string alive until command cleanup.
     DamageEvent damage;
     bool positioned;
     char *name; // Owned until the manual damage command is discarded.
@@ -208,8 +219,10 @@ static int destroy(lua_State *L) {
     return 0;
 }
 
-static void clear(GamePlay *a) {
+static void clear(GamePlay *a, lua_State *L) {
     for (unsigned i = 0; i < a->count; ++i) {
+        if (L && a->commands[i].cut.mask)
+            luaL_unref(L, LUA_REGISTRYINDEX, a->commands[i].mask_ref);
         free(a->commands[i].name);
         texture_release(a->commands[i].def.mask);
         texture_release(a->commands[i].def.image);
@@ -479,6 +492,54 @@ static int cut(lua_State *L) {
     cmd.x = game_play_integer(L, 1, INT32_MIN, INT32_MAX);
     cmd.y = game_play_integer(L, 2, INT32_MIN, INT32_MAX);
     cmd.radius = game_play_integer(L, 3, 0, INT32_MAX);
+    a->commands[a->count++] = cmd;
+    return 0;
+}
+
+static int cut_into_prop(lua_State *L) {
+    static const char *const fields[] = {"mask", "filter", "fallback", "delete", "shards", NULL};
+    GamePlay *a = queue(L);
+    GameGridBounds b = game_helpers_grid_bounds(L, 1);
+    Command cmd = {.kind = CUT_INTO_PROP, .cut.area = {b.x, b.y, b.width, b.height}};
+    if (!lua_isnoneornil(L, 5)) {
+        game_validate_fields(L, 5, fields);
+        const Materials *m = game_materials(L);
+        lua_getfield(L, 5, "filter");
+        cmd.cut.filtered = !lua_isnil(L, -1);
+        if (cmd.cut.filtered)
+            cmd.cut.filter = game_material_selector(L, m, 5, "filter");
+        lua_pop(L, 1);
+        lua_getfield(L, 5, "fallback");
+        if (!lua_isnil(L, -1)) {
+            cmd.cut.fallback = game_material_id(L, -1);
+            if (!material_cut_shell(m, cmd.cut.fallback))
+                return luaL_error(L, "fallback must be a supported solid");
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, 5, "delete");
+        if (!lua_isnil(L, -1)) {
+            const char *mode = game_helpers_string(L, -1);
+            if (!mode || (strcmp(mode, "solids") && strcmp(mode, "others") && strcmp(mode, "all")))
+                return luaL_error(L, "expected delete='solids', 'others' or 'all'");
+            cmd.cut.delete_solids = strcmp(mode, "others") != 0;
+            cmd.cut.delete_others = strcmp(mode, "solids") != 0;
+            if (cmd.cut.delete_solids && cmd.cut.fallback)
+                return luaL_error(L, "cannot both replace and delete unsupported solids");
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, 5, "shards");
+        if (!lua_isnil(L, -1))
+            cmd.cut.shards = game_play_integer(L, -1, 2, CRACK_LIMIT);
+        lua_pop(L, 1);
+        lua_getfield(L, 5, "mask");
+        if (!lua_isnil(L, -1)) {
+            luaL_checktype(L, -1, LUA_TSTRING);
+            cmd.cut.mask = (const uint8_t *)lua_tolstring(L, -1, &cmd.cut.mask_size);
+            if (cmd.cut.mask_size != (size_t)b.width * b.height)
+                return luaL_error(L, "expected one mask byte per cell");
+            cmd.mask_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+        }
+    }
     a->commands[a->count++] = cmd;
     return 0;
 }
@@ -759,7 +820,7 @@ static bool invoke(Game *game, GameContext *context) {
         const char *error = lua_tostring(game->lua, -1);
         log_write(LOG_ERROR, "game script: %s", error ? error : "callback error");
         lua_pop(game->lua, 1);
-        clear(a);
+        clear(a, game->lua);
     }
     return ok;
 }
@@ -799,6 +860,9 @@ static bool apply_command(const Command *cmd, Session *s, World *const worlds[],
                 event.y = y;
             }
             if (!rigid_damage(w, event, cmd->positioned))
+                return false;
+        } else if (cmd->kind == CUT_INTO_PROP) {
+            if (!rigid_cut_into_prop(w, &cmd->cut))
                 return false;
         } else if (cmd->kind == MATERIAL || cmd->kind == CARVE) {
             // A disk can overlap more than one grid. Each writes only its owned cells.
@@ -933,7 +997,7 @@ static bool dispatch(void *context, Session *s, World *const worlds[], int count
     }
     for (unsigned i = 0; ok && i < a->count; ++i)
         ok = apply_command(&a->commands[i], s, worlds, count, cold);
-    clear(a);
+    clear(a, game->lua);
     if (!ok)
         session_clear_output(&a->state);
     return ok;
@@ -1043,9 +1107,15 @@ void game_play_register(lua_State *L, Game *game) {
 }
 
 void game_play_world(lua_State *L, Game *game) {
-    static const luaL_Reg functions[] = {
-        {"spawn", spawn},       {"destroy", destroy}, {"spawn_material", material}, {"cut", cut},
-        {"apply_force", force}, {"damage", damage},   {"particle", particle},       {NULL, NULL}};
+    static const luaL_Reg functions[] = {{"spawn", spawn},
+                                         {"destroy", destroy},
+                                         {"spawn_material", material},
+                                         {"cut", cut},
+                                         {"cut_into_prop", cut_into_prop},
+                                         {"apply_force", force},
+                                         {"damage", damage},
+                                         {"particle", particle},
+                                         {NULL, NULL}};
     lua_pushlightuserdata(L, game);
     luaL_setfuncs(L, functions, 1);
     game->play->rules = game_damage_register(L, game);
@@ -1055,7 +1125,7 @@ void game_play_world(lua_State *L, Game *game) {
 void game_play_close(Game *game) {
     if (!game->play)
         return;
-    clear(game->play);
+    clear(game->play, NULL);
     free(game->play->pending);
     free(game->play->state.bytes);
     free(game->play->state.pending_zones.items);

@@ -43,6 +43,11 @@ for _, m in ipairs(require("materials")) do
   local title = m.name:gsub("_", " "):upper()
   tools[#tools+1] = {name=title, material=m.name, color=m.color}
 end
+tools.first_cut = #tools + 1
+for i, tool in ipairs(require("cut")) do
+  tool.new_page = i == 1
+  tools[#tools+1] = tool
+end
 tools.grab = grab
 tools.erase = {name="ERASE", op="erase"}
 tools.drag = {name="GRAB", op="drag"}

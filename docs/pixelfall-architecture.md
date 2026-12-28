@@ -337,6 +337,19 @@ principal fragment inherits the script instance and timer. Other fragments
 receive new IDs and inherit motion at their centers of mass. A grip follows its
 local pixel until that pixel disappears.
 
+[Terrain cuts](../LUA.md#cutting-terrain-into-props) use the grid's flood
+scratch before the step. A row-major scan collects the selected source IDs.
+Before partitioning, the engine clears one layer of selected cells touching
+the outside of the cut, including diagonal neighbors. Open cells and newly
+trimmed cells share a marker so removal cannot propagate inward. This leaves
+clearance around curved edges without cutting gaps at automatic splits.
+Each flood visits up, left, right and down, leaving neighbors that would exceed
+the mask dimensions for later floods. Bounding each flood keeps long strips
+intact across tile boundaries. The optional fracture pass seeds a crack from
+the tick and the first cell, then trims one side of each safe seam. Each shard
+gets a tight crop. All children of a flood have storage before their terrain
+is cleared. A single raster pass publishes the whole batch to later commands.
+
 A crack splits the connected region containing the hit. The game seed, tick,
 piece ID and local hit index determine a jagged line through that pixel.
 Two adjacent pixels at the hit seed floods on opposite sides. A second pass
@@ -809,6 +822,12 @@ source offset. Walls and props share a composited art plane. Plain and loading
 tiles share read-only [pages](../src/art.h) until the first edit. Props retain
 their own masks, baked art or shared references, and paint overrides through
 fracture and storage. Rendering never depends on a recycled Lua handle.
+
+Terrain cuts resolve wall images at transfer time. A baked byte holds palette
+ink or a sampled shade from the original coordinates. For a shade the overlay
+packs the source material and shade into one inline texel. This keeps brick
+lines and grain attached through rotation and lets the viewer shade a fallback
+shell like the original material without changing its collision properties.
 
 **Shared images** have stable session IDs. A joining viewer starts with an empty
 catalog. The host prioritizes requested bindings and preview masks, then live

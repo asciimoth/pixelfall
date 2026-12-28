@@ -59,6 +59,7 @@ typedef struct Piece {
     uint64_t tags;
     uint8_t damage_group;
     uint8_t material;
+    uint8_t terrain; // Original material for baked, non-palette pattern samples.
     TextureId texture;
     bool painted, rooted, pass_through, tile, baked;
     uint64_t instance;    // Stable for the life of the principal fragment.
@@ -1392,7 +1393,8 @@ static TileSet composite(const World *w, Grid cells, RigidOverlay *overlay) {
             available = pickable(&r->state, p);
             offsets = p->texture ? source_offsets(w, p) : NULL;
             baked = !p->texture && p->baked ? p->mask + 2 * p->width * p->height : NULL;
-            skin = baked ? skin_add(&overlay->skins, baked, p->width * p->height) : 0;
+            skin =
+                baked && !p->terrain ? skin_add(&overlay->skins, baked, p->width * p->height) : 0;
             // Only horizontally cropped paint needs an index conversion.
             overrides = p->painted && p->right - p->left == p->width
                             ? p->mask + base_size(p) - p->top * p->width
@@ -1426,6 +1428,8 @@ static TileSet composite(const World *w, Grid cells, RigidOverlay *overlay) {
                 ink = texture_ref(skin, local);
             else
                 ink = baked ? baked[local] : 0;
+            if (p->terrain && ink && ink <= PATTERN_LINE)
+                ink = CUT_INK + (ink - 1) * 256 + p->terrain;
             // The cell plane still holds air or liquid behind this prop.
             // Preserve the bare shell through skin eviction and transparent art.
             if (p->background) {
@@ -2785,6 +2789,7 @@ static Piece *fragment(const Piece *parent, const int *locals, int count) {
                     .height = parent->height,
                     .background = parent->background,
                     .material = parent->material,
+                    .terrain = parent->terrain,
                     .resistant = parent->resistant,
                     .roller_diameter = parent->roller_diameter,
                     .damage_group = parent->damage_group,
@@ -2954,13 +2959,9 @@ static int branch(const Piece *p, int *label, int *queue, int part, int next, in
     return added;
 }
 
-static int crack(const World *w, const Piece *p, int *label, int *queue, int *sizes) {
-    int local = p->crack - 1;
-    if (!p->mask[local])
-        return 0;
-    uint64_t seed = seed_event(w->seeds.crack, w->tick, (uint64_t)p->id << 32 | (unsigned)local);
-    sizes[1] = flood(p, local, label, -1, queue);
-    int parts = b2MinInt(sizes[1], w->mat->props[p->material].crack);
+static int split_cracks(const Piece *p, int *label, int *queue, int *sizes, int target,
+                        uint64_t seed) {
+    int parts = b2MinInt(sizes[1], target);
     for (int next = 2; next <= parts; ++next) {
         int largest = 1;
         for (int i = 2; i < next; ++i)
@@ -2970,6 +2971,15 @@ static int crack(const World *w, const Piece *p, int *label, int *queue, int *si
         sizes[largest] -= sizes[next];
     }
     return parts;
+}
+
+static int crack(const World *w, const Piece *p, int *label, int *queue, int *sizes) {
+    int local = p->crack - 1;
+    if (!p->mask[local])
+        return 0;
+    uint64_t seed = seed_event(w->seeds.crack, w->tick, (uint64_t)p->id << 32 | (unsigned)local);
+    sizes[1] = flood(p, local, label, -1, queue);
+    return split_cracks(p, label, queue, sizes, w->mat->props[p->material].crack, seed);
 }
 
 enum { CRACK_DEBRIS = INT_MAX };
@@ -3009,6 +3019,286 @@ static bool seam_connected(const Piece *p, const int *label, int local) {
         }
     }
     return runs == 1;
+}
+
+// Grow a connected crop in row-major seed order. Bounds can only grow, so a
+// neighbor that no longer fits stays available to seed another piece.
+static int cut_region(int *selected, int width, int length, int start, int *cells, PropRect *box) {
+    int material = selected[start];
+    int left = start % width, right = left, top = start / width, bottom = top;
+    selected[start] = 0;
+    cells[0] = start;
+    int count = 1;
+    for (int i = 0; i < count; ++i) {
+        int near[4];
+        neighbors(cells[i], width, near);
+        for (int j = 0; j < 4; ++j) {
+            int q = near[j];
+            if (q < 0 || q >= length || selected[q] != material)
+                continue;
+            int x = q % width, y = q / width;
+            int a = b2MinInt(x, left), b = b2MaxInt(x, right);
+            int d = b2MaxInt(y, bottom);
+            if (!valid_dimensions(b - a + 1, d - top + 1))
+                continue;
+            left = a;
+            right = b;
+            bottom = d;
+            selected[q] = 0;
+            cells[count++] = q;
+        }
+    }
+    *box = (PropRect){left, top, right - left + 1, bottom - top + 1};
+    return count;
+}
+
+// Widen one side of a procedural seam without severing a thin bridge or
+// erasing a small shard. Removed pixels stay in the region's transfer list.
+static void cut_seams(const Piece *shape, int *label, int *sizes) {
+    int area = shape->width * shape->height;
+    for (int k = 0; k < area; ++k) {
+        int part = -label[k];
+        if (!part || sizes[part] <= SHARD_MIN_PIXELS)
+            continue;
+        int near[4];
+        neighbors(k, shape->width, near);
+        for (int j = 0; j < 4; ++j) {
+            int q = near[j];
+            if (q >= 0 && q < area && label[q] < -part && seam_connected(shape, label, k)) {
+                label[k] = 0;
+                --sizes[part];
+                break;
+            }
+        }
+    }
+}
+
+// The queue now links each shard's pixels by local index. Keep its tight
+// bounds so later solver steps and saves do not pay for the other shards.
+static Piece *cut_piece(const World *w, PropRect box, uint8_t source, uint8_t shell,
+                        const int *next, int first, Origin *origin) {
+    int left = box.width, top = box.height, right = 0, bottom = 0;
+    for (int k = first; k >= 0; k = next[k]) {
+        int x = k % box.width, y = k / box.width;
+        left = b2MinInt(left, x);
+        top = b2MinInt(top, y);
+        right = b2MaxInt(right, x);
+        bottom = b2MaxInt(bottom, y);
+    }
+    *origin = (Origin){box.x + left, box.y + top};
+    Piece header = {.width = right - left + 1,
+                    .height = bottom - top + 1,
+                    .material = shell,
+                    .terrain = source,
+                    .baked = true};
+    Piece *p = calloc(1, piece_bytes(&header));
+    if (!p)
+        return NULL;
+    *p = header;
+    int area = p->width * p->height;
+    uint64_t noise = seed_word(w->seeds.view, 3);
+    for (int i = first; i >= 0; i = next[i]) {
+        int x = box.x + i % box.width, y = box.y + i / box.width;
+        int k = (y - origin->y) * p->width + x - origin->x;
+        int t = sim_tile(x, y), index = sim_index(x, y);
+        include_pixel(p, k);
+        p->mask[k] = shell;
+        if (source == shell)
+            pixel_ages(p)[k] = w->ages[t][index];
+        Texel ref = art_read(&w->wall, t)[index];
+        uint8_t ink = texture_resolve(w->textures, ref);
+        if (!ink) {
+            int wx = x + w->origin.x, wy = y + w->origin.y;
+            ink = texture_pattern(w->mat->cells[source].pattern, wx, wy, seed_xy(noise, wx, wy));
+        }
+        p->mask[2 * area + k] = ink;
+    }
+    return p;
+}
+
+static bool detach_region(World *w, PropRect bounds, int start, uint8_t shell, int shards) {
+    int cells[PIXELS], label[PIXELS], queue[PIXELS];
+    int source = w->component[start];
+    PropRect box;
+    int count =
+        cut_region(w->component, bounds.width, bounds.width * bounds.height, start, cells, &box);
+    memset(label, 0, box.width * box.height * sizeof *label);
+    for (int i = 0; i < count; ++i) {
+        int x = cells[i] % bounds.width, y = cells[i] / bounds.width;
+        queue[i] = (y - box.y) * box.width + x - box.x;
+        label[queue[i]] = -1;
+    }
+    box.x += bounds.x;
+    box.y += bounds.y;
+    int parts = 1;
+    if (shards && count > 1) {
+        int sizes[CRACK_LIMIT + 1] = {[1] = count};
+        uint64_t key =
+            sim_cell_key(w, bounds.x + start % bounds.width, bounds.y + start / bounds.width);
+        uint64_t seed = seed_event(w->seeds.crack, w->tick, key);
+        Piece shape = {.width = box.width, .height = box.height, .crack = queue[seed % count] + 1};
+        parts = split_cracks(&shape, label, queue, sizes, shards, seed);
+        cut_seams(&shape, label, sizes);
+    }
+
+    if ((!w->rigid && !rigid_open(w)) || !reserve_pieces(w->rigid, parts))
+        return false;
+    int first[CRACK_LIMIT + 1];
+    for (int i = 1; i <= parts; ++i)
+        first[i] = -1;
+    for (int k = 0; k < box.width * box.height; ++k) {
+        int part = -label[k];
+        if (part) {
+            queue[k] = first[part];
+            first[part] = k;
+        }
+    }
+    Origin origins[CRACK_LIMIT];
+    Piece *pieces[CRACK_LIMIT];
+    int remaining = count;
+    for (int i = 0; i < parts; ++i) {
+        pieces[i] = cut_piece(w, box, source, shell, queue, first[i + 1], &origins[i]);
+        if (!pieces[i]) {
+            while (i)
+                free(pieces[--i]);
+            return false;
+        }
+        remaining -= pieces[i]->pixels;
+    }
+    // Only the seam leaves the world. The rest changes owner in place.
+    w->transfers.removed += remaining;
+    if (source != shell)
+        w->transfers.converted += count - remaining;
+    for (int i = 0; i < count; ++i)
+        sim_write(w, bounds.x + cells[i] % bounds.width, bounds.y + cells[i] / bounds.width, AIR);
+    for (int i = 0; i < parts; ++i) {
+        b2WorldTransform pose = {{(float)origins[i].x / SCALE, (float)origins[i].y / SCALE},
+                                 b2Rot_identity};
+        register_piece(w->rigid, pieces[i]);
+        create(w, pieces[i], pose, b2Vec2_zero, 0);
+    }
+    return true;
+}
+
+// Zero marks the outside of the cut. Keep open cells and trimmed pixels
+// nonzero until all eight-neighbor checks finish, so the rim never grows
+// in scan order. Only positive material IDs can start a flood.
+enum { CUT_OPEN = -1 };
+
+// Scan a tile row at a time. A large scripted cut can cover mostly sleeping
+// chunks or open space. Both can be classified without probing each cell.
+static bool select_cut(World *w, PropRect bounds, const PropCut *cut, const uint8_t action[256]) {
+    bool any = false;
+    int right = bounds.x + bounds.width;
+    for (int y = bounds.y; y < bounds.y + bounds.height; ++y) {
+        int64_t row = (int64_t)y + w->origin.y - cut->area.y;
+        int64_t offset = row * cut->area.width + w->origin.x - cut->area.x;
+        int *selected = w->component + (y - bounds.y) * bounds.width;
+        for (int left = bounds.x, end; left < right; left = end) {
+            int t = sim_tile(left, y);
+            end = b2MinInt(right, left + TILE - left % TILE);
+            int *cell = selected + (left - bounds.x);
+            if (w->activity.wait[t] || (w->activity.limited && !w->activity.remaining[t]) ||
+                sim_marked(&w->excluded, t) || sim_marked(&w->blocked, t)) {
+                memset(cell, 0, (end - left) * sizeof *cell);
+                continue;
+            }
+            bool props = sim_marked(&w->prop_tiles, t);
+            if (!props && !cut->mask && !w->rows.solid[t][y % TILE] &&
+                (!cut->delete_others || !w->tiles[t].occupied)) {
+                for (int x = left; x < end; ++x)
+                    *cell++ = CUT_OPEN;
+                continue;
+            }
+            for (int x = left; x < end; ++x, ++cell) {
+                *cell = 0;
+                if ((cut->mask && !cut->mask[offset + x]) || (props && rigid_at(w, x, y)))
+                    continue;
+                uint8_t c = w->cells[t][sim_index(x, y)];
+                if (!action[c]) {
+                    if (!material_solid(w->mat, c))
+                        *cell = CUT_OPEN;
+                } else if (action[c] == BARRIER) {
+                    sim_write(w, x, y, AIR);
+                    ++w->transfers.removed;
+                    *cell = CUT_OPEN;
+                } else if (!player_occupies(w->players, x, y)) {
+                    *cell = c;
+                    any = true;
+                }
+            }
+        }
+    }
+    return any;
+}
+
+static bool cut_interior(const int *cell, int stride) {
+    return cell[-stride - 1] && cell[-stride] && cell[-stride + 1] && cell[-1] && cell[1] &&
+           cell[stride - 1] && cell[stride] && cell[stride + 1];
+}
+
+static bool trim_cut(World *w, PropRect bounds) {
+    bool retained = false;
+    int *cell = w->component;
+    for (int y = 0; y < bounds.height; ++y)
+        for (int x = 0; x < bounds.width; ++x, ++cell) {
+            if (*cell <= 0)
+                continue;
+            if (x && y && x + 1 < bounds.width && y + 1 < bounds.height &&
+                cut_interior(cell, bounds.width)) {
+                retained = true;
+                continue;
+            }
+            *cell = CUT_OPEN;
+            sim_write(w, bounds.x + x, bounds.y + y, AIR);
+            ++w->transfers.removed;
+        }
+    return retained;
+}
+
+bool rigid_cut_into_prop(World *w, const PropCut *cut) {
+    PropRect a = cut->area;
+    if (a.width <= 0 || a.height <= 0 || a.height > INT32_MAX / a.width ||
+        a.x > INT32_MAX - (a.width - 1) || a.y > INT32_MAX - (a.height - 1) ||
+        cut->mask_size != (cut->mask ? (size_t)a.width * a.height : 0) ||
+        (cut->fallback && (!material_cut_shell(w->mat, cut->fallback) || cut->delete_solids)) ||
+        cut->shards == 1 || cut->shards > CRACK_LIMIT)
+        return false;
+    int64_t x0 = (int64_t)a.x - w->origin.x, y0 = (int64_t)a.y - w->origin.y;
+    if (x0 >= ROOM_W || y0 >= ROOM_H || x0 + a.width <= 0 || y0 + a.height <= 0)
+        return true;
+    int left = x0 < 0 ? 0 : x0, top = y0 < 0 ? 0 : y0;
+    int right = x0 + a.width > ROOM_W ? ROOM_W : x0 + a.width;
+    int bottom = y0 + a.height > ROOM_H ? ROOM_H : y0 + a.height;
+    PropRect bounds = {left, top, right - left, bottom - top};
+
+    // Resolve policy once per material. BARRIER here means delete without a body.
+    uint8_t action[256] = {0};
+    for (int c = 1; c <= w->mat->count; ++c) {
+        if (cut->filtered && !(cut->filter.words[c / 64] & (UINT64_C(1) << (c % 64))))
+            continue;
+        if (material_cut_shell(w->mat, c))
+            action[c] = c;
+        else if (material_solid(w->mat, c))
+            action[c] = cut->delete_solids ? BARRIER : cut->fallback;
+        else if (cut->delete_others)
+            action[c] = BARRIER;
+    }
+
+    // Reuse the world's flood scratch between ticks. Adjacent materials must
+    // stay distinct even when they use the same fallback.
+    if (!select_cut(w, bounds, cut, action) || !trim_cut(w, bounds))
+        return true;
+    uint64_t start = b2GetTicks();
+    int length = bounds.width * bounds.height;
+    for (int i = 0; i < length; ++i) {
+        int c = w->component[i];
+        if (c > 0 && !detach_region(w, bounds, i, action[c], cut->shards))
+            return false;
+    }
+    rigid_finish_install(w);
+    w->rigid->stats.build_ms += b2GetMilliseconds(start);
+    return true;
 }
 
 static int crack_debris(const World *w, const Piece *p, int index, int *label, int *sizes,
@@ -5692,7 +5982,7 @@ enum {
     TILE_BYTES = 17 + TILE * 8,
     GRIP_BYTES = 10,
     DROP_BYTES = 17,
-    PIECE_HEADER = 61,
+    PIECE_HEADER = 62,
     PIECE_BACKGROUND = 1,
     PIECE_TMP = 2,
     PIECE_BAKED = 4,
@@ -5826,6 +6116,7 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         data[51] = p->damage_group;
         data[52] = p->material;
         frame_put(data + 53, p->tags, 8);
+        data[61] = p->terrain;
         int bytes = base_size(p) + art_size(p);
         memcpy(data + PIECE_HEADER, p->mask, bytes);
         data += PIECE_HEADER + bytes;
@@ -5855,6 +6146,8 @@ static bool decode_body(b2BodyId *body, b2WorldId solver, const uint8_t *data, b
 }
 
 static bool valid_contents(const World *w, const Piece *p) {
+    if (p->terrain && (!p->baked || !material_solid(w->mat, p->terrain)))
+        return false;
     if (p->material > w->mat->count || !material_solid(w->mat, p->material) ||
         (w->mat->tag_count < 64 && p->tags >> w->mat->tag_count))
         return false;
@@ -5887,7 +6180,7 @@ static bool valid_contents(const World *w, const Piece *p) {
     for (int i = 0; i < area; ++i) {
         if (p->baked) {
             uint8_t ink = p->mask[2 * area + i];
-            if (ink && !texture_is_paint(ink))
+            if (ink && !texture_is_paint(ink) && !(p->terrain && ink <= PATTERN_LINE))
                 return false;
         }
         if (p->liquid && !p->cavity) {
@@ -6042,6 +6335,7 @@ static bool decode_piece(const World *w, Piece *p, const uint8_t *data, b2WorldI
                  .resistant = data[27] & PIECE_RESISTANT,
                  .roller_diameter = data[27] >> PIECE_ROLLER_SHIFT,
                  .material = data[52],
+                 .terrain = data[61],
                  .tags = frame_get(data + 53, 8),
                  .texture = frame_get(data + 49, 2),
                  .damage_group = data[51],

@@ -1,5 +1,6 @@
 window.frame_details = true
 local damage = require("damage")
+local cut = require("cut")
 local s = require("controls")
 local cursors = require("cursors")
 local palette = require("palette")
@@ -96,6 +97,9 @@ local function tool_label(f, ui, player)
     local w, h = ui.size(s.prop(t))
     if w then return format("%s %dx%d", t.name, w, h) end
     return t.name
+  elseif t.cut then
+    local r = cut.radius(s.radius)
+    return t.name .. (s.shift and " SQ" .. (2*r+1) or " R" .. r)
   elseif t.op == "spray" then
     return format("SPRAY %dx%d", f.spray_width, f.spray_height)
   elseif t.op == "grab" or t.op == "drag" then
@@ -115,7 +119,7 @@ local function header(f, ui, player)
   if player then
     label, ink = tool_label(f, ui, player)
     -- Even without the radius, a material name can fill more than 12 columns.
-    if compact and #label > 12 then label = s.current().name end
+    if compact and #label > 12 and not s.current().cut then label = s.current().name end
     if #label > 12 then x = x - (#label - 12)*8 end
   end
   local left = compact and 8 or 99

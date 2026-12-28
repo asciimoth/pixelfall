@@ -64,6 +64,7 @@ typedef struct {
         uint8_t crack;    // Target fragment count. Zero disables cracking.
         uint8_t shard_material;
         uint16_t shard_min_pixels;
+        bool no_cut_prop; // Keep this solid in terrain unless a cut supplies a fallback.
         bool deform;      // Move the pixel instead of deleting it.
         bool liquid_only; // A cold shell can only act on liquid neighbors.
     } props[256];
@@ -95,6 +96,9 @@ static inline bool material_valid_age(const Material *a, uint8_t age) {
 
 static inline bool material_solid(const Materials *m, uint8_t c) {
     return m->cells[c].kind == SOLID;
+}
+static inline bool material_cut_shell(const Materials *m, uint8_t c) {
+    return material_solid(m, c) && !m->props[c].no_cut_prop;
 }
 static inline bool material_powder(const Materials *m, uint8_t c) {
     return m->cells[c].kind == POWDER;

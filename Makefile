@@ -38,7 +38,7 @@ run: build/pixelfall ## Run a demo with --debug (DEMO=default), or pass ARGS="--
 build/:
 	mkdir -p $@
 
-GAME_TESTS := materials fire prop_def minimap canvas console codec demos game_damage game_local game_data messaging game_play map_loader seed barrel damage particle player travel session frontier beam gate regions vertical oil stream replay assets generator activity arrow bomb checkpoint game link map props regression rigid sim texture
+GAME_TESTS := cut materials fire prop_def minimap canvas console codec demos game_damage game_local game_data messaging game_play map_loader seed barrel damage particle player travel session frontier beam gate regions vertical oil stream replay assets generator activity arrow bomb checkpoint game link map props regression rigid sim texture
 LUA_TESTS := $(addprefix build/test-,$(GAME_TESTS))
 LUA_COVER := $(addprefix build/coverage/test-,$(GAME_TESTS))
 LUA_TARGETS := build/pixelfall build/recovery build/assets build/textures build/room build/stream build/topics build/map build/codec $(LUA_TESTS) $(LUA_COVER)

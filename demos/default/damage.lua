@@ -1,4 +1,5 @@
 local damage = {}
+local cut = require("cut")
 local limit, hz = 100, 60
 
 local function status(slot)
@@ -65,8 +66,10 @@ function damage.tick(spawn)
       elseif ticks == 1 then
         update(p.slot, points, 0, x, y)
       end
-    elseif p.input and (not p.x or p.input.op == "custom") then
-      spawn(p.slot)
+    elseif p.input then
+      local custom = p.input.op == "custom"
+      if not p.x or (custom and p.input.radius <= 16) then spawn(p.slot) end
+      if custom and p.input.radius > 16 then cut.apply(p.input) end
     end
   end
 end

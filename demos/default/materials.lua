@@ -50,7 +50,7 @@ local samples = {
   {name="brick", type="solid", color=0xb44e3e, surface=0xfdaa76, pattern="brick"},
   {name="molten_steel", type="liquid", color=0xffec95, density=180, conduct=true,
    random=false, cool="steel", tags={"scorching"}},
-  {name="soil", type="solid", color=0x8a603e, tags={"corrodible"}},
+  {name="soil", type="solid", no_cut_prop=true, color=0x8a603e, tags={"corrodible"}},
   {name="potassium_salt", type="powder", color=0xd8baff,
    melt="molten_potassium_salt", burn="molten_potassium_salt"},
 }

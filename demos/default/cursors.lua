@@ -1,4 +1,5 @@
 local tools = require("tools")
+local cut = require("cut")
 local s = require("controls")
 local floor = math.floor
 local cursors = {}
@@ -122,8 +123,18 @@ local function cursor(f, ui, player, x, y, op, radius, auto, hover)
   if op == "cut" then radius = 16
   elseif op == "spray" then radius = floor(f.spray_width / 2) + 2
   elseif op == "grab" or op == "drag" or op == "toss" then radius = 3 end
-  ui.ring(x, y, radius + 1, 0x111827)
-  ui.ring(x, y, radius, player.color)
+  local square = false
+  if op == "custom" then
+    local tool, r, box = cut.decode(radius)
+    if tool then radius, square = r, box end
+  end
+  if square then
+    ui.rect(x-radius-1, y-radius-1, 2*radius+3, 2*radius+3, 0x111827, true)
+    ui.rect(x-radius, y-radius, 2*radius+1, 2*radius+1, player.color, true)
+  else
+    ui.ring(x, y, radius + 1, 0x111827)
+    ui.ring(x, y, radius, player.color)
+  end
   local label = auto and "AUTO" or "P" .. (player.slot + 1)
   caption(f, ui, x, y, radius, hover, label, player.color)
 end
@@ -178,7 +189,8 @@ function cursors.draw(f, ui)
         ui.outline(x, y, s.prop(t), t.background and s.ctrl or false, color, 0x111827)
         if f.hover then caption(f, ui, x, y, s.radius, f.hover) end
       else
-        cursor(f, ui, player, x, y, t.op, s.radius, false, f.hover)
+        local radius = t.cut and cut.encode(t, s.radius, s.shift) or s.radius
+        cursor(f, ui, player, x, y, t.op, radius, false, f.hover)
       end
     end
   elseif f.hover then

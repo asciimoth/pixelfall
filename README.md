@@ -482,6 +482,19 @@ the room to resize the brush. **Space** cuts a circle of radius 16 when the
 cursor is in the room. Try it at each end of the wooden gate under the starting
 tank. **Esc** quits.
 
+Press **C** for the cutter tools. Scroll over the world to resize the circle,
+hold **Shift** for a square and click once to cut. Try painting a wall with
+**ROCK**, drawing on it with **PAINT**, then using **CUT OUT** and dragging the
+piece with the middle button. The cutter leaves a one-pixel gap inside the
+outline so you can pull pieces free. Existing props stay intact.
+
+- **CRACK 4** and **CRACK 16** break each section into large or small shards.
+- **ROCK CUT** selects rock. **ICE CUT** selects the frozen tag and leaves loose
+  snow in place.
+- The demo treats soil as unsupported. **SOIL CAST** gives it a rock shell with
+  its soil texture. **CUT CLEAR** removes soil and non-solids while detaching
+  the other solids.
+
 The viewer needs a Wayland or X11 session and a Vulkan driver. Use
 `vulkaninfo --summary` to inspect devices. For software rendering in the shell,
 run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.

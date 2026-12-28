@@ -91,7 +91,9 @@ function palette.draw(s, f, ui, player)
   local page = s.page .. "/" .. s.pages
   ui.text(s.prev.x + 55 - 4 * #page, bar + 5, page, 0xc2cae0)
   local x, y = s.prev.x, bar + 16
-  if op == "drag" or op == "grab" then hint(ui, x, y, "LMB/MMB", "DRAG")
+  if current.cut and s.shift then hint(ui, x, y, "WHEEL", "RESIZE")
+  elseif current.cut then hint(ui, x, y, "SHIFT", "SQUARE")
+  elseif op == "drag" or op == "grab" then hint(ui, x, y, "LMB/MMB", "DRAG")
   elseif op == "spray" then hint(ui, x, y, "LMB", "STAMP")
   elseif current.background and s.ctrl then hint(ui, x, y, "CTRL", "BACK")
   elseif current.count == 1 then hint(ui, x, y, "LMB", "PLACE")

@@ -125,6 +125,23 @@ static inline TextureId texture_id(Texel texel) {
     return texel >> 16;
 }
 
+// A cut shell can carry a sampled material pattern instead of palette ink.
+// Bake four noise levels or a mortar/plank line into non-paint bytes 1..5.
+// On the wire, the low byte identifies the original terrain material.
+enum { CUT_INK = 0x400, PATTERN_LINE = 5 };
+static inline bool texture_cut(Texel value) {
+    return value >= CUT_INK && value < CUT_INK + PATTERN_LINE * 256 && (uint8_t)value &&
+           (uint8_t)value <= MATERIAL_LIMIT;
+}
+
+static inline uint8_t texture_pattern(uint8_t pattern, int x, int y, unsigned noise) {
+    if (pattern == PATTERN_BRICK && ((x + 8LL * (y / 7 - (y % 7 < 0))) % 17 == 0 || y % 7 == 0))
+        return PATTERN_LINE;
+    if (pattern == PATTERN_PLANK && (x % 14 + 14) % 14 < 2)
+        return PATTERN_LINE;
+    return 1 + noise % 4;
+}
+
 enum {
     TEXTURE_DYNAMIC_FIRST = 0xf000,
     TEXTURE_DYNAMIC_COUNT = 128,

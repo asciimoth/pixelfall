@@ -1,5 +1,6 @@
 window.refresh_on_draw = true
 local tools = require("tools")
+local cut = require("cut")
 local palette = require("palette")
 local damage = require("damage")
 local floor, min, max = math.floor, math.min, math.max
@@ -32,7 +33,9 @@ end
 local function sample(t)
   local s = {x=state.x, y=state.y, radius=state.radius, hide_cursor=not state.inside_world}
   if t then
-    if t.first then
+    if t.cut then
+      s.op, s.radius = "custom", cut.encode(t, state.radius, state.shift)
+    elseif t.first then
       s.op, s.prop = "place", state.prop(t)
       s.background = t.background and state.ctrl
     else
@@ -65,6 +68,8 @@ local function key_down(e)
     select_index(shortcut)
   elseif key == "Tab" then
     select_index((state.index - 1 + (e.shift and -1 or 1)) % #tools + 1)
+  elseif key == "C" then
+    select_index(tools.first_cut)
   elseif key == "Space" and state.inside_world then
     window.press(sample({op="cut"}))
   elseif key == "G" and state.inside_world then
@@ -104,7 +109,7 @@ local function press(e)
   window.press(sample(t))
   if t.op == "grab" then
     state.held = tools.drag
-  elseif t.first or t.op == "spray" then
+  elseif t.first or t.cut or t.op == "spray" then
     state.held = nil
   else
     state.held = t
