@@ -22,6 +22,7 @@ MARKDOWN := README.md LUA.md
 
 .PHONY: bench-falling-props bench-queries bench-map bench-codec bench-topics bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures bench-canvas
 .PHONY: bench-scenes bench-floodworks bench-sawmill-fire bench-survey-expedition
+.PHONY: bench-quarry-blasts bench-freight-yard bench-castle-siege bench-foundry
 .PHONY: fuzz-codec demos test-demos check fmt fmt-check lint typos hooks commit clean coverage
 
 help: ## List available commands
@@ -117,6 +118,18 @@ bench-sawmill-fire: build/scenes ## Measure fire, timber collapse and firefighti
 
 bench-survey-expedition: build/scenes ## Measure terrain streaming and peer views during a three-player expedition
 	./$< experiments/survey_expedition
+
+bench-quarry-blasts: build/scenes ## Measure simultaneous blasts, fracturing and debris in a terraced quarry
+	./$< experiments/quarry_blasts
+
+bench-freight-yard: build/scenes ## Measure hauling, brittle cargo and slippery contacts in a five-player yard
+	./$< experiments/freight_yard
+
+bench-castle-siege: build/scenes ## Measure volleys, damage, respawns and peer views in a five-player siege
+	./$< experiments/castle_siege
+
+bench-foundry: build/scenes ## Measure conduction, melting steel molds and quenching in a working foundry
+	./$< experiments/foundry
 
 bench-assets: build/assets ## Measure ENet texture delivery to four loopback viewers
 	./$<

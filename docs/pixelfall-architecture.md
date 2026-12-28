@@ -340,6 +340,15 @@ splitting, and later return to their original sites. Encoding and Zstandard
 compression use the transport's stream format and level, with a baseline for
 each scout.
 
+Quarry Blasts adds the combined crater, terrain partitioning and blast impulse
+path. Freight Yard drives roller contacts, slippery surfaces, player grips and
+brittle liquid cargo in one shared grid. Castle Siege adds projectile sweeps,
+prop damage and Lua-driven player damage under ongoing view publication. The
+foundry combines heated terrain and prop masks, liquid steel flow and cooling
+water in the same ticks. The traces check that these interactions happen before
+accepting a run. The host, view encoding and compression timings let the same
+workloads expose both simulation spikes and the cost of publishing busy views.
+
 ### Rigid bodies and particles
 
 The [Nix build](../flake.nix) pins Box2D 3.2.0 in scalar single precision with

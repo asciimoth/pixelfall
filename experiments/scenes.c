@@ -16,19 +16,25 @@ typedef struct {
     const char *path;
     int ticks, peers;
     bool cave;
+    int min_grids, min_blasts, min_grips, min_shots;
 } Scene;
 
 static const Scene scenes[] = {
-    {"experiments/falling_props", 480, 0, true},
-    {"experiments/floodworks", 540, 0, false},
-    {"experiments/sawmill_fire", 540, 0, false},
-    {"experiments/survey_expedition", MAX_TICKS, 2, false},
+    {.path = "experiments/falling_props", .ticks = 480, .cave = true},
+    {.path = "experiments/floodworks", .ticks = 540},
+    {.path = "experiments/sawmill_fire", .ticks = 540},
+    {.path = "experiments/survey_expedition", .ticks = MAX_TICKS, .peers = 2, .min_grids = 2},
+    {.path = "experiments/quarry_blasts", .ticks = 540, .min_blasts = 12},
+    {.path = "experiments/freight_yard", .ticks = 510, .peers = 4, .min_grips = 5},
+    {.path = "experiments/castle_siege", .ticks = 540, .peers = 4, .min_shots = 220},
+    {.path = "experiments/foundry", .ticks = 540},
 };
 
 typedef struct {
     RigidProfile profile;
     uint64_t changed, tested, support, ejected, landed, spills, converted;
     int peak_active, peak_props, peak_falling, props;
+    int blasts, peak_blasts, fractures, shots, drag_steps, peak_grips, slippery_steps, coated_steps;
 } Workload;
 
 typedef struct {
@@ -118,13 +124,49 @@ static void count_chunk(void *context, Origin origin) {
     ++*(unsigned *)context;
 }
 
+static int observe_actions(const Session *s, int peers, Workload *work) {
+    int grips = 0, blasts = 0;
+    for (int slot = 0; slot <= peers; ++slot) {
+        const World *w = frontier_world(s, slot);
+        const Player *p = &w->players[slot];
+        if (!p->spawned)
+            continue;
+        Operation op = w->previous[slot].op;
+        work->shots += op == SHOOT_ARROW || op == SHOOT_FIRE_ARROW;
+        grips += op == DRAG && rigid_grip(w, slot).id != 0;
+        work->slippery_steps += p->grounded && p->slippery_support;
+        work->coated_steps += p->oil_ticks != 0;
+    }
+    work->drag_steps += grips;
+    if (grips > work->peak_grips)
+        work->peak_grips = grips;
+    if (s->script_state) {
+        const RigidEvents *events = &s->script_state->events;
+        for (size_t i = 0; i < events->count; ++i) {
+            bool exploded = events->items[i].exploded;
+            blasts += exploded;
+            work->fractures += !exploded;
+        }
+    }
+    work->blasts += blasts;
+    if (blasts > work->peak_blasts)
+        work->peak_blasts = blasts;
+    return blasts;
+}
+
 static bool measure(const Scene *scene, Session *s, Streams *stream) {
-    double tick_ms[MAX_TICKS], cut_ms[MAX_TICKS], move_ms[MAX_TICKS], stream_ms[MAX_TICKS / 2];
-    int cuts = 0, moves = 0, streams = 0, peak_grids = 0, split_ticks = 0, over_budget = 0;
+    int ticks = scene->ticks;
+    if (ticks < 1 || ticks > MAX_TICKS)
+        return false;
+    double tick_ms[MAX_TICKS], cut_ms[MAX_TICKS], blast_ms[MAX_TICKS], move_ms[MAX_TICKS];
+    double stream_ms[MAX_TICKS / 2], publish_ms[MAX_TICKS / 2];
+    int cuts = 0, blasts = 0, moves = 0, streams = 0, peak_grids = 0, split_ticks = 0;
+    int over_budget = 0, publish_over_budget = 0;
+    const double budget_ms = 1000.0 / HZ;
     Origin previous[PLAYERS] = {0};
     Workload work = {0};
     World *w = &s->world;
-    for (int i = 0; i < scene->ticks; ++i) {
+    for (int i = 0; i < ticks; ++i) {
         double start = now_ms();
         if (start < 0 || !session_seal(s)) {
             fprintf(stderr, "%s stopped before tick %d\n", scene->path, i + 1);
@@ -134,7 +176,7 @@ static bool measure(const Scene *scene, Session *s, Streams *stream) {
         if (end < 0)
             return false;
         tick_ms[i] = end - start;
-        over_budget += tick_ms[i] > 1000.0 / HZ;
+        over_budget += tick_ms[i] > budget_ms;
         if (scene->cave && w->previous[0].op == CUSTOM)
             cut_ms[cuts++] = tick_ms[i];
 
@@ -155,26 +197,30 @@ static bool measure(const Scene *scene, Session *s, Streams *stream) {
             end = now_ms();
             if (end < 0)
                 return false;
-            stream_ms[streams++] = end - start;
+            stream_ms[streams] = end - start;
+            publish_ms[streams] = tick_ms[i] + stream_ms[streams];
+            publish_over_budget += publish_ms[streams++] > budget_ms;
         }
 
         int grids = observe(s, scene->peers, &work);
+        if (observe_actions(s, scene->peers, &work))
+            blast_ms[blasts++] = tick_ms[i];
         split_ticks += grids > 1;
         if (grids > peak_grids)
             peak_grids = grids;
     }
 
-    if ((scene->cave && (!cuts || !work.peak_falling)) || (scene->peers && !split_ticks))
-        return false;
     // Hash the final primary grid after the timing samples.
     w->hash_state = true;
     sim_commit(w, true);
     printf("%s   seed=%" PRIu64 "   world_digest=%016" PRIx64 "\n", scene->path, w->seeds.game,
            w->digest);
-    report("Host tick", tick_ms, scene->ticks);
-    printf("Over 60 Hz budget   %d/%d ticks\n", over_budget, scene->ticks);
+    report("Host tick", tick_ms, ticks);
+    printf("Over 60 Hz budget   %d/%d ticks\n", over_budget, ticks);
     if (cuts)
         report("Cut tick", cut_ms, cuts);
+    if (blasts)
+        report("Blast tick", blast_ms, blasts);
     if (moves)
         report("Grid move", move_ms, moves);
     printf("Terrain   peak_active=%d   changed=%" PRIu64 "   tested=%" PRIu64
@@ -187,14 +233,35 @@ static bool measure(const Scene *scene, Session *s, Streams *stream) {
            work.ejected, work.landed, work.spills, work.converted);
     printf("Physics   builds=%" PRIu64 "   collider_ms=%.3f   solver_ms=%.3f\n",
            work.profile.builds, work.profile.build_ms, work.profile.step_ms);
+    if (scene->min_blasts)
+        printf("Blasts   total=%d   peak_per_tick=%d\n", work.blasts, work.peak_blasts);
+    if (scene->min_grips)
+        printf("Hauling   drag_steps=%d   peak_grips=%d   slippery_steps=%d   coated_steps=%d"
+               "   fractures=%d\n",
+               work.drag_steps, work.peak_grips, work.slippery_steps, work.coated_steps,
+               work.fractures);
+    if (scene->min_shots)
+        printf("Archery   shot_inputs=%d\n", work.shots);
     if (streams) {
         unsigned sleeping = 0;
         frontier_chunks(s, count_chunk, &sleeping);
         report("Peer views", stream_ms, streams);
+        report("Tick + views", publish_ms, streams);
+        printf("Over 60 Hz budget with views   %d/%d publication ticks\n", publish_over_budget,
+               streams);
         printf("Frontier   peak_grids=%d   split_ticks=%d   sleeping_chunks=%u\n", peak_grids,
                split_ticks, sleeping);
         printf("Compressed peer views   peers=%d   total_bytes=%zu   peak_packet_bytes=%zu\n",
                scene->peers, stream->bytes, stream->peak_packet);
+    }
+    if ((scene->cave && (!cuts || !work.peak_falling)) || peak_grids < scene->min_grids ||
+        (scene->min_blasts && (work.blasts < scene->min_blasts || work.peak_blasts < 2 ||
+                               !work.ejected || !work.peak_falling)) ||
+        (scene->min_grips && (work.peak_grips < scene->min_grips || !work.slippery_steps ||
+                              !work.coated_steps || !work.fractures || !work.spills)) ||
+        work.shots < scene->min_shots) {
+        fprintf(stderr, "%s did not reach its workload targets\n", scene->path);
+        return false;
     }
     return true;
 }

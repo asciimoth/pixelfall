@@ -995,9 +995,9 @@ into water and oil and reports how many ticks exceed the 60 Hz budget.
 
 ### Game scene benchmarks
 
-Run `make bench-scenes` for all four scripted scenes or use an individual
-target. Each uses seed 57017 and measures the normal host tick without a display
-or a real-time delay.
+Run `make bench-scenes` for all eight scripted scenes or use an individual
+target. Each uses seed 57017 and measures the normal host tick headlessly, as
+fast as the machine can advance.
 
 - `make bench-falling-props` runs 480 ticks. A stationary player makes radius-32
   cuts through a cave with vines, mushrooms, sand-bottomed ponds, and a coal
@@ -1012,20 +1012,41 @@ or a real-time delay.
   Two scouts use travel gates to reach cold terrain, fly in opposite directions,
   return, then revisit their sites. Two peer views are encoded and compressed
   every other tick.
+- `make bench-quarry-blasts` runs 540 ticks. Six pairs of charges open terraced
+  ore benches. The blasts fracture terrain, bend steel chutes and launch shards
+  and gravel through the lower workings.
+- `make bench-freight-yard` runs 510 ticks. Five players haul and release loaded
+  trolleys across icy loading bays. Brittle jugs break under impacts and spill
+  their contents across the route.
+- `make bench-castle-siege` runs 540 ticks. Five archers trade volleys across a
+  moat. Regular and burning shots hit barricades and players while the scripts
+  score hits, respawn players and resupply the defenses.
+- `make bench-foundry` runs 540 ticks. Three lava-heated furnaces melt steel
+  grates and moving molds before successive releases from quench tanks send
+  water through the hot metal.
 
 The reports give elapsed tick percentiles, ticks over the 60 Hz budget, terrain
 work, loose prop counts, matter transfers, and collider and solver time. A prop
-counts as falling when it moves downward faster than 0.5 m/s. The cave also
-reports cut ticks. The expedition reports ticks where a player's simulation grid
-moves. Its host time includes snapshot publication, and it reports the time and
-compressed bytes for peer views separately. It runs without network sockets or
-rendering. Setup and the final primary-grid digest are outside the timed ticks.
-Compare runs with the same build flags on the same machine.
+counts as falling when it moves downward faster than 0.5 m/s. The cave reports
+cut ticks, the quarry reports detonation ticks, and the expedition reports ticks
+that move a player's simulation grid. The freight yard counts active drags,
+slippery footing and oil coating in player-ticks. The siege counts shot inputs
+and damage events. The foundry samples molten steel, steam and lost mold pixels.
+
+The expedition, freight yard and siege publish snapshots during the host tick.
+Every other tick the harness encodes and compresses each peer's world view.
+`Peer views` reports that cost, and `Tick + views` adds it to the host time for
+those ticks. Byte counts cover compressed world views. All scenes run without
+network sockets or GPU rendering. Setup and the final primary-grid digest are
+outside the timed ticks. Compare runs with the same build flags on the same
+machine.
 
 After `make build`, watch a scene with
-`build/pixelfall experiments/floodworks --solo --ticks 540`. The other script
-directories are `falling_props`, `sawmill_fire`, and `survey_expedition`. In the
-solo expedition the camera follows the west scout's route.
+`build/pixelfall experiments/floodworks --solo --ticks 540`. Use the matching
+script directory and tick count to watch the other scenes. In the solo
+expedition the camera follows the west scout's route. The freight yard and siege
+use the available players, so run their benchmark targets for the full
+five-player workloads.
 
 ### Other performance tools
 
