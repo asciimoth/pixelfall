@@ -1,4 +1,5 @@
 #include "rigid.h"
+#include "checkpoint.h"
 #include "demo.h"
 #include "game_material.h"
 #include "stream_check.h"
@@ -32,6 +33,108 @@ static void fill(World *w, PropRect b, uint8_t c) {
 
 static Texel texel(const Snapshot *v, int x, int y) {
     return art_read(&v->overlay.texel, sim_tile(x, y))[sim_index(x, y)];
+}
+
+static void bridge(const TextureCatalog *textures) {
+    World *w = calloc(1, sizeof *w);
+    assert(w && sim_resume_assets(w, 42, 0, (Activity){0}, textures));
+    assert(w->mat->props[WOOD].detach_min_pixels == 4 && !w->mat->props[ROCK].detach_min_pixels);
+    sim_write(w, 57, 63, ROCK);
+    sim_write(w, 71, 63, ROCK);
+    fill(w, (PropRect){58, 63, 13, 1}, WOOD);
+    sim_write(w, 64, 64, WOOD);
+    sim_write(w, 71, 64, ROCK); // Only diagonal contact after the second cut.
+    art_edit(&w->wall, 0)[sim_index(63, 63)] = 'C';
+    assert(sim_step(w, &(Frame){.tick = 1}, false));
+    assert(!w->work.support_visits);
+    // Lose a wooden end across the tile seam, then the last stone support.
+    Frame erase = {.tick = 2, .slots = {{57, 63, ERASE, 1, 0, 0}}};
+    assert(sim_step(w, &erase, false));
+    assert(!w->rigid && w->work.support_visits == 13 && sim_at(w, 59, 63) == WOOD);
+    assert(sim_step(w, &(Frame){.tick = 3}, false) && !w->work.support_visits);
+    sim_begin_edits(w);
+    sim_material(w, 71, 63, 0, AIR, false);
+    assert(sim_step(w, &(Frame){.tick = 4}, false));
+    assert(w->work.support_visits == 13 && w->transfers.removed == 1);
+    PieceInfo p = piece(w, 0);
+    assert(!p.anchored && p.material == WOOD && p.width == 12 && p.height == 2 && p.pixels == 13);
+    assert(sim_at(w, 71, 64) == ROCK && rigid_at(w, 64, 64) == WOOD);
+    for (int x = 59; x <= 70; ++x)
+        assert(!sim_unit(w, x, 63).material && rigid_at(w, x, 63) == WOOD);
+    Snapshot *v = calloc(1, sizeof *v);
+    assert(v);
+    rigid_draw(w, v->cells, &v->overlay);
+    assert(texel(v, 63, 63) == 'C' && !art_read(&w->wall, 0)[sim_index(63, 63)]);
+    free(v);
+
+    // Checkpoint immediately, even when detachment created the first solver.
+    size_t size;
+    uint8_t *data = checkpoint_encode(w, SIZE_MAX, &size);
+    assert(data);
+    World *peer = checkpoint_decode(data, size, 42, 4, true, textures);
+    free(data);
+    assert(peer && peer->digest == w->digest);
+    for (int tick = 5; tick <= 16; ++tick) {
+        Frame f = {.tick = tick};
+        assert(sim_step(w, &f, false) && sim_step(peer, &f, true));
+        assert(!w->work.support_visits && w->digest == peer->digest);
+    }
+    assert(piece(w, 0).y > p.y);
+    release(peer);
+    release(w);
+}
+
+static void nearby_support(void) {
+    World *w = empty();
+    fill(w, (PropRect){20, 30, 1000, 1}, WOOD);
+    sim_write(w, 20, 30, AIR);
+    sim_write(w, 21, 29, ROCK); // Added later in the same batch.
+    assert(sim_step(w, &(Frame){.tick = 1}, false));
+    assert(!w->rigid && w->work.support_visits == 1);
+
+    // The far end belongs to another grid. Stop at the seam even though
+    // the stored cells continue past the boundary.
+    sim_mark(&w->excluded, 1);
+    sim_write(w, 21, 29, AIR);
+    assert(sim_step(w, &(Frame){.tick = 2}, false));
+    assert(!w->rigid && w->work.support_visits == TILE - 21);
+    assert(sim_at(w, 63, 30) == WOOD);
+    release(w);
+}
+
+static void fragments(const TextureCatalog *textures) {
+    World *w = calloc(1, sizeof *w);
+    assert(w && sim_resume_assets(w, 42, 0, (Activity){0}, textures));
+    fill(w, (PropRect){30, 30, 6, 1}, WOOD);
+    sim_write(w, 32, 30, AIR);
+    assert(sim_step(w, &(Frame){.tick = 1}, false));
+    assert(!w->rigid && w->transfers.removed == 5);
+    for (int x = 30; x < 36; ++x)
+        assert(!sim_at(w, x, 30));
+
+    assert(rigid_open(w));
+    fill(w, (PropRect){80, 60, 1, 4}, WOOD);
+    fill(w, (PropRect){81, 60, 1, 4}, ROCK);
+    fill(w, (PropRect){81, 60, 1, 4}, AIR);
+    fill(w, (PropRect){80, 64, 1, 2}, WOOD);
+    sim_write(w, 80, 64, AIR);
+    assert(sim_step(w, &(Frame){.tick = 2}, false));
+    assert(w->work.support_visits == 5 && w->transfers.removed == 1);
+    assert(piece(w, 0).pixels == 4 && rigid_at(w, 80, 60) == WOOD);
+    RigidSave *save = rigid_save(w);
+    assert(save && rigid_restore(w, save));
+    free(save);
+
+    // Check the entire span before splitting into bounded masks.
+    fill(w, (PropRect){200, 100, 302, 1}, WOOD);
+    sim_write(w, 502, 100, ROCK);
+    sim_write(w, 200, 100, AIR);
+    assert(sim_step(w, &(Frame){.tick = 3}, false));
+    assert(w->work.support_visits == 301 && sim_at(w, 201, 100) == WOOD);
+    sim_write(w, 502, 100, AIR);
+    assert(sim_step(w, &(Frame){.tick = 4}, false));
+    assert(piece(w, 1).pixels == PROP_MAX_WIDTH && piece(w, 2).pixels == 301 - PROP_MAX_WIDTH);
+    release(w);
 }
 
 static void clearance(void) {
@@ -339,8 +442,10 @@ static void cutters(void) {
         int x = 286 + i * 16, y = 378;
         fill(w, (PropRect){x - 4, y - 4, 9, 9}, sources[i]);
         bool filtered = i == ROCK_CUT || i == ICE_CUT;
-        if (filtered)
+        if (filtered) {
+            sim_write(w, x - 5, y, ROCK); // Hold the unselected wood beside the cut.
             sim_write(w, x - 4, y, WOOD);
+        }
         if (i == CUT_CLEAR)
             sim_write(w, x, y, WATER);
         Input tap = {x, y, CUSTOM, 34 + 32 * (i + 1), 3 + i, 0};
@@ -363,6 +468,13 @@ static void cutters(void) {
 }
 
 int main(void) {
+    Game depths = {0};
+    assert(game_load("demos/depths", GAME_HOST, &depths) && game_start_world(&depths, 42));
+    nearby_support();
+    bridge(demo_textures());
+    bridge(depths.textures);
+    fragments(depths.textures);
+    game_close(&depths);
     clearance();
     masked_rim();
     transfer();

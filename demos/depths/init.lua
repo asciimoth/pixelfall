@@ -2,7 +2,7 @@ world.define_materials {
   prop="wood",
   materials={
     {name="rock", type="solid", color=0x495573},
-    {name="wood", type="solid", color=0xbb663e, float=true},
+    {name="wood", type="solid", color=0xbb663e, float=true, detach_min_pixels=4},
     {name="sand", type="powder", color=0xffbb4d},
     {name="water", type="liquid", color=0x118adc, alpha=175, quench=true},
   },
@@ -22,7 +22,7 @@ local gates = {
 }
 
 function game.on_world(seed)
-    game.rules_version = "depths-3"
+    game.rules_version = "depths-4"
     require("sky")(seed)
     require("world")(seed, gates)
 

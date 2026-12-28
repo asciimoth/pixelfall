@@ -169,7 +169,7 @@ int main(void) {
         const World *away = regions_page(a, -60 * TILE, -18 * TILE);
         if (i == 540) {
             assert(away && away->tick == 372);
-            assert(flames(away) > 0 && rigid_stats(away).bodies == 2 &&
+            assert(flames(away) > 0 && rigid_stats(away).bodies == 7 &&
                    sim_at(away, 400, 28) == ROCK);
             frozen = away->digest;
         }
@@ -181,7 +181,7 @@ int main(void) {
             assert(stats.stored > 0);
         if (i == 651 || i == 701) {
             assert(stats.loaded > 0 && away && away->digest != frozen);
-            assert(flames(away) > 0 && rigid_stats(away).bodies == 2 &&
+            assert(flames(away) > 0 && rigid_stats(away).bodies == 7 &&
                    sim_at(away, 400, 28) == ROCK);
             const World *resident = regions_page(b, -60 * TILE, -18 * TILE);
             assert(!memcmp(away->cells, resident->cells, CELLS));
@@ -193,7 +193,7 @@ int main(void) {
         if (i == 701)
             assert(away && away->tick == 423 && away->players[3].spawned);
         if (i == APPROACH) {
-            assert(stats.tiles == 290 && rigid_stats(home).bodies == 3);
+            assert(stats.tiles == 290 && rigid_stats(home).bodies == 12);
             assert(rigid_at(home, 319, 12) == WOOD && rigid_at(home, 320, 12) == WOOD);
             assert(sim_at(home, 320, 63) == WATER && sim_at(home, 320, 64) == AIR);
         }
@@ -213,12 +213,12 @@ int main(void) {
         }
         if (i == ROUTE_TICKS) {
             assert(regions_position(a, 0).x > regions_position(a, 1).x);
-            assert(stats.tiles == 150 && rigid_stats(home).bodies == 3);
+            assert(stats.tiles == 150 && rigid_stats(home).bodies == 12);
         }
     }
     printf("travel %016" PRIx64 " ejected %" PRIu64 " landed %" PRIu64 " crossings %" PRIu64 "\n",
            a->world.digest, ejected, landed, crossings);
-    assert(crossed && ejected == 80 && landed == ejected && crossings == 8095);
+    assert(crossed && ejected == 63 && landed == ejected && crossings == 8095);
     free(crop);
     free(link);
     close_route(a);

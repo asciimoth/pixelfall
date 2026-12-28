@@ -74,6 +74,10 @@ typedef struct {
 // failure earlier components may be committed, so stop before publishing the tick.
 bool rigid_cut_into_prop(World *w, const PropCut *cut);
 
+// Drain support checks after the tick's terrain edits. New props start moving
+// next tick. False on storage failure, in which case stop the session.
+bool rigid_detach(World *w);
+
 // Placement checks use the same grid rules in the viewer and the solver.
 // The caller checks overlap with other props separately.
 static inline bool rigid_can_place(const Materials *m, PropShape shape, uint8_t cell) {

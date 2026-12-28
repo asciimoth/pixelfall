@@ -167,7 +167,8 @@ experiment with its scripts and assets. For a new game, start with
 - [depths](demos/depths/init.lua) layers seeded hills, caves, dungeons and
   buildings with water reservoirs, loose sand and
   [biome props](demos/depths/props.lua). Break the rock under the pond west of
-  Pinebridge to drain it. Fly down through the bridge to the Mint. Follow its
+  Pinebridge to drain it. Dig through the deck just left of the gap to drop a
+  section of the bridge. Fly down through the bridge to the Mint. Follow its
   lowest gallery west to the reef or east to the foundry. Run
   `make run DEMO=depths ARGS="--solo"`. Press **1–4** to jump between
   Pinebridge, the Mint, Glass Reef and Red Foundry. Fly with **WASD**, hold the
@@ -491,9 +492,9 @@ outline so you can pull pieces free. Existing props stay intact.
 - **CRACK 4** and **CRACK 16** break each section into large or small shards.
 - **ROCK CUT** selects rock. **ICE CUT** selects the frozen tag and leaves loose
   snow in place.
-- The demo treats soil as unsupported. **SOIL CAST** gives it a rock shell with
-  its soil texture. **CUT CLEAR** removes soil and non-solids while detaching
-  the other solids.
+- The cutter skips soil by default. **SOIL CAST** gives it a rock shell with its
+  soil texture. **CUT CLEAR** removes soil and non-solids while detaching the
+  other solids.
 
 The viewer needs a Wayland or X11 session and a Vulkan driver. Use
 `vulkaninfo --summary` to inspect devices. For software rendering in the shell,
@@ -600,14 +601,18 @@ with the wheel to work inside a chamber.
 
 ## Paint solids and props
 
-Use **4** to build with wood. Like rock, it stays where you put it, even
-underwater or without support. Cut both ends of the gate and the middle stays in
-place. Wood catches fire, including the roof, windows and door of the house.
-Fire spreads slowly through wood and wooden props. Each burning pixel has a
-1-in-24 chance per tick to light each of its four neighbors, so flames leave
-gaps and can die out on thin strips. Flames linger near wood, then rise and
-drift sideways through open air. Burning pixels on props move with the prop.
-Burning or erasing wood removes its paint.
+Use **4** to build with wood. New wood stays where you place it. Cut both ends
+of the gate under the starting tank and the middle falls as a prop, carrying its
+paint and anyone standing on it. Even one edge touching rock holds wood in
+place. Diagonal contacts give no support. Loose scraps under four pixels
+disappear immediately.
+
+Wood catches fire, including the roof, windows and door of the house. Fire
+spreads slowly through wood and wooden props. Each burning pixel has a 1-in-24
+chance per tick to light each of its four neighbors, so flames leave gaps and
+can die out on thin strips. Flames linger near wood, then rise and drift
+sideways through open air. Burning pixels on props move with the prop. Burning
+or erasing wood removes its paint.
 
 To draw freehand, select **PAINT**. Hold the left button and drag to paint
 turquoise on solids or props. Scroll over the room to resize the round brush.
@@ -979,11 +984,15 @@ excludes the viewer, network transport and standalone probe.
 
 For longer checks run `make test-replay` (10,000 ticks replayed twice) and
 `make bench-room` (tile skipping versus full scans and full-map compression).
+The five-player trace reports how many ticks searched for terrain support, the
+total cells visited and the peak visits in one tick.
+
 The room benchmark also times 96 diamond-shaped props falling onto rock ridges,
 boxes falling onto sand dunes and rounded hills. Each scene edits 32 tiles every
 tick. It reports the initial polygon count, total CPU time and time spent
 rebuilding colliders and stepping Box2D. It then drops 49 and 192 wooden boxes
 into water and oil and reports how many ticks exceed the 60 Hz budget.
+
 `make bench-textures` measures five-player brush strokes and 320 barrels at
 rest, sprayed, leaking or removed. It also cycles through every barrel size,
 checking that each batch releases its paint storage after removal. It compares

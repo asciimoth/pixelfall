@@ -722,10 +722,10 @@ The optional plain table accepts these fields.
   procedural cracks into this many pieces, up to its pixel count. The seed, tick
   and region position determine the cracks. Narrow gaps remove some seam pixels
   while preserving connectivity. Omit to keep regions intact.
-- `fallback` names a supported solid shell for solids marked `no_cut_prop`.
-  These keep their original appearance. By default unsupported solids and all
-  non-solids stay in place.
-- `delete="solids"` clears unsupported solids. `delete="others"` clears
+- `fallback` names a solid shell for materials marked `no_cut_prop`. The shell
+  must allow cutting. These materials keep their original appearance. By default
+  the cutter skips them and all non-solids.
+- `delete="solids"` clears solids marked `no_cut_prop`. `delete="others"` clears
   non-solids, including powders, liquids and gases. `delete="all"` does both.
   Only `"others"` can accompany `fallback`.
 
@@ -932,6 +932,8 @@ require a catalog `flame`.
 - On solids, `no_cut_prop=true` disables automatic use as a shell when
   [cutting terrain into props](#cutting-terrain-into-props). It defaults to
   false and leaves explicit `asset.prop` definitions available.
+- On solids, `detach_min_pixels` enables [falling terrain](#falling-terrain).
+  Omit it to keep the material fixed.
 - On solids, `hardness` (integer 1–255, default 1) sets the minimum
   [damage amount](#damage-events) for `"carve"` on props. Set `deform=true`
   (boolean, default false) to dent the shell without losing pixels. A point hit
@@ -998,6 +1000,29 @@ first solid). Set `flame` to a hot gas with a lifetime of at least two ticks for
 ignition in air and burning props. Set `vapor` to a gas released by quenching
 (default air). All probability denominators are integers from 1 to 255 and
 default to 1. Random choices use the simulation seed.
+
+### Falling terrain
+
+Set `detach_min_pixels` (integer 1–2048) on a solid to let unsupported pieces
+fall. Combining it with `no_cut_prop=true` raises an error. For example, the
+[default demo](demos/default/materials.lua) and [Depths](demos/depths/init.lua)
+set `detach_min_pixels=4` on wood. A wooden bridge stays up while either end
+touches rock. After both ends are cut, pieces with at least four pixels become
+free foreground props and smaller scraps disappear immediately.
+
+At the end of the tick, the host checks the neighbors of solids that were
+removed or lost their ability to anchor other solids. Placing material in air or
+loading a map alone never starts a check. Support travels up, down, left and
+right through any detachable solids to fixed solid terrain. Props, players,
+loose matter and diagonal contacts give no support.
+
+A search stops at a grid edge or an inactive or unloaded tile and leaves the
+structure in place. It takes another lost contact to start a new search.
+
+Each detached material forms separate pieces under the usual
+[prop size limits](#cutting-terrain-into-props). The minimum applies to each
+piece after splitting. Pieces keep their edges, paint and material, and start
+moving on the next active tick. Normal prop cleanup still applies.
 
 ### Tags and interactions
 

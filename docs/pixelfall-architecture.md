@@ -350,6 +350,22 @@ the tick and the first cell, then trims one side of each safe seam. Each shard
 gets a tight crop. All children of a flood have storage before their terrain
 is cleared. A single raster pass publishes the whole batch to later commands.
 
+Solids with [`detach_min_pixels`](../LUA.md#falling-terrain) share the
+cut partitioner. Losing a solid contact or a fixed anchor marks adjacent
+detachable cells in tile row masks. If a grid moves after host edits, only
+marked chunks carry these masks to their new owner. The host drains marked
+tiles once after impacts in tile, row and column order. An idle tick tests
+one flag. Placing or loading terrain alone does not start a search.
+
+A four-neighbor flood crosses detachable materials until it finds fixed
+terrain, a closed boundary or an already supported cell. All queued cells
+then share that result for the rest of the batch. An unsupported island
+uses its visit marks as the cut mask, preserving thin spans without a rim.
+The host checks support before splitting by material and prop dimensions.
+It clears transferred collision bits for checkpoint reconstruction and
+refits dirty colliders before the next solve. A large edit can still visit an
+entire connected structure and create several bodies in one tick.
+
 An explosive can request a circular terrain cut in its prop definition.
 At detonation the solver clears the crater and scatters loose matter before
 cutting the remaining solids. The new shards join the same impulse pass as
@@ -910,10 +926,11 @@ and Zstandard 1.5.7.
 ### Gate trace
 
 In the [gate test](../tests/gate.c) with seed 57017, all five characters stand
-on a wooden gate. Two players cut opposite ends at tick 2. The first water
-crosses below the gate at (275, 516) on tick 11. The fall area peaks at 5,782
-water cells on tick 161. At tick 250 all five remain grounded and unharmed, with
-169 hearth embers left.
+on a wooden gate. Two players cut opposite ends at tick 2, freeing a single
+799-pixel prop. Water crosses the original gate line at (275, 516) on tick 11.
+The area below peaks at 6,462 water cells on tick 70. The gate drops into
+the hearth with all five players. By tick 250 all five have taken damage,
+none is burning and no hearth embers remain.
 
 ### Beam trace
 
@@ -924,15 +941,15 @@ and file replay through tick 360.
 
 | Tick | Observation                                                      |
 | ---- | ---------------------------------------------------------------- |
-| 2    | Two players cut opposite ends of the center gate.                |
+| 2    | Two players free the center gate as piece 2.                     |
 | 11   | Water reaches (275, 516).                                        |
 | 75   | The first player ignites 49 beam pixels.                         |
-| 80   | The cut leaves 410 pixels on piece 1 and 320 on piece 2.         |
-| 81   | Three more pixels ignite, bringing the total to 61.              |
+| 80   | The cut leaves 410 pixels on piece 1 and 320 on piece 3.         |
+| 81   | The beam and gate have 221 burning pixels between them.          |
 | 92   | Players erase both supports. The fragments rotate opposite ways. |
 | 103  | The first water drop leaves the grid.                            |
-| 225  | All 13 drops have landed.                                        |
-| 360  | The left pieces retain 84 and 7 pixels, the right piece 317.     |
+| 225  | The first 13 drops have landed.                                  |
+| 360  | The left pieces retain 84 and 8 pixels, the right piece 317.     |
 
 A separate [solver restore test](../tests/rigid.c) saves a resting stack and
 beam at tick 120 and a collapse with airborne droplets and pending oil blasts at
@@ -954,7 +971,7 @@ scanned resident copy. At tick 85 the players split into groups of two and
 three. At tick 169 five disjoint guarded footprints cover 700 tiles. A burning
 room freezes at 541, wakes remotely at 651 and receives its player at 701. At
 785 the groups approach a shared beam and water crosses a tile corner on the
-next tick. By tick 1,092 the combined footprint covers 150 tiles. All 80 ejected
+next tick. By tick 1,092 the combined footprint covers 150 tiles. All 63 ejected
 units have landed. `make test-regions` adds four loopback clients and a 100 ms
 delay on the first cold load.
 

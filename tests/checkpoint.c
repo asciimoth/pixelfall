@@ -410,16 +410,16 @@ static void body_mapping(const World *source) {
     rigid_close(staged);
     a[9] ^= 1;
 
-    // After fracture there are two body records and no airborne particles.
+    // The detached gate sits between the two beam fragment records.
     // A duplicated reference must not give two pieces the same solver body.
     enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 65 };
     assert(size > FIRST_PIECE + 2 * HEADER);
-    assert(frame_get(data, 4) == 2 && !frame_get(data + 8, 4));
+    assert(frame_get(data, 4) == 3 && !frame_get(data + 8, 4));
     a = data + FIRST_PIECE;
     int area = a[24] * a[25], art = frame_get(a + 28, 2);
     assert(area == 104 * 10 && art > 0 && art < area);
     b = a + HEADER + 2 * area + art;
-    assert(!frame_get(b + 28, 2)); // The other fragment inherits only clean grain.
+    assert(frame_get(b + 8, 4) == 2);
     assert(!rigid_decode(staged, data, b - data + HEADER - 1) && !staged->rigid);
     frame_put(a + 28, area + 1, 2);
     assert(!rigid_decode(staged, data, size) && !staged->rigid);

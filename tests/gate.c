@@ -37,8 +37,13 @@ static Observation observe(const Session *s) {
     for (int i = 0; i < PLAYERS; ++i) {
         const Player *p = &view->players[i];
         assert(player_encode(o.players[i], PLAYER_BYTES, p));
-        assert(p->spawned && p->grounded && !p->vy && p->y == (SURFACE_Y + 113) * SUBCELL);
-        assert(!p->burning);
+        assert(p->spawned);
+        if (w->tick <= 2)
+            assert(p->grounded && !p->vy && p->y == (SURFACE_Y + 113) * SUBCELL);
+        if (w->tick == 75)
+            assert(p->grounded && p->y / SUBCELL == SURFACE_Y + 294);
+        if (w->tick == TICKS)
+            assert(p->grounded && !p->burning);
     }
     return o;
 }
@@ -65,7 +70,7 @@ int main(void) {
     int release = 0, peak = 0;
     for (int t = 1; t <= TICKS; ++t) {
         for (int i = 0; i < PLAYERS; ++i) {
-            // Keep all five on the gate while the water drains through the cuts.
+            // Hold down as the five players ride the detached gate into the hearth.
             Input in = {.radius = 4, .controls = MOVE_DOWN};
             if (t == 2 && i < 2)
                 in = (Input){i ? 380 : 260, SURFACE_Y + 127, CUT, 4, 1, MOVE_DOWN};
@@ -78,10 +83,20 @@ int main(void) {
             release = t;
         if (trace[t].water > trace[peak].water)
             peak = t;
-        assert(cell(&host->world, 320, 123) == WOOD);
+        if (t == 1)
+            assert(cell(&host->world, 320, 123) == WOOD);
+        if (t == 2) {
+            assert(cell(&host->world, 320, 123) == AIR);
+            assert(rigid_at(&host->world, 320, SURFACE_Y + 123) == WOOD);
+        }
+        if (t == 25) {
+            PieceInfo panel;
+            assert(rigid_piece(&host->world, 0, &panel) && panel.pixels == 799 &&
+                   panel.y > SURFACE_Y + 150);
+        }
     }
     for (int i = 0; i < PLAYERS; ++i)
-        assert(!events.players[i]);
+        assert(events.players[i] > 0);
     assert(session_finish(file));
     printf("Gate: exposed (%d,%d) tick 2, water (%d,%d) tick %d, peak %d tick %d, "
            "%d embers left at tick %d\n",
@@ -89,7 +104,7 @@ int main(void) {
            trace[peak].water, peak, trace[TICKS].embers, TICKS);
     assert(trace[1].exposed == -1 && trace[2].exposed == 260 && !trace[1].water);
     assert(release == 11 && trace[release].released == 275);
-    assert(peak == 161 && trace[peak].water == 5782 && trace[TICKS].embers == 169);
+    assert(peak == 70 && trace[peak].water == 6462 && !trace[TICKS].embers);
     rewind(file);
     assert(demo_replay(peer, file));
     demo_damage(&peer->world);

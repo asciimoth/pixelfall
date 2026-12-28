@@ -3030,9 +3030,10 @@ static bool seam_connected(const Piece *p, const int *label, int local) {
     return runs == 1;
 }
 
-// Grow a connected crop in row-major seed order. Bounds can only grow, so a
+// Grow a connected crop from any seed. Bounds can only grow, so a
 // neighbor that no longer fits stays available to seed another piece.
-static int cut_region(int *selected, int width, int length, int start, int *cells, PropRect *box) {
+static int cut_region(uint8_t *selected, int width, int length, int start, int *cells,
+                      PropRect *box) {
     int material = selected[start];
     int left = start % width, right = left, top = start / width, bottom = top;
     selected[start] = 0;
@@ -3047,11 +3048,12 @@ static int cut_region(int *selected, int width, int length, int start, int *cell
                 continue;
             int x = q % width, y = q / width;
             int a = b2MinInt(x, left), b = b2MaxInt(x, right);
-            int d = b2MaxInt(y, bottom);
-            if (!valid_dimensions(b - a + 1, d - top + 1))
+            int c = b2MinInt(y, top), d = b2MaxInt(y, bottom);
+            if (!valid_dimensions(b - a + 1, d - c + 1))
                 continue;
             left = a;
             right = b;
+            top = c;
             bottom = d;
             selected[q] = 0;
             cells[count++] = q;
@@ -3125,12 +3127,20 @@ static Piece *cut_piece(const World *w, PropRect box, uint8_t source, uint8_t sh
     return p;
 }
 
-static bool detach_region(World *w, PropRect bounds, int start, uint8_t shell, int shards) {
+static bool detach_region(World *w, uint8_t *selected, PropRect bounds, int start, uint8_t shell,
+                          int shards, int minimum) {
     int cells[PIXELS], label[PIXELS], queue[PIXELS];
-    int source = w->component[start];
+    int source = selected[start];
     PropRect box;
     int count =
-        cut_region(w->component, bounds.width, bounds.width * bounds.height, start, cells, &box);
+        cut_region(selected, bounds.width, bounds.width * bounds.height, start, cells, &box);
+    if (count < minimum) {
+        for (int i = 0; i < count; ++i)
+            sim_write(w, bounds.x + cells[i] % bounds.width, bounds.y + cells[i] / bounds.width,
+                      AIR);
+        w->transfers.removed += count;
+        return true;
+    }
     memset(label, 0, box.width * box.height * sizeof *label);
     for (int i = 0; i < count; ++i) {
         int x = cells[i] % bounds.width, y = cells[i] / bounds.width;
@@ -3191,22 +3201,23 @@ static bool detach_region(World *w, PropRect bounds, int start, uint8_t shell, i
 
 // Zero marks the outside of the cut. Keep open cells and trimmed pixels
 // nonzero until all eight-neighbor checks finish, so the rim never grows
-// in scan order. Only positive material IDs can start a flood.
-enum { CUT_OPEN = -1 };
+// in scan order. Only material IDs can start a flood.
+enum { CUT_OPEN = BARRIER };
 
 // Scan a tile row at a time. A large scripted cut can cover mostly sleeping
 // chunks or open space. Both can be classified without probing each cell.
-static bool select_cut(World *w, PropRect bounds, const PropCut *cut, const uint8_t action[256]) {
+static bool select_cut(World *w, uint8_t *selection, PropRect bounds, const PropCut *cut,
+                       const uint8_t action[256]) {
     bool any = false;
     int right = bounds.x + bounds.width;
     for (int y = bounds.y; y < bounds.y + bounds.height; ++y) {
         int64_t row = (int64_t)y + w->origin.y - cut->area.y;
         int64_t offset = row * cut->area.width + w->origin.x - cut->area.x;
-        int *selected = w->component + (y - bounds.y) * bounds.width;
+        uint8_t *selected = selection + (y - bounds.y) * bounds.width;
         for (int left = bounds.x, end; left < right; left = end) {
             int t = sim_tile(left, y);
             end = b2MinInt(right, left + TILE - left % TILE);
-            int *cell = selected + (left - bounds.x);
+            uint8_t *cell = selected + (left - bounds.x);
             if (w->activity.wait[t] || (w->activity.limited && !w->activity.remaining[t]) ||
                 sim_marked(&w->excluded, t) || sim_marked(&w->blocked, t)) {
                 memset(cell, 0, (end - left) * sizeof *cell);
@@ -3215,8 +3226,7 @@ static bool select_cut(World *w, PropRect bounds, const PropCut *cut, const uint
             bool props = sim_marked(&w->prop_tiles, t);
             if (!props && !cut->mask && !w->rows.solid[t][y % TILE] &&
                 (!cut->delete_others || !w->tiles[t].occupied)) {
-                for (int x = left; x < end; ++x)
-                    *cell++ = CUT_OPEN;
+                memset(cell, CUT_OPEN, end - left);
                 continue;
             }
             for (int x = left; x < end; ++x, ++cell) {
@@ -3241,17 +3251,16 @@ static bool select_cut(World *w, PropRect bounds, const PropCut *cut, const uint
     return any;
 }
 
-static bool cut_interior(const int *cell, int stride) {
+static bool cut_interior(const uint8_t *cell, int stride) {
     return cell[-stride - 1] && cell[-stride] && cell[-stride + 1] && cell[-1] && cell[1] &&
            cell[stride - 1] && cell[stride] && cell[stride + 1];
 }
 
-static bool trim_cut(World *w, PropRect bounds) {
+static bool trim_cut(World *w, uint8_t *cell, PropRect bounds) {
     bool retained = false;
-    int *cell = w->component;
     for (int y = 0; y < bounds.height; ++y)
         for (int x = 0; x < bounds.width; ++x, ++cell) {
-            if (*cell <= 0)
+            if (!*cell || *cell == CUT_OPEN)
                 continue;
             if (x && y && x + 1 < bounds.width && y + 1 < bounds.height &&
                 cut_interior(cell, bounds.width)) {
@@ -3296,17 +3305,82 @@ bool rigid_cut_into_prop(World *w, const PropCut *cut) {
 
     // Reuse the world's flood scratch before the solve. Adjacent materials must
     // stay distinct even when they use the same fallback.
-    if (!select_cut(w, bounds, cut, action) || !trim_cut(w, bounds))
+    uint8_t *selected = (uint8_t *)w->component;
+    if (!select_cut(w, selected, bounds, cut, action) || !trim_cut(w, selected, bounds))
         return true;
     uint64_t start = b2GetTicks();
     int length = bounds.width * bounds.height;
     for (int i = 0; i < length; ++i) {
-        int c = w->component[i];
-        if (c > 0 && !detach_region(w, bounds, i, action[c], cut->shards))
+        int c = selected[i];
+        if (c && c != CUT_OPEN && !detach_region(w, selected, bounds, i, action[c], cut->shards, 0))
             return false;
     }
     rigid_finish_install(w);
     w->rigid->stats.build_ms += b2GetMilliseconds(start);
+    return true;
+}
+
+// Closed edges may hide an anchor. Never detach part of a sleeping structure.
+static bool support_closed(const World *w, int t) {
+    return sim_marked(&w->blocked, t) || sim_marked(&w->excluded, t) || w->activity.wait[t];
+}
+
+// Follow all detachable solids together so two different shells cannot hold
+// each other in midair. A confirmed anchor ends the search immediately. Cache
+// that result for every queued cell, including those we have yet to expand.
+static int unsupported(World *w, int start, uint8_t material) {
+    int count = 1;
+    w->component[0] = start;
+    sim_visit(w, start, material);
+    for (int i = 0; i < count; ++i) {
+        int near[4];
+        neighbors(w->component[i], ROOM_W, near);
+        for (int d = 0; d < 4; ++d) {
+            int pos = near[d];
+            if ((unsigned)pos >= CELLS || w->visited[pos] == BARRIER)
+                goto supported;
+            if (w->visited[pos])
+                continue;
+            int x = pos % ROOM_W, y = pos / ROOM_W, t = sim_tile(x, y);
+            if (support_closed(w, t))
+                goto supported;
+            uint8_t c = w->cells[t][sim_index(x, y)];
+            if (!material_solid(w->mat, c))
+                continue;
+            if (!w->mat->props[c].detach_min_pixels)
+                goto supported;
+            sim_visit(w, pos, c);
+            w->component[count++] = pos;
+        }
+    }
+    w->work.support_visits += count;
+    return count;
+
+supported:
+    w->work.support_visits += count;
+    for (int i = 0; i < count; ++i)
+        w->visited[w->component[i]] = BARRIER;
+    return 0;
+}
+
+static bool detach_island(World *w, int start, uint8_t material) {
+    int count = unsupported(w, start, material);
+    // The flood marks double as a sparse cut mask. Partition each shell into
+    // bounded bodies without trimming a rim off thin or irregular structures.
+    PropRect grid = {0, 0, ROOM_W, ROOM_H};
+    for (int i = 0; i < count; ++i) {
+        int pos = w->component[i];
+        uint8_t c = w->visited[pos];
+        if (c && !detach_region(w, w->visited, grid, pos, c, 0, w->mat->props[c].detach_min_pixels))
+            return false;
+        // The solver has already stepped. Give the new mask priority during
+        // rasterization and checkpoint restore until the next collider refit.
+        if (w->rigid) {
+            int x = pos % ROOM_W, y = pos / ROOM_W;
+            Terrain *tile = &w->rigid->state.terrain[sim_tile(x, y)];
+            tile->solid[y % TILE] &= ~(UINT64_C(1) << (x % TILE));
+        }
+    }
     return true;
 }
 
@@ -4617,6 +4691,45 @@ static bool contacts(World *w, bool collect_hits) {
         }
     }
     return true;
+}
+
+bool rigid_detach(World *w) {
+    bool had_solver = w->rigid != NULL;
+    int before = had_solver ? w->rigid->state.count : 0;
+    sim_clear_visits(w);
+    // Every detachable neighbor is already in the same flood. Transferring
+    // its cells cannot disconnect another island or enqueue another search.
+    w->support.detaching = true;
+    for (int i = 0; i < TILE_WORDS; ++i) {
+        WorkSet *tiles = &w->support.tiles.words[i];
+        while (*tiles) {
+            int t = i * 64 + work_pop(tiles);
+            for (int y = 0; y < TILE; ++y) {
+                WorkSet seeds = w->support.seeds[t][y] & w->rows.solid[t][y];
+                w->support.seeds[t][y] = 0;
+                if (!seeds || support_closed(w, t))
+                    continue;
+                while (seeds) {
+                    int x = work_pop(&seeds);
+                    int pos = (t / COLS * TILE + y) * ROOM_W + t % COLS * TILE + x;
+                    uint8_t c = w->cells[t][y * TILE + x];
+                    if (!w->visited[pos] && w->mat->props[c].detach_min_pixels &&
+                        !detach_island(w, pos, c))
+                        return false;
+                }
+            }
+        }
+    }
+    w->support.detaching = w->support.pending = false;
+    if (!w->rigid)
+        return true;
+    bool released = release_arrows(w->rigid);
+    if (!released && w->rigid->state.count == before)
+        return true;
+    stamp(w, RESTORE);
+    if (!had_solver)
+        terrain(w); // A first solver needs its tile bodies before a checkpoint.
+    return !released || contacts(w, false);
 }
 
 static bool restamp_after_removal(World *w) {

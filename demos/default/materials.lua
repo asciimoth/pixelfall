@@ -3,7 +3,7 @@ local materials = {
   {name="rock", type="solid", hardness=2, crack=2, color=0x495573,
    pattern="brick", surface=0x98a4b8},
   {name="wood", type="solid", hardness=1, color=0xbb663e, pattern="plank", surface=0xffca80,
-   float=true, burn="fire", one_in=24, tags={"corrodible"}},
+   float=true, detach_min_pixels=4, burn="fire", one_in=24, tags={"corrodible"}},
   {name="sand", type="powder", color=0xffbb4d, melt="liquid_glass", heat_cost=144},
   {name="water", type="liquid", color=0x118af0, surface=0x90faff, alpha=145,
    quench=true, melt="steam", cool="ice", tags={"wet", "wash"}},

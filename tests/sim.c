@@ -672,6 +672,7 @@ static void wood_front(World *w) {
         for (int x = 32; x < 96; ++x) {
             CELL(w, x, 63) = FIRE;
             CELL(w, x, 64) = CELL(w, x, 65) = WOOD;
+            CELL(w, x, 66) = ROCK; // Keep the fire front attached while it burns.
         }
         assert(demo_restore(w, seed, 0));
         uint64_t first = 0;
@@ -861,7 +862,8 @@ int main(void) {
             assert(CELL(w, x, y) == ROCK);
     Frame cuts = {2, {{260, SURFACE_Y + 127, CUT, 4, 1, 0}, {380, SURFACE_Y + 127, CUT, 4, 1, 0}}};
     assert(sim_step(w, &cuts, false));
-    assert(CELL(w, 320, SURFACE_Y + 132) == AIR && CELL(w, 320, SURFACE_Y + 123) == WOOD);
+    assert(CELL(w, 320, SURFACE_Y + 132) == AIR && CELL(w, 320, SURFACE_Y + 123) == AIR);
+    assert(rigid_at(w, 320, SURFACE_Y + 123) == WOOD);
     int wood = total(w, WOOD);
     memcpy(other->cells, w->cells, CELLS);
     memcpy(other->ages, w->ages, CELLS);
@@ -877,9 +879,11 @@ int main(void) {
         assert(sim_step(w, &f, false) && sim_step(other, &f, true));
         assert(w->digest == other->digest && w->active == other->active);
         assert(!memcmp(w->cells, other->cells, CELLS));
-        assert(total(w, WOOD) == wood && CELL(w, 320, SURFACE_Y + 123) == WOOD);
+        assert(total(w, WOOD) == wood);
+        if (i == 30)
+            assert(rigid_at(w, 320, SURFACE_Y + 123) == AIR);
     }
-    assert(total(w, EMBER) < 58 * 3); // The side streams reach the hearth.
+    assert(total(w, EMBER) < 58 * 3); // The gate and water reach the hearth.
     rigid_close(w);
     rigid_close(other);
     wooden_house(w, other);

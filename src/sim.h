@@ -96,6 +96,14 @@ typedef struct {
     WorkSet liquid[TILES][TILE], gas[TILES][TILE], reactive[TILES][TILE];
 } CellRows;
 
+// Host edits can precede grid relocation. Carry candidates with their tiles
+// until the new owner checks support at the end of the tick.
+typedef struct {
+    WorkSet seeds[TILES][TILE];
+    TileSet tiles;
+    bool pending, detaching;
+} SupportQueue;
+
 enum { SUBCELL = 16, PLAYER_W = 6, PLAYER_H = 10 };
 
 // Top left in sixteenths of a cell, positive down.
@@ -112,7 +120,7 @@ typedef struct {
 } DirtySpan;
 
 typedef struct {
-    unsigned changed, tested;
+    unsigned changed, tested, support_visits;
     TileSet colliders, scanned;
     WorkSet written[CELLS / TILE];
 } SimWork;
@@ -196,6 +204,7 @@ struct World {
     uint16_t liquids[TILES][MATERIAL_LIMIT + 1];
     uint64_t tile_hashes[TILES]; // Cached only while state hashing is enabled.
     CellRows rows;
+    SupportQueue support;
     int active;
     Activity activity;
     bool hash_state;

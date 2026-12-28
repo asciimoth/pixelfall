@@ -15,8 +15,8 @@ typedef struct Chunk {
     uint8_t wait, remaining, uniform;
     MapProps *pending_props; // Waiting for the rest of a spanning mask.
     MapChunk *arrival;       // Awaiting first installation.
-    bool has_cells, has_ages, has_wall;
-    uint8_t data[]; // Optional IDs, ages and wall texels, in order.
+    bool has_cells, has_ages, has_wall, has_seeds;
+    uint8_t data[]; // Optional IDs, ages, wall texels and support checks, in order.
 } Chunk;
 
 typedef struct {
@@ -146,8 +146,10 @@ static bool freeze(Frontier *f, World *w) {
         bool painted = !wait && w->wall.slot[t] && memcmp(wall, w->wall.pages[0], sizeof(ArtTile));
         size_t bytes = cells ? TILE_BYTES : 0;
         bool ages = !wait && (w->tiles[t].timed || w->tiles[t].conductors);
+        bool seeds = !wait && sim_marked(&w->support.tiles, t);
         Chunk *c =
-            malloc(sizeof *c + bytes + (ages ? TILE_BYTES : 0) + (painted ? sizeof(ArtTile) : 0));
+            malloc(sizeof *c + bytes + (ages ? TILE_BYTES : 0) + (painted ? sizeof(ArtTile) : 0) +
+                   (seeds ? sizeof w->support.seeds[t] : 0));
         if (!c)
             return false;
         *c = (Chunk){.col = col,
@@ -158,6 +160,7 @@ static bool freeze(Frontier *f, World *w) {
                      .has_cells = cells,
                      .has_ages = ages,
                      .has_wall = painted,
+                     .has_seeds = seeds,
                      .remaining = w->activity.remaining[t]};
         w->pending_props[t] = NULL;
         *link = c;
@@ -167,8 +170,12 @@ static bool freeze(Frontier *f, World *w) {
             memcpy(c->data + bytes, w->ages[t], TILE_BYTES);
             bytes += TILE_BYTES;
         }
-        if (painted)
+        if (painted) {
             memcpy(c->data + bytes, wall, sizeof(ArtTile));
+            bytes += sizeof(ArtTile);
+        }
+        if (seeds)
+            memcpy(c->data + bytes, w->support.seeds[t], sizeof w->support.seeds[t]);
     }
     return true;
 }
@@ -182,6 +189,7 @@ static void restore(Frontier *f, World *w, Origin origin, TileSet excluded) {
     art_reset(&w->wall);
     memset(w->activity.wait, COLD, TILES);
     memset(w->activity.remaining, 0, TILES);
+    memset(&w->support, 0, sizeof w->support);
     for (int t = 0; t < TILES; ++t) {
         if (sim_marked(&excluded, t))
             continue;
@@ -206,8 +214,15 @@ static void restore(Frontier *f, World *w, Origin origin, TileSet excluded) {
             memcpy(w->ages[t], c->data + offset, TILE_BYTES);
             offset += TILE_BYTES;
         }
-        if (c->has_wall)
+        if (c->has_wall) {
             memcpy(art_edit(&w->wall, t), c->data + offset, sizeof(ArtTile));
+            offset += sizeof(ArtTile);
+        }
+        if (c->has_seeds) {
+            memcpy(w->support.seeds[t], c->data + offset, sizeof w->support.seeds[t]);
+            sim_mark(&w->support.tiles, t);
+            w->support.pending = true;
+        }
         free(c);
     }
     sim_rebuild(w);

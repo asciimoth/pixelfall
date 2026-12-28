@@ -49,6 +49,34 @@ static void solid_contacts(Game *game, World *w) {
     sim_close(w);
 }
 
+static void mixed_bridge(Game *game, World *w) {
+    memset(w->cells, 0, sizeof w->cells);
+    assert(sim_resume_assets(w, 42, 0, (Activity){0}, game->textures));
+    uint8_t wall = id(game, "slate"), fiber = id(game, "fiber"), heater = id(game, "heater");
+    for (int x = 40; x <= 45; ++x)
+        sim_write(w, x, 40, fiber);
+    // Swapping detachable materials preserves every connection.
+    sim_write(w, 40, 40, heater);
+    sim_write(w, 41, 40, heater);
+    assert(sim_step(w, &(Frame){.tick = 1}, false));
+    assert(!w->work.support_visits && !w->rigid);
+
+    sim_write(w, 39, 40, wall);
+    sim_write(w, 46, 40, wall);
+    sim_write(w, 39, 40, AIR);
+    assert(sim_step(w, &(Frame){.tick = 2}, false));
+    assert(w->work.support_visits == 6 && !w->rigid);
+
+    // Replacing the last fixed anchor detaches both shells together.
+    sim_write(w, 46, 40, fiber);
+    assert(sim_step(w, &(Frame){.tick = 3}, false));
+    PieceInfo p;
+    assert(w->work.support_visits == 7);
+    assert(rigid_piece(w, 0, &p) && p.material == fiber && p.pixels == 5);
+    assert(rigid_piece(w, 1, &p) && p.material == heater && p.pixels == 2);
+    sim_close(w);
+}
+
 static void reactions(Game *game, World *w) {
     memset(w->cells, 0, sizeof w->cells);
     assert(sim_resume_assets(w, 42, 0, (Activity){0}, game->textures));
@@ -834,6 +862,7 @@ int main(void) {
     assert(w);
     generated(&game, w);
     solid_contacts(&game, w);
+    mixed_bridge(&game, w);
     reactions(&game, w);
     actors(&game, w);
     capacity(&game, w);

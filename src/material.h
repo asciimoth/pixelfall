@@ -64,9 +64,10 @@ typedef struct {
         uint8_t crack;    // Target fragment count. Zero disables cracking.
         uint8_t shard_material;
         uint16_t shard_min_pixels;
-        bool no_cut_prop; // Keep this solid in terrain unless a cut supplies a fallback.
-        bool deform;      // Move the pixel instead of deleting it.
-        bool liquid_only; // A cold shell can only act on liquid neighbors.
+        uint16_t detach_min_pixels; // Zero keeps unsupported terrain fixed.
+        bool no_cut_prop;           // Keep this solid in terrain unless a cut supplies a fallback.
+        bool deform;                // Move the pixel instead of deleting it.
+        bool liquid_only;           // A cold shell can only act on liquid neighbors.
     } props[256];
     Reaction pairs[MATERIAL_LIMIT + 1][MATERIAL_LIMIT + 1];
     uint64_t tags[MATERIAL_LIMIT + 1], players[PLAYERS];
@@ -79,6 +80,7 @@ typedef struct {
     uint8_t liquids[MATERIAL_LIMIT];
     uint8_t count, tag_count, contact_count, liquid_count;
     uint8_t solid, prop, powder, liquid, secondary, lighter, flame, vapor;
+    bool detachable; // At least one solid requests support checks.
     uint64_t hash, network_hash;
 } Materials;
 

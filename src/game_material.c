@@ -223,6 +223,7 @@ static void declare(lua_State *L, Materials *m, int i, int t) {
                                          "heat_cost",
                                          "map_color",
                                          "no_cut_prop",
+                                         "detach_min_pixels",
                                          "hardness",
                                          "deform",
                                          "crack",
@@ -264,6 +265,12 @@ static void declare(lua_State *L, Materials *m, int i, int t) {
     m->props[i].no_cut_prop = flag(L, t, "no_cut_prop");
     if (m->props[i].no_cut_prop && kind != SOLID)
         luaL_error(L, "no_cut_prop requires a solid");
+    m->props[i].detach_min_pixels = integer(L, t, "detach_min_pixels", 0, 1, PROP_MAX_PIXELS);
+    if (m->props[i].detach_min_pixels) {
+        if (!material_cut_shell(m, i))
+            luaL_error(L, "detach_min_pixels requires a solid without no_cut_prop");
+        m->detachable = true;
+    }
     m->props[i].hardness = integer(L, t, "hardness", kind == SOLID, 1, 255);
     m->props[i].deform = flag(L, t, "deform");
     m->props[i].crack = integer(L, t, "crack", 0, 2, CRACK_LIMIT);
@@ -367,7 +374,7 @@ static uint64_t fingerprint(const Materials *m) {
         h = hash_name(sim_mix(h, m->tags[i]), m->names[i]);
         h = sim_mix(h, m->contact_rules[i]);
         h = sim_mix(h, m->props[i].hardness | m->props[i].deform << 8 | m->props[i].crack << 9 |
-                           m->props[i].no_cut_prop << 14);
+                           m->props[i].no_cut_prop << 14 | m->props[i].detach_min_pixels << 15);
         if (m->props[i].shard_material)
             h = sim_mix(h, m->props[i].shard_material | m->props[i].shard_min_pixels << 8);
         const uint32_t fields[] = {a->kind,    a->lifetime,  a->density,

@@ -93,23 +93,29 @@ int main(void) {
         if (!gate && sim_at(w, 275, SURFACE_Y + 132) == WATER)
             gate = t;
         if (t < 80)
-            assert(a.bodies == 1);
+            assert(a.bodies == (t == 1 ? 1 : 2));
+        if (t == 2) {
+            PieceInfo panel;
+            assert(rigid_piece(w, 1, &panel) && panel.id == 2 && panel.pixels == 799);
+        }
+        // The gate reaches the hearth before the beam ignites. Burning
+        // counts include both structures.
         if (t == 75)
-            assert(a.burning == 49 && m.converted >= 49);
+            assert(a.burning == 175 && m.converted >= 49);
         if (t == 80) {
             PieceInfo p, q;
-            assert(a.bodies == 2 && a.burning == 58 && rigid_piece(w, 0, &p) &&
-                   rigid_piece(w, 1, &q));
-            assert(p.id == 1 && p.pixels == 410 && q.id == 2 && q.pixels == 320);
+            assert(a.bodies == 3 && a.burning == 211 && rigid_piece(w, 0, &p) &&
+                   rigid_piece(w, 2, &q));
+            assert(p.id == 1 && p.pixels == 410 && q.id == 3 && q.pixels == 320);
             const Snapshot *v = session_view(host, UINT64_MAX);
             assert(v->cells[sim_tile(507, SURFACE_Y + 33)][sim_index(507, SURFACE_Y + 33)] == FIRE);
             assert(v->cells[sim_tile(536, SURFACE_Y + 31)][sim_index(536, SURFACE_Y + 31)] == AIR);
         }
         if (t == 81)
-            assert(a.burning == 61); // Three more pixels catch in the cut mask.
+            assert(a.burning == 221);
         if (t == 92) {
             PieceInfo p, q;
-            assert(a.bodies == 2 && rigid_piece(w, 0, &p) && rigid_piece(w, 1, &q));
+            assert(a.bodies == 3 && rigid_piece(w, 0, &p) && rigid_piece(w, 2, &q));
             assert(p.sine > 0.3f && q.sine < -0.4f && p.pixels == 407 && q.pixels == 317);
         }
         if (t == 110)
@@ -117,21 +123,25 @@ int main(void) {
         if (t <= 160)
             for (int x = 465; x < 600; ++x)
                 assert(sim_at(w, x, SURFACE_Y + 121) != WATER); // no spill through the tank floor
-        assert(w->players[0].grounded && w->players[1].grounded);
-        assert(!events.players[0] && !events.players[1]);
+        if (t <= 25) {
+            assert(w->players[0].grounded && w->players[1].grounded);
+            assert(!events.players[0] && !events.players[1]);
+        }
+        if (t == 60)
+            assert(events.players[0] == 1 && events.players[1] == 1);
         if (t == 225)
-            assert(!a.airborne && m.landed == 1);
+            assert(!a.airborne && landed == 13);
     }
     assert(gate == 11 && first == 103);
-    assert(ejected == 13 && ejected == landed);
+    assert(ejected == 20 && ejected == landed);
     assert(!rigid_save(&peer->world));
-    // Two remnants of the left side and the right fragment survive.
+    // Two remnants of the left side and the right fragment survive alongside the gate debris.
     RigidStats end = rigid_stats(w);
     PieceInfo left, right, chip;
-    assert(end.bodies == 3 && end.burning == 34);
+    assert(end.bodies == 11 && end.burning == 50);
     assert(rigid_piece(w, 0, &left) && left.id == 1 && left.pixels == 84);
-    assert(rigid_piece(w, 1, &right) && right.id == 2 && right.pixels == 317);
-    assert(rigid_piece(w, 2, &chip) && chip.id == 8 && chip.pixels == 7);
+    assert(rigid_piece(w, 2, &right) && right.id == 3 && right.pixels == 317);
+    assert(rigid_piece(w, 9, &chip) && chip.id == 56 && chip.pixels == 8);
     assert(rigid_at(w, 500, SURFACE_Y + 71) == AIR && rigid_at(w, 570, SURFACE_Y + 71) == WOOD);
     compare(host, peer);
     assert(session_finish(file));
@@ -145,7 +155,7 @@ int main(void) {
     }
     assert(session_load(peer, file, &done) && done);
     compare(host, peer);
-    printf("Beam: gate %d, fracture 80 (1:410 2:320), splash %d, %u landed, "
+    printf("Beam: gate %d, fracture 80 (1:410 3:320), splash %d, %u landed, "
            "%u builds %.3f ms, solver %.3f ms, tick %d %016" PRIx64 "\n",
            gate, first, landed, builds, build, step, TICKS, w->digest);
     fclose(file);

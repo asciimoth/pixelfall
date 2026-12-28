@@ -177,6 +177,8 @@ int main(void) {
     }
     memcpy(baseline, worlds->cells, CELLS);
     size_t state = 0;
+    unsigned searches = 0, peak_visits = 0;
+    uint64_t visits = 0;
     double times[2][STEPS];
     for (int t = 0; t < STEPS; ++t) {
         Frame frame = {.tick = t + 1};
@@ -205,6 +207,11 @@ int main(void) {
             fprintf(stderr, "Diverged at tick %d\n", t + 1);
             return EXIT_FAILURE;
         }
+        unsigned checked = worlds[0].work.support_visits;
+        searches += checked != 0;
+        visits += checked;
+        if (checked > peak_visits)
+            peak_visits = checked;
         if (t % 2) {
             const uint8_t *cells = (const uint8_t *)&worlds[0].cells;
             for (int i = 0; i < CELLS; ++i)
@@ -219,6 +226,8 @@ int main(void) {
         printf("%s CPU ms p50 %.3f p95 %.3f p99 %.3f\n", i ? "full" : "tile", times[i][299],
                times[i][569], times[i][593]);
     }
+    printf("Terrain support checks on %u/%d ticks, %" PRIu64 " cells visited, peak %u per tick\n",
+           searches, STEPS, visits, peak_visits);
     double scale = 4.0 * 8 * HZ / STEPS / 1e6;
     printf("Four peers full-map state Mbit/s: %.3f\n", state * scale);
     free(delta);

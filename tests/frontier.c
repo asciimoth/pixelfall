@@ -195,6 +195,26 @@ static void castle_batch(void) {
     map_loader_close(loader);
 }
 
+// Host edits precede grid placement. A support check belongs to the edited
+// world position even when the first player moves the grid in the same tick.
+static void moving_bridge(Session *s) {
+    assert(demo_room(s, ROOM_SEED, true, ON_DEMAND, true));
+    assert(frontier_open(s));
+    World *w = &s->world;
+    int x = 310, y = SURFACE_Y + 80;
+    assert(!w->activity.wait[sim_tile(x, y)]);
+    sim_begin_edits(w);
+    sim_material(w, x, y, 6, AIR, false);
+    for (int i = 0; i < 5; ++i)
+        sim_material(w, x + i, y, 0, WOOD, false);
+    sim_material(w, x, y, 0, AIR, false);
+    assert(w->support.pending && sim_at(w, x + 1, y) == WOOD);
+    step(s, 0, (Input){.radius = 1});
+    assert(w->origin.x || w->origin.y);
+    assert(rigid_at(w, x + 1 - w->origin.x, y - w->origin.y) == WOOD);
+    session_close(s);
+}
+
 // The far end of a batch outside all grids must already be installed when
 // the player moves the grid over it, even before another request can finish.
 static void castle_edge(Session *s) {
@@ -839,6 +859,7 @@ int main(void) {
     mine(ROOM_SEED);
     mine(0);
     castle_batch();
+    moving_bridge(s);
     castle_edge(s);
     split_castle(s);
     reactions(&s->world);

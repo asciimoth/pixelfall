@@ -21,7 +21,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 101;
+    uint64_t hash = 102;
     const unsigned config[] = {
         ROOM_W,           ROOM_H,    TILE,          HZ,           PLAYERS, CUT_RADIUS,
         MATERIAL_LIMIT,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL, PLAYER_W,
@@ -220,6 +220,7 @@ bool sim_restore_assets(World *w, uint64_t seed, uint64_t tick, Activity activit
     memset(w->tiles, 0, sizeof w->tiles);
     memset(w->liquids, 0, sizeof w->liquids);
     memset(&w->rows, 0, sizeof w->rows);
+    memset(&w->support, 0, sizeof w->support);
     static const uint8_t zero[TILE * TILE] = {0};
     for (int t = 0; t < TILES; ++t) {
         if (!index_tile(w, t, !tick, false))
@@ -299,6 +300,23 @@ static inline void set_heat(World *w, int t, int k, uint8_t heat) {
         sim_mark(&w->redraw, t);
 }
 
+// Only losing a solid contact can disconnect existing terrain. Coalesce brush
+// strokes, reactions and cuts, including host edits before the frame starts.
+static void queue_support_checks(World *w, int x, int y) {
+    for (int d = 0; d < 4; ++d) {
+        int a = x + dx[d], b = y + dy[d];
+        if (!inside(a, b))
+            continue;
+        int t = sim_tile(a, b);
+        uint8_t c = w->cells[t][sim_index(a, b)];
+        if (w->mat->props[c].detach_min_pixels) {
+            work_add(&w->support.seeds[t][b % TILE], a % TILE);
+            sim_mark(&w->support.tiles, t);
+            w->support.pending = true;
+        }
+    }
+}
+
 static inline void write_unit(World *w, int x, int y, uint8_t c, uint8_t age) {
     int t = sim_tile(x, y), k = sim_index(x, y);
     uint8_t *old = &w->cells[t][k];
@@ -323,8 +341,14 @@ static inline void write_unit(World *w, int x, int y, uint8_t c, uint8_t age) {
     if (w->rigid && (material_powder(w->mat, *old) || material_powder(w->mat, c) ||
                      material_solid(w->mat, *old) || material_solid(w->mat, c)))
         rigid_update_cell(w, x, y, c);
-    if (material_solid(w->mat, *old) && w->wall.slot[t])
-        art_edit(&w->wall, t)[sim_index(x, y)] = 0;
+    if (material_solid(w->mat, *old)) {
+        if (w->wall.slot[t])
+            art_edit(&w->wall, t)[k] = 0;
+        if (w->mat->detachable && !w->support.detaching &&
+            (!material_solid(w->mat, c) ||
+             (!w->mat->props[*old].detach_min_pixels && w->mat->props[c].detach_min_pixels)))
+            queue_support_checks(w, x, y);
+    }
     if (*old)
         count(w, t, y % TILE, x % TILE, *old, -1);
     if (c)
@@ -1859,6 +1883,8 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
     if (w->rigid && !rigid_impacts(w))
         return false;
     if (w->activity.limited && !rigid_expire_tmp(w, &prop_area))
+        return false;
+    if (w->support.pending && !rigid_detach(w))
         return false;
     w->blocked = (TileSet){0};
     for (int i = 0; i < PLAYERS; ++i)

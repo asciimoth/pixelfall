@@ -136,6 +136,11 @@ static void anchor(uint8_t cell, bool diagonal) {
     if (cell == GRAIN)
         for (int i = x - 1; i <= x + 1; ++i)
             sim_write(w, i, y + 1, ROCK);
+    if (cell == WOOD) {
+        for (int i = 1; i < 4; ++i)
+            sim_write(w, x, y + i, WOOD);
+        sim_write(w, x, y + 4, ROCK);
+    }
     sim_write(w, x, y, cell);
     step(w, shot(79, diagonal ? 101 : 55, false));
     PieceInfo pinned, after;
@@ -152,12 +157,16 @@ static void anchor(uint8_t cell, bool diagonal) {
         World *world = i ? peer : w;
         if (cell == GRAIN)
             sim_write(world, x, y + 1, AIR);
+        else if (cell == WOOD)
+            sim_write(world, x, y + 4, AIR); // Drop the panel with the arrow still pinned.
         else
             sim_write(world, x, y, AIR);
         step(world, (Input){0});
         assert(rigid_piece(world, 0, &after) && after.background && !after.anchored);
         if (cell == GRAIN)
             assert(sim_at(world, x, y + 1) == GRAIN);
+        if (cell == WOOD)
+            assert(rigid_piece(world, 1, &after) && after.pixels == 4 && !after.anchored);
     }
     assert(w->digest == peer->digest);
     close_room(peer);
