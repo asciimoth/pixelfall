@@ -10,6 +10,9 @@ int game_assets_array_length(lua_State *L, int index, int limit);
 // Require a plain table with keys from a NULL-terminated list of field names.
 void game_validate_fields(lua_State *L, int table, const char *const fields[]);
 
+// Read the optional shard count and fallback material shared by terrain cuts and explosives.
+void game_assets_cut_options(lua_State *L, int table, uint8_t *shards, uint8_t *fallback);
+
 // Add the binding field to the texture table on top of the stack.
 void game_assets_bindings(lua_State *L, Game *game);
 // Register host asset functions in the table on top of the stack.

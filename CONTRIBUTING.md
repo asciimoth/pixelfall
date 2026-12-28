@@ -27,6 +27,8 @@ outside hot paths.
 
 - Keep physics simulation, world rendering, and network replication entirely
   in C. Lua can configure their parameters and options before they run.
+- Prefer engine settings and API options for situational behavior. When it
+  needs Lua logic, use an event callback or timer to avoid polling every tick.
 - Use Lua for event handlers such as a character's response to damage. Lua can
   also process user input and create and manage game UI elements.
 - For intensive math or operations on byte slices, prefer C helpers that

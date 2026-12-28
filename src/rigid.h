@@ -67,7 +67,7 @@ typedef struct {
     uint8_t shards;   // 0 or 2..CRACK_LIMIT per bounded connected region.
 } PropCut;
 
-// Transfer active, loaded terrain to free foreground bodies during host edits.
+// Transfer active, loaded terrain to free foreground bodies before the physics step.
 // The outer pixel layer is removed before partitioning, even for thin selections
 // with no interior. Mask edges and uncut solid obstacles also leave clearance.
 // Call once per live grid. False on invalid input or storage failure. On storage

@@ -350,6 +350,11 @@ the tick and the first cell, then trims one side of each safe seam. Each shard
 gets a tight crop. All children of a flood have storage before their terrain
 is cleared. A single raster pass publishes the whole batch to later commands.
 
+An explosive can request a circular terrain cut in its prop definition.
+At detonation the solver clears the crater and scatters loose matter before
+cutting the remaining solids. The new shards join the same impulse pass as
+nearby props, so the entire blast resolves in one tick.
+
 A crack splits the connected region containing the hit. The game seed, tick,
 piece ID and local hit index determine a jagged line through that pixel.
 Two adjacent pixels at the hit seed floods on opposite sides. A second pass

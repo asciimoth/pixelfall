@@ -509,13 +509,7 @@ static int cut_into_prop(lua_State *L) {
         if (cmd.cut.filtered)
             cmd.cut.filter = game_material_selector(L, m, 5, "filter");
         lua_pop(L, 1);
-        lua_getfield(L, 5, "fallback");
-        if (!lua_isnil(L, -1)) {
-            cmd.cut.fallback = game_material_id(L, -1);
-            if (!material_cut_shell(m, cmd.cut.fallback))
-                return luaL_error(L, "fallback must be a supported solid");
-        }
-        lua_pop(L, 1);
+        game_assets_cut_options(L, 5, &cmd.cut.shards, &cmd.cut.fallback);
         lua_getfield(L, 5, "delete");
         if (!lua_isnil(L, -1)) {
             const char *mode = game_helpers_string(L, -1);
@@ -526,10 +520,6 @@ static int cut_into_prop(lua_State *L) {
             if (cmd.cut.delete_solids && cmd.cut.fallback)
                 return luaL_error(L, "cannot both replace and delete unsupported solids");
         }
-        lua_pop(L, 1);
-        lua_getfield(L, 5, "shards");
-        if (!lua_isnil(L, -1))
-            cmd.cut.shards = game_play_integer(L, -1, 2, CRACK_LIMIT);
         lua_pop(L, 1);
         lua_getfield(L, 5, "mask");
         if (!lua_isnil(L, -1)) {

@@ -62,9 +62,10 @@ typedef struct Piece {
     uint8_t terrain; // Original material for baked, non-palette pattern samples.
     TextureId texture;
     bool painted, rooted, pass_through, tile, baked;
+    uint8_t radius, blast_reach;
+    BlastCut cut;
     uint64_t instance;    // Stable for the life of the principal fragment.
     uint8_t liquid, fuse; // Active ticks left, including the placement tick.
-    uint8_t radius, blast_reach;
     uint16_t volume;
     bool cavity; // Pending placement only. Once installed, the grid owns the liquid.
     // Material mask, pixel ages, optional baked image, original footprint for
@@ -104,6 +105,8 @@ uint64_t rigid_hash_pending(const Piece *p, uint64_t hash) {
     hash = sim_mix(hash, p->fuse | p->liquid << 8 | (uint64_t)p->volume << 16 |
                              (uint64_t)p->radius << 32 | (uint64_t)p->blast_reach << 40 |
                              (uint64_t)p->cavity << 48);
+    if (p->cut.radius)
+        hash = sim_mix(hash, p->cut.radius | p->cut.shards << 8 | p->cut.fallback << 16);
     for (int i = 0; i < p->width * p->height; ++i)
         hash = sim_mix(hash, p->mask[i]);
     return hash;
@@ -2332,9 +2335,17 @@ PropShape rigid_prop_shape(Input input, const PropDef *def) {
     };
 }
 
-static bool valid_blast(int radius, int reach) {
-    return radius > 0 && radius <= MAX_BLAST_RADIUS && reach >= radius + BLAST_RIM &&
-           reach <= MAX_BLAST_REACH;
+static bool valid_blast(const Materials *m, bool armed, int radius, int reach, BlastCut cut) {
+    if (!armed)
+        return !radius && !reach && !cut.radius && !cut.shards && !cut.fallback;
+    if (radius <= 0 || radius > MAX_BLAST_RADIUS || reach < radius + BLAST_RIM ||
+        reach > MAX_BLAST_REACH)
+        return false;
+    if (!cut.radius)
+        return !cut.shards && !cut.fallback;
+    return cut.radius > radius && cut.radius <= reach && cut.shards != 1 &&
+           cut.shards <= CRACK_LIMIT &&
+           (!cut.fallback || (m && material_cut_shell(m, cut.fallback)));
 }
 
 // Out-of-range indices mark missing neighbors.
@@ -2416,13 +2427,10 @@ static bool prop_parameters(const PropDef *def) {
         (def->cavity &&
          (!def->mask || !def->volume || def->background || def->allow_background || def->spin)))
         return false;
-    if (def->fuse) {
-        if (!valid_blast(def->radius ? def->radius : DEFAULT_BLAST_RADIUS,
-                         def->reach ? def->reach : DEFAULT_BLAST_REACH))
-            return false;
-    } else if (def->radius || def->reach) {
+    int radius = def->fuse && !def->radius ? DEFAULT_BLAST_RADIUS : def->radius;
+    int reach = def->fuse && !def->reach ? DEFAULT_BLAST_REACH : def->reach;
+    if (!valid_blast(def->materials, def->fuse, radius, reach, def->cut))
         return false;
-    }
     if (def->speed) {
         if (def->speed > MAX_SPEED * SCALE / HZ || def->width != ARROW_W ||
             def->height != ARROW_H || !def->image || def->rooted || def->spin || def->volume ||
@@ -2613,6 +2621,7 @@ Piece *rigid_make_prop(const PropDef *def, int x, int y, uint64_t sample, PropRe
     if (def->fuse) {
         piece->radius = def->radius ? def->radius : DEFAULT_BLAST_RADIUS;
         piece->blast_reach = def->reach ? def->reach : DEFAULT_BLAST_REACH;
+        piece->cut = def->cut;
     }
     fill_mask(piece, def->mask);
     if (!piece->pixels || (piece->rooted && !anchored(piece)) ||
@@ -3285,7 +3294,7 @@ bool rigid_cut_into_prop(World *w, const PropCut *cut) {
             action[c] = BARRIER;
     }
 
-    // Reuse the world's flood scratch between ticks. Adjacent materials must
+    // Reuse the world's flood scratch before the solve. Adjacent materials must
     // stay distinct even when they use the same fallback.
     if (!select_cut(w, bounds, cut, action) || !trim_cut(w, bounds))
         return true;
@@ -3402,6 +3411,7 @@ static bool fracture(World *w, int index) {
             child->fuse = p->fuse;
             child->radius = p->radius;
             child->blast_reach = p->blast_reach;
+            child->cut = p->cut;
         }
         if (p->tmp_since || (child->rooted && !anchored(child)))
             child->tmp_since = k == keeper && p->tmp_since ? p->tmp_since : w->tick;
@@ -4192,6 +4202,31 @@ static b2Vec2 blast_velocity(b2Pos center, b2BodyId body, int reach) {
     return delta;
 }
 
+static bool cut_blast_terrain(World *w, int cx, int cy, BlastCut cut) {
+    int left = b2MaxInt(0, cx - cut.radius), top = b2MaxInt(0, cy - cut.radius);
+    int right = b2MinInt(ROOM_W - 1, cx + cut.radius);
+    int bottom = b2MinInt(ROOM_H - 1, cy + cut.radius);
+    if (left > right || top > bottom)
+        return true;
+    // The cut uses one flood entry per selected rectangle cell. Its circular
+    // mask fits in the unused tail of that same scratch buffer.
+    enum { SIDE = 2 * MAX_BLAST_REACH + 1 };
+    _Static_assert(2 * SIDE * SIDE <= CELLS, "blast mask must fit beside flood scratch");
+    int width = right - left + 1, height = bottom - top + 1;
+    uint8_t *mask = (uint8_t *)(w->component + width * height);
+    for (int y = top; y <= bottom; ++y)
+        for (int x = left; x <= right; ++x) {
+            int dx = x - cx, dy = y - cy;
+            mask[(y - top) * width + x - left] = dx * dx + dy * dy <= cut.radius * cut.radius;
+        }
+    PropCut disk = {.area = {w->origin.x + left, w->origin.y + top, width, height},
+                    .mask = mask,
+                    .mask_size = width * height,
+                    .shards = cut.shards,
+                    .fallback = cut.fallback};
+    return rigid_cut_into_prop(w, &disk);
+}
+
 static bool explode(World *w, Piece *bomb) {
     Rigid *r = w->rigid;
     b2Pos center = b2Body_GetWorldCenter(bomb->body);
@@ -4212,6 +4247,10 @@ static bool explode(World *w, Piece *bomb) {
     uint64_t seed = seed_event(w->seeds.blast, w->tick, bomb->id);
     particle_blast(w, &r->state.drops, cx, cy, bomb->blast_reach,
                    seed_event(w->seeds.scatter, w->tick, bomb->id));
+
+    // Detach the surviving terrain before the impulse so new shards launch too.
+    if (bomb->cut.radius && !cut_blast_terrain(w, cx, cy, bomb->cut))
+        return false;
 
     // Fragments inherit this change in velocity when the crater is repaired.
     for (int i = 0; i < r->state.count; ++i) {
@@ -4245,7 +4284,9 @@ bool rigid_prepare(World *w, const Frame *frame) {
     w->rigid->pull_count = 0;
     w->rigid->delta_count = 0;
     // Stable ID order. A resting bomb ticks even while its solver body sleeps.
-    for (int i = 0; i < w->rigid->state.count; ++i) {
+    // Newly detached terrain has no fuse.
+    int count = w->rigid->state.count;
+    for (int i = 0; i < count; ++i) {
         Piece *p = w->rigid->pieces[i];
         if (p->fuse && b2Body_IsEnabled(p->body) && --p->fuse == 0) {
             if (!queue_event(w, p->instance, true, 0))
@@ -5793,7 +5834,9 @@ RigidStats rigid_stats(const World *w) {
         hash = sim_mix(hash, p->draft);
         hash = sim_mix(hash, p->torque);
         if (p->fuse)
-            hash = sim_mix(hash, p->fuse | p->radius << 8 | p->blast_reach << 16);
+            hash = sim_mix(hash, p->fuse | p->radius << 8 | p->blast_reach << 16 |
+                                     (uint64_t)p->cut.radius << 24 | (uint64_t)p->cut.shards << 32 |
+                                     (uint64_t)p->cut.fallback << 40);
         if (p->liquid)
             hash = sim_mix(hash, p->liquid | (p->volume << 8));
         if (p->rooted || p->resistant || p->circle)
@@ -5982,7 +6025,7 @@ enum {
     TILE_BYTES = 17 + TILE * 8,
     GRIP_BYTES = 10,
     DROP_BYTES = 17,
-    PIECE_HEADER = 62,
+    PIECE_HEADER = 65,
     PIECE_BACKGROUND = 1,
     PIECE_TMP = 2,
     PIECE_BAKED = 4,
@@ -6117,6 +6160,9 @@ bool rigid_encode(const World *w, uint8_t *data, size_t size) {
         data[52] = p->material;
         frame_put(data + 53, p->tags, 8);
         data[61] = p->terrain;
+        data[62] = p->cut.radius;
+        data[63] = p->cut.shards;
+        data[64] = p->cut.fallback;
         int bytes = base_size(p) + art_size(p);
         memcpy(data + PIECE_HEADER, p->mask, bytes);
         data += PIECE_HEADER + bytes;
@@ -6151,7 +6197,7 @@ static bool valid_contents(const World *w, const Piece *p) {
     if (p->material > w->mat->count || !material_solid(w->mat, p->material) ||
         (w->mat->tag_count < 64 && p->tags >> w->mat->tag_count))
         return false;
-    if (p->fuse && !valid_blast(p->radius, p->blast_reach))
+    if (!valid_blast(w->mat, p->fuse, p->radius, p->blast_reach, p->cut))
         return false;
     if (p->circle && (p->width != p->height || p->revision))
         return false;
@@ -6195,7 +6241,7 @@ static bool valid_contents(const World *w, const Piece *p) {
 
 // An anchor can be loaded before the neighboring tile under its mask. Save
 // the generated piece itself so restore never calls the game's generator.
-enum { PENDING_SIZE = 8, PENDING_HEADER = 28 };
+enum { PENDING_SIZE = 8, PENDING_HEADER = 31 };
 _Static_assert(TILES <= UINT16_MAX, "pending tile index must fit");
 
 size_t rigid_encode_pending(const World *w, uint8_t *out, size_t capacity) {
@@ -6231,6 +6277,9 @@ size_t rigid_encode_pending(const World *w, uint8_t *out, size_t capacity) {
                 frame_put(record + 17, p->texture, 2);
                 frame_put(record + 19, p->tags, 8);
                 record[27] = p->cavity | (p->roller_diameter << 1) | (p->pass_through << 7);
+                record[28] = p->cut.radius;
+                record[29] = p->cut.shards;
+                record[30] = p->cut.fallback;
                 memcpy(record + PENDING_HEADER, p->mask, base_size(p));
             }
             size += bytes;
@@ -6242,8 +6291,7 @@ size_t rigid_encode_pending(const World *w, uint8_t *out, size_t capacity) {
 }
 
 static bool valid_pending(const World *w, Piece *p) {
-    if (!material_solid(w->mat, p->material) || (p->rooted && p->spin) || (p->fuse && p->liquid) ||
-        (!p->fuse && (p->radius || p->blast_reach)))
+    if (!material_solid(w->mat, p->material) || (p->rooted && p->spin) || (p->fuse && p->liquid))
         return false;
     for (int j = 0; j < p->width * p->height; ++j) {
         if (p->mask[p->width * p->height + j])
@@ -6288,6 +6336,7 @@ size_t rigid_decode_pending(World *w, const uint8_t *data, size_t size, const Te
                         .fuse = record[11],
                         .radius = record[12],
                         .blast_reach = record[13],
+                        .cut = {record[28], record[29], record[30]},
                         .liquid = record[14],
                         .volume = frame_get(record + 15, 2),
                         .cavity = (record[27] & 1) != 0,
@@ -6336,6 +6385,7 @@ static bool decode_piece(const World *w, Piece *p, const uint8_t *data, b2WorldI
                  .roller_diameter = data[27] >> PIECE_ROLLER_SHIFT,
                  .material = data[52],
                  .terrain = data[61],
+                 .cut = {data[62], data[63], data[64]},
                  .tags = frame_get(data + 53, 8),
                  .texture = frame_get(data + 49, 2),
                  .damage_group = data[51],

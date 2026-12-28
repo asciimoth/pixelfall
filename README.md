@@ -693,9 +693,12 @@ runs down. Kicks, impacts, fire, cuts and other bombs leave the shell intact.
 
 The blast clears terrain in a 28-cell radius, chips wood, cracks stone and ice
 and bends steel props on both layers. It can ignite wood and oil along the rim.
-The shock wave launches players, loose props, exposed sand and liquids within 80
-cells. The closer you are, the harder it throws you. The flash and smoke are
-purely visual. Like other props, a bomb pauses when its area goes to sleep.
+The same blast cuts solid terrain within 48 cells and launches up to four shards
+from each cut region. Soil pieces keep their appearance and use rock as their
+shell material. The shock wave launches players, loose props, exposed sand and
+liquids within 80 cells. The closer you are, the harder it throws you. The flash
+and smoke are purely visual. Like other props, a bomb pauses when its area goes
+to sleep.
 
 ## Plant and cut firs
 

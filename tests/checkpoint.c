@@ -412,7 +412,7 @@ static void body_mapping(const World *source) {
 
     // After fracture there are two body records and no airborne particles.
     // A duplicated reference must not give two pieces the same solver body.
-    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 62 };
+    enum { FIRST_PIECE = FIRST_TILE + TILES * TILE_BYTES, HEADER = 65 };
     assert(size > FIRST_PIECE + 2 * HEADER);
     assert(frame_get(data, 4) == 2 && !frame_get(data + 8, 4));
     a = data + FIRST_PIECE;
@@ -436,6 +436,9 @@ static void body_mapping(const World *source) {
     a[26] |= 2;
     assert(!rigid_decode(staged, data, size) && !staged->rigid);
     a[26] = flags;
+    a[62] = 48; // A fragment without a fuse cannot carry a terrain cut.
+    assert(!rigid_decode(staged, data, size) && !staged->rigid);
+    a[62] = 0;
     second = frame_get(b, 8);
     memcpy(b, a, 8);
     assert(!rigid_decode(staged, data, size) && !staged->rigid);
@@ -753,7 +756,7 @@ static void breaking_beam(Session *host, Session *peer) {
 
 // A checkpoint owns pending props, even with no generator and a new
 // catalog that assigns a different ID to a shared image. Include private art,
-// a liquid payload and a malformed pending record.
+// a liquid payload, a terrain-cutting bomb and a malformed pending record.
 static void pending_props(World *w) {
     TextureCatalog *first = texture_create(), *second = texture_create();
     assert(first && second);
@@ -775,20 +778,24 @@ static void pending_props(World *w) {
         prop.piece = rigid_make_prop(&jar, 63, 12 + 20 * i, 0, &prop.bounds);
         assert(map_append_prop(&w->pending_props[0], prop));
     }
+    MapProp prop = {0};
+    PropDef bomb = *prop_placement(demo_textures(), SPAWN_BOMB);
+    bomb.image = NULL;
+    prop.piece = rigid_make_prop(&bomb, 63, 22, 0, &prop.bounds);
+    assert(map_append_prop(&w->pending_props[0], prop));
     PropDef bottle = *prop_placement(demo_textures(), SPAWN_BOTTLE(0, BOTTLE_SAMPLE_SIZE));
     bottle.image = art;
-    MapProp prop = {0};
     prop.piece = rigid_make_prop(&bottle, 63, 61, 0, &prop.bounds);
     assert(map_append_prop(&w->pending_props[0], prop));
     texture_release(art);
     assert(sim_step(w, &(Frame){.tick = 1}, false));
-    assert(w->pending_props[0] && w->pending_props[0]->count == 3);
+    assert(w->pending_props[0] && w->pending_props[0]->count == 4);
     size_t size;
     uint8_t *data = checkpoint_encode(w, SIZE_MAX, &size);
     assert(data);
     World *restored = checkpoint_decode(data, size, ROOM_SEED, 1, true, second);
     free(data);
-    assert(restored && restored->pending_props[0] && restored->pending_props[0]->count == 3);
+    assert(restored && restored->pending_props[0] && restored->pending_props[0]->count == 4);
     RigidSave *save = rigid_save(w);
     assert(save && rigid_restore(w, save));
     free(save);
@@ -808,14 +815,15 @@ static void pending_props(World *w) {
     assert(rigid_piece(restored, 1, &piece) && !piece.texture && piece.volume == 8);
     assert(piece.anchored && rigid_at(restored, 63, 32) == WOOD);
     assert(sim_at_for(restored, 63, 32, GRAIN) == AIR);
-    assert(rigid_piece(restored, 2, &piece) && piece.material == bottle.material && !piece.volume);
+    assert(rigid_piece(restored, 2, &piece) && piece.fuse);
+    assert(rigid_piece(restored, 3, &piece) && piece.material == bottle.material && !piece.volume);
     assert(sim_at(restored, 63, 59) == WATER);
     assert(restored->liquids[0][WATER] + restored->liquids[1][WATER] == bottle.volume);
     assert(!rigid_decode_pending(restored, encoded, n - 1, NULL));
-    // Corrupt the bottle's baked ink. The jars stay owned by the staging world.
+    // Corrupt the bottle's baked ink. The staging world keeps the jars and bomb.
     encoded[n - 1] = 1;
     assert(!rigid_decode_pending(restored, encoded, n, NULL));
-    assert(restored->pending_props[0] && restored->pending_props[0]->count == 2);
+    assert(restored->pending_props[0] && restored->pending_props[0]->count == 3);
     free(encoded);
     sim_close(restored);
     free(restored);

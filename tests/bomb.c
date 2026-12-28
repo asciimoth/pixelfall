@@ -1,5 +1,6 @@
 #include "checkpoint.h"
 #include "demo.h"
+#include "game_material.h"
 #include "particle.h"
 #include "rigid.h"
 
@@ -66,7 +67,12 @@ static void rolling(void) {
         step(peer);
         assert(w->digest == peer->digest);
     }
-    assert(!rigid_stats(w).bodies && !w->active);
+    // The shell is gone. Only detached sections of the rock floor remain.
+    assert(rigid_stats(w).bodies > 0 && !w->active);
+    for (int i = 0; i < rigid_stats(w).bodies; ++i) {
+        PieceInfo shard = piece(w, i);
+        assert(!shard.fuse && shard.material == ROCK && shard.height == 1);
+    }
     assert(w->transfers.removed > start.pixels);
     release(peer);
     release(w);
@@ -81,7 +87,10 @@ static void blast(void) {
         sim_write(w, X - 6, y, ROCK);
         sim_write(w, X + 6, y, ROCK);
     }
-    assert(rigid_spawn(w, (Input){X, Y, SPAWN_BOMB, 1, 1, 0}));
+    // Isolate the crater and ignition rim of a charge without a terrain cut.
+    PropDef charge = *prop_placement(w->textures, SPAWN_BOMB);
+    charge.cut = (BlastCut){0};
+    assert(rigid_spawn_prop(w, &charge, X, Y, 0));
     for (int i = 1; i < BOMB_TICKS; ++i)
         step(w);
 
@@ -171,6 +180,45 @@ static void configurable_blast(void) {
     }
     assert(w->digest == peer->digest);
     release(peer);
+    release(w);
+}
+
+// Use the demo's placement definition in a world with no Lua tick or event handler.
+static void demo_terrain_blast(void) {
+    enum { X = 6, Y = 70 };
+    World *w = room();
+    // Clip the disk at the left edge before converting it to world coordinates.
+    w->origin.x = INT32_MIN;
+    PropDef bomb = *prop_placement(w->textures, SPAWN_BOMB);
+    bomb.fuse = 1;
+    assert(rigid_spawn_prop(w, &bomb, X, Y, 0));
+    uint8_t soil = game_material_find(demo.lua, w->mat, "soil");
+    assert(soil);
+    sim_write(w, X, Y - 28, ROCK);
+    sim_write(w, X, Y - 29, WOOD);
+    sim_write(w, X, Y + 29, OIL);
+    sim_write(w, X + 10, Y - 37, WATER);
+    sim_write(w, X + 48, Y, ROCK);
+    sim_write(w, X + 49, Y, ROCK);
+    sim_write(w, X + 36, Y - 36, ROCK);
+    for (int dy = -6; dy <= 6; ++dy)
+        for (int dx = 30; dx <= 42; ++dx)
+            sim_write(w, X + dx, Y + dy, soil);
+
+    step(w);
+    assert(sim_unit(w, X, Y - 28).material == AIR);
+    assert(sim_unit(w, X, Y - 29).material == FIRE);
+    assert(sim_unit(w, X, Y + 29).material == FUSE);
+    assert(w->transfers.ejected == 1 && rigid_stats(w).airborne == 1);
+    assert(sim_unit(w, X + 36, Y).material == AIR);
+    assert(sim_unit(w, X + 48, Y).material == AIR);
+    assert(sim_unit(w, X + 49, Y).material == ROCK);
+    assert(sim_unit(w, X + 36, Y - 36).material == ROCK);
+    assert(rigid_stats(w).bodies == 4);
+    for (int i = 0; i < 4; ++i) {
+        PieceInfo shard = piece(w, i);
+        assert(shard.material == ROCK && shard.vx > 10 && shard.vy < 0);
+    }
     release(w);
 }
 
@@ -291,6 +339,9 @@ static void players(void) {
 
 static void flash(void) {
     World *w = room();
+    // Keep the flash overlay clear of flying shards.
+    PropDef charge = *prop_placement(w->textures, SPAWN_BOMB);
+    charge.cut = (BlastCut){0};
     // The left blast is clipped. The second needs the whole shared cel.
     enum { Y = 122 };
     const int centers[] = {6, 150};
@@ -300,7 +351,7 @@ static void flash(void) {
             sim_write(w, x - 6, y, ROCK);
             sim_write(w, x + 6, y, ROCK);
         }
-        assert(rigid_spawn(w, (Input){x, Y, SPAWN_BOMB, 1, 1, 0}));
+        assert(rigid_spawn_prop(w, &charge, x, Y, 0));
     }
     while (w->tick < BOMB_TICKS)
         step(w);
@@ -340,6 +391,7 @@ int main(void) {
     rolling();
     blast();
     configurable_blast();
+    demo_terrain_blast();
     scatter();
     scatter_directions();
     sink(WATER, WATER);

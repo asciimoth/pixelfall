@@ -2039,6 +2039,14 @@ table with these optional fields. Unknown fields raise a Lua error.
   anchoring and liquids. `radius` controls the crater in cells (default 28,
   maximum 251). `reach` controls the shock wave (default 80, maximum 255, at
   least four beyond the crater). Zero selects the defaults.
+- `cut` — Optional plain table for an explosive, for example
+  `cut = {radius = 48, shards = 4, fallback = "rock"}`. On detonation the engine
+  clears the crater, cuts the surviving terrain in a disk, then applies the
+  shock wave to the new pieces and other bodies in the same tick. The required
+  integer `cut.radius` in cells must exceed the crater radius and be at most the
+  shock wave reach. Optional `shards` and `fallback` follow
+  [the terrain cut rules](#cutting-terrain-into-props). Omit `cut` to skip
+  terrain detachment.
 - `speed` — Launch speed from 1 to 21 cells per tick for a 9 × 3 projectile.
   Supply an image and keep the right-center tip occupied. Set `attach` to stick
   on impact and `burning` to ignite targets. Both are booleans defaulting to

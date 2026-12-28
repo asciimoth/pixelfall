@@ -330,16 +330,32 @@ void game_validate_fields(lua_State *L, int table, const char *const fields[]) {
     }
 }
 
+void game_assets_cut_options(lua_State *L, int table, uint8_t *shards, uint8_t *fallback) {
+    lua_getfield(L, table, "shards");
+    *shards = lua_isnil(L, -1) ? 0 : number(L, -1, 2, CRACK_LIMIT);
+    lua_pop(L, 1);
+    lua_getfield(L, table, "fallback");
+    *fallback = lua_isnil(L, -1) ? AIR : game_material_id(L, -1);
+    if (!lua_isnil(L, -1) && !material_cut_shell(game_materials(L), *fallback))
+        luaL_error(L, "fallback must be a supported solid");
+    lua_pop(L, 1);
+}
+
 static PropDef parse_prop(lua_State *L, int table) {
-    static const char *const fields[] = {"name",      "image",           "mask",
-                                         "width",     "height",          "pivot",
-                                         "anchor",    "sample",          "layer",
-                                         "fuse",      "volume",          "liquid",
-                                         "fill",      "material",        "radius",
-                                         "reach",     "collider",        "spin",
-                                         "resistant", "damage_group",    "tags",
-                                         "speed",     "attach",          "burning",
-                                         "cavity",    "roller_diameter", "collide_while_anchored",
+    static const char *const fields[] = {"name",      "image",
+                                         "mask",      "width",
+                                         "height",    "pivot",
+                                         "anchor",    "sample",
+                                         "layer",     "fuse",
+                                         "volume",    "liquid",
+                                         "fill",      "material",
+                                         "radius",    "reach",
+                                         "collider",  "spin",
+                                         "resistant", "damage_group",
+                                         "tags",      "speed",
+                                         "attach",    "burning",
+                                         "cavity",    "roller_diameter",
+                                         "cut",       "collide_while_anchored",
                                          NULL};
     game_validate_fields(L, table, fields);
     PropDef def = {0};
@@ -372,6 +388,17 @@ static PropDef parse_prop(lua_State *L, int table) {
     def.damage_group = field(L, table, "damage_group", 0, UINT8_MAX);
     def.resistant = flag(L, table, "resistant", def.fuse != 0);
     def.materials = game_materials(L);
+    lua_getfield(L, table, "cut");
+    if (!lua_isnil(L, -1)) {
+        static const char *const cut_fields[] = {"radius", "shards", "fallback", NULL};
+        int cut = lua_gettop(L);
+        game_validate_fields(L, cut, cut_fields);
+        lua_getfield(L, cut, "radius");
+        def.cut.radius = number(L, -1, 1, MAX_BLAST_REACH);
+        lua_pop(L, 1);
+        game_assets_cut_options(L, cut, &def.cut.shards, &def.cut.fallback);
+    }
+    lua_pop(L, 1);
     def.tags = game_material_tags(L, table);
     lua_getfield(L, table, "material");
     def.material = lua_isnil(L, -1) ? def.materials->prop : game_material_id(L, -1);
@@ -727,7 +754,8 @@ uint64_t game_assets_prop_hash(uint64_t h, const PropDef *p) {
                               p->circle,        p->spin,         p->radius,     p->reach,
                               p->resistant,     p->damage_group, p->material,   p->fuse,
                               p->random_liquid, p->liquid,       p->fill,       p->speed,
-                              p->attach,        p->burning};
+                              p->attach,        p->burning,      p->cut.radius, p->cut.shards,
+                              p->cut.fallback};
     for (size_t i = 0; i < sizeof fields; ++i)
         h = sim_mix(h, fields[i]);
     if (p->roller_diameter)

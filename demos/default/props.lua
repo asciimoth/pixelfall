@@ -167,6 +167,7 @@ props.bomb = asset.prop {
   image = assets.bomb, mask = assets.bomb, width = 11, height = 11,
   material = "rock", collider = "circle", resistant = true, spin = true, fuse = 180,
   radius = 28, reach = 80,
+  cut = {radius=48, shards=4, fallback="rock"},
 }
 
 for _, burning in ipairs({false, true}) do

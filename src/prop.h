@@ -8,6 +8,14 @@
 enum { PROP_MAX_WIDTH = UINT8_MAX, PROP_MAX_HEIGHT = UINT8_MAX, PROP_MAX_PIXELS = 2048 };
 enum { PROP_MAX_ROLLER_DIAMETER = 63 };
 
+// An explosive can detach terrain beyond its crater before the shock wave.
+// A zero radius disables the cut. Set shards to zero to keep each region intact.
+typedef struct {
+    uint8_t radius;   // Cells, greater than the crater radius and at most the reach.
+    uint8_t shards;   // 0 or 2..CRACK_LIMIT per bounded region.
+    uint8_t fallback; // Optional shell for solids that cannot form props.
+} BlastCut;
+
 // Immutable, validated at publication. Dimensions and pivot are in simulation
 // cells. The owner holds both source images through the last placement call.
 // A missing mask means a filled rectangle. A missing image means plain material.
@@ -24,6 +32,7 @@ typedef struct PropDef {
     uint8_t material;      // Solid shell.
     uint8_t fuse;          // Active ticks until detonation, zero to disable.
     uint8_t radius, reach; // Crater and push distances in cells, zero selects defaults.
+    BlastCut cut;
     // Choose one liquid or request seeded selection. Fill is the number of
     // liquid cells per occupied pixel, an alternative to a fixed volume.
     bool random_liquid;
