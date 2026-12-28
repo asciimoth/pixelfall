@@ -10,24 +10,37 @@
 #include <time.h>
 #include <zstd.h>
 
-enum { MAX_TICKS = 600 };
+enum { MAX_TICKS = 600, BUSY_CHANGED_CELLS = 64 };
 
 typedef struct {
     const char *path;
     int ticks, peers;
-    bool cave;
-    int min_grids, min_blasts, min_grips, min_shots;
+    bool sample_cuts;
+    int min_grids, min_blasts, min_grips, min_shots, min_falling, min_busy_ticks, min_regroups;
+    unsigned min_ejected;
 } Scene;
 
 static const Scene scenes[] = {
-    {.path = "experiments/falling_props", .ticks = 480, .cave = true},
+    {.path = "experiments/falling_props", .ticks = 480, .sample_cuts = true, .min_falling = 1},
     {.path = "experiments/floodworks", .ticks = 540},
     {.path = "experiments/sawmill_fire", .ticks = 540},
     {.path = "experiments/survey_expedition", .ticks = MAX_TICKS, .peers = 2, .min_grids = 2},
-    {.path = "experiments/quarry_blasts", .ticks = 540, .min_blasts = 12},
+    {.path = "experiments/quarry_blasts",
+     .ticks = 540,
+     .min_blasts = 12,
+     .min_falling = 1,
+     .min_ejected = 1},
     {.path = "experiments/freight_yard", .ticks = 510, .peers = 4, .min_grips = 5},
     {.path = "experiments/castle_siege", .ticks = 540, .peers = 4, .min_shots = 220},
     {.path = "experiments/foundry", .ticks = 540},
+    {.path = "experiments/salvage_docks", .ticks = 540, .peers = 2, .min_ejected = 1000},
+    {.path = "experiments/timber_slide", .ticks = 540, .sample_cuts = true, .min_ejected = 30},
+    {.path = "experiments/storm_response",
+     .ticks = 540,
+     .peers = 4,
+     .min_grids = 5,
+     .min_busy_ticks = 120,
+     .min_regroups = 2},
 };
 
 typedef struct {
@@ -60,9 +73,10 @@ static void report(const char *label, double *times, int count) {
            times[(count * 99 - 1) / 100], times[count - 1]);
 }
 
-static int observe(const Session *s, int peers, Workload *work) {
+static int observe(const Session *s, int peers, Workload *work, int *busy) {
     const World *grids[PLAYERS];
     int count = 0, active = 0, falling = 0;
+    *busy = 0;
     work->props = 0;
     for (int slot = 0; slot <= peers; ++slot) {
         const World *w = frontier_world(s, slot);
@@ -76,6 +90,8 @@ static int observe(const Session *s, int peers, Workload *work) {
         if (w->rigid)
             rigid_accumulate(w, &work->profile);
         work->changed += w->work.changed;
+        // Count sustained activity across grids, excluding trivial one-cell edits.
+        *busy += w->work.changed >= BUSY_CHANGED_CELLS;
         work->tested += w->work.tested;
         work->support += w->work.support_visits;
         work->ejected += w->transfers.ejected;
@@ -159,8 +175,10 @@ static bool measure(const Scene *scene, Session *s, Streams *stream) {
     if (ticks < 1 || ticks > MAX_TICKS)
         return false;
     double tick_ms[MAX_TICKS], cut_ms[MAX_TICKS], blast_ms[MAX_TICKS], move_ms[MAX_TICKS];
+    double split_ms[MAX_TICKS], regroup_ms[MAX_TICKS];
     double stream_ms[MAX_TICKS / 2], publish_ms[MAX_TICKS / 2];
     int cuts = 0, blasts = 0, moves = 0, streams = 0, peak_grids = 0, split_ticks = 0;
+    int splits = 0, regroups = 0, busy_ticks = 0, last_grids = 0;
     int over_budget = 0, publish_over_budget = 0;
     const double budget_ms = 1000.0 / HZ;
     Origin previous[PLAYERS] = {0};
@@ -177,7 +195,7 @@ static bool measure(const Scene *scene, Session *s, Streams *stream) {
             return false;
         tick_ms[i] = end - start;
         over_budget += tick_ms[i] > budget_ms;
-        if (scene->cave && w->previous[0].op == CUSTOM)
+        if (scene->sample_cuts && w->previous[0].op == CUSTOM)
             cut_ms[cuts++] = tick_ms[i];
 
         if (scene->peers) {
@@ -202,9 +220,16 @@ static bool measure(const Scene *scene, Session *s, Streams *stream) {
             publish_over_budget += publish_ms[streams++] > budget_ms;
         }
 
-        int grids = observe(s, scene->peers, &work);
+        int busy;
+        int grids = observe(s, scene->peers, &work, &busy);
         if (observe_actions(s, scene->peers, &work))
             blast_ms[blasts++] = tick_ms[i];
+        if (i && grids > last_grids)
+            split_ms[splits++] = tick_ms[i];
+        if (grids == 1 && last_grids > 1)
+            regroup_ms[regroups++] = tick_ms[i];
+        busy_ticks += grids > 1 && grids == scene->peers + 1 && busy == grids;
+        last_grids = grids;
         split_ticks += grids > 1;
         if (grids > peak_grids)
             peak_grids = grids;
@@ -223,6 +248,10 @@ static bool measure(const Scene *scene, Session *s, Streams *stream) {
         report("Blast tick", blast_ms, blasts);
     if (moves)
         report("Grid move", move_ms, moves);
+    if (splits)
+        report("Grid split", split_ms, splits);
+    if (regroups)
+        report("Grid regroup", regroup_ms, regroups);
     printf("Terrain   peak_active=%d   changed=%" PRIu64 "   tested=%" PRIu64
            "   support_visits=%" PRIu64 "\n",
            work.peak_active, work.changed, work.tested, work.support);
@@ -249,17 +278,19 @@ static bool measure(const Scene *scene, Session *s, Streams *stream) {
         report("Tick + views", publish_ms, streams);
         printf("Over 60 Hz budget with views   %d/%d publication ticks\n", publish_over_budget,
                streams);
-        printf("Frontier   peak_grids=%d   split_ticks=%d   sleeping_chunks=%u\n", peak_grids,
-               split_ticks, sleeping);
+        printf("Frontier   peak_grids=%d   split_ticks=%d   busy_split_ticks=%d   "
+               "sleeping_chunks=%u\n",
+               peak_grids, split_ticks, busy_ticks, sleeping);
         printf("Compressed peer views   peers=%d   total_bytes=%zu   peak_packet_bytes=%zu\n",
                scene->peers, stream->bytes, stream->peak_packet);
     }
-    if ((scene->cave && (!cuts || !work.peak_falling)) || peak_grids < scene->min_grids ||
-        (scene->min_blasts && (work.blasts < scene->min_blasts || work.peak_blasts < 2 ||
-                               !work.ejected || !work.peak_falling)) ||
+    if ((scene->sample_cuts && !cuts) || work.peak_falling < scene->min_falling ||
+        peak_grids < scene->min_grids ||
+        (scene->min_blasts && (work.blasts < scene->min_blasts || work.peak_blasts < 2)) ||
         (scene->min_grips && (work.peak_grips < scene->min_grips || !work.slippery_steps ||
                               !work.coated_steps || !work.fractures || !work.spills)) ||
-        work.shots < scene->min_shots) {
+        work.shots < scene->min_shots || busy_ticks < scene->min_busy_ticks ||
+        regroups < scene->min_regroups || work.ejected < scene->min_ejected) {
         fprintf(stderr, "%s did not reach its workload targets\n", scene->path);
         return false;
     }

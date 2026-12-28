@@ -995,7 +995,7 @@ into water and oil and reports how many ticks exceed the 60 Hz budget.
 
 ### Game scene benchmarks
 
-Run `make bench-scenes` for all eight scripted scenes or use an individual
+Run `make bench-scenes` for all eleven scripted scenes or use an individual
 target. Each uses seed 57017 and measures the normal host tick headlessly, as
 fast as the machine can advance.
 
@@ -1024,29 +1024,43 @@ fast as the machine can advance.
 - `make bench-foundry` runs 540 ticks. Three lava-heated furnaces melt steel
   grates and moving molds before successive releases from quench tanks send
   water through the hot metal.
+- `make bench-salvage-docks` runs 540 ticks. Three divers work among floating
+  punts as repeated drops send sealed, dye-filled casks through oil and water.
+  Crews cut open submerged casks while the winches are still moving the punts.
+- `make bench-timber-slide` runs 540 ticks. Paired rockfall dams release scree
+  through three stands of rooted firs. The operator then cuts the trunks in
+  passes so the falling crowns collide with the loose scree.
+- `make bench-storm-response` runs 540 ticks. Five players clear flood gates and
+  deploy booms at separate outposts. Four crews return to the depot, then
+  revisit the flooded sites and resume work with their original booms and
+  terrain edits.
 
 The reports give elapsed tick percentiles, ticks over the 60 Hz budget, terrain
 work, loose prop counts, matter transfers, and collider and solver time. A prop
 counts as falling when it moves downward faster than 0.5 m/s. The cave reports
-cut ticks, the quarry reports detonation ticks, and the expedition reports ticks
-that move a player's simulation grid. The freight yard counts active drags,
-slippery footing and oil coating in player-ticks. The siege counts shot inputs
-and damage events. The foundry samples molten steel, steam and lost mold pixels.
+cut ticks, the quarry reports detonation ticks, and the timber slide reports
+felling ticks. The freight yard counts active drags, slippery footing and oil
+coating in player-ticks. The siege counts shot inputs and damage events. The
+foundry samples molten steel, steam and lost mold pixels. Salvage counts loaded
+casks below the waterline, breached shells and swimmer-ticks. The timber slide
+checks for scree inside rooted tree masks and counts detached crowns.
 
-The expedition, freight yard and siege publish snapshots during the host tick.
-Every other tick the harness encodes and compresses each peer's world view.
-`Peer views` reports that cost, and `Tick + views` adds it to the host time for
-those ticks. Byte counts cover compressed world views. All scenes run without
-network sockets or GPU rendering. Setup and the final primary-grid digest are
-outside the timed ticks. Compare runs with the same build flags on the same
-machine.
+The expedition, freight yard, siege, salvage docks and storm response publish
+snapshots during the host tick. Every other tick the harness encodes and
+compresses each peer's world view. `Peer views` reports that cost, and
+`Tick + views` adds it to the host time for those ticks. Byte counts cover
+compressed world views. Grid timings cover ticks that move a player grid,
+increase the grid count or bring all players back to one grid. A busy split tick
+has a separate grid for every player with at least 64 changed terrain cells in
+each. All scenes run without network sockets or GPU rendering. Setup and the
+final primary-grid digest are outside the timed ticks. Compare runs with the
+same build flags on the same machine.
 
 After `make build`, watch a scene with
 `build/pixelfall experiments/floodworks --solo --ticks 540`. Use the matching
 script directory and tick count to watch the other scenes. In the solo
-expedition the camera follows the west scout's route. The freight yard and siege
-use the available players, so run their benchmark targets for the full
-five-player workloads.
+expedition the camera follows the west scout's route. Run the benchmark targets
+for the full multiplayer workloads.
 
 ### Other performance tools
 

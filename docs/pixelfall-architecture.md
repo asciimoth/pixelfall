@@ -349,6 +349,15 @@ water in the same ticks. The traces check that these interactions happen before
 accepting a run. The host, view encoding and compression timings let the same
 workloads expose both simulation spikes and the cost of publishing busy views.
 
+Salvage Docks couples moving sealed cavities with liquid displacement and
+buoyancy, while divers and floating punts share the recovery basins. Timber
+Slide exercises pass-through powder under rooted masks, then gives the falling
+crowns ordinary terrain and powder collisions. Storm Response keeps all five
+player grids busy while the outposts are staffed and checks that edited gates
+and deployed booms survive regrouping at the depot and a return to the
+outposts. Split and regroup tick timings expose the cost of transferring active
+world state alongside the per-peer view timings.
+
 ### Rigid bodies and particles
 
 The [Nix build](../flake.nix) pins Box2D 3.2.0 in scalar single precision with

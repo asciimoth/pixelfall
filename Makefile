@@ -23,6 +23,7 @@ MARKDOWN := README.md LUA.md
 .PHONY: bench-falling-props bench-queries bench-map bench-codec bench-topics bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures bench-canvas
 .PHONY: bench-scenes bench-floodworks bench-sawmill-fire bench-survey-expedition
 .PHONY: bench-quarry-blasts bench-freight-yard bench-castle-siege bench-foundry
+.PHONY: bench-salvage-docks bench-timber-slide bench-storm-response
 .PHONY: fuzz-codec demos test-demos check fmt fmt-check lint typos hooks commit clean coverage
 
 help: ## List available commands
@@ -130,6 +131,15 @@ bench-castle-siege: build/scenes ## Measure volleys, damage, respawns and peer v
 
 bench-foundry: build/scenes ## Measure conduction, melting steel molds and quenching in a working foundry
 	./$< experiments/foundry
+
+bench-salvage-docks: build/scenes ## Measure submerged cargo, buoyancy and swimming in three working docks
+	./$< experiments/salvage_docks
+
+bench-timber-slide: build/scenes ## Measure scree flowing through rooted trees and colliding with cut timber
+	./$< experiments/timber_slide
+
+bench-storm-response: build/scenes ## Measure five busy outposts splitting, freezing and resuming
+	./$< experiments/storm_response
 
 bench-assets: build/assets ## Measure ENet texture delivery to four loopback viewers
 	./$<
