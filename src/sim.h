@@ -102,6 +102,8 @@ enum { SUBCELL = 16, PLAYER_W = 6, PLAYER_H = 10 };
 typedef struct {
     int x, y, vx, vy; // Velocity in subcells per tick.
     bool spawned, grounded, burning, flying, swimming, facing_left;
+    uint8_t oil_ticks;     // Remaining active ticks of reduced traction.
+    bool slippery_support; // Last confirmed footing for local prediction.
 } Player;
 
 // Half-open horizontal dirty rectangles, one cell high. Empty when right is zero.

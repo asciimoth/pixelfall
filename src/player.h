@@ -4,7 +4,8 @@
 #include "sim.h"
 
 enum {
-    PLAYER_BYTES = 9,
+    PLAYER_BYTES = 10,
+    PLAYER_OIL_TICKS = 3 * HZ,
     PLAYER_RADIUS = 2 * SUBCELL + SUBCELL / 4, // Rounded box corner radius in subcells
     PLAYER_SPEED = 24,                         // Subcells per tick
     PLAYER_ACCELERATION = 12,
@@ -32,20 +33,21 @@ typedef struct {
     const void *context;
     uint8_t (*at)(const void *context, int x, int y);
 } PlayerField;
-// Target velocity for this tick's force and one-shot jump impulse. Updates facing and flight.
+// Target velocity for this tick's force and one-shot jump impulse.
 typedef struct {
     int vx, vy;
-    bool jump;
+    bool jump, slippery;
 } PlayerMotion;
-// support_vx is the horizontal speed underfoot in subcells per tick.
-PlayerMotion player_control(Player *player, const World *world, Input input, int support_vx);
-// After the solve, sample immersion. Return true for a hard landing.
+// Update facing, flight and the oil timer for an active slot. The horizontal
+// speed underfoot is in subcells per tick.
+PlayerMotion player_control(World *world, int slot, Input input, int support_vx);
+// After the solve, sample liquid contacts. Return true for a hard landing.
 bool player_finish(Player *player, const World *world, int incoming_vy);
 // Resolve burning and fire spread for an active player. Return the row-major
 // cell to ignite after all players sample their contacts, or -1 for none.
 int player_heat(World *world, int slot);
-// Predict only the local pose. Treat confirmed terrain and foreground props as fixed.
-void player_predict(Player *player, PlayerField field, Input input);
+// Predict the local pose at tick against fixed confirmed terrain and foreground props.
+void player_predict(Player *player, PlayerField field, int slot, Input input, uint64_t tick);
 // Canonical little-endian join and digest representation. Return false on
 // wrong length or if a decoded position, speed or flag is out of range.
 bool player_encode(uint8_t *dst, size_t size, const Player *player);

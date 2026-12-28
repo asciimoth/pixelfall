@@ -21,7 +21,7 @@ static const int dx[] = {0, -1, 1, 0}, dy[] = {-1, 0, 0, 1};
 
 uint64_t sim_fingerprint(void) {
     // Bump the rules revision for changes to traversal, generation or interactions.
-    uint64_t hash = 98;
+    uint64_t hash = 99;
     const unsigned config[] = {
         ROOM_W,           ROOM_H,    TILE,          HZ,           PLAYERS, CUT_RADIUS,
         MATERIAL_LIMIT,   FLOW_RATE, PRESSURE_RATE, BLAST_RADIUS, SUBCELL, PLAYER_W,
@@ -598,7 +598,7 @@ void sim_place_player(World *w, int slot, Player player, Origin position) {
     player.x = (position.x - w->origin.x) * SUBCELL;
     player.y = (position.y - w->origin.y) * SUBCELL;
     player.vx = player.vy = 0;
-    player.grounded = player.swimming = false;
+    player.grounded = player.swimming = player.slippery_support = false;
     player.spawned = true;
     w->players[slot] = player;
     w->placed |= 1u << slot;

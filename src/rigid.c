@@ -208,6 +208,7 @@ struct Rigid {
     PullDelta deltas[PLAYERS];
     int delta_count;
     b2BodyId landings[PLAYERS];
+    bool sliding[PLAYERS];
     // Zero or 1 + piece index * PIXELS + local pixel. Only clear touched cells.
     int map[CELLS], touched[CELLS], used;
     // Prefix lengths in touched[]. Pass-through samples are last.
@@ -248,7 +249,90 @@ static bool allocate_paint(Piece **slot) {
     return true;
 }
 
-enum { TERRAIN = 1, FOREGROUND = 2, BACKGROUND = 4, CHARACTER = 8 };
+enum { TERRAIN = 1, FOREGROUND = 2, BACKGROUND = 4, CHARACTER = 8, SLIPPERY = 16 };
+
+static const float sliding_friction = 0.04f;
+
+static bool oil_at(const World *w, int x, int y) {
+    if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H || sim_blocked(w, x, y))
+        return false;
+    uint8_t c = sim_unit(w, x, y).material;
+    return material_liquid(w->mat, c) && material_slippery(w->mat, c);
+}
+
+// A foreground prop displaces the liquid from its raster. Where a floor
+// is split into colliders under the prop, treat a continuous row bounded
+// by oil at both ends as immersed. A dry end keeps its own grip.
+static bool oil_across(const World *w, int x, int y) {
+    if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H || !rigid_foreground_at(w, x, y))
+        return false;
+    int pos = y * ROOM_W + x;
+    int left = x - 1, right = x + 1;
+    while (left >= 0 && rigid_same_piece(w, pos, y * ROOM_W + left))
+        --left;
+    if (!oil_at(w, left, y))
+        return false;
+    while (right < ROOM_W && rigid_same_piece(w, pos, y * ROOM_W + right))
+        ++right;
+    return oil_at(w, right, y);
+}
+
+// A fitted terrain face can span several materials. Probe just inside
+// the face, and on both sides of a corner for liquid at the contact.
+// Read the grid directly because the prop raster hides foreground cells.
+static bool slippery_point(const World *w, b2Pos point, b2Vec2 normal, bool terrain) {
+    float x = point.x * SCALE, y = point.y * SCALE;
+    for (int j = (int)floorf(y - 0.25f); j <= (int)floorf(y + 0.25f); ++j)
+        for (int i = (int)floorf(x - 0.5f); i <= (int)floorf(x + 0.5f); ++i)
+            if (oil_at(w, i, j))
+                return true;
+    if (!terrain)
+        return false;
+    int col = (int)floorf(x + 0.5f * normal.x);
+    int row = (int)floorf(y + 0.5f * normal.y);
+    if ((unsigned)col >= ROOM_W || (unsigned)row >= ROOM_H || sim_blocked(w, col, row))
+        return false;
+    uint8_t c = sim_unit(w, col, row).material;
+    if (material_blocks(w->mat, c) && material_slippery(w->mat, c))
+        return true;
+    return normal.y > 0.99f && oil_across(w, col, row - 1);
+}
+
+static float contact_friction(float friction, uint64_t a, uint64_t b, b2Pos point, b2Vec2 normal,
+                              void *context) {
+    if (a & TERRAIN)
+        normal = b2Neg(normal);
+    if (((a | b) & SLIPPERY) || slippery_point(context, point, normal, (a | b) & TERRAIN))
+        return fminf(friction, sliding_friction);
+    return friction;
+}
+
+// Sleeping contacts skip the solver. Wake a resting prop if fresh oil
+// or ice removes the grip holding it in place on an incline.
+static void check_grip(const World *w, b2BodyId body) {
+    if (!w->mat->slippery || b2Body_IsAwake(body))
+        return;
+    b2ContactData *contacts = w->rigid->contacts;
+    int n = b2Body_GetContactData(body, contacts, CONTACTS);
+    for (int i = 0; i < n; ++i) {
+        const b2ContactData *c = contacts + i;
+        const b2Manifold *m = &c->manifold;
+        for (int j = 0; j < m->pointCount; ++j) {
+            const b2ManifoldPoint *pt = m->points + j;
+            if (fabsf(pt->tangentImpulse) <= (sliding_friction + 0.001f) * pt->normalImpulse)
+                continue;
+            uint64_t a = b2Shape_GetUserMaterial(c->shapeIdA);
+            uint64_t b = b2Shape_GetUserMaterial(c->shapeIdB);
+            b2Pos center = b2Body_GetWorldCenter(b2Shape_GetBody(c->shapeIdA));
+            b2Pos point = b2OffsetPos(center, pt->anchorA);
+            if (slippery_point(w, point, a & TERRAIN ? b2Neg(m->normal) : m->normal,
+                               (a | b) & TERRAIN)) {
+                b2Body_SetAwake(body, true);
+                return;
+            }
+        }
+    }
+}
 
 // Box2D 3.2 stores the positive body index in the high word. It is
 // unique within the solver and survives restoration into a new world.
@@ -259,6 +343,9 @@ static int cargo_group(b2BodyId body) {
 static b2ShapeDef fixture(int category, int group) {
     b2ShapeDef def = b2DefaultShapeDef();
     def.updateBodyMass = false;
+    def.material.userMaterialId = category;
+    def.enablePreSolveEvents = category == TERRAIN;
+    category &= ~SLIPPERY;
     def.filter.categoryBits = category;
     def.filter.groupIndex = group;
     def.enableHitEvents = category != TERRAIN; // Request pre-solve normal velocities.
@@ -577,7 +664,8 @@ static bool fit_rollers(const Piece *p, uint64_t *rows, int category, int group)
     return fitted;
 }
 
-static void create(Rigid *r, Piece *p, b2WorldTransform pose, b2Vec2 v, float omega) {
+static void create(World *w, Piece *p, b2WorldTransform pose, b2Vec2 v, float omega) {
+    Rigid *r = w->rigid;
     b2BodyDef def = b2DefaultBodyDef();
     def.position = pose.p;
     def.rotation = pose.q;
@@ -590,6 +678,8 @@ static void create(Rigid *r, Piece *p, b2WorldTransform pose, b2Vec2 v, float om
         return;
     int group = cargo_group(p->body);
     int category = p->background ? BACKGROUND : FOREGROUND;
+    if ((p->tags & w->mat->slippery) || material_slippery(w->mat, p->material))
+        category |= SLIPPERY;
     bool smoothed = false;
     if (p->circle) {
         // A continuous rim rolls over flat terrain without catching on mask corners.
@@ -1988,6 +2078,45 @@ static bool terrain_at(const Rigid *r, int x, int y) {
     return (tile->solid[y % TILE] >> (x % TILE)) & 1;
 }
 
+static bool sliding_at(const World *w, b2ShapeId shape, b2Pos point) {
+    if (b2Shape_GetUserMaterial(shape) & SLIPPERY)
+        return true;
+    if (b2Shape_GetFilter(shape).categoryBits == CHARACTER) {
+        b2BodyId body = b2Shape_GetBody(shape);
+        for (int i = 0; i < PLAYERS; ++i)
+            if (B2_ID_EQUALS(body, w->rigid->state.players[i]))
+                return w->rigid->sliding[i];
+    }
+    return slippery_point(w, point, (b2Vec2){0, 1}, true);
+}
+
+// A sliding box can strike the side of the next tile. Rounded feet can
+// also pick up a diagonal normal there. Discard the shared corner when
+// both tiles form one flat floor, keeping vertical support and real steps.
+static void floor_seam(b2ShapeId a, b2ShapeId b, b2Manifold *m, void *context) {
+    if (fabsf(m->normal.x) < 0.0001f)
+        return;
+    bool first = b2Shape_GetUserMaterial(a) == TERRAIN;
+    b2Vec2 inward = first ? b2Neg(m->normal) : m->normal;
+    const World *w = context;
+    const Rigid *r = w->rigid;
+    // Pre-solve anchors are relative to the body origin in Box2D 3.2.
+    b2Pos origin = b2Body_GetPosition(b2Shape_GetBody(first ? a : b));
+    for (int i = 0; i < m->pointCount; ++i) {
+        const b2ManifoldPoint *pt = m->points + i;
+        b2Pos point = b2OffsetPos(origin, first ? pt->anchorA : pt->anchorB);
+        // Shift the midpoint to the terrain side of a speculative contact.
+        point = b2OffsetPos(point, b2MulSV(0.5f * pt->separation, inward));
+        int x = (int)roundf(point.x * SCALE), y = (int)roundf(point.y * SCALE);
+        if (x <= 0 || x >= ROOM_W || x % TILE || y <= 0 || y >= ROOM_H ||
+            fabsf(point.x * SCALE - x) > 0.01f || fabsf(point.y * SCALE - y) > 0.125f ||
+            !terrain_at(r, x - 1, y) || !terrain_at(r, x, y) || terrain_at(r, x - 1, y - 1) ||
+            terrain_at(r, x, y - 1) || !sliding_at(w, first ? b : a, point))
+            return;
+    }
+    m->pointCount = 0;
+}
+
 // The swept pose can be far from the final mask. Use the same local pixel
 // as the solver and keep the stamp on this piece, even across a cut.
 static void stain_piece(World *w, int code, uint8_t material) {
@@ -2573,7 +2702,7 @@ static bool install_piece(World *w, Piece *p, PropRect b, bool batch) {
         b2Vec2 center = {p->width / (2.f * SCALE), p->height / (2.f * SCALE)};
         pose.p = b2OffsetPos(pose.p, b2Sub(center, b2RotateVector(pose.q, center)));
     }
-    create(r, p, pose, b2Vec2_zero, omega);
+    create(w, p, pose, b2Vec2_zero, omega);
     if (batch) {
         // Expose this mask to the next conflict check without restamping every body.
         raster(w, r->state.count - 1, pose, BEFORE_STEP);
@@ -2643,7 +2772,7 @@ bool rigid_add(World *w, int x, int y, int width, int height, float vy, float om
         return false;
     register_piece(w->rigid, p);
     b2WorldTransform pose = {{(float)b.x / SCALE, (float)b.y / SCALE}, b2Rot_identity};
-    create(w->rigid, p, pose, (b2Vec2){0, vy}, omega);
+    create(w, p, pose, (b2Vec2){0, vy}, omega);
     stamp(w, BEFORE_STEP);
     sim_commit(w, false);
     return true;
@@ -2987,7 +3116,7 @@ static bool fracture(World *w, int index) {
         if (p->tmp_since || (child->rooted && !anchored(child)))
             child->tmp_since = k == keeper && p->tmp_since ? p->tmp_since : w->tick;
         child->revision = p->revision + 1;
-        create(r, child, pose, b2Vec2_zero, omega);
+        create(w, child, pose, b2Vec2_zero, omega);
         // Sample v + omega cross offset at the new center of mass.
         if (!anchored(p)) {
             b2Pos center = b2Body_GetWorldCenter(child->body);
@@ -3621,7 +3750,12 @@ static bool hard_contact(const Rigid *r, const b2ContactData *c, const b2Manifol
     return pt->normalVelocity - b2Dot(b2Sub(b, a), c->manifold.normal) <= -HIT_SPEED;
 }
 
-static b2BodyId footing(Rigid *r, b2BodyId body, int vy, bool impact_only, bool *incline) {
+typedef struct {
+    bool incline, slippery;
+} Footing;
+
+static b2BodyId footing(const World *w, b2BodyId body, int vy, bool impact_only, Footing *floor) {
+    Rigid *r = w->rigid;
     int n = b2Body_GetContactData(body, r->contacts, CONTACTS);
     for (int j = 0; j < n; ++j) {
         const b2ContactData *c = &r->contacts[j];
@@ -3633,9 +3767,18 @@ static b2BodyId footing(Rigid *r, b2BodyId body, int vy, bool impact_only, bool 
             const b2ManifoldPoint *pt = &c->manifold.points[k];
             bool support = pt->totalNormalImpulse > 0 || (pt->separation < 0.01f && !vy);
             if (impact_only ? hard_contact(r, c, pt) : support) {
-                if (incline)
-                    *incline = down < 1 && down >= 0.7f; // Walkable slopes through 45 degrees.
-                return b2Shape_GetBody(first ? c->shapeIdB : c->shapeIdA);
+                b2ShapeId other = first ? c->shapeIdB : c->shapeIdA;
+                if (floor) {
+                    floor->incline = down < 1 && down >= 0.7f;
+                    uint64_t flags = b2Shape_GetUserMaterial(other);
+                    b2Pos point =
+                        b2OffsetPos(b2Body_GetWorldCenter(body), first ? pt->anchorA : pt->anchorB);
+                    b2Vec2 normal = first ? c->manifold.normal : b2Neg(c->manifold.normal);
+                    floor->slippery =
+                        (flags & SLIPPERY) ||
+                        (w->mat->slippery && slippery_point(w, point, normal, flags & TERRAIN));
+                }
+                return b2Shape_GetBody(other);
             }
         }
     }
@@ -3672,10 +3815,10 @@ static void drive(World *w, const Frame *frame, b2Vec2 forces[PLAYERS], b2JointI
             continue;
         Player *p = &w->players[i];
         // This tick's edits may have removed last tick's support.
-        bool incline = false;
-        b2BodyId support =
-            p->grounded ? footing(w->rigid, body, p->vy, false, &incline) : b2_nullBodyId;
+        Footing floor = {0};
+        b2BodyId support = p->grounded ? footing(w, body, p->vy, false, &floor) : b2_nullBodyId;
         p->grounded = B2_IS_NON_NULL(support);
+        p->slippery_support = floor.slippery;
         float speed = 0;
         if (p->grounded && b2Body_GetType(support) == b2_dynamicBody) {
             b2Pos feet = b2Body_GetPosition(body);
@@ -3683,15 +3826,16 @@ static void drive(World *w, const Frame *frame, b2Vec2 forces[PLAYERS], b2JointI
             speed = b2Body_GetWorldPointVelocity(support, feet).x;
         }
         Input in = frame->slots[i];
-        PlayerMotion m = player_control(p, w, in, (int)roundf(speed / speed_unit));
+        PlayerMotion m = player_control(w, i, in, (int)roundf(speed / speed_unit));
+        w->rigid->sliding[i] = m.slippery;
         float mass = b2Body_GetMass(body);
         b2Vec2 v = b2Body_GetLinearVelocity(body);
         b2Vec2 target = {m.vx * speed_unit, m.vy * speed_unit};
         // Keep walking forces on the player so they can push against a ledge
         // on the same prop. On a static incline the motor also holds an
         // idle player against gravity without adding friction to walls.
-        bool standing = incline && !m.vx && b2Body_GetType(support) == b2_staticBody;
-        if ((speed || standing) && !p->flying && !m.jump &&
+        bool standing = floor.incline && !m.vx && b2Body_GetType(support) == b2_staticBody;
+        if ((speed || standing) && !p->flying && !m.jump && !m.slippery &&
             !(in.controls & (WALK_LEFT | WALK_RIGHT)))
             rides[i] = ride(w->rigid, i, support, speed);
         if (B2_IS_NON_NULL(rides[i]))
@@ -3727,7 +3871,9 @@ static bool finish_players(World *w, const b2BodyId impacts[PLAYERS]) {
         p->vy = (int)roundf(v.y / speed_unit);
         if (b2Body_GetContactCapacity(body) > CONTACTS)
             return false;
-        p->grounded = B2_IS_NON_NULL(footing(r, body, p->vy, false, NULL));
+        Footing floor = {0};
+        p->grounded = B2_IS_NON_NULL(footing(w, body, p->vy, false, &floor));
+        p->slippery_support = floor.slippery;
         if (player_finish(p, w, B2_IS_NON_NULL(impacts[i]) ? incoming : 0)) {
             r->landings[i] = impacts[i];
             DamageEvent event = {.kind = DAMAGE_FALL,
@@ -4211,9 +4357,12 @@ bool rigid_impacts(World *w) {
     if (!repair(w, RESTORE, false) || !contacts(w, false))
         return false;
     for (int slot = 0; slot < PLAYERS; ++slot)
-        if (w->players[slot].grounded && B2_IS_NON_NULL(r->state.players[slot]))
-            w->players[slot].grounded = B2_IS_NON_NULL(
-                footing(r, r->state.players[slot], w->players[slot].vy, false, NULL));
+        if (w->players[slot].grounded && B2_IS_NON_NULL(r->state.players[slot])) {
+            Player *p = &w->players[slot];
+            Footing floor = {0};
+            p->grounded = B2_IS_NON_NULL(footing(w, r->state.players[slot], p->vy, false, &floor));
+            p->slippery_support = floor.slippery;
+        }
     return true;
 }
 
@@ -4921,6 +5070,8 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
         p->loaded = false;
         if (!b2Body_IsEnabled(p->body))
             continue;
+        if (!anchored(p))
+            check_grip(w, p->body);
         leaking |= p->volume && p->revision;
         p->previous = b2Body_GetTransform(p->body);
         p->velocity = b2Body_GetLinearVelocity(p->body);
@@ -4934,6 +5085,12 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
         }
         if (impacts_enabled)
             memset(p->strikes, 0, sizeof p->strikes);
+    }
+    // Restoring a solver snapshot clears callbacks. Bind the current grid
+    // here as worlds can also move between tick boundaries.
+    if (w->mat->slippery) {
+        b2World_SetPreSolveCallback(r->solver, floor_seam, NULL, w);
+        b2World_SetPointFrictionCallback(r->solver, contact_friction, w);
     }
     b2BodyId impacts[PLAYERS] = {0};
     for (int step = 0; step < steps; ++step) {
@@ -4949,7 +5106,7 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
         for (int i = 0; check_landings && i < PLAYERS; ++i)
             if (B2_IS_NON_NULL(s->players[i]) && w->players[i].vy >= PLAYER_HARD_LANDING &&
                 B2_IS_NULL(impacts[i]))
-                impacts[i] = footing(r, s->players[i], w->players[i].vy, true, NULL);
+                impacts[i] = footing(w, s->players[i], w->players[i].vy, true, NULL);
         if (step + 1 < steps && !contacts(w, true))
             return false;
     }
@@ -5035,7 +5192,7 @@ static bool land_arrow(World *w, b2WorldTransform pose, int x, int y, bool fixed
         p->anchor = y * ROOM_W + x + 1;
         sim_mark(&w->rigid->anchor_tiles, sim_tile(x, y));
     }
-    create(w->rigid, p, pose, b2Vec2_zero, 0);
+    create(w, p, pose, b2Vec2_zero, 0);
     w->rigid->arrow_props_added = true;
     w->transfers.added += p->pixels;
     return true;
@@ -5376,7 +5533,7 @@ RigidStats rigid_stats(const World *w) {
 uint64_t rigid_digest(const World *w) {
     RigidStats s = rigid_stats(w);
     // Rules tag includes the scalar, single-precision Box2D 3.2.0 build.
-    uint64_t h = sim_mix(UINT64_C(0x0302002001), SCALE);
+    uint64_t h = sim_mix(UINT64_C(0x0302002002), SCALE);
     h = sim_mix(sim_mix(h, SUBSTEPS), s.solver);
     h = sim_mix(h, s.masks);
     h = sim_mix(h, s.contacts);
@@ -6304,7 +6461,7 @@ bool rigid_reload(World *w, RigidStore *store) {
         pose.p.y += dy / SCALE;
         if (p->anchor)
             p->anchor = y * ROOM_W + x + 1;
-        create(r, p, pose, p->velocity, p->omega);
+        create(w, p, pose, p->velocity, p->omega);
         p->id = ++r->state.next;
         r->pieces[r->state.count++] = p;
         for (int i = 0; i < PLAYERS; ++i) {

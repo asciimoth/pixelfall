@@ -828,7 +828,7 @@ StreamPreview stream_predict(const Materials *m, const StreamView *view, int slo
         // Movement prediction only reads controls and operations. Leave the
         // target in world space even when the confirmed grid has moved.
         preview.inputs[preview.count++] = in;
-        player_predict(&preview.player, field, in);
+        player_predict(&preview.player, field, slot, in, s->frame.tick + preview.count);
         preview.kick = session_kick(preview.kick, in, preview.player.facing_left);
     }
     return preview;

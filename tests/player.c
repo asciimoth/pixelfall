@@ -581,7 +581,7 @@ static void snapshot(World *w) {
     assert(demo_restore(w, w->seeds.game, w->tick));
     uint64_t digest = w->digest;
     assert(player_encode(bytes, sizeof bytes, p));
-    assert(!memcmp(bytes, (uint8_t[]){52, 18, 2, 1, 186, 1, 82, 1, 33}, PLAYER_BYTES));
+    assert(!memcmp(bytes, (uint8_t[]){52, 18, 2, 1, 186, 1, 82, 1, 33, 0}, PLAYER_BYTES));
     p->facing_left = false;
     assert(demo_restore(w, w->seeds.game, w->tick) && w->digest != digest);
     assert(player_decode(p, bytes, sizeof bytes) && p->facing_left);
@@ -596,7 +596,7 @@ static void snapshot(World *w) {
     bytes[8] = 25; // Flight and buoyancy are mutually exclusive.
     assert(!player_decode(p, bytes, sizeof bytes));
     bytes[8] = 1;
-    const int offsets[] = {1, 3, 5, 7, 8};
+    const int offsets[] = {1, 3, 5, 7, 8, 9};
     for (size_t i = 0; i < sizeof offsets / sizeof *offsets; ++i) {
         int offset = offsets[i];
         uint8_t saved = bytes[offset];

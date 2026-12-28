@@ -103,6 +103,10 @@ static void actors(Game *game, World *w) {
         sim_write(w, 13 + 20 * i, 44, id(game, "mist"));
         player_heat(w, i);
         assert(w->players[i].burning == (i == 0));
+        w->players[i].grounded = true;
+        PlayerMotion move = player_control(w, i, (Input){.controls = WALK_RIGHT}, 0);
+        assert(move.slippery == (i == 1));
+        w->players[i].grounded = false;
     }
     assert(rigid_spawn(w, (Input){64, 64, 64, 1, 1, 0}));
     PieceInfo info;

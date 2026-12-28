@@ -338,9 +338,10 @@ inside signed 32-bit cells or the fixed room. Vacant slots raise errors.
 
 - `world.place_player(slot, x, y)` creates or moves a character even on unloaded
   or obstructed terrain. Moving releases grips, resets velocity, grounding and
-  swimming, and preserves facing, flight and burning. Characters can act
-  immediately. Placement activates the area. Send a sample such as
-  `world.input[slot] = {}` each tick to keep it active beyond two seconds.
+  swimming, and preserves facing, flight, burning and any oil coating.
+  Characters can act immediately. Placement activates the area. Send a sample
+  such as `world.input[slot] = {}` each tick to keep it active beyond two
+  seconds.
 - `world.remove_player(slot)` removes the character while keeping membership.
   Removing an absent character is harmless. Remove then place for a fresh start.
 - `world.player_fits(x, y)` returns `nil` if any covered chunk is unavailable,
@@ -942,6 +943,24 @@ Declare up to 64 unique names in `tags`. Attach them independently to materials,
 one `{tags={...}}` table per slot in order, starting with slot zero. Omitted
 slots copy the first entry. Omit `players` for untagged characters.
 
+Two optional tag names affect friction. Declare them like any other tag. The
+host applies them during simulation and clients use them to predict walking.
+
+- `slippery` on a solid or powder reduces grip at its surface. A prop with this
+  tag or a slippery shell slides on other surfaces and gives riders less grip. A
+  character with this tag always coasts and takes longer to reverse direction on
+  foot. Slippery characters keep their usual pushing force.
+
+- A `slippery` liquid reduces friction at each prop contact point it touches.
+  Touching it anywhere on the body coats a character for 180 active ticks (three
+  seconds). Each contact refreshes the timer.
+
+- A liquid tagged `wash` removes the coating only when the character touches no
+  slippery liquid. Washing leaves permanent tags intact. The default catalog
+  uses `slippery` for ice and oil and `wash` for water.
+
+Use the following catalog fields for other interactions.
+
 - `reactions` accepts up to 1,024 directed rules. Both `source` and `target`
   select a material by name or a nonempty group with `"#tag"`. Air cannot be
   selected. Each ordered pair may appear once. Give at least one product, `self`
@@ -954,6 +973,7 @@ slots copy the first entry. Omit `players` for untagged characters.
   material and its material tags. Grid sources act first, then prop sources in
   piece order. A liquid or gas covering a background pixel takes priority at
   that cell.
+
 - `contacts` accepts up to 64 rules. Use the same `source` syntax, optional
   `one_in` and exactly one target tag without `#`. With `player`, choose
   `effect="burn"` or `"quench"`. Quenching wins across simultaneous contacts.
@@ -1922,8 +1942,8 @@ table with these optional fields. Unknown fields raise a Lua error.
   material enters the grid at that position. Air leaves a hole and the catalog
   flame burns on the prop. Disconnected pieces split. The `hit` product applies
   to terrain only.
-- `tags` — Array of declared [tags](#tags-and-interactions) for prop contacts.
-  Fragments keep these tags.
+- `tags` — Array of declared [tags](#tags-and-interactions) for prop contacts
+  and friction. Fragments keep these tags.
 - `collider` — `"mask"` (default) or `"circle"` for a square bounding box. Mask
   colliders can smooth stepped slopes between cell centers. The original pixels
   determine placement, mass, cuts and liquid cavities.

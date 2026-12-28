@@ -130,10 +130,48 @@ static uint8_t terrain(const void *context, int x, int y) {
     return sim_at(w, x, y);
 }
 
+// Sample the rounded body including its rim. Oil wins over simultaneous
+// water contact, independent of traversal order. Only active ticks age it.
+static void coating(PlayerField w, Player *p) {
+    if (!w.mat->slippery)
+        return;
+    uint64_t liquids = 0;
+    int right = p->x / SUBCELL + PLAYER_W, bottom = p->y / SUBCELL + PLAYER_H;
+    for (int y = p->y / SUBCELL - 1; y <= bottom; ++y)
+        for (int x = p->x / SUBCELL - 1; x <= right; ++x) {
+            if ((unsigned)x >= ROOM_W || (unsigned)y >= ROOM_H || !covers(p, x, y, true))
+                continue;
+            uint8_t c = w.at(w.context, x, y);
+            if (material_liquid(w.mat, c))
+                liquids |= w.mat->tags[c];
+        }
+    if (liquids & w.mat->slippery)
+        p->oil_ticks = PLAYER_OIL_TICKS;
+    else if (liquids & w.mat->wash)
+        p->oil_ticks = 0;
+}
+
+// On a new or predicted contact there may be no solver manifold yet.
+// Check the flat part of the feet, excluding the rounded corners.
+static bool slippery_floor(PlayerField w, const Player *p) {
+    int y = (p->y + SUBCELL / 2) / SUBCELL + PLAYER_H;
+    if (!w.mat->slippery || y >= ROOM_H || (!p->grounded && p->y % SUBCELL))
+        return false;
+    int left = (p->x + PLAYER_RADIUS) / SUBCELL;
+    int right = (p->x + PLAYER_W * SUBCELL - PLAYER_RADIUS) / SUBCELL;
+    for (int x = left; x <= right; ++x) {
+        uint8_t c = w.at(w.context, x, y);
+        if (material_blocks(w.mat, c) && material_slippery(w.mat, c))
+            return true;
+    }
+    return false;
+}
+
 // Bound the motor, including braking. A shove faster than walking speed
 // must have time to carry even an idle or hovering character away.
-static int steer(int speed, int target) {
-    int acceleration = speed < -WALK || speed > WALK ? 4 : PLAYER_ACCELERATION;
+static int steer(int speed, int target, int acceleration) {
+    if ((speed < -WALK || speed > WALK) && acceleration > 4)
+        acceleration = 4;
     if (target > speed + acceleration)
         return speed + acceleration;
     if (target < speed - acceleration)
@@ -141,16 +179,32 @@ static int steer(int speed, int target) {
     return target;
 }
 
-static PlayerMotion control(Player *p, PlayerField w, Input in, int support_vx) {
+static PlayerMotion control(Player *p, PlayerField w, int slot, Input in, int support_vx,
+                            uint64_t tick) {
+    coating(w, p);
+    bool coated = p->oil_ticks || (w.mat->players[slot] & w.mat->slippery);
+    bool slippery = p->slippery_support || slippery_floor(w, p) ||
+                    (coated && (p->grounded || obstacle(w, p, true, 1)));
+    if (p->oil_ticks)
+        --p->oil_ticks;
     p->facing_left = player_faces_left(p, in.controls);
     if (in.op == TOGGLE_FLIGHT)
         p->flying = !p->flying;
     int walk = in.controls & WALK_LEFT ? -WALK : in.controls & WALK_RIGHT ? WALK : 0;
     if (p->flying) {
         int vertical = in.controls & MOVE_UP ? -WALK : in.controls & MOVE_DOWN ? WALK : 0;
-        return (PlayerMotion){.vx = steer(p->vx, walk), .vy = steer(p->vy, vertical)};
+        return (PlayerMotion){.vx = steer(p->vx, walk, PLAYER_ACCELERATION),
+                              .vy = steer(p->vy, vertical, PLAYER_ACCELERATION)};
     }
-    PlayerMotion m = {.vx = support_vx + steer(p->vx - support_vx, walk)};
+    // Walking into a load needs the full motor force. Low grip limits
+    // braking and reversals. Coast by one subcell per two simulation ticks.
+    int relative = p->vx - support_vx;
+    int acceleration = PLAYER_ACCELERATION;
+    if (slippery && !walk)
+        acceleration = tick % 2;
+    else if (slippery && (relative * walk < 0 || abs(relative) > WALK))
+        acceleration = 1;
+    PlayerMotion m = {.vx = support_vx + steer(relative, walk, acceleration), .slippery = slippery};
     int depth = submerged(w, p);
     bool surface = depth >= PLAYER_FLOAT - WALK && depth <= PLAYER_FLOAT + WALK;
     if (in.op == JUMP && (p->grounded || obstacle(w, p, true, 1) || surface)) {
@@ -173,12 +227,15 @@ static PlayerMotion control(Player *p, PlayerField w, Input in, int support_vx) 
     return m;
 }
 
-PlayerMotion player_control(Player *p, const World *w, Input in, int support_vx) {
-    return control(p, (PlayerField){.mat = w->mat, .context = w, .at = terrain}, in, support_vx);
+PlayerMotion player_control(World *w, int slot, Input in, int support_vx) {
+    return control(&w->players[slot], (PlayerField){w->mat, w, terrain}, slot, in, support_vx,
+                   w->tick);
 }
 
 bool player_finish(Player *p, const World *w, int incoming_vy) {
-    int depth = submerged((PlayerField){.mat = w->mat, .context = w, .at = terrain}, p);
+    PlayerField field = {w->mat, w, terrain};
+    coating(field, p);
+    int depth = submerged(field, p);
     // CCD can reach the bottom on the previous tick. Count immersion
     // there too, before the buoyancy force starts lifting the body away.
     bool hard = p->grounded && incoming_vy >= PLAYER_HARD_LANDING && !p->swimming &&
@@ -224,8 +281,8 @@ static int displacement(int speed, int target) {
     return (distance + (distance < 0 ? -4 : 4)) / 8;
 }
 
-void player_predict(Player *p, PlayerField w, Input in) {
-    PlayerMotion m = control(p, w, in, 0);
+void player_predict(Player *p, PlayerField w, int slot, Input in, uint64_t tick) {
+    PlayerMotion m = control(p, w, slot, in, 0, tick);
     int dx = displacement(p->vx, m.vx);
     int dy = m.jump ? m.vy : displacement(p->vy, m.vy);
     p->vx = m.vx;
@@ -233,6 +290,11 @@ void player_predict(Player *p, PlayerField w, Input in) {
     travel(p, w, false, dx);
     travel(p, w, true, dy);
     p->grounded = obstacle(w, p, true, 1);
+    if (p->slippery_support) {
+        int x = p->x / SUBCELL + PLAYER_W / 2, y = p->y / SUBCELL + PLAYER_H;
+        p->slippery_support = p->grounded && y < ROOM_H && w.at(w.context, x, y) == PROP_STEP;
+    }
+    coating(w, p);
     if (p->grounded && p->vy > 0)
         p->vy = 0;
     p->swimming = !p->flying && !p->grounded && submerged(w, p) >= PLAYER_FLOAT / 2;
@@ -249,7 +311,8 @@ bool player_encode(uint8_t *dst, size_t size, const Player *p) {
     frame_put(dst + 4, p->vx + PLAYER_MAX_SPEED, 2);
     frame_put(dst + 6, p->vy + PLAYER_MAX_SPEED, 2);
     dst[8] = p->spawned | (p->grounded << 1) | (p->burning << 2) | (p->flying << 3) |
-             (p->swimming << 4) | (p->facing_left << 5);
+             (p->swimming << 4) | (p->facing_left << 5) | (p->slippery_support << 6);
+    dst[9] = p->oil_ticks;
     return true;
 }
 
@@ -265,11 +328,14 @@ bool player_decode(Player *p, const uint8_t *src, size_t size) {
                    .burning = src[8] & 4,
                    .flying = src[8] & 8,
                    .swimming = src[8] & 16,
-                   .facing_left = src[8] & 32};
+                   .facing_left = src[8] & 32,
+                   .slippery_support = src[8] & 64,
+                   .oil_ticks = src[9]};
     if (next.x > (ROOM_W - PLAYER_W) * SUBCELL || next.y > (ROOM_H - PLAYER_H) * SUBCELL ||
-        next.vx > PLAYER_MAX_SPEED || next.vy > PLAYER_MAX_SPEED || src[8] > 63 ||
+        next.vx > PLAYER_MAX_SPEED || next.vy > PLAYER_MAX_SPEED || src[8] > 127 ||
+        next.oil_ticks > PLAYER_OIL_TICKS || (next.slippery_support && !next.grounded) ||
         (next.swimming && (next.grounded || next.flying)) ||
-        (!next.spawned && (next.x || next.y || next.vx || next.vy || src[8])))
+        (!next.spawned && (next.x || next.y || next.vx || next.vy || src[8] || next.oil_ticks)))
         return false;
     *p = next;
     return true;
@@ -278,5 +344,5 @@ bool player_decode(Player *p, const uint8_t *src, size_t size) {
 uint64_t player_hash(uint64_t hash, const Player *p) {
     uint8_t bytes[PLAYER_BYTES];
     player_encode(bytes, sizeof bytes, p);
-    return sim_mix(sim_mix(hash, frame_get(bytes, 8)), bytes[8]);
+    return sim_mix(sim_mix(hash, frame_get(bytes, 8)), frame_get(bytes + 8, 2));
 }

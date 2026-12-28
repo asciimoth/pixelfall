@@ -29,6 +29,7 @@
         {
           box2d = pkgs.stdenv.mkDerivation {
             pname = "box2d";
+            patches = [ ./box2d-friction.patch ];
             version = "3.2.0";
             src = pkgs.fetchzip {
               url = "https://codeload.github.com/erincatto/box2d/tar.gz/178495ba35695aefe9c321e569d2277f06db3b90";

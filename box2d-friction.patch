@@ -1,0 +1,81 @@
+--- a/include/box2d/box2d.h
++++ b/include/box2d/box2d.h
+@@ -252,0 +253,3 @@
++
++/// Override mixed friction per point, including recycled contacts. Read-only during a step.
++B2_API void b2World_SetPointFrictionCallback( b2WorldId worldId, b2PointFrictionFcn* callback, void* context );
+--- a/include/box2d/types.h
++++ b/include/box2d/types.h
+@@ -44,0 +45,3 @@
++
++typedef float b2PointFrictionFcn( float friction, uint64_t materialA, uint64_t materialB,
++                                  b2Pos point, b2Vec2 normal, void* context );
+--- a/src/physics_world.h
++++ b/src/physics_world.h
+@@ -177,0 +178,2 @@
++	b2PointFrictionFcn* pointFriction;
++	void* pointFrictionContext;
+--- a/src/contact.h
++++ b/src/contact.h
+@@ -136,0 +137 @@
++	float pointFriction[2];
+--- a/src/physics_world.c
++++ b/src/physics_world.c
+@@ -452,0 +453,22 @@
++void b2World_SetPointFrictionCallback( b2WorldId worldId, b2PointFrictionFcn* callback, void* context )
++{
++	b2World* world = b2GetWorldFromId( worldId );
++	B2_ASSERT( !world->locked );
++	world->pointFriction = callback;
++	world->pointFrictionContext = context;
++}
++
++static void b2UpdatePointFriction( b2World* world, b2ContactSim* sim, b2Shape* a, b2Shape* b, b2Pos centerA )
++{
++	sim->pointFriction[0] = sim->pointFriction[1] = sim->friction;
++	if ( world->pointFriction && sim->friction > 0.0f )
++	{
++		for ( int i = 0; i < sim->manifold.pointCount; ++i )
++		{
++			b2Pos point = b2OffsetPos( centerA, sim->manifold.points[i].anchorA );
++			sim->pointFriction[i] = world->pointFriction( sim->friction, a->material.userMaterialId,
++				b->material.userMaterialId, point, sim->manifold.normal, world->pointFrictionContext );
++		}
++	}
++}
++
+@@ -576,0 +599 @@
++					b2UpdatePointFriction( world, contactSim, shapeA, shapeB, bodySimA->center );
+@@ -595,0 +619 @@
++			b2UpdatePointFriction( world, contactSim, shapeA, shapeB, bodySimA->center );
+--- a/src/contact_solver.h
++++ b/src/contact_solver.h
+@@ -32 +32 @@
+-	float friction;
++	float friction[2];
+--- a/src/contact_solver.c
++++ b/src/contact_solver.c
+@@ -74 +74,2 @@
+-		constraint->friction = contactSim->friction;
++		constraint->friction[0] = contactSim->pointFriction[0];
++		constraint->friction[1] = contactSim->pointFriction[1];
+@@ -439 +439,0 @@
+-		float friction = constraint->friction;
+@@ -531 +531 @@
+-			float maxFriction = friction * cp->normalImpulse;
++			float maxFriction = constraint->friction[j] * cp->normalImpulse;
+--- a/src/contact_solver_wide.inl
++++ b/src/contact_solver_wide.inl
+@@ -718 +718 @@
+-	b2FloatW friction;
++	b2FloatW friction1, friction2;
+@@ -1301 +1301,2 @@
+-			B2_GATHER_LANES( cw->friction, friction );
++			B2_GATHER_LANES( cw->friction1, pointFriction[0] );
++			B2_GATHER_LANES( cw->friction2, pointFriction[1] );
+@@ -1897 +1898 @@
+-		b2FloatW maxFriction1 = b2MulW( c->friction, c->normalImpulse1 );
++		b2FloatW maxFriction1 = b2MulW( c->friction1, c->normalImpulse1 );
+@@ -1905 +1906 @@
+-		b2FloatW maxFriction2 = b2MulW( c->friction, c->normalImpulse2 );
++		b2FloatW maxFriction2 = b2MulW( c->friction2, c->normalImpulse2 );

@@ -405,6 +405,10 @@ static int define(lua_State *L) {
             if (!strcmp(s, m->tag_names[j]))
                 luaL_error(L, "duplicate tag");
         strcpy(m->tag_names[i], s);
+        if (!strcmp(s, "slippery"))
+            m->slippery = UINT64_C(1) << i;
+        if (!strcmp(s, "wash"))
+            m->wash = UINT64_C(1) << i;
         lua_pop(L, 1);
     }
     lua_pop(L, 1);

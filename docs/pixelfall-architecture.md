@@ -417,6 +417,34 @@ walking player follows the surface without a separate upward push on each
 step. The horizontal motor steadies an idle character on walkable static
 slopes and leaves steeper faces free to slide.
 
+#### Slippery contacts
+
+A single fitted collider can span ice and rock. The two ends of a beam
+can also touch different liquids. The [Box2D patch](../box2d-friction.patch)
+keeps the mixed coefficient for each point separately in both solver paths.
+The callback runs for new and recycled contacts so changing the liquid
+preserves the cached geometry. It samples half a cell horizontally and a
+quarter cell vertically for oil and half a cell into the supporting face
+for terrain. Foreground props displace oil. If oil touches both ends of a
+continuous row of the same prop, floor contacts under that row also count
+as immersed. This covers contacts where the terrain is split across tiles.
+
+For slippery contacts on a flat floor, the solver ignores the shared
+corner between tiles so a sliding beam or rounded foot can cross without
+catching. A step at the boundary still blocks motion. Slippery contacts
+cap friction at 0.04. A prop wakes if a newly slippery contact can no
+longer supply the friction that held it in place. Either the shell or the
+prop tag makes all of its shapes slippery, including after fracture.
+
+Characters keep full walking force on slippery footing or with an oil
+coating so they can push props. Releasing the controls reduces horizontal
+speed by one subcell per tick on odd ticks. Reversing direction applies
+that reduction every tick until the character stops. Low grip also disables
+the joint that normally holds an idle rider. The host and local predictor
+sample the rounded body before and after movement. Oil takes precedence over
+water within each sample. Player records include the remaining coating time
+and confirmed slippery footing for prediction on props.
+
 #### Prop masks and remaining terrain
 
 The row fitter consumes 64-bit rows from top to bottom, starting at the

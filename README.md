@@ -422,6 +422,12 @@ chips off one pixel and sends a default-size box flying with a small spin. You
 can also scatter a little sand from a nearby pile or splash the surface of water
 or oil.
 
+On ice, you can push loose props farther. You coast when you release the
+movement keys and take longer to turn around. Ice cubes also slide on dry
+ground. Oil makes props slip where they touch it and leaves you slippery for
+three seconds after you leave it. Touch clean water to regain your grip sooner.
+If you touch oil and water together, you stay slippery.
+
 Aim with the pointer and press **G** to shoot an arrow or **Shift+G** to shoot a
 burning arrow. Arrows damage players, chip wood and crack stone and ice in the
 foreground. They then fall as background props. They stick to walls and sand
@@ -870,8 +876,8 @@ Outside the shell, `nix build` produces `result/bin/pixelfall` and
 local `.envrc` and run `direnv allow`. The shell supplies GCC, LuaJIT, luautf8,
 LPeg, yyjson, libpng, SDL3, Pango, Cairo, Fontconfig, Vulkan headers, the loader
 and validation layers, ENet, zlib, Zstandard and the pinned scalar Box2D 3.2.0
-build. Entering it installs Git hooks. Use `make commit` for the Commitizen
-prompt.
+build with the [per-point friction patch](box2d-friction.patch). Entering the
+shell installs Git hooks. Use `make commit` for the Commitizen prompt.
 
 Run `make fmt` to format sources and `make check` before committing. The full
 check builds the viewer, checks formatting and spelling, runs linters and Git

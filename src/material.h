@@ -69,6 +69,7 @@ typedef struct {
     } props[256];
     Reaction pairs[MATERIAL_LIMIT + 1][MATERIAL_LIMIT + 1];
     uint64_t tags[MATERIAL_LIMIT + 1], players[PLAYERS];
+    uint64_t slippery, wash; // Optional tag bits for friction and washing off oil.
     MaterialSet mixes[MATERIAL_LIMIT + 1];
     uint32_t map_colors[MATERIAL_LIMIT + 1]; // RGB plus one, or zero when unassigned.
     uint64_t contact_rules[MATERIAL_LIMIT + 1];
@@ -112,6 +113,9 @@ static inline bool material_light(const Materials *m, uint8_t c) {
 }
 static inline bool material_blocks(const Materials *m, uint8_t c) {
     return material_solid(m, c) || material_powder(m, c);
+}
+static inline bool material_slippery(const Materials *m, uint8_t c) {
+    return c <= m->count && (m->tags[c] & m->slippery);
 }
 static inline bool material_flame(const Materials *m, uint8_t c) {
     return m->flame && c == m->flame;

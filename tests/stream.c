@@ -500,7 +500,8 @@ static void reject_delta(StreamSender *base, StreamView *client, uint8_t *data) 
         {34, CAMERA_FREE + 1},
         {32, 0},
         {32, 0x81}, // Missing local actor or unknown slot.
-        {PLAYER + PLAYER_BYTES - 1, 0x80},
+        {PLAYER + 8, 0x80},
+        {PLAYER + 9, PLAYER_OIL_TICKS + 1},
         {INPUT + 5, 0},
         {KICK_POSE, KICK_POSE_TICKS + 1},
         {GRIP, 2},
@@ -596,7 +597,22 @@ static void prediction(StreamView *client) {
     assert(stream_predict(demo_materials(), client, 1, &inputs).player.x == p->x);
 
     p->flying = false;
+    tile->cells[0] = AIR;
     client->tiles[stream_index(0, 1)].cells[PLAYER_H * TILE + TILE - 1] = ROCK;
+    p->oil_ticks = 2;
+    p->vx = PLAYER_SPEED;
+    inputs.inputs[1] = (Input){.controls = WALK_LEFT};
+    preview = stream_predict(demo_materials(), client, 1, &inputs);
+    assert(preview.player.oil_ticks == 1 && p->oil_ticks == 2);
+    assert(preview.player.vx == PLAYER_SPEED - 1);
+    inputs.inputs[1] = (Input){0};
+    for (int i = 0; i < 2; ++i) {
+        s->frame.tick = i;
+        preview = stream_predict(demo_materials(), client, 1, &inputs);
+        assert(preview.player.vx == PLAYER_SPEED - (1 - i));
+    }
+    p->vx = 0;
+    p->oil_ticks = 0;
     inputs.inputs[1] = (Input){.op = JUMP, .action = 2};
     assert(stream_predict(demo_materials(), client, 1, &inputs).player.y < p->y);
     inputs.inputs[1] = inputs.inputs[2] = (Input){.op = KICK, .action = 2, .controls = WALK_LEFT};

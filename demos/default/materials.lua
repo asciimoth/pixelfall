@@ -6,9 +6,9 @@ local materials = {
    float=true, burn="fire", one_in=24, tags={"corrodible"}},
   {name="sand", type="powder", color=0xffbb4d, melt="liquid_glass", heat_cost=144},
   {name="water", type="liquid", color=0x118af0, surface=0x90faff, alpha=145,
-   quench=true, melt="steam", cool="ice", tags={"wet"}},
+   quench=true, melt="steam", cool="ice", tags={"wet", "wash"}},
   {name="blood", type="liquid", color=0xba1236, surface=0xf32542, alpha=218, quench=true, stain="K", edge="k", tags={"wet"}},
-  {name="oil", type="liquid", color=0x78682b, density=80, burn="fuse"},
+  {name="oil", type="liquid", color=0x78682b, density=80, burn="fuse", tags={"slippery"}},
   {name="fuse", type="explosive", color=0xfff4ae},
   {name="ember", type="source", color=0xff7530, hot=true, tags={"scorching"}},
   {name="smoke", type="gas", color=0xb4b2bf, alpha=110, lifetime=30, expire="air"},
@@ -40,7 +40,7 @@ local samples = {
   {name="propane", type="gas", color=0xb1a3ef, alpha=100, burn="fire", cool="liquid_propane"},
   {name="ice", type="solid", crack=8, shard_material="snow", float=true,
    color=0x65c5ff, surface=0xe0faff, alpha=95,
-   hit="snow", melt="water", heat_cost=16, tags={"frozen"}},
+   hit="snow", melt="water", heat_cost=16, tags={"frozen", "slippery"}},
   {name="snow", type="powder", color=0xe8f5ff, density=90, melt="water", heat_cost=16, cool="ice", tags={"frozen"}},
   {name="limestone", type="solid", color=0xc8b581, melt="quicklime", tags={"carbonate"}},
   {name="quicklime", type="powder", color=0xffeeb5},
@@ -77,7 +77,8 @@ materials[#materials+1] = {name="potassium_salt_vapor", type="gas", color=0xedba
 
 world.define_materials {
   materials=materials, prop="wood", flame="fire", vapor="mist",
-  tags={"wet", "scorching", "corrodible", "mortal", "frozen", "carbonate", "accelerant"},
+  tags={"wet", "scorching", "corrodible", "mortal", "frozen", "carbonate", "accelerant",
+        "slippery", "wash"},
   players={{tags={"mortal"}}},
   reactions={
     -- Keep abundant water and sand on the target side. Only sources scan neighbors.

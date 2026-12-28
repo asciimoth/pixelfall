@@ -43,8 +43,8 @@ for _, spec in ipairs(bad) do assert(not pcall(define, spec)) end
 -- The selector prefix is separate from the 47-byte tag name.
 local last_tag = string.rep("z", 47)
 local spec = {
-    tags={"solvent", "fragile", "organic", "susceptible", "immune"},
-    players={{tags={"susceptible"}}, {tags={"immune"}}},
+    tags={"solvent", "fragile", "organic", "susceptible", "immune", "slippery"},
+    players={{tags={"susceptible"}}, {tags={"immune", "slippery"}}},
     materials={
         {name="mist", type="gas", color=0xaaddff},
         {name="foaming", type="liquid", lifetime=3, expire="mist", density=24},
