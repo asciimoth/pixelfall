@@ -111,6 +111,7 @@ typedef struct {
 // Heap allocate.
 // Only verified snapshots are published, including the initial tick.
 typedef struct Session {
+    Workers *workers; // Optional, owned until session_close. Excluded from replay state.
     struct Frontier *frontier;
     struct Regions *regions;
     bool headless;

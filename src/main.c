@@ -22,6 +22,7 @@
 typedef struct {
     const char *game_dir, *ip, *replay, *record, *log_level;
     uint16_t port;
+    unsigned workers;
     uint64_t ticks, seed;
     Route route;
     bool seeded, help, debug;
@@ -51,6 +52,10 @@ static const char *parse(Options *o, int argc, char **argv) {
                 o->ip = argv[i];
             if (++i >= argc || !(o->port = number(argv[i], 65535)))
                 return invalid;
+        } else if (!strcmp(arg, "--workers")) {
+            if (o->workers || ++i >= argc || !(o->workers = number(argv[i], WORKERS_MAX)))
+                return invalid;
+            game_args -= 2;
         } else if (!strcmp(arg, "--seed")) {
             if (o->seeded || ++i >= argc || !seed_parse(argv[i], &o->seed))
                 return invalid;
@@ -593,13 +598,14 @@ static void usage(void) {
     fputs(
         "Usage: pixelfall GAME_DIR [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
         "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
-        "  [--seed N] [--debug] [--log-level LEVEL]\n"
+        "  [--seed N] [--workers N] [--debug] [--log-level LEVEL]\n"
         "\nGAME_DIR contains the game's init.lua startup script.\n"
         "\nBy default, host or join the local world on\n"
         "UDP 24680 (PIXELFALL_PORT). All network games stream local views.\n\n"
         "  --seed N     Start a new game with an unsigned 64-bit decimal seed (overrides "
         "init.lua).\n"
         "               Joins and replays use the host or recording seed.\n"
+        "  --workers N  Use 1-8 host threads including the main thread (default up to 5).\n"
         "  --debug      Set the local Lua game.debug flag.\n"
         "  --log-level  Set minimum severity (debug, info, warn, error, off).\n"
         "               Overrides PIXELFALL_LOG_LEVEL (default info).\n"
@@ -714,6 +720,12 @@ int main(int argc, char **argv) {
             goto done;
         }
     }
+    s->workers = workers_open(options.workers);
+    if (options.workers > 1 && !s->workers) {
+        log_write(LOG_ERROR, "Cannot start %u host threads", options.workers);
+        goto done;
+    }
+    log_write(LOG_DEBUG, "Host workers=%u", workers_count(s->workers));
     game_play_attach(&game, s);
     if (options.route && (!regions_open(s, options.route) || !(costs = calloc(1, sizeof *costs))))
         goto done;

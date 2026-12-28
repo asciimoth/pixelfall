@@ -84,6 +84,8 @@ void session_start(Session *s) {
 void session_close(Session *s) {
     frontier_close(s);
     regions_close(s);
+    workers_close(s->workers);
+    s->workers = NULL;
     sim_close(&s->world);
 }
 
@@ -96,6 +98,7 @@ bool session_init_assets(Session *s, uint64_t seed, bool headless, LoadMode mode
     for (int i = 0; i <= DELAY; ++i)
         art_reset(&s->views[i].overlay.texel);
     s->headless = headless;
+    s->workers = NULL;
     s->beam = false;
     s->frontier = NULL;
     s->regions = NULL;
@@ -343,7 +346,10 @@ static bool simulate(Session *s, Frame *frame) {
             sim_place_player(world, i, player, edit.position);
     }
     Footprint area = {.active = session_zone_tiles(s, world)};
-    return sim_step_room(world, frame, false, &area);
+    world->workers = s->workers;
+    bool ok = sim_step_room(world, frame, false, &area);
+    world->workers = NULL;
+    return ok;
 }
 
 static bool advance(Session *s, Frame *frame) {

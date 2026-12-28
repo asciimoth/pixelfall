@@ -46,9 +46,10 @@ prediction corrections, displayed-tick skew, view holds, queue age and traffic
 bursts in shared and separated play. Report bulk transfers, socket bytes and
 retransmissions separately from application downlink. Account for the normal 30
 Hz view cadence when identifying CPU overruns, late delivery and resync stalls.
-Use the same workload to evaluate fixes. Revisit parallel simulation if
-profiling shows the serial tick misses its budget. Compare per-tick digests
-across worker counts and shuffled schedules if parallelizing.
+Use the same workload to evaluate fixes. Compare the
+[host worker pool](pixelfall-architecture.md#host-worker-pool) with
+`--workers 1` on the same host. Verify every recorded tick across worker
+counts, including splits and reunions.
 
 ## Persist cold chunks on disk
 

@@ -1,4 +1,5 @@
 #include "net_enet.h"
+#include "encode.h"
 #include "log.h"
 #include "frontier.h"
 #include "game_play.h"
@@ -133,22 +134,22 @@ bool net_start(Net *net, Game *game, bool loss_test, NetScript script) {
     net->widths[0] = VIEW_W;
     bool join = net->server != NULL;
     net->textures = game->textures;
-    net->raw = malloc(WINDOW_FIXED_BYTES);
-    net->raw_capacity = WINDOW_FIXED_BYTES;
+    net->scratch.raw = malloc(WINDOW_FIXED_BYTES);
+    net->scratch.raw_capacity = WINDOW_FIXED_BYTES;
     if (join)
         net->view = calloc(1, sizeof(StreamView));
     else {
         net->wire_bytes = calloc(UINT16_MAX + 1, sizeof *net->wire_bytes);
         if (!net->wire_bytes)
             return false;
-        net->compressed = malloc(net->host->maximumPacketSize);
+        net->scratch.compressed = malloc(net->host->maximumPacketSize);
         if (script >= SHARED_SCRIPT) {
             net->crop = malloc(sizeof *net->crop);
             if (!net->crop)
                 return false;
         }
     }
-    if (!net->raw || (join ? !net->view : !net->compressed))
+    if (!net->scratch.raw || (join ? !net->view : !net->scratch.compressed))
         return false;
     if (join)
         net->view->station = script >= SHARED_SCRIPT;
@@ -174,9 +175,13 @@ void net_close(Net *net) {
     for (int i = 0; i < PLAYERS; ++i)
         close_stream(net->streams[i]);
     free(net->view);
-    free(net->compressed);
+    for (int i = 0; i < PLAYERS - 2; ++i) {
+        free(net->extra[i].raw);
+        free(net->extra[i].compressed);
+    }
+    free(net->scratch.compressed);
     free(net->wire_bytes);
-    free(net->raw);
+    free(net->scratch.raw);
     free(net->crop);
     if (net->host) {
         for (size_t i = 0; i < net->host->peerCount; ++i)
@@ -255,11 +260,11 @@ static bool receive_texture(Net *net, const uint8_t *data, size_t n) {
     if (n <= 1 || data[0] != TEXTURE_DATA || n - 1 > ZSTD_compressBound(TEXTURE_BYTES) ||
         ZSTD_findFrameCompressedSize(data + 1, n - 1) != n - 1)
         return false;
-    size_t size = ZSTD_decompress(net->raw, TEXTURE_BYTES, data + 1, n - 1);
+    size_t size = ZSTD_decompress(net->scratch.raw, TEXTURE_BYTES, data + 1, n - 1);
     TextureId ids[TEXTURE_BATCH];
     if (ZSTD_isError(size))
         return false;
-    size_t count = texture_decode(net->textures, net->raw, size, ids, TEXTURE_BATCH);
+    size_t count = texture_decode(net->textures, net->scratch.raw, size, ids, TEXTURE_BATCH);
     if (!count)
         return false;
     net->received += n;
@@ -378,7 +383,7 @@ static bool sync_catalog(Net *net, int slot) {
     const TextureSet *retired = texture_retired(net->textures);
     TextureSet *sent = &net->sent[slot];
     TextureSet *wanted = &net->wanted[slot];
-    net->raw[0] = TEXTURE_RETIRE;
+    net->scratch.raw[0] = TEXTURE_RETIRE;
     size_t n = 1;
     // Retirements accumulate over the whole session. Only visit words
     // that still contain demand or deliveries for this viewer.
@@ -392,7 +397,7 @@ static bool sync_catalog(Net *net, int slot) {
             texture_remove_bits(&window->requested, i, removed);
             WorkSet known = sent->words[i] & removed;
             while (known) {
-                frame_put(net->raw + n, i * 64 + work_pop(&known), 2);
+                frame_put(net->scratch.raw + n, i * 64 + work_pop(&known), 2);
                 n += 2;
             }
         }
@@ -400,7 +405,7 @@ static bool sync_catalog(Net *net, int slot) {
     if (n > 1) {
         if (n > TEXTURE_WINDOW_BYTES - window->bytes)
             return true; // Retry this revision after the next ACK.
-        if (!send_asset(net, slot, 0, net->raw, n))
+        if (!send_asset(net, slot, 0, net->scratch.raw, n))
             return false;
         for (unsigned i = texture_next_word(sent, 0); i < TEXTURE_WORDS;
              i = texture_next_word(sent, i + 1))
@@ -439,14 +444,15 @@ static const PackedBatch *pack_batch(Net *net, BatchCache *cache, const Batch *b
     size_t used = 0;
     for (unsigned i = 0; i < batch->count; ++i) {
         const Texture *image = texture_get(net->textures, batch->ids[i]);
-        size_t bytes = texture_encode(image, net->raw + used, batch->size - used);
+        size_t bytes = texture_encode(image, net->scratch.raw + used, batch->size - used);
         if (!bytes)
             return NULL;
         used += bytes;
     }
-    uint8_t *data = net->compressed + cache->used;
+    uint8_t *data = net->scratch.compressed + cache->used;
     data[0] = TEXTURE_DATA;
-    size_t n = ZSTD_compress(data + 1, ZSTD_compressBound(TEXTURE_BYTES), net->raw, used, 1);
+    size_t n =
+        ZSTD_compress(data + 1, ZSTD_compressBound(TEXTURE_BYTES), net->scratch.raw, used, 1);
     if (ZSTD_isError(n))
         return NULL;
     PackedBatch *item = &cache->items[cache->count++];
@@ -495,17 +501,17 @@ static bool deliver_textures(Net *net, int slot, BatchCache *cache) {
     return true;
 }
 
-static bool reserve_window(Net *net, size_t size) {
-    if (size <= net->raw_capacity)
+static bool reserve_window(WindowBuffer *buffer, size_t size) {
+    if (size <= buffer->raw_capacity)
         return true;
     size_t capacity = size;
-    if (net->raw_capacity <= SIZE_MAX / 2 && size < 2 * net->raw_capacity)
-        capacity = 2 * net->raw_capacity;
-    uint8_t *raw = realloc(net->raw, capacity);
+    if (buffer->raw_capacity <= SIZE_MAX / 2 && size < 2 * buffer->raw_capacity)
+        capacity = 2 * buffer->raw_capacity;
+    uint8_t *raw = realloc(buffer->raw, capacity);
     if (!raw)
         return false;
-    net->raw = raw;
-    net->raw_capacity = capacity;
+    buffer->raw = raw;
+    buffer->raw_capacity = capacity;
     return true;
 }
 
@@ -556,7 +562,9 @@ static size_t read_game(GameUpdate *update, Replica *staged, const Replica *base
 // WINDOW and END share one reliable ordered channel. The preceding queued
 // view is therefore the exact decoder baseline. Bound application backlog
 // independently per peer, coalescing unsent ticks into the next delta.
-static bool send_window(Net *net, const Session *s, int slot, bool final) {
+static bool prepare_window(Net *net, const Session *s, int slot, bool final, WindowBuffer *buffer,
+                           EncodeView *out) {
+    *out = (EncodeView){0};
     // A replacement connection must start from a view after the old avatar left.
     if (s->controls[slot].departing)
         return true;
@@ -589,23 +597,25 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     // Prefix the delta in scratch so game data shares its compression frame.
     size_t topics = s->script_state ? s->script_state->replica.size : 0;
     size_t fixed = GAME_HEADER + base->messages.size + STREAM_BYTES;
-    if (topics > SIZE_MAX - fixed || !reserve_window(net, fixed + topics))
+    if (topics > SIZE_MAX - fixed || !reserve_window(buffer, fixed + topics))
         return false;
-    size_t game = write_game(net->raw, base, s->script_state, initial);
+    size_t game = write_game(buffer->raw, base, s->script_state, initial);
     if (game == SIZE_MAX)
         return false;
-    size_t size =
-        stream_write(base, view, slot, accepted, net->samples[slot], net->raw + game, STREAM_BYTES);
-    if (!size)
-        return false;
-    net->compressed[0] = game ? WINDOW_GAME : WINDOW;
-    net->compressed[1] = s->members;
+    if (!buffer->compressed) {
+        buffer->compressed = malloc(net->host->maximumPacketSize);
+        if (!buffer->compressed)
+            return false;
+    }
+    buffer->compressed[0] = game ? WINDOW_GAME : WINDOW;
+    buffer->compressed[1] = s->members;
     size_t header = 2;
     if (initial) {
-        frame_put(net->compressed + 2, s->world.seeds.view, 8);
+        frame_put(buffer->compressed + 2, s->world.seeds.view, 8);
         StreamManifest *manifest = &base->view.manifest;
         stream_manifest(manifest, net->textures);
-        header = WINDOW_PREFIX + stream_manifest_write(manifest, net->compressed + WINDOW_PREFIX);
+        header =
+            WINDOW_PREFIX + stream_manifest_write(manifest, buffer->compressed + WINDOW_PREFIX);
         for (int role = 1; role <= TEXTURE_WORLD_LAST; ++role)
             texture_mark(&net->priority, manifest->bindings[role]);
         for (int id = PLACEMENT_FIRST; id <= PLACEMENT_LAST; ++id)
@@ -615,34 +625,59 @@ static bool send_window(Net *net, const Session *s, int slot, bool final) {
     size_t capacity = packet_capacity(peer->mtu);
     if (capacity > net->host->maximumPacketSize)
         capacity = net->host->maximumPacketSize;
-    size_t n = ZSTD_compress(net->compressed + header, capacity - header, net->raw, game + size,
-                             stream_compression(game + size));
-    if (ZSTD_isError(n) || !send_packet(net, peer, CONTROL, net->compressed, n + header))
+    *out = (EncodeView){.sender = base,
+                        .view = view,
+                        .slot = slot,
+                        .accepted = accepted,
+                        .sample = net->samples[slot],
+                        .raw = buffer->raw,
+                        .packet = buffer->compressed,
+                        .prefix = game,
+                        .header = header,
+                        .capacity = capacity};
+    return true;
+}
+
+static bool queue_window(Net *net, const EncodeView *v) {
+    int slot = v->slot;
+    StreamSender *base = v->sender;
+    ENetPeer *peer = &net->host->peers[slot - 1];
+    if (!v->bytes || !send_packet(net, peer, CONTROL, v->packet, v->bytes))
         return false;
     base->messages.size = base->messages.count = 0;
     if (base->live.changed || base->prefetch.changed)
         net->delivery[slot].idle = false;
     ++net->outstanding[slot];
-    if (initial)
+    if (v->header > 2)
         log_write(LOG_INFO, "Player %d joined (stream)", slot + 1);
     return true;
 }
 
+static bool send_window(Net *net, const Session *s, int slot, bool final) {
+    EncodeView view;
+    if (!prepare_window(net, s, slot, final, &net->scratch, &view))
+        return false;
+    if (!view.sender)
+        return true;
+    encode_views(NULL, &view, 1);
+    return queue_window(net, &view);
+}
+
 static bool send_ack(Net *net, const Messages *reply) {
     // The view and its borrowed Lua spans have been consumed. Reuse their buffer.
-    frame_put(net->raw + 1, net->widths[0], 2);
-    stream_camera_write(net->raw + 3, net->game->camera);
+    frame_put(net->scratch.raw + 1, net->widths[0], 2);
+    stream_camera_write(net->scratch.raw + 3, net->game->camera);
     if (reply->size >= ACK_COMPRESSION_MIN) {
-        size_t n = ZSTD_compress(net->raw + ACK_HEADER, ZSTD_compressBound(reply->size),
+        size_t n = ZSTD_compress(net->scratch.raw + ACK_HEADER, ZSTD_compressBound(reply->size),
                                  reply->data, reply->size, 1);
         if (!ZSTD_isError(n) && n < reply->size) {
-            net->raw[0] = COMPRESSED_ACK;
-            return send_packet(net, net->server, CONTROL, net->raw, ACK_HEADER + n);
+            net->scratch.raw[0] = COMPRESSED_ACK;
+            return send_packet(net, net->server, CONTROL, net->scratch.raw, ACK_HEADER + n);
         }
     }
-    net->raw[0] = WINDOW_ACK;
-    memcpy(net->raw + ACK_HEADER, reply->data, reply->size);
-    return send_packet(net, net->server, CONTROL, net->raw, ACK_HEADER + reply->size);
+    net->scratch.raw[0] = WINDOW_ACK;
+    memcpy(net->scratch.raw + ACK_HEADER, reply->data, reply->size);
+    return send_packet(net, net->server, CONTROL, net->scratch.raw, ACK_HEADER + reply->size);
 }
 
 static bool receive_window(Net *net, const uint8_t *data, size_t n) {
@@ -673,20 +708,20 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
     // the wire fields before growing the buffer or applying any part of the view.
     uint64_t expected = ZSTD_getFrameContentSize(data + header, n - header);
     uint64_t maximum = game ? (uint64_t)REPLICA_BYTES + WINDOW_FIXED_BYTES : STREAM_BYTES;
-    if (expected > maximum || expected > SIZE_MAX || !reserve_window(net, expected))
+    if (expected > maximum || expected > SIZE_MAX || !reserve_window(&net->scratch, expected))
         return false;
-    size_t size = ZSTD_decompress(net->raw, expected, data + header, n - header);
+    size_t size = ZSTD_decompress(net->scratch.raw, expected, data + header, n - header);
     if (ZSTD_isError(size) || size != expected)
         return false;
     GameUpdate update = {0};
     Replica staged = {0};
-    size_t used =
-        game ? read_game(&update, &staged, game_play_replica(net->game), net->raw, size, !net->slot)
-             : 0;
+    size_t used = game ? read_game(&update, &staged, game_play_replica(net->game), net->scratch.raw,
+                                   size, !net->slot)
+                       : 0;
     if (game && !used)
         return false;
     StreamLimits limits = {net->join_limit, net->samples[slot], net->sent_action};
-    if (!stream_read(view, slot, limits, net->raw + used, size - used)) {
+    if (!stream_read(view, slot, limits, net->scratch.raw + used, size - used)) {
         replica_close(&staged);
         log_write(LOG_ERROR, "Invalid streamed view after tick %" PRIu64, view->state.frame.tick);
         return false;
@@ -753,8 +788,20 @@ static bool collect_messages(Net *net, Session *s, int slot) {
     return true;
 }
 
+static void drop_view(Net *net, Session *s, int slot) {
+    log_write(LOG_WARN, "Cannot send view to player %d", slot + 1);
+    release_slot(net, s, slot);
+    enet_peer_disconnect_now(&net->host->peers[slot - 1], NO_VIEW);
+}
+
 void net_broadcast(Net *net, Session *s) {
     uint64_t tick = s->verified;
+    EncodeView views[PLAYERS - 1];
+    size_t count = 0;
+    // Replica pages have shared reference counts. Stage all game prefixes
+    // here, then encode only immutable snapshots and private peer baselines.
+    // The scripted regions fixture reuses one crop and must send it at once.
+    bool parallel = s->workers && !net->crop;
     for (int i = 1; i < PLAYERS; ++i) {
         if (!net->streams[i] || !collect_messages(net, s, i))
             continue;
@@ -765,12 +812,21 @@ void net_broadcast(Net *net, Session *s) {
             ++net->dropped;
             continue;
         }
-        if (!send_window(net, s, i, false)) {
-            log_write(LOG_WARN, "Cannot send view to player %d", i + 1);
-            release_slot(net, s, i);
-            enet_peer_disconnect_now(&net->host->peers[i - 1], NO_VIEW);
-        }
+        if (parallel) {
+            WindowBuffer *buffer = count ? &net->extra[count - 1] : &net->scratch;
+            if (prepare_window(net, s, i, false, buffer, &views[count])) {
+                if (views[count].sender)
+                    ++count;
+                continue;
+            }
+        } else if (send_window(net, s, i, false))
+            continue;
+        drop_view(net, s, i);
     }
+    encode_views(s->workers, views, count);
+    for (size_t i = 0; i < count; ++i)
+        if (!queue_window(net, &views[i]))
+            drop_view(net, s, views[i].slot);
     enet_host_flush(net->host);
 }
 
@@ -795,10 +851,10 @@ static bool accept_messages(Net *net, Session *s, int slot, MessageSpan batch, b
         if (!batch.size || batch.size >= MESSAGE_BYTES ||
             ZSTD_findFrameCompressedSize(batch.data, batch.size) != batch.size)
             return false;
-        size_t size = ZSTD_decompress(net->raw, MESSAGE_BYTES, batch.data, batch.size);
+        size_t size = ZSTD_decompress(net->scratch.raw, MESSAGE_BYTES, batch.data, batch.size);
         if (ZSTD_isError(size) || size < ACK_COMPRESSION_MIN || size <= batch.size)
             return false;
-        batch = (MessageSpan){net->raw, size};
+        batch = (MessageSpan){net->scratch.raw, size};
     }
     if (!batch.size)
         return true;

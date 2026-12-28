@@ -3,6 +3,7 @@
 
 #include "art.h"
 #include "work.h"
+#include "workers.h"
 #include "seed.h"
 
 // The guarded footprint also bounds the longest single paint segment
@@ -174,6 +175,9 @@ typedef struct {
     double amount;
 } DamageEvent;
 
+// Invoke the host damage handler synchronously in grid order. False stops the tick.
+bool sim_damage(World *world, const DamageEvent *event, bool *carve);
+
 typedef struct {
     unsigned players, props; // Built-in sources per target category, bit (1u << kind).
     void *context;
@@ -184,6 +188,8 @@ typedef struct {
 // Heap allocate. Cells (including queued blasts), activity, players, seed and tick persist.
 // Rebuild derived caches with sim_restore_assets after loading into a staging world.
 struct World {
+    Workers *workers;     // Borrowed during an independent solve. NULL inside a grid job.
+    WorkerJob *job;       // Routes shared effects to the host in grid order.
     DamageSink damage;    // Borrowed host policy for this tick.
     const Materials *mat; // Borrowed from textures.
     Grid cells, ages;
@@ -197,7 +203,7 @@ struct World {
     unsigned placed; // Activate newly placed characters even without a control sample.
     GameSeeds seeds;
     // Optional game catalog. Bind before starting the loader.
-    // Borrow through sim_close. Only the simulation thread reads the catalog.
+    // Borrow through sim_close. Read-only during simulation.
     const TextureCatalog *textures;
     uint64_t tick, digest;
     TileInfo tiles[TILES];

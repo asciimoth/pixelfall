@@ -7,6 +7,7 @@
 
 #include <assert.h>
 #include <box2d/box2d.h>
+#include <box2d/constants.h>
 #include <float.h>
 #include <limits.h>
 #include <math.h>
@@ -196,12 +197,33 @@ typedef struct {
     uint16_t offsets[PIXELS];
 } PropScale;
 
+typedef struct {
+    int area, volume, wet, load;
+    // Tall props can rotate into wide shelves carrying entire columns of sand.
+    int64_t moment, wet_moment, load_moment;
+    int bottom, supported, light_above, dense_above, dense_below, clearance;
+    int light_sides;
+    bool outside_liquid;
+} Support;
+
+// Below these workloads a serial step avoids the cost of waking the pool.
+enum {
+    PARALLEL_BODIES = 128,
+    PARALLEL_SUPPORT_PIXELS = 8192,
+    PARALLEL_SUPPORT_PIECES = 32,
+    SUPPORT_BATCH = 512
+};
+
 struct Rigid {
+    Support supports[SUPPORT_BATCH];
     PropScale scales[PROP_SCALES];
     int scale_count;
     Flash flashes[FLASHES];
     unsigned next_flash;
     b2WorldId solver;
+    Workers *workers;
+    WorkerJob tasks[B2_MAX_TASKS];
+    unsigned task_count;
     State state;
     Piece **pieces;
     int capacity;
@@ -541,17 +563,42 @@ static bool compatible_solver(void) {
     return v.major == 3 && v.minor == 2 && v.revision == 0;
 }
 
-bool rigid_open(World *w) {
-    if (w->rigid || !compatible_solver())
-        return false;
+// Box2D bounds the total enqueues per step. Its own task barriers keep
+// stack contexts alive and assign deterministic solver work indices.
+static void *enqueue(b2TaskCallbackFcn *task, void *context, void *user) {
+    Rigid *r = user;
+    if (!r->workers) {
+        task(context);
+        return NULL;
+    }
+    assert(r->task_count < B2_MAX_TASKS);
+    WorkerJob *job = &r->tasks[r->task_count++];
+    workers_submit(r->workers, job, task, context);
+    return job;
+}
+
+static void finish(void *task, void *user) {
+    (void)user;
+    workers_wait(task);
+}
+
+static b2WorldId create_solver(Rigid *r) {
+    b2WorldDef def = b2DefaultWorldDef();
+    def.gravity.y = GRAVITY;
+    def.workerCount = 1;
+    def.enqueueTask = enqueue;
+    def.finishTask = finish;
+    def.userTaskContext = r;
+    def.maximumLinearSpeed = MAX_SPEED;
+    return b2CreateWorld(&def);
+}
+
+static bool open_solver(void *context) {
+    World *w = context;
     Rigid *r = calloc(1, sizeof *r);
     if (!r)
         return false;
-    b2WorldDef def = b2DefaultWorldDef();
-    def.gravity.y = GRAVITY;
-    def.workerCount = 0; // Box2D serial fallback
-    def.maximumLinearSpeed = MAX_SPEED;
-    r->solver = b2CreateWorld(&def);
+    r->solver = create_solver(r);
     if (B2_IS_NULL(r->solver)) {
         free(r);
         return false;
@@ -566,6 +613,13 @@ bool rigid_open(World *w) {
     init_terrain(r, w);
     w->rigid = r;
     return true;
+}
+
+bool rigid_open(World *w) {
+    if (w->rigid || !compatible_solver())
+        return false;
+    // Box2D allocates world IDs from a process-wide table.
+    return workers_call(w->job, open_solver, w);
 }
 
 void rigid_close(World *w) {
@@ -1872,7 +1926,7 @@ static bool emit_hit(World *w, DamageEvent event, Piece *target, int local, uint
         }
     }
     bool carve = false;
-    if (!w->damage.emit(w->damage.context, w, &event, &carve))
+    if (!sim_damage(w, &event, &carve))
         return false;
     if (target && carve && !target->resistant && local >= 0 && target->mask[local] &&
         event.amount >= w->mat->props[target->material].hardness) {
@@ -2883,16 +2937,27 @@ void rigid_bind_events(World *w, RigidEvents *events) {
     w->events = events;
 }
 
-static bool queue_event(World *w, uint64_t instance, bool exploded, unsigned fragments) {
-    RigidEvents *events = w->events;
-    if (!instance || !events)
-        return true;
+typedef struct {
+    RigidEvents *events;
+    RigidEvent event;
+} PendingEvent;
+
+static bool append_event(void *context) {
+    PendingEvent *pending = context;
+    RigidEvents *events = pending->events;
     if (events->count >= RIGID_EVENTS) {
         log_write(LOG_ERROR, "Prop event queue full");
         return false;
     }
-    events->items[events->count++] = (RigidEvent){instance, exploded, fragments};
+    events->items[events->count++] = pending->event;
     return true;
+}
+
+static bool queue_event(World *w, uint64_t instance, bool exploded, unsigned fragments) {
+    if (!instance || !w->events)
+        return true;
+    PendingEvent pending = {.events = w->events, .event = {instance, exploded, fragments}};
+    return workers_call(w->job, append_event, &pending);
 }
 
 // Flood only across intact bonds. Before repair, zero means untouched and
@@ -4876,15 +4941,6 @@ typedef struct {
     bool light;
 } Span;
 
-typedef struct {
-    int area, volume, wet, load;
-    // Tall props can rotate into wide shelves carrying entire columns of sand.
-    int64_t moment, wet_moment, load_moment;
-    int bottom, supported, light_above, dense_above, dense_below, clearance;
-    int light_sides;
-    bool outside_liquid;
-} Support;
-
 // A one-row change in draft raises the free surface much farther in a
 // narrow tank. Estimate the available width beside the waterline.
 static int clearance(const World *w, int x, int y, int step) {
@@ -4964,18 +5020,57 @@ static Support measure_support(const World *w, int index, int start, int end) {
     return s;
 }
 
+typedef struct {
+    WorkerJob job;
+    const World *world;
+    int first, end, stride;
+} SupportTask;
+
+static void sample_support(void *context) {
+    SupportTask *task = context;
+    Rigid *r = task->world->rigid;
+    for (int i = task->first; i < task->end; i += task->stride) {
+        const Piece *p = r->pieces[i];
+        if (!p->background && p->first < p->end && b2Body_IsEnabled(p->body))
+            r->supports[i % SUPPORT_BATCH] = measure_support(task->world, i, p->first, p->end);
+    }
+}
+
+// The pre-step stamp groups foreground samples by piece. Interleave pieces
+// across threads so that a cluster of large masks shares the work.
+static int sample_batch(const World *w, int first) {
+    Rigid *r = w->rigid;
+    if (!w->workers || r->foreground < PARALLEL_SUPPORT_PIXELS ||
+        r->state.count - first < PARALLEL_SUPPORT_PIECES)
+        return first;
+    int end = b2MinInt(first + SUPPORT_BATCH, r->state.count);
+    int threads = workers_count(w->workers);
+    SupportTask tasks[WORKERS_MAX];
+    tasks[0] = (SupportTask){.world = w, .first = first, .end = end, .stride = threads};
+    for (int j = 1; j < threads; ++j) {
+        tasks[j] = tasks[0];
+        tasks[j].first += j;
+        workers_submit(w->workers, &tasks[j].job, sample_support, &tasks[j]);
+    }
+    sample_support(&tasks[0]);
+    for (int j = 1; j < threads; ++j)
+        workers_wait(&tasks[j].job);
+    return end;
+}
+
+// Apply the forces and wake bodies in solver order. Read a complete batch
+// before reusing its slots. Measure a small final group inline.
 static void buoyancy(const World *w) {
     Rigid *r = w->rigid;
-    int next = 0;
-    while (next < r->foreground) {
-        int start = next++;
-        int i = (r->map[r->touched[start]] - 1) / PIXELS;
-        while (next < r->foreground && covers(r, i, r->touched[next]))
-            ++next;
-        if (!b2Body_IsEnabled(r->pieces[i]->body))
-            continue;
-        Support s = measure_support(w, i, start, next);
+    int measured = 0;
+    for (int i = 0; i < r->state.count; ++i) {
+        if (i == measured)
+            measured = sample_batch(w, i);
         Piece *p = r->pieces[i];
+        if (p->background || p->first == p->end || !b2Body_IsEnabled(p->body))
+            continue;
+        Support s =
+            i < measured ? r->supports[i % SUPPORT_BATCH] : measure_support(w, i, p->first, p->end);
         // A partial bath can cover the deck before the whole piece is
         // submerged. Liquid in a recess doesn't count as exposed above.
         p->immersed = (s.dense_above || s.light_above) && s.outside_liquid;
@@ -5574,6 +5669,12 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
         b2World_SetPreSolveCallback(r->solver, floor_seam, NULL, w);
         b2World_SetPointFrictionCallback(r->solver, contact_friction, w);
     }
+    // Small islands rarely cover the cost of waking the pool. A split
+    // frontier already uses these threads for independent grids.
+    Workers *workers = w->workers;
+    if (workers && b2World_GetAwakeBodyCount(r->solver) < PARALLEL_BODIES)
+        workers = NULL;
+    b2World_SetWorkerCount(r->solver, workers_count(workers));
     b2BodyId impacts[PLAYERS] = {0};
     for (int step = 0; step < steps; ++step) {
         // Each world step clears forces. Impulses and controls run only once.
@@ -5582,7 +5683,10 @@ bool rigid_step(World *w, const Frame *frame, unsigned external, bool station) {
             if (forces[i].x || forces[i].y)
                 b2Body_ApplyForceToCenter(s->players[i], forces[i], true);
         start = b2GetTicks();
+        r->workers = workers;
+        r->task_count = 0;
         b2World_Step(r->solver, 1.0f / (steps * HZ), b2MaxInt(1, SUBSTEPS / steps));
+        r->workers = NULL;
         r->stats.step_ms += b2GetMilliseconds(start);
         // A hard landing may already be a resting contact by the final solve.
         for (int i = 0; check_landings && i < PLAYERS; ++i)
@@ -6771,13 +6875,15 @@ bool rigid_decode(World *w, const uint8_t *data, size_t size) {
     Rigid *r = calloc(1, sizeof *r);
     if (!r)
         return false;
-    r->solver = b2CreateWorldFromSnapshot(data + base, (int)(size - base), 0);
+    // In-place restore keeps the task callbacks installed on this shell.
+    r->solver = create_solver(r);
     if (B2_IS_NULL(r->solver)) {
         free(r);
         return false;
     }
     w->rigid = r;
-    if (!decode_state(w, data, count, drops, arrows)) {
+    if (!b2World_RestoreFromSnapshot(r->solver, data + base, (int)(size - base)) ||
+        !decode_state(w, data, count, drops, arrows)) {
         rigid_close(w);
         return false;
     }

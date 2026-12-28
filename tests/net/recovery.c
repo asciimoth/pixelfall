@@ -810,6 +810,8 @@ static void scene_textures(Session *s) {
 static void resize_views(Session *s) {
     Net host, tall, wide;
     assert(demo_room(s, ROOM_SEED, false, RESIDENT, true));
+    s->workers = workers_open(2);
+    assert(s->workers);
     for (int i = 0; i < 3; ++i)
         s->world.players[i] = (Player){
             .spawned = true, .flying = true, .x = (1550 + 24 * i) * SUBCELL, .y = 576 * SUBCELL};
@@ -853,6 +855,15 @@ static void resize_views(Session *s) {
         assert(b->camera.mode == (i ? 2 : 0));
     }
     assert(a->camera.center.x == -40 && !a->live.left && b->live.left > 0);
+    // Reject the first encoder's inconsistent baseline. The second view
+    // must still reach its viewer, including the next delta with reused scratch.
+    host.streams[tall.slot]->view.state.sample = UINT32_MAX;
+    for (int i = 0; i < 2; ++i) {
+        assert(session_seal(s) && session_seal(s));
+        net_broadcast(&host, s);
+        assert(!host.streams[tall.slot] && host.outstanding[wide.slot] == 1);
+        follow(&host, s, &wide);
+    }
     close_peer(&wide);
     close_peer(&tall);
     close_peer(&host);
@@ -1011,6 +1022,8 @@ static void messaging(Session *s) {
     assert(open_game(&host, NULL, 0, INTERACTIVE, dir));
     assert(game_start_world(host.game, ROOM_SEED));
     assert(session_init_assets(s, ROOM_SEED, false, ON_DEMAND, true, host.textures));
+    s->workers = workers_open(2);
+    assert(s->workers);
     game_play_attach(host.game, s);
     assert(frontier_open(s) && session_header(s, file, true));
     uint16_t port = host.host->address.port;

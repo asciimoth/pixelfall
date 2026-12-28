@@ -29,6 +29,10 @@ check_replay=$3
 "$game" --help | grep -q -- '--beam-test'
 "$game" --help | grep -q -- '--debug'
 "$game" --seed 57017 --help | grep -q -- '--seed N'
+for workers in 0 9 -1 invalid; do
+    if "$game" "$demo" --workers "$workers" --headless --ticks 1 >"$dir/workers.log"; then exit 1; fi
+    grep -q ' ERROR Invalid options' "$dir/workers.log"
+done
 if "$game" --headless --ticks 1 >"$dir/no-game.log"; then exit 1; fi
 grep -q ' ERROR Missing game directory' "$dir/no-game.log"
 if "$game" "$demo" demos/minimal --headless --ticks 1 >"$dir/two-games.log"; then exit 1; fi
@@ -412,7 +416,7 @@ wait_players
 stop_relays
 grep -Eq ' INFO tick=245 stream rx=[1-9][0-9]* .* actions=2$' "$dir/stream-wifi.log"
 grep -Eq '^down .* burst=6 outage=[1-9]' "$dir/stream-wifi-link.log"
-"$game" "$demo" --headless --replay "$dir/stream.pfr" >"$dir/stream-replay.log"
+"$game" "$demo" --headless --workers 1 --replay "$dir/stream.pfr" >"$dir/stream-replay.log"
 result=$(awk '/ INFO tick=245 / {print $3, $4}' "$dir/stream.log")
 test -n "$result"
 grep -Fq "$result " "$dir/stream-replay.log"

@@ -187,6 +187,8 @@ bool sim_restore_assets(World *w, uint64_t seed, uint64_t tick, Activity activit
     w->textures = textures;
     w->mat = material_catalog(textures);
     w->events = NULL;
+    w->workers = NULL;
+    w->job = NULL;
     w->damage = (DamageSink){0};
     w->placed = 0;
     w->edits_started = false;
@@ -1832,6 +1834,28 @@ void sim_begin_edits(World *w) {
         rigid_begin(w);
 }
 
+typedef struct {
+    World *world;
+    const DamageEvent *event;
+    bool *carve;
+} DamageCall;
+
+static bool emit_damage(void *context) {
+    DamageCall *call = context;
+    World *w = call->world;
+    // A handler may itself call the engine. It already owns this grid.
+    WorkerJob *job = w->job;
+    w->job = NULL;
+    bool ok = w->damage.emit(w->damage.context, w, call->event, call->carve);
+    w->job = job;
+    return ok;
+}
+
+bool sim_damage(World *w, const DamageEvent *event, bool *carve) {
+    DamageCall call = {.world = w, .event = event, .carve = carve};
+    return workers_call(w->job, emit_damage, &call);
+}
+
 static bool step(World *w, const Frame *frame, bool full_scan, unsigned external, bool station,
                  const Footprint *neighbors) {
     if (w->tick == UINT64_MAX || frame->tick != w->tick + 1)
@@ -1929,7 +1953,7 @@ static bool step(World *w, const Frame *frame, bool full_scan, unsigned external
                                  .x = player->x / SUBCELL + PLAYER_W / 2,
                                  .y = player->y / SUBCELL + PLAYER_H / 2};
             bool carve = false;
-            if (!w->damage.emit(w->damage.context, w, &event, &carve))
+            if (!sim_damage(w, &event, &carve))
                 return false;
         }
         if (pos >= 0)

@@ -126,7 +126,7 @@ static inline int stream_index(int col, int row) {
     return (row % STREAM_ROWS) * STREAM_COLS + col % STREAM_COLS;
 }
 
-// Maximum uncompressed update. Use one reusable scratch buffer per transport.
+// Maximum uncompressed update. Use one reusable scratch buffer per concurrent encoder.
 enum {
     STREAM_SKIN_BYTES = 4 + TEXTURE_DYNAMIC_COUNT * (7 + SKIN_PIXELS),
     STREAM_BYTES = 256 + STREAM_SKIN_BYTES +

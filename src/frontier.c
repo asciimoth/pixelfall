@@ -29,6 +29,9 @@ typedef struct {
     Layout layout, next;
     TileSet excluded;
     Footprint neighbors;
+    Frame local;
+    WorkerJob job;
+    bool ok;
     bool move;
     World *world;
     Snapshot *view; // Only additional player grids need a streamed image.
@@ -726,6 +729,45 @@ void frontier_close(Session *s) {
     s->frontier = NULL;
 }
 
+static void step_grid(void *context) {
+    GridWindow *grid = context;
+    grid->ok = sim_step_window(grid->world, &grid->local, grid->layout.slots, &grid->neighbors);
+}
+
+// Run the first grid here. Other grids may reach Lua damage, event delivery
+// or solver creation early, but only the owner services those calls, in order.
+// Always join the whole batch before releasing scratch or reporting failure.
+static bool step_grids(Frontier *f, Workers *workers) {
+    GridWindow *grids = f->windows;
+    if (!workers || f->count == 1) {
+        for (int i = 0; i < f->count; ++i) {
+            grids[i].world->workers = workers;
+            step_grid(&grids[i]);
+            grids[i].world->workers = NULL;
+            if (!grids[i].ok)
+                return false;
+        }
+        return true;
+    }
+    for (int i = 1; i < f->count; ++i) {
+        grids[i].world->job = &grids[i].job;
+        workers_submit(workers, &grids[i].job, step_grid, &grids[i]);
+    }
+    step_grid(grids);
+    bool ok = grids->ok;
+    for (int i = 1; i < f->count; ++i) {
+        if (ok) {
+            workers_wait(&grids[i].job);
+            ok = grids[i].ok;
+        } else {
+            // Do not dispatch later events into a failed script.
+            workers_discard(&grids[i].job);
+        }
+        grids[i].world->job = NULL;
+    }
+    return ok;
+}
+
 bool frontier_step(Session *s, Frame *frame) {
     Frontier *f = s->frontier;
     if (!frame->tick || frame->tick != s->world.tick + 1)
@@ -789,9 +831,10 @@ bool frontier_step(Session *s, Frame *frame) {
             if (in.radius && (in.op != IDLE || window(s, i) == grid))
                 local.slots[i] = in;
         }
-        if (!sim_step_window(w, &local, grid->layout.slots, &grid->neighbors))
-            return false;
+        grid->local = local;
     }
+    if (!step_grids(f, s->workers))
+        return false;
     if (!s->world.hash_state)
         return true;
     // Combine off-grid history with the current grids in solver order.

@@ -6,6 +6,7 @@
 #include "stream_check.h"
 
 #include <assert.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -822,6 +823,67 @@ static void obstructed_start(Session *s) {
     session_close(s);
 }
 
+typedef struct {
+    pthread_t owner;
+    int calls;
+    bool fail;
+} BlastLog;
+
+static bool blast_hit(void *context, World *w, const DamageEvent *event, bool *carve) {
+    BlastLog *log = context;
+    assert(pthread_equal(log->owner, pthread_self()));
+    assert(log->calls < 2 && event->kind == DAMAGE_BLAST);
+    assert(event->source_instance == (unsigned)log->calls + 1);
+    assert(w->events->count == event->source_instance);
+    ++log->calls;
+    *carve = false;
+    return !log->fail;
+}
+
+// Both grids detonate on the same tick. Each event must precede its own
+// damage callback and follow every callback from the preceding grid.
+static void split_blast(Session *s, bool fail) {
+    assert(demo_room(s, ROOM_SEED, true, ON_DEMAND, true));
+    assert(frontier_open(s));
+    s->workers = workers_open(2);
+    assert(s->workers);
+    s->world.players[0] = hover(300, 150);
+    s->world.players[1] = hover(3000, 150);
+    Input idle = {.radius = 1};
+    for (int i = 0; i <= LOAD_TICKS; ++i) {
+        assert(session_input(s, 1, idle));
+        step(s, 0, idle);
+    }
+    assert(frontier_world(s, 1) != &s->world);
+    BlastLog log = {.owner = pthread_self(), .fail = fail};
+    ScriptState *state = calloc(1, sizeof *state);
+    assert(state);
+    s->script_state = state;
+    state->damage = (DamageSink){.props = 1u << DAMAGE_BLAST, .context = &log, .emit = blast_hit};
+    PropDef bomb = {.width = 5, .height = 5, .radius = 8, .reach = 12, .fuse = 1};
+    PropDef target = {.width = 1, .height = 1};
+    for (int i = 0; i < 2; ++i) {
+        World *w = frontier_world(s, i);
+        int x = w->players[i].x / SUBCELL + 40, y = w->players[i].y / SUBCELL;
+        assert(rigid_spawn_prop(w, &bomb, x, y, i + 1));
+        assert(rigid_spawn_prop(w, &target, x + 5, y, 0));
+    }
+    assert(session_input(s, 1, idle));
+    assert(session_input(s, 0, idle));
+    uint64_t verified = s->verified;
+    assert(session_seal(s) == !fail);
+    assert(s->verified == verified + !fail);
+    // A failed first handler must also stop delivery from later grids.
+    int expected = fail ? 1 : 2;
+    assert(log.calls == expected && state->events.count == (size_t)expected);
+    for (int i = 0; i < expected; ++i)
+        assert(state->events.items[i].exploded &&
+               state->events.items[i].instance == (unsigned)i + 1);
+    session_close(s);
+    s->script_state = NULL;
+    free(state);
+}
+
 static void replay(Session *s) {
     assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     assert(frontier_open(s));
@@ -864,6 +926,9 @@ static void replay(Session *s) {
     assert(demo_room(s, ROOM_SEED, true, ON_DEMAND, true));
     rewind(file);
     assert(session_header(s, file, false));
+    // Replay the serial recording across a split and reunion with workers.
+    s->workers = workers_open(3);
+    assert(s->workers);
     game_play_attach(&demo, s);
     bool done = false;
     while (!done)
@@ -901,6 +966,8 @@ int main(void) {
     sea(s);
     delivery(s);
     obstructed_start(s);
+    split_blast(s, false);
+    split_blast(s, true);
     replay(s);
     free(link);
     free(s);

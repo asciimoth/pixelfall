@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "frontier.h"
 #include "game_play.h"
-#include "stream.h"
+#include "encode.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -52,7 +52,7 @@ typedef struct {
 
 typedef struct {
     StreamSender *senders;
-    uint8_t *raw, *packet;
+    uint8_t *raw[PLAYERS - 1], *packet[PLAYERS - 1];
     size_t capacity, bytes, peak_packet;
 } Streams;
 
@@ -117,16 +117,20 @@ static int observe(const Session *s, int peers, Workload *work, int *busy) {
 }
 
 static bool send_views(Streams *stream, const Session *s, int peers) {
-    for (int slot = 1; slot <= peers; ++slot) {
-        const Snapshot *view = frontier_view(s, slot);
-        size_t size =
-            stream_write(&stream->senders[slot - 1], view, slot, s->controls[slot].accepted,
-                         s->verified, stream->raw, STREAM_BYTES);
-        if (!size)
-            return false;
-        size_t n = ZSTD_compress(stream->packet, stream->capacity, stream->raw, size,
-                                 stream_compression(size));
-        if (ZSTD_isError(n))
+    EncodeView views[PLAYERS - 1];
+    for (int i = 0; i < peers; ++i)
+        views[i] = (EncodeView){.sender = &stream->senders[i],
+                                .view = frontier_view(s, i + 1),
+                                .slot = i + 1,
+                                .accepted = s->controls[i + 1].accepted,
+                                .sample = s->verified,
+                                .raw = stream->raw[i],
+                                .packet = stream->packet[i],
+                                .capacity = stream->capacity};
+    encode_views(s->workers, views, peers);
+    for (int i = 0; i < peers; ++i) {
+        size_t n = views[i].bytes;
+        if (!n)
             return false;
         stream->bytes += n;
         if (n > stream->peak_packet)
@@ -240,6 +244,7 @@ static bool measure(const Scene *scene, Session *s, Streams *stream) {
     sim_commit(w, true);
     printf("%s   seed=%" PRIu64 "   world_digest=%016" PRIx64 "\n", scene->path, w->seeds.game,
            w->digest);
+    printf("Host threads   %u including the caller\n", workers_count(s->workers));
     report("Host tick", tick_ms, ticks);
     printf("Over 60 Hz budget   %d/%d ticks\n", over_budget, ticks);
     if (cuts)
@@ -297,7 +302,7 @@ static bool measure(const Scene *scene, Session *s, Streams *stream) {
     return true;
 }
 
-static bool run(const Scene *scene) {
+static bool run(const Scene *scene, unsigned workers) {
     Game game = {0};
     Session *s = calloc(1, sizeof *s);
     Streams stream = {0};
@@ -306,6 +311,11 @@ static bool run(const Scene *scene) {
         !session_init_assets(s, game.seed, !scene->peers, ON_DEMAND, false, game.textures))
         goto done;
 
+    s->workers = workers_open(workers);
+    if (workers > 1 && !s->workers) {
+        fprintf(stderr, "Cannot start %u host threads\n", workers);
+        goto done;
+    }
     game_play_attach(&game, s);
     if (!frontier_open(s))
         goto done;
@@ -313,18 +323,23 @@ static bool run(const Scene *scene) {
     if (scene->peers) {
         stream.capacity = ZSTD_compressBound(STREAM_BYTES);
         stream.senders = calloc(scene->peers, sizeof *stream.senders);
-        stream.raw = malloc(STREAM_BYTES);
-        stream.packet = malloc(stream.capacity);
-        if (!stream.senders || !stream.raw || !stream.packet)
+        if (!stream.senders)
             goto done;
-        for (int i = 0; i < scene->peers; ++i)
+        for (int i = 0; i < scene->peers; ++i) {
+            stream.raw[i] = malloc(STREAM_BYTES);
+            stream.packet[i] = malloc(stream.capacity);
+            if (!stream.raw[i] || !stream.packet[i])
+                goto done;
             stream_manifest(&stream.senders[i].view.manifest, game.textures);
+        }
     }
     ok = measure(scene, s, &stream);
 
 done:
-    free(stream.packet);
-    free(stream.raw);
+    for (int i = 0; i < scene->peers; ++i) {
+        free(stream.packet[i]);
+        free(stream.raw[i]);
+    }
     free(stream.senders);
     if (s)
         session_close(s);
@@ -336,14 +351,26 @@ done:
 }
 
 int main(int argc, char **argv) {
+    const char *program = argv[0];
+    unsigned workers = 0;
+    if (argc >= 2 && !strcmp(argv[1], "--workers")) {
+        uint64_t count;
+        if (argc < 3 || !seed_parse(argv[2], &count) || !count || count > WORKERS_MAX) {
+            fprintf(stderr, "--workers requires an integer from 1 to %d\n", WORKERS_MAX);
+            return EXIT_FAILURE;
+        }
+        workers = count;
+        argc -= 2;
+        argv += 2;
+    }
     for (size_t i = 0; i < sizeof scenes / sizeof *scenes; ++i) {
-        if (argc == 1 && !run(&scenes[i]))
+        if (argc == 1 && !run(&scenes[i], workers))
             return EXIT_FAILURE;
         if (argc == 2 && !strcmp(argv[1], scenes[i].path))
-            return run(&scenes[i]) ? EXIT_SUCCESS : EXIT_FAILURE;
+            return run(&scenes[i], workers) ? EXIT_SUCCESS : EXIT_FAILURE;
     }
     if (argc == 1)
         return EXIT_SUCCESS;
-    fprintf(stderr, "Usage: %s [scene directory]\n", argv[0]);
+    fprintf(stderr, "Usage: %s [--workers N] [scene directory]\n", program);
     return EXIT_FAILURE;
 }

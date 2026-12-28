@@ -187,8 +187,9 @@ landings and spill searches separately.
   while preserving traversal order. Gravity needs a one-cell halo. Lateral flow
   needs the whole connected row. Moving a prop or opening a seam wakes affected
   rows even if no material byte changed. The [full scan](../tests/sim.c) is the
-  reference for these optimizations. Parallel work would need stable merge order
-  and per-tick agreement with the serial scan.
+  reference for these optimizations. These sweeps remain serial
+  within a grid. The [host worker pool](#host-worker-pool) runs independent
+  grids together.
 - **Density and contacts.** A packed row distinguishes the first two liquid
   densities. Another mask identifies cells at other densities so only their
   neighboring contacts need scalar density checks. Diffusion runs every tick
@@ -400,10 +401,82 @@ The host sent 1,686,328 application bytes over 14 seconds of play, averaging
 0.964 Mbit/s including joins. This average does not isolate steady traffic or
 measure presentation latency on a physical LAN.
 
+### Host worker pool
+
+One [pool](../src/workers.c) serves a session. The owner submits jobs backed
+by caller storage and can claim a pending job on wait. Idle threads sleep.
+Each phase joins all jobs before the next one borrows the storage. The default
+uses up to five threads including the caller, enough to run all five players'
+grids together. A single-thread run has no pool. Thread counts and queue state
+stay out of saves, recordings and digests.
+
+- **Separate grids.** Run scripts, transfer ownership, route arrivals and
+  project player inputs before dispatch. Each job steps one grid, with its
+  own cells, scratch and solver. When a job needs a new Box2D world ID,
+  a prop event or a damage handler, it pauses. The host handles these calls
+  synchronously in grid order. This keeps Lua on its owning thread and
+  preserves immediate damage responses. On failure the host skips queued
+  grids and joins running ones without dispatching their remaining calls.
+  On success it combines the grid digests in order and publishes snapshots.
+- **One grid.** At 128 awake bodies, the solver can dispatch Box2D tasks to
+  the same pool. With at least 8,192 foreground samples and 32 pieces, workers
+  can also measure buoyancy from the previous stamp in batches of up to 512
+  pieces. The host applies the results in piece order. Smaller jobs run
+  inline. Grids running concurrently keep their internal steps serial to
+  avoid nested waits.
+- **Peer views.** The host stages game data and updates shared replica
+  references. Each [encoder](../src/encode.c) reads a verified snapshot,
+  advances a private baseline and compresses into a separate buffer. The
+  host queues the results through ENet in slot order. Extra buffers are
+  allocated on demand and reused. Joins, shutdown and the scripted regions
+  fixture with its single reusable crop send one view at a time.
+
+An experiment that projected prop masks into private pixel lists still needed
+an ordered pass for coverage, corner seals, stains and displacement. Copying
+and merging the lists gave no consistent gain in Falling Props. The direct
+raster pass stays serial. Box2D's own scheduler sped up heavy solves, but
+creating a pool per grid would multiply thread counts during splits. Its task
+callbacks let the same threads serve both simulation and view encoding.
+
+We compared the serial engine at `cbe80b8` with the five-thread default on
+an Intel Core i7-12800H. Both builds used GCC 16.2 with `-O2`, seed 57017
+and the same five performance cores (`taskset -c 0,2,4,6,8 build/scenes`).
+Each entry is the median of three runs' p95 elapsed times in milliseconds.
+Tick covers all host ticks. Publish covers only ticks that also encode and
+compress peer views and includes the host tick. Both exclude network and
+display latency.
+
+| Scene             | Old tick | New tick | Old publish | New publish |
+| ----------------- | -------: | -------: | ----------: | ----------: |
+| Falling Props     |    9.479 |    8.605 |           — |           — |
+| Floodworks        |    1.077 |    1.079 |           — |           — |
+| Sawmill Fire      |    2.505 |    2.591 |           — |           — |
+| Survey Expedition |    0.764 |    0.690 |       1.066 |       1.072 |
+| Quarry Blasts     |    4.958 |    4.576 |           — |           — |
+| Freight Yard      |    2.180 |    2.209 |       5.369 |       3.362 |
+| Castle Siege      |    1.450 |    1.601 |       2.742 |       2.045 |
+| Foundry           |    2.110 |    2.114 |           — |           — |
+| Salvage Docks     |    9.891 |   10.230 |      12.453 |      11.821 |
+| Timber Slide      |    1.508 |    1.528 |           — |           — |
+| Storm Response    |    3.958 |    1.496 |       4.926 |       1.917 |
+
+Storm Response kept five grids busy at once. Its p95 host tick fell by 62%.
+Freight Yard spent most of its publication time preparing four views. That
+work fell from 3.405 to 1.223 ms p95. In Falling Props the solver took 30%
+less time in total, while the whole tick fell by 9% at p95. Some scenes
+spent more time on simulation, including Castle Siege and Salvage Docks.
+Both still finished publication ticks faster. Survey Expedition saw little
+change in total publication time.
+
+All three five-thread runs stayed within 16.67 ms on every tick. In a
+separate comparison with hashing enabled, recordings and compressed views
+matched the serial engine byte for byte at 1, 2, 5 and 8 threads across
+5,910 ticks and 1,365 publications.
+
 ### Rigid bodies and particles
 
 The [Nix build](../flake.nix) pins Box2D 3.2.0 in scalar single precision with
-fast math and contraction disabled. Each grid has its own serial solver when
+fast math and contraction disabled. Each grid has its own solver when
 needed, at 16 cells per metre. Fast contacts can split a tick into shorter
 steps. The solver reapplies forces at each step and applies impulses only once.
 

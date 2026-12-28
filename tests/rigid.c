@@ -1,4 +1,5 @@
 #include "rigid.h"
+#include "checkpoint.h"
 #include "demo.h"
 #include "game_material.h"
 #include "player.h"
@@ -1616,7 +1617,54 @@ static void last_root(void) {
     release(w);
 }
 
+// The last 32 boxes reuse the first batch's support slots. Compare every
+// tick across worker-count changes, a checkpoint, oil and collisions.
+static void parallel_drop(void) {
+    enum { COLUMNS = 68, ROWS_OF_BOXES = 8 };
+    World *serial = empty(), *parallel = empty();
+    Workers *two = workers_open(2), *four = workers_open(4);
+    assert(two && four);
+    for (int j = 0; j < 2; ++j) {
+        World *w = j ? parallel : serial;
+        w->hash_state = false;
+        for (int x = 0; x < 10 * (COLUMNS + 2); ++x) {
+            sim_write(w, x, 108, ROCK);
+            sim_write(w, x, 107, OIL);
+        }
+        for (int i = 0; i < COLUMNS * ROWS_OF_BOXES; ++i)
+            assert(
+                rigid_add(w, 10 + 10 * (i % COLUMNS), 20 + 10 * (i / COLUMNS), 8, 8, 6, i % 3 - 1));
+        w->hash_state = true;
+        sim_commit(w, true);
+    }
+    for (int i = 0; i < 48; ++i) {
+        if (i == 12) {
+            // Restore the busy solver into a fresh shell and resume in parallel.
+            size_t size;
+            uint8_t *image = checkpoint_encode(parallel, SIZE_MAX, &size);
+            assert(image);
+            World *restored =
+                checkpoint_decode(image, size, parallel->seeds.game, i, true, parallel->textures);
+            free(image);
+            assert(restored && !restored->workers && restored->digest == serial->digest);
+            release(parallel);
+            parallel = restored;
+            demo_damage(parallel);
+        }
+        parallel->workers = i % 3 == 0 ? two : four;
+        Frame frame = {.tick = serial->tick + 1};
+        assert(sim_step(serial, &frame, false) && sim_step(parallel, &frame, false));
+        assert(serial->digest == parallel->digest);
+    }
+    sim_close(parallel);
+    free(parallel);
+    release(serial);
+    workers_close(four);
+    workers_close(two);
+}
+
 int main(void) {
+    parallel_drop();
     nearby_grab();
     prop_scales();
     firs();

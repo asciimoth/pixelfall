@@ -10,7 +10,7 @@ WARNINGS := -std=c17 -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -Isrc
 RIGID_FLAGS = -pthread -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
-CORE := src/binary.c src/replica.c src/messages.c src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_loader.c src/terrain.c src/sim.c src/player.c src/session.c src/checkpoint.c
+CORE := src/workers.c src/binary.c src/replica.c src/messages.c src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_loader.c src/terrain.c src/sim.c src/player.c src/session.c src/checkpoint.c
 GAME := src/game_material.c src/game_canvas.c src/game_canvas_fx.c src/console.c src/game_font.c src/game_text.c src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_chunk.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
 GAME_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(GAME))
 APP := src/view_image.c $(GAME) src/minimap.c src/main.c src/view_console.c src/view_debug.c src/view.c src/view_text.c src/motion.c src/net_enet.c
@@ -69,6 +69,7 @@ build/relay: tests/net/relay.c tests/net/link.c tests/net/link.h Makefile | buil
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(filter %.c,$^) $(LDFLAGS) $(LDLIBS) -o $@
 
 build/assets: experiments/assets.c
+build/pixelfall build/assets build/recovery build/scenes: src/encode.c
 build/recovery: tests/net/recovery.c
 
 build/assets build/recovery: src/net_enet.c $(CORE) $(HEADERS) Makefile | build/

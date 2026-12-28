@@ -64,15 +64,27 @@ recording. To reproduce player actions and map delivery timing too,
 reproduce a single feature in a different world.
 
 Automatic sharing applies when the game directory is the only argument or you
-also pass options from `--debug`, `--log-level`, `--seed` and `--slow-chunks`.
-Use `make run ARGS="--solo"` for an independent room. Press **F8** to open the
-[Lua console](#lua-console). You can combine `--solo` with options such as
-`--record` and `--demo`. Run `build/pixelfall --help` for all options.
+also pass options from `--debug`, `--log-level`, `--seed`, `--workers` and
+`--slow-chunks`. Use `make run ARGS="--solo"` for an independent room. Press
+**F8** to open the [Lua console](#lua-console). You can combine `--solo` with
+options such as `--record` and `--demo`. Run `build/pixelfall --help` for all
+options.
 
 Pass Pixelfall options through `ARGS`. For example,
 `make run ARGS="--host 24680"` starts a host and
 `make run ARGS="--headless --demo --ticks 120"` runs a short simulation without
 a window.
+
+Hosts, solo games and replays use up to five threads by default, including the
+main thread. The default respects the process CPU affinity mask and falls back
+to one thread if worker startup fails. Use `--workers N` to request 1–8 threads
+explicitly. For example, `make run ARGS="--host 24680 --workers 4"` uses four.
+Use `--workers 1` for serial execution. You can record and replay with different
+counts. Joining clients leave simulation to the host.
+
+The [host worker pool](docs/pixelfall-architecture.md#host-worker-pool) shares
+work across busy physics scenes, separate player grids and outgoing views. Light
+scenes can still spend most of their time on one core.
 
 Pixelfall writes logs to stdout. Each line starts with a UTC timestamp and a
 severity, for example `2026-12-20T10:30:00.123Z INFO Listening on UDP 24680`.
@@ -997,7 +1009,14 @@ into water and oil and reports how many ticks exceed the 60 Hz budget.
 
 Run `make bench-scenes` for all eleven scripted scenes or use an individual
 target. Each uses seed 57017 and measures the normal host tick headlessly, as
-fast as the machine can advance.
+fast as the machine can advance. To compare thread counts for the same scene,
+run the following commands. Omit the scene directory to time all eleven.
+
+```sh
+make build/scenes
+build/scenes --workers 1 experiments/falling_props
+build/scenes --workers 5 experiments/falling_props
+```
 
 - `make bench-falling-props` runs 480 ticks. A stationary player makes radius-32
   cuts through a cave with vines, mushrooms, sand-bottomed ponds, and a coal

@@ -30,6 +30,11 @@ typedef struct {
     bool idle;
 } TextureWindow;
 
+typedef struct {
+    uint8_t *raw, *compressed;
+    size_t raw_capacity;
+} WindowBuffer;
+
 // One transport per process. Close after successful open. A NULL address listens.
 // In local mode, try to listen on loopback and join there if the port is busy.
 // On success server is non-NULL only for a client.
@@ -61,8 +66,8 @@ typedef struct {
     TextureWindow delivery[PLAYERS];
     uint32_t *wire_bytes; // Host only, keyed by stable ID.
     Snapshot *crop;
-    uint8_t *raw, *compressed;
-    size_t raw_capacity; // Reused across views, grows with public state.
+    WindowBuffer scratch;            // Also used for assets and inbound packets.
+    WindowBuffer extra[PLAYERS - 2]; // Lazy scratch for concurrent encoders.
     unsigned outstanding[PLAYERS];
     unsigned request_views; // Client views remaining before the host has processed local requests.
     uint64_t limits[PLAYERS];
