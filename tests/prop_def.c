@@ -941,6 +941,29 @@ static void tiny_crack(void) {
     close_world(w);
 }
 
+static void overlapping_cracks(void) {
+    World *w = empty();
+    demo_damage(w);
+    PropDef chip = {.width = 1, .height = 1};
+    PropDef ice = {.width = 16, .height = 16, .material = material(w, "ice"), .background = true};
+    assert(rigid_spawn_prop(w, &chip, 96, 96, 1));
+    assert(rigid_spawn_prop(w, &ice, 100, 100, 2));
+
+    // Both masks are repaired in one pass. The foreground chip disappears
+    // before the ice checks the raster for blockers along its crack.
+    sim_begin_edits(w);
+    DamageEvent hit = {
+        .kind = DAMAGE_MANUAL, .slot = -1, .name = "tap", .amount = 1, .instance = 1};
+    assert(rigid_damage(w, hit, false));
+    hit.instance = 2;
+    hit.x = 92;
+    hit.y = 93;
+    assert(rigid_damage(w, hit, true) && rigid_prepare(w, &(Frame){0}));
+    assert(sim_unit(w, 96, 96).material == material(w, "snow"));
+    assert(w->transfers.removed == 1);
+    close_world(w);
+}
+
 static void floating_ice(void) {
     World *w = empty();
     assert(rigid_spawn(w, (Input){80, 96, SPAWN_ICE(6), 6, 1, 0}));
@@ -1068,6 +1091,7 @@ int main(void) {
     bottle_fills();
     crack_blast();
     tiny_crack();
+    overlapping_cracks();
     floating_ice();
     stone_drop(120, false);
     stone_drop(200, true);

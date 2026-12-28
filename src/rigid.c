@@ -1104,7 +1104,11 @@ uint8_t rigid_foreground_at(const World *w, int x, int y) {
 
 static int blocking_code(const Rigid *r, int pos) {
     int code = r->map[pos];
-    return code && collisionless(r->pieces[(code - 1) / PIXELS]) ? 0 : code;
+    if (!code)
+        return 0;
+    // During fracture repair, the raster can still name a removed piece.
+    const Piece *p = r->pieces[(code - 1) / PIXELS];
+    return p && !collisionless(p) ? code : 0;
 }
 
 uint8_t rigid_blocking_at(const World *w, int x, int y) {
