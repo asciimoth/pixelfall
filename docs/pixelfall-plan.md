@@ -28,7 +28,11 @@ wireless host with a wired host serving wireless peers.
    burn, a prolonged viewer stall and a short outage during a cut. Check that
    each numbered action takes effect once and the stalled viewer reaches a
    correct final view while other peers keep advancing. Report view holds, queue
-   age and recovery time.
+   age and recovery time. Repeat the
+   [replication benchmark](pixelfall-architecture.md#replication-benchmark)
+   scenes during physical play, including the local and remote grabs. Check the
+   rider against the deck through impact and ejection. Record corrections and
+   frame times during heavy debris motion.
 
 ### Proposed targets for normal play
 
@@ -44,8 +48,8 @@ Report p50, p95, p99 and maximum host tick time. Follow each transmitted view
 through to presentation and match inputs to confirmations by action ID. Measure
 prediction corrections, displayed-tick skew, view holds, queue age and traffic
 bursts in shared and separated play. Report bulk transfers, socket bytes and
-retransmissions separately from application downlink. Account for the normal 30
-Hz view cadence when identifying CPU overruns, late delivery and resync stalls.
+retransmissions separately from application downlink. Separate the 30 Hz quiet
+cadence from 60 Hz motion, backpressure and missed presentation deadlines.
 Use the same workload to evaluate fixes. Compare the
 [host worker pool](pixelfall-architecture.md#host-worker-pool) with
 `--workers 1` on the same host. Verify every recorded tick across worker

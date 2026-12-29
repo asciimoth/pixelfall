@@ -614,10 +614,13 @@ void regions_draw(const Session *s, Snapshot *v, int slot) {
         *in = r->frame.slots[i];
         int dx = (page->origin.x - camera.x) * TILE, dy = (page->origin.y - camera.y) * TILE;
         if (s->world.players[i].spawned) {
+            v->supports[i] = rigid_support(&s->world, i);
             v->players[i] = s->world.players[i];
             v->players[i].x += (BRIDGE_LEFT + STATION_W / 2) * SUBCELL;
-        } else
+        } else {
+            v->supports[i] = rigid_support(page->world, i);
             v->players[i] = page->world->players[i];
+        }
         v->players[i].x += dx * SUBCELL;
         v->players[i].y += dy * SUBCELL;
         if ((unsigned)(in->x + dx) >= STATION_W || (unsigned)(in->y + dy) >= STATION_H)

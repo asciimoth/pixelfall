@@ -129,6 +129,23 @@ static bool submit(void *context, Input input, uint32_t accepted) {
            input.controls == WALK_LEFT;
 }
 
+// Joining can run Lua without changing the character list. Only a draw
+// matching that callback needs to bypass the buffered confirmation.
+static void lobby_view(void) {
+    Game game = {0};
+    assert(game_load("demos/timers", GAME_CLIENT, &game));
+    StreamView *v = calloc(1, sizeof *v);
+    assert(v);
+    assert(game_play_observes_view(&game, 3));
+    assert(game_play_view(&game, v, 1, 3, &(GameUpdate){0}));
+    assert(!game_play_observes_view(&game, 3));
+    assert(game_play_observes_view(&game, 7));
+    assert(game_play_view(&game, v, 1, 7, &(GameUpdate){0}));
+    assert(!game_play_observes_view(&game, 3)); // No leave handler.
+    free(v);
+    game_close(&game);
+}
+
 static void client(void) {
     Game game = {0};
     assert(game_load("tests/play", GAME_CLIENT, &game));
@@ -915,6 +932,7 @@ int main(void) {
     pending();
     sleeping();
     split();
+    lobby_view();
     client();
     prefetch(false);
     prefetch(true);

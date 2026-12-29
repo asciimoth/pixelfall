@@ -135,6 +135,14 @@ static inline bool rigid_holding(GripPose grip) {
     return grip.id || grip.player;
 }
 
+typedef struct {
+    bool moving;
+    int vx; // Horizontal speed at the player's feet in subcells per tick.
+} SupportMotion;
+
+// Measure the dynamic support used by the walking motor, including rotation.
+SupportMotion rigid_support(const World *w, int slot);
+
 // Return the displayed grip for a slot, or an empty grip.
 GripPose rigid_grip(const World *w, int slot);
 // Destroy the slot's body and release grips held by or targeting it.
@@ -186,6 +194,16 @@ static inline uint8_t rigid_at_for(const World *w, int x, int y, uint8_t materia
 bool rigid_same_piece(const World *w, int a, int b);
 // During displacement, must this material avoid the previous footprint?
 bool rigid_blocks_wake(const World *w, int x, int y, uint8_t material);
+// A short-lived presentation sample. Rows are local to the mask bounds.
+// Linear speed is measured at the bounds center in subcells per tick.
+// Angular speed is in 1/256 radians per tick.
+enum { RIGID_MOTIONS = 128, MOTION_SIDE = 64 };
+typedef struct {
+    PropRect bounds;
+    int vx, vy, spin;
+    uint64_t rows[MOTION_SIDE];
+} PropMotion;
+
 // Retain hit testing for the displayed tick. Airborne drops are visible but
 // don't block placement. Only free props can be picked up. Each mask stores
 // one word per tile row in the same tile order as Grid.
@@ -195,6 +213,8 @@ typedef struct {
     // Composite wall and visible prop art. Zero on plain cells and burning background pixels.
     ArtGrid texel;
     SkinCache skins;
+    unsigned motion_count;
+    PropMotion motions[RIGID_MOTIONS];
 } RigidOverlay;
 static inline bool rigid_marked(const uint64_t bits[CELLS / 64], int x, int y) {
     int pos = sim_tile(x, y) * TILE * TILE + sim_index(x, y);

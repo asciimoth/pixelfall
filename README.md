@@ -786,14 +786,28 @@ Fir and Bomb show a gray box until their outlines arrive. You can still place,
 grab, cut and paint props. The next draw uses the downloaded image, including on
 a paused view.
 
-Movement, jumps and kicks respond locally for up to eight samples. During a
-short stall the preview holds there. After a second it falls back to the last
-confirmed pose. Pending brush strokes and cuts have a temporary tint. The host
-confirms edits, collisions, damage and moving props. A prediction can change
-when the next update arrives. The host normally sends 30 views per second and
-can skip views on a slow connection. A busy pool can use more bandwidth than a
-quiet area. Run `make bench-stream` to compare rates near and far from the
-[same breaking beam](docs/pixelfall-architecture.md#streaming-a-local-view).
+Movement, jumps and kicks respond locally for up to eight samples. On a moving
+prop the client previews walking relative to the deck. When updates lag, a local
+Box2D simulation can advance moving props, their grips and a rider up to eight
+ticks. Both previews hold at their limits and expire after a second. The next
+update can correct a predicted bounce or pull. Pending brush strokes and cuts
+have a temporary tint. The host decides collisions, damage and edits.
+
+The host sends up to 60 views per second during movement, grabs and flying
+debris. Quiet views update at 30 Hz. When a client's queue fills, the host paces
+ordinary updates to that client at 30 Hz while views remain in flight. When two
+consecutive ticks arrive together, the client can show them on successive draws.
+A slow connection or a long host stall can still cause skipped views. Busy areas
+use more bandwidth.
+
+Run `make bench-stream` to compare rates near and far from the
+[same breaking beam](docs/pixelfall-architecture.md#streaming-a-local-view). Run
+`make bench-replication` to compare a direct loopback connection with a delayed,
+jittery, lossy link. The
+[replication benchmark](docs/pixelfall-architecture.md#replication-benchmark)
+measures two players pulling apart a stack in separate trials, a ceiling
+shattering over a flying player, a trolley crash and a stack collapsing under
+falling debris.
 
 ## Break a burning beam
 

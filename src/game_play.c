@@ -1013,6 +1013,17 @@ bool game_play_pending(const Game *game) {
                                                    : game->play->state.outgoing[0].count));
 }
 
+bool game_play_observes_view(const Game *game, unsigned members) {
+    const GamePlay *a = game->play;
+    if (console_pending(game))
+        return true;
+    if (!a)
+        return false;
+    unsigned changed = members ^ a->state.members;
+    return (a->mask & (1u << VIEW)) || ((changed & members) && (a->mask & (1u << JOIN))) ||
+           ((changed & a->state.members) && (a->mask & (1u << LEAVE)));
+}
+
 bool game_play_view(Game *game, const StreamView *view, int slot, unsigned members,
                     GameUpdate *update) {
     update->reply.size = update->reply.count = 0;

@@ -48,6 +48,8 @@ static void stream(void) {
     Snapshot *v = calloc(1, sizeof *v);
     assert(link && v);
     StreamView *client = &link->client;
+    StreamHistory *history = client->history = calloc(1, sizeof *history);
+    assert(history);
     SkinCache *cache = &v->overlay.skins;
     uint8_t pixels[64];
     memset(pixels, 'J', sizeof pixels);
@@ -107,11 +109,16 @@ static void stream(void) {
     record[5] = 63;
     frame_put(data + n - 5, 7 + 63, 4);
     assert(!stream_read(client, 0, (StreamLimits){0}, data, n - 1));
+    assert(history->previous.state.frame.tick == 1);
     assert(client->versions[slot] == 1 && skin_resolve(&client->skins, NULL, live[4]) == 'J');
     record[5] = 64;
     record[7 + 63] = 'J';
     frame_put(data + n - 4, 7 + 64, 4);
     decode(link, v, n);
+    const StreamView *prev = stream_display(client, 1);
+    assert(prev->state.frame.tick == 2 && prev->state.live.right > EDGE);
+    assert(skin_resolve(&prev->skins, NULL, live[4]) == 'J');
+    assert(stream_texel(&prev->tiles[stream_index(EDGE, ROW)], 0) == edge[0]);
     const StreamTile *tile = &client->tiles[stream_index(EDGE, ROW)];
     assert(client->state.live.right == EDGE && client->state.cached.right == EDGE + 1);
     assert(stream_texel(tile, 0) == 'J' && stream_texel(tile, 1) == BARE_INK);
@@ -125,6 +132,10 @@ static void stream(void) {
     live[3] = live[4] = 0;
     decode(link, v, encode(link, v));
     assert(!client->skins.count && client->versions[slot] == 3);
+    assert(history->previous.versions[slot] == 2);
+    assert(stream_texel(&history->previous.tiles[stream_index(EDGE, ROW)], 0) == 'J');
+    free(history);
+    client->history = NULL;
     v->players[0].x += SUBCELL;
     decode(link, v, encode(link, v));
     assert(client->versions[slot] == 4 && stream_texel(tile, 0) == edge[0]);

@@ -143,8 +143,8 @@ static bool moving_image(bool shared) {
         size_t n = stream_write(sender, v, 0, 0, 0, raw, STREAM_BYTES);
         if (!n || !stream_read(client, 0, (StreamLimits){0}, raw, n))
             goto done;
-        size_t size = ZSTD_compress(compressed, ZSTD_compressBound(STREAM_BYTES), raw, n,
-                                    stream_compression(n));
+        size_t size =
+            ZSTD_compress(compressed, ZSTD_compressBound(STREAM_BYTES), raw, n, STREAM_COMPRESSION);
         if (ZSTD_isError(size))
             goto done;
         bytes += size;

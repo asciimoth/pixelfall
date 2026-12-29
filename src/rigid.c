@@ -1417,12 +1417,66 @@ static const uint16_t *source_offsets(const World *w, const Piece *p) {
 
 static const uint8_t glow[] = {0, 'r', 'R', FLASH_RED, FLASH_ORANGE, 'a', FLASH_GOLD, 'Y'};
 
+// Group the final visible pixels by body. Large, sleeping and background
+// pieces stay entirely on the confirmed timeline. Never expose body handles.
+static void capture_motion(const World *w, RigidOverlay *overlay) {
+    const Rigid *r = w->rigid;
+    for (int i = 0; i < r->foreground && overlay->motion_count < RIGID_MOTIONS;) {
+        int first = i;
+        int index = (r->map[r->touched[i]] - 1) / PIXELS;
+        const Piece *p = r->pieces[index];
+        int left = ROOM_W, top = ROOM_H, right = 0, bottom = 0;
+        do {
+            int pos = r->touched[i++], x = pos % ROOM_W, y = pos / ROOM_W;
+            if (x < left)
+                left = x;
+            if (x > right)
+                right = x;
+            if (y < top)
+                top = y;
+            if (y > bottom)
+                bottom = y;
+        } while (i < r->foreground && (r->map[r->touched[i]] - 1) / PIXELS == index);
+        int width = right - left + 1, height = bottom - top + 1;
+        if (p->background || width > MOTION_SIDE || height > MOTION_SIDE ||
+            !b2Body_IsEnabled(p->body) || !b2Body_IsAwake(p->body) ||
+            b2Body_GetType(p->body) != b2_dynamicBody)
+            continue;
+        b2Pos center = {(left + 0.5f * width) / SCALE, (top + 0.5f * height) / SCALE};
+        b2Vec2 v = b2Body_GetWorldPointVelocity(p->body, center);
+        int vx = (int)roundf(v.x * SCALE * SUBCELL / HZ),
+            vy = (int)roundf(v.y * SCALE * SUBCELL / HZ);
+        int spin = (int)roundf(b2Body_GetAngularVelocity(p->body) * 256 / HZ);
+        if ((!spin && abs(vx) + abs(vy) < 3) || abs(vx) > PLAYER_MAX_SPEED ||
+            abs(vy) > PLAYER_MAX_SPEED || abs(spin) > 127)
+            continue;
+        PropMotion *m = &overlay->motions[overlay->motion_count];
+        *m = (PropMotion){.bounds = {left, top, width, height}, .vx = vx, .vy = vy, .spin = spin};
+        // A composite cannot reveal an occluded wall. Only project over
+        // empty backdrops where clearing the old footprint is unambiguous.
+        bool clear = true;
+        for (int j = first; j < i; ++j) {
+            int pos = r->touched[j], x = pos % ROOM_W, y = pos / ROOM_W;
+            int t = sim_tile(x, y), k = sim_index(x, y);
+            if (w->wall.slot[t] && art_read(&w->wall, t)[k]) {
+                clear = false;
+                break;
+            }
+            work_add(&m->rows[y - top], x - left);
+        }
+        if (clear)
+            ++overlay->motion_count;
+    }
+}
+
 static TileSet composite(const World *w, Grid cells, RigidOverlay *overlay) {
     const Rigid *r = w->rigid;
     TileSet covered = w->prop_tiles;
     skin_reset(&overlay->skins);
+    overlay->motion_count = 0;
     if (!r)
         return covered;
+    capture_motion(w, overlay);
     for (int i = 0; i < r->state.drops.count; ++i) {
         const Drop *d = &r->state.drops.items[i];
         uint8_t *c = &cells[sim_tile(d->x, d->y)][sim_index(d->x, d->y)];
@@ -4285,6 +4339,27 @@ static b2JointId ride(Rigid *r, int slot, b2BodyId support, float speed) {
     return b2CreateMoverJoint(r->solver, &def);
 }
 
+static b2Vec2 support_velocity(b2BodyId body, b2BodyId support) {
+    if (B2_IS_NULL(support) || b2Body_GetType(support) != b2_dynamicBody)
+        return b2Vec2_zero;
+    b2Pos feet = b2Body_GetPosition(body);
+    feet.y += 0.5f * PLAYER_H / SCALE;
+    return b2Body_GetWorldPointVelocity(support, feet);
+}
+
+SupportMotion rigid_support(const World *w, int slot) {
+    const Player *p = &w->players[slot];
+    if (!w->rigid || !p->spawned || !p->grounded || p->flying)
+        return (SupportMotion){0};
+    b2BodyId body = w->rigid->state.players[slot];
+    if (B2_IS_NULL(body))
+        return (SupportMotion){0};
+    b2Vec2 v = support_velocity(body, footing(w, body, p->vy, false, NULL));
+    // A rotating edge can move faster than the solver's center speed limit.
+    int vx = (int)roundf(b2ClampFloat(v.x / speed_unit, -PLAYER_MAX_SPEED, PLAYER_MAX_SPEED));
+    return (SupportMotion){vx || roundf(v.y / speed_unit) != 0, vx};
+}
+
 static void drive(World *w, const Frame *frame, b2Vec2 forces[PLAYERS], b2JointId rides[PLAYERS]) {
     for (int i = 0; i < PLAYERS; ++i) {
         b2BodyId body = w->rigid->state.players[i];
@@ -4296,12 +4371,7 @@ static void drive(World *w, const Frame *frame, b2Vec2 forces[PLAYERS], b2JointI
         b2BodyId support = p->grounded ? footing(w, body, p->vy, false, &floor) : b2_nullBodyId;
         p->grounded = B2_IS_NON_NULL(support);
         p->slippery_support = floor.slippery;
-        float speed = 0;
-        if (p->grounded && b2Body_GetType(support) == b2_dynamicBody) {
-            b2Pos feet = b2Body_GetPosition(body);
-            feet.y += 0.5f * PLAYER_H / SCALE;
-            speed = b2Body_GetWorldPointVelocity(support, feet).x;
-        }
+        float speed = support_velocity(body, support).x;
         Input in = frame->slots[i];
         PlayerMotion m = player_control(w, i, in, (int)roundf(speed / speed_unit));
         w->rigid->sliding[i] = m.slippery;

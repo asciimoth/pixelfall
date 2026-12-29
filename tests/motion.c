@@ -34,7 +34,7 @@ static void resize(void) {
         Viewport size = session_viewport(w);
         assert(abs(size.width * size.height - VIEW_AREA) <= size.width / 2);
         assert(size.height <= VIEW_MAX_H);
-        Camera c = motion_update(&m, (Origin){0}, 0, 10, &frame, players, players, size);
+        Camera c = motion_update(&m, (Origin){0}, 0, &frame, players, players, size);
         assert(c.left + size.width / 2 == 900 + PLAYER_W / 2);
         assert(c.top + size.height / 2 == 510 + PLAYER_H / 2);
         assert(m.poses[0].x + c.left == 900 && m.poses[0].y + c.top == 510);
@@ -49,6 +49,7 @@ static void travel(void) {
     Player players[PLAYERS] = {{.spawned = true, .flying = true}};
     int last = CENTER_X;
     for (int t = 0; t < 240; ++t) {
+        frame.tick = t;
         if (t == 80) {
             origin.x += TILE;
             origin.y -= TILE;
@@ -56,7 +57,7 @@ static void travel(void) {
         players[0].x = (400 - origin.x) * SUBCELL + t * PLAYER_SPEED;
         players[0].y = (500 - origin.y) * SUBCELL - t * PLAYER_SPEED;
         Camera camera =
-            motion_update(&regular, origin, 0, t, &frame, players, NULL, session_viewport(VIEW_W));
+            motion_update(&regular, origin, 0, &frame, players, NULL, session_viewport(VIEW_W));
         AvatarPose pose = regular.poses[0];
         assert(pose.x >= last);
         last = pose.x;
@@ -65,11 +66,11 @@ static void travel(void) {
             assert(fabs(camera.left + origin.x + pose.x - (400 + 1.5 * t)) <= 1);
         }
         if (t % 3 != 1) {
-            Camera other = motion_update(&sparse, origin, 0, t, &frame, players, NULL,
-                                         session_viewport(VIEW_W));
+            Camera other =
+                motion_update(&sparse, origin, 0, &frame, players, NULL, session_viewport(VIEW_W));
             assert(other.left == camera.left && other.top == camera.top);
             double x = sparse.x.eased;
-            motion_update(&sparse, origin, 0, t, &frame, players, NULL, session_viewport(VIEW_W));
+            motion_update(&sparse, origin, 0, &frame, players, NULL, session_viewport(VIEW_W));
             assert(sparse.x.eased == x);
             assert(fabs(regular.x.eased - x) < 1e-9);
         }
@@ -83,36 +84,41 @@ static void footing(void) {
     Player *p = players;
     // A rider moves with the deck, oscillating around a half-cell vertically.
     for (int t = 0; t < 30; ++t) {
+        frame.tick = t;
         p->x += p->vx;
         p->y = 50 * SUBCELL + SUBCELL / 2 + (t % 2 ? 1 : -1);
         Camera c =
-            motion_update(&m, (Origin){0}, 0, t, &frame, players, NULL, session_viewport(VIEW_W));
+            motion_update(&m, (Origin){0}, 0, &frame, players, NULL, session_viewport(VIEW_W));
         assert(c.top == 50 - CENTER_Y && m.poses[0].y == CENTER_Y);
         assert(!m.poses[0].walking && m.poses[0].grounded);
     }
     // Alternate grounded and airborne samples as the feet climb a staircase.
     frame.slots[0].controls = WALK_RIGHT;
     for (int t = 30; t < 90; ++t) {
+        frame.tick = t;
         p->grounded = t % 8 == 0;
         p->vx = SUBCELL + (t % 2 ? 5 : -5);
         p->vy = -SUBCELL;
         p->x += p->vx;
         p->y += p->vy;
-        motion_update(&m, (Origin){0}, 0, t, &frame, players, NULL, session_viewport(VIEW_W));
+        motion_update(&m, (Origin){0}, 0, &frame, players, NULL, session_viewport(VIEW_W));
         assert(m.poses[0].walking);
         if (t > 55)
             assert(m.poses[0].x == CENTER_X + 4 && m.poses[0].y == CENTER_Y - 4);
     }
     // Continued loss of contact ends the stride even at low speed.
     p->grounded = false;
-    motion_update(&m, (Origin){0}, 0, 96, &frame, players, NULL, session_viewport(VIEW_W));
+    frame.tick = 96;
+    motion_update(&m, (Origin){0}, 0, &frame, players, NULL, session_viewport(VIEW_W));
     assert(!m.poses[0].grounded && !m.poses[0].walking);
     p->grounded = true;
-    motion_update(&m, (Origin){0}, 0, 97, &frame, players, NULL, session_viewport(VIEW_W));
+    frame.tick = 97;
+    motion_update(&m, (Origin){0}, 0, &frame, players, NULL, session_viewport(VIEW_W));
     assert(m.poses[0].walking);
     p->grounded = false;
     p->vy = -PLAYER_JUMP;
-    motion_update(&m, (Origin){0}, 0, 98, &frame, players, NULL, session_viewport(VIEW_W));
+    frame.tick = 98;
+    motion_update(&m, (Origin){0}, 0, &frame, players, NULL, session_viewport(VIEW_W));
     assert(!m.poses[0].grounded && !m.poses[0].walking);
 }
 
@@ -120,28 +126,31 @@ static void corrections(void) {
     Motion m = {0};
     Player players[PLAYERS] = {{.spawned = true}};
     Frame frame = {0};
-    motion_update(&m, (Origin){0}, 0, 0, &frame, players, NULL, session_viewport(VIEW_W));
+    motion_update(&m, (Origin){0}, 0, &frame, players, NULL, session_viewport(VIEW_W));
     players[0].x = VIEW_W * 2 * SUBCELL;
-    motion_update(&m, (Origin){0}, 0, 1, &frame, players, NULL, session_viewport(VIEW_W));
+    frame.tick = 1;
+    motion_update(&m, (Origin){0}, 0, &frame, players, NULL, session_viewport(VIEW_W));
     assert(m.poses[0].x == CENTER_X);
     Player confirmed = players[0];
     players[0].x += 80 * SUBCELL;
-    Camera c = motion_update(&m, (Origin){0}, 0, 61, &frame, players, &confirmed,
-                             session_viewport(VIEW_W));
+    frame.tick = 61;
+    Camera c =
+        motion_update(&m, (Origin){0}, 0, &frame, players, &confirmed, session_viewport(VIEW_W));
     assert(c.left == session_follow(&confirmed).left + 40);
-    c = motion_update(&m, (Origin){0}, -1, 62, &frame, players, NULL, session_viewport(VIEW_W));
+    frame.tick = 62;
+    c = motion_update(&m, (Origin){0}, -1, &frame, players, NULL, session_viewport(VIEW_W));
     assert(!c.left && !c.top);
     Origin origin = {-512, -128};
     players[0].grounded = true;
     m.free_crop = session_free_camera(origin, (Origin){-70, 90});
-    c = motion_update(&m, origin, MOTION_FREE, 62, &frame, players, NULL, session_viewport(VIEW_W));
+    c = motion_update(&m, origin, MOTION_FREE, &frame, players, NULL, session_viewport(VIEW_W));
     assert(c.left + VIEW_W / 2 == 442 && c.top + VIEW_H / 2 == 218);
     players[0].grounded = false;
     ++m.free_crop.left;
-    c = motion_update(&m, origin, MOTION_FREE, 62, &frame, players, NULL, session_viewport(VIEW_W));
+    c = motion_update(&m, origin, MOTION_FREE, &frame, players, NULL, session_viewport(VIEW_W));
     assert(c.left + VIEW_W / 2 == 443 && m.poses[0].grounded);
     m.free_crop = session_free_camera(origin, (Origin){INT32_MIN, INT32_MAX});
-    c = motion_update(&m, origin, MOTION_FREE, 62, &frame, players, NULL, session_viewport(VIEW_W));
+    c = motion_update(&m, origin, MOTION_FREE, &frame, players, NULL, session_viewport(VIEW_W));
     assert(c.left == -VIEW_W / 2 && c.top == ROOM_H - 1 - VIEW_H / 2);
 }
 

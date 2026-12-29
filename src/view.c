@@ -1,4 +1,5 @@
 #include "view.h"
+#include "forecast.h"
 #include "view_text.h"
 #include "view_image.h"
 #include "view_console.h"
@@ -78,6 +79,7 @@ struct View {
     Origin origin; // Signed world coordinates of local cell (0, 0).
     Camera camera; // Origin of the last presented frame.
     Motion motion;
+    Forecast *forecast;
     ArrowEmber embers[ARROW_EMBERS];
     size_t ember_count, ember_next;
     uint64_t ember_tick;
@@ -407,6 +409,13 @@ View *view_open(Game *game) {
     View *v = calloc(1, sizeof *v);
     if (!v)
         return NULL;
+    if (game->role == GAME_CLIENT && game->render_world) {
+        v->forecast = calloc(1, sizeof *v->forecast);
+        if (!v->forecast) {
+            free(v);
+            return NULL;
+        }
+    }
     v->game = game;
     v->textures = game->textures;
     v->mat = material_catalog(v->textures);
@@ -479,6 +488,7 @@ void view_close(View *v) {
     v->game->set_title = NULL;
     v->game->set_text_input = NULL;
     v->game->window = NULL;
+    free(v->forecast);
     free(v->clips);
     if (v->panel) {
         view_console_close(v->panel);
@@ -791,6 +801,7 @@ typedef struct {
     const Snapshot *full;
     const StreamView *local;
     const StreamPreview *preview;
+    const Forecast *forecast;
     Frame frame;
     const Player *players;
     const KickPose *kicks;
@@ -803,10 +814,11 @@ typedef struct {
     bool pickable : 1, airborne : 1, foreground : 1, background : 1;
 } Pixel;
 
-static inline const StreamTile *live_tile(const StreamView *view, int x, int y) {
+static inline const StreamTile *live_tile(const Picture *s, int x, int y) {
+    const StreamView *view = s->local;
     if (!stream_contains(view->state.live, x / TILE, y / TILE))
         return NULL;
-    return &view->tiles[stream_index(x / TILE, y / TILE)];
+    return forecast_tile(s->forecast, view, stream_index(x / TILE, y / TILE));
 }
 
 // Resolve the tile and its masks once per visible row. Uniform stream
@@ -821,7 +833,7 @@ typedef struct {
 static inline PixelRow pixel_row(const Picture *s, int x, int y) {
     int row = y % TILE, start = row * TILE;
     if (s->local) {
-        const StreamTile *t = live_tile(s->local, x, y);
+        const StreamTile *t = live_tile(s, x, y);
         if (!t)
             return (PixelRow){0};
         return (PixelRow){t->cells + start,
@@ -863,7 +875,7 @@ static inline Pixel sample(const Picture *s, int x, int y) {
 // Neighbor shading only needs the material. Skip the art and four hit masks.
 static uint8_t pixel(const Picture *s, int x, int y) {
     if (s->local) {
-        const StreamTile *t = live_tile(s->local, x, y);
+        const StreamTile *t = live_tile(s, x, y);
         return t ? t->cells[sim_index(x, y)] : BARRIER;
     }
     return s->full->cells[sim_tile(x, y)][sim_index(x, y)];
@@ -1428,9 +1440,17 @@ static void follow(View *v, const Stats *stats, const Picture *s) {
         focus = stats->camera.mode - 1;
     const Player *confirmed =
         local && (unsigned)focus < PLAYERS ? &local->state.players[focus] : NULL;
-    uint64_t tick = s->frame.tick + (s->preview && focus == stats->slot ? s->preview->count : 0);
-    v->camera =
-        motion_update(&v->motion, origin, focus, tick, &s->frame, s->players, confirmed, v->size);
+    // A burst of acknowledgments can shorten the preview by several samples.
+    // Keep the camera clock on the displayed world when the local pose corrects.
+    Frame frame = s->frame;
+    if (s->forecast && focus == stats->slot) {
+        if (local->state.carried)
+            frame.tick += s->forecast->lead;
+        // Landing can end the ride before the last predicted tick.
+        if (v->motion.ready && v->motion.focus == focus && frame.tick < v->motion.tick)
+            frame.tick = v->motion.tick;
+    }
+    v->camera = motion_update(&v->motion, origin, focus, &frame, s->players, confirmed, v->size);
 }
 
 // Lua receives copied frame data. Closures keep only the stable Game pointer,
@@ -1818,7 +1838,7 @@ static int fx_pickable(lua_State *L) {
             if (s->local) {
                 if (!stream_contains(s->local->state.live, col, row))
                     continue;
-                pickable = s->local->tiles[stream_index(col, row)].pickable;
+                pickable = forecast_tile(s->forecast, s->local, stream_index(col, row))->pickable;
             } else {
                 pickable = s->full->overlay.pickable + (row * COLS + col) * TILE;
             }
@@ -1913,7 +1933,7 @@ static void push_metrics(lua_State *L, const ViewDraw *d) {
         int live = tile_count(s->local->state.live);
         game_local_number(L, "live", live);
         game_local_number(L, "cached", tile_count(s->local->state.cached) - live);
-        game_local_number(L, "unconfirmed", s->preview->unconfirmed);
+        game_local_number(L, "unconfirmed", stats->unconfirmed);
     } else {
         game_local_number(L, "active", sim_count(&s->full->active_tiles));
         game_local_number(L, "active_cells", s->full->active_cells);
@@ -2161,6 +2181,11 @@ bool view_stream(View *v, const StreamView *stream, const Prediction *pending, c
     Player players_here[PLAYERS];
     SDL_memcpy(players_here, s->players, sizeof players_here);
     preview = stream_predict(v->mat, stream, stats->slot, pending);
+    if (v->forecast) {
+        forecast_update(v->forecast, stream, v->mat, stats->slot, &preview);
+        picture.forecast = v->forecast;
+        picture.grips = v->forecast->grips;
+    }
     players_here[stats->slot] = preview.player;
     picture.players = players_here;
     // The host expires held input after a short gap. The local avatar and

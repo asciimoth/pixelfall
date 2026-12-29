@@ -2,6 +2,7 @@
 #include "checkpoint.h"
 #include "frontier.h"
 #include "log.h"
+#include "player.h"
 #include "regions.h"
 #include "rigid.h"
 
@@ -33,6 +34,15 @@ void session_capture(const World *w, Snapshot *v, const Snapshot *previous, Tile
     memcpy(v->frame.slots, w->previous, sizeof w->previous);
     for (int i = 0; i < PLAYERS; ++i) {
         v->grips[i] = rigid_grip(w, i);
+        // Track the ride every host tick. The jump that ends it can be
+        // hidden by cursor filtering or skipped when a peer falls behind.
+        // A frontier grid may reuse its previous snapshot in place.
+        bool riding = previous && (previous->supports[i].moving || previous->coasting[i]);
+        const Player *p = &w->players[i];
+        v->supports[i] = rigid_support(w, i);
+        v->coasting[i] = riding && !v->supports[i].moving && p->spawned && !p->flying &&
+                         !p->swimming && w->previous[i].op != JUMP &&
+                         (!p->grounded || abs(p->vx) > PLAYER_SPEED);
         KickPose pose = previous ? previous->kicks[i] : (KickPose){0};
         v->kicks[i] = w->players[i].spawned
                           ? session_kick(pose, v->frame.slots[i], w->players[i].facing_left)

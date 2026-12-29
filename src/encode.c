@@ -14,7 +14,7 @@ static void encode(void *context) {
         return;
     size += v->prefix;
     size_t n = ZSTD_compress(v->packet + v->header, v->capacity - v->header, v->raw, size,
-                             stream_compression(size));
+                             STREAM_COMPRESSION);
     if (!ZSTD_isError(n))
         v->bytes = n + v->header;
 }

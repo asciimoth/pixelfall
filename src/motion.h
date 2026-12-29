@@ -33,8 +33,8 @@ Viewport motion_viewport(int width, int height, int margin);
 // Project the displayed players and return the integer camera relative to origin.
 // Focus is a player slot, MOTION_FREE for a direct crop, -1 for a fixed station
 // or PLAYERS for the empty room.
-// Tick includes any local prediction. A confirmed stream player bounds camera lag.
-Camera motion_update(Motion *motion, Origin origin, int focus, uint64_t tick, const Frame *frame,
+// Use the displayed frame tick for easing. A confirmed stream player bounds camera lag.
+Camera motion_update(Motion *motion, Origin origin, int focus, const Frame *frame,
                      const Player players[PLAYERS], const Player *confirmed, Viewport size);
 
 #endif

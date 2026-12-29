@@ -62,8 +62,9 @@ static void project(AvatarPose *pose, const Player *player, uint8_t controls, do
         pose->grounded && !player->flying && player->vx && (controls & (WALK_LEFT | WALK_RIGHT));
 }
 
-Camera motion_update(Motion *m, Origin origin, int focus, uint64_t tick, const Frame *frame,
+Camera motion_update(Motion *m, Origin origin, int focus, const Frame *frame,
                      const Player players[PLAYERS], const Player *confirmed, Viewport size) {
+    uint64_t tick = frame->tick;
     const Player *p = focus >= 0 && focus < PLAYERS ? &players[focus] : NULL;
     Camera target = focus == MOTION_FREE ? m->free_crop
                     : focus < 0          ? (Camera){0}

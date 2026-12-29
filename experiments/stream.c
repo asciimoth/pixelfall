@@ -5,11 +5,13 @@
 #include <stdlib.h>
 #include <zstd.h>
 
-enum { TICKS = 360, RATES = 3, CLIENTS = 2 };
+static const int intervals[] = {0, 1, 2, 4}; // Zero selects the live cadence with prompt ACKs.
+enum { TICKS = 360, RATES = sizeof intervals / sizeof *intervals, CLIENTS = 2 };
 
 typedef struct {
     StreamSender base;
     size_t join, live, peak;
+    unsigned views;
 } Link;
 
 static bool update(Link *link, const Session *host, int slot, int interval, uint8_t *raw,
@@ -17,6 +19,8 @@ static bool update(Link *link, const Session *host, int slot, int interval, uint
     uint64_t tick = host->verified;
     uint32_t accepted = host->controls[slot].accepted;
     const StreamState *prior = &link->base.view.state;
+    if (!interval)
+        interval = link->base.motion ? 1 : 2;
     if (tick && tick < TICKS && tick - prior->frame.tick < (unsigned)interval &&
         prior->accepted == accepted)
         return true;
@@ -24,13 +28,14 @@ static bool update(Link *link, const Session *host, int slot, int interval, uint
                                raw, STREAM_BYTES);
     if (!used)
         return false;
-    size_t n = ZSTD_compress(packet, capacity, raw, used, stream_compression(used));
+    size_t n = ZSTD_compress(packet, capacity, raw, used, STREAM_COMPRESSION);
     if (ZSTD_isError(n))
         return false;
     ++n; // Include the message type.
     if (!tick)
         link->join = n;
     else {
+        ++link->views;
         link->live += n;
         if (n > link->peak)
             link->peak = n;
@@ -63,16 +68,22 @@ int main(void) {
                 goto done;
         }
         for (int i = 0; i < RATES * CLIENTS; ++i)
-            if (!update(&links[i], host, 1 + i % CLIENTS, 1 << (i / CLIENTS), raw, packet,
+            if (!update(&links[i], host, 1 + i % CLIENTS, intervals[i / CLIENTS], raw, packet,
                         capacity))
                 goto done;
     }
     double rate = 8.0 * HZ / TICKS / 1000;
-    printf("Client cache %zu bytes, decode buffer %d bytes\n", sizeof(StreamView), STREAM_BYTES);
+    printf("Client cache %zu bytes, display history %zu bytes, decode buffer %d bytes\n",
+           sizeof(StreamView), sizeof(StreamHistory), STREAM_BYTES);
     for (int i = 0; i < RATES * CLIENTS; ++i) {
         Link *l = &links[i];
-        printf("%2d Hz %s: join %zu bytes, live %.1f kbit/s, peak %zu bytes\n", HZ >> (i / CLIENTS),
-               i % CLIENTS ? "dunes" : "beam ", l->join, l->live * rate, l->peak);
+        int interval = intervals[i / CLIENTS];
+        if (interval)
+            printf("%2d Hz ", HZ / interval);
+        else
+            printf(" Auto ");
+        printf("%s: join %zu bytes, %u views, live %.1f kbit/s, peak %zu bytes\n",
+               i % CLIENTS ? "dunes" : "beam ", l->join, l->views, l->live * rate, l->peak);
     }
     result = EXIT_SUCCESS;
 done:

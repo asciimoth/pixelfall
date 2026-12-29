@@ -14,6 +14,7 @@ typedef struct {
     uint64_t view_seed;
     uint64_t verified, digest, bytes_sec;
     unsigned rtt, step_us, frozen, footprint;
+    uint32_t unconfirmed; // Sent samples beyond the newest acknowledgment, even on a delayed draw.
     bool waiting, demo, hash_state;
     bool debug_render; // Fixed when selecting the snapshot, before any drawing callbacks.
 } Stats;

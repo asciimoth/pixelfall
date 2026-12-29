@@ -9,9 +9,13 @@ enum {
     HEADER = STREAM_HEADER,
     ACTORS = 32,
     SPAWNED = 33,
+    COASTING = 32, // Rider and motion flags share the spawned player mask.
+    MOTION_PRESENT = 64,
     CAMERA = 34,
-    REMOTE_VIEWER = 64, // Viewer pose is relative to a separate grid origin.
+    MOVING_SUPPORT = 32, // Optional motor speed for the receiving player.
+    REMOTE_VIEWER = 64,  // Viewer pose is relative to a separate grid origin.
     ORIGIN_BYTES = 8,
+    SUPPORT_BYTES = 2,
     ACTOR = PLAYER_BYTES + INPUT_BYTES + 1 + 1 + 2 + 2 + 2,
     PIXELS = TILE * TILE,
     ART_ROW = TILE * sizeof(Texel),
@@ -20,11 +24,13 @@ enum {
     ART_LOADING = 128,
     ART_UNIFORM = ART_PLAIN | ART_LOADING,
     ART_MIXED = 2,
+    MASK_FLAGS = 0x3c, // Pickable, airborne, foreground and background.
     MASK = TILE * 8
 };
 _Static_assert(TILE == 64 && sizeof(Texel) == 4, "one mask bit per row and four byte planes");
-_Static_assert(HEADER + PLAYERS * ACTOR + ORIGIN_BYTES <= 256, "stream header allowance");
-_Static_assert((1u << PLAYERS) <= REMOTE_VIEWER, "actor bits must fit below stream flags");
+_Static_assert(HEADER + PLAYERS * ACTOR + ORIGIN_BYTES + SUPPORT_BYTES <= 256,
+               "stream header allowance");
+_Static_assert((1u << PLAYERS) <= MOVING_SUPPORT, "actor bits must fit below stream flags");
 
 void stream_manifest(StreamManifest *manifest, const TextureCatalog *catalog) {
     *manifest = (StreamManifest){.presentation = texture_presentation(catalog)};
@@ -176,9 +182,14 @@ static bool nearby(TileRect rect, int x, int y) {
 // Avatar and cursor can be in different places. Never include a distant
 // player's position just because they made a visible edit.
 static size_t actors(const Snapshot *v, int slot, TileRect live, const int widths[PLAYERS],
-                     uint8_t *data) {
+                     uint8_t *data, bool *motion) {
     size_t used = HEADER;
     data[ACTORS] = 0;
+    if (v->supports[slot].moving) {
+        data[ACTORS] |= MOVING_SUPPORT;
+        frame_put(data + used, v->supports[slot].vx + PLAYER_MAX_SPEED, SUPPORT_BYTES);
+        used += SUPPORT_BYTES;
+    }
     const PlayerLocation *remote = &v->remote[slot];
     if (remote->player.spawned) {
         data[ACTORS] |= REMOTE_VIEWER;
@@ -198,6 +209,8 @@ static size_t actors(const Snapshot *v, int slot, TileRect live, const int width
             grip = (GripPose){0};
         if (!avatar && !cursor && !rigid_holding(grip))
             continue;
+        if ((avatar && (p->vx || p->vy)) || rigid_holding(grip))
+            *motion = true;
         if (!cursor)
             in = (Input){.radius = in.radius != 0,
                          .controls = (in.controls & MOVEMENT) | HIDE_CURSOR};
@@ -467,6 +480,96 @@ static size_t write_skins(StreamSender *base, const SkinCache *next, uint8_t *ou
     return used + 4;
 }
 
+// A tight bounding box usually identifies all the pixels. Include a local
+// mask only when other pieces occupy the same box, e.g. a collapsing stack.
+enum { MOTION_HEADER = 11, EXPLICIT_ROWS = 128 };
+
+static bool shared_box(const RigidOverlay *o, const PropMotion *m) {
+    PropRect b = m->bounds;
+    for (int y = 0; y < b.height; ++y)
+        for (int x = 0; x < b.width; ++x)
+            if (!(m->rows[y] >> x & 1) && rigid_marked(o->foreground, b.x + x, b.y + y))
+                return true;
+    return false;
+}
+
+// Keep the body at the local grab point ahead of debris, then prefer the
+// center of the viewport. Resolve ties in the solver's raster order.
+static size_t write_motions(const RigidOverlay *o, TileRect live, Camera camera, GripPose grip,
+                            uint8_t *data) {
+    size_t used = 1;
+    unsigned count = 0;
+    for (int pass = 0; pass < 3; ++pass)
+        for (unsigned i = 0; i < o->motion_count && count < STREAM_MOTIONS; ++i) {
+            const PropMotion *m = &o->motions[i];
+            PropRect b = m->bounds;
+            if (!nearby(live, b.x, b.y) || !nearby(live, b.x + b.width - 1, b.y + b.height - 1))
+                continue;
+            bool close = b.x + b.width > camera.left + VIEW_W / 2 - 128 &&
+                         b.x < camera.left + VIEW_W / 2 + 128 &&
+                         b.y + b.height > camera.top + VIEW_H / 2 - 128 &&
+                         b.y < camera.top + VIEW_H / 2 + 128;
+            int gx = grip.x - b.x, gy = grip.y - b.y;
+            bool held = grip.id && (unsigned)gx < (unsigned)b.width &&
+                        (unsigned)gy < (unsigned)b.height && (m->rows[gy] >> gx & 1);
+            if (pass != (held ? 0 : close ? 1 : 2))
+                continue;
+            int stride = shared_box(o, m) ? (b.width + 7) / 8 : 0;
+            size_t n = MOTION_HEADER + stride * b.height;
+            if (used + n > STREAM_MOTION_BYTES)
+                continue;
+            uint8_t *out = data + used;
+            frame_put(out, b.x, 2);
+            frame_put(out + 2, b.y, 2);
+            out[4] = b.width | (stride ? EXPLICIT_ROWS : 0);
+            out[5] = b.height;
+            frame_put(out + 6, m->vx + PLAYER_MAX_SPEED, 2);
+            frame_put(out + 8, m->vy + PLAYER_MAX_SPEED, 2);
+            out[10] = m->spin + 127;
+            if (stride)
+                for (int y = 0; y < b.height; ++y)
+                    frame_put(out + MOTION_HEADER + y * stride, m->rows[y], stride);
+            used += n;
+            ++count;
+        }
+    data[0] = count;
+    return count ? used : 0;
+}
+
+static size_t read_motions(StreamState *s, const uint8_t *data, size_t size) {
+    if (!size || !data[0] || data[0] > STREAM_MOTIONS)
+        return 0;
+    s->motion_count = data[0];
+    size_t used = 1;
+    for (unsigned i = 0; i < s->motion_count; ++i) {
+        if (size - used < MOTION_HEADER)
+            return 0;
+        const uint8_t *in = data + used;
+        PropRect b = {frame_get(in, 2), frame_get(in + 2, 2), in[4] & ~EXPLICIT_ROWS, in[5]};
+        int vx = frame_get(in + 6, 2), vy = frame_get(in + 8, 2);
+        if (!b.width || b.width > MOTION_SIDE || !b.height || b.height > MOTION_SIDE ||
+            !nearby(s->live, b.x, b.y) || !nearby(s->live, b.x + b.width - 1, b.y + b.height - 1) ||
+            vx > 2 * PLAYER_MAX_SPEED || vy > 2 * PLAYER_MAX_SPEED || in[10] == 255)
+            return 0;
+        int stride = in[4] & EXPLICIT_ROWS ? (b.width + 7) / 8 : 0;
+        used += MOTION_HEADER + stride * b.height;
+        if (used > size || used > STREAM_MOTION_BYTES)
+            return 0;
+        PropMotion *m = &s->motions[i];
+        m->bounds = b;
+        m->vx = vx - PLAYER_MAX_SPEED;
+        m->vy = vy - PLAYER_MAX_SPEED;
+        m->spin = in[10] - 127;
+        uint64_t bits = UINT64_MAX >> (64 - b.width);
+        for (int y = 0; y < b.height; ++y) {
+            m->rows[y] = stride ? frame_get(in + MOTION_HEADER + y * stride, stride) : bits;
+            if (m->rows[y] & ~bits)
+                return 0;
+        }
+    }
+    return used;
+}
+
 size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t accepted,
                     uint32_t sample, uint8_t *data, size_t capacity) {
     StreamState *s = &base->view.state;
@@ -496,10 +599,20 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
     frame_put(data + 24, view->origin.x, 4);
     frame_put(data + 28, view->origin.y, 4);
     data[SPAWNED] = session_spawned(view);
+    if (view->coasting[slot])
+        data[SPAWNED] |= COASTING;
     stream_camera_write(data + CAMERA, request);
-    size_t used = actors(view, slot, live, widths, data);
+    bool motion = false;
+    size_t used = actors(view, slot, live, widths, data, &motion);
     if (!used)
         return 0;
+    if (base->forecast && view->overlay.motion_count) {
+        size_t n = write_motions(&view->overlay, live, camera, view->grips[slot], data + used);
+        if (n) {
+            data[SPAWNED] |= MOTION_PRESENT;
+            used += n;
+        }
+    }
     bool moved = s->origin.x != view->origin.x || s->origin.y != view->origin.y;
     move_cache(base, live, cached, moved);
     if (moved)
@@ -521,18 +634,27 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
                 !active && view->overlay.skins.count && view->overlay.texel.slot[t] > LOADING_INK;
             if (freeze)
                 skin_bake(&view->overlay.skins, frozen, art_read(&view->overlay.texel, t));
-            used += write_tile(old, view, t, data + used, active ? &base->live : &base->prefetch,
+            uint8_t *flags = data + used;
+            used += write_tile(old, view, t, flags, active ? &base->live : &base->prefetch,
                                &base->image_rows[index], freeze ? frozen : NULL);
+            // A changed mask includes moving props and airborne debris, even without a grip.
+            if (active && (*flags & MASK_FLAGS))
+                motion = true;
         }
     size_t skin_bytes = write_skins(base, &view->overlay.skins, data + used);
     if (skin_bytes) {
         data[ACTORS] |= SKIN_UPDATES;
         used += skin_bytes;
     }
+    // Bridge brief pauses and turns where a subcell step leaves the same pixels covered.
+    if (motion)
+        base->motion = HZ / 4;
+    else if (base->motion)
+        --base->motion;
     s->frame.tick = view->frame.tick;
     memcpy(s->widths, widths, sizeof widths);
     s->camera = request;
-    s->spawned = data[SPAWNED];
+    s->spawned = data[SPAWNED] & ~(MOTION_PRESENT | COASTING);
     s->live = live;
     s->cached = cached;
     s->accepted = accepted;
@@ -659,6 +781,31 @@ static bool read_origin(Origin *origin, const uint8_t *data) {
            origin->y <= INT32_MAX - (ROOM_H - 1);
 }
 
+static void remember_view(const StreamView *view, StreamHistory *history) {
+    StreamView *prev = &history->previous;
+    prev->state = view->state;
+    prev->station = view->station;
+    prev->manifest = view->manifest;
+    if (memcmp(prev->versions, view->versions, sizeof prev->versions)) {
+        memcpy(prev->versions, view->versions, sizeof prev->versions);
+        prev->skins = view->skins;
+    }
+    for (int i = 0; i < STREAM_TILES; ++i)
+        if (history->dirty[i]) {
+            prev->tiles[i] = view->tiles[i];
+            history->dirty[i] = false;
+        }
+}
+
+const StreamView *stream_display(const StreamView *latest, uint64_t displayed) {
+    uint64_t tick = latest->state.frame.tick;
+    if (!latest->history || latest->history->latest_only || tick <= displayed ||
+        tick - displayed != 2)
+        return latest;
+    const StreamView *prev = &latest->history->previous;
+    return prev->state.frame.tick == tick - 1 ? prev : latest;
+}
+
 bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t *data,
                  size_t size) {
     StreamState *s = &base->state;
@@ -674,7 +821,7 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
     bool moved = s->origin.x != next.origin.x || s->origin.y != next.origin.y;
     if (moved)
         prior = (TileRect){0};
-    unsigned mask = data[ACTORS] & ~(SKIN_UPDATES | REMOTE_VIEWER);
+    unsigned mask = data[ACTORS] & ~(SKIN_UPDATES | REMOTE_VIEWER | MOVING_SUPPORT);
     bool skins = data[ACTORS] & SKIN_UPDATES;
     SkinChanges changes;
     const uint16_t *length = base->skins.length;
@@ -695,10 +842,19 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
         next.accepted < s->accepted || next.accepted > limits.action || next.sample < s->sample ||
         next.sample > limits.sample)
         return false;
-    next.spawned = data[SPAWNED];
+    next.spawned = data[SPAWNED] & ~(MOTION_PRESENT | COASTING);
     if (next.spawned >= 1u << PLAYERS || !stream_camera_read(data + CAMERA, &next.camera))
         return false;
     size_t used = HEADER;
+    if (data[ACTORS] & MOVING_SUPPORT) {
+        if (size - used < SUPPORT_BYTES)
+            return false;
+        int speed = frame_get(data + used, SUPPORT_BYTES);
+        if (speed > 2 * PLAYER_MAX_SPEED)
+            return false;
+        next.support = (SupportMotion){true, speed - PLAYER_MAX_SPEED};
+        used += SUPPORT_BYTES;
+    }
     bool remote = data[ACTORS] & REMOTE_VIEWER;
     if (remote) {
         if (size - used < ORIGIN_BYTES || !read_origin(&next.remote.origin, data + used))
@@ -721,6 +877,13 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
         next.remote.player = next.players[slot];
         next.players[slot] = session_project_player(next.remote, next.origin);
     }
+    const Player *p = &next.players[slot];
+    if (next.support.moving && (!p->spawned || !p->grounded || p->flying))
+        return false;
+    bool coasting = data[SPAWNED] & COASTING;
+    if (coasting && (next.support.moving || !p->spawned || p->flying || p->swimming))
+        return false;
+    next.carried = next.support.moving || coasting;
     unsigned mode = next.camera.mode;
     if (mode && (base->station || (mode != CAMERA_FREE && !next.players[mode - 1].spawned)))
         return false;
@@ -729,6 +892,12 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
     // Validate plane lengths and ink before changing even the first cache slot.
     next.live = area(base, camera, next.widths[slot], STREAM_MARGIN);
     next.cached = area(base, camera, next.widths[slot], STREAM_MARGIN + 1);
+    if (data[SPAWNED] & MOTION_PRESENT) {
+        size_t n = read_motions(&next, data + used, size - used);
+        if (!n)
+            return false;
+        used += n;
+    }
     const uint8_t *updates[STREAM_TILES] = {0};
     bool has_skin[STREAM_TILES] = {0};
     for (int y = next.cached.top; y < next.cached.bottom; ++y)
@@ -762,16 +931,24 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
             if (skins && changes.shrank && cached && !(flags & ART_UNIFORM) &&
                 base->tiles[index].has_skin && !retained_art(&base->tiles[index], retained, length))
                 return false;
-            used += work_count((flags & 63) >> 2) * MASK;
+            used += work_count((flags & MASK_FLAGS) >> 2) * MASK;
             if (used > size)
                 return false;
         }
     if (used != size)
         return false;
+    // Preserve the last complete picture only after the entire delta validates.
+    StreamHistory *history = base->history;
+    if (history)
+        remember_view(base, history);
     for (int y = next.cached.top; y < next.cached.bottom; ++y)
         for (int x = next.cached.left; x < next.cached.right; ++x) {
             int index = stream_index(x, y);
             StreamTile *tile = &base->tiles[index];
+            bool fresh = !stream_contains(prior, x, y);
+            if (history)
+                history->dirty[index] =
+                    fresh || (updates[index] ? *updates[index] : tile->has_skin);
             if (!updates[index]) {
                 if (tile->has_skin) {
                     skin_bake(&base->skins, tile->texels, tile->texels);
@@ -779,7 +956,7 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
                 }
                 continue;
             }
-            if (!stream_contains(prior, x, y))
+            if (fresh)
                 memset(tile, 0, offsetof(StreamTile, texels));
             tile->has_skin |= has_skin[index];
             apply_tile(tile, updates[index]);
@@ -820,6 +997,7 @@ StreamPreview stream_predict(const Materials *m, const StreamView *view, int slo
         !nearby(s->live, preview.player.x / SUBCELL, preview.player.y / SUBCELL))
         return preview;
     PlayerField field = {m, view, collision};
+    bool carried = s->carried;
     uint32_t action = s->accepted;
     while (preview.count < preview.unconfirmed && preview.count < STREAM_LEAD) {
         uint32_t seq = s->sample + preview.count + 1;
@@ -833,7 +1011,16 @@ StreamPreview stream_predict(const Materials *m, const StreamView *view, int slo
         // Movement prediction only reads controls and operations. Leave the
         // target in world space even when the confirmed grid has moved.
         preview.inputs[preview.count++] = in;
-        player_predict(&preview.player, field, slot, in, s->frame.tick + preview.count);
+        // The input pass works in the confirmed deck frame. The optional
+        // Box2D forecast adds passive motion to both the rider and the deck.
+        if (carried &&
+            ((in.controls & (WALK_LEFT | WALK_RIGHT)) || in.op == JUMP || in.op == TOGGLE_FLIGHT)) {
+            preview.player.vx = s->support.moving ? preview.player.vx - s->support.vx : 0;
+            preview.player.vy = 0;
+            carried = false;
+        }
+        if (!carried)
+            player_predict(&preview.player, field, slot, in, s->frame.tick + preview.count);
         preview.kick = session_kick(preview.kick, in, preview.player.facing_left);
     }
     return preview;

@@ -7,6 +7,8 @@
 // The outer tile is prefetched once and may be stale until it becomes live.
 enum {
     STREAM_MARGIN = 2,
+    STREAM_MOTIONS = 32,
+    STREAM_MOTION_BYTES = 3072,
     STREAM_COLS = (VIEW_MAX_W + TILE - 2) / TILE + 1 + 2 * (STREAM_MARGIN + 1),
     STREAM_ROWS = (VIEW_MAX_H + TILE - 2) / TILE + 1 + 2 * (STREAM_MARGIN + 1),
     STREAM_TILES = STREAM_COLS * STREAM_ROWS
@@ -34,6 +36,10 @@ typedef struct {
     Player players[PLAYERS];
     KickPose kicks[PLAYERS];
     GripPose grips[PLAYERS];
+    SupportMotion support; // Only the receiving player needs the motor's reference speed.
+    unsigned motion_count;
+    PropMotion motions[STREAM_MOTIONS];
+    bool carried;  // Follow a moving support through brief contact loss and ejection.
     TileRect live; // Refreshed area of the decoded view.
     TileRect cached;
     uint32_t accepted, sample; // Cumulative action and movement acknowledgments for this slot.
@@ -96,7 +102,20 @@ typedef struct {
     SkinCache skins; // Only live tiles retain aliases across updates.
     uint32_t versions[TEXTURE_DYNAMIC_COUNT];
     StreamTile tiles[STREAM_TILES];
+    struct StreamHistory *history; // Optional, borrowed from the viewer since the first read.
 } StreamView;
+
+// Zero-initialize on the heap. Keep one earlier confirmed view for rendering.
+// Only slots changed by the last decode need copying before the next one.
+typedef struct StreamHistory {
+    StreamView previous;
+    bool dirty[STREAM_TILES];
+    bool latest_only; // A receive callback or game update needs the matching frame.
+} StreamHistory;
+
+// Borrow until the next decode. Advance a single tick through a two-view burst.
+// Pass UINT64_MAX for the first or final draw to select the latest confirmed view.
+const StreamView *stream_display(const StreamView *latest, uint64_t displayed);
 
 // An image can have pixels in both the live rectangle and its sleeping ring.
 typedef struct {
@@ -110,6 +129,9 @@ typedef struct {
     int widths[PLAYERS]; // Requested widths. Zero selects the reference view.
     CameraRequest camera;
     StreamView view;
+    unsigned paced;        // After filling the queue, space ordinary views by two ticks.
+    bool forecast;         // Include bounded body samples for clients with views in flight.
+    unsigned motion;       // Extra full-rate views remaining after nearby movement.
     uint64_t message_tick; // Last tick accumulated, even if no view was sent.
     MessageQueue messages;
     Replica replica; // Last queued public snapshot.
@@ -129,17 +151,12 @@ static inline int stream_index(int col, int row) {
 // Maximum uncompressed update. Use one reusable scratch buffer per concurrent encoder.
 enum {
     STREAM_SKIN_BYTES = 4 + TEXTURE_DYNAMIC_COUNT * (7 + SKIN_PIXELS),
-    STREAM_BYTES = 256 + STREAM_SKIN_BYTES +
+    STREAM_BYTES = 256 + STREAM_MOTION_BYTES + STREAM_SKIN_BYTES +
                    STREAM_TILES * (1 + TILE * TILE + 4 * TILE * 8 + 8 + sizeof(ArtTile))
 };
 
-// Spend more time compressing small deltas. Large refreshes after a grid
-// move often coincide with expensive terrain loads for several players.
-static inline int stream_compression(size_t bytes) {
-    if (bytes > 512 * 1024)
-        return 2;
-    return bytes > 192 * 1024 ? 5 : 8;
-}
+// Keep compression off the critical path of the next physics step.
+enum { STREAM_COMPRESSION = 1 };
 
 // Camera fields shared by acknowledgments and confirmed views.
 enum { STREAM_CAMERA_BYTES = 9, STREAM_HEADER = 34 + STREAM_CAMERA_BYTES };

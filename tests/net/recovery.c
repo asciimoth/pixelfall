@@ -870,6 +870,84 @@ static void resize_views(Session *s) {
     session_close(s);
 }
 
+// Grips and their pixels must survive two consecutive updates in one client pump.
+// Only presentation can lag. Both input samples are already acknowledged.
+static void dragging(Session *s) {
+    Net host, peer;
+    demo_session(s, ROOM_SEED);
+    assert(open_peer(&host, NULL, 0, INTERACTIVE));
+    assert(game_start_world(host.game, ROOM_SEED));
+    assert(open_peer(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE));
+    peer.view->history = calloc(1, sizeof *peer.view->history);
+    assert(peer.view->history);
+    follow(&host, s, &peer);
+    const Input inputs[] = {{430, SURFACE_Y + 222, SPAWN_BEAM(8), 8, 1, 0},
+                            {454, SURFACE_Y + 222, GRAB, 1, 2, 0},
+                            {454, SURFACE_Y + 214, DRAG, 1, 0, 0},
+                            {454, SURFACE_Y + 200, DRAG, 1, 0, 0}};
+    for (unsigned i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+        assert(net_input(&peer, inputs[i]));
+        while (host.samples[peer.slot] < i + 1)
+            assert(net_pump(&host, s) && host.streams[peer.slot]);
+        assert(session_seal(s));
+        net_broadcast(&host, s);
+        assert(host.streams[peer.slot]->view.state.frame.tick == s->verified);
+        if (i != 2)
+            follow(&host, s, &peer);
+    }
+    assert(peer.view->state.sample == 4 && peer.view->state.accepted == 2);
+    const StreamView *third = stream_display(peer.view, 2);
+    check_view(third, session_view(s, s->verified + 1), peer.slot);
+    assert(third->state.grips[peer.slot].id && third->state.sample == 3);
+    assert(third->state.grips[peer.slot].y > peer.view->state.grips[peer.slot].y);
+    peer.view->history->latest_only = true;
+    assert(stream_display(peer.view, 2) == peer.view);
+    peer.view->history->latest_only = false;
+    assert(stream_display(peer.view, 3) == peer.view);
+    assert(stream_display(peer.view, 4) == peer.view);
+    assert(stream_display(peer.view, 1) == peer.view);
+    assert(stream_display(peer.view, UINT64_MAX) == peer.view);
+    // The sender coalesced a tick. Never replay an already displayed pose.
+    assert(session_seal(s) && session_seal(s));
+    net_broadcast(&host, s);
+    follow(&host, s, &peer);
+    assert(stream_display(peer.view, 4) == peer.view);
+
+    // Fill the queue during motion and let the peer drain all three updates.
+    StreamSender *sender = host.streams[peer.slot];
+    for (int i = 0; i < 4; ++i) {
+        assert(session_seal(s));
+        net_broadcast(&host, s);
+    }
+    assert(host.outstanding[peer.slot] == 3 && sender->view.state.frame.tick == s->verified - 1);
+    assert(sender->paced && sender->motion);
+    while (host.outstanding[peer.slot])
+        assert(net_pump(&host, s) && net_pump(&peer, NULL));
+
+    // While any view remains in flight, pace ordinary updates to every
+    // other tick. An accepted action bypasses that interval.
+    for (int i = 0; i < 3; ++i) {
+        assert(session_seal(s));
+        net_broadcast(&host, s);
+        assert(host.outstanding[peer.slot] == (i == 2 ? 2u : 1u));
+    }
+    assert(net_input(&peer, (Input){454, SURFACE_Y + 200, JUMP, 1, 3, 0}));
+    while (host.samples[peer.slot] < 5)
+        assert(net_pump(&host, s) && host.streams[peer.slot]);
+    assert(session_seal(s));
+    net_broadcast(&host, s);
+    assert(host.outstanding[peer.slot] == 3 && sender->view.state.accepted == 3);
+    follow(&host, s, &peer);
+    // A drained peer gets the very next motion tick, even during recovery.
+    assert(session_seal(s));
+    net_broadcast(&host, s);
+    assert(sender->paced && sender->view.state.frame.tick == s->verified);
+    follow(&host, s, &peer);
+    close_peer(&peer);
+    session_close(s);
+    close_peer(&host);
+}
+
 static void stalled_viewer(Session *s) {
     Net host, observer, stalled = {0};
     demo_session(s, ROOM_SEED);
@@ -882,7 +960,7 @@ static void stalled_viewer(Session *s) {
     for (int i = 1; i <= 120; ++i) {
         assert(session_beam_demo(s) && session_seal(s));
         net_broadcast(&host, s);
-        if (i % 2 == 0)
+        if (host.outstanding[observer.slot])
             follow(&host, s, &observer);
         if (i == 78) {
             // Join during the burn and stop servicing this connection.
@@ -892,7 +970,8 @@ static void stalled_viewer(Session *s) {
         }
     }
     assert(stalled.view && stalled.view->state.frame.tick == 78);
-    assert(host.outstanding[2] == 3 && host.streams[2]->view.state.frame.tick == 84);
+    // Three consecutive motion updates fill the queue. A stalled peer gets no more.
+    assert(host.outstanding[2] == 3 && host.streams[2]->view.state.frame.tick == 81);
     assert(!observer.view->state.accepted && s->controls[1].accepted == 2);
     // Force the final view through a full queue on an odd tick.
     assert(session_beam_demo(s) && session_seal(s) && net_finish(&host, s));
@@ -1028,6 +1107,8 @@ static void messaging(Session *s) {
     assert(frontier_open(s) && session_header(s, file, true));
     uint16_t port = host.host->address.port;
     assert(open_game(&peer, "127.0.0.1", port, INTERACTIVE, dir));
+    peer.view->history = calloc(1, sizeof *peer.view->history);
+    assert(peer.view->history);
     follow(&host, s, &peer);
     assert(s->script_state->incoming[1].count == 2);
     for (int tick = 1; tick <= 4; ++tick) {
@@ -1035,6 +1116,7 @@ static void messaging(Session *s) {
         net_broadcast(&host, s);
         if (tick == 2) {
             follow(&host, s, &peer);
+            assert(peer.view->history->latest_only);
             check_script(&peer, "assert(initial==nil and latest=='round\\0one') "
                                 "assert(history=='/0,private1,t1,t2,/2,',history)");
             assert(open_game(&late, "127.0.0.1", port, INTERACTIVE, dir));
@@ -1302,6 +1384,7 @@ int main(void) {
     invalid_assets(s);
     scene_textures(s);
     resize_views(s);
+    dragging(s);
     stalled_viewer(s);
     reconnect(s);
     free(s);

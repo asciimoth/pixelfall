@@ -291,6 +291,27 @@ static void art_rows(StreamSender *base, StreamView *client, uint8_t *data) {
     free(v);
 }
 
+static void cadence(StreamSender *base, uint8_t *data) {
+    Snapshot *v = calloc(1, sizeof *v);
+    assert(v);
+    art_reset(&v->overlay.texel);
+    v->players[0] = (Player){.spawned = true, .x = 100 * SUBCELL, .y = 100 * SUBCELL};
+    assert(stream_write(base, v, 0, 0, 0, data, STREAM_BYTES) && !base->motion);
+    // A loose prop crosses a visible tile with no player input.
+    v->overlay.foreground[0] = 1;
+    ++v->frame.tick;
+    assert(stream_write(base, v, 0, 0, 0, data, STREAM_BYTES) && base->motion);
+    for (int i = 0; i < HZ / 4; ++i) {
+        ++v->frame.tick;
+        assert(stream_write(base, v, 0, 0, 0, data, STREAM_BYTES));
+        assert(!!base->motion == (i + 1 < HZ / 4));
+    }
+    v->players[0].vx = PLAYER_SPEED;
+    ++v->frame.tick;
+    assert(stream_write(base, v, 0, 0, 0, data, STREAM_BYTES) && base->motion);
+    free(v);
+}
+
 static void beam(StreamSender *base, StreamView *client, uint8_t *data) {
     Session *host = calloc(1, sizeof *host);
     assert(host);
@@ -340,6 +361,7 @@ static void travel(StreamSender *base, StreamView *client, uint8_t *data) {
     assert(client->state.live.right == edge && client->state.cached.right == edge + 1);
     const StreamTile *sleeping = &client->tiles[stream_index(edge, row)];
     assert(sleeping->cells[0] == ROCK);
+    assert(!base->motion);
     check_tiles(client, v);
     check_demand(base, client);
 
@@ -368,6 +390,7 @@ static void travel(StreamSender *base, StreamView *client, uint8_t *data) {
            base->prefetch.references[SHARED] == 1);
     assert(texture_marked(&base->live.textures, REPLACEMENT));
     assert(client->state.grips[0].id && client->state.grips[0].x == 333);
+    assert(base->motion); // A nearby grip counts even when its owner is outside the crop.
     assert(!client->state.players[0].spawned && !client->state.frame.slots[0].x);
     free(other);
 
@@ -479,6 +502,11 @@ static void reject_delta(StreamSender *base, StreamView *client, uint8_t *data) 
     data[32] |= 64;
     assert(!stream_read(client, 0, limits, data, STREAM_HEADER + 7));
     data[32] &= ~64;
+    data[32] |= 32;
+    assert(!stream_read(client, 0, limits, data, STREAM_HEADER + 1));
+    // The player record starts with X = 1600, beyond a valid encoded support speed.
+    assert(!stream_read(client, 0, limits, data, n));
+    data[32] &= ~32;
     enum {
         PLAYER = STREAM_HEADER,
         INPUT = PLAYER + PLAYER_BYTES,
@@ -529,6 +557,41 @@ static void reject_delta(StreamSender *base, StreamView *client, uint8_t *data) 
     check_view(client, v, 0);
     free(saved);
     free(v);
+}
+
+static void lift(void) {
+    Snapshot *v = calloc(1, sizeof *v);
+    TestStream *link = calloc(1, sizeof *link);
+    assert(v && link);
+    art_reset(&v->overlay.texel);
+    Player landed = {.spawned = true, .grounded = true, .x = 100 * SUBCELL, .y = 305 * SUBCELL};
+    v->players[1] = landed;
+    // A vertical lift has zero horizontal speed. A confirmed jump off it
+    // must restore ordinary airborne prediction even before landing.
+    ++v->frame.tick;
+    v->supports[1] = (SupportMotion){.moving = true};
+    v->players[1].vy = -SUBCELL;
+    // A rider cannot coast and have a moving support at the same time.
+    size_t n = stream_write(&link->base, v, 1, 0, 1, link->data, STREAM_BYTES);
+    assert(n);
+    StreamLimits limits = {.sample = 1};
+    link->data[33] |= 32;
+    assert(!stream_read(&link->client, 1, limits, link->data, n));
+    link->data[33] &= ~32;
+    assert(stream_read(&link->client, 1, limits, link->data, n));
+    const StreamView *lift = &link->client;
+    assert(lift->state.carried && lift->state.support.moving && !lift->state.support.vx);
+    ++v->frame.tick;
+    v->supports[1] = (SupportMotion){0};
+    v->players[1].grounded = false;
+    v->players[1].vy = -PLAYER_JUMP;
+    v->frame.slots[1] = (Input){landed.x / SUBCELL, 300, JUMP, 1, 1, 0};
+    const StreamView *air = stream_update(link, v, 1, 1);
+    assert(!air->state.carried);
+    Prediction next = {.sent = air->state.sample + 1};
+    assert(stream_predict(demo_materials(), air, 1, &next).player.y < landed.y);
+    free(v);
+    free(link);
 }
 
 static void prediction(StreamView *client) {
@@ -664,6 +727,7 @@ static void predict_custom(StreamView *client) {
 }
 
 int main(void) {
+    lift();
     manifest();
     assert(STREAM_TILES < (int)TILES && sizeof(StreamView) < sizeof(Snapshot));
     StreamSender *base = calloc(1, sizeof *base);
@@ -674,6 +738,8 @@ int main(void) {
     memset(client, 0, sizeof *client);
     predict_custom(client);
     memset(client, 0, sizeof *client);
+    cadence(base, data);
+    memset(base, 0, sizeof *base);
     art_rows(base, client, data);
     memset(base, 0, sizeof *base);
     memset(client, 0, sizeof *client);

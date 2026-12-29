@@ -649,6 +649,8 @@ static bool arrange(Session *s, const Frame *frame, const CharacterEdit edits[PL
             }
             grid->view = f->views[j];
             memset(grid->view->kicks, 0, sizeof grid->view->kicks);
+            memset(grid->view->supports, 0, sizeof grid->view->supports);
+            memset(grid->view->coasting, 0, sizeof grid->view->coasting);
             sim_include(&grid->pending, (TileRect){0, 0, COLS, ROWS});
         } else if (!grid->layout.slots)
             grid->view = NULL;
@@ -881,6 +883,8 @@ static void share_view(Snapshot *v, TileSet *pending, const World *w, const Snap
         v->players[i] = p;
         v->frame.slots[i] = local_input(in, v->origin, false);
         v->kicks[i] = other->kicks[i];
+        v->supports[i] = other->supports[i];
+        v->coasting[i] = other->coasting[i];
     }
     for (int word = 0; word < TILE_WORDS; ++word) {
         WorkSet edge = w->excluded.words[word] & v->active_tiles.words[word];

@@ -2,7 +2,7 @@
 
 Pixelfall runs one shared, destructible world for up to five players on a
 trusted LAN. **The host simulates every active area at 60 Hz.** Each remote
-player normally receives a [local view](#streaming-a-local-view) at 30 Hz. A
+player receives a [local view](#streaming-a-local-view) at up to 60 Hz. A
 [recording](#recording-and-replay) preserves every tick, including ticks that no
 viewer saw.
 
@@ -956,9 +956,8 @@ input sequences and a fresh baseline. The host queues the final view before
    pickable pixels, airborne matter and both prop layers. Art uses uniform fills
    or changed rows. Both endpoints XOR cell bytes directly against the
    queued baseline. Age-only changes stay on the host. The host compresses
-   the update with Zstandard. It uses level 8 through 192 KiB of raw data,
-   level 5 through 512 KiB and level 2 above that. Large refreshes can take
-   more bandwidth to keep compression time down during grid moves.
+   the update with Zstandard level 1 to limit the time spent between physics
+   steps during a collapse.
 1. **Confirm.** The client checks lengths, ticks, acknowledgments, references
    and game data before publishing the layers together. It applies every queued
    delta in order. An invalid update ends the connection with the last complete
@@ -966,11 +965,19 @@ input sequences and a fresh baseline. The host queues the final view before
    and poses to the host at the same tick. Only a full simulation can verify the
    world digest.
 
-Normally the host queues a view every second tick or sooner for a new action. At
-three unacknowledged views it combines unsent changes into the next update for
-that peer. A final or requested stop tick can force another send. A lost
-fragment can still delay later views. The limit bounds outstanding views, while
-latency and bandwidth depend on the workload and link.
+Each sender checks the actors and masks it encodes. A moving avatar, a visible
+grip or a changed live mask requests a view every tick for the next 15 updates.
+This covers a throw after release and brief pauses where subcell motion leaves
+the same pixels covered. Quiet views update every second tick. A newly accepted
+action can trigger a view at either cadence.
+
+All three queue slots can carry consecutive motion updates. When three views
+remain unacknowledged, the sender combines unsent changes into the next update
+for that peer. In interactive play the next 30 queued views have a two-tick
+minimum interval while any earlier view is in flight. A drained queue can
+immediately resume 60 Hz. Newly accepted actions bypass the interval. A final
+or requested stop tick can force a send even with a full queue. A lost fragment
+can still delay later views on the ordered channel.
 
 For example, a viewer with a full queue can miss the exact tick of a beam cut.
 When space opens up, the host sends the surviving pieces and the cumulative
@@ -1033,7 +1040,7 @@ references to inline ink. Reusing a slot cannot change a sleeping tile.
 In a local [`make bench-assets`](../experiments/assets.c) run, pushing 2,000
 images of 32 × 32 pixels each to four loopback viewers cost 5,309,492 host
 application bytes. A separate trial moved one 32 × 32 image through 120 views.
-Inline ink used 121,015 compressed bytes and a dictionary slot used 15,024,
+Inline ink used 124,693 compressed bytes and a dictionary slot used 23,778,
 including the first transfer. Both decoded to the same pixels.
 
 ### Local presentation
@@ -1044,16 +1051,184 @@ snapshots. Each slot tracks dirty tiles and clears its old overlays before
 reuse. The renderer can draw a completed state repeatedly without advancing
 physics.
 
-During a stall the client retains its last confirmed view. It previews local
-movement against confirmed cells and foreground masks using up to eight
-unacknowledged samples. The preview holds at that limit and falls back to the
-confirmed pose when its one-second history runs out. Pending edits have a
-separate tint. Only the host resolves pushes, damage and terrain changes.
+The client decodes, acknowledges and delivers each update to gameplay
+immediately. A windowed client keeps one extra confirmed view (7.94 MiB).
+Before applying a validated delta it copies the tiles changed by the preceding
+delta, including new cache slots and baked sleeping tiles. It keeps each
+picture's skin definitions, grips, actors and camera together.
+
+If two consecutive updates arrive between draws, the client can show the
+intermediate tick first. It can stay one tick behind while packets arrive
+regularly and spend that tick on a late arrival. The first and final draws,
+larger gaps and missing intermediate ticks go straight to the newest view.
+Updates that deliver game data, run a view or lobby callback, execute a
+console command or change the character list also draw the latest view so
+Lua and the displayed frame agree.
+
+The client previews local movement against the displayed cells and foreground
+masks using up to eight samples since that picture. Prediction holds at that
+limit and falls back to the confirmed pose when its one-second history runs out.
+Pending edits have a separate tint. Only the host resolves pushes, damage and
+terrain changes.
+
+The rider's velocity includes motion from the body underfoot. Replaying that
+velocity against a stationary mask moves the rider toward the leading edge of
+a moving deck. The host samples the same Box2D point velocity used by the
+walking motor, including rotation. A flag in the actor mask adds two bytes
+for the receiving player's horizontal support speed in subcells per tick.
+The flag also covers vertical lifts with zero horizontal speed. A second flag
+in the spawned player mask marks coasting after contact ends. The host tracks
+this state every tick, so a hidden cursor or skipped jump tick cannot leave
+the client following a deck after a jump.
+
+The client starts walking, jump and flight previews in the deck's frame of
+reference. It keeps passive motion with the prop during a fall and any fast
+slide until the rider lands at walking speed, jumps, swims or flies. Camera
+easing follows the displayed tick plus any predicted ride time. The clock
+cannot go backwards when a correction shortens that preview.
+
+#### Predicting moving props
+
+The host collects the visible masks of up to 128 moving foreground bodies
+from the final raster pass. It skips sleeping bodies, footprints larger than
+64 × 64 and pieces over painted walls whose hidden texels the client cannot
+restore. When a peer has views in flight or is recovering from a full queue,
+the host includes up to 32 motion records in the interactive view, with a
+3 KiB total budget. Only bodies entirely inside live coverage qualify. The
+local grip gets first priority, followed by the central 256 × 256 cells of
+the view, then other bodies in raster order.
+
+Each 11-byte record gives a bounding box, velocity at its center in subcells
+per tick and spin in 1/256 radians per tick. The client extracts the pixels
+from the confirmed foreground. If several bodies share the box, extra bits
+identify the exact rows of the selected piece. No body identifier survives
+across views. A cut or a newly sleeping piece can simply drop out of the next
+forecast.
+
+[forecast.c](../src/forecast.c) estimates one-way delay as half the outstanding
+input samples. It ignores the first two samples of round-trip delay. Repeated
+draws of the same view advance with additional input up to eight ticks, stopping
+at an unresolved Lua action. Draws at the same confirmed tick and horizon
+reuse the projected tiles and rider displacement. A new projection starts
+from the confirmed view in a temporary Box2D world. Runs of pixels
+form boxes for the moving bodies. Nearby solid cells and the remaining
+foreground form static obstacles. A rounded body represents the local rider.
+The simulation uses four substeps per tick. It cannot anticipate the next
+force, cut, fluid interaction or other player's input.
+
+The renderer inverse-samples each transformed mask and moves material, art,
+picking and grip points with it. Moving foreground covers fluid, airborne
+drops and background art. The renderer reserves 1.03 MiB per client for
+copies of edited tiles. Exceeding 48 tiles or 1,024 boxes discards the whole
+forecast for that draw. Confirmed views, acknowledgments, Lua gameplay
+events and delta decoding remain independent of the forecast.
+
+[Snapshot buffering](https://gafferongames.com/post/snapshot_interpolation/)
+separates presentation from arrival timing. The body prediction experiments
+in [Rocket League](https://media.gdcvault.com/gdc2018/presentations/Cone_Jared_It_Is_Rocket.pdf)
+and [Factorio](https://factorio.com/blog/post/fff-412) illustrate the value
+of collision geometry and the difficulty of predicting other bodies. In a
+controlled trolley trial using the exact shape, pose, velocities, terrain and
+rider, a four-tick Box2D preview missed a deck point by at most 0.12 cells
+around impact (ticks 106–119). Extrapolating the last two positions missed by
+up to 28.82 cells. The solver still missed by up to 3.04 cells during the push.
+The streamed approximation below uses only visible pixels and motion samples.
 
 Lua owns local controls and UI. Camera easing, text layout and the
 [minimap](../src/minimap.c) stay local. Each viewer remembers terrain sampled
 from its displayed crop. Client world queries exclude prediction, loading
 placeholders and the stale prefetch ring.
+
+### Replication benchmark
+
+[`make bench-replication`](../experiments/replication.c) runs one ENet host
+and one joining client in a single process over UDP. The
+[driver](../tests/replication.sh) runs each scene directly on loopback and
+through a relay with 65 ms base round trip, 0–12 ms added jitter each way and
+1% datagram loss. The relay uses seeded traces. Scheduling and packet counts
+can still change which updates arrive together.
+
+The [fixtures](../tests/scenarios.h) use the default demo's prop definitions.
+In **self** the joining player stands on a five-layer wooden pyramid and
+pulls the central base cube up and sideways. In **other** the host pulls it.
+In **ceiling** a rock slab breaks into shards above a hovering player.
+**Trolley** accelerates a rider over a cliff through a bounce, rotation and
+ejection. **Storm** combines the remote grab with six collapsing slabs.
+[CPU tests](../tests/scenarios.c) verify the events, compare three-tick
+predictions to holding the same view in each scene and check the confirmed
+cache after each forecast.
+
+Each trial runs for 150 ticks at 60 Hz. The client samples once per tick and
+prepares a draw 10 ms after the scheduled tick start. Scoring compares the
+result with the current host state on ticks 30–150. Tick 29 supplies the
+preceding picture for the first motion comparison. Each trial reports two
+rows against the same received packets. The confirmed row shows the latest
+displayable foreground with local input prediction. The forecast row adds
+Box2D prop and rider projection. The trial drains the ordered stream and
+verifies that the final view matches the host exactly.
+
+- `hold` counts draws with unchanged foreground pixels, including natural
+  pauses. `stall` counts holds while the host's foreground changed in the
+  same live area. `skip` counts confirmed tick jumps greater than one. `age` is the
+  maximum age of a displayed confirmation in ticks. `late` counts draws that
+  missed the tick deadline.
+- `mask-%` divides total mismatched foreground pixels by the sum of both
+  foreground pixel counts across all scored live tiles and draws. `player`
+  measures mean distance in cells between local and host player positions.
+  `peak` is the largest distance the rider or player moved between two draws,
+  in cells. It includes real motion and corrections.
+- `kbit/s` covers application downlink over the whole trial after joining.
+  `send` and `draw` are mean microseconds spent in host broadcast and client
+  prediction over those 150 ticks. The harness excludes rendering and scanout.
+
+The table gives medians of three runs on one machine with the impaired
+link. Each pair shows the confirmed row followed by the forecast row. Both
+use the same pacing and received data, so downlink is common to both.
+
+| Scene   | Holds / 121 | Mask error (%) | Player error (cells) | Downlink (kbit/s) |
+| ------- | ----------: | -------------: | -------------------: | ----------------: |
+| Self    |     71 → 12 |   21.31 → 3.65 |          2.73 → 1.12 |             928.2 |
+| Other   |      71 → 7 |   20.67 → 4.96 |          2.81 → 0.95 |             744.1 |
+| Ceiling |     72 → 10 |  40.25 → 16.86 |          1.35 → 1.35 |             843.0 |
+| Trolley |      67 → 1 |  80.45 → 17.35 |         19.99 → 1.36 |             333.0 |
+| Storm   |     79 → 24 |  37.62 → 33.23 |          3.52 → 1.65 |           2,700.6 |
+
+Direct loopback had zero player and mask error in all five scenes. In table
+order, median holds were 2, 2, 4, 0 and 1. With the impaired link, median
+client prediction time with forecasting ranged from 0.10 to 0.95 ms per
+draw. In Trolley the confirmed tick jumped by more than one on a median
+of 54 draws. Prediction reduced the median peak step from 57.79 to 25.55
+cells. Ceiling fragments moved more continuously while the flying player's
+position stayed the same in both rows.
+
+Storm exceeded the motion budget. Its mean player error fell, but its
+median peak step grew from 7.82 to 12.02 cells. One trial missed three
+draw deadlines. The remaining mask error and the traffic for even one
+viewer make this scene a useful stress test for the
+[physical Wi-Fi trials](pixelfall-plan.md#qualify-multiplayer-on-physical-wi-fi).
+
+Separate runs used a headless host and a Lavapipe window under Xvfb. A Lua
+fixture pushed the trolley over a cliff with the client riding inside. Over
+displayed scene ticks 30–138, both runs without prop prediction repeated the
+rider's rounded world position on 49 draws. A four-tick cap reduced repeats
+to 12 and 14, but the largest single step rose from about 37 cells to 38 and
+43 cells. The ordered channel could stall longer than the forecast. With
+an eight-tick cap, three runs gave 7–10 repeats and 21–28 cells at peak.
+At this cap the five impaired benchmark scenes all showed fewer holds than
+at four ticks. Mask error rose slightly for Self and Storm. These are short
+trials with varying packet schedules. A longer outage can still cause a
+visible correction.
+
+In exploratory runs with a four-tick prediction horizon, gravity and
+spin alone gave 12.59%, 11.16% and 33.50% mask error for Self, Other and
+Ceiling. Adding collision geometry reduced those to 9.80%, 8.97% and 29.23%.
+Trolley was nearly tied and Storm favored free flight by 1.21 percentage
+points. The selected forecast starts at half the pending samples and
+advances as new input arrives during stalls. Increasing the queue to six views let
+older confirmations accumulate. Updating outer tiles at 30 Hz while central
+tiles ran at 60 Hz reduced direct Storm traffic from 5,182 to 4,100 kbit/s,
+but introduced 4.47% error there and 1.93% in each pyramid trial. Keeping the
+whole confirmed view on one tick preserves moving shapes across tile edges.
 
 ### Measured application downlink
 
@@ -1064,14 +1239,37 @@ Rates below count compressed view data and one tag per update, in decimal kbit/s
 per peer. They exclude joins, Lua data, separate asset transfers, transport
 overhead, retransmissions and uplink.
 
-| Nominal rate |  Beam | Dunes |
-| ------------ | ----: | ----: |
-| 60 Hz        | 411.1 |  29.3 |
-| 30 Hz        | 242.7 |  17.1 |
-| 15 Hz        | 155.9 |  11.0 |
+The adaptive run assumes prompt acknowledgments. It sent 356 live views near
+the beam and 188 over the dunes.
 
-At 30 Hz the largest updates were 1,828 bytes near the beam and 3,757 over the
-dunes. The quieter view had the larger burst.
+| Rate     |  Beam | Dunes |
+| -------- | ----: | ----: |
+| Adaptive | 556.8 |  19.9 |
+| 60 Hz    | 559.0 |  32.1 |
+| 30 Hz    | 300.3 |  19.3 |
+| 15 Hz    | 173.9 |  12.9 |
+
+The largest adaptive updates were 2,075 bytes near the beam and 4,922 over the
+dunes. Four clients beside the beam could exceed the proposed 2 Mbit/s total.
+
+A loopback trial used a headless host and a Lavapipe client under Xvfb with
+seed 57017. A scripted client in the default demo placed a size 16 box,
+grabbed it and swept the target horizontally over 200 cells. Over 324 draw
+intervals with a grip, a 30 Hz stream repeated the tick 162 times and skipped
+a tick 162 times. With adaptive delivery all 324 advanced one tick. Peak
+horizontal grip travel fell from 18 to 9 cells per draw. These counts measure
+ticks at `window.on_draw` and exclude display scanout.
+
+A second trial added CPU work every seventh tick to Quarry Blasts. Across
+430 draw intervals the newest confirmed tick repeated 11 times and jumped
+twice as far on 11 others. On the same arrivals the displayed tick repeated
+once and advanced one tick on the other 429 draws. Longer stalls can exhaust
+this buffer.
+
+In a separate 540-tick Quarry Blasts run with one fixed camera at (384, 410),
+encoding a view every tick took 2.08 ms at p99 with Zstandard level 8, 0.50 ms
+at level 3 and 0.45 ms at level 1. Level 1 used 4.87 MB against 4.26 MB at
+level 8. These timings include tile encoding and exclude sockets and rendering.
 
 An earlier loopback stress test with four clients, staggered joins and a
 two-second pause on one client measured 1,901,755 host application bytes in 7.5

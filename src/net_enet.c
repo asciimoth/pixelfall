@@ -29,7 +29,7 @@ enum Message {
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
 enum {
-    PROTOCOL = 49,
+    PROTOCOL = 50,
     ACK_HEADER = 3 + STREAM_CAMERA_BYTES,
     VIEW_WINDOW = 3,
     HELLO_HEADER = 20 + STREAM_CAMERA_BYTES,
@@ -151,9 +151,14 @@ bool net_start(Net *net, Game *game, bool loss_test, NetScript script) {
     }
     if (!net->scratch.raw || (join ? !net->view : !net->scratch.compressed))
         return false;
-    if (join)
+    if (join) {
         net->view->station = script >= SHARED_SCRIPT;
-    else {
+        if (game->interactive) {
+            net->view->history = calloc(1, sizeof *net->view->history);
+            if (!net->view->history)
+                return false;
+        }
+    } else {
         game->transport = net;
         game->push_texture = push_texture;
     }
@@ -174,6 +179,8 @@ void net_close(Net *net) {
     }
     for (int i = 0; i < PLAYERS; ++i)
         close_stream(net->streams[i]);
+    if (net->view)
+        free(net->view->history);
     free(net->view);
     for (int i = 0; i < PLAYERS - 2; ++i) {
         free(net->extra[i].raw);
@@ -576,10 +583,19 @@ static bool prepare_window(Net *net, const Session *s, int slot, bool final, Win
         uint64_t last = base->view.state.frame.tick;
         if (tick == last || (net->limits[slot] && last >= net->limits[slot]))
             return true;
-        if (!final && tick != net->limits[slot] &&
-            (net->outstanding[slot] >= VIEW_WINDOW ||
-             (tick - last < 2 && accepted == base->view.state.accepted)))
-            return true;
+        if (!final && tick != net->limits[slot]) {
+            if (net->outstanding[slot] >= VIEW_WINDOW) {
+                // Three views in flight can fill the link in a burst. Spread
+                // the next second of updates out while there is still a backlog.
+                if (!net->script)
+                    base->paced = HZ / 2;
+                return true;
+            }
+            bool paced = base->paced && net->outstanding[slot];
+            if ((!base->motion || paced) && tick - last < 2 &&
+                accepted == base->view.state.accepted)
+                return true;
+        }
     }
     const Snapshot *view;
     if (net->crop) {
@@ -593,6 +609,9 @@ static bool prepare_window(Net *net, const Session *s, int slot, bool final, Win
         view = s->frontier ? frontier_view(s, slot) : session_view(s, UINT64_MAX);
     }
     view = frontier_camera(s, view, base->camera);
+    base->forecast = !net->script && !final && (base->paced || net->outstanding[slot]);
+    if (base->paced)
+        --base->paced;
     memcpy(base->widths, net->widths, sizeof base->widths);
     // Prefix the delta in scratch so game data shares its compression frame.
     size_t topics = s->script_state ? s->script_state->replica.size : 0;
@@ -721,11 +740,17 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
     if (game && !used)
         return false;
     StreamLimits limits = {net->join_limit, net->samples[slot], net->sent_action};
+    unsigned spawned = view->state.spawned;
     if (!stream_read(view, slot, limits, net->scratch.raw + used, size - used)) {
         replica_close(&staged);
         log_write(LOG_ERROR, "Invalid streamed view after tick %" PRIu64, view->state.frame.tick);
         return false;
     }
+    // Lua receives game data and callbacks when the transport confirms the
+    // view. Never draw older pixels after delivering those frame-specific effects.
+    if (view->history)
+        view->history->latest_only =
+            game || game_play_observes_view(net->game, data[1]) || spawned != view->state.spawned;
     if (!net->slot) {
         net->view_seed = frame_get(data + 2, 8);
         view->manifest = manifest;

@@ -1418,8 +1418,12 @@ fields.
 
 - `map_width`, `map_height` include minimap padding. `map_scale` is cells per
   map pixel. `spray_width`, `spray_height` describe the stencil.
-- `tick` and `verified` are numeric displayed and confirmed ticks. `waiting`,
-  `demo` and `station` flag a waiting host, automatic controls and a fixed view.
+- `tick` and `verified` are numeric displayed and latest confirmed ticks. A
+  client can draw one tick behind when updates arrive together. It draws the
+  latest tick when an update delivers topics or messages, changes the character
+  list, runs `game.on_view` or a lobby callback, or executes a console command.
+  `waiting`, `demo` and `station` flag a waiting host, automatic controls and a
+  fixed view.
 - When the collision overlay is visible, `debug_right` and `debug_bottom` give
   the exclusive right and bottom edges of its readout in logical window
   coordinates. Use them to place other panels beside or below the readout.
@@ -1432,11 +1436,14 @@ With `window.frame_details = true`, connected frames also include these fields.
   RGB `color`, `flying`, `grounded`, `swimming` and `burning`. A visible
   character has displayed top-left `x`, `y` and confirmed world cell `world_x`,
   `world_y`. Optional `center_x` is the world X for position indicators.
-  Optional `grip_x`, `grip_y` locate a grip on screen.
+  Optional `grip_x`, `grip_y` locate a grip on screen. On a delayed connection
+  these screen positions can include up to eight ticks of predicted prop motion.
+  This preview leaves `tick`, `verified` and world queries unchanged.
 - A player's optional `input` holds the displayed frame's confirmed sample.
   Visible targets use world coordinates. `pending` is an array of local
-  prediction samples. Their targets keep their original world coordinates, even
-  outside the current grid. The array is empty on the host.
+  prediction samples since the displayed tick. Their targets keep their original
+  world coordinates, even outside the current grid. The array is empty on the
+  host.
 - Region hosts supply `footprint` and `frozen`, the counts of region tiles and
   frozen pages, when a region footprint is present.
 
@@ -1502,7 +1509,7 @@ specified. Rendering failures raise errors. See the
 On either role, `fx.cell(x, y)` reads one displayed world cell in logical window
 coordinates during `window.on_preview`. It returns
 `material, layer, image, airborne` from the current view before preview effects
-and player drawing.
+and player drawing. Client reads include the displayed prop prediction.
 
 - `material` is the catalog name, including `"air"`. Foreground props and
   airborne drops supply their own material. A background prop leaves the air or

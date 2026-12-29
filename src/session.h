@@ -53,6 +53,8 @@ typedef struct {
     Frame frame;
     KickPose kicks[PLAYERS]; // Derived from verified frames, for presentation only.
     GripPose grips[PLAYERS];
+    SupportMotion supports[PLAYERS];
+    bool coasting[PLAYERS]; // Still moving with the deck after losing contact.
 } Snapshot;
 
 // Preserve the source reference independently of the viewer's catalog.

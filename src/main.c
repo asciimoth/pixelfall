@@ -267,8 +267,8 @@ static void sample_traffic(Stats *stats, Traffic *traffic, uint64_t bytes, uint6
     *traffic = (Traffic){now, bytes};
 }
 
-// A stream client owns no Session, World, solver or replay history. ENet
-// publishes complete views independently of the input and render clocks.
+// ENet publishes complete views independently of the input and render clocks.
+// Only the renderer uses a temporary solver for local prediction.
 static bool stream_client(const Options *o, Net *net, View *view) {
     LocalPlayer player = {0};
     if (!net->script) {
@@ -284,7 +284,7 @@ static bool stream_client(const Options *o, Net *net, View *view) {
                    .demo = o->demo};
     Traffic traffic = {0};
     uint64_t start = SDL_GetTicksNS(), steps = 0, draw = 0;
-    uint64_t closing = 0, arrival = start;
+    uint64_t closing = 0, arrival = start, displayed = UINT64_MAX;
     bool quit = false;
     while (!quit && !net->ending && (!o->ticks || state->frame.tick < o->ticks)) {
         uint64_t previous_tick = state->frame.tick;
@@ -342,16 +342,20 @@ static bool stream_client(const Options *o, Net *net, View *view) {
             else
                 traffic.since = 0;
             stats.view_seed = net->view_seed;
-            stats.widths = state->widths;
+            const StreamView *picture = stream_display(cache, finished ? UINT64_MAX : displayed);
+            stats.widths = picture->state.widths;
             stats.slot = net->slot && net->script ? -1 : net->slot;
             stats.focus = net->script && !o->beam_test ? -1 : net->slot;
             stats.verified = state->frame.tick;
             stats.waiting = closing || now - arrival > SDL_NS_PER_SECOND / 5;
             if (finished)
                 pending.sent = state->sample;
-            stats.camera = state->camera;
-            if (!view_stream(view, cache, &pending, &stats))
+            stats.unconfirmed = pending.sent - state->sample;
+            stats.camera = picture->state.camera;
+            if (!view_stream(view, picture, &pending, &stats))
                 return false;
+            if (net->slot)
+                displayed = picture->state.frame.tick;
             draw = target + 1;
         }
         SDL_Delay(1);
