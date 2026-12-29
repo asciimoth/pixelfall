@@ -25,11 +25,16 @@ enum Message {
     TEXTURE_ACK,
     TEXTURE_RETIRE,
     WINDOW_GAME,
-    COMPRESSED_ACK
+    COMPRESSED_ACK,
+    REQUEST_RANGE,
+    RETIRE_RANGE,
+    TEXTURE_RAW
 };
 enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
 enum {
-    PROTOCOL = 50,
+    PROTOCOL = 52,
+    SAMPLE_BYTES = 5 + WORLD_INPUT_BYTES,
+    GRAB_BYTES = SAMPLE_BYTES + 8,
     ACK_HEADER = 3 + STREAM_CAMERA_BYTES,
     VIEW_WINDOW = 3,
     HELLO_HEADER = 20 + STREAM_CAMERA_BYTES,
@@ -42,8 +47,7 @@ enum { PING_INTERVAL_MS = 1000, PEER_TIMEOUT_MIN_MS = 20000 };
 _Static_assert(STREAM_BYTES >= (size_t)TEXTURE_BYTES, "reuse the stream scratch buffers");
 _Static_assert(TEXTURE_BATCH_BYTES <= (size_t)TEXTURE_BYTES, "batch fits the image decoder");
 _Static_assert(1 + 2 * TEXTURE_LIMIT <= TEXTURE_WINDOW_BYTES, "one retirement batch must fit");
-_Static_assert(1 + ZSTD_COMPRESSBOUND(TEXTURE_BYTES) <= TEXTURE_WINDOW_BYTES,
-               "one maximum-size image must always fit");
+_Static_assert(1 + TEXTURE_BYTES <= TEXTURE_WINDOW_BYTES, "one maximum-size image must always fit");
 
 // Match ENet's network-order CRC across the header and all payload fragments.
 // Skip empty buffers because zlib treats a NULL buffer as a fresh checksum.
@@ -68,7 +72,7 @@ static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *da
     return true;
 }
 
-// Each reliable fragment consumes a sequence number. Keep a compressed
+// Each reliable fragment consumes a sequence number. Keep an encoded
 // view inside ENet's receive window even when it starts mid-window.
 static size_t packet_capacity(size_t mtu) {
     size_t payload = mtu - sizeof(ENetProtocolHeader) - sizeof(ENetProtocolSendFragment) -
@@ -255,23 +259,60 @@ static bool acknowledge(Net *net, TextureId id) {
     return send_packet(net, net->server, ASSETS, data, sizeof data);
 }
 
+// Both lists are built in strictly increasing order. A contiguous batch
+// needs just its inclusive endpoints, even across a 64-ID set boundary.
+static size_t compact_ids(uint8_t *packet, size_t size, enum Message range) {
+    if (size > 5 && frame_get(packet + size - 2, 2) - frame_get(packet + 1, 2) == (size - 3) / 2) {
+        packet[0] = range;
+        memcpy(packet + 3, packet + size - 2, 2);
+        return 5;
+    }
+    return size;
+}
+
+// Expand into scratch before the usual ID and catalog validation.
+static size_t expand_ids(uint8_t *ids, size_t limit, const uint8_t *packet, size_t size) {
+    if (size != 5)
+        return 0;
+    unsigned first = frame_get(packet + 1, 2), last = frame_get(packet + 3, 2);
+    if (!first || last < first + 2 || last - first >= limit)
+        return 0;
+    for (unsigned id = first; id <= last; ++id)
+        frame_put(ids + 2 * (id - first), id, 2);
+    return 2 * (last - first + 1);
+}
+
 // A push can arrive before the first view or cross a pull in flight.
 static bool receive_texture(Net *net, const uint8_t *data, size_t n) {
-    if (n && data[0] == TEXTURE_RETIRE) {
-        if (!texture_decode_retirements(net->textures, data + 1, n - 1))
+    if (n && (data[0] == TEXTURE_RETIRE || data[0] == RETIRE_RANGE)) {
+        const uint8_t *ids = data + 1;
+        size_t bytes = n - 1;
+        if (data[0] == RETIRE_RANGE) {
+            bytes = expand_ids(net->scratch.raw, TEXTURE_LIMIT, data, n);
+            ids = net->scratch.raw;
+        }
+        if (!texture_decode_retirements(net->textures, ids, bytes))
             return false;
         net->received += n;
         return acknowledge(net, 0);
     }
-    // ZSTD_decompress also accepts concatenated frames.
-    if (n <= 1 || data[0] != TEXTURE_DATA || n - 1 > ZSTD_compressBound(TEXTURE_BYTES) ||
-        ZSTD_findFrameCompressedSize(data + 1, n - 1) != n - 1)
+    if (n <= 1)
         return false;
-    size_t size = ZSTD_decompress(net->scratch.raw, TEXTURE_BYTES, data + 1, n - 1);
+    const uint8_t *images = data + 1;
+    size_t size = n - 1;
+    if (data[0] == TEXTURE_DATA) {
+        // ZSTD_decompress also accepts concatenated frames.
+        if (size > ZSTD_compressBound(TEXTURE_BYTES) ||
+            ZSTD_findFrameCompressedSize(images, size) != size)
+            return false;
+        size = ZSTD_decompress(net->scratch.raw, TEXTURE_BYTES, images, size);
+        if (ZSTD_isError(size))
+            return false;
+        images = net->scratch.raw;
+    } else if (data[0] != TEXTURE_RAW)
+        return false;
     TextureId ids[TEXTURE_BATCH];
-    if (ZSTD_isError(size))
-        return false;
-    size_t count = texture_decode(net->textures, net->scratch.raw, size, ids, TEXTURE_BATCH);
+    size_t count = texture_decode(net->textures, images, size, ids, TEXTURE_BATCH);
     if (!count)
         return false;
     net->received += n;
@@ -296,6 +337,7 @@ static bool request_missing(Net *net) {
         }
         texture_remove_bits(wanted, i, sent->words[i]);
     }
+    n = compact_ids(data, n, REQUEST_RANGE);
     return n == 1 || send_packet(net, net->server, ASSETS, data, n);
 }
 
@@ -327,8 +369,8 @@ typedef struct {
 } Batch;
 
 // Keep each batch within one priority class. A single large image gets
-// a compression trial. Add smaller records only when even the worst-case
-// frame fits, so a failed trial always has exactly one cacheable wire size.
+// a compression trial. The raw fallback caps a batch at its record bytes
+// plus one tag. Only a single image can exceed the remaining budget.
 static bool gather(const Net *net, int slot, size_t available, const TextureSet *priority,
                    const TextureSet *filter, Batch *batch, bool *waiting) {
     const TextureSet *live = texture_live(net->textures);
@@ -344,8 +386,7 @@ static bool gather(const Net *net, int slot, size_t available, const TextureSet 
                 continue;
             }
             size_t size = batch->size + texture_encoded_size(texture_get(net->textures, id));
-            if (batch->count &&
-                (size > TEXTURE_BATCH_BYTES || 1 + ZSTD_compressBound(size) > available))
+            if (batch->count && (size > TEXTURE_BATCH_BYTES || 1 + size > available))
                 return true;
             batch->ids[batch->count++] = id;
             batch->size = size;
@@ -410,6 +451,7 @@ static bool sync_catalog(Net *net, int slot) {
         }
     }
     if (n > 1) {
+        n = compact_ids(net->scratch.raw, n, RETIRE_RANGE);
         if (n > TEXTURE_WINDOW_BYTES - window->bytes)
             return true; // Retry this revision after the next ACK.
         if (!send_asset(net, slot, 0, net->scratch.raw, n))
@@ -458,10 +500,16 @@ static const PackedBatch *pack_batch(Net *net, BatchCache *cache, const Batch *b
     }
     uint8_t *data = net->scratch.compressed + cache->used;
     data[0] = TEXTURE_DATA;
-    size_t n =
-        ZSTD_compress(data + 1, ZSTD_compressBound(TEXTURE_BYTES), net->scratch.raw, used, 1);
+    size_t n = used;
+    if (used > 24)
+        n = ZSTD_compress(data + 1, ZSTD_compressBound(TEXTURE_BYTES), net->scratch.raw, used, 1);
     if (ZSTD_isError(n))
         return NULL;
+    if (n >= used) {
+        data[0] = TEXTURE_RAW;
+        memcpy(data + 1, net->scratch.raw, used);
+        n = used;
+    }
     PackedBatch *item = &cache->items[cache->count++];
     *item = (PackedBatch){*batch, data, n + 1};
     cache->used += item->bytes;
@@ -613,7 +661,7 @@ static bool prepare_window(Net *net, const Session *s, int slot, bool final, Win
     if (base->paced)
         --base->paced;
     memcpy(base->widths, net->widths, sizeof base->widths);
-    // Prefix the delta in scratch so game data shares its compression frame.
+    // Pack the game prefix and view delta together in one payload.
     size_t topics = s->script_state ? s->script_state->replica.size : 0;
     size_t fixed = GAME_HEADER + base->messages.size + STREAM_BYTES;
     if (topics > SIZE_MAX - fixed || !reserve_window(buffer, fixed + topics))
@@ -723,14 +771,12 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
             return false;
         header += used;
     }
-    // The sender writes one frame with a known size. Check the length against
-    // the wire fields before growing the buffer or applying any part of the view.
-    uint64_t expected = ZSTD_getFrameContentSize(data + header, n - header);
+    size_t space = encode_space(data + header, n - header);
     uint64_t maximum = game ? (uint64_t)REPLICA_BYTES + WINDOW_FIXED_BYTES : STREAM_BYTES;
-    if (expected > maximum || expected > SIZE_MAX || !reserve_window(&net->scratch, expected))
+    if (!space || space > maximum || !reserve_window(&net->scratch, space))
         return false;
-    size_t size = ZSTD_decompress(net->scratch.raw, expected, data + header, n - header);
-    if (ZSTD_isError(size) || size != expected)
+    size_t size = encode_read(net->scratch.raw, space, data + header, n - header);
+    if (!size)
         return false;
     GameUpdate update = {0};
     Replica staged = {0};
@@ -855,14 +901,20 @@ void net_broadcast(Net *net, Session *s) {
     enet_host_flush(net->host);
 }
 
-bool net_input(Net *net, Input input) {
+bool net_input(Net *net, Input input, const Origin *drag) {
     if (!net->slot || net->script || net->ending || net->samples[net->slot] == UINT32_MAX)
         return false;
-    uint8_t data[5 + WORLD_INPUT_BYTES] = {SAMPLE};
+    uint8_t data[GRAB_BYTES] = {SAMPLE};
+    if (drag) {
+        if (input.op != GRAB)
+            return false;
+        frame_put(data + SAMPLE_BYTES, drag->x, 4);
+        frame_put(data + SAMPLE_BYTES + 4, drag->y, 4);
+    }
     uint32_t sequence = net->samples[net->slot] + 1;
     frame_put(data + 1, sequence, 4);
     if (!frame_write_input(data + 5, WORLD_INPUT_BYTES, input) ||
-        !send_packet(net, net->server, INPUT, data, sizeof data))
+        !send_packet(net, net->server, INPUT, data, drag ? GRAB_BYTES : SAMPLE_BYTES))
         return false;
     net->samples[net->slot] = sequence;
     if (input.action > net->sent_action)
@@ -947,6 +999,11 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
     if (net->streams[slot] && channel == ASSETS && n && data[0] == TEXTURE_REQUEST &&
         receive_requests(net, slot, data + 1, n - 1))
         return;
+    if (net->streams[slot] && channel == ASSETS && n && data[0] == REQUEST_RANGE) {
+        size_t bytes = expand_ids(net->scratch.raw, TEXTURE_PULL, data, n);
+        if (receive_requests(net, slot, net->scratch.raw, bytes))
+            return;
+    }
     if (net->streams[slot] && channel == ASSETS && n == 3) {
         TextureId id = frame_get(data + 1, 2);
         TextureWindow *window = &net->delivery[slot];
@@ -968,15 +1025,24 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
         --net->outstanding[slot];
         return;
     }
-    if (net->streams[slot] && !net->script && channel == INPUT && n == 5 + WORLD_INPUT_BYTES &&
-        data[0] == SAMPLE && frame_read_input(&input, data + 5, WORLD_INPUT_BYTES)) {
+    if (net->streams[slot] && !net->script && channel == INPUT &&
+        (n == SAMPLE_BYTES || n == GRAB_BYTES) && data[0] == SAMPLE &&
+        frame_read_input(&input, data + 5, WORLD_INPUT_BYTES) &&
+        (n == SAMPLE_BYTES || input.op == GRAB)) {
         uint32_t sample = frame_get(data + 1, 4);
         if (sample <= net->samples[slot])
             return;
         // Check the peer's published placements before consulting the host catalog.
         const StreamManifest *manifest = &net->streams[slot]->view.manifest;
-        if ((!frame_places_prop(input.op) || stream_placement(manifest, input)) &&
-            session_input(s, slot, input)) {
+        bool valid;
+        if (n == GRAB_BYTES) {
+            Origin target = {frame_coord(data + SAMPLE_BYTES),
+                             frame_coord(data + SAMPLE_BYTES + 4)};
+            valid = session_grab(s, slot, input, target);
+        } else
+            valid = (!frame_places_prop(input.op) || stream_placement(manifest, input)) &&
+                    session_input(s, slot, input);
+        if (valid) {
             net->samples[slot] = sample;
             return;
         }

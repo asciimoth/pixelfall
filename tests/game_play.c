@@ -695,7 +695,8 @@ static void cursor_only(bool signed_world) {
                  "  if t=='1' then world.spawn(block,150,450)\n"
                  "  elseif t=='3' then world.remove_player(0)\n"
                  "  elseif t=='4' then assert(p.input.op=='custom' and p.input.tap)\n"
-                 "  elseif t=='5' then assert(p.input.op=='drag') end\n"
+                 "  elseif t=='5' then assert(p.input.op=='drag')\n"
+                 "  elseif t=='6' then world.input[0]={op='custom'} end\n"
                  "end");
     Session *s = open_game(&game, signed_world, false);
     assert(session_input(s, 0, (Input){150, 450, IDLE, 1, 0, 0}) && session_seal(s));
@@ -712,6 +713,45 @@ static void cursor_only(bool signed_world) {
     assert(session_input(s, 0, tap));
     assert(session_seal(s) && session_seal(s));
     assert(!s->world.players[0].spawned && rigid_grip(&s->world, 0).id);
+    // Lua replaces the new grab with a tap that preserves the old grip.
+    // Neither the pending target nor a retry may steer that grip.
+    Input grab = {200, 450, GRAB, 1, 3, 0};
+    for (int i = 0; i < 2; ++i) {
+        assert(session_grab(s, 0, grab, (Origin){220 + i, 460}) && session_seal(s));
+        Input held = s->controls[0].latest;
+        assert(held.op == DRAG && held.x == 160 && held.y == 450);
+    }
+    close_game(&game, s);
+}
+
+// A script can pick up a different prop while the client is still waiting
+// for confirmation. A retry belongs to the first pickup only.
+static void replaced_grip(bool signed_world) {
+    Game game = {0};
+    assert(game_load("tests/assets", GAME_HOST, &game));
+    check(&game, "local block = asset.prop{width=8,height=8}\n"
+                 "function game.on_tick(t)\n"
+                 "  if t=='1' then\n"
+                 "    world.spawn(block,150,450)\n"
+                 "    world.spawn(block,250,450)\n"
+                 "  elseif t=='3' then world.input[1]={op='custom'}\n"
+                 "  elseif t=='5' then world.input[1]={op='grab',x=250,y=450} end\n"
+                 "end");
+    Session *s = open_game(&game, signed_world, false);
+    assert(session_input(s, 1, (Input){.radius = 1}) && session_seal(s));
+    Input grab = {150, 450, GRAB, 1, 1, 0};
+    assert(session_grab(s, 1, grab, (Origin){160, 450}) && session_seal(s));
+    unsigned first = rigid_grip(&s->world, 1).id;
+    assert(first && session_seal(s));
+    // A keyboard tap interrupted the drag without replacing it.
+    Input held;
+    assert(session_grab(s, 1, grab, (Origin){165, 450}) && session_seal(s));
+    assert(rigid_resume_drag(&s->world, 1, &held) && held.x == 165 && held.y == 450);
+    assert(session_seal(s));
+    unsigned second = rigid_grip(&s->world, 1).id;
+    assert(second && second != first);
+    assert(session_grab(s, 1, grab, (Origin){170, 450}) && session_seal(s));
+    assert(rigid_resume_drag(&s->world, 1, &held) && held.x == 250 && held.y == 450);
     close_game(&game, s);
 }
 
@@ -929,6 +969,8 @@ int main(void) {
     large_forces();
     cursor_only(false);
     cursor_only(true);
+    replaced_grip(false);
+    replaced_grip(true);
     pending();
     sleeping();
     split();

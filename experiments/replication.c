@@ -33,6 +33,69 @@ static bool pump(Trial *r, uint64_t until) {
     } while (true);
 }
 
+// Issue a full range plus one tiny image near the relay outage. Exercise
+// both asset encodings while the control and input channels stay active.
+enum {
+    STRESS_TICKS = 4 * HZ, // Include the relay outage and resumed traffic.
+    REQUEST_TICK = 5 * HZ / 2,
+    FIRST_IMAGE = 50000,
+    LAST_IMAGE = FIRST_IMAGE + TEXTURE_PULL
+};
+
+static bool request_images(Trial *r) {
+    for (int id = FIRST_IMAGE; id <= LAST_IMAGE; ++id) {
+        char name[TEXTURE_NAME + 1];
+        snprintf(name, sizeof name, "test-%d", id);
+        uint8_t pixels[] = {'B', id % 2 ? 'P' : 'w', 0, '#'};
+        if (!texture_register(r->host.textures, id, name, 2, 2, pixels, sizeof pixels) ||
+            !net_request_texture(&r->peer, id))
+            return false;
+    }
+    return true;
+}
+
+static bool drain(Trial *r, bool retiring) {
+    Net *host = &r->host, *peer = &r->peer;
+    uint64_t limit = us() + 5000000;
+    do {
+        bool ready = retiring ? texture_marked(texture_retired(peer->textures), LAST_IMAGE)
+                              : texture_get(peer->textures, LAST_IMAGE) != NULL;
+        if (ready && !host->outstanding[1] && !host->delivery[1].count)
+            return true;
+        if (!pump(r, us() + 500))
+            return false;
+    } while (us() < limit);
+    fprintf(stderr, "Timed out during texture %s with %u views and %u asset messages in flight\n",
+            retiring ? "retirement" : "delivery", host->outstanding[1], host->delivery[1].count);
+    return false;
+}
+
+static bool recover(Trial *r) {
+    Net *host = &r->host, *peer = &r->peer;
+    if (!drain(r, false))
+        return false;
+    for (int id = FIRST_IMAGE; id <= LAST_IMAGE; ++id) {
+        const Texture *a = texture_get(host->textures, id), *b = texture_get(peer->textures, id);
+        if (!a || !b || a->width != b->width || a->height != b->height ||
+            strcmp(a->name, b->name) || memcmp(a->pixels, b->pixels, a->width * a->height) ||
+            !texture_retire(host->textures, id))
+            return false;
+    }
+    // Give the ordinary broadcaster one chance to catch up after draining
+    // the queue. net_finish would bypass the outstanding-view limit.
+    net_broadcast(host, &r->session);
+    if (!drain(r, true))
+        return false;
+    for (int id = FIRST_IMAGE; id <= LAST_IMAGE; ++id)
+        if (!texture_marked(texture_retired(peer->textures), id))
+            return false;
+    uint64_t tick = peer->view->state.frame.tick;
+    if (tick + 1 < r->session.verified) // Idle streams may skip one tick.
+        return false;
+    check_view(peer->view, session_view(&r->session, tick + DELAY), 1);
+    return true;
+}
+
 typedef struct {
     unsigned holds, stalls;
     uint64_t mismatch, sum;
@@ -42,7 +105,7 @@ typedef struct {
 } Score;
 
 typedef struct {
-    unsigned draws, skips, max_age, misses;
+    unsigned ticks, draws, skips, max_age, misses;
     uint64_t encode, preview, forecast;
     Score projected, confirmed;
     uint64_t previous_host[CELLS / 64];
@@ -111,11 +174,12 @@ static void report(const char *scene, const char *link, const char *mode, const 
     printf("RESULT %-7s %-5s %-9s %4u %5u %4u %4u %4u %6.2f %6.2f %7.1f %6.1f %6.1f %6.2f\n", scene,
            link, mode, s->holds, s->stalls, r->skips, r->max_age, r->misses,
            s->sum ? 100. * s->mismatch / s->sum : 0, s->player / r->draws,
-           bytes * 8. * HZ / 1000 / DURATION, (double)r->encode / DURATION, (double)draw / DURATION,
+           bytes * 8. * HZ / 1000 / r->ticks, (double)r->encode / r->ticks, (double)draw / r->ticks,
            s->peak);
 }
 
-static bool run(Trial *r, Scenario scene, uint16_t port, uint16_t relay, Results *scores) {
+static bool run(Trial *r, Scenario scene, uint16_t port, uint16_t relay, bool stress,
+                Results *scores) {
     Session *s = &r->session;
     Net *host = &r->host, *peer = &r->peer;
     if (!game_load("demos/default", GAME_HOST, &r->server) ||
@@ -136,16 +200,23 @@ static bool run(Trial *r, Scenario scene, uint16_t port, uint16_t relay, Results
     const Materials *materials = material_catalog(r->client.textures);
     Prediction pending = {0};
     uint64_t start = us(), last = 0, bytes = host->bytes;
+    scores->ticks = stress ? STRESS_TICKS : DURATION;
     bool lifted = false;
-    for (unsigned t = 1; t <= DURATION; ++t) {
+    for (unsigned t = 1; t <= scores->ticks; ++t) {
         uint64_t due = start + (uint64_t)(t - 1) * 1000000 / HZ;
         if (!pump(r, due))
+            return false;
+        if (stress && t == REQUEST_TICK && !request_images(r))
             return false;
         Input input =
             scene == SELF ? scene_grab(t, peer->view->state.accepted) : (Input){.radius = 1};
         pending.sent = t;
         pending.inputs[t % STREAM_HISTORY] = input;
-        if (!net_input(peer, input) || !pump(r, 0) || !scene_step(s, scene, t))
+        Input held = scene_grab(t, true);
+        Origin target = {held.x, held.y};
+        bool dragging = input.op == GRAB && held.op == DRAG;
+        if (!net_input(peer, input, dragging ? &target : NULL) || !pump(r, 0) ||
+            !scene_step(s, scene, t))
             return false;
         GripPose grip = rigid_grip(&s->world, scene == SELF ? 1 : 0);
         lifted |= grip.id && grip.y < FLOOR_Y - 40;
@@ -173,6 +244,11 @@ static bool run(Trial *r, Scenario scene, uint16_t port, uint16_t relay, Results
         last = tick;
     }
     bytes = host->bytes - bytes;
+    if (stress && !recover(r)) {
+        fprintf(stderr, "View or texture recovery failed at client tick %" PRIu64 "\n",
+                peer->view->state.frame.tick);
+        return false;
+    }
     if (!net_finish(host, s))
         return false;
     limit = us() + 5000000;
@@ -180,10 +256,18 @@ static bool run(Trial *r, Scenario scene, uint16_t port, uint16_t relay, Results
         if (us() > limit || !pump(r, us() + 500))
             return false;
     check_view(peer->view, session_view(s, UINT64_MAX), 1);
-    if (scores->draws != DURATION - EVENT + 1 || (scene != CEILING && scene != TROLLEY && !lifted))
+    if (scene == SELF && (s->controls[1].accepted != 1 || peer->view->state.accepted != 1)) {
+        fprintf(stderr, "Grab was not confirmed\n");
+        return false;
+    }
+    if (scene != CEILING && scene != TROLLEY && !lifted) {
+        fprintf(stderr, "Failed to lift the grabbed box in scenario %u\n", (unsigned)scene);
+        return false;
+    }
+    if (scores->draws != scores->ticks - EVENT + 1)
         return false;
     static const char *const names[] = {"self", "other", "ceiling", "trolley", "storm"};
-    const char *link = relay ? "bad" : "local";
+    const char *link = !relay ? "local" : stress ? "burst" : "bad";
     report(names[scene], link, "confirmed", scores, &scores->confirmed, bytes, scores->preview);
     report(names[scene], link, "forecast", scores, &scores->projected, bytes,
            scores->preview + scores->forecast);
@@ -202,14 +286,16 @@ static bool parse(const char *arg, unsigned max, unsigned *value) {
 
 int main(int argc, char **argv) {
     unsigned scene, port, relay;
-    if (argc != 4 || !parse(argv[1], SCENARIOS - 1, &scene) || !parse(argv[2], UINT16_MAX, &port) ||
-        !parse(argv[3], UINT16_MAX, &relay) || (relay && !port)) {
-        fprintf(stderr, "Usage: %s SCENE HOST_PORT RELAY_PORT\n", argv[0]);
+    bool stress = argc == 5 && !strcmp(argv[4], "--stress");
+    if ((argc != 4 && !stress) || !parse(argv[1], SCENARIOS - 1, &scene) ||
+        !parse(argv[2], UINT16_MAX, &port) || !parse(argv[3], UINT16_MAX, &relay) ||
+        (relay && !port) || (stress && !relay)) {
+        fprintf(stderr, "Usage: %s SCENE HOST_PORT RELAY_PORT [--stress]\n", argv[0]);
         return 2;
     }
     Trial *r = calloc(1, sizeof *r);
     Results *scores = calloc(1, sizeof *scores);
-    bool ok = r && scores && run(r, scene, port, relay, scores);
+    bool ok = r && scores && run(r, scene, port, relay, stress, scores);
     if (!ok)
         fprintf(stderr, "Replication scenario %u failed at tick %" PRIu64 "\n", scene,
                 r ? r->session.verified : 0);

@@ -7,6 +7,7 @@
 
 enum {
     HEADER = STREAM_HEADER,
+    CROP = 24,
     ACTORS = 32,
     SPAWNED = 33,
     COASTING = 32, // Rider and motion flags share the spawned player mask.
@@ -28,7 +29,7 @@ enum {
     MASK = TILE * 8
 };
 _Static_assert(TILE == 64 && sizeof(Texel) == 4, "one mask bit per row and four byte planes");
-_Static_assert(HEADER + PLAYERS * ACTOR + ORIGIN_BYTES + SUPPORT_BYTES <= 256,
+_Static_assert(HEADER + PLAYERS * ACTOR + ORIGIN_BYTES + SUPPORT_BYTES <= STREAM_ACTOR_BYTES,
                "stream header allowance");
 _Static_assert((1u << PLAYERS) <= MOVING_SUPPORT, "actor bits must fit below stream flags");
 
@@ -596,8 +597,8 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
     frame_put(data + 8, view->frame.tick, 8);
     frame_put(data + 16, accepted, 4);
     frame_put(data + 20, sample, 4);
-    frame_put(data + 24, view->origin.x, 4);
-    frame_put(data + 28, view->origin.y, 4);
+    frame_put(data + CROP, view->origin.x, 4);
+    frame_put(data + CROP + 4, view->origin.y, 4);
     data[SPAWNED] = session_spawned(view);
     if (view->coasting[slot])
         data[SPAWNED] |= COASTING;
@@ -606,9 +607,18 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
     size_t used = actors(view, slot, live, widths, data, &motion);
     if (!used)
         return 0;
+    // Compare canonical visible fields, including origin, camera, widths
+    // and remote poses. A repeat is independent of hidden simulation state.
+    size_t bytes = used - CROP;
+    bool repeat = base->actor_bytes == bytes && !memcmp(base->actors, data + CROP, bytes);
+    if (!repeat) {
+        memcpy(base->actors, data + CROP, bytes);
+        base->actor_bytes = bytes;
+    }
     if (base->forecast && view->overlay.motion_count) {
         size_t n = write_motions(&view->overlay, live, camera, view->grips[slot], data + used);
         if (n) {
+            repeat = false;
             data[SPAWNED] |= MOTION_PRESENT;
             used += n;
         }
@@ -637,6 +647,8 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
             uint8_t *flags = data + used;
             used += write_tile(old, view, t, flags, active ? &base->live : &base->prefetch,
                                &base->image_rows[index], freeze ? frozen : NULL);
+            if (*flags)
+                repeat = false;
             // A changed mask includes moving props and airborne debris, even without a grip.
             if (active && (*flags & MASK_FLAGS))
                 motion = true;
@@ -659,6 +671,11 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
     s->cached = cached;
     s->accepted = accepted;
     s->sample = sample;
+    if (repeat && !skin_bytes) {
+        // An empty actor mask is reserved for a clock-only update.
+        memset(data + CROP, 0, HEADER - CROP);
+        return HEADER;
+    }
     return used;
 }
 
@@ -815,7 +832,24 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
     StreamState next = {.frame.tick = frame_get(data + 8, 8),
                         .accepted = frame_get(data + 16, 4),
                         .sample = frame_get(data + 20, 4)};
-    if (!read_origin(&next.origin, data + 24))
+    if ((s->cached.right && next.frame.tick <= s->frame.tick) ||
+        (limits.stop && next.frame.tick > limits.stop) || next.accepted > next.sample ||
+        next.accepted < s->accepted || next.accepted > limits.action || next.sample < s->sample ||
+        next.sample > limits.sample)
+        return false;
+    if (!data[ACTORS]) {
+        if (!s->cached.right || !s->widths[slot] || size != HEADER ||
+            memcmp(data + CROP, (uint8_t[HEADER - CROP]){0}, HEADER - CROP))
+            return false;
+        if (base->history)
+            remember_view(base, base->history);
+        s->frame.tick = next.frame.tick;
+        s->accepted = next.accepted;
+        s->sample = next.sample;
+        s->motion_count = 0; // Forecasts are per update, never carried forward.
+        return true;
+    }
+    if (!read_origin(&next.origin, data + CROP))
         return false;
     TileRect prior = s->cached;
     bool moved = s->origin.x != next.origin.x || s->origin.y != next.origin.y;
@@ -836,11 +870,7 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
             return false;
         length = changes.length;
     }
-    if (mask >= 1u << PLAYERS || !(mask & (1u << slot)) ||
-        (s->cached.right && next.frame.tick <= s->frame.tick) ||
-        (limits.stop && next.frame.tick > limits.stop) || next.accepted > next.sample ||
-        next.accepted < s->accepted || next.accepted > limits.action || next.sample < s->sample ||
-        next.sample > limits.sample)
+    if (mask >= 1u << PLAYERS || !(mask & (1u << slot)))
         return false;
     next.spawned = data[SPAWNED] & ~(MOTION_PRESENT | COASTING);
     if (next.spawned >= 1u << PLAYERS || !stream_camera_read(data + CAMERA, &next.camera))

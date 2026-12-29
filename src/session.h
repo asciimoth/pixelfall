@@ -64,9 +64,11 @@ static inline Texel session_texel(const Snapshot *s, int x, int y) {
 
 typedef struct {
     Input latest;
+    Origin drag_target; // Newest held target while the pickup point is still pending.
     uint64_t sampled;
     uint32_t accepted;
-    bool departing;
+    bool departing, has_target;
+    bool accepted_grab; // The last accepted press picked up this grip.
 } Control;
 
 // Half-open signed world tile rectangles in increasing, Lua-exact ID order.
@@ -179,6 +181,9 @@ bool session_join(Session *s, const uint8_t *data, size_t size);
 // Supply a valid sample at the host, with sequential action IDs per connection.
 // False for an invalid sample or out-of-order action. Retries update movement only.
 bool session_input(Session *s, int slot, Input input);
+// Submit a numbered grab with a held target in the same coordinate space.
+// False for an invalid grab or target. Only a successful pickup can be steered.
+bool session_grab(Session *s, int slot, Input grab, Origin target);
 // Reset a connection's controls and remove its avatar on the next sealed tick.
 void session_depart(Session *s, int slot);
 // Seal and apply one tick locally from the host's accepted inputs. False on failure.

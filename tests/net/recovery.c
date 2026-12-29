@@ -1,4 +1,5 @@
 #include "net_enet.h"
+#include "encode.h"
 #include "frontier.h"
 #include "game_local.h"
 #include "game_play.h"
@@ -56,7 +57,7 @@ static void checksums(void) {
     close_peer(&host);
 }
 
-// Exercise the real compressed, ordered channel without client sessions.
+// Exercise the real ordered channel without client sessions.
 static void follow(Net *host, Session *s, Net *peer) {
     do {
         assert(net_pump(host, s) && net_pump(peer, NULL));
@@ -171,7 +172,7 @@ static void bound_placement(Session *s) {
            shape.bounds.height == 16 && shape.bounds.y == input.y - 15);
     assert(id && id == texture_find(host.textures, "fir"));
     assert(!texture_get(peer.textures, id));
-    assert(net_input(&peer, input));
+    assert(net_input(&peer, input, NULL));
     while (!host.samples[peer.slot])
         assert(net_pump(&host, s));
     assert(session_seal(s));
@@ -202,7 +203,7 @@ static void bound_placement(Session *s) {
     // Valid wire representation, but no definition for this key.
     --input.op;
     ++input.action;
-    assert(net_input(&peer, input));
+    assert(net_input(&peer, input, NULL));
     while (host.streams[peer.slot])
         assert(net_pump(&host, s));
     assert(!host.samples[peer.slot]);
@@ -417,8 +418,14 @@ static void texture_window(Session *s) {
         assert(net_push_texture(&host, peer.slot, FIRST + i));
     }
     free(row);
+    // Reserve all but one tagged batch. The raw fallback guarantees the
+    // first pair fits even without space for Zstandard frame overhead.
+    size_t reserved = TEXTURE_WINDOW_BYTES - (1 + TEXTURE_BATCH_BYTES);
+    window->bytes = reserved;
     assert(net_pump(&host, s));
-    assert(window->count == 3 && window->pending[0].id == FIRST);
+    assert(window->count == 3 && window->bytes <= TEXTURE_WINDOW_BYTES);
+    window->bytes -= reserved;
+    assert(window->pending[0].id == FIRST);
     assert(window->pending[1].id == FIRST + 2 && window->pending[2].id == FIRST + 3);
     await_image(&host, s, &peer, FIRST + 3);
     for (int i = 0; i < 4; ++i)
@@ -580,7 +587,7 @@ static void wall_images(Session *s) {
     session_close(s);
 }
 
-// Each data message carries exactly one frame. A second, empty frame
+// Each compressed image message carries one frame. A second, empty frame
 // produces identical decompressed bytes but is not part of the image.
 static void extra_frame(Session *s) {
     Net host, peer;
@@ -623,11 +630,11 @@ static void texture_pulls(Session *s) {
     uint64_t before = peer.bytes;
     for (int id = UINT16_MAX; id >= FIRST; --id)
         assert(net_request_texture(&peer, id) && net_request_texture(&peer, id));
-    assert(net_pump(&peer, NULL) && peer.bytes == before + 1 + 2 * TEXTURE_PULL);
+    assert(net_pump(&peer, NULL) && peer.bytes == before + 5);
     while (!texture_marked(&window->requested, UINT16_MAX - 1))
         assert(net_pump(&host, s));
     assert(!texture_marked(&window->requested, UINT16_MAX));
-    assert(net_pump(&peer, NULL) && peer.bytes == before + 1 + 2 * TEXTURE_PULL + 3);
+    assert(net_pump(&peer, NULL) && peer.bytes == before + 5 + 3);
     while (!texture_marked(&window->requested, UINT16_MAX))
         assert(net_pump(&host, s));
     before = peer.bytes;
@@ -639,6 +646,10 @@ static void texture_pulls(Session *s) {
     }
     assert(net_pump(&host, s) && window->count == 2 && window->pending[0].id == FIRST);
     assert(window->pending[1].id == UINT16_MAX);
+    // The full batch compresses, while the last image goes out as one raw record.
+    size_t record = texture_encoded_size(texture_get(host.textures, UINT16_MAX));
+    assert(window->pending[0].bytes < 1 + TEXTURE_BATCH * record);
+    assert(window->pending[1].bytes == 1 + record);
     await_image(&host, s, &peer, UINT16_MAX);
     for (int id = FIRST; id <= UINT16_MAX; ++id) {
         assert(texture_resolve(peer.textures, texture_ref(id, 0)) == 'J');
@@ -647,6 +658,23 @@ static void texture_pulls(Session *s) {
         assert(!texture_marked(&window->requested, id));
     }
     assert(peer.bytes == before + 6 && !window->bytes);
+
+    // A gap in the list must leave the intervening image alone. The final
+    // contiguous range includes the largest ID and must stop there.
+    for (int i = 0; i < 3; ++i)
+        assert(texture_retire(host.textures, FIRST + i * 2));
+    assert(net_pump(&host, s) && window->count == 1 && window->bytes == 7);
+    while (window->count)
+        assert(net_pump(&peer, NULL) && net_pump(&host, s));
+    for (int i = 0; i < 5; ++i)
+        assert(texture_marked(texture_retired(peer.textures), FIRST + i) == !(i % 2));
+    for (int id = UINT16_MAX - 2; id <= UINT16_MAX; ++id)
+        assert(texture_retire(host.textures, id));
+    assert(net_pump(&host, s) && window->count == 1 && window->bytes == 5);
+    while (window->count)
+        assert(net_pump(&peer, NULL) && net_pump(&host, s));
+    for (int id = UINT16_MAX - 2; id <= UINT16_MAX; ++id)
+        assert(texture_marked(texture_retired(peer.textures), id));
 
     // Retirement must find both kinds of unsent demand even in words
     // where the host has never delivered an image to this viewer.
@@ -675,10 +703,12 @@ static void invalid_assets(Session *s) {
     assert(open_peer(&host, NULL, 0, INTERACTIVE));
     TextureId barrel = texture_find(host.textures, "barrel");
     TextureId fir = texture_find(host.textures, "fir");
-    enum { ASSETS = 2, TEXTURE_REQUEST = 5, TEXTURE_ACK = 7 };
+    enum { ASSETS = 2, TEXTURE_REQUEST = 5, TEXTURE_ACK = 7, REQUEST_RANGE = 11 };
     uint8_t request[1 + 2 * (TEXTURE_PULL + 1)] = {TEXTURE_REQUEST};
     for (int i = 0; i <= TEXTURE_PULL; ++i)
         frame_put(request + 1 + i * 2, i + 1, 2);
+    const uint8_t backwards[] = {REQUEST_RANGE, 10, 0, 5, 0};
+    const uint8_t excess[] = {REQUEST_RANGE, 1, 0, TEXTURE_PULL + 1, 0};
     const uint8_t duplicate[] = {TEXTURE_REQUEST, 30, 0, 30, 0};
     uint8_t reserved[] = {TEXTURE_REQUEST, 0, 0};
     frame_put(reserved + 1, TEXTURE_DYNAMIC_FIRST, 2);
@@ -690,6 +720,8 @@ static void invalid_assets(Session *s) {
     } invalid[] = {{request, 1},
                    {request, 4},
                    {request, sizeof request},
+                   {backwards, sizeof backwards},
+                   {excess, sizeof excess},
                    {duplicate, sizeof duplicate},
                    {reserved, sizeof reserved},
                    {ack, sizeof ack}};
@@ -742,12 +774,12 @@ static void scene_textures(Session *s) {
         assert(net_pump(&host, s));
         assert(window->count == TEXTURE_WINDOW && window->bytes <= TEXTURE_WINDOW_BYTES);
         if (scene) {
-            assert(!window->pending[0].id && window->pending[0].bytes == 1 + 2 * ACTIVE);
+            assert(!window->pending[0].id && window->pending[0].bytes == 5);
             assert(!net_push_texture(&host, 0, start - 1));
         } else {
             // A full asset window must leave room for input and the
             // resulting view before the scene finishes downloading.
-            assert(net_input(&peer, (Input){.op = TOGGLE_FLIGHT, .radius = 1, .action = 1}));
+            assert(net_input(&peer, (Input){.op = TOGGLE_FLIGHT, .radius = 1, .action = 1}, NULL));
             while (!host.samples[peer.slot])
                 assert(net_pump(&host, s));
             assert(window->count == TEXTURE_WINDOW);
@@ -870,6 +902,85 @@ static void resize_views(Session *s) {
     session_close(s);
 }
 
+// Hold back the client's view pump while the server accepts the grab.
+// Retries must move the original grip without firing another press.
+static void delayed_grab(Session *s) {
+    Net host, peer;
+    demo_session(s, ROOM_SEED);
+    assert(open_peer(&host, NULL, 0, INTERACTIVE));
+    assert(game_start_world(host.game, ROOM_SEED));
+    assert(open_peer(&peer, "127.0.0.1", host.host->address.port, INTERACTIVE));
+    follow(&host, s, &peer);
+    int slot = peer.slot;
+    Input place = {430, SURFACE_Y + 222, SPAWN_BEAM(8), 8, 1, 0};
+    Input grab = {454, SURFACE_Y + 222, GRAB, 1, 2, WALK_LEFT};
+    Origin target = {455, SURFACE_Y + 202};
+    assert(!net_input(&peer, place, &target));
+    assert(net_input(&peer, place, NULL));
+    while (!host.samples[slot])
+        assert(net_pump(&host, s));
+    assert(session_seal(s));
+    net_broadcast(&host, s);
+    follow(&host, s, &peer);
+    // Two samples arrive before pickup, then the next sample goes missing.
+    // Pick at the original point and use the newest target on the next tick.
+    for (unsigned sample = 2; sample <= 3; ++sample) {
+        target.y -= 5;
+        assert(net_input(&peer, grab, &target));
+        while (host.samples[slot] < sample)
+            assert(net_pump(&host, s) && host.streams[slot]);
+    }
+    for (int tick = 0; tick < 3; ++tick) {
+        if (tick == 2) {
+            // Confirmation is still in flight. A retry can now steer directly.
+            target.x += 8;
+            assert(net_input(&peer, grab, &target));
+            while (host.samples[slot] < 4)
+                assert(net_pump(&host, s) && host.streams[slot]);
+        }
+        assert(session_seal(s));
+        net_broadcast(&host, s);
+        Input sealed = session_view(s, UINT64_MAX)->frame.slots[slot];
+        assert(peer.view->state.accepted == 1 && s->controls[slot].accepted == 2);
+        if (!tick)
+            assert(sealed.op == GRAB && sealed.action == 2 && sealed.x == grab.x &&
+                   sealed.y == grab.y);
+        else
+            assert(sealed.op == DRAG && !sealed.action && sealed.x == target.x &&
+                   sealed.y == target.y);
+    }
+    follow(&host, s, &peer);
+    assert(peer.view->state.accepted == 2 && peer.view->state.grips[slot].id);
+
+    // Resume after a burst long enough to stop movement. Once released,
+    // even a fresh sample carrying the old press must leave the grip empty.
+    for (int i = 0; i < 6; ++i)
+        assert(session_seal(s));
+    assert(!s->controls[slot].latest.controls && rigid_holding(rigid_grip(&s->world, slot)));
+    target.y -= 10;
+    for (unsigned sample = 5; sample <= 7; ++sample) {
+        bool release = sample == 6;
+        Input in = release ? (Input){.radius = 1} : grab;
+        assert(net_input(&peer, in, release ? NULL : &target));
+        while (host.samples[slot] < sample)
+            assert(net_pump(&host, s) && host.streams[slot]);
+        assert(session_seal(s));
+        Input sealed = session_view(s, UINT64_MAX)->frame.slots[slot];
+        assert(!sealed.action && s->controls[slot].accepted == 2);
+        if (sample == 5)
+            assert(sealed.op == DRAG && sealed.y == target.y && sealed.controls == WALK_LEFT);
+        else
+            assert(sealed.op == IDLE);
+        assert(rigid_holding(rigid_grip(&s->world, slot)) == (sample == 5));
+    }
+    net_broadcast(&host, s);
+    follow(&host, s, &peer);
+    assert(!peer.view->state.grips[slot].id);
+    close_peer(&peer);
+    session_close(s);
+    close_peer(&host);
+}
+
 // Grips and their pixels must survive two consecutive updates in one client pump.
 // Only presentation can lag. Both input samples are already acknowledged.
 static void dragging(Session *s) {
@@ -886,7 +997,7 @@ static void dragging(Session *s) {
                             {454, SURFACE_Y + 214, DRAG, 1, 0, 0},
                             {454, SURFACE_Y + 200, DRAG, 1, 0, 0}};
     for (unsigned i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
-        assert(net_input(&peer, inputs[i]));
+        assert(net_input(&peer, inputs[i], NULL));
         while (host.samples[peer.slot] < i + 1)
             assert(net_pump(&host, s) && host.streams[peer.slot]);
         assert(session_seal(s));
@@ -931,7 +1042,7 @@ static void dragging(Session *s) {
         net_broadcast(&host, s);
         assert(host.outstanding[peer.slot] == (i == 2 ? 2u : 1u));
     }
-    assert(net_input(&peer, (Input){454, SURFACE_Y + 200, JUMP, 1, 3, 0}));
+    assert(net_input(&peer, (Input){454, SURFACE_Y + 200, JUMP, 1, 3, 0}, NULL));
     while (host.samples[peer.slot] < 5)
         assert(net_pump(&host, s) && host.streams[peer.slot]);
     assert(session_seal(s));
@@ -956,7 +1067,7 @@ static void stalled_viewer(Session *s) {
     uint16_t port = host.host->address.port;
     assert(port && open_peer(&observer, "127.0.0.1", port, BEAM_SCRIPT));
     follow(&host, s, &observer);
-    assert(observer.slot == 1 && !net_input(&observer, (Input){.radius = 1}));
+    assert(observer.slot == 1 && !net_input(&observer, (Input){.radius = 1}, NULL));
     for (int i = 1; i <= 120; ++i) {
         assert(session_beam_demo(s) && session_seal(s));
         net_broadcast(&host, s);
@@ -1013,7 +1124,7 @@ static void reconnect(Session *s) {
         assert(!peer.view->state.players[1].spawned);
         await_image(&host, s, &peer, texture_binding(host.textures, TEXTURE_SPRAY));
         Input toggle = {.radius = 1, .op = TOGGLE_FLIGHT, .action = 1};
-        assert(net_input(&peer, toggle));
+        assert(net_input(&peer, toggle, NULL));
         while (!host.samples[1])
             assert(net_pump(&host, s));
         assert(session_seal(s));
@@ -1027,7 +1138,7 @@ static void reconnect(Session *s) {
             // Send a signed stamp over ENet once the western sky is installed.
             for (int t = 0; t < LOAD_TICKS; ++t)
                 assert(session_seal(s));
-            assert(net_input(&peer, (Input){-32, 390, BUILD_ROCK, 3, 2, 0}));
+            assert(net_input(&peer, (Input){-32, 390, BUILD_ROCK, 3, 2, 0}, NULL));
             while (host.samples[1] < 2)
                 assert(net_pump(&host, s));
             assert(session_seal(s));
@@ -1364,7 +1475,74 @@ done:
     close_peer(&host);
 }
 
+// Exercise the actual transport framing, including the overlap boundary
+// between skip/run pairs read forwards and literal bytes read backwards.
+static void view_packets(void) {
+    enum { DIRECT, SPARSE, SPARSE_ZSTD, LIMIT = 512 * 1024 };
+    size_t capacity = 1 + ZSTD_compressBound(STREAM_BYTES);
+    uint8_t *raw = calloc(1, STREAM_BYTES), *packet = malloc(capacity),
+            *copy = malloc(STREAM_BYTES);
+    assert(raw && packet && copy);
+    raw[0] = 7;
+    raw[256] = 3;
+    raw[257] = 9;
+    raw[1024] = 1;
+    // The first gap is exactly 255 bytes. The second needs three extensions.
+    const uint8_t expected[] = {SPARSE, 1, 4, 0, 0, 1, 255, 0, 2, 255, 255, 255, 1, 1, 1, 9, 3, 7};
+    size_t n = encode_packet(raw, 1025, packet, capacity);
+    assert(n == sizeof expected && !memcmp(packet, expected, n));
+    assert(encode_packet(raw, 1025, packet, n) == n);
+    assert(encode_space(packet, n) == 1025);
+    assert(!encode_read(copy, 1024, packet, n));
+    assert(encode_read(copy, 1025, packet, n) == 1025 && !memcmp(raw, copy, 1025));
+    assert(!encode_packet(raw, 1025, packet, n - 1));
+
+    const uint8_t invalid[][8] = {
+        {SPARSE, 64, 0, 0, 64, 1, 5, 1}, // Skip past the last byte.
+        {SPARSE, 64, 0, 0, 63, 2, 5, 1}, // Run over the end.
+        {SPARSE, 64, 0, 0, 0, 3, 5, 1},  // Missing literal.
+        {SPARSE, 64, 0, 0, 0, 0, 5, 1},  // Empty run.
+        {SPARSE, 64, 0, 0, 0, 2, 5, 0},  // Zero literal.
+        {SPARSE, 0, 0, 9, 0, 2, 5, 1},   // Excessive expansion.
+        {SPARSE, 0, 8, 0, 255, 255, 255, 255}, {255},
+    };
+    for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i)
+        assert(!encode_read(copy, STREAM_BYTES, invalid[i], sizeof invalid[i]));
+
+    // The sparse header and one skip/run pair cost five bytes. A 59-byte
+    // run fits the raw cutoff exactly. One more byte warrants compression.
+    for (int run = 59; run <= 60; ++run) {
+        memset(raw, 0, 128);
+        memset(raw, 42, run);
+        n = encode_packet(raw, 128, packet, capacity);
+        assert(n && packet[0] == (run == 59 ? SPARSE : SPARSE_ZSTD));
+        assert(encode_read(copy, STREAM_BYTES, packet, n) == 128 && !memcmp(raw, copy, 128));
+    }
+
+    // A run longer than 255 crosses several scan blocks. The next
+    // larger view bypasses the sparse trial even with identical contents.
+    for (int i = 0; i < 3; ++i) {
+        size_t size = LIMIT + (i == 1);
+        memset(raw, i == 2 ? 1 : 0, size);
+        if (i != 2)
+            memset(raw + 63, 42, 513);
+        n = encode_packet(raw, size, packet, capacity);
+        assert(n && packet[0] == (i ? DIRECT : SPARSE_ZSTD));
+        size_t space = encode_space(packet, n);
+        assert(space >= size && space <= STREAM_BYTES);
+        assert(!encode_read(copy, space - 1, packet, n));
+        assert(encode_read(copy, space, packet, n) == size && !memcmp(raw, copy, size));
+        assert(!encode_space(packet, n - 1));
+        size_t extra = ZSTD_compress(packet + n, capacity - n, "", 0, 1);
+        assert(!ZSTD_isError(extra) && !encode_space(packet, n + extra));
+    }
+    free(copy);
+    free(packet);
+    free(raw);
+}
+
 int main(void) {
+    view_packets();
     checksums();
     Session *s = malloc(sizeof *s);
     assert(s);
@@ -1384,6 +1562,7 @@ int main(void) {
     invalid_assets(s);
     scene_textures(s);
     resize_views(s);
+    delayed_grab(s);
     dragging(s);
     stalled_viewer(s);
     reconnect(s);

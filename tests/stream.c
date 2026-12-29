@@ -291,6 +291,70 @@ static void art_rows(StreamSender *base, StreamView *client, uint8_t *data) {
     free(v);
 }
 
+static void repeat_view(StreamSender *base, StreamView *client, uint8_t *data) {
+    Snapshot *v = calloc(1, sizeof *v);
+    StreamHistory *history = calloc(1, sizeof *history);
+    assert(v && history);
+    client->history = history;
+    art_reset(&v->overlay.texel);
+    v->players[0] = (Player){.spawned = true, .x = 100 * SUBCELL, .y = 100 * SUBCELL};
+    v->cells[0][0] = ROCK;
+    v->overlay.motion_count = 1;
+    v->overlay.motions[0] = (PropMotion){.bounds = {0, 0, 1, 1}, .rows = {1}};
+    base->forecast = true;
+    StreamLimits limits = {.sample = 4, .action = 1};
+    // A repeat cannot establish a baseline, even with the join sentinel.
+    memset(data, 0, STREAM_HEADER);
+    frame_put(data, UINT64_MAX, 8);
+    assert(!stream_read(client, 0, limits, data, STREAM_HEADER));
+    size_t n = stream_write(base, v, 0, 0, 0, data, STREAM_BYTES);
+    assert(n > STREAM_HEADER && stream_read(client, 0, limits, data, n));
+    assert(client->state.motion_count == 1);
+    v->frame.tick = 4;
+    base->forecast = false;
+    n = stream_write(base, v, 0, 1, 4, data, STREAM_BYTES);
+    assert(n == STREAM_HEADER && !data[32]);
+    assert(!stream_read(client, 0, (StreamLimits){0}, data, n));
+    assert(!stream_read(client, 0, limits, data, n + 1));
+    data[24] = TILE;
+    assert(!stream_read(client, 0, limits, data, n));
+    data[24] = 0;
+    assert(!client->state.frame.tick && client->state.motion_count == 1);
+    assert(stream_read(client, 0, limits, data, n));
+    assert(client->state.frame.tick == 4 && client->state.sample == 4 &&
+           client->state.accepted == 1 && !client->state.motion_count);
+    assert(history->previous.state.motion_count == 1 &&
+           history->previous.tiles[0].cells[0] == ROCK);
+    assert(!stream_read(client, 0, limits, data, n));
+    check_view(client, v, 0);
+
+    // Repeated views must advance display history even without dirty tiles.
+    ++v->frame.tick;
+    n = stream_write(base, v, 0, 1, 4, data, STREAM_BYTES);
+    assert(n == STREAM_HEADER && stream_read(client, 0, limits, data, n));
+    const StreamView *previous = stream_display(client, 3);
+    assert(previous->state.frame.tick == 4 && !previous->state.motion_count);
+    assert(previous->tiles[0].cells[0] == ROCK);
+
+    // Fresh motion samples still need delivery when all pixels are identical.
+    ++v->frame.tick;
+    base->forecast = true;
+    n = stream_write(base, v, 0, 1, 4, data, STREAM_BYTES);
+    assert(n > STREAM_HEADER && stream_read(client, 0, limits, data, n));
+    assert(client->state.motion_count == 1);
+
+    // An actor-only change must still publish a fresh pose.
+    base->forecast = false;
+    ++v->frame.tick;
+    ++v->players[0].x;
+    n = stream_write(base, v, 0, 1, 4, data, STREAM_BYTES);
+    assert(n > STREAM_HEADER && stream_read(client, 0, limits, data, n));
+    check_view(client, v, 0);
+    client->history = NULL;
+    free(history);
+    free(v);
+}
+
 static void cadence(StreamSender *base, uint8_t *data) {
     Snapshot *v = calloc(1, sizeof *v);
     assert(v);
@@ -740,6 +804,9 @@ int main(void) {
     memset(client, 0, sizeof *client);
     cadence(base, data);
     memset(base, 0, sizeof *base);
+    repeat_view(base, client, data);
+    memset(base, 0, sizeof *base);
+    memset(client, 0, sizeof *client);
     art_rows(base, client, data);
     memset(base, 0, sizeof *base);
     memset(client, 0, sizeof *client);

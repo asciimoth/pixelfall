@@ -7,6 +7,7 @@
 // The outer tile is prefetched once and may be stale until it becomes live.
 enum {
     STREAM_MARGIN = 2,
+    STREAM_ACTOR_BYTES = 256, // Header, crop and all visible poses.
     STREAM_MOTIONS = 32,
     STREAM_MOTION_BYTES = 3072,
     STREAM_COLS = (VIEW_MAX_W + TILE - 2) / TILE + 1 + 2 * (STREAM_MARGIN + 1),
@@ -129,6 +130,9 @@ typedef struct {
     int widths[PLAYERS]; // Requested widths. Zero selects the reference view.
     CameraRequest camera;
     StreamView view;
+    // Encoded crop and poses, excluding tick and acknowledgments.
+    uint8_t actors[STREAM_ACTOR_BYTES];
+    size_t actor_bytes;
     unsigned paced;        // After filling the queue, space ordinary views by two ticks.
     bool forecast;         // Include bounded body samples for clients with views in flight.
     unsigned motion;       // Extra full-rate views remaining after nearby movement.
@@ -151,7 +155,7 @@ static inline int stream_index(int col, int row) {
 // Maximum uncompressed update. Use one reusable scratch buffer per concurrent encoder.
 enum {
     STREAM_SKIN_BYTES = 4 + TEXTURE_DYNAMIC_COUNT * (7 + SKIN_PIXELS),
-    STREAM_BYTES = 256 + STREAM_MOTION_BYTES + STREAM_SKIN_BYTES +
+    STREAM_BYTES = STREAM_ACTOR_BYTES + STREAM_MOTION_BYTES + STREAM_SKIN_BYTES +
                    STREAM_TILES * (1 + TILE * TILE + 4 * TILE * 8 + 8 + sizeof(ArtTile))
 };
 

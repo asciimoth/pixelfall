@@ -1,3 +1,4 @@
+#include "encode.h"
 #include "net_enet.h"
 
 #include <inttypes.h>
@@ -110,7 +111,7 @@ static bool open_view(Net *net, Game *game, const char *address, uint16_t port) 
 }
 
 // Isolate repeated movement of a detailed private image from world physics
-// and ENet scheduling. Both trials encode, compress and validate the same
+// and ENet scheduling. Both trials encode, decode and validate the same
 // visible colors and include the first transfer in their byte counts.
 static bool moving_image(bool shared) {
     enum { FRAMES = 120 };
@@ -121,9 +122,10 @@ static bool moving_image(bool shared) {
     StreamSender *sender = calloc(1, sizeof *sender);
     StreamView *client = calloc(1, sizeof *client);
     Snapshot *v = calloc(1, sizeof *v);
-    uint8_t *raw = malloc(STREAM_BYTES), *compressed = malloc(ZSTD_compressBound(STREAM_BYTES));
+    size_t capacity = 1 + ZSTD_compressBound(STREAM_BYTES);
+    uint8_t *raw = malloc(STREAM_BYTES), *packet = malloc(capacity);
     bool ok = false;
-    if (!sender || !client || !v || !raw || !compressed)
+    if (!sender || !client || !v || !raw || !packet)
         goto done;
     sender->view.station = client->station = true;
     art_reset(&v->overlay.texel);
@@ -141,11 +143,11 @@ static bool moving_image(bool shared) {
         for (int i = 0; i < SIDE * SIDE; ++i)
             art[i / SIDE * TILE + left + i % SIDE] = shared ? texture_ref(id, i) : pixels[i];
         size_t n = stream_write(sender, v, 0, 0, 0, raw, STREAM_BYTES);
-        if (!n || !stream_read(client, 0, (StreamLimits){0}, raw, n))
+        if (!n)
             goto done;
-        size_t size =
-            ZSTD_compress(compressed, ZSTD_compressBound(STREAM_BYTES), raw, n, STREAM_COMPRESSION);
-        if (ZSTD_isError(size))
+        size_t size = encode_packet(raw, n, packet, capacity);
+        if (!size || encode_read(raw, STREAM_BYTES, packet, size) != n ||
+            !stream_read(client, 0, (StreamLimits){0}, raw, n))
             goto done;
         bytes += size;
         for (int i = 0; i < SIDE * SIDE; ++i) {
@@ -154,12 +156,12 @@ static bool moving_image(bool shared) {
                 goto done;
         }
     }
-    printf("moving %s %dx%d, %d views: %.3f CPU ms, %zu compressed bytes\n",
+    printf("moving %s %dx%d, %d views: %.3f CPU ms, %zu encoded bytes\n",
            shared ? "skin" : "inline", SIDE, SIDE, FRAMES,
            (clock() - start) * 1000.0 / CLOCKS_PER_SEC, bytes);
     ok = true;
 done:
-    free(compressed);
+    free(packet);
     free(raw);
     free(v);
     free(client);

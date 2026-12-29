@@ -447,7 +447,7 @@ Later views apply changes and deletions before callbacks. Multiple writes can
 collapse into one update. Topic changes never invoke message handlers.
 
 The snapshot length must fit an unsigned 32-bit integer. Count five bytes per
-topic plus name and encoded value. The compressed view, including world and
+topic plus name and encoded value. The encoded view, including world and
 messages, must fit one reliable ENet packet or the viewer disconnects. Test the
 full first view.
 
@@ -1376,8 +1376,14 @@ read-only until the first world frame. Sampling may start earlier.
 - In editable `window.on_event`, `window.on_motion` or `window.on_sample`,
   `window.press(sample)` queues a tap. Omit `tap` or set it to `true`. The
   oldest press supplies operation and target until acknowledged. Held controls
-  supply movement on retries. The queue holds 32 presses and raises on overflow.
-  For custom events use [`net.send_host(topic, value)`][messages].
+  supply movement on retries. When the only queued press is a grab, a client's
+  held drag also supplies the current target. If the host picks something up at
+  the original point, it uses the latest target on the following tick, even if
+  that tick's sample is lost. Overriding the grab with a different operation or
+  pickup point discards the target. If the host script later releases the grip
+  or grabs another object, retries of the first press cannot move the new grip.
+  The queue holds 32 presses and raises on overflow. For custom events use
+  [`net.send_host(topic, value)`][messages].
 
 ### Camera
 

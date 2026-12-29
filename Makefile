@@ -20,7 +20,7 @@ SOURCES := $(wildcard src/*.c tests/*.c tests/ui/*.c tests/net/*.c tests/net/*.h
 NIX_SOURCES := flake.nix
 MARKDOWN := README.md LUA.md
 
-.PHONY: bench-replication bench-falling-props bench-queries bench-map bench-codec bench-topics bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures bench-canvas
+.PHONY: bench-replication-stress bench-replication bench-falling-props bench-queries bench-map bench-codec bench-topics bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures bench-canvas
 .PHONY: bench-scenes bench-floodworks bench-sawmill-fire bench-survey-expedition
 .PHONY: bench-quarry-blasts bench-freight-yard bench-castle-siege bench-foundry
 .PHONY: bench-salvage-docks bench-timber-slide bench-storm-response
@@ -70,7 +70,7 @@ build/relay: tests/net/relay.c tests/net/link.c tests/net/link.h Makefile | buil
 
 build/replication-bench: experiments/replication.c
 build/assets: experiments/assets.c
-build/pixelfall build/replication-bench build/assets build/recovery build/scenes: src/encode.c
+build/pixelfall build/replication-bench build/assets build/recovery build/scenes build/stream: src/encode.c
 build/recovery: tests/net/recovery.c
 
 build/replication-bench build/assets build/recovery: src/net_enet.c $(CORE) $(HEADERS) Makefile | build/
@@ -97,6 +97,9 @@ build/timers: experiments/timers.c src/timers.c src/timers.h Makefile | build/
 
 bench-replication: build/replication-bench build/relay ## Compare direct and impaired co-op physics on loopback
 	bash tests/replication.sh ./build/replication-bench ./build/relay
+
+bench-replication-stress: build/replication-bench build/relay ## Exercise grabs and physics through burst loss and an outage
+	bash tests/replication.sh ./build/replication-bench ./build/relay --stress
 
 bench-stream: build/stream ## Compare per-client traffic near and far from a breaking beam
 	./$<

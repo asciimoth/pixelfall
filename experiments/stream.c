@@ -1,5 +1,6 @@
+#include "encode.h"
 #include "../tests/demo.h"
-#include "stream.h"
+#include "../tests/stream_check.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,8 +11,9 @@ enum { TICKS = 360, RATES = sizeof intervals / sizeof *intervals, CLIENTS = 2 };
 
 typedef struct {
     StreamSender base;
-    size_t join, live, peak;
-    unsigned views;
+    StreamView client;
+    size_t join, live, peak, direct;
+    unsigned views, repeats;
 } Link;
 
 static bool update(Link *link, const Session *host, int slot, int interval, uint8_t *raw,
@@ -24,13 +26,22 @@ static bool update(Link *link, const Session *host, int slot, int interval, uint
     if (tick && tick < TICKS && tick - prior->frame.tick < (unsigned)interval &&
         prior->accepted == accepted)
         return true;
-    size_t used = stream_write(&link->base, session_view(host, UINT64_MAX), slot, accepted, tick,
-                               raw, STREAM_BYTES);
+    const Snapshot *view = session_view(host, UINT64_MAX);
+    size_t used = stream_write(&link->base, view, slot, accepted, tick, raw, STREAM_BYTES);
     if (!used)
         return false;
-    size_t n = ZSTD_compress(packet, capacity, raw, used, STREAM_COMPRESSION);
-    if (ZSTD_isError(n))
+    if (tick) {
+        size_t direct = ZSTD_compress(packet, capacity, raw, used, STREAM_COMPRESSION);
+        if (ZSTD_isError(direct))
+            return false;
+        link->direct += direct + 1;
+        link->repeats += used == STREAM_HEADER;
+    }
+    size_t n = encode_packet(raw, used, packet, capacity);
+    if (!n || encode_read(raw, STREAM_BYTES, packet, n) != used ||
+        !stream_read(&link->client, slot, (StreamLimits){0, tick, accepted}, raw, used))
         return false;
+    check_view(&link->client, view, slot);
     ++n; // Include the message type.
     if (!tick)
         link->join = n;
@@ -44,7 +55,7 @@ static bool update(Link *link, const Session *host, int slot, int interval, uint
 }
 
 int main(void) {
-    size_t capacity = ZSTD_compressBound(STREAM_BYTES);
+    size_t capacity = 1 + ZSTD_compressBound(STREAM_BYTES);
     Session *host = calloc(1, sizeof *host);
     Link *links = calloc(RATES * CLIENTS, sizeof *links);
     uint8_t *raw = malloc(STREAM_BYTES), *packet = malloc(capacity);
@@ -82,8 +93,10 @@ int main(void) {
             printf("%2d Hz ", HZ / interval);
         else
             printf(" Auto ");
-        printf("%s: join %zu bytes, %u views, live %.1f kbit/s, peak %zu bytes\n",
-               i % CLIENTS ? "dunes" : "beam ", l->join, l->views, l->live * rate, l->peak);
+        printf("%s: join %zu bytes, %u views, live %.1f kbit/s, peak %zu bytes, "
+               "%u repeats, direct Zstd %.1f kbit/s\n",
+               i % CLIENTS ? "dunes" : "beam ", l->join, l->views, l->live * rate, l->peak,
+               l->repeats, l->direct * rate);
     }
     result = EXIT_SUCCESS;
 done:

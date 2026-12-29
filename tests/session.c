@@ -72,6 +72,57 @@ static void recording_write_failure(Session *s) {
     session_close(s);
 }
 
+// A short interruption keeps the anchor but never extends walking.
+// A longer one releases it, and a late copy cannot reacquire the player.
+static void drag_timeout(Session *s) {
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
+    FILE *file = tmpfile();
+    assert(file && session_header(s, file, true));
+    Input fly = {.op = TOGGLE_FLIGHT, .radius = 1, .action = 1};
+    assert(session_input(s, 0, fly) && session_input(s, 1, fly) && session_record(s, file));
+    Player p = s->world.players[0];
+    Input grab = {
+        p.x / SUBCELL + PLAYER_W / 2, p.y / SUBCELL + PLAYER_H / 2, GRAB, 1, 2, WALK_LEFT};
+    Origin target = {grab.x + 1, grab.y - 1};
+    assert(!session_grab(s, 1, grab, (Origin){-1, 0}));
+    assert(!session_grab(s, 1, grab, (Origin){0, ROOM_H}));
+    assert(!session_grab(s, 1, fly, target));
+    assert(s->controls[1].accepted == 1 && !s->controls[1].latest.action);
+    assert(session_grab(s, 1, grab, target) && session_record(s, file));
+    assert(rigid_holding(rigid_grip(&s->world, 1)));
+    // Once normal drag samples arrive, a retry of the original pickup
+    // cannot overwrite their newer target.
+    ++target.x;
+    Input drag = {target.x, target.y, DRAG, 1, 0, WALK_LEFT};
+    assert(session_input(s, 1, drag) && session_grab(s, 1, grab, (Origin){0, 0}));
+    assert(session_record(s, file));
+    Input held = session_view(s, UINT64_MAX)->frame.slots[1];
+    assert(held.op == DRAG && held.x == target.x && held.y == target.y);
+    for (int missed = 1; missed <= 9; ++missed) {
+        assert(session_record(s, file));
+        Input in = session_view(s, UINT64_MAX)->frame.slots[1];
+        assert(in.controls == (missed <= 2 ? WALK_LEFT : 0));
+        assert((in.op == DRAG) == (missed <= 8));
+        if (missed <= 8)
+            assert(in.x == target.x && in.y == target.y);
+        assert(rigid_holding(rigid_grip(&s->world, 1)) == (missed <= 8));
+    }
+    assert(session_grab(s, 1, grab, target) && session_record(s, file));
+    assert(!rigid_holding(rigid_grip(&s->world, 1)));
+    // Playback has only the sealed frames, with no transport or pending targets.
+    assert(session_finish(file));
+    uint64_t digest = s->world.digest, ticks = s->verified;
+    rewind(file);
+    assert(demo_replay(s, file));
+    bool done;
+    do {
+        assert(session_load(s, file, &done));
+    } while (!done);
+    assert(s->verified == ticks && s->world.digest == digest);
+    fclose(file);
+    session_close(s);
+}
+
 static void departure(Session *s, TestStream *observer) {
     assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
     FILE *file = tmpfile();
@@ -112,6 +163,7 @@ int main(void) {
     Session *host = malloc(sizeof *host);
     TestStream *peer = calloc(1, sizeof *peer);
     assert(host && peer);
+    drag_timeout(host);
     pending_action(host);
     recording_write_failure(host);
     departure(host, peer);

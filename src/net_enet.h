@@ -87,7 +87,9 @@ void net_leave(Net *net, unsigned timeout_ms);
 // Pass NULL for s on clients. Service bounded work without waiting.
 // False indicates a fatal transport or protocol error.
 bool net_pump(Net *net, Session *s);
-bool net_input(Net *net, Input input);
+// Send a client sample. A pending GRAB may include the current held
+// target in world cells. Return false on invalid input or send failure.
+bool net_input(Net *net, Input input, const Origin *drag);
 // Cached images are sent automatically while referenced. Explicit requests
 // and pushes persist across view changes and coalesce by ID, including
 // before registration. The host can target a connected slot or all current

@@ -150,6 +150,7 @@ check_stream() {
 cat >"$dir/custom/init.lua" <<'LUA'
 game.name = "Controllers"
 local sent, refilled, left
+local grabbing, grabbed, dragged
 local received = ""
 function game.on_player_join(slot)
     if slot == 1 then assert(world.player[slot]) end
@@ -159,7 +160,15 @@ function game.on_player_leave(slot)
 end
 function game.on_tick()
     local p = world.player[1]
-    if p and p.input and p.input.tap then
+    if grabbed and not dragged then
+        assert(p.input.op == "drag" and p.input.x == -10 and p.input.y == 360)
+        dragged = true
+    elseif p and p.input and p.input.op == "grab" then
+        assert(not grabbed and p.input.x == 202 and p.input.y == 405 and p.input.right)
+        world.place_player(0, 200, 400)
+        world.place_player(1, 230, 400)
+        grabbed = true
+    elseif p and p.input and p.input.tap then
         if not p.x then world.place_player(1, 317, 571) end
         received = received .. p.input.op
         world.input[1] = {}
@@ -182,8 +191,20 @@ function game.on_view()
         refilled = true
     end
 end
+-- Once the queue empties, send a signed target only while the grab is
+-- pending. The host must still use it on the tick after pickup.
+function window.on_sample(s)
+    if not refilled then return end
+    if s.pending == 0 then
+        if grabbing then return end
+        window.press{op="grab", x=202, y=405}
+        grabbing = true
+    end
+    if grabbing then return {op="drag", x=-10, y=360, right=true} end
+end
 function game.on_stop()
-    assert(refilled or (received == "toggle_flightjump" .. ("kick"):rep(30) .. "dig" and left), received)
+    local expected = "toggle_flightjump" .. ("kick"):rep(30) .. "dig"
+    assert(grabbing or (received == expected and dragged and left), received)
     game.log("info", "Controller stopped")
 end
 LUA
@@ -191,7 +212,7 @@ LUA
 pids+=("$!")
 wait_listening "$dir/play.log"
 "$game" "$dir/custom" --headless --join 127.0.0.1 "$port" --ticks 96 >"$dir/controller.log" 2>&1
-check_stream "$dir/controller.log" 96 33
+check_stream "$dir/controller.log" 96 34
 wait_players
 "$game" "$dir/custom" --headless --replay "$dir/play.pfr" >"$dir/play-replay.log"
 for log in play controller play-replay; do
@@ -339,9 +360,12 @@ for direction in up down; do
     for name in home busy disrupted; do
         grep -Eq "^$direction .* lost=[1-9]" "$dir/$name-link.log"
     done
-    grep -Eq "^$direction .* burst=6 outage=[1-9][0-9]* reordered=[1-9][0-9]* duplicated=1$" \
+    grep -Eq "^$direction .* burst=6 outage=[0-9]+ reordered=[1-9][0-9]* duplicated=1$" \
         "$dir/disrupted-link.log"
 done
+# The client samples every tick. A full view window can leave the host
+# silent for the entire outage while it waits for acknowledgments.
+grep -Eq '^up .* outage=[1-9]' "$dir/disrupted-link.log"
 
 # A stalled viewer and a late join must catch up after fracture and splash.
 start_host beam 810 --beam-test --loss-test --record "$dir/beam.pfr"
@@ -415,7 +439,8 @@ check_past_tick "$dir/stream-past.log"
 wait_players
 stop_relays
 grep -Eq ' INFO tick=245 stream rx=[1-9][0-9]* .* actions=2$' "$dir/stream-wifi.log"
-grep -Eq '^down .* burst=6 outage=[1-9]' "$dir/stream-wifi-link.log"
+grep -Eq '^down .* burst=6 ' "$dir/stream-wifi-link.log"
+grep -Eq '^up .* burst=6 outage=[1-9]' "$dir/stream-wifi-link.log"
 "$game" "$demo" --headless --workers 1 --replay "$dir/stream.pfr" >"$dir/stream-replay.log"
 result=$(awk '/ INFO tick=245 / {print $3, $4}' "$dir/stream.log")
 test -n "$result"

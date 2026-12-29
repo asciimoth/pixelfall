@@ -753,8 +753,8 @@ build/pixelfall demos/default --join 192.168.1.20 24680
 ```
 
 You can join or reconnect mid-game, including after a prop breaks. The host
-sends a compressed view of the current area and then updates it. Restart the
-client after a disconnect to get a fresh view.
+sends a view of the current area and then updates it. Restart the client after a
+disconnect to get a fresh view.
 
 Press **Ctrl+C** in the terminal to quit cleanly. A client asks the host to
 release its slot before exiting. The host uses ENet to ping idle connections
@@ -793,6 +793,10 @@ ticks. Both previews hold at their limits and expire after a second. The next
 update can correct a predicted bounce or pull. Pending brush strokes and cuts
 have a temporary tint. The host decides collisions, damage and edits.
 
+When you grab something, you can start dragging before the host confirms the
+pickup. If your connection stalls, the host keeps your grip at its last target
+for up to eight missed ticks. Walking and painting stop after two missed ticks.
+
 The host sends up to 60 views per second during movement, grabs and flying
 debris. Quiet views update at 30 Hz. When a client's queue fills, the host paces
 ordinary updates to that client at 30 Hz while views remain in flight. When two
@@ -800,14 +804,22 @@ consecutive ticks arrive together, the client can show them on successive draws.
 A slow connection or a long host stall can still cause skipped views. Busy areas
 use more bandwidth.
 
-Run `make bench-stream` to compare rates near and far from the
-[same breaking beam](docs/pixelfall-architecture.md#streaming-a-local-view). Run
-`make bench-replication` to compare a direct loopback connection with a delayed,
-jittery, lossy link. The
-[replication benchmark](docs/pixelfall-architecture.md#replication-benchmark)
-measures two players pulling apart a stack in separate trials, a ceiling
-shattering over a flying player, a trolley crash and a stack collapsing under
-falling debris.
+Three benchmarks measure how streaming behaves under load.
+
+- `make bench-stream` compares bandwidth near and far from the
+  [same breaking beam](docs/pixelfall-architecture.md#measured-application-downlink).
+  It counts repeated views and compares the live encoder with direct Zstandard
+  compression of the same updates.
+- `make bench-replication` compares direct loopback with a delayed, jittery,
+  lossy link. The
+  [five trials](docs/pixelfall-architecture.md#replication-benchmark) cover a
+  stack pulled apart by each player in turn, a ceiling shattering over a flying
+  player, a trolley crash and a stack collapsing under falling debris.
+- `make bench-replication-stress` runs those trials with a 100 ms base round
+  trip, up to 25 ms of added jitter each way, 5% loss, a burst of six dropped
+  packets and a 250 ms outage. It checks that the grab lifts the block, that all
+  65 requested textures arrive and retire, and that the recovered view matches
+  the host. Relay counters are in `build/replication-stress/`.
 
 ## Break a burning beam
 
@@ -950,16 +962,17 @@ hooks, and runs these tests without a physical display or GPU.
   and a breaking beam.
 - `make test-demos` launches an isolated copy of each demo headlessly.
 - `make test-network` checks spectators, reconnects, late joins during a burn, a
-  stalled viewer, bounded queues and final view delivery. It also checks texture
-  delivery by area, push and pull priorities, limits on outstanding batches and
-  bytes, malformed requests, and a barrel whose image arrives after placement.
-  It replaces a wall image while the transfer window is full and checks that a
-  distant player receives none of that wall's images. A crowded join checks that
-  live art and the Spray stencil arrive ahead of prefetches. One viewer stalls
-  while another cycles through 30 scenes of 2,000 textures each. Both end with
-  the last scene's images. It runs four clients over
-  [simulated Wi-Fi](#simulate-wi-fi) and checks each player's actions against a
-  headless replay of the host recording.
+  stalled viewer, bounded queues and final view delivery. It tests grab retries
+  during delayed confirmation and checks packet encoding across long stretches
+  of unchanged pixels. It also checks texture delivery by area, push and pull
+  priorities, limits on outstanding batches and bytes, malformed requests, and a
+  barrel whose image arrives after placement. It replaces a wall image while the
+  transfer window is full and checks that a distant player receives none of that
+  wall's images. A crowded join checks that live art and the Spray stencil
+  arrive ahead of prefetches. One viewer stalls while another cycles through 30
+  scenes of 2,000 textures each. Both end with the last scene's images. It runs
+  four clients over [simulated Wi-Fi](#simulate-wi-fi) and checks each player's
+  actions against a headless replay of the host recording.
 - `make test-regions` streams a five-player split and reunion with a delayed
   cold load on the host.
 - `make test-window` checks automatic local sharing, toolbar edits, floating,
@@ -1048,8 +1061,7 @@ build/scenes --workers 5 experiments/falling_props
   opens a firefighting cistern while the mills burn.
 - `make bench-survey-expedition` runs 600 ticks. Three players start at a depot.
   Two scouts use travel gates to reach cold terrain, fly in opposite directions,
-  return, then revisit their sites. Two peer views are encoded and compressed
-  every other tick.
+  return, then revisit their sites. Two peer views are encoded every other tick.
 - `make bench-quarry-blasts` runs 540 ticks. Six pairs of charges open terraced
   ore benches. The blasts fracture terrain, bend steel chutes and launch shards
   and gravel through the lower workings.
@@ -1084,15 +1096,15 @@ casks below the waterline, breached shells and swimmer-ticks. The timber slide
 checks for scree inside rooted tree masks and counts detached crowns.
 
 The expedition, freight yard, siege, salvage docks and storm response publish
-snapshots during the host tick. Every other tick the harness encodes and
-compresses each peer's world view. `Peer views` reports that cost, and
+snapshots during the host tick. Every other tick the harness encodes each peer's
+world view with the network encoder. `Peer views` reports that cost, and
 `Tick + views` adds it to the host time for those ticks. Byte counts cover
-compressed world views. Grid timings cover ticks that move a player grid,
-increase the grid count or bring all players back to one grid. A busy split tick
-has a separate grid for every player with at least 64 changed terrain cells in
-each. All scenes run without network sockets or GPU rendering. Setup and the
-final primary-grid digest are outside the timed ticks. Compare runs with the
-same build flags on the same machine.
+encoded world views. Grid timings cover ticks that move a player grid, increase
+the grid count or bring all players back to one grid. A busy split tick has a
+separate grid for every player with at least 64 changed terrain cells in each.
+All scenes run without network sockets or GPU rendering. Setup and the final
+primary-grid digest are outside the timed ticks. Compare runs with the same
+build flags on the same machine.
 
 After `make build`, watch a scene with
 `build/pixelfall experiments/floodworks --solo --ticks 540`. Use the matching

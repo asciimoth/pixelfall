@@ -181,8 +181,13 @@ static bool sample(Session *s, Net *net, GameLocal *local, uint64_t t, Predictio
     }
     if (!in.radius && player->accepted == player->sent)
         return true;
+    Origin target = {in.x, in.y};
+    const Origin *drag = NULL;
     if (player->accepted < player->sent) {
         Input press = player->items[player->accepted % QUEUE];
+        // A later queued press may have started a different drag.
+        if (press.op == GRAB && in.op == DRAG && player->sent - player->accepted == 1)
+            drag = &target;
         if (in.radius)
             press.controls = (press.controls & ~MOVEMENT) | (in.controls & MOVEMENT);
         in = press;
@@ -190,7 +195,7 @@ static bool sample(Session *s, Net *net, GameLocal *local, uint64_t t, Predictio
     player->scripted = (Input){0};
     if (!pending)
         return session_input(s, 0, in);
-    if (!net_input(net, in))
+    if (!net_input(net, in, drag))
         return false;
     pending->sent = net->samples[net->slot];
     pending->inputs[pending->sent % STREAM_HISTORY] = in;

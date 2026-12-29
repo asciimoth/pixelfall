@@ -286,7 +286,7 @@ static bool measure(const Scene *scene, Session *s, Streams *stream) {
         printf("Frontier   peak_grids=%d   split_ticks=%d   busy_split_ticks=%d   "
                "sleeping_chunks=%u\n",
                peak_grids, split_ticks, busy_ticks, sleeping);
-        printf("Compressed peer views   peers=%d   total_bytes=%zu   peak_packet_bytes=%zu\n",
+        printf("Encoded peer views   peers=%d   total_bytes=%zu   peak_packet_bytes=%zu\n",
                scene->peers, stream->bytes, stream->peak_packet);
     }
     if ((scene->sample_cuts && !cuts) || work.peak_falling < scene->min_falling ||
@@ -321,7 +321,7 @@ static bool run(const Scene *scene, unsigned workers) {
         goto done;
     s->members = (1u << (scene->peers + 1)) - 1;
     if (scene->peers) {
-        stream.capacity = ZSTD_compressBound(STREAM_BYTES);
+        stream.capacity = 1 + ZSTD_compressBound(STREAM_BYTES);
         stream.senders = calloc(scene->peers, sizeof *stream.senders);
         if (!stream.senders)
             goto done;

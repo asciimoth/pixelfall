@@ -339,9 +339,8 @@ liquids, breakwaters and floating cargo. Sawmill Fire drives reactions and
 support searches while collapsing structures alter the same tiles. The survey
 expedition exercises generation, freezing and reinstallation along with the
 snapshot and peer-view pipeline. The host and two scouts share terrain before
-splitting, and later return to their original sites. Encoding and Zstandard
-compression use the transport's stream format and level, with a baseline for
-each scout.
+splitting, and later return to their original sites. Each scout has a separate
+baseline and uses the [network encoder](#view-updates-and-stalls).
 
 Quarry Blasts adds the combined crater, terrain partitioning and blast impulse
 path. Freight Yard drives roller contacts, slippery surfaces, player grips and
@@ -918,7 +917,7 @@ viewers leave control of the trace with the host.
 | Channel | Delivery              | Carries                                  |
 | ------- | --------------------- | ---------------------------------------- |
 | Control | Reliable, ordered     | Handshake, views, replies, Lua data, end |
-| Input   | Unreliable, sequenced | Movement and pending action              |
+| Input   | Unreliable, sequenced | Movement, pending action and drag target |
 | Assets  | Reliable, ordered     | Texture requests, data and retirements   |
 
 Control and assets have independent ordering and acknowledgments.
@@ -927,10 +926,24 @@ Control and assets have independent ordering and acknowledgments.
 
 The client samples at 60 Hz. It converts pointer positions from the last
 presented view to signed world cells, so a queued edit survives scrolling and
-grid shifts. The host retains held input for two missed ticks and clears it on
-the third. A numbered press repeats with fresh movement until a view
-acknowledges it. The host accepts each action number once per connection. An
-acknowledgment confirms processing even if an occupied site prevented placement.
+grid shifts. The host retains movement and brush input for two missed ticks.
+For remote players it holds a drag at its last target for up to eight missed
+ticks so a six-packet burst plus jitter can pass without releasing the grip.
+Movement and the local host's drag stop on the third missed tick. Once the
+host receives a release, it takes effect on the next sealed frame.
+
+A numbered press repeats with fresh movement until a view acknowledges it.
+The host accepts each action number once per connection. An acknowledgment
+confirms processing even if an occupied site prevented placement. A pending
+grab with no later queued press can also carry the current drag target as two
+signed 32-bit world coordinates. If several samples arrive before a tick,
+the host picks at the original point and saves the newest target. After a
+successful pickup the next tick can move the object even if its sample is
+lost. If a host script changes the operation or pickup point, the host
+discards the extra target, including on retries. Retries can steer the
+original grip through a keyboard tap. A release, a new scripted pickup or
+the first ordinary sample ends that steering. The recording contains the
+sealed grab and drag inputs, so playback needs no packet timing information.
 
 Disconnect clears pending controls and requests. The host seals a departure
 before publishing a replacement player's first view. Reconnecting starts new
@@ -955,9 +968,22 @@ input sequences and a fresh baseline. The host queues the final view before
    sends XOR differences for changed material, art and four masks marking
    pickable pixels, airborne matter and both prop layers. Art uses uniform fills
    or changed rows. Both endpoints XOR cell bytes directly against the
-   queued baseline. Age-only changes stay on the host. The host compresses
-   the update with Zstandard level 1 to limit the time spent between physics
-   steps during a collapse.
+   queued baseline. Age-only changes stay on the host. If the crop, poses,
+   pixels and skins are unchanged and no motion samples are due, the host
+   sends an empty actor mask. The client reuses the confirmed view, advances
+   the clock and acknowledgments, and clears old motion samples.
+1. **Pack the update.** [encode.c](../src/encode.c) groups nonzero bytes
+   into runs across the game prefix and view. A three-byte little-endian
+   length gives the expanded size. Read skip and run lengths from the front
+   and literals from the back until they meet. Each length takes one byte.
+   A skip of 255 extends the gap without starting a run. Trailing zeros are
+   implicit. Up to 64 packed bytes go directly on the wire. Larger
+   packed updates use Zstandard level 1 if it saves space. Dense updates where
+   packing saves no space and updates above 512 KiB use Zstandard
+   directly. The latter limit bounds the extra scan during terrain loads.
+   One mode byte selects the decoder. Both sides reuse view scratch space.
+   For compressed packets the receiver checks for a single complete frame
+   with a known decoded length before growing its buffer.
 1. **Confirm.** The client checks lengths, ticks, acknowledgments, references
    and game data before publishing the layers together. It applies every queued
    delta in order. An invalid update ends the connection with the last complete
@@ -1028,9 +1054,12 @@ catalog. The host prioritizes requested bindings and preview masks, then live
 tiles, other requests, the prefetch ring and speculative pushes. Each viewer can
 have four outstanding asset messages totaling at most 72 KiB. Small images
 travel in batches of up to 64 images and 24 KiB before compression. Larger
-images travel alone. Retirements use the same ordered channel. A missing image
-falls back to bare material. Its arrival can improve a paused frame without
-changing collision masks or the delta baseline.
+images travel alone. Batches up to 24 bytes travel raw, as do larger ones
+that Zstandard cannot shrink. Requests and retirements use a five-byte
+message for three or more consecutive IDs, carrying the inclusive endpoints.
+Scattered IDs use a sorted list. Retirements use the same ordered channel.
+A missing image falls back to bare material. Its arrival can improve a paused
+frame without changing collision masks or the delta baseline.
 
 **Private images** can use 128 reusable [dictionary slots](../src/skin.h).
 Replacements and retirements carry versions and travel with the tile update.
@@ -1039,9 +1068,12 @@ references to inline ink. Reusing a slot cannot change a sleeping tile.
 
 In a local [`make bench-assets`](../experiments/assets.c) run, pushing 2,000
 images of 32 × 32 pixels each to four loopback viewers cost 5,309,492 host
-application bytes. A separate trial moved one 32 × 32 image through 120 views.
-Inline ink used 124,693 compressed bytes and a dictionary slot used 23,778,
-including the first transfer. Both decoded to the same pixels.
+application bytes. Pulling the same images took 1,768 viewer bytes including
+acknowledgments, down from 17,256 with individual IDs in each request.
+Retiring 2,000 consecutive images takes five bytes per viewer. A separate
+trial moved one 32 × 32 image through 120 views. Inline ink used 122,395
+encoded bytes and a dictionary slot used 17,247, including the first transfer.
+Both decoded to the same pixels.
 
 ### Local presentation
 
@@ -1148,6 +1180,34 @@ through a relay with 65 ms base round trip, 0–12 ms added jitter each way and
 1% datagram loss. The relay uses seeded traces. Scheduling and packet counts
 can still change which updates arrive together.
 
+`make bench-replication-stress` runs the same scenes through a 100 ms relay
+with 0–25 ms of added jitter per direction and 5% loss. The relay also
+reorders and duplicates packets, drops a six-packet burst and blocks both
+directions from 2.90 to 3.15 seconds after the first client datagram. The
+driver checks the loss, burst, duplication and reordering counters in both
+directions. It checks the outage on the upstream link because the client
+sends every tick. The host may already be waiting for acknowledgments.
+
+Each stress trial lasts 240 ticks with scoring from tick 30. At tick 150 the
+client requests 65 small textures, crossing the 64-ID batch boundary near
+the outage. After scoring, the trial drains the queues, compares every image
+with the host and verifies retirement. With the host paused at tick 240,
+one ordinary broadcast must bring the viewer to tick 239 or 240. The final
+broadcast must bring it to tick 240. Both checks compare the confirmed
+pixels and poses with the host at the matching tick.
+
+In a stress trace the host accepted the grab on tick 38 and the viewer
+learned that on tick 56. Waiting for confirmation before sending a drag
+target left too little time to lift the block. Another run lost the grip on
+the third missing sample. In six alternating pairs of 150-tick trials under
+this relay profile, the original client and host missed all six lifts. The
+extra target and bounded hold allowed all six to succeed.
+
+In a 240-tick run with texture requests, all five scenes recovered and
+matched the final host views. Peak displayed view age ranged from 35 ticks
+in Trolley to 130 ticks in Other. A missing reliable fragment can block the
+ordered channel for longer than the outage itself.
+
 The [fixtures](../tests/scenarios.h) use the default demo's prop definitions.
 In **self** the joining player stands on a five-layer wooden pyramid and
 pulls the central base cube up and sideways. In **other** the host pulls it.
@@ -1158,9 +1218,9 @@ ejection. **Storm** combines the remote grab with six collapsing slabs.
 predictions to holding the same view in each scene and check the confirmed
 cache after each forecast.
 
-Each trial runs for 150 ticks at 60 Hz. The client samples once per tick and
-prepares a draw 10 ms after the scheduled tick start. Scoring compares the
-result with the current host state on ticks 30–150. Tick 29 supplies the
+Each standard trial runs for 150 ticks at 60 Hz. The client samples once per
+tick and prepares a draw 10 ms after the scheduled tick start. Scoring compares
+the result with the current host state on ticks 30–150. Tick 29 supplies the
 preceding picture for the first motion comparison. Each trial reports two
 rows against the same received packets. The confirmed row shows the latest
 displayable foreground with local input prediction. The forecast row adds
@@ -1179,31 +1239,30 @@ verifies that the final view matches the host exactly.
   in cells. It includes real motion and corrections.
 - `kbit/s` covers application downlink over the whole trial after joining.
   `send` and `draw` are mean microseconds spent in host broadcast and client
-  prediction over those 150 ticks. The harness excludes rendering and scanout.
+  prediction over the full trial. The harness excludes rendering and scanout.
 
-The table gives medians of three runs on one machine with the impaired
-link. Each pair shows the confirmed row followed by the forecast row. Both
+The table gives medians of three runs on one machine with the standard
+65 ms relay. Each pair shows the confirmed row followed by the forecast row. Both
 use the same pacing and received data, so downlink is common to both.
 
 | Scene   | Holds / 121 | Mask error (%) | Player error (cells) | Downlink (kbit/s) |
 | ------- | ----------: | -------------: | -------------------: | ----------------: |
-| Self    |     71 → 12 |   21.31 → 3.65 |          2.73 → 1.12 |             928.2 |
-| Other   |      71 → 7 |   20.67 → 4.96 |          2.81 → 0.95 |             744.1 |
-| Ceiling |     72 → 10 |  40.25 → 16.86 |          1.35 → 1.35 |             843.0 |
-| Trolley |      67 → 1 |  80.45 → 17.35 |         19.99 → 1.36 |             333.0 |
-| Storm   |     79 → 24 |  37.62 → 33.23 |          3.52 → 1.65 |           2,700.6 |
+| Self    |      69 → 8 |   19.35 → 4.46 |          2.47 → 0.89 |             628.3 |
+| Other   |      72 → 7 |   20.26 → 4.84 |          2.88 → 0.94 |             573.5 |
+| Ceiling |      71 → 7 |  38.88 → 18.48 |          1.66 → 1.66 |             670.8 |
+| Trolley |      66 → 2 |  78.70 → 17.26 |         19.42 → 1.20 |             241.5 |
+| Storm   |     76 → 18 |  34.74 → 30.32 |          2.97 → 1.27 |           2,304.6 |
 
 Direct loopback had zero player and mask error in all five scenes. In table
 order, median holds were 2, 2, 4, 0 and 1. With the impaired link, median
-client prediction time with forecasting ranged from 0.10 to 0.95 ms per
+client prediction time with forecasting ranged from 0.10 to 1.05 ms per
 draw. In Trolley the confirmed tick jumped by more than one on a median
-of 54 draws. Prediction reduced the median peak step from 57.79 to 25.55
+of 55 draws. Prediction reduced the median peak step from 73.42 to 17.33
 cells. Ceiling fragments moved more continuously while the flying player's
 position stayed the same in both rows.
 
-Storm exceeded the motion budget. Its mean player error fell, but its
-median peak step grew from 7.82 to 12.02 cells. One trial missed three
-draw deadlines. The remaining mask error and the traffic for even one
+Storm's mean player error fell, but its median peak step grew from 6.07
+to 6.91 cells. The remaining mask error and the traffic for even one
 viewer make this scene a useful stress test for the
 [physical Wi-Fi trials](pixelfall-plan.md#qualify-multiplayer-on-physical-wi-fi).
 
@@ -1233,24 +1292,76 @@ whole confirmed view on one tick preserves moving shapes across tile edges.
 ### Measured application downlink
 
 [`make bench-stream`](../experiments/stream.c) encodes two views of the same
-360-tick run with seed 57017. One player cuts the beam while another hovers over
-the dunes. The encoder sends early on new actions and forces the final tick.
-Rates below count compressed view data and one tag per update, in decimal kbit/s
+360-tick run with seed 57017. It decodes each packet and checks the live
+tiles and poses against the same host tick. One player cuts the beam while
+another hovers over the dunes. The encoder sends early on new actions and
+forces the final tick.
+Rates below count encoded view data and one tag per update, in decimal kbit/s
 per peer. They exclude joins, Lua data, separate asset transfers, transport
 overhead, retransmissions and uplink.
 
 The adaptive run assumes prompt acknowledgments. It sent 356 live views near
-the beam and 188 over the dunes.
+the beam and 188 over the dunes. Of these, 186 dune updates reused the view.
+The largest adaptive updates were 1,565 bytes near the beam and 4,923 over
+the dunes.
 
 | Rate     |  Beam | Dunes |
 | -------- | ----: | ----: |
-| Adaptive | 556.8 |  19.9 |
-| 60 Hz    | 559.0 |  32.1 |
-| 30 Hz    | 300.3 |  19.3 |
-| 15 Hz    | 173.9 |  12.9 |
+| Adaptive | 389.8 |  10.3 |
+| 60 Hz    | 391.4 |  13.7 |
+| 30 Hz    | 217.9 |  10.1 |
+| 15 Hz    | 125.4 |   8.3 |
 
-The largest adaptive updates were 2,075 bytes near the beam and 4,922 over the
-dunes. Four clients beside the beam could exceed the proposed 2 Mbit/s total.
+The benchmark's `direct Zstd` column compresses the same updates, including
+repeats, at level 1. At adaptive cadence this used 556.8 kbit/s near the beam
+and 12.8 kbit/s over the dunes. Without repeats the dunes used 19.9 kbit/s.
+Replaying player commands would require clients to reproduce the host's
+off-screen simulation and contact state. Repeating only confirmed pixels
+and poses keeps that work on the host and still allows each peer to skip
+different ticks.
+
+#### Encoding trials
+
+The five publishing scenes in [`make bench-scenes`](../experiments/scenes.c)
+produced 4,320 peer updates at seed 57017. The table counts encoded bytes
+before transport headers. All 11 scenes matched their baseline final
+primary-grid digests.
+
+| Scene             | Direct Zstandard | Runs and repeats |
+| ----------------- | ---------------: | ---------------: |
+| Survey Expedition |          438,503 |          410,526 |
+| Freight Yard      |        4,756,036 |        3,233,110 |
+| Castle Siege      |        2,029,545 |        1,639,525 |
+| Salvage Docks     |       12,508,017 |        8,901,891 |
+| Storm Response    |        1,512,913 |        1,115,766 |
+| Total             |       21,245,014 |       15,300,818 |
+
+To isolate the byte layout, we replayed the original 416,934,772 bytes of
+XOR updates without the repeat operation. With level 1 compression, a
+bitmap plus literals used 15.80 MB. Interleaving variable-length gaps with
+individual literals used 18.15 MB. Separating gaps and literals used
+15.24 MB. The selected run format used 15.32 MB with its mode byte and
+large-view fallback. It reduced the moving private image trial from 23,561
+bytes with individual gaps to 17,247. Skipping compression entirely on the
+same scene packets would have taken 85.75 MB with the selected layout.
+
+All 4,320 captured updates decoded byte for byte. The median of three
+passes through the captures took 213 ms of CPU time to encode and 118 ms
+to decode, compared with 293 ms and 160 ms using direct level 1 compression.
+These totals exclude tile differencing, view application and network I/O.
+Survey Expedition took slightly longer to encode. Large terrain updates
+still dominate its traffic.
+
+We trained a 16 KiB Zstandard dictionary on up to the first 4 KiB of each of
+999 compression inputs from the separate beam and dunes runs, across all
+four cadences. On the five held-out scenes it increased the total from
+15,316,725 to 15,398,115 bytes. The protocol needs no trained dictionary.
+These measurements cover application payloads. Scene mix, request order
+and network stalls can change the savings. In one direct loopback run of
+`make bench-replication`, Storm still used 3.98 Mbit/s for one viewer,
+above the proposed 2 Mbit/s aggregate target for normal play.
+
+#### Presentation trials
 
 A loopback trial used a headless host and a Lavapipe client under Xvfb with
 seed 57017. A scripted client in the default demo placed a size 16 box,

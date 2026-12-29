@@ -299,6 +299,9 @@ bool session_input(Session *s, int slot, Input input) {
             }
         } else if (input.action != c->accepted + 1)
             return false;
+    } else if (!c->latest.action) {
+        // An ordinary sample supersedes retries of the last accepted press.
+        c->accepted_grab = false;
     }
     if (c->latest.action) {
         // Preserve the original tap location until the host seals it.
@@ -308,6 +311,24 @@ bool session_input(Session *s, int slot, Input input) {
     }
     s->members |= 1u << slot;
     c->sampled = s->world.tick;
+    return true;
+}
+
+bool session_grab(Session *s, int slot, Input grab, Origin target) {
+    if (grab.op != GRAB ||
+        (!s->frontier && ((unsigned)target.x >= ROOM_W || (unsigned)target.y >= ROOM_H)) ||
+        !session_input(s, slot, grab))
+        return false;
+    Control *c = &s->controls[slot];
+    if (c->latest.op == GRAB && c->latest.action == grab.action) {
+        // Several samples can arrive before one seal. Keep the pickup point
+        // intact and save the most recent target in case the next sample is lost.
+        c->drag_target = target;
+        c->has_target = true;
+    } else if (c->latest.op == DRAG && c->accepted_grab && c->accepted == grab.action) {
+        c->latest.x = target.x;
+        c->latest.y = target.y;
+    }
     return true;
 }
 
@@ -489,14 +510,38 @@ static bool write_record(const Session *s, uint8_t data[RECORD_BYTES], FILE *fil
     return fwrite(hashes, 1, sizeof hashes, file) == sizeof hashes;
 }
 
+// Resume at the solver's actual target after a tap or a script override.
+static void resume_drag(Session *s, int slot, bool allow_retry) {
+    Control *c = &s->controls[slot];
+    bool held = s->frontier ? frontier_resume_drag(s, slot, &c->latest)
+                            : rigid_resume_drag(&s->world, slot, &c->latest);
+    c->accepted_grab = held && allow_retry;
+    if (!held)
+        c->latest.op = IDLE;
+    else if (c->accepted_grab && c->has_target) {
+        c->latest.x = c->drag_target.x;
+        c->latest.y = c->drag_target.y;
+    }
+    c->has_target = false;
+}
+
 static bool seal(Session *s, uint8_t data[RECORD_BYTES]) {
     if (s->verified != s->world.tick || s->world.tick == UINT64_MAX)
         return false;
     Frame frame = {.tick = s->world.tick + 1};
     for (int i = 0; i < PLAYERS; ++i) {
         Control *c = &s->controls[i];
-        if (s->world.tick - c->sampled > 2)
-            c->latest = (Input){0};
+        uint64_t missed = s->world.tick - c->sampled;
+        if (missed > 2) {
+            // Only remote slots can lose samples in transit. Preserve the
+            // grip through a burst, but stop walking on schedule.
+            if (i != 0 && c->latest.op == DRAG && missed <= 8)
+                c->latest.controls &= ~MOVEMENT;
+            else {
+                c->latest = (Input){0};
+                c->accepted_grab = false;
+            }
+        }
         frame.slots[i] = c->departing ? (Input){.op = DESPAWN} : c->latest;
     }
     if (data) {
@@ -517,17 +562,24 @@ static bool seal(Session *s, uint8_t data[RECORD_BYTES]) {
             c->departing = false;
             continue;
         }
+        Input applied = frame.slots[i];
         if (c->latest.action) {
+            // Host Lua can replace a grab with a keyboard tap that leaves an
+            // older grip intact. Only steer a pickup at the requested point.
+            bool pickup = c->latest.op == GRAB && applied.op == GRAB && applied.x == c->latest.x &&
+                          applied.y == c->latest.y;
             c->accepted = c->latest.action;
+            c->accepted_grab = false;
             c->latest.action = 0;
             c->latest.controls &= ~BACKGROUND_PROP;
             // Keep the brush down across retries until release or the sample timeout.
             if (c->latest.op == PAINT)
                 continue;
-            bool held = s->frontier ? frontier_resume_drag(s, i, &c->latest)
-                                    : rigid_resume_drag(&s->world, i, &c->latest);
-            if (!held)
-                c->latest.op = IDLE;
+            resume_drag(s, i, pickup);
+        } else if (c->accepted_grab && c->latest.op == DRAG && applied.op != DRAG) {
+            // A later script tick can release or replace the grip before
+            // confirmation. Retries still belong to the original pickup.
+            resume_drag(s, i, applied.op != GRAB);
         }
     }
     return true;
