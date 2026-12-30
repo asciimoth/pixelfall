@@ -22,8 +22,12 @@ bool catalogue_is_path(const char *game) {
 }
 
 void catalogue_close(Catalogue *catalogue) {
-    for (size_t i = 0; i < catalogue->count; ++i)
+    for (size_t i = 0; i < catalogue->count; ++i) {
+        free(catalogue->games[i].title);
+        free(catalogue->games[i].description);
+        free(catalogue->games[i].glyph);
         free(catalogue->games[i].path);
+    }
     free(catalogue->games);
     *catalogue = (Catalogue){0};
 }
@@ -163,7 +167,7 @@ static void print_description(FILE *out, const char *text, unsigned columns) {
     }
 }
 
-bool catalogue_print_game(const CatalogueGame *game, FILE *out, unsigned columns) {
+static bool describe(CatalogueGame *game) {
     char path[PATH_MAX];
     yyjson_doc *doc = NULL;
     if (join(path, game->path, "game.json") && !read_json(path, true, &doc))
@@ -173,13 +177,33 @@ bool catalogue_print_game(const CatalogueGame *game, FILE *out, unsigned columns
         warn_skip(path, "expected a game object");
     const char *name = metadata_text(root, "name", false);
     const char *description = metadata_text(root, "description", true);
-    fputs(game->name, out);
-    if (name)
-        fprintf(out, " (%s)", name);
-    fputc('\n', out);
-    if (description)
-        print_description(out, description, columns);
+    const char *glyph = metadata_text(root, "glyph", false);
+    free(game->title);
+    free(game->description);
+    free(game->glyph);
+    game->title = name ? strdup(name) : NULL;
+    game->description = description ? strdup(description) : NULL;
+    game->glyph = glyph ? strdup(glyph) : NULL;
+    bool ok =
+        (!name || game->title) && (!description || game->description) && (!glyph || game->glyph);
     yyjson_doc_free(doc);
+    return ok;
+}
+
+bool catalogue_describe(Catalogue *catalogue) {
+    for (size_t i = 0; i < catalogue->count; ++i)
+        if (!describe(&catalogue->games[i]))
+            return false;
+    return true;
+}
+
+bool catalogue_print_game(const CatalogueGame *game, FILE *out, unsigned columns) {
+    fputs(game->name, out);
+    if (game->title)
+        fprintf(out, " (%s)", game->title);
+    fputc('\n', out);
+    if (game->description)
+        print_description(out, game->description, columns);
     return !ferror(out);
 }
 

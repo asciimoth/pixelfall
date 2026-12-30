@@ -91,6 +91,7 @@
             installPhase = ''
               runHook preInstall
               install -Dm755 build/pixelfall "$out/bin/pixelfall"
+              cp -r build/launcher "$out/bin/"
               runHook postInstall
             '';
             meta.mainProgram = "pixelfall";

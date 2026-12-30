@@ -8,6 +8,8 @@
 typedef struct {
     const char *name;
     char *path;
+    char *title, *description;
+    char *glyph; // Optional PNG path relative to the game directory.
 } CatalogueGame;
 
 typedef struct {
@@ -23,8 +25,12 @@ bool catalogue_is_path(const char *game);
 // returns false and releases all entries. Games are unique and sorted by directory name.
 bool catalogue_list(Catalogue *catalogue, const char *executable_dir);
 
-// Print the directory name and optional game.json metadata. Columns include the
-// two-space indent. Zero disables wrapping. Return false on allocation or output failure.
+// Read optional game.json fields for the winning entries. Missing or invalid
+// fields stay NULL. Returns false on allocation failure. Free with catalogue_close.
+bool catalogue_describe(Catalogue *catalogue);
+
+// Print the ID and loaded metadata. Columns include the two-space indent.
+// Zero disables wrapping. Return false on output failure.
 bool catalogue_print_game(const CatalogueGame *game, FILE *out, unsigned columns);
 
 // Return the winning absolute path or NULL if absent. All names and paths are

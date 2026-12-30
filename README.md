@@ -37,8 +37,19 @@ repository root.
 ```sh
 nix develop
 make help
-make run
+make build
+pixelfall
 ```
+
+With no arguments, `pixelfall` opens the game launcher. Hover over a game to
+preview it. Use the **arrow keys**, **WASD**, or **HJKL** to move through the
+list. Up and left select the previous game. Down and right select the next.
+**Home** and **End** jump to the first and last games. Scroll over a long
+description or use **Page Up** and **Page Down** to read it.
+
+Click a game or press **Enter** on the selection to start it in the same window,
+keeping its size and position. Local sharing works as in `pixelfall run GAME`.
+Press **Escape** to quit the launcher.
 
 `make run` launches `build/pixelfall run default --debug`. It always passes
 `--debug`, which sets [`game.debug`](LUA.md#settings) for that process. Use
@@ -109,15 +120,25 @@ build/pixelfall lookup grove
 build/pixelfall run grove --solo
 ```
 
-To add a display name or short description to `pixelfall list`, put `game.json`
-beside `init.lua` in the game directory. Both fields are optional strings.
+Put `game.json` beside `init.lua` to customize the game listing. Each field is
+an optional string. The launcher follows the same ID order as `pixelfall list`
+and uses the ID when the display name is missing. It reads metadata without
+running Lua.
 
 ```json
 {
   "name": "The Depths",
+  "glyph": "assets/lantern.png",
   "description": "Dig beneath Pinebridge and drain underground reservoirs."
 }
 ```
+
+The launcher draws one optional `glyph` beside the name. Use a PNG path relative
+to the game directory, without symbolic links or `..` components. For crisp
+results, use a 17×17 image with a transparent background, like
+[Afterglow's glyph](demos/afterglow/glyph.png). The launcher fits images up to
+256×256 into that space while preserving their proportions. If the field is
+absent or the image cannot be loaded, the name gets the full tile.
 
 `list` prints `depths (The Depths)` followed by the description, indented two
 spaces on each line. Descriptions wrap to the terminal width. Redirected output
@@ -999,14 +1020,16 @@ individual views and bursts of views.
 The development shell puts the checkout's `build` directory first on `PATH` and
 adds `demos` to [the game catalogues](#game-catalogues). After `make build`, run
 `pixelfall list` or `pixelfall run default` from anywhere in the shell. Each
-rebuild is available immediately.
+rebuild is available immediately. Keep the `launcher` directory beside the
+binary when copying it. It contains the artwork and the
+[Jersey 10 font](src/launcher/OFL.txt).
 
 Outside the shell, `nix build` produces `result/bin/pixelfall` and
 `nix run . -- run ./demos/default` launches the demo. For direnv, put
 `use flake` in a local `.envrc` and run `direnv allow`. The shell supplies GCC,
-LuaJIT, luautf8, LPeg, yyjson, libpng, SDL3, Pango, Cairo, Fontconfig, Vulkan
-headers, the loader and validation layers, ENet, zlib, Zstandard and the pinned
-scalar Box2D 3.2.0 build with the
+LuaJIT, luautf8, LPeg, yyjson, libpng, SDL3, Pango 1.56 or newer, Cairo,
+Fontconfig, Vulkan headers, the loader and validation layers, ENet, zlib,
+Zstandard and the pinned scalar Box2D 3.2.0 build with the
 [per-point friction patch](box2d-friction.patch). Entering the shell installs
 Git hooks. Use `make commit` for the Commitizen prompt.
 

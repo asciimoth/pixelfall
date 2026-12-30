@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "catalogue.h"
+#include "launcher.h"
 #include "net_enet.h"
 #include "game.h"
 #include "game_play.h"
@@ -22,7 +23,7 @@
 #include <sys/random.h>
 #include <unistd.h>
 
-typedef enum { RUN, LIST, LOOKUP } Command;
+typedef enum { LAUNCH, RUN, LIST, LOOKUP } Command;
 
 typedef struct {
     Command command;
@@ -44,8 +45,19 @@ static bool help_requested(const char *arg) {
     return !strcmp(arg, "--help") || !strcmp(arg, "-h");
 }
 
+static const char *automatic_session(Options *o) {
+    o->automatic = true;
+    const char *port = getenv("PIXELFALL_PORT");
+    o->port = port ? number(port, 65535) : 24680;
+    return o->port ? NULL : "PIXELFALL_PORT must be between 1 and 65535";
+}
+
 // Return an option diagnostic, or NULL on success.
 static const char *parse(Options *o, int argc, char **argv) {
+    if (argc == 1) {
+        o->command = LAUNCH;
+        return NULL;
+    }
     if (argc >= 2 && help_requested(argv[1])) {
         o->help = true;
         return NULL;
@@ -137,12 +149,8 @@ static const char *parse(Options *o, int argc, char **argv) {
         else
             return invalid;
     }
-    if (!game_args || (game_args == 1 && o->slow_chunks)) {
-        o->automatic = true;
-        const char *port = getenv("PIXELFALL_PORT");
-        o->port = port ? number(port, 65535) : 24680;
-        return o->port ? NULL : "PIXELFALL_PORT must be between 1 and 65535";
-    }
+    if (!game_args || (game_args == 1 && o->slow_chunks))
+        return automatic_session(o);
     if (o->slow_chunks && (o->ip || o->route || o->replay))
         return invalid;
     if (o->delay_load && (o->route != TRAVEL || o->ip))
@@ -635,7 +643,8 @@ static bool open_recording(Session *s, FILE **file, const char *path, bool write
 
 static void usage(void) {
     fputs(
-        "Usage: pixelfall list\n"
+        "Usage: pixelfall              Open the game launcher\n"
+        "       pixelfall list\n"
         "       pixelfall lookup ID\n"
         "       pixelfall run GAME [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
         "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
@@ -667,7 +676,8 @@ static void usage(void) {
         stdout);
 }
 
-static int run(Options options, const char *directory) {
+// Take ownership of the launcher view, if present, including on startup failure.
+static int run(Options options, const char *directory, View *view) {
     log_write(LOG_DEBUG,
               "Session settings: headless=%d tick_limit=%" PRIu64 " port=%u automatic=%d",
               options.headless, options.ticks, options.port, options.automatic);
@@ -675,6 +685,8 @@ static int run(Options options, const char *directory) {
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGINT, &action, NULL) < 0) {
         log_write(LOG_ERROR, "Cannot handle Ctrl+C: %s", strerror(errno));
+        if (view)
+            view_close(view);
         return EXIT_FAILURE;
     }
     Session *s = NULL;
@@ -682,7 +694,6 @@ static int run(Options options, const char *directory) {
     Net net = {0};
     FILE *file = NULL;
     Game game = {.debug = options.debug, .interactive = !options.headless};
-    View *view = NULL;
     Costs *costs = NULL;
     NetScript script = options.beam_test         ? BEAM_SCRIPT
                        : options.route == SHARED ? SHARED_SCRIPT
@@ -715,11 +726,8 @@ static int run(Options options, const char *directory) {
         goto done;
     }
     if (net.server) {
-        if (!options.headless) {
-            view = view_open(&game);
-            if (!view || !game_bind_window(&game, view_set_title, view))
-                goto done;
-        }
+        if (!options.headless && !view_start(&view, &game))
+            goto done;
         net.join_limit = options.ticks;
         log_write(LOG_INFO, "Joining %s on UDP %u", options.ip ? options.ip : "127.0.0.1",
                   options.port);
@@ -770,10 +778,8 @@ static int run(Options options, const char *directory) {
     if (!options.route && !options.replay && !options.beam_test && !frontier_open(s))
         goto done;
     log_write(LOG_INFO, "Game seed=%" PRIu64, s->world.seeds.game);
-    if (!options.headless) {
-        if (!(view = view_open(&game)) || !game_bind_window(&game, view_set_title, view))
-            goto done;
-    }
+    if (!options.headless && !view_start(&view, &game))
+        goto done;
     if (options.record && !open_recording(s, &file, options.record, true, &game))
         goto done;
     if (options.port) {
@@ -809,6 +815,24 @@ done:
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
+static int launch(Options options, const Catalogue *catalogue) {
+    SDL_Renderer *renderer;
+    View *view = view_open_launcher(&renderer);
+    if (!view)
+        return EXIT_FAILURE;
+    const CatalogueGame *game;
+    bool ok = launcher_select(renderer, catalogue, &game);
+    if (ok && game) {
+        const char *error = automatic_session(&options);
+        if (!error)
+            return run(options, game->path, view);
+        log_write(LOG_ERROR, "%s", error);
+        ok = false;
+    }
+    view_close(view);
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
 static unsigned listing_columns(void) {
     if (!isatty(STDOUT_FILENO))
         return 0;
@@ -834,7 +858,7 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
     if (options.command == RUN && catalogue_is_path(options.game))
-        return run(options, options.game);
+        return run(options, options.game, NULL);
 
     Catalogue catalogue = {0};
     const char *base = SDL_GetBasePath();
@@ -845,7 +869,12 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
     int result = EXIT_SUCCESS;
-    if (options.command == LIST) {
+    if ((options.command == LIST || options.command == LAUNCH) && !catalogue_describe(&catalogue)) {
+        fprintf(stderr, "Cannot allocate game metadata\n");
+        result = EXIT_FAILURE;
+    } else if (options.command == LAUNCH) {
+        result = launch(options, &catalogue);
+    } else if (options.command == LIST) {
         unsigned columns = listing_columns();
         for (size_t i = 0; i < catalogue.count; ++i) {
             if (!catalogue_print_game(&catalogue.games[i], stdout, columns)) {
@@ -862,7 +891,7 @@ int main(int argc, char **argv) {
         } else if (options.command == LOOKUP)
             puts(path);
         else
-            result = run(options, path);
+            result = run(options, path, NULL);
     }
     catalogue_close(&catalogue);
     return result;

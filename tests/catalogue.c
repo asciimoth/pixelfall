@@ -16,27 +16,35 @@ static void check_path(const Catalogue *catalogue, const char *name, const char 
     assert(path && !strcmp(path, expected));
 }
 
-static void check_listing(const char *json, unsigned columns, const char *expected) {
-    CatalogueGame game = {.name = "pf-test", .path = "extra/pf-test"};
-    const char *path = "extra/pf-test/game.json";
-    FILE *file = fopen(path, "w");
+static void write_metadata(const char *json) {
+    FILE *file = fopen("extra/pf-test/game.json", "w");
     assert(file);
     int result = fputs(json, file);
     assert(result >= 0);
     result = fclose(file);
     assert(!result);
+}
 
+static void check_listing(const char *json, unsigned columns, const char *expected) {
+    CatalogueGame game = {.name = "pf-test", .path = "extra/pf-test"};
+    write_metadata(json);
     char *text = NULL;
     size_t length;
     FILE *out = open_memstream(&text, &length);
     assert(out);
-    bool ok = catalogue_print_game(&game, out, columns);
+    Catalogue catalogue = {.games = &game, .count = 1};
+    bool ok = catalogue_describe(&catalogue);
     assert(ok);
-    result = fclose(out);
+    assert(!game.glyph);
+    ok = catalogue_print_game(&game, out, columns);
+    free(game.title);
+    free(game.description);
+    assert(ok);
+    int result = fclose(out);
     assert(!result);
     assert(!strcmp(text, expected));
     free(text);
-    result = unlink(path);
+    result = unlink("extra/pf-test/game.json");
     assert(!result);
 }
 
@@ -103,6 +111,18 @@ int main(void) {
     for (size_t i = 1; i < catalogue.count; ++i)
         assert(strcmp(catalogue.games[i - 1].name, catalogue.games[i].name) < 0);
     catalogue_close(&catalogue);
+
+    CatalogueGame game = {.name = "pf-test", .path = "extra/pf-test"};
+    Catalogue single = {.games = &game, .count = 1};
+    write_metadata("{\"glyph\":\"assets/sun.png\"}");
+    ok = catalogue_describe(&single);
+    assert(ok && game.glyph && !strcmp(game.glyph, "assets/sun.png"));
+    write_metadata("{}");
+    ok = catalogue_describe(&single);
+    assert(ok && !game.glyph);
+    check_listing("{\"glyph\":12,\"name\":\"Stone\"}", 0, "pf-test (Stone)\n");
+    check_listing("{\"glyph\":\"a\\u0000b\"}", 0, "pf-test\n");
+    check_listing("{\"glyph\":\"  \"}", 0, "pf-test\n");
 
     const char *json = "{\"name\":\"The Depths\",\"description\":\"Dig deep into rock.\\nFly!\"}";
     check_listing(json, 0, "pf-test (The Depths)\n  Dig deep into rock.\n  Fly!\n");

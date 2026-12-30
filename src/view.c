@@ -401,35 +401,24 @@ static bool resize(View *v, Viewport size) {
     return SDL_GetMouseFocus() != v->window || refresh_pointer(v);
 }
 
-View *view_open(Game *game) {
-    if (!game->interactive) {
-        log_write(LOG_ERROR, "View requires an interactive game");
-        return NULL;
-    }
+static View *open_window(const Game *game) {
     View *v = calloc(1, sizeof *v);
     if (!v)
         return NULL;
-    if (game->role == GAME_CLIENT && game->render_world) {
-        v->forecast = calloc(1, sizeof *v->forecast);
-        if (!v->forecast) {
-            free(v);
-            return NULL;
-        }
-    }
-    v->game = game;
-    v->textures = game->textures;
-    v->mat = material_catalog(v->textures);
-    v->wanted = game->role == GAME_CLIENT ? &game->wanted : NULL;
-    stream_manifest(&v->manifest, v->textures);
-    const char *ime = game->draw_candidates    ? "composition,candidates"
-                      : game->draw_composition ? "composition"
-                                               : "none";
-    SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, ime);
     if (!SDL_Init(SDL_INIT_VIDEO))
         goto fail;
-    v->window = SDL_CreateWindow(game->title, VIEW_W * 2, (game->top + VIEW_H + game->bottom) * 2,
+    int width = VIEW_W * 2, height = VIEW_H * 2;
+    if (game)
+        height += (game->top + game->bottom) * 2;
+    else {
+        SDL_Rect bounds = {0, 0, 1152, 648};
+        SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &bounds);
+        width = SDL_min(1152, bounds.w);
+        height = SDL_min(648, bounds.h);
+    }
+    v->window = SDL_CreateWindow(game ? game->title : "Pixelfall", width, height,
                                  SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
-    if (!v->window || (game->text_input && !SDL_StartTextInput(v->window)))
+    if (!v->window || (!game && !SDL_SetWindowMinimumSize(v->window, 480, 320)))
         goto fail;
     v->renderer = SDL_CreateRenderer(v->window, "vulkan");
     if (!v->renderer)
@@ -444,6 +433,62 @@ View *view_open(Game *game) {
     VkPhysicalDeviceProperties properties;
     vkGetPhysicalDeviceProperties(device, &properties);
     log_write(LOG_INFO, "Vulkan device: %s", properties.deviceName);
+    return v;
+fail:
+    log_write(LOG_ERROR, "View: %s", SDL_GetError());
+    view_close(v);
+    return NULL;
+}
+
+View *view_open_launcher(SDL_Renderer **renderer) {
+    View *view = open_window(NULL);
+    *renderer = view ? view->renderer : NULL;
+    return view;
+}
+
+static const char *set_title(void *context, const char *title) {
+    View *v = context;
+    return SDL_SetWindowTitle(v->window, title) ? NULL : SDL_GetError();
+}
+
+// Keep keys and buttons held in the launcher or console private until release.
+static void capture_held(View *v) {
+    v->captured_keys = 0;
+    for (int i = 0; i < v->key_count; ++i) {
+        v->captured[i] = v->keys[i];
+        v->captured_keys += v->captured[i];
+    }
+    v->captured_buttons = SDL_GetMouseState(NULL, NULL);
+}
+
+bool view_start(View **view, Game *game) {
+    if (!game->interactive) {
+        log_write(LOG_ERROR, "View requires an interactive game");
+        return false;
+    }
+    const char *ime = game->draw_candidates    ? "composition,candidates"
+                      : game->draw_composition ? "composition"
+                                               : "none";
+    SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, ime);
+    bool from_launcher = *view != NULL;
+    if (!from_launcher && !(*view = open_window(game)))
+        return false;
+    View *v = *view;
+    v->game = game;
+    if (game->role == GAME_CLIENT && game->render_world) {
+        v->forecast = calloc(1, sizeof *v->forecast);
+        if (!v->forecast)
+            return false;
+    }
+    v->textures = game->textures;
+    v->mat = material_catalog(v->textures);
+    v->wanted = game->role == GAME_CLIENT ? &game->wanted : NULL;
+    stream_manifest(&v->manifest, v->textures);
+    if (from_launcher &&
+        (!SDL_SetWindowMinimumSize(v->window, 0, 0) || !SDL_SetWindowTitle(v->window, game->title)))
+        goto fail;
+    if (game->text_input && !SDL_StartTextInput(v->window))
+        goto fail;
     if (game->render_world) {
         // Allocate once and stream only the active subrectangle on each draw.
         v->texture = SDL_CreateTexture(v->renderer, SDL_PIXELFORMAT_XRGB8888,
@@ -459,6 +504,8 @@ View *view_open(Game *game) {
         goto fail;
     v->keys = SDL_GetKeyboardState(&v->key_count);
     v->key_count = SDL_min(v->key_count, SDL_SCANCODE_COUNT);
+    if (from_launcher)
+        capture_held(v);
     v->camera.top = SURFACE_Y;
     v->pointer = (SDL_FPoint){-1, -1};
     v->requested = motion_viewport(width, height, game->top + game->bottom);
@@ -466,28 +513,22 @@ View *view_open(Game *game) {
         goto fail;
     for (int row = 0; row < SKY_H; ++row)
         v->sky_tint[row] = sky_color(row - SKY_ORIGIN);
-    if (!game_local_call(game, register_window, game)) {
-        view_close(v);
-        return NULL;
-    }
+    if (!game_local_call(game, register_window, game))
+        return false;
     game->set_text_input = set_text_input;
-    return v;
+    return game_bind_window(game, set_title, v);
 fail:
     log_write(LOG_ERROR, "View: %s", SDL_GetError());
-    view_close(v);
-    return NULL;
-}
-
-const char *view_set_title(void *context, const char *title) {
-    View *v = context;
-    return SDL_SetWindowTitle(v->window, title) ? NULL : SDL_GetError();
+    return false;
 }
 
 void view_close(View *v) {
-    v->game->console_open = false;
-    v->game->set_title = NULL;
-    v->game->set_text_input = NULL;
-    v->game->window = NULL;
+    if (v->game) {
+        v->game->console_open = false;
+        v->game->set_title = NULL;
+        v->game->set_text_input = NULL;
+        v->game->window = NULL;
+    }
     free(v->forecast);
     free(v->clips);
     if (v->panel) {
@@ -556,12 +597,7 @@ static bool toggle_console(View *v, GameLocal *local, bool *quit) {
     if (v->game->console_open) {
         // The blur releases any previous game controls. Do not reintroduce
         // them via polling or repeats when the panel closes.
-        v->captured_keys = 0;
-        for (int i = 0; i < v->key_count; ++i) {
-            v->captured[i] = v->keys[i];
-            v->captured_keys += v->captured[i];
-        }
-        v->captured_buttons = SDL_GetMouseState(NULL, NULL);
+        capture_held(v);
         v->pointer = (SDL_FPoint){-1, -1};
         v->cursor_visible = SDL_CursorVisible();
         if (((SDL_GetWindowFlags(v->window) & SDL_WINDOW_MOUSE_CAPTURE) &&

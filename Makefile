@@ -17,7 +17,7 @@ RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
 CORE := src/forecast.c src/workers.c src/binary.c src/replica.c src/messages.c src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_loader.c src/terrain.c src/sim.c src/player.c src/session.c src/checkpoint.c
 GAME_SOURCES := src/game_material.c src/game_canvas.c src/game_canvas_fx.c src/console.c src/game_font.c src/game_text.c src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_chunk.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
 GAME_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(GAME_SOURCES))
-APP := src/catalogue.c src/view_image.c $(GAME_SOURCES) src/minimap.c src/main.c src/view_console.c src/view_debug.c src/view.c src/view_text.c src/motion.c src/net_enet.c
+APP := src/launcher.c src/catalogue.c src/view_image.c $(GAME_SOURCES) src/minimap.c src/main.c src/view_console.c src/view_debug.c src/view.c src/view_text.c src/motion.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
 SOURCES := $(wildcard src/*.c tests/*.c tests/ui/*.c tests/net/*.c tests/net/*.h experiments/*.c) $(HEADERS)
@@ -59,6 +59,10 @@ LUA_LPEG_LIB ?= $(LUA_MODULE_DIR)/lpeg.so
 $(LUA_TARGETS) $(GAME_OBJECTS): CPPFLAGS += $(shell pkg-config --cflags luajit libpng yyjson pangocairo pangoft2 fontconfig)
 $(LUA_TARGETS): LDLIBS += $(LUA_UTF8_LIB) $(LUA_LPEG_LIB) $(shell pkg-config --libs luajit libpng yyjson pangocairo pangoft2 fontconfig)
 
+build/launcher/%: src/launcher/%
+	install -Dm644 $< $@
+
+build/pixelfall: $(patsubst src/%,build/%,$(wildcard src/launcher/*))
 build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags sdl3 vulkan libenet zlib libzstd) \
 		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 vulkan libenet zlib libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
@@ -242,6 +246,7 @@ build/test-view_text: tests/ui/text.c src/view_text.c $(HEADERS) Makefile | buil
 		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 pangocairo) -o $@
 
 test-window: build/pixelfall build/test-view_text ## Test Vulkan presentation and shutdown under Xvfb
+	timeout 25s xvfb-run -a -s "-screen 0 1280x880x24" bash tests/launcher.sh ./$<
 	./build/test-view_text
 	timeout 80s xvfb-run -a -s "-screen 0 1280x880x24" bash tests/window.sh ./$<
 

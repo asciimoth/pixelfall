@@ -2,6 +2,7 @@
 #define PIXELFALL_VIEW_H
 
 #include "game_local.h"
+#include <SDL3/SDL_render.h>
 
 typedef struct View View;
 typedef struct {
@@ -19,13 +20,12 @@ typedef struct {
     bool debug_render; // Fixed when selecting the snapshot, before any drawing callbacks.
 } Stats;
 
-// Owns SDL video, window and renderer until view_close. NULL means setup failed.
-// Borrow an interactive game, including its catalog and client texture requests,
-// through view_close.
-View *view_open(Game *game);
-// GameSetTitle callback. Pass a live View as context. Returns NULL on success
-// or a borrowed SDL error message on failure.
-const char *view_set_title(void *context, const char *title);
+// Open the launcher window. The renderer is borrowed until view_close.
+// Returns NULL on failure.
+View *view_open_launcher(SDL_Renderer **renderer);
+// Attach an interactive game to the launcher window, or open a window if *view
+// is NULL. On success or failure, close any non-NULL *view before freeing game.
+bool view_start(View **view, Game *game);
 void view_close(View *view);
 // Requested world width in cells, before network confirmation.
 int view_width(const View *view);
