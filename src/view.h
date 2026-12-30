@@ -26,6 +26,10 @@ View *view_open_launcher(SDL_Renderer **renderer);
 // Attach an interactive game to the launcher window, or open a window if *view
 // is NULL. On success or failure, close any non-NULL *view before freeing game.
 bool view_start(View **view, Game *game);
+// Release the current game's presentation resources, retaining the native window.
+void view_detach(View *view);
+// Draw a menu without a world on invalidation. False on presentation failure.
+bool view_menu(View *view);
 void view_close(View *view);
 // Requested world width in cells, before network confirmation.
 int view_width(const View *view);

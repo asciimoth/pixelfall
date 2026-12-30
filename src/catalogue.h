@@ -17,6 +17,14 @@ typedef struct {
     size_t count, capacity;
 } Catalogue;
 
+typedef struct {
+    bool menu, coop;
+    char name[256];
+} CatalogueLaunch;
+
+// Read opt-ins from a game directory. Only literal true enables a feature.
+CatalogueLaunch catalogue_launch(const char *directory);
+
 // True for explicit paths that run should pass straight to the game loader.
 bool catalogue_is_path(const char *game);
 

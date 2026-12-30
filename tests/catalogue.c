@@ -112,6 +112,18 @@ int main(void) {
         assert(strcmp(catalogue.games[i - 1].name, catalogue.games[i].name) < 0);
     catalogue_close(&catalogue);
 
+    CatalogueLaunch settings = catalogue_launch("extra/pf-test");
+    assert(!settings.menu && !settings.coop);
+    write_metadata("{\"menu\":true,\"coop\":false}");
+    settings = catalogue_launch("extra/pf-test");
+    assert(settings.menu && !settings.coop);
+    write_metadata("{\"menu\":1,\"coop\":true}");
+    settings = catalogue_launch("extra/pf-test");
+    assert(!settings.menu && settings.coop);
+    write_metadata("{\"coop\":\"true\"}");
+    settings = catalogue_launch("extra/pf-test");
+    assert(!settings.coop);
+
     CatalogueGame game = {.name = "pf-test", .path = "extra/pf-test"};
     Catalogue single = {.games = &game, .count = 1};
     write_metadata("{\"glyph\":\"assets/sun.png\"}");

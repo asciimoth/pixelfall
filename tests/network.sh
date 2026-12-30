@@ -24,6 +24,7 @@ trap cleanup EXIT
 
 game=$1
 demo=demos/default
+direct=("$game" run "$demo" --direct)
 relay=$2
 check_replay=$3
 "$game" --help | grep -q -- '--beam-test'
@@ -39,7 +40,7 @@ if "$game" run "$demo" demos/minimal --headless --ticks 1 >"$dir/two-games.log";
 
 PIXELFALL_LOG_LEVEL=warn "$game" run "$demo" --headless --ticks 1 >"$dir/quiet.log"
 test ! -s "$dir/quiet.log"
-PIXELFALL_LOG_LEVEL=off "$game" run "$demo" --log-level debug --headless --ticks 1 >"$dir/debug.log"
+PIXELFALL_LOG_LEVEL=off "${direct[@]}" --log-level debug --headless --ticks 1 >"$dir/debug.log"
 grep -q ' INFO Game seed=57017$' "$dir/debug.log"
 grep -q ' DEBUG Session settings' "$dir/debug.log"
 grep -q ' INFO tick=1 ' "$dir/debug.log"
@@ -55,6 +56,7 @@ grep -q ' ERROR .*cannot use --demo' "$dir/conflict.log"
 # Fail before touching the recording. With no configured seed, the logged
 # random seed must reproduce the same starting world.
 mkdir -p "$dir/custom"
+echo '{"coop":true}' >"$dir/custom/game.json"
 echo 'error("startup failed")' >"$dir/custom/init.lua"
 echo untouched >"$dir/random.pfr"
 if "$game" run "$dir/custom" --headless --ticks 2 --record "$dir/random.pfr" >"$dir/startup.log"; then
@@ -80,9 +82,9 @@ grep -q " INFO World seed $seed$" "$dir/random.log"
 cmp -n 28 "$dir/random.pfr" "$dir/repeated.pfr"
 
 for seed in 0 18446744073709551615; do
-    "$game" run "$demo" --headless --seed "$seed" --ticks 2 --record "$dir/seed.pfr" >"$dir/seed.log"
+    "${direct[@]}" --headless --seed "$seed" --ticks 2 --record "$dir/seed.pfr" >"$dir/seed.log"
     grep -q " INFO Game seed=$seed$" "$dir/seed.log"
-    "$game" run "$demo" --headless --seed 1 --ticks 18446744073709551615 --replay "$dir/seed.pfr" >"$dir/seed-replay.log"
+    "${direct[@]}" --headless --seed 1 --ticks 18446744073709551615 --replay "$dir/seed.pfr" >"$dir/seed-replay.log"
     grep -q " INFO Game seed=$seed$" "$dir/seed-replay.log"
     # The recorded seed must reach the callback before terrain generation. A game
     # with different physical masks must reject the recording at the header.
@@ -95,7 +97,7 @@ for seed in 0 18446744073709551615; do
     grep -q " INFO World seed $seed$" "$dir/world-replay.log"
 done
 for ticks in 0 18446744073709551616; do
-    if "$game" run "$demo" --headless --ticks "$ticks" --replay "$dir/seed.pfr" >"$dir/bad-ticks.log"; then
+    if "${direct[@]}" --headless --ticks "$ticks" --replay "$dir/seed.pfr" >"$dir/bad-ticks.log"; then
         exit 1
     fi
 done
@@ -122,7 +124,7 @@ start_host() {
     shift 2
     local log="$dir/$name.log"
     : >"$log"
-    "$game" run "$demo" --seed 57017 --headless --host "$port" --ticks "$ticks" "$@" >"$log" 2>&1 &
+    "${direct[@]}" --seed 57017 --headless --host "$port" --ticks "$ticks" "$@" >"$log" 2>&1 &
     pids+=("$!")
     wait_listening "$log"
 }
@@ -238,15 +240,15 @@ check_role host true --debug --debug
 # The recording includes the spectator's membership changes. Its presence
 # must leave the world unchanged. A later join cannot go back to tick 1.
 start_host watch 48 --record "$dir/watch.pfr"
-"$game" run "$demo" --headless --join 127.0.0.1 "$port" --ticks 12 >"$dir/watch-peer.log" 2>&1
+"${direct[@]}" --headless --join 127.0.0.1 "$port" --ticks 12 >"$dir/watch-peer.log" 2>&1
 check_stream "$dir/watch-peer.log" 12 0
-if "$game" run "$demo" --headless --join 127.0.0.1 "$port" --ticks 1 >"$dir/late.log" 2>&1; then
+if "${direct[@]}" --headless --join 127.0.0.1 "$port" --ticks 1 >"$dir/late.log" 2>&1; then
     exit 1
 fi
 check_past_tick "$dir/late.log"
 wait_players
-"$game" run "$demo" --seed 57017 --headless --ticks 48 --record "$dir/solo.pfr" >"$dir/solo.log"
-"$game" run "$demo" --headless --replay "$dir/watch.pfr" >"$dir/watch-replay.log"
+"${direct[@]}" --seed 57017 --headless --ticks 48 --record "$dir/solo.pfr" >"$dir/solo.log"
+"${direct[@]}" --headless --replay "$dir/watch.pfr" >"$dir/watch-replay.log"
 result=$(awk '/ INFO tick=48 / {print $3, $4}' "$dir/solo.log")
 test -n "$result"
 grep -Fq "$result " "$dir/watch.log"
@@ -284,12 +286,12 @@ wait "$peer_pid"
 pids=("$host_pid")
 grep -Eq ' INFO tick=[0-9]+ stream ' "$dir/interrupt-peer.log"
 wait_log ' INFO Player 2 disconnected ' "$dir/interrupt.log"
-"$game" run "$demo" --headless --join 127.0.0.1 "$port" >"$dir/interrupt-rejoin.log" 2>&1 &
+"${direct[@]}" --headless --join 127.0.0.1 "$port" >"$dir/interrupt-rejoin.log" 2>&1 &
 pids+=("$!")
 wait_log ' INFO Joined as player 2 ' "$dir/interrupt-rejoin.log"
 kill -INT "$host_pid"
 wait_players
-"$game" run "$demo" --headless --replay "$dir/interrupt.pfr" >"$dir/interrupt-replay.log"
+"${direct[@]}" --headless --replay "$dir/interrupt.pfr" >"$dir/interrupt-replay.log"
 result=$(awk '/ INFO tick=/ {print $3, $4}' "$dir/interrupt.log")
 test -n "$result"
 grep -Fq "$result " "$dir/interrupt-replay.log"
@@ -300,11 +302,11 @@ check_stream "$dir/interrupt-rejoin.log" "${tick#tick=}" 0
 start_host host 149 --demo --loss-test --record "$dir/game.pfr"
 for i in {1..4}; do
     sleep 0.1
-    "$game" run "$demo" --headless --join 127.0.0.1 "$port" --demo >"$dir/peer$i.log" 2>&1 &
+    "${direct[@]}" --headless --join 127.0.0.1 "$port" --demo >"$dir/peer$i.log" 2>&1 &
     pids+=("$!")
 done
 wait_players
-"$game" run "$demo" --headless --replay "$dir/game.pfr" >"$dir/replay.log"
+"${direct[@]}" --headless --replay "$dir/game.pfr" >"$dir/replay.log"
 result=$(awk '/ INFO tick=149 / {print $3, $4}' "$dir/host.log")
 test -n "$result"
 grep -Eq 'dropped=[1-9]' "$dir/host.log"
@@ -323,7 +325,7 @@ start_peer() {
     relays+=("$!")
     wait_listening "$log"
     listen=$(awk '/^Listening on UDP / {print $4}' "$log")
-    "$game" run "$demo" --headless --join 127.0.0.1 "$listen" "$mode" >"$dir/$name.log" 2>&1 &
+    "${direct[@]}" --headless --join 127.0.0.1 "$listen" "$mode" >"$dir/$name.log" 2>&1 &
     pids+=("$!")
 }
 
@@ -342,7 +344,7 @@ start_peer disrupted --demo 20 5 20 --disrupt
 wait_players
 stop_relays
 
-"$game" run "$demo" --headless --replay "$dir/wifi.pfr" >"$dir/wifi-replay.log"
+"${direct[@]}" --headless --replay "$dir/wifi.pfr" >"$dir/wifi-replay.log"
 "$check_replay" "$dir/wifi.pfr"
 for name in wifi wifi-replay; do
     grep -q ' INFO room trace=' "$dir/$name.log"
@@ -370,11 +372,11 @@ grep -Eq '^up .* outage=[1-9]' "$dir/disrupted-link.log"
 # A stalled viewer and a late join must catch up after fracture and splash.
 start_host beam 810 --beam-test --loss-test --record "$dir/beam.pfr"
 # An interactive client must never take control of a scripted player.
-if "$game" run "$demo" --headless --join 127.0.0.1 "$port" --ticks 1 >"$dir/wrong-script.log" 2>&1; then
+if "${direct[@]}" --headless --join 127.0.0.1 "$port" --ticks 1 >"$dir/wrong-script.log" 2>&1; then
     exit 1
 fi
 grep -q 'Incompatible protocol or room' "$dir/wrong-script.log"
-"$game" run "$demo" --headless --join 127.0.0.1 "$port" --beam-test >"$dir/beam-peer.log" 2>&1 &
+"${direct[@]}" --headless --join 127.0.0.1 "$port" --beam-test >"$dir/beam-peer.log" 2>&1 &
 pids+=("$!")
 # The first viewer starts at tick zero.
 for _ in {1..100}; do
@@ -383,7 +385,7 @@ for _ in {1..100}; do
 done
 grep -q 'Player 2 joined' "$dir/beam.log"
 # Suspend an actual client, including ENet servicing, for over ten seconds.
-"$game" run "$demo" --headless --join 127.0.0.1 "$port" --beam-test >"$dir/stalled.log" 2>&1 &
+"${direct[@]}" --headless --join 127.0.0.1 "$port" --beam-test >"$dir/stalled.log" 2>&1 &
 stalled=$!
 pids+=("$stalled")
 for _ in {1..100}; do
@@ -392,11 +394,11 @@ for _ in {1..100}; do
 done
 grep -q 'Player 3 joined' "$dir/beam.log"
 kill -STOP "$stalled"
-"$game" run "$demo" --headless --join 127.0.0.1 "$port" --beam-test --ticks 700 >"$dir/beam-clock.log" 2>&1
+"${direct[@]}" --headless --join 127.0.0.1 "$port" --beam-test --ticks 700 >"$dir/beam-clock.log" 2>&1
 check_stream "$dir/beam-clock.log" 700 0
 kill -CONT "$stalled"
 stalled=
-if "$game" run "$demo" --headless --join 127.0.0.1 "$port" --beam-test --ticks 1 >"$dir/beam-past.log" 2>&1; then
+if "${direct[@]}" --headless --join 127.0.0.1 "$port" --beam-test --ticks 1 >"$dir/beam-past.log" 2>&1; then
     exit 1
 fi
 check_past_tick "$dir/beam-past.log"
@@ -404,7 +406,7 @@ check_past_tick "$dir/beam-past.log"
 start_peer beam-late --beam-test 20 5 10
 wait_players
 stop_relays
-"$game" run "$demo" --headless --replay "$dir/beam.pfr" >"$dir/beam-replay.log" 2>&1
+"${direct[@]}" --headless --replay "$dir/beam.pfr" >"$dir/beam-replay.log" 2>&1
 for name in beam beam-replay; do
     grep -Eq ' INFO beam trace=[0-9a-f]+ ejected=[1-9][0-9]* landed=[1-9]' "$dir/$name.log"
     grep -q ' INFO tick=810 ' "$dir/$name.log"
@@ -420,9 +422,9 @@ cmp "$dir/beam.trace" "$dir/beam-replay.trace"
 # A viewer leaving after the first scripted cut must not reset P2's
 # action sequence before the second cut at tick 92.
 start_host beam-leave 100 --beam-test --record "$dir/beam-leave.pfr"
-"$game" run "$demo" --headless --join 127.0.0.1 "$port" --beam-test --ticks 12 >"$dir/beam-leave-peer.log" 2>&1
+"${direct[@]}" --headless --join 127.0.0.1 "$port" --beam-test --ticks 12 >"$dir/beam-leave-peer.log" 2>&1
 wait_players
-"$game" run "$demo" --seed 57017 --headless --beam-test --ticks 100 --record "$dir/beam-solo.pfr" >"$dir/beam-solo.log"
+"${direct[@]}" --seed 57017 --headless --beam-test --ticks 100 --record "$dir/beam-solo.pfr" >"$dir/beam-solo.log"
 cmp "$dir/beam-leave.pfr" "$dir/beam-solo.pfr"
 
 # Stream clients skip updates under pressure and have no world digest. Check
@@ -430,9 +432,9 @@ cmp "$dir/beam-leave.pfr" "$dir/beam-solo.pfr"
 start_host stream 245 --loss-test --demo --record "$dir/stream.pfr"
 start_peer stream-wifi --demo 20 5 10 --disrupt
 sleep 0.3
-"$game" run "$demo" --headless --join 127.0.0.1 "$port" --ticks 89 >"$dir/stream-stop.log" 2>&1
+"${direct[@]}" --headless --join 127.0.0.1 "$port" --ticks 89 >"$dir/stream-stop.log" 2>&1
 grep -q ' INFO tick=89 stream ' "$dir/stream-stop.log"
-if "$game" run "$demo" --headless --join 127.0.0.1 "$port" --ticks 1 >"$dir/stream-past.log" 2>&1; then
+if "${direct[@]}" --headless --join 127.0.0.1 "$port" --ticks 1 >"$dir/stream-past.log" 2>&1; then
     exit 1
 fi
 check_past_tick "$dir/stream-past.log"
@@ -441,7 +443,7 @@ stop_relays
 grep -Eq ' INFO tick=245 stream rx=[1-9][0-9]* .* actions=2$' "$dir/stream-wifi.log"
 grep -Eq '^down .* burst=6 ' "$dir/stream-wifi-link.log"
 grep -Eq '^up .* burst=6 outage=[1-9]' "$dir/stream-wifi-link.log"
-"$game" run "$demo" --headless --workers 1 --replay "$dir/stream.pfr" >"$dir/stream-replay.log"
+"${direct[@]}" --headless --workers 1 --replay "$dir/stream.pfr" >"$dir/stream-replay.log"
 result=$(awk '/ INFO tick=245 / {print $3, $4}' "$dir/stream.log")
 test -n "$result"
 grep -Fq "$result " "$dir/stream-replay.log"

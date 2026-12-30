@@ -47,7 +47,7 @@ cp -R demos/afterglow "$PIXELFALL_PATH/second"
 # A custom glyph belongs to the game even when its ID and list position change.
 mkdir -p "$PIXELFALL_PATH/second/art" "$PIXELFALL_PATH/third" "$PIXELFALL_PATH/unused"
 magick -size 10x4 xc:magenta "$PIXELFALL_PATH/second/art/mark.png"
-echo '{"name":"Afterglow","glyph":"art/mark.png"}' >"$PIXELFALL_PATH/second/game.json"
+echo '{"coop":true,"name":"Afterglow","glyph":"art/mark.png"}' >"$PIXELFALL_PATH/second/game.json"
 echo '{"name":"Plain","glyph":"../second/art/mark.png"}' >"$PIXELFALL_PATH/third/game.json"
 echo '{"name":"Plain"}' >"$PIXELFALL_PATH/unused/game.json"
 cp "$PIXELFALL_PATH/second/art/mark.png" "$PIXELFALL_PATH/unused/glyph.png"

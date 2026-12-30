@@ -75,7 +75,7 @@ function cursors.preview(f, fx)
     f.hover = inspect(f, fx, x, y)
   end
   local player = f.players[f.slot + 1]
-  if not player then return end
+  if not player or (s.lobby and s.lobby.watching) then return end
   for _, input in ipairs(f.pending) do pending(f, fx, player, input) end
   local t = s.current()
   if t.op == "grab" then
@@ -159,6 +159,7 @@ end
 function cursors.draw(f, ui)
   ui.push_clip(0, f.top, f.width, f.height)
   local player = f.players[f.slot + 1]
+  if s.lobby and s.lobby.watching then player = nil end
   if player then marker(f, ui, player) end
   for _, p in ipairs(f.players) do
     local input = p.input

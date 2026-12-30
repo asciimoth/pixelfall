@@ -44,7 +44,10 @@ typedef struct {
     ENetPeer *server;
     bool ending, loss_test;
     NetScript script;
-    Game *game; // Borrowed until net_close.
+    struct Lobby *lobby; // Borrowed across runs, NULL for direct games.
+    uint32_t generation[PLAYERS];
+    bool stale_role; // Host discards messages from a prior role.
+    Game *game;      // Borrowed until net_close.
     int slot;
     int widths[PLAYERS]; // Local window in slot zero, remote requests in host slots.
     uint64_t view_seed;  // Client only, from the first confirmed window.
@@ -76,6 +79,12 @@ typedef struct {
 
 // Open the transport and resolve the role. On success call net_close even if startup fails.
 bool net_open(Net *net, const char *address, uint16_t port, bool local);
+// Open a lobby socket. game is borrowed until net_reset or net_close.
+bool net_open_lobby(Net *net, Game *game, const char *address, uint16_t port);
+// Release one run's resources while retaining the lobby socket.
+void net_reset(Net *net);
+// Publish pending changes and apply host role restrictions before the next tick.
+bool net_sync(Net *net, Session *session);
 // Call once after net_open and before pumping the transport.
 // Borrow the loaded game until net_close. Clients start with an empty catalog.
 // False on role mismatch or startup failure.

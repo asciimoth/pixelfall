@@ -3,6 +3,15 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <string.h>
+#include <sys/random.h>
+
+bool seed_random(uint64_t *value) {
+    ssize_t n;
+    do {
+        n = getrandom(value, sizeof *value, 0);
+    } while (n < 0 && errno == EINTR);
+    return n == sizeof *value;
+}
 
 bool seed_parse(const char *text, uint64_t *value) {
     if (!*text || strspn(text, "0123456789") != strlen(text))

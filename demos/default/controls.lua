@@ -6,6 +6,8 @@ local damage = require("damage")
 local floor, min, max = math.floor, math.min, math.max
 local keys, flying, cycle = {}, false, 0
 local state = {index=1, page=1, radius=6, x=0, y=0, show_map=true}
+local lobby = menu and require("lobby")
+state.lobby = lobby
 
 function state.selected()
   return tools.entry(tools[state.index], state.shift)
@@ -126,6 +128,19 @@ function window.on_event(e)
   state.shift, state.ctrl = e.shift, e.ctrl
   local kind = e.kind
   local down = kind == "key_down" and not e.repeated
+  if lobby and kind ~= "shutdown" then
+    if down and (e.key == "Escape" or (e.key == "F2" and lobby.info.link ~= "offline")) then
+      cancel()
+      keys = {}
+      if e.key == "Escape" and not lobby.open then
+        menu.finish()
+      else
+        lobby.toggle()
+      end
+      return
+    end
+    if lobby.open then lobby.click(e); return end
+  end
   if down and e.key == "F3" then
     window.frame_metrics = not window.frame_metrics
     state.panel = nil
@@ -172,7 +187,7 @@ end
 
 function window.on_sample(e)
   if not e.window and not e.demo then return end
-  if damage.respawn_seconds(e.slot) then return {hide_cursor=true} end
+  if (lobby and lobby.open) or damage.respawn_seconds(e.slot) then return {hide_cursor=true} end
   local s = sample(state.held)
   if keys.A ~= keys.D then s.left, s.right = keys.A, keys.D end
   if keys.W ~= keys.S then s.up, s.down = keys.W, keys.S end

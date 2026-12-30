@@ -1,4 +1,5 @@
 {
+  "coop": true,
   "name": "Halves",
   "description": "Cut three vases in half. Click where the saw should pass and try to balance the pieces down to the last pixel."
 }

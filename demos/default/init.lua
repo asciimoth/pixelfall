@@ -23,7 +23,7 @@ function game.on_world(seed)
     parallax_x = 4, parallax_y = 2, flash_hold = 2,
   }
   local art = rng.seed_word(seed, 4)
-  require("assets.procedural")(rng.seed_word(art, 0))
+  require("assets.procedural").setup(rng.seed_word(art, 0))
   require("assets.flash")(rng.seed_word(art, 1))
 
   local layout = require("map.layout")

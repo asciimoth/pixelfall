@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "game.h"
+#include "game_menu.h"
 #include "game_material.h"
 #include "game_assets.h"
 #include "game_play.h"
@@ -500,6 +501,13 @@ static int run_init(lua_State *L) {
     game_local_register(L, game);
     game_register_namespace(L, game, "window");
 
+    if (game->lobby)
+        game_menu_register(L, game);
+    if (game->in_menu) {
+        game_menu_load(L, game);
+        game->frozen = true;
+        return 0;
+    }
     if (luaL_loadfile(L, "init.lua"))
         return lua_error(L);
     lua_call(L, 0, 1);
@@ -609,7 +617,9 @@ static bool run_callback(Game *game, lua_CFunction call, void *context) {
         lua_pushvalue(L, -2);
         int status = lua_pcall(L, 1, 1, 0);
         const char *detail = status ? luaL_typename(L, -2) : lua_tostring(L, -1);
-        if (!strncmp(detail, "init.lua:", sizeof "init.lua:" - 1))
+        if (game->in_menu)
+            log_write(LOG_ERROR, "%s/menu.lua: %s", directory, detail);
+        else if (!strncmp(detail, "init.lua:", sizeof "init.lua:" - 1))
             log_write(LOG_ERROR, "%s/%s", directory, detail);
         else
             log_write(LOG_ERROR, "%s/init.lua: %s", directory, detail);
@@ -619,6 +629,10 @@ static bool run_callback(Game *game, lua_CFunction call, void *context) {
 }
 
 bool game_load(const char *directory, GameRole role, Game *game) {
+    if (game->in_menu && !game->lobby) {
+        log_write(LOG_ERROR, "Menu requires a lobby");
+        return false;
+    }
     game->root = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (game->root < 0) {
         log_write(LOG_ERROR, "Cannot open game directory %s: %s", directory, strerror(errno));

@@ -1,4 +1,5 @@
 {
+  "coop": true,
   "name": "Movement",
   "description": "Walk with A and D, jump with Space and press R to return to the starting point."
 }

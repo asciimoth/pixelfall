@@ -1,4 +1,5 @@
 {
+  "coop": true,
   "name": "Terraces",
   "description": "Explore rolling hills generated from a world seed."
 }

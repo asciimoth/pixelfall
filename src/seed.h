@@ -7,6 +7,9 @@
 // Parse unsigned decimal digits only. False on invalid input or overflow.
 bool seed_parse(const char *text, uint64_t *value);
 
+// Read a new unsigned seed from the operating system. False on failure.
+bool seed_random(uint64_t *value);
+
 // SplitMix64 with random access. The zero-based draw index can also be a
 // stable child ID. All arithmetic wraps modulo 2^64. Zero is a valid seed.
 static inline uint64_t seed_word(uint64_t parent, uint64_t index) {

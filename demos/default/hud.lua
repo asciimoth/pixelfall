@@ -2,6 +2,7 @@ window.frame_details = true
 local damage = require("damage")
 local cut = require("cut")
 local s = require("controls")
+local lobby = s.lobby
 local cursors = require("cursors")
 local palette = require("palette")
 local min, floor, format = math.min, math.floor, string.format
@@ -87,7 +88,7 @@ function window.on_preview(f, fx)
     end
   end
   s.panel = window.frame_metrics and metrics_panel(f)
-  cursors.preview(f, fx)
+  if not (lobby and lobby.open) then cursors.preview(f, fx) end
 end
 
 local function tool_label(f, ui, player)
@@ -136,7 +137,16 @@ local function header(f, ui, player)
     ui.text(x, 6, label, ink or light)
     ui.text(damage_x, 6, "DMG " .. damage.shown(player.slot), player.burning and 0xff8264 or muted)
   end
-  if hints then
+  if lobby and lobby.info.link ~= "offline" then
+    local pending = lobby.waiting > 0
+    local hint = pending and "F2 "..lobby.waiting.." WAITING" or "F2 LOBBY"
+    if hints then
+      ui.text(f.width - 104, 6, hint, pending and warning or muted)
+    elseif pending then
+      ui.rect(4, f.top+4, 106, 16, 0x10162c)
+      ui.text(9, f.top+8, hint, warning)
+    end
+  elseif hints then
     ui.text(f.width - 104, 6, f.waiting and "WAITING..." or
             f.station and "F3  METRICS" or "M MAP F3 HUD", f.waiting and warning or muted)
   end
@@ -158,21 +168,26 @@ function window.on_draw(f, ui)
     ui.rect(0, 0, f.width, f.top + f.height + f.bottom, 0x10162c)
     ui.text(x - #game.name*4, y-19, game.name:upper(), 0x72ffdf)
     ui.text(x-84, y, "CONNECTING TO HOST...", light)
-    ui.text(x-32, y+19, "ESC EXIT", light)
+    ui.text(x-32, y+19, lobby and "ESC MENU" or "ESC EXIT", light)
     return
   end
   if f.respawn_seconds then
     death_screen(f, ui, f.respawn_seconds)
+    if lobby and lobby.open then lobby.overlay(f, ui) end
     return
   end
   palette.layout(s, f)
-  cursors.draw(f, ui)
+  if not (lobby and lobby.open) then cursors.draw(f, ui) end
   local bar, player = f.top + f.height, f.players[f.slot + 1]
+  if lobby and lobby.watching then player = nil end
   ui.rect(0, 0, f.width, f.top, 0x0e1425)
   ui.rect(0, bar, f.width, f.bottom, 0x0e1425)
   header(f, ui, player)
   if player then
     palette.draw(s, f, ui, player)
+  elseif lobby and lobby.watching then
+    ui.text(8, bar+10, "SPECTATOR   FOLLOWING HOST", light)
+    ui.text(f.width-74, bar+10, "ESC MENU", muted)
   else
     local status = f.waiting and f.verified == 0 and "WAITING FOR PEER" or "READ ONLY"
     ui.text(8, bar + 10, status, 0xbccbe2)
@@ -192,5 +207,9 @@ function window.on_draw(f, ui)
     for i, line in ipairs(panel.lines) do
       ui.text(panel.x + 4, panel.y + 4 + (i-1)*13, line, 0xeaf1ff)
     end
+  end
+  if lobby and lobby.open then
+    window.cursor_visible = true
+    lobby.overlay(f, ui)
   end
 end

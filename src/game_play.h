@@ -30,6 +30,8 @@ typedef struct {
 const Replica *game_play_replica(const Game *game);
 // True for commands or local requests awaiting a host tick or client view.
 bool game_play_pending(const Game *game);
+// Discard local gameplay requests queued under a previous lobby role.
+void game_play_discard_requests(Game *game);
 // Whether delivering a view can publish frame-specific Lua state.
 bool game_play_observes_view(const Game *game, unsigned members);
 // Deliver one decoded client view. False on callback failure.

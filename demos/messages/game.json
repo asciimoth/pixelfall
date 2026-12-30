@@ -1,4 +1,5 @@
 {
+  "coop": true,
   "name": "Messages",
   "description": "Watch the host and clients exchange messages. Press P on the host to send a ping or Space to pause the log."
 }

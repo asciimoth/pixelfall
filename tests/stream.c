@@ -672,6 +672,16 @@ static void prediction(StreamView *client) {
     assert(preview.player.flying && preview.player.x == p->x + 28 && !p->flying);
     assert(preview.count == 2 && preview.inputs[1].op == IDLE);
     assert(frame_valid_slot(preview.inputs[1]) && !preview.inputs[1].action);
+    // Demotion cancels prediction. Promotion can precede the next host view.
+    Prediction promoted = inputs;
+    promoted.discarded = promoted.sent;
+    preview = stream_predict(demo_materials(), client, 1, &promoted);
+    assert(!preview.count && !preview.unconfirmed && !preview.player.flying);
+    promoted.inputs[++promoted.sent % STREAM_HISTORY] = (Input){.radius = 1, .controls = WALK_LEFT};
+    preview = stream_predict(demo_materials(), client, 1, &promoted);
+    assert(preview.count == 1 && preview.unconfirmed == 1 && !preview.player.flying);
+    assert(preview.inputs[0].controls == WALK_LEFT);
+    assert(!stream_unconfirmed(&promoted, promoted.sent));
     // A placement retry is movement only, including in Lua's pending samples.
     Prediction placement = inputs;
     placement.inputs[0] = placement.inputs[1] =

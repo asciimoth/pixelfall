@@ -13,19 +13,20 @@ A [minimal game](demos/minimal/init.lua) needs one line in `init.lua`.
 game.name = "Minimal"
 ```
 
-Each process runs the file once, including joining clients, headless games and
-replays. Return nothing or `nil`. Missing files, invalid settings and uncaught
-errors stop startup and are logged. Callbacks share the process's LuaJIT state,
-globals, modules and closures until shutdown. See the
+Each gameplay run loads the file once, including joining clients, headless games
+and replays. Return nothing or `nil`. Missing files, invalid settings and
+uncaught errors stop startup and are logged. Callbacks share that run's LuaJIT
+state, globals, modules and closures until shutdown. See the
 [runnable demos](README.md#demos).
 
 Only run trusted games. Scripts have the LuaJIT standard libraries and
 [bundled modules](#bundled-lua-libraries). Budget CPU, memory and network use
 even for valid calls. Load game modules during startup.
 
-- `init.lua`, `game.on_role`, `game.on_world` and `window.on_open` run in the
-  game directory. Relative paths in `io.open`, `dofile` and `require` start
-  there. `package.path` is `./?.lua;./?/init.lua` and `package.cpath` is empty.
+- `menu.lua`, `init.lua`, `game.on_role`, `game.on_world` and `window.on_open`
+  run in the game directory. Relative paths in `io.open`, `dofile` and `require`
+  start there. `package.path` is `./?.lua;./?/init.lua` and `package.cpath` is
+  empty.
 - Later callbacks, `--record` and `--replay` use the launch directory. Engine
   asset paths stay relative to the game directory.
 
@@ -36,11 +37,12 @@ display, wall clock, garbage collection and table iteration order.
 
 ## Namespaces
 
-These globals are available throughout the session, including in the
+These globals (including `menu` for menu games only) are available in the
 [console](#lua-console). Use them without `require`.
 
 | Namespace | Reference                            | Example                  |
 | --------- | ------------------------------------ | ------------------------ |
+| [menu]    | Launch options and admission         | `menu.start()`           |
 | [game]    | [Settings], [callbacks], [state]     | `game.on_tick`           |
 | [window]  | [Options], [input], [camera], [UI]   | `window.on_draw`         |
 | [world]   | [Players], [edits], [damage], [maps] | `world.cell(x, y)`       |
@@ -66,6 +68,177 @@ values unless specified. Invalid arguments, unknown or read-only field
 assignments, wrong roles or phases and allocation failures raise Lua errors.
 Uncaught callback errors are logged and end the session.
 
+## Menus and admission
+
+Set `"menu": true` in `game.json` for a pre-world stage. Add `"coop": true`
+independently to allow networking. Both default to false. A menu game starts
+offline unless launched with `--host` or `--join`. `--solo` disables networking
+for this process. The host and client must agree on the menu name (the
+`game.json` name up to 255 bytes, otherwise `Pixelfall`). Admission also checks
+the gameplay name and material catalog when opening the stream.
+
+The application runs `menu.lua` in the game directory on every entry. Omit it to
+use the [built-in screen](src/menu.lua). A custom menu can install its own
+window callbacks and use the regular UI, text, canvas and input helpers. No
+world, gameplay timers or simulation callbacks run here. Both endpoints run
+their own menu for local input and display. Read `menu.info()` for the current
+role. During the menu, `net.lobby` has no live gameplay context.
+
+The menu receives `window.on_open`, local events with editing disabled and
+`window.on_draw(f, ui)` on opening, input, exposure and lobby changes. The frame
+has geometry, focus, time, `mode = "MENU"`, `slot = -1` and
+`connecting = false`. World fields and the preview pass are unavailable. Keep
+`window.refresh_on_draw` off to avoid continuous redraws.
+
+Starting loads `init.lua` in a fresh Lua state on the host and each admitted
+client. The host initializes a world with the selected menu seed. The native
+window and lobby connection survive a return to the menu. Modules, globals,
+assets, timers, queued input and world state belong to their individual runs.
+Closing the window or returning true from an input handler exits the process.
+Recording, replay and scripted benchmark scenes require a direct launch. With
+`--direct`, the application loads `init.lua` without the menu or lobby. Use it
+only for games that support running without the `menu` global, such as
+[Pixelfall](demos/default/init.lua).
+
+### Menu state and transitions
+
+The following API is available in both scripts of a menu game. Invalid arguments
+or phases raise errors unless otherwise specified. Options, shared state, local
+data and requests use the [binary codec](#data-serialization) with a separate
+4,096-byte limit per encoded value. Reads return independent copies. No data is
+saved to disk.
+
+- `menu.capacity` is 5. `menu.info()` returns a snapshot on either endpoint.
+  `roles` maps occupied slots 0 through 4 to `"waiting"`, `"player"` or
+  `"spectator"`. Slot 0 is the authority. Slots can be reused after disconnect.
+  `slot` is the local number or −1 while connecting. `host` includes offline
+  play. `link` is `"offline"`, `"host"`, `"connecting"` or `"client"`. Other
+  fields are `name`, `coop`, `address`, `port`, optional local `notice`,
+  `headless`, `in_menu`, `playing` (host has a running game), `mode` (empty
+  before launch), `round` (launch count), `seed` (decimal string), `options`,
+  `shared` and `saved`. A waiting peer can see the mode and roster without
+  entering gameplay.
+- `menu.modes(list)` declares supported modes during menu setup on either end.
+  Supply a comma-separated string up to 255 bytes. Each identifier is 1–31 ASCII
+  letters, digits, dots, underscores or hyphens. Default `"default"`.
+  `menu.supports(slot, mode)` runs on the host and returns a boolean, false for
+  an absent slot or unsupported mode.
+- `menu.seed([value])` sets the idle host seed using the same formats as
+  `game.seed`. Omit the value to reroll. Returns the decimal string. The first
+  menu uses `--seed` or a random seed. The selection persists between rounds and
+  takes precedence over `game.seed` in gameplay.
+- `menu.start([mode [, options]])` requests launch in an idle host menu. The
+  default mode is `"default"`. Compatible peers already waiting become players.
+  Call `menu.assign` in the same callback to override the initial roles before
+  anyone loads gameplay. New arrivals during play wait for explicit admission.
+  Only admitted peers receive launch options.
+- `menu.assign(slot, role)` runs on the host after requesting start or during
+  gameplay. It returns false for a vacant slot, incompatible admission, an idle
+  lobby or an attempt to put the host in waiting. Assigning `"waiting"` revokes
+  the remote stream. Players and spectators receive game views and count as
+  gameplay members. Spectators have no local edits or samples. The host drops
+  their gameplay input and gameplay message payloads. Switching between player
+  and spectator clears queued controls, predicted inputs and unsent gameplay
+  requests while keeping the current view. Game scripts control avatar
+  placement, removal and camera targets. Inspect `roles` for team and spectator
+  policies.
+- `menu.save(value)` on either side replaces local `saved` data across
+  transitions. Pass `nil` to clear it. `menu.finish([value])` in gameplay
+  optionally replaces that data and requests return after the callback. The host
+  returns everyone to the same lobby. A client leaves the server and returns to
+  a local menu. Losing a host or being kicked also restores a local menu in the
+  viewer.
+- `menu.publish(value)` replaces host `shared` data, or clears it for `nil`. It
+  reaches the connected roster before launch and admitted peers during play. It
+  clears at the end of the run. Use it for occasional lobby changes. Use
+  gameplay topics for changes that must accompany a particular view.
+
+### Connections and callbacks
+
+- `menu.host(port)` or `menu.join(ip, port)` requests a server or client from an
+  offline menu. Use a dotted decimal IPv4 string such as `"127.0.0.1"` and an
+  integer port from 1 through 65535. Invalid addresses and ports raise errors
+  before queuing a connection. `menu.leave()` stops hosting, cancels a
+  connection attempt or leaves the lobby from the menu. These operations require
+  coop and allow one outstanding action. Connection failures update `notice` in
+  the viewer. A headless client exits with an error if the connection fails or
+  the host rejects admission.
+- `menu.kick(slot)` requests removal of a connected remote on the host. Absent
+  remote slots are ignored. The player can reconnect.
+- `menu.on_change(info)` runs on either endpoint at stage entry and when lobby
+  changes are delivered, including membership, roles and published data. It
+  receives a fresh snapshot. Updates can coalesce. Clients use it to update
+  local UI. A host can admit or reject players here.
+- `menu.request(value)` queues a non-nil request on a connected client,
+  including a waiting member or spectator. Returns false if the previous request
+  is still queued locally. Role changes can discard stale requests. The optional
+  `menu.on_request(slot, value)` runs on the host. The transport supplies the
+  sender slot. Validate the untrusted value and check the current role before
+  acting. If a request starts a run, the host's initial gameplay
+  `menu.on_change` can publish shared data before clients load `init.lua`. These
+  callbacks have no live simulation context. Use ordinary gameplay callbacks for
+  world edits.
+
+### Built-in Lua helpers
+
+For the default UI with no customization, see [Open Sky](demos/menu).
+[Solar Relay](demos/arena/menu.lua) shows how to add launch choices.
+
+```lua
+-- menu.lua
+menu.default {
+    modes = {"campaign", "arena"},
+    option = {label = "Lives", values = {1, 3, 5}},
+    start = function(mode, lives)
+        menu.start(mode, {lives = lives})
+    end,
+}
+```
+
+- `menu.default([config])` installs local window handlers during menu setup on
+  both roles. Optional fields include a dense array of short mode identifiers
+  `modes`, an initial `mode`, a `labels` map keyed by mode, `seed = false` to
+  hide the seed, an RGB integer `accent` and a local `background(f, ui, info)`
+  drawing callback. An `option` has a label and a nonempty array of displayable
+  `values` and can set an initial `value`. Unmatched initial selections use the
+  first item. Set `hint` to a short string or a host function `hint(mode, info)`
+  returning text and an optional boolean. Returning false as the second result
+  disables launch. The helper checks the hint when drawing the menu and when
+  starting, including headless starts. The host's optional `start(mode, value)`
+  callback receives the selected identifier and option (or nil) and decides
+  whether to launch. By default the helper calls `menu.start(mode)`. A headless
+  host tries the initial selections immediately. Clients wait for the host.
+- `menu.fields([showSeed])` returns the local editor used by the built-in menu
+  and [Pixelfall](demos/default/menu.lua). Use it in window callbacks on either
+  endpoint. Pass false to skip the seed when tabbing between available inputs.
+  Draw `fields.value(key)` for `"seed"`, `"address"` or `"port"`. Read `focus`
+  (key or nil), `selected` (replace on typing) and `warning` (optional error
+  text) on the returned object. Use `fields.edit(key)` to select a field.
+  Switching fields first commits the previous draft. `fields.event(e)` consumes
+  text, editing keys, Tab, clipboard shortcuts, Enter and Escape, returning true
+  when handled. `fields.commit()` returns false on an invalid draft and keeps
+  focus. It applies a valid seed to the idle host and stores a valid IPv4
+  address or port locally. `fields.cancel()` discards the edit.
+  `fields.reroll()` cancels editing and rolls a new host seed.
+  `fields.connect(join)` commits and requests Join for true or Host for false,
+  returning false on validation failure and true when requested. The same
+  authority and connection requirements apply as for the underlying menu
+  functions.
+- `menu.controls([allowAdmission])` in `init.lua` wraps existing local input and
+  draw handlers on both roles. F2 toggles the roster and Escape closes it or
+  requests a return. The host can kick peers or promote spectators with Play. On
+  the host the helper also wraps the existing `menu.on_change` callback to show
+  the number of waiting peers beside F2. Pass false when Lua manages admission
+  to hide the count and the manual Play and Watch buttons.
+- `menu.buttons()` returns a local button group. Use `group.begin(f, ui)` in a
+  draw callback to clear old hit boxes.
+  `group.add(x, y, w, h, label, action [, accent])` draws and registers a button
+  in logical pixels with an optional RGB accent. Use short ASCII labels. Long
+  labels are shortened to fit. After adding buttons, set
+  `window.cursor = group.cursor` to show a pointer over them and the default
+  cursor elsewhere. `group.click(e)` from a local event handler runs the first
+  matching left-click action with no arguments and returns true on a hit.
+
 ## Settings
 
 Assign fields directly, as in the [default game](demos/default/init.lua). Setup
@@ -81,7 +254,7 @@ writes fail.
 - `game.name` is required. Supply 1–255 bytes without NUL. The host disconnects
   clients whose names differ, including case.
 - `game.seed` accepts an integer from 0 through 2^53 − 1 or an unsigned 64-bit
-  decimal string (`"0"` through `"18446744073709551615"`). New worlds use
+  decimal string (`"0"` through `"18446744073709551615"`). Direct launches use
   `--seed`, then this setting, then a random seed. Clients use the host's world.
   Replays use the recorded seed.
 - `game.debug` is a read-only local boolean reflecting `--debug` (default
@@ -2296,6 +2469,7 @@ Stack exhaustion raises an error.
 [low-priority work]: #low-priority-work
 [maps]: #map-generation
 [mathx]: #math
+[menu]: #menus-and-admission
 [messages]: #client-and-host-messages
 [net]: #messages-and-state
 [noise]: #noise

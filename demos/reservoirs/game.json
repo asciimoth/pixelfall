@@ -1,4 +1,5 @@
 {
+  "coop": true,
   "name": "Reservoirs",
   "description": "Run four pumps. Click inside a tank to set the water level and watch the pumps adjust the flow."
 }

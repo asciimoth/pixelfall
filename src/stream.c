@@ -1020,9 +1020,9 @@ StreamPreview stream_predict(const Materials *m, const StreamView *view, int slo
                              const Prediction *pending) {
     const StreamState *s = &view->state;
     StreamPreview preview = {.player = s->players[slot], .kick = s->kicks[slot]};
-    if (pending->sent <= s->sample)
+    preview.unconfirmed = stream_unconfirmed(pending, s->sample);
+    if (!preview.unconfirmed)
         return preview;
-    preview.unconfirmed = pending->sent - s->sample;
     if (!preview.player.spawned || preview.unconfirmed > STREAM_HISTORY ||
         !nearby(s->live, preview.player.x / SUBCELL, preview.player.y / SUBCELL))
         return preview;
@@ -1030,7 +1030,7 @@ StreamPreview stream_predict(const Materials *m, const StreamView *view, int slo
     bool carried = s->carried;
     uint32_t action = s->accepted;
     while (preview.count < preview.unconfirmed && preview.count < STREAM_LEAD) {
-        uint32_t seq = s->sample + preview.count + 1;
+        uint32_t seq = pending->sent - preview.unconfirmed + preview.count + 1;
         Input in = pending->inputs[seq % STREAM_HISTORY];
         if (in.action && in.action <= action)
             in = frame_idle(in);

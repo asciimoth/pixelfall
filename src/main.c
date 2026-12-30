@@ -4,6 +4,7 @@
 #include "launcher.h"
 #include "net_enet.h"
 #include "game.h"
+#include "game_menu.h"
 #include "game_play.h"
 #include "log.h"
 #include "console.h"
@@ -20,7 +21,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
-#include <sys/random.h>
 #include <unistd.h>
 
 typedef enum { LAUNCH, RUN, LIST, LOOKUP } Command;
@@ -32,7 +32,7 @@ typedef struct {
     unsigned workers;
     uint64_t ticks, seed;
     Route route;
-    bool seeded, help, debug;
+    bool seeded, help, debug, solo, direct;
     bool headless, demo, loss, beam, beam_test, delay_load, slow_chunks, automatic;
 } Options;
 
@@ -43,13 +43,6 @@ static unsigned number(const char *s, unsigned max) {
 
 static bool help_requested(const char *arg) {
     return !strcmp(arg, "--help") || !strcmp(arg, "-h");
-}
-
-static const char *automatic_session(Options *o) {
-    o->automatic = true;
-    const char *port = getenv("PIXELFALL_PORT");
-    o->port = port ? number(port, 65535) : 24680;
-    return o->port ? NULL : "PIXELFALL_PORT must be between 1 and 65535";
 }
 
 // Return an option diagnostic, or NULL on success.
@@ -82,7 +75,6 @@ static const char *parse(Options *o, int argc, char **argv) {
         return "Missing game name or path. Run pixelfall --help for usage.";
     o->game = argv[2];
 
-    bool solo = false;
     // Only run options count towards the session mode.
     int game_args = argc - 3;
     const char *invalid = "Invalid options. Run pixelfall --help for usage.";
@@ -113,8 +105,11 @@ static const char *parse(Options *o, int argc, char **argv) {
         } else if (!strcmp(arg, "--debug")) {
             o->debug = true;
             --game_args;
+        } else if (!strcmp(arg, "--direct")) {
+            o->direct = true;
+            --game_args;
         } else if (!strcmp(arg, "--solo"))
-            solo = true;
+            o->solo = true;
         else if (!strcmp(arg, "--regions") && !o->route && ++i < argc) {
             if (!strcmp(argv[i], "shared"))
                 o->route = SHARED;
@@ -149,8 +144,10 @@ static const char *parse(Options *o, int argc, char **argv) {
         else
             return invalid;
     }
-    if (!game_args || (game_args == 1 && o->slow_chunks))
-        return automatic_session(o);
+    if (!game_args || (game_args == 1 && o->slow_chunks)) {
+        o->automatic = true;
+        return NULL;
+    }
     if (o->slow_chunks && (o->ip || o->route || o->replay))
         return invalid;
     if (o->delay_load && (o->route != TRAVEL || o->ip))
@@ -159,7 +156,7 @@ static const char *parse(Options *o, int argc, char **argv) {
         return invalid;
     if (o->beam_test && o->demo)
         return "--beam-test runs a read-only script and cannot use --demo.";
-    if ((solo && (o->port || o->replay)) || (o->record && o->ip) ||
+    if ((o->solo && (o->port || o->replay)) || (o->record && o->ip) ||
         (o->replay && (o->record || o->port || o->demo || o->beam)) ||
         (o->loss && (!o->port || o->ip)) || (o->headless && !o->ticks && !o->port && !o->replay))
         return invalid;
@@ -314,7 +311,9 @@ static void sample_traffic(Stats *stats, Traffic *traffic, uint64_t bytes, uint6
 // Only the renderer uses a temporary solver for local prediction.
 static bool stream_client(const Options *o, Net *net, View *view) {
     LocalPlayer player = {0};
-    if (!net->script) {
+    Lobby *l = net->lobby;
+    uint32_t generation = l ? l->generation[l->slot] : 0;
+    if (!net->script && (!l || l->roles[l->slot] == PLAYER)) {
         net->game->submit = client_input;
         net->game->controller = &player;
     }
@@ -334,19 +333,46 @@ static bool stream_client(const Options *o, Net *net, View *view) {
         int previous_slot = net->slot;
         if (view)
             net->widths[0] = view_width(view);
-        if (!net_pump(net, NULL))
+        if (!net_pump(net, NULL)) {
+            if (!l || !l->notice || o->headless)
+                return false;
+            l->returning = true;
+            break;
+        }
+        if (l && !lobby_active(l))
+            break;
+        if (l && generation != l->generation[l->slot]) {
+            generation = l->generation[l->slot];
+            player = (LocalPlayer){.sent = l->accepted, .accepted = l->accepted};
+            pending.discarded = pending.sent;
+            game_play_discard_requests(net->game);
+            net->request_views = 0;
+            log_write(LOG_INFO, "Lobby role changed to %s",
+                      l->roles[l->slot] == PLAYER ? "player" : "spectator");
+        }
+        if (!game_menu_notify(net->game))
             return false;
+        bool spectator = l && l->roles[l->slot] == SPECTATOR;
+        if (l) {
+            net->game->submit = spectator ? NULL : client_input;
+            net->game->controller = &player;
+        }
         uint64_t now = SDL_GetTicksNS();
         if (previous_tick != state->frame.tick || previous_slot != net->slot)
             arrival = now;
         quit = interrupted && !closing;
         if (!quit && !net->slot && now - start > 10 * SDL_NS_PER_SECOND) {
             log_write(LOG_ERROR, "Stream connection timed out on UDP %u.", o->port);
-            return false;
+            if (!l || o->headless)
+                return false;
+            l->notice = "Stream timed out";
+            l->returning = true;
+            break;
         }
-        player.accepted = state->accepted;
+        if (state->accepted > player.accepted)
+            player.accepted = state->accepted;
         bool finished = net->ending || (o->ticks && state->frame.tick >= o->ticks);
-        bool can_edit = !net->script && net->slot && !closing && !finished;
+        bool can_edit = !spectator && !net->script && net->slot && !closing && !finished;
         GameLocal local = {.game = net->game,
                            .manifest = &cache->manifest,
                            .queue = &player,
@@ -356,6 +382,8 @@ static bool stream_client(const Options *o, Net *net, View *view) {
                            .flying = stream_viewer(state, net->slot).player.flying};
         if (view && !view_poll(view, local, &quit))
             return false;
+        if (l && l->returning)
+            break;
         if (!net->slot && console_pending(net->game))
             console_run(net->game); // No view context while connecting.
         bool requests = game_play_pending(net->game) || net->request_views;
@@ -369,7 +397,7 @@ static bool stream_client(const Options *o, Net *net, View *view) {
         if (quit && requests)
             log_write(LOG_WARN, "Leaving before the host confirmed local messages.");
         uint64_t target = (now - start) * HZ / SDL_NS_PER_SECOND;
-        if (!net->script && !finished && !quit && net->slot && target > steps) {
+        if (!spectator && !net->script && !finished && !quit && net->slot && target > steps) {
             steps = target;
             if (closing)
                 local.press = NULL;
@@ -393,7 +421,7 @@ static bool stream_client(const Options *o, Net *net, View *view) {
             stats.waiting = closing || now - arrival > SDL_NS_PER_SECOND / 5;
             if (finished)
                 pending.sent = state->sample;
-            stats.unconfirmed = pending.sent - state->sample;
+            stats.unconfirmed = stream_unconfirmed(&pending, state->sample);
             stats.camera = picture->state.camera;
             if (!view_stream(view, picture, &pending, &stats))
                 return false;
@@ -409,6 +437,18 @@ static bool stream_client(const Options *o, Net *net, View *view) {
     log_write(LOG_INFO, "tick=%" PRIu64 " stream rx=%" PRIu64 " tx=%" PRIu64 " actions=%u",
               state->frame.tick, net->received, net->bytes, player.accepted);
     return true;
+}
+
+// A local callback can change the host's role while submitting an action.
+// Keep the last sealed action number and retire everything still queued.
+static void sync_host_controls(Game *game, Net *net, Session *s, LocalPlayer *player) {
+    Lobby *l = game->lobby;
+    if (!l || net->generation[0] == l->generation[0])
+        return;
+    net->generation[0] = l->generation[0];
+    player->sent = player->accepted;
+    s->controls[0] = (Control){.accepted = player->accepted};
+    game_play_discard_requests(game);
 }
 
 static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view, FILE *file,
@@ -433,10 +473,15 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
     RigidProfile profile = {0};
     uint64_t ejected = 0, landed = 0, spills = 0, trace = 0;
     bool quit = false, fast = o->headless && !o->port;
+    Lobby *l = game->lobby;
     bool waiting = (o->beam || s->regions) && o->port;
     while (!quit && (!o->ticks || s->verified < o->ticks)) {
         quit = interrupted && !closing;
-        bool can_edit = !waiting && !script && !closing && !o->replay;
+        if (l && l->returning)
+            break;
+        sync_host_controls(game, net, s, &player);
+        bool can_edit =
+            !waiting && !script && !closing && !o->replay && (!l || l->roles[0] == PLAYER);
         GameLocal local = {.game = game,
                            .queue = &player,
                            .press = can_edit ? queue_action : NULL,
@@ -464,6 +509,14 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
             local.press = NULL;
         if (net->host && !net_pump(net, s))
             return false;
+        if (!game_menu_notify(game))
+            return false;
+        // A lobby callback may revoke controls after receiving this batch of
+        // input. Apply that decision before sealing even the first due tick.
+        if (l && net->host && (l->dirty || l->kicks) && !net_sync(net, s))
+            return false;
+        if (l && l->returning)
+            break;
         uint64_t now = SDL_GetTicksNS();
         if (waiting) {
             int viewers = 0;
@@ -477,6 +530,8 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
         }
         uint64_t target = fast ? UINT64_MAX : (now - start) * HZ / SDL_NS_PER_SECOND;
         for (int i = 0; i < 8 && !quit && !waiting; ++i) {
+            if (l && l->returning)
+                break;
             if (steps >= target || (o->ticks && s->verified >= o->ticks))
                 break;
             bool timing = costs || (view && (game->frame_metrics || overlay(game)));
@@ -494,10 +549,17 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
                     return false;
                 }
             } else {
+                if (l) {
+                    sync_host_controls(game, net, s, &player);
+                    bool playing = l->roles[0] == PLAYER && !closing;
+                    local.press = playing ? queue_action : NULL;
+                    local.slot = playing ? 0 : -1;
+                }
                 if (!(s->regions ? regions_demo(s)
                       : script   ? session_beam_demo(s)
                                  : sample(s, net, &local, steps, NULL, o->demo)))
                     return false;
+                sync_host_controls(game, net, s, &player);
                 if (!(o->record ? session_record(s, file) : session_seal(s))) {
                     if (o->record && ferror(file))
                         log_write(LOG_ERROR, "%s: %s", o->record, strerror(errno));
@@ -505,8 +567,11 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
                 }
                 if (!script)
                     player.accepted = s->controls[0].accepted;
-                if (net->host)
+                if (net->host) {
+                    if (l && !net_sync(net, s))
+                        return false;
                     net_broadcast(net, s);
+                }
             }
             if (s->world.rigid && !quit) {
                 rigid_accumulate(&s->world, &profile);
@@ -577,7 +642,9 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
         log_write(LOG_ERROR, "%s: %s", o->record, strerror(errno));
         return false;
     }
-    if (net->host) {
+    // A tick limit closes the session, even in a lobby. Send a final view
+    // in case normal pacing or the loss test skipped that tick.
+    if (net->host && (!l || (o->ticks && s->verified == o->ticks))) {
         if (!net_finish(net, s))
             return false;
         uint64_t deadline = SDL_GetTicks() + CLOSE_TIMEOUT_MS;
@@ -648,13 +715,16 @@ static void usage(void) {
         "       pixelfall lookup ID\n"
         "       pixelfall run GAME [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
         "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
-        "  [--seed N] [--workers N] [--debug] [--log-level LEVEL]\n"
+        "  [--direct] [--seed N] [--workers N] [--debug] [--log-level LEVEL]\n"
         "\nGAME is a game ID or a path to a directory containing init.lua.\n"
         "list shows directory IDs with optional names and descriptions from game.json.\n"
         "Use PIXELFALL_PATH for extra absolute catalogue paths separated by semicolons.\n"
         "The last catalogue containing an ID wins.\n"
-        "\nBy default, host or join the local world on\n"
-        "UDP 24680 (PIXELFALL_PORT). All network games stream local views.\n\n"
+        "\nGames opt into menu and coop independently in game.json.\n"
+        "Menu games start offline. Use --host or --join to open a shared lobby.\n"
+        "Direct coop games host or join locally on UDP 24680 (PIXELFALL_PORT).\n\n"
+        "  --direct     Skip the menu for games that can run init.lua independently.\n"
+        "               Required for recordings, replays and scripted scenes in menu games.\n"
         "  --seed N     Start a new game with an unsigned 64-bit decimal seed (overrides "
         "init.lua).\n"
         "               Joins and replays use the host or recording seed.\n"
@@ -676,66 +746,60 @@ static void usage(void) {
         stdout);
 }
 
-// Take ownership of the launcher view, if present, including on startup failure.
-static int run(Options options, const char *directory, View *view) {
-    log_write(LOG_DEBUG,
-              "Session settings: headless=%d tick_limit=%" PRIu64 " port=%u automatic=%d",
-              options.headless, options.ticks, options.port, options.automatic);
-    struct sigaction action = {.sa_handler = interrupt, .sa_flags = SA_RESTART};
-    sigemptyset(&action.sa_mask);
-    if (sigaction(SIGINT, &action, NULL) < 0) {
-        log_write(LOG_ERROR, "Cannot handle Ctrl+C: %s", strerror(errno));
-        if (view)
-            view_close(view);
-        return EXIT_FAILURE;
-    }
+typedef enum { PLAY_FAILED, PLAY_EXIT, PLAY_MENU } PlayResult;
+
+static PlayResult play(Options options, const char *directory, View **view, Net *net, Lobby *l) {
     Session *s = NULL;
     bool ok = false;
-    Net net = {0};
+
     FILE *file = NULL;
-    Game game = {.debug = options.debug, .interactive = !options.headless};
+    Game game = {.lobby = l, .debug = options.debug, .interactive = !options.headless};
     Costs *costs = NULL;
     NetScript script = options.beam_test         ? BEAM_SCRIPT
                        : options.route == SHARED ? SHARED_SCRIPT
                        : options.route == SPLIT  ? SPLIT_SCRIPT
                        : options.route == TRAVEL ? TRAVEL_SCRIPT
                                                  : INTERACTIVE;
-    if (options.port && !net_open(&net, options.ip, options.port, options.automatic)) {
+    if (!l && options.port && !net_open(net, options.ip, options.port, options.automatic)) {
         log_write(LOG_ERROR, "Cannot open ENet on port %u", options.port);
         goto done;
     }
-    if (!game_load(directory, net.server ? GAME_CLIENT : GAME_HOST, &game))
+    if (!game_load(directory, net->server ? GAME_CLIENT : GAME_HOST, &game))
         goto done;
     if (!options.seeded && game.seeded) {
         options.seed = game.seed;
         options.seeded = true;
     }
     if (!options.seeded && !options.ip && !options.replay) {
-        ssize_t n;
-        do {
-            n = getrandom(&options.seed, sizeof options.seed, 0);
-        } while (n < 0 && errno == EINTR);
-        if (n != sizeof options.seed) {
-            log_write(LOG_ERROR, "Cannot choose a game seed: %s",
-                      n < 0 ? strerror(errno) : "short read");
+        if (!seed_random(&options.seed)) {
+            log_write(LOG_ERROR, "Cannot choose a game seed");
             goto done;
         }
     }
-    if (options.port && !net_start(&net, &game, options.loss, script)) {
+    net->join_limit = options.ticks;
+    if (l) {
+        l->changed = true;
+        if (!game_menu_notify(&game))
+            goto done;
+    }
+    if (options.port && !net_start(net, &game, options.loss, script)) {
         log_write(LOG_ERROR, "Cannot start network session");
         goto done;
     }
-    if (net.server) {
-        if (!options.headless && !view_start(&view, &game))
+    if (net->server) {
+        if (!options.headless && !view_start(view, &game))
             goto done;
-        net.join_limit = options.ticks;
         log_write(LOG_INFO, "Joining %s on UDP %u", options.ip ? options.ip : "127.0.0.1",
                   options.port);
-        ok = stream_client(&options, &net, view);
+        ok = stream_client(&options, net, *view);
         game.submit = NULL;
         game.controller = NULL;
-        if (ok)
-            net_leave(&net, CLOSE_TIMEOUT_MS);
+        if (ok && (!l || net->ending || lobby_active(l)))
+            net_leave(net, CLOSE_TIMEOUT_MS);
+        if (ok && l && net->ending && !options.headless && !options.ticks) {
+            l->notice = "Host ended the session";
+            l->returning = true;
+        }
         goto done;
     }
     s = calloc(1, sizeof *s);
@@ -778,7 +842,7 @@ static int run(Options options, const char *directory, View *view) {
     if (!options.route && !options.replay && !options.beam_test && !frontier_open(s))
         goto done;
     log_write(LOG_INFO, "Game seed=%" PRIu64, s->world.seeds.game);
-    if (!options.headless && !view_start(&view, &game))
+    if (!options.headless && !view_start(view, &game))
         goto done;
     if (options.record && !open_recording(s, &file, options.record, true, &game))
         goto done;
@@ -788,7 +852,7 @@ static int run(Options options, const char *directory, View *view) {
             log_write(LOG_INFO, "Waiting for a peer%s",
                       options.beam_test ? " using --beam-test" : "");
     }
-    ok = loop(&options, &game, s, &net, view, file, costs);
+    ok = loop(&options, &game, s, net, *view, file, costs);
 done:
     if (!game_play_stop(&game))
         ok = false;
@@ -797,21 +861,193 @@ done:
                   strerror(errno));
         ok = false;
     }
+    uint64_t tick = s ? s->world.tick : net->view ? net->view->state.frame.tick : 0;
     if (!ok)
-        log_write(LOG_ERROR, "Session failed at tick %" PRIu64,
-                  s          ? s->world.tick
-                  : net.view ? net.view->state.frame.tick
-                             : 0);
-    if (view)
-        view_close(view);
-    if (net.host)
-        net_close(&net);
+        log_write(LOG_ERROR, "Session failed at tick %" PRIu64, tick);
+    if (*view)
+        view_detach(*view);
+    if (net->host)
+        net_reset(net);
     free(costs);
     if (s) {
         session_close(s);
         free(s);
     }
     game_close(&game);
+    if (!ok)
+        return PLAY_FAILED;
+    // The process limit wins even when the final callback requested another round.
+    if (interrupted || (options.ticks && tick == options.ticks) || !l || lobby_active(l))
+        return PLAY_EXIT;
+    return PLAY_MENU;
+}
+
+static void disconnect_lobby(Net *net, Lobby *l, const char *notice) {
+    if (net->host)
+        net_close(net);
+    lobby_reset(l, notice);
+}
+
+static void connect_lobby(Net *net, Game *game) {
+    Lobby *l = game->lobby;
+    bool join = l->command == CONNECT;
+    l->command = NO_COMMAND;
+    if (!net_open_lobby(net, game, join ? l->address : NULL, l->port)) {
+        log_write(LOG_WARN, "Cannot open lobby on UDP %u", l->port);
+        lobby_reset(l, "Cannot open network");
+        return;
+    }
+    l->notice = NULL;
+    l->slot = join ? -1 : 0;
+    l->link = join ? CONNECTING : HOSTING;
+    if (join)
+        l->roles[0] = ABSENT;
+    lobby_changed(l);
+    log_write(LOG_INFO, join ? "Joining lobby on UDP %u" : "Hosting lobby on UDP %u", l->port);
+}
+
+static bool show_menu(const Options *o, const char *directory, View **view, Net *net, Lobby *l,
+                      Game *game) {
+    *game = (Game){.interactive = !o->headless, .debug = o->debug, .lobby = l, .in_menu = true};
+    if (l->command)
+        connect_lobby(net, game);
+    if (net->host)
+        net->game = game;
+    bool ok = false, quit = false;
+    l->changed = l->redraw = true;
+    uint64_t since = SDL_GetTicks();
+    log_write(LOG_INFO, "Menu opened: %s", l->name);
+    if (o->headless && l->notice)
+        goto done;
+    if (!game_load(directory, GAME_HOST, game) || (game->interactive && !view_start(view, game)))
+        goto done;
+    while (!quit && !interrupted && !lobby_active(l)) {
+        if (l->command == LOBBY_LEAVE)
+            disconnect_lobby(net, l, NULL);
+        else if (l->command) {
+            connect_lobby(net, game);
+            since = SDL_GetTicks();
+        }
+        if (net->host &&
+            (!net_pump(net, NULL) || (l->link == CONNECTING && SDL_GetTicks() - since > 10000))) {
+            if (!net->server)
+                goto done;
+            disconnect_lobby(net, l, l->notice ? l->notice : "Connection lost");
+            if (o->headless)
+                goto done;
+        }
+        if (lobby_active(l))
+            break;
+        if (!game_menu_notify(game))
+            goto done;
+        if (*view && !lobby_active(l)) {
+            if (!view_poll(*view, (GameLocal){.game = game, .slot = -1}, &quit))
+                goto done;
+            if (console_pending(game))
+                console_run(game);
+            if (!quit && !lobby_active(l) && !view_menu(*view))
+                goto done;
+        }
+        SDL_Delay(5);
+    }
+    if (quit || interrupted)
+        l->returning = true;
+    // The first gameplay pump publishes admission together with the host's
+    // initial on_change data. A client must not enter with a partial roster.
+    ok = true;
+done:
+    if (*view)
+        view_detach(*view);
+    net->game = NULL;
+    game_close(game);
+    return ok;
+}
+
+static bool menu_session(Options o, const char *directory, View **view, Net *net,
+                         CatalogueLaunch launch, Lobby *l) {
+    if (o.record || o.replay || o.route || o.beam) {
+        log_write(LOG_ERROR, "Recordings, replays and benchmark scenes require --direct.");
+        return false;
+    }
+    *l = (Lobby){.coop = launch.coop && !o.solo, .seed = o.seed, .port = o.port ? o.port : 24680};
+    if (!o.seeded && !seed_random(&l->seed))
+        return false;
+    strcpy(l->name, *launch.name ? launch.name : "Pixelfall");
+    strcpy(l->modes[0], "default");
+    lobby_reset(l, NULL);
+    if (o.ip && !lobby_valid_address(o.ip)) {
+        log_write(LOG_ERROR, "Expected an IPv4 address for --join");
+        return false;
+    }
+    strcpy(l->address, o.ip ? o.ip : "127.0.0.1");
+    if (o.port)
+        l->command = o.ip ? CONNECT : LISTEN;
+    for (;;) {
+        Game menu;
+        if (!show_menu(&o, directory, view, net, l, &menu))
+            return false;
+        if (!lobby_active(l))
+            return true;
+        // A disconnect or failed connection belongs to the menu that showed it.
+        l->notice = NULL;
+        o.seeded = true;
+        o.seed = l->seed;
+        o.port = net->host ? l->port : 0;
+        o.ip = net->server ? l->address : NULL;
+        PlayResult result = play(o, directory, view, net, l);
+        if (result != PLAY_MENU)
+            return result == PLAY_EXIT;
+        if (net->server) {
+            if (l->returning) {
+                disconnect_lobby(net, l, l->notice);
+                if (o.headless)
+                    return true;
+            }
+        } else {
+            lobby_end(l);
+            if (net->host && !net_sync(net, NULL))
+                return false;
+        }
+    }
+}
+
+// Take ownership of the launcher view, if present, including on startup failure.
+static int run(Options options, const char *directory, View *view) {
+    log_write(LOG_DEBUG,
+              "Session settings: headless=%d tick_limit=%" PRIu64 " port=%u automatic=%d",
+              options.headless, options.ticks, options.port, options.automatic);
+    struct sigaction action = {.sa_handler = interrupt, .sa_flags = SA_RESTART};
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGINT, &action, NULL) < 0) {
+        log_write(LOG_ERROR, "Cannot handle Ctrl+C: %s", strerror(errno));
+        if (view)
+            view_close(view);
+        return EXIT_FAILURE;
+    }
+    CatalogueLaunch config = catalogue_launch(directory);
+    Net net = {0};
+    Lobby lobby;
+    bool ok = false;
+    if (!config.coop && options.port) {
+        log_write(LOG_ERROR, "Networking requires coop in game.json");
+    } else if (config.menu && !options.direct) {
+        ok = menu_session(options, directory, &view, &net, config, &lobby);
+    } else {
+        if (options.automatic && config.coop) {
+            const char *port = getenv("PIXELFALL_PORT");
+            options.port = port ? number(port, 65535) : 24680;
+            if (!options.port) {
+                log_write(LOG_ERROR, "PIXELFALL_PORT must be between 1 and 65535");
+                goto done;
+            }
+        }
+        ok = play(options, directory, &view, &net, NULL) == PLAY_EXIT;
+    }
+done:
+    if (view)
+        view_close(view);
+    if (net.host)
+        net_close(&net);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
@@ -823,11 +1059,8 @@ static int launch(Options options, const Catalogue *catalogue) {
     const CatalogueGame *game;
     bool ok = launcher_select(renderer, catalogue, &game);
     if (ok && game) {
-        const char *error = automatic_session(&options);
-        if (!error)
-            return run(options, game->path, view);
-        log_write(LOG_ERROR, "%s", error);
-        ok = false;
+        options.automatic = true;
+        return run(options, game->path, view);
     }
     view_close(view);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;

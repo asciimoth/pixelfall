@@ -58,16 +58,25 @@ to print a game's directory. Try `make run GAME=grove ARGS="--solo"` or run your
 own game with `build/pixelfall run ./path/to/game`. The directory must contain
 an `init.lua` file.
 
-Run `make run` again in another terminal to join the same world. The first
-window hosts on `127.0.0.1:24680`. Up to four more windows can join. Closing the
-host ends the session for everyone. Set `PIXELFALL_PORT` in each terminal to use
-a different local port.
+The default demo opens a [lobby](demos/default/menu.lua) with a preview of the
+world's sky. Press **Enter** to play solo. Click the seed to replace it and
+press **Enter** to apply it, or press **R** to roll a new one. **Tab** and
+**Shift+Tab** move between fields. **Ctrl+C** copies the field, **Ctrl+V**
+pastes and **Escape** cancels an edit. To play together, choose **Host**, then
+run `make run` in another terminal and choose **Join**. The default address and
+port work on the same machine. Up to four guests can join. Choose **Start
+World** to bring everyone into the world. Compatible guests who join during play
+enter the running world automatically.
 
-The default demo uses seed 57017 for reproducible development runs. To override
-the game's seed, run `make run ARGS="--solo --seed 42"`. The `--seed` option
-accepts decimal integers from 0 through 18446744073709551615. If neither the
-game nor the command line supplies a seed, Pixelfall picks a random one. Look
-for `Game seed=N` in the startup log to reproduce the starting world.
+In a shared world press **F2** to see the players. The host can kick guests from
+the roster. **Escape** closes the roster, returns from play to the lobby or
+quits from the lobby. When the host ends a world, everyone returns to the same
+lobby for the next launch.
+
+The lobby starts with a random seed unless you supply one, for example
+`make run ARGS="--seed 42"`. The `--seed` option accepts decimal integers from 0
+through 18446744073709551615. Look for `Game seed=N` in the startup log to
+reproduce the starting world.
 
 A joining viewer uses the host's world, and a replay uses the seed stored in the
 recording. To reproduce player actions and map delivery timing too,
@@ -75,11 +84,13 @@ recording. To reproduce player actions and map delivery timing too,
 [seed hierarchy](docs/pixelfall-architecture.md#seed-hierarchy) explains how to
 reproduce a single feature in a different world.
 
-Automatic sharing applies to `run GAME` alone or with any combination of
+Use `make run ARGS="--direct"` to skip the menu and use the demo's development
+seed of 57017. Direct games with coop enabled share a local world automatically
+on UDP 24680. Set `PIXELFALL_PORT` in each terminal to change it. Automatic
+sharing applies to `run GAME` alone or with any combination of `--direct`,
 `--debug`, `--log-level`, `--seed`, `--workers` and `--slow-chunks`. Use
-`make run ARGS="--solo"` for an independent room. Press **F8** to open the
-[Lua console](#lua-console). You can combine `--solo` with options such as
-`--record` and `--demo`. Run `build/pixelfall --help` for all options.
+`--solo` for an independent room. Press **F8** to open the
+[Lua console](#lua-console). Run `build/pixelfall --help` for all options.
 
 Pass Pixelfall options through `ARGS`. For example,
 `make run ARGS="--host 24680"` starts a host and
@@ -120,10 +131,10 @@ build/pixelfall lookup grove
 build/pixelfall run grove --solo
 ```
 
-Put `game.json` beside `init.lua` to customize the game listing. Each field is
-an optional string. The launcher follows the same ID order as `pixelfall list`
-and uses the ID when the display name is missing. It reads metadata without
-running Lua.
+Put `game.json` beside `init.lua` to configure startup and the listing. The
+optional name, glyph and description are strings. The launcher follows the same
+ID order as `pixelfall list` and uses the ID when the display name is missing.
+It reads metadata without running Lua.
 
 ```json
 {
@@ -173,12 +184,63 @@ Pixelfall skips missing or unreadable catalogues and those with invalid
 manifests, writing warnings to stderr. A missing name causes `lookup` and `run`
 to exit with an error.
 
+## Game menus and lobbies
+
+Games opt into menus and networking independently in `game.json`. Both settings
+default to false. Only a literal JSON `true` enables either one.
+
+```json
+{
+  "name": "Open Sky",
+  "menu": true,
+  "coop": true
+}
+```
+
+With coop off the engine opens no game socket and rejects `--host` and `--join`.
+With just coop on, games support the [local sharing workflow](#run). With a
+menu, Pixelfall waits to initialize gameplay until launch. Use `--solo` for a
+private game or `--host PORT` and `--join IPv4 PORT` to open a lobby directly.
+The built-in screen starts offline by default.
+
+Try `make run GAME=menu`. Click the seed and type a replacement, or press **R**
+to reroll. Press **Enter** to commit a field. On a trusted LAN, choose **Host**
+to listen on all interfaces on the displayed UDP port. In another window, enter
+the host's IPv4 address under **Join address**, set the same port and choose
+**Join**. Press **Start** to launch with compatible waiting peers.
+
+During play the host sees a count beside **F2** when someone is waiting. Press
+**F2** to open the roster. The host can kick peers or admit late arrivals with
+**Play** or **Watch**. **Escape** closes the roster or returns to the menu. A
+host returning keeps the group together. A client returning leaves the group.
+
+The [Lua menu API](LUA.md#menus-and-admission) covers custom screens, launch
+parameters, mode support, role changes and data transfer. The built-in headless
+host immediately starts its first mode. Use a custom `menu.lua` to wait for a
+group. Recording, replay and benchmark scenes require a direct launch. Only use
+`--direct` for games whose `init.lua` works without the `menu` API.
+
+The default demo's headless host starts its world immediately and admits
+compatible guests during play.
+
 ## Demos
 
 Each directory in [demos](demos) is a complete game. Copy one anywhere to
 experiment with its scripts and assets. For a new game, start with
 `demos/minimal`. Its entire script is `game.name = "Minimal"`.
 
+- [menu](demos/menu) uses the built-in lobby with a blank world and an in-game
+  roster.
+- [arena](demos/arena) opens Solar Relay. Choose a mode with **Left** and
+  **Right** and click the charge length to change difficulty. The host's choices
+  persist between games. Press the highlighted arrow key to repair all three
+  circuits in Story while guests wait. Choose **Host** or **Join** for
+  multiplayer. The host accepts the first answer to each signal and ignores
+  later answers to the same signal. In a duel, the first compatible challenger
+  plays and another spectator takes a vacant seat. In teams, a full charge
+  eliminates a rival. A miss eliminates you. New and eliminated pilots watch
+  until the next round. Between rounds press **T** to switch teams. The host
+  presses **Enter** to restart.
 - [default](demos/default/init.lua) includes the [full controls](#controls) for
   exploring and editing the world.
 - [grove](demos/grove/init.lua) lets you plant trees. Press **Tab** to switch
@@ -309,8 +371,8 @@ The `--demo` flag requests automatic controls in games that implement them.
 
 ## Configure a game
 
-Each launch runs the game's `init.lua` once with LuaJIT. Only run games you
-trust. Scripts have access to the LuaJIT standard libraries. Pixelfall also
+Each gameplay run loads the game's `init.lua` once with LuaJIT. Only run games
+you trust. Scripts have access to the LuaJIT standard libraries. Pixelfall also
 [bundles UTF-8, LPeg, table and buffer helpers](LUA.md#bundled-lua-libraries)
 for game scripts. The [Lua API](LUA.md#namespaces) provides global tables such
 as `game` for the session, `window` for local controls and drawing, and `world`
@@ -496,15 +558,16 @@ by the cistern, a box on the marsh walkway and a fir on the eastern island.
 Props appear as their chunks load. Your changes persist when you leave and
 return.
 
-Start with `make run ARGS="--slow-chunks"`, then run `make run` in another
-terminal to see late arrivals as the second player. The first window sets the
-loading speed. Add `--solo` for a private room. Only the starting tanks are
-ready immediately. Requests take three to four simulated seconds to arrive. The
-first completed request anywhere in the castle loads all 50 of its chunks
-together. Blue diagonal stripes mark solid temporary boundaries. Tools skip the
-striped cells, so wait for the stripes to clear before editing there. If the
-starting area has already loaded when you join, press **F**, fly above the tanks
-with **W**, then hold **D** to see new chunks arrive toward the bridge.
+Start with `make run ARGS="--direct --slow-chunks"`, then run
+`make run ARGS="--direct"` in another terminal to see late arrivals as the
+second player. The first window sets the loading speed. Add `--solo` for a
+private room. Only the starting tanks are ready immediately. Requests take three
+to four simulated seconds to arrive. The first completed request anywhere in the
+castle loads all 50 of its chunks together. Blue diagonal stripes mark solid
+temporary boundaries. Tools skip the striped cells, so wait for the stripes to
+clear before editing there. If the starting area has already loaded when you
+join, press **F**, fly above the tanks with **W**, then hold **D** to see new
+chunks arrive toward the bridge.
 
 Use **A** or **D** to face left or right. Your player keeps facing that way when
 you stop. Press **Q** to kick in the direction you face. You can hit a player as
@@ -572,7 +635,7 @@ the left button to paint, the right to erase. Select **MIX** beside **COOL** and
 hold the left button to shuffle materials inside the cursor circle. Scroll over
 the room to resize the brush. **Space** cuts a circle of radius 16 when the
 cursor is in the room. Try it at each end of the wooden gate under the starting
-tank. **Esc** quits.
+tank. **Esc** returns to the lobby or quits a direct session.
 
 Press **C** for the cutter tools. Scroll over the world to resize the circle,
 hold **Shift** for a square and click once to cut. Try painting a wall with
@@ -817,10 +880,15 @@ disappear when they leave the active area.
 
 ## Share the room
 
-Run `make build` on each machine from the same checkout revision. The host runs
+Run `make build` on each machine from the same checkout revision. On a trusted
+LAN, choose **Host** in the lobby. Guests enter the host's IPv4 address and
+port, then choose **Join**. The host chooses **Start World**. Compatible guests
+who join after launch enter the running world automatically.
+
+For a recorded session use `--direct` on all machines. The host runs
 
 ```sh
-build/pixelfall run ./demos/default --host 24680 --record build/game.pfr
+build/pixelfall run ./demos/default --direct --host 24680 --record build/game.pfr
 ```
 
 Each friend runs the following with the host's IPv4 address. Use 127.0.0.1 for a
@@ -828,7 +896,7 @@ second window on the same computer. The chosen UDP port must be reachable. The
 protocol has no authentication or encryption.
 
 ```sh
-build/pixelfall run ./demos/default --join 192.168.1.20 24680
+build/pixelfall run ./demos/default --direct --join 192.168.1.20 24680
 ```
 
 You can join or reconnect mid-game, including after a prop breaks. The host
@@ -843,8 +911,8 @@ leaves the world and their slot becomes available.
 **F3** on the host shows the simulation tick, displayed tick, active cells, step
 time, round trip time and outgoing application bytes per second. The panel
 refreshes every 100 ms while visible. The byte rate starts at zero until the
-first second of sampling completes. Use `--record` on the host to save a full
-replay and show the hash for the sampled tick.
+first second of sampling completes. Use `--direct --record FILE` on the host to
+save a full replay and show the hash for the sampled tick.
 
 ## Stream a local view
 
@@ -902,22 +970,23 @@ Three benchmarks measure how streaming behaves under load.
 
 ## Break a burning beam
 
-Run `make run ARGS="--solo --beam"` to start with a beam. Adding `--demo` turns
-on the automatic brush and keeps your controls active. A wooden beam rests on
-two short rock supports above the full tank on the right. Ignite the wood with
-**5**, cut through its middle with **Space** and erase the supports. Watch the
-pieces turn as they fall, splash and float back up. The center gate and hearth
-still work.
+Run `make run ARGS="--direct --solo --beam"` to start with a beam. Adding
+`--demo` turns on the automatic brush and keeps your controls active. A wooden
+beam rests on two short rock supports above the full tank on the right. Ignite
+the wood with **5**, cut through its middle with **Space** and erase the
+supports. Watch the pieces turn as they fall, splash and float back up. The
+center gate and hearth still work.
 
-Use `make run ARGS="--solo --beam-test"` to watch the read-only two-player
-script. It supplies both players' inputs and cannot be combined with `--demo`.
+Use `make run ARGS="--direct --solo --beam-test"` to watch the read-only
+two-player script. It supplies both players' inputs and cannot be combined with
+`--demo`.
 
 For the 30-minute streaming test, use the same build on both machines. Run the
 host first. It waits for the first peer at tick zero. Later peers load a local
 view at the current tick.
 
 ```sh
-build/pixelfall run ./demos/default --host 24680 --beam-test \
+build/pixelfall run ./demos/default --direct --host 24680 --beam-test \
   --ticks 108000 --record build/beam.pfr
 ```
 
@@ -925,7 +994,7 @@ On the peer, substitute the host's IPv4 address. Use `127.0.0.1` on one
 computer.
 
 ```sh
-build/pixelfall run ./demos/default --join 192.168.1.20 24680 --beam-test
+build/pixelfall run ./demos/default --direct --join 192.168.1.20 24680 --beam-test
 ```
 
 The host runs both scripted players even if a viewer leaves. For interactive
@@ -938,8 +1007,8 @@ confirmed actions. Only the host and replay compute a full-world digest, rolling
 Collider and solver times will vary by machine.
 
 Replay the capture with
-`build/pixelfall run ./demos/default --headless --replay build/beam.pfr`. The
-recording selects the scene. See the
+`build/pixelfall run ./demos/default --direct --headless --replay build/beam.pfr`.
+The recording selects the scene. See the
 [beam trace](docs/pixelfall-architecture.md#beam-trace) for expected events and
 the local restore test.
 
@@ -950,11 +1019,12 @@ runs a separate scripted test with distant rooms and page loading. Each station
 uses the starting tanks from the [room map](demos/default/map/room.png) with a
 shallow floor for the drain tests and a clear route along the walkway.
 
-Run `make run ARGS="--regions travel --ticks 1092"` to watch the five-player
-trace. Five scripted players split into groups of two and three, spread out to
-five rooms, leave fires behind and return. The host sends each viewer a crop for
-its slot. The host’s bottom bar shows the union of the players' footprints and
-the number of frozen pages. Press **F3** for timing and agreement metrics.
+Run `make run ARGS="--direct --regions travel --ticks 1092"` to watch the
+five-player trace. Five scripted players split into groups of two and three,
+spread out to five rooms, leave fires behind and return. The host sends each
+viewer a crop for its slot. The host’s bottom bar shows the union of the
+players' footprints and the number of frozen pages. Press **F3** for timing and
+agreement metrics.
 
 `make bench-regions` compares 840 ticks in one shared room and five separate
 rooms, then runs the split trace with a host and four viewers on loopback.
@@ -968,9 +1038,9 @@ four peers with the host's address. Use the same build and route on all five.
 Omit `--headless` to watch each local view.
 
 ```sh
-build/pixelfall run ./demos/default --host 24680 \
+build/pixelfall run ./demos/default --direct --host 24680 \
   --headless --regions split --ticks 840
-build/pixelfall run ./demos/default --join 192.168.1.20 24680 \
+build/pixelfall run ./demos/default --direct --join 192.168.1.20 24680 \
   --headless --regions split
 ```
 
@@ -982,10 +1052,10 @@ stall. These read-only traces do not support room recording. See the
 
 ## Record and replay
 
-`--record FILE` is optional in solo and host modes. Press **Esc** to finish
-writing. Pixelfall waits up to 2.5 seconds for confirmation of pending edits,
-jumps and flight toggles. Press **Esc** again to skip the wait. The terminal
-reports any unconfirmed edits.
+Use `--direct --record FILE` to record a solo or hosted world in the default
+demo. Press **Esc** to finish writing. Pixelfall waits up to 2.5 seconds for
+confirmation of pending edits, jumps and flight toggles. Press **Esc** again to
+skip the wait. The terminal reports any unconfirmed edits.
 
 Ordinary play steps the accepted inputs directly. Recording, playback and the
 scripted beam and region traces enable per-tick state hashes.
@@ -1000,8 +1070,8 @@ toggles the metrics and **Esc** exits. Replay stops at the first mismatch. Add
 `--headless` to check a replay at full speed without a display.
 
 ```sh
-build/pixelfall run ./demos/default --replay build/game.pfr
-build/pixelfall run ./demos/default --headless --replay build/game.pfr
+build/pixelfall run ./demos/default --direct --replay build/game.pfr
+build/pixelfall run ./demos/default --direct --headless --replay build/game.pfr
 ```
 
 For automatic painting, add `--demo` to any player. The **AUTO** cursor shows
@@ -1013,7 +1083,8 @@ client watches without sending brush input.
 `--ticks N` stops at world tick N, a positive unsigned 64-bit integer. A client
 joining after that tick reports an error. A headless solo run requires a tick
 limit. A headless host runs at 60 Hz. Add `--loss-test` to the host to skip
-individual views and bursts of views.
+individual views and bursts of views. At the tick limit the host sends the final
+view to admitted clients and closes the session, including the lobby.
 
 ## Development
 
@@ -1067,19 +1138,21 @@ hooks, and runs these tests without a physical display or GPU.
   actions against a headless replay of the host recording.
 - `make test-regions` streams a five-player split and reunion with a delayed
   cold load on the host.
-- `make test-window` checks automatic local sharing, toolbar edits, floating,
-  flight, digging, a two-size rock tool, edits after scrolling and resizing,
-  edits at shutdown, demo controls and read-only playback under Xvfb with
-  Lavapipe and Vulkan validation. It also checks a peer using Paint and Spray on
-  a barrel and rock, pouring blood, planting a fir, placing a box, blocked
-  placements, a third player joining and editing after placement, lifting a beam
-  and placing a boat. It pauses a host to check the local rock preview and the
-  Bomb outline before and after image delivery. A three-player game with no
-  toolbar tests Lua-defined shortcuts, mouse and keyboard targeting, and team,
-  personal and hidden cursors. It also checks chat focus, selection, formatting
-  and clipboard editing, the message monitor, drawing and undo, the HUD
-  controls, blocked placements and paint previews. Inspect screenshots and logs
-  in `build/`, including `room.png`, `join.png`, `resized.png`, `portrait.png`,
+- `make test-window` checks the launcher, seed and connection fields, repeated
+  world launches, admission, spectator controls and team changes. It also checks
+  automatic local sharing, toolbar edits, floating, flight, digging, a two-size
+  rock tool, edits after scrolling and resizing, edits at shutdown, demo
+  controls and read-only playback under Xvfb with Lavapipe and Vulkan
+  validation. It also checks a peer using Paint and Spray on a barrel and rock,
+  pouring blood, planting a fir, placing a box, blocked placements, a third
+  player joining and editing after placement, lifting a beam and placing a boat.
+  It pauses a host to check the local rock preview and the Bomb outline before
+  and after image delivery. A three-player game with no toolbar tests
+  Lua-defined shortcuts, mouse and keyboard targeting, and team, personal and
+  hidden cursors. It also checks chat focus, selection, formatting and clipboard
+  editing, the message monitor, drawing and undo, the HUD controls, blocked
+  placements and paint previews. Inspect screenshots and logs in `build/`,
+  including `room.png`, `join.png`, `resized.png`, `portrait.png`,
   `portrait-metrics.png`, `wide.png`, `column-large.png`, `column-small.png`,
   `column-placed.png`, `blocked.png`, `barrel.png`, `spray.png`, `paint.png`,
   `blood-brush.png`, `join-fir.png`, `join-box.png`, `background.png`,
@@ -1261,8 +1334,8 @@ a cut. All links add up to 5 ms of jitter each way. See
 `build/network/*-link.log` for packet counts and `build/network/wifi.pfr` for
 the recording.
 
-To try your own settings, start a host on port 24680 and run the following in
-another terminal.
+To try your own settings, start a host with `--direct --host 24680` and run the
+following in another terminal.
 
 ```sh
 make build/relay
@@ -1272,7 +1345,7 @@ build/relay 24680 20 5 10
 The arguments are the host port, base round trip in milliseconds, maximum added
 one-way jitter in milliseconds and loss per thousand packets. Append `--disrupt`
 for the fourth link's scripted faults. Join with
-`build/pixelfall run ./demos/default --join 127.0.0.1 PORT`, replacing `PORT`
-with the port printed by the relay. Use one relay per client and press Ctrl+C to
-stop it. Fixed seeds repeat the impairment choices by packet number. Timing and
-packet counts can vary between runs.
+`build/pixelfall run ./demos/default --direct --join 127.0.0.1 PORT`, replacing
+`PORT` with the port printed by the relay. Use one relay per client and press
+Ctrl+C to stop it. Fixed seeds repeat the impairment choices by packet number.
+Timing and packet counts can vary between runs.

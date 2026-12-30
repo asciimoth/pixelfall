@@ -1,4 +1,5 @@
 {
+  "coop": true,
   "name": "Sonar",
   "description": "Find a hidden beacon in four pings. Click to measure the distance and use the green squares to narrow the search."
 }

@@ -1,4 +1,6 @@
 #include "net_enet.h"
+#include "game_menu.h"
+#include "binary.h"
 #include "encode.h"
 #include "log.h"
 #include "frontier.h"
@@ -28,11 +30,17 @@ enum Message {
     COMPRESSED_ACK,
     REQUEST_RANGE,
     RETIRE_RANGE,
-    TEXTURE_RAW
+    TEXTURE_RAW,
+    REGISTER,
+    ROSTER,
+    REQUEST,
+    GAME_PACKET
 };
-enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME };
+enum { BAD_VERSION = 1, BAD_PACKET, STOPPING, NO_VIEW, PAST_TICK, WRONG_GAME, KICKED };
 enum {
     PROTOCOL = 52,
+    LOBBY_PROTOCOL = 53,
+    GAME_PREFIX = 9,
     SAMPLE_BYTES = 5 + WORLD_INPUT_BYTES,
     GRAB_BYTES = SAMPLE_BYTES + 8,
     ACK_HEADER = 3 + STREAM_CAMERA_BYTES,
@@ -61,9 +69,24 @@ static enet_uint32 ENET_CALLBACK packet_crc(const ENetBuffer *buffers, size_t co
 
 static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *data, size_t size) {
     bool reliable = channel != INPUT;
-    ENetPacket *packet = enet_packet_create(data, size, reliable ? ENET_PACKET_FLAG_RELIABLE : 0);
+    // A new admission can overtake old input and asset packets on other channels.
+    // Keep stream identity independent of in-place player/spectator changes.
+    Lobby *l = net->lobby;
+    bool wrap = l && data[0] != REGISTER && data[0] != ROSTER && data[0] != REQUEST;
+    if (wrap && size > SIZE_MAX - GAME_PREFIX)
+        return false;
+    ENetPacket *packet = enet_packet_create(wrap ? NULL : data, size + (wrap ? GAME_PREFIX : 0),
+                                            reliable ? ENET_PACKET_FLAG_RELIABLE : 0);
     if (!packet)
         return false;
+    if (wrap) {
+        int slot = net->server ? l->slot : peer->incomingPeerID + 1;
+        packet->data[0] = GAME_PACKET;
+        frame_put(packet->data + 1, l->stream[slot], 4);
+        frame_put(packet->data + 5, l->generation[slot], 4);
+        memcpy(packet->data + GAME_PREFIX, data, size);
+        size += GAME_PREFIX;
+    }
     if (enet_peer_send(peer, channel, packet) < 0) {
         enet_packet_destroy(packet);
         return false;
@@ -80,8 +103,12 @@ static size_t packet_capacity(size_t mtu) {
     return payload * (ENET_PEER_FREE_RELIABLE_WINDOWS - 1) * ENET_PEER_RELIABLE_WINDOW_SIZE;
 }
 
-bool net_open(Net *net, const char *address, uint16_t port, bool local) {
+static bool open_transport(Net *net, const char *address, uint16_t port, bool local, Game *menu) {
     *net = (Net){0};
+    if (menu) {
+        net->lobby = menu->lobby;
+        net->game = menu;
+    }
     if (enet_initialize() != 0)
         return false;
     ENetAddress endpoint = {ENET_HOST_ANY, port};
@@ -114,7 +141,8 @@ bool net_open(Net *net, const char *address, uint16_t port, bool local) {
     net->host->maximumPacketSize = packet_capacity(net->host->mtu);
     net->host->maximumWaitingData = 4 * net->host->maximumPacketSize + TEXTURE_WINDOW_BYTES;
     if (join) {
-        net->server = enet_host_connect(net->host, &endpoint, CHANNELS, PROTOCOL);
+        net->server =
+            enet_host_connect(net->host, &endpoint, CHANNELS, menu ? LOBBY_PROTOCOL : PROTOCOL);
         if (!net->server)
             goto fail;
     }
@@ -123,6 +151,16 @@ fail:
     net_close(net);
     return false;
 }
+
+bool net_open(Net *net, const char *address, uint16_t port, bool local) {
+    return open_transport(net, address, port, local, NULL);
+}
+
+bool net_open_lobby(Net *net, Game *game, const char *address, uint16_t port) {
+    return game->lobby && game->lobby->coop && open_transport(net, address, port, false, game);
+}
+
+static bool hello(Net *net);
 
 static bool push_texture(void *transport, int slot, TextureId id) {
     return net_push_texture(transport, slot, id);
@@ -156,6 +194,8 @@ bool net_start(Net *net, Game *game, bool loss_test, NetScript script) {
     if (!net->scratch.raw || (join ? !net->view : !net->scratch.compressed))
         return false;
     if (join) {
+        if (net->lobby && !hello(net))
+            return false;
         net->view->station = script >= SHARED_SCRIPT;
         if (game->interactive) {
             net->view->history = calloc(1, sizeof *net->view->history);
@@ -176,7 +216,7 @@ static void close_stream(StreamSender *stream) {
     }
 }
 
-void net_close(Net *net) {
+void net_reset(Net *net) {
     if (net->game && net->game->transport == net) {
         net->game->push_texture = NULL;
         net->game->transport = NULL;
@@ -194,6 +234,11 @@ void net_close(Net *net) {
     free(net->wire_bytes);
     free(net->scratch.raw);
     free(net->crop);
+    *net = (Net){.host = net->host, .server = net->server, .lobby = net->lobby};
+}
+
+void net_close(Net *net) {
+    net_reset(net);
     if (net->host) {
         for (size_t i = 0; i < net->host->peerCount; ++i)
             enet_peer_disconnect_now(&net->host->peers[i], 0);
@@ -692,6 +737,8 @@ static bool prepare_window(Net *net, const Session *s, int slot, bool final, Win
     size_t capacity = packet_capacity(peer->mtu);
     if (capacity > net->host->maximumPacketSize)
         capacity = net->host->maximumPacketSize;
+    if (net->lobby)
+        capacity -= GAME_PREFIX;
     *out = (EncodeView){.sender = base,
                         .view = view,
                         .slot = slot,
@@ -805,7 +852,9 @@ static bool receive_window(Net *net, const uint8_t *data, size_t n) {
         // The interactive stencil is the only guaranteed off-map preload.
         if (!net->script)
             texture_mark(&net->sent[0], manifest.bindings[TEXTURE_SPRAY]);
-        log_write(LOG_INFO, "Joined as player %d at tick %" PRIu64 " (stream)", slot + 1,
+        const char *role =
+            net->lobby && net->lobby->roles[slot] == SPECTATOR ? "spectator" : "player";
+        log_write(LOG_INFO, "Joined as %s %d at tick %" PRIu64 " (stream)", role, slot + 1,
                   view->state.frame.tick);
     }
     net->slot = slot;
@@ -933,7 +982,7 @@ static bool accept_messages(Net *net, Session *s, int slot, MessageSpan batch, b
             return false;
         batch = (MessageSpan){net->scratch.raw, size};
     }
-    if (!batch.size)
+    if (!batch.size || net->stale_role || (net->lobby && net->lobby->roles[slot] != PLAYER))
         return true;
     if (s->regions || s->controls[slot].departing || !(s->members & (1u << slot)))
         return false;
@@ -1053,7 +1102,154 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
     enet_peer_disconnect_now(peer, BAD_PACKET);
 }
 
+static bool hello(Net *net) {
+    uint8_t data[HELLO_HEADER + GAME_NAME_MAX] = {HELLO};
+    frame_put(data + 1, (sim_fingerprint() ^ material_catalog(net->textures)->network_hash), 8);
+    frame_put(data + 9, net->join_limit, 8);
+    data[17] = net->script;
+    frame_put(data + 18, net->widths[0], 2);
+    stream_camera_write(data + 20, net->game->camera);
+    size_t name_size = strlen(net->game->name);
+    memcpy(data + HELLO_HEADER, net->game->name, name_size);
+
+    return send_packet(net, net->server, CONTROL, data, HELLO_HEADER + name_size);
+}
+
+static bool register_peer(Net *net) {
+    Lobby *l = net->lobby;
+    uint8_t packet[2 + LOBBY_NAME + LOBBY_MODES] = {REGISTER};
+    size_t name = strlen(l->name), modes = strlen(l->modes[0]);
+    packet[1] = name;
+    memcpy(packet + 2, l->name, name);
+    memcpy(packet + 2 + name, l->modes[0], modes);
+    return send_packet(net, net->server, CONTROL, packet, 2 + name + modes);
+}
+
+static void forget(Lobby *l, int slot) {
+    l->kicks &= ~(1u << slot);
+    if (l->roles[slot]) {
+        log_write(LOG_INFO, "Lobby slot %d left", slot);
+        l->roles[slot] = ABSENT;
+        l->modes[slot][0] = 0;
+        lobby_changed(l);
+    }
+}
+
+static void reject(Net *net, Session *s, int slot) {
+    if (net->streams[slot])
+        release_slot(net, s, slot);
+    bool kicked = net->lobby->kicks & (1u << slot);
+    forget(net->lobby, slot);
+    enet_peer_disconnect_now(&net->host->peers[slot - 1], kicked ? KICKED : BAD_PACKET);
+}
+
+static bool receive_lobby(Net *net, Session *s, int slot, int channel, const uint8_t *p, size_t n) {
+    Lobby *l = net->lobby;
+    // Only acknowledgments for the closing stream matter after the last tick.
+    if (net->ending && (!n || p[0] != GAME_PACKET))
+        return true;
+    if (net->server) {
+        slot = net->server->outgoingPeerID + 1;
+        if (channel == CONTROL && n && p[0] == ROSTER)
+            return lobby_read(l, slot, p + 1, n - 1);
+    } else if (channel == CONTROL && n > 2 && p[0] == REGISTER && !l->roles[slot]) {
+        size_t name = p[1];
+        if (n > 2 + name && (name != strlen(l->name) || memcmp(p + 2, l->name, name))) {
+            enet_peer_disconnect_now(&net->host->peers[slot - 1], WRONG_GAME);
+            return true;
+        }
+        if (n > 2 + name && n - 2 - name < LOBBY_MODES && !memchr(p + 2 + name, 0, n - 2 - name)) {
+            memcpy(l->modes[slot], p + 2 + name, n - 2 - name);
+            l->modes[slot][n - 2 - name] = 0;
+            if (lobby_valid_modes(l->modes[slot])) {
+                l->roles[slot] = WAITING;
+                log_write(LOG_INFO, "Lobby slot %d waiting", slot);
+                lobby_changed(l);
+                return true;
+            }
+        }
+    } else if (channel == CONTROL && n > 5 && n <= 5 + LOBBY_VALUE && p[0] == REQUEST &&
+               l->roles[slot]) {
+        if (frame_get(p + 1, 4) != l->generation[slot] || (l->kicks & (1u << slot)))
+            return true;
+        MessageSpan value = {p + 5, n - 5};
+        if (binary_valid(value))
+            return game_menu_request(net->game, slot, value);
+    }
+    if (n > GAME_PREFIX && p[0] == GAME_PACKET && slot < PLAYERS) {
+        if (l->roles[slot] < PLAYER || net->game->in_menu || frame_get(p + 1, 4) != l->stream[slot])
+            return true;
+        net->stale_role = frame_get(p + 5, 4) != l->generation[slot];
+        p += GAME_PREFIX;
+        n -= GAME_PREFIX;
+        if (net->server)
+            return channel == ASSETS ? receive_texture(net, p, n)
+                                     : channel == CONTROL && receive_window(net, p, n);
+        if (channel == INPUT && (net->stale_role || l->roles[slot] != PLAYER))
+            return true;
+        receive_client(net, s, slot, p, n, channel);
+        return true;
+    }
+    if (net->server)
+        return false;
+    reject(net, s, slot);
+    return true;
+}
+
+bool net_sync(Net *net, Session *s) {
+    if (net->ending)
+        return true;
+    Lobby *l = net->lobby;
+    if (net->server) {
+        if (!l->request.size)
+            return true;
+        uint8_t packet[5 + LOBBY_VALUE] = {REQUEST};
+        frame_put(packet + 1, l->generation[l->slot], 4);
+        memcpy(packet + 5, l->request.bytes, l->request.size);
+        bool ok = send_packet(net, net->server, CONTROL, packet, 5 + l->request.size);
+        l->request.size = 0;
+        return ok;
+    }
+    for (int i = 1; i < PLAYERS; ++i) {
+        if (!l->roles[i])
+            continue;
+        ENetPeer *peer = &net->host->peers[i - 1];
+        if ((l->kicks & (1u << i)) || peer->state != ENET_PEER_STATE_CONNECTED) {
+            reject(net, s, i);
+            continue;
+        }
+        if (net->streams[i] && l->roles[i] == WAITING)
+            release_slot(net, s, i);
+        // Change the stream identity only when the peer actually returns to
+        // the lobby. Intermediate assignments in one Lua callback coalesce.
+        if (l->roles[i] == WAITING)
+            l->stream[i] = l->generation[i];
+        if (s && net->generation[i] != l->generation[i]) {
+            net->generation[i] = l->generation[i];
+            Control *c = &s->controls[i];
+            *c = (Control){.accepted = c->accepted, .departing = c->departing};
+            if (s->script_state)
+                s->script_state->incoming[i].count = s->script_state->incoming[i].size = 0;
+        }
+    }
+    if (!l->dirty)
+        return true;
+    l->dirty = false;
+    for (int i = 1; i < PLAYERS; ++i) {
+        if (!l->roles[i])
+            continue;
+        uint8_t packet[1 + LOBBY_PACKET] = {ROSTER};
+        size_t n = lobby_write(l, i, s ? s->controls[i].accepted : 0, packet + 1);
+        if (!send_packet(net, &net->host->peers[i - 1], CONTROL, packet, n + 1))
+            reject(net, s, i);
+    }
+    enet_host_flush(net->host);
+    return true;
+}
+
 bool net_pump(Net *net, Session *s) {
+    if (net->lobby && !net_sync(net, s))
+        return false;
     ENetEvent ev;
     for (int i = 0; i < 128; ++i) {
         int result = enet_host_service(net->host, &ev, 0);
@@ -1069,18 +1265,9 @@ bool net_pump(Net *net, Session *s) {
             // Allow a temporarily stalled viewer to drain its ordered backlog.
             enet_peer_timeout(ev.peer, 0, PEER_TIMEOUT_MIN_MS, 0);
             if (net->server) {
-                uint8_t data[HELLO_HEADER + GAME_NAME_MAX] = {HELLO};
-                frame_put(data + 1,
-                          (sim_fingerprint() ^ material_catalog(net->textures)->network_hash), 8);
-                frame_put(data + 9, net->join_limit, 8);
-                data[17] = net->script;
-                frame_put(data + 18, net->widths[0], 2);
-                stream_camera_write(data + 20, net->game->camera);
-                size_t name_size = strlen(net->game->name);
-                memcpy(data + HELLO_HEADER, net->game->name, name_size);
-                if (!send_packet(net, net->server, CONTROL, data, HELLO_HEADER + name_size))
+                if (!(net->lobby ? register_peer(net) : hello(net)))
                     return false;
-            } else if (ev.data != PROTOCOL || net->ending) {
+            } else if (ev.data != (net->lobby ? LOBBY_PROTOCOL : PROTOCOL) || net->ending) {
                 enet_peer_disconnect_now(ev.peer, net->ending ? STOPPING : BAD_VERSION);
             }
         } else if (ev.type == ENET_EVENT_TYPE_DISCONNECT) {
@@ -1089,23 +1276,34 @@ bool net_pump(Net *net, Session *s) {
                     log_write(LOG_ERROR, "Host is past requested tick %" PRIu64, net->join_limit);
                     return false;
                 }
-                const char *reason = ev.data == BAD_VERSION  ? "Incompatible protocol or room"
-                                     : ev.data == WRONG_GAME ? "Game name does not match host"
-                                     : ev.data == NO_VIEW    ? "Host could not send a view"
-                                     : ev.data == BAD_PACKET ? "Invalid input"
-                                                             : "Host disconnected";
-                log_write(LOG_ERROR, "%s.", reason);
+                const char *reason = ev.data == KICKED        ? "Removed by host"
+                                     : ev.data == BAD_VERSION ? "Incompatible protocol or room"
+                                     : ev.data == WRONG_GAME  ? "Game name does not match host"
+                                     : ev.data == NO_VIEW     ? "Host could not send a view"
+                                     : ev.data == BAD_PACKET  ? "Invalid input"
+                                                              : "Host disconnected";
+                if (net->lobby)
+                    net->lobby->notice = reason;
+                log_write(net->lobby && net->game->interactive ? LOG_INFO : LOG_ERROR, "%s.",
+                          reason);
                 return false;
             }
+            if (net->lobby)
+                forget(net->lobby, slot);
             if (net->streams[slot]) {
                 if (net->streams[slot]->view.state.cached.right)
                     log_write(LOG_INFO, "Player %d disconnected (stream)", slot + 1);
                 release_slot(net, s, slot);
             }
+            if (net->lobby)
+                break; // Notify Lua before this slot can be reused.
         } else if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
             ENetPacket *p = ev.packet;
             bool ok = true;
-            if (net->server)
+            bool roster = p->dataLength && p->data[0] == ROSTER;
+            if (net->lobby)
+                ok = receive_lobby(net, s, slot, ev.channelID, p->data, p->dataLength);
+            else if (net->server)
                 ok = ev.channelID == ASSETS
                          ? receive_texture(net, p->data, p->dataLength)
                          : ev.channelID == CONTROL && receive_window(net, p->data, p->dataLength);
@@ -1114,9 +1312,18 @@ bool net_pump(Net *net, Session *s) {
             enet_packet_destroy(p);
             if (!ok)
                 return false;
+            // A menu request can launch the game inside this pump. Leave
+            // admission pending until the gameplay VM has published its state.
+            if (net->lobby && net->game->in_menu && lobby_active(net->lobby))
+                return true;
+            if (net->lobby && net->server && roster)
+                break; // Let the application act on admission before consuming a view.
         }
     }
-    if (!net->ending && net->server && net->slot && !request_missing(net))
+    if (net->lobby && !net_sync(net, s))
+        return false;
+    if (!net->ending && net->server && net->slot && (!net->lobby || lobby_active(net->lobby)) &&
+        !request_missing(net))
         return false;
     if (!net->ending && !net->server) {
         BatchCache cache = {0};
@@ -1138,9 +1345,13 @@ bool net_finish(Net *net, Session *s) {
     uint8_t end[9] = {END};
     frame_put(end + 1, tick, 8);
     for (int i = 1; i < PLAYERS; ++i) {
-        if (!net->streams[i])
-            continue;
         ENetPeer *peer = &net->host->peers[i - 1];
+        if (!net->streams[i]) {
+            // Waiting peers have no final view to acknowledge.
+            if (net->lobby)
+                enet_peer_disconnect_now(peer, STOPPING);
+            continue;
+        }
         if (s->controls[i].departing) {
             release_slot(net, s, i);
             enet_peer_disconnect_now(peer, STOPPING);

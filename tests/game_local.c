@@ -286,6 +286,12 @@ static void requests(void) {
     assert(update.reply.count == 2 && update.reply.size == sizeof expected);
     assert(!memcmp(update.reply.data, expected, sizeof expected));
 
+    // A local request must not hitch a ride on the next role's acknowledgment.
+    assert(game_local_event(&local, &event, &quit) && game_play_pending(&game));
+    game_play_discard_requests(&game);
+    assert(!game_play_pending(&game));
+    assert(game_play_view(&game, view, 1, 3, &update) && !update.reply.count && !update.reply.size);
+
     // Each empty string and its one-byte topic occupy five bytes.
     run(&game, "function window.on_event()\n"
                "  for i=1,1638 do net.send_host('k','') end\n"

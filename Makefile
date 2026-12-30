@@ -14,8 +14,8 @@ WARNINGS := -std=c17 -Wall -Wextra -Wpedantic -Werror
 CPPFLAGS += -Isrc
 RIGID_FLAGS = -pthread -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
-CORE := src/forecast.c src/workers.c src/binary.c src/replica.c src/messages.c src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_loader.c src/terrain.c src/sim.c src/player.c src/session.c src/checkpoint.c
-GAME_SOURCES := src/game_material.c src/game_canvas.c src/game_canvas_fx.c src/console.c src/game_font.c src/game_text.c src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_chunk.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
+CORE := src/lobby.c src/forecast.c src/workers.c src/binary.c src/replica.c src/messages.c src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_loader.c src/terrain.c src/sim.c src/player.c src/session.c src/checkpoint.c
+GAME_SOURCES := src/game_menu.c src/game_material.c src/game_canvas.c src/game_canvas_fx.c src/console.c src/game_font.c src/game_text.c src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_chunk.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
 GAME_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(GAME_SOURCES))
 APP := src/launcher.c src/catalogue.c src/view_image.c $(GAME_SOURCES) src/minimap.c src/main.c src/view_console.c src/view_debug.c src/view.c src/view_text.c src/motion.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
@@ -48,7 +48,7 @@ run: build/pixelfall ## Run GAME=name or a path with --debug (defaults to DEMO=d
 build/:
 	mkdir -p $@
 
-GAME_TESTS := scenarios cut materials fire prop_def minimap canvas console codec demos game_damage game_local game_data messaging game_play map_loader seed barrel damage particle player travel session frontier beam gate regions vertical oil stream replay assets generator activity arrow bomb checkpoint game link map props regression rigid sim texture
+GAME_TESTS := menu scenarios cut materials fire prop_def minimap canvas console codec demos game_damage game_local game_data messaging game_play map_loader seed barrel damage particle player travel session frontier beam gate regions vertical oil stream replay assets generator activity arrow bomb checkpoint game link map props regression rigid sim texture
 LUA_TESTS := $(addprefix build/test-,$(GAME_TESTS))
 LUA_COVER := $(addprefix build/coverage/test-,$(GAME_TESTS))
 LUA_BENCHMARKS := build/textures build/room build/stream build/topics build/map build/codec build/scenes
@@ -58,6 +58,11 @@ LUA_UTF8_LIB ?= $(LUA_MODULE_DIR)/lua-utf8.so
 LUA_LPEG_LIB ?= $(LUA_MODULE_DIR)/lpeg.so
 $(LUA_TARGETS) $(GAME_OBJECTS): CPPFLAGS += $(shell pkg-config --cflags luajit libpng yyjson pangocairo pangoft2 fontconfig)
 $(LUA_TARGETS): LDLIBS += $(LUA_UTF8_LIB) $(LUA_LPEG_LIB) $(shell pkg-config --libs luajit libpng yyjson pangocairo pangoft2 fontconfig)
+
+build/menu.inc: src/menu.lua | build/
+	od -An -v -tu1 $< | awk '{ for (i=1; i<=NF; i++) printf "%s,", $$i; print "" }' > $@
+
+$(LUA_TARGETS) build/coverage/game_menu.o: build/menu.inc
 
 build/launcher/%: src/launcher/%
 	install -Dm644 $< $@
@@ -234,8 +239,8 @@ test-network: build/pixelfall build/relay build/test-replay build/recovery ## Te
 	timeout 40s bash tests/network.sh ./$< ./build/relay ./build/test-replay
 
 bench-regions: build/pixelfall ## Compare five players together and apart, then run five ENet processes
-	./$< run default --seed 57017 --regions shared --headless --ticks 840
-	./$< run default --seed 57017 --regions split --headless --ticks 840
+	./$< run default --direct --seed 57017 --regions shared --headless --ticks 840
+	./$< run default --direct --seed 57017 --regions split --headless --ticks 840
 	timeout 45s bash tests/regions.sh ./$< split 840
 
 test-regions: build/pixelfall ## Split and reunite five players over streaming ENet with a delayed cold load
@@ -248,6 +253,7 @@ build/test-view_text: tests/ui/text.c src/view_text.c $(HEADERS) Makefile | buil
 test-window: build/pixelfall build/test-view_text ## Test Vulkan presentation and shutdown under Xvfb
 	timeout 25s xvfb-run -a -s "-screen 0 1280x880x24" bash tests/launcher.sh ./$<
 	./build/test-view_text
+	timeout 30s xvfb-run -a -s "-screen 0 1400x900x24" bash tests/menu.sh ./$<
 	timeout 80s xvfb-run -a -s "-screen 0 1280x880x24" bash tests/window.sh ./$<
 
 test-probe: build/probe ## Compare all three replay digests with the documented values

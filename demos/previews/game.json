@@ -1,4 +1,5 @@
 {
+  "coop": true,
   "name": "Previews",
   "description": "Place boxes and paint surfaces. Red stripes mark blocked spots. Press Tab to change tools."
 }

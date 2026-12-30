@@ -1,4 +1,5 @@
 {
+  "coop": true,
   "name": "Survey",
   "description": "Click a site to extract a core. Look for water and oil underground, then hover over a layer to identify it."
 }

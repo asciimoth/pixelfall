@@ -102,16 +102,28 @@ local function sky_tile(seed, left, top, heights, branches)
   return field:sub(1, first * side) .. data.bytes_pack(pixels)
 end
 
-return function(art)
-  grain(rng.seed_word(art, 1))
+local procedural = {side=side}
+
+-- The lobby samples a few tiles from the same panorama without creating world assets.
+function procedural.sky(art)
   local heights = ridges(rng.seed_word(art, 2), rng.seed_word(art, 3))
   local stars_seed = rng.seed_word(art, 4)
   local branches = forest(rng.seed_word(art, 5), heights[4])
+  return function(left, top)
+    return sky_tile(stars_seed, left, top, heights, branches)
+  end
+end
+
+function procedural.setup(art)
+  grain(rng.seed_word(art, 1))
+  local tile_at = procedural.sky(art)
   local sky = texture.binding.sky
   for tile = 0, columns * rows - 1 do
     local left = tile % columns * side
     local top = floor(tile / columns) * side - origin
-    local pixels = sky_tile(stars_seed, left, top, heights, branches)
+    local pixels = tile_at(left, top)
     sky[tile + 1] = asset.image(pixels, side, side, "sky-" .. tile, true)
   end
 end
+
+return procedural

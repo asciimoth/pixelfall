@@ -40,6 +40,59 @@ The [standalone probe](#replication-probe) isolates the bandwidth tradeoff. The
 [beam](#beam-trace) and [five-player](#five-player-trace) traces exercise the
 engine.
 
+## Menu and lobby lifetime
+
+Read the two independent opt-ins in `game.json` before opening a socket. Direct
+games and explicit `--direct` runs load `init.lua` immediately. A menu game
+starts with a window (unless headless), a menu Lua state and a small lobby
+record. The default menu is Lua so games can reuse the controls or replace
+the entire screen.
+
+The application owns the lobby across launches. A menu requests a start and the
+application switches states after Lua returns. Only then does it run `init.lua`,
+freeze assets and create a host world or a client stream cache. Returning tears
+down that entire run, including input queues, timers, textures and script
+references. Reusing a gameplay VM would require undoing frozen settings and
+clearing arbitrary Lua globals. Instead, bounded binary values carry launch
+options and local results across the boundary. The native window and ENet
+connection can survive. A lost host sends the client back to a local menu.
+
+### Lifecycle review
+
+- Check both catalogue IDs and direct paths at the common launch boundary.
+  A missing or malformed opt-in must never open a socket.
+- Keep lobby events outside the simulation. Deliver changes and requests when
+  they happen. Menu drawing needs no simulation clock. Keep gameplay policies
+  such as team sizes, death and substitution in Lua.
+- Detach presentation and transport borrowers before closing the VM. Reset
+  camera history, input capture and per-peer replication baselines for each run.
+- The recording header cannot reproduce arbitrary menu choices and out-of-tick
+  policy events. Keep recordings and scripted benchmarks on the direct path.
+
+### Network review
+
+- A lobby slot confers no world access. Exchange mode capabilities before
+  launch. Start compatible waiting peers together by default. A late arrival
+  waits for host Lua to grant a role. Validate the ordinary game and material
+  handshake again before streaming.
+- The host sends ordered roster snapshots on change. Publish initial admission
+  after the host gameplay script has initialized its shared data. This gives
+  clients the first team and round assignments when they enter gameplay.
+  A request that launches a game ends the menu network pump before it sends
+  any admission snapshot. Keep the gameplay handshake behind the snapshot
+  granting access. Identify streams on the wire because asset and input
+  channels can cross a return to the menu. A published return to waiting
+  changes the stream identity. Switching between player and spectator changes
+  the input generation while preserving the stream and its acknowledgments.
+  Retire local prediction through the last sent sample so an unconfirmed
+  action cannot reappear after promotion.
+- Reject gameplay controls from spectators at the host. Separate lobby
+  requests let a spectator ask to change teams. Check sender identity from the
+  connection. Release disconnected slots and their pending input before reuse.
+- Returning to the menu keeps the connection open. A host tick limit ends
+  the session and flushes a final view even if normal pacing skipped that tick.
+  Waiting peers have no stream to drain.
+
 ## One host tick
 
 [main.c](../src/main.c) owns the clock. When several ticks are due, the
@@ -821,9 +874,10 @@ shifts, pauses, delayed arrivals and reunion.
 
 ### Seed hierarchy
 
-A new world takes its unsigned 64-bit seed from `--seed`, then `game.seed`, then
-Linux `getrandom`. Replay uses the recorded seed. Lua receives it as a decimal
-string to preserve all bits.
+A menu uses `--seed` or Linux `getrandom` for its initial unsigned 64-bit seed.
+The host's selection determines the world seed at launch. Direct runs take
+`--seed`, then `game.seed`, then `getrandom`. Replay uses the recorded seed.
+Lua receives it as a decimal string to preserve all bits.
 
 [`seed_word(parent, index)`](../src/seed.h) computes a SplitMix64 draw directly.
 [Stable child IDs](../src/seed.c) give each system and rule its own sequence. A

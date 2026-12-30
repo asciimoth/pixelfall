@@ -132,6 +132,22 @@ static const char *metadata_text(yyjson_val *root, const char *key, bool multili
     return visible ? text : NULL;
 }
 
+CatalogueLaunch catalogue_launch(const char *directory) {
+    CatalogueLaunch launch = {0};
+    char path[PATH_MAX];
+    yyjson_doc *doc = NULL;
+    if (join(path, directory, "game.json") && read_json(path, true, &doc) && doc) {
+        yyjson_val *root = yyjson_doc_get_root(doc);
+        launch.menu = yyjson_is_true(yyjson_obj_get(root, "menu"));
+        launch.coop = yyjson_is_true(yyjson_obj_get(root, "coop"));
+        const char *name = metadata_text(root, "name", false);
+        if (name && strlen(name) < sizeof launch.name)
+            strcpy(launch.name, name);
+        yyjson_doc_free(doc);
+    }
+    return launch;
+}
+
 static void print_description(FILE *out, const char *text, unsigned columns) {
     size_t width = columns == 0 ? SIZE_MAX : columns > 2 ? columns - 2 : 1;
     while (*text) {

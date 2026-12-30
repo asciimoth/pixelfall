@@ -1,4 +1,5 @@
 #include "view.h"
+#include "lobby.h"
 #include "forecast.h"
 #include "view_text.h"
 #include "view_image.h"
@@ -89,6 +90,7 @@ struct View {
     SDL_FPoint pointer;
     // Optionally refresh hit tests after presentation. Always report control changes
     // between frames. Network polling can run much faster than drawing.
+    bool invalidated;
     bool refreshed, editable, flying;
     int slot;
     unsigned pending;
@@ -522,13 +524,13 @@ fail:
     return false;
 }
 
-void view_close(View *v) {
-    if (v->game) {
-        v->game->console_open = false;
-        v->game->set_title = NULL;
-        v->game->set_text_input = NULL;
-        v->game->window = NULL;
-    }
+void view_detach(View *v) {
+    if (!v->game)
+        return;
+    v->game->console_open = false;
+    v->game->set_title = NULL;
+    v->game->set_text_input = NULL;
+    v->game->window = NULL;
     free(v->forecast);
     free(v->clips);
     if (v->panel) {
@@ -545,9 +547,20 @@ void view_close(View *v) {
     minimap_close(&v->map);
     SDL_DestroyTexture(v->map_texture);
     SDL_DestroyTexture(v->texture);
-    SDL_DestroyRenderer(v->renderer);
     if (v->window && SDL_TextInputActive(v->window))
         SDL_StopTextInput(v->window);
+    SDL_CaptureMouse(false);
+    SDL_ShowCursor();
+    SDL_Window *window = v->window;
+    SDL_Renderer *renderer = v->renderer;
+    memset(v, 0, sizeof *v);
+    v->window = window;
+    v->renderer = renderer;
+}
+
+void view_close(View *v) {
+    view_detach(v);
+    SDL_DestroyRenderer(v->renderer);
     SDL_DestroyWindow(v->window);
     SDL_Quit();
     free(v);
@@ -675,6 +688,7 @@ bool view_poll(View *v, GameLocal local, bool *quit) {
     if (*quit || (!v->game->console_open &&
                   (!v->refreshed || v->slot != local.slot || v->editable != editable ||
                    v->pending != local.pending || v->flying != local.flying))) {
+        v->invalidated = true;
         v->refreshed = true;
         v->slot = local.slot;
         v->editable = editable;
@@ -685,6 +699,7 @@ bool view_poll(View *v, GameLocal local, bool *quit) {
     }
     SDL_Event e;
     while (!*quit && SDL_PollEvent(&e)) {
+        v->invalidated = true;
         GameEvent input = {0};
         if ((e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
              e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_MOUSE_WHEEL) &&
@@ -1986,7 +2001,7 @@ static void push_frame(lua_State *L, ViewDraw *d) {
     lua_createtable(L, 0, s ? fields : 11);
     game_local_geometry(L, v->game, v->size, v->pointer.x, v->pointer.y, v->origin,
                         s ? &v->camera : NULL);
-    game_local_flag(L, "connecting", !s);
+    game_local_flag(L, "connecting", !s && !v->game->in_menu);
     game_local_number(L, "time_ms", SDL_GetTicks());
     game_local_flag(L, "focused", !v->game->console_open && SDL_GetKeyboardFocus() == v->window);
     game_local_string(L, "mode", stats->mode);
@@ -2176,6 +2191,14 @@ static bool draw(View *v, const Picture *s, const Stats *stats) {
     if (v->game->refresh_on_draw)
         v->refreshed = false;
     return ok;
+}
+
+bool view_menu(View *v) {
+    if (!v->invalidated && !v->game->lobby->redraw)
+        return true;
+    v->game->lobby->redraw = false;
+    v->invalidated = false;
+    return draw(v, NULL, &(Stats){.mode = "MENU", .slot = -1});
 }
 
 bool view_draw(View *v, const Snapshot *s, const Stats *stats) {

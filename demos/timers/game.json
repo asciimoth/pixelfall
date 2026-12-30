@@ -1,4 +1,5 @@
 {
+  "coop": true,
   "name": "Sand timer",
   "description": "Watch sand pour for five seconds as two timers start and stop the stream."
 }

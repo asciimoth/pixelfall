@@ -17,6 +17,8 @@ typedef const char *(*GameSetTitle)(void *window, const char *title);
 typedef struct {
     char name[GAME_NAME_MAX + 1];
     char *title;             // Owned until replacement or game_close.
+    struct Lobby *lobby;     // Optional, borrowed through game_close.
+    bool in_menu;            // Run menu.lua or the built-in menu instead of init.lua.
     bool debug;              // Local launch option, read by game_load.
     bool interactive;        // Capture Lua print from startup in windowed sessions.
     bool console_open;       // Input capture is independent of queued commands.
@@ -74,7 +76,8 @@ int game_format_result(struct lua_State *L);
 // Close with fclose. Failure returns NULL and sets errno.
 FILE *game_open_file(int root, const char *path);
 
-// Run a trusted directory's init.lua once, then its optional on_role callback.
+// Run init.lua and optional on_role, or the menu entry point when in_menu
+// is set with a borrowed lobby. One Game owns one phase of a trusted game.
 // Start with a zero-initialized Game and optionally set debug and interactive. Keep the Game at
 // a stable address and the directory alive through game_close. Use the main
 // thread for all calls. False logs the error and releases resources acquired

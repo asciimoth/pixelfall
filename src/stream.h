@@ -188,9 +188,15 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
 // samples being displayed. Never extrapolate beyond that short lead.
 enum { STREAM_LEAD = 8, STREAM_HISTORY = HZ };
 typedef struct {
-    uint32_t sent;
+    uint32_t sent, discarded; // Samples through discarded belonged to an earlier role.
     Input inputs[STREAM_HISTORY];
 } Prediction;
+
+// A role change retires unconfirmed samples without renumbering the stream.
+static inline uint32_t stream_unconfirmed(const Prediction *pending, uint32_t sample) {
+    uint32_t through = sample > pending->discarded ? sample : pending->discarded;
+    return pending->sent > through ? pending->sent - through : 0;
+}
 
 typedef struct {
     Player player;

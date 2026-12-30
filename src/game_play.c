@@ -1013,6 +1013,14 @@ bool game_play_pending(const Game *game) {
                                                    : game->play->state.outgoing[0].count));
 }
 
+void game_play_discard_requests(Game *game) {
+    ScriptState *state = &game->play->state;
+    if (game->role == GAME_HOST)
+        state->incoming[0].size = state->incoming[0].count = 0;
+    else
+        state->outgoing[0].size = state->outgoing[0].count = 0;
+}
+
 bool game_play_observes_view(const Game *game, unsigned members) {
     const GamePlay *a = game->play;
     if (console_pending(game))
