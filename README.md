@@ -40,11 +40,12 @@ make help
 make run
 ```
 
-`make run` launches `build/pixelfall demos/default --debug`. It always passes
-`--debug`, which sets [`game.debug`](LUA.md#settings) for that process. Run
-`make demos` to list the [examples](#demos), then choose one with
-`make run DEMO=grove ARGS="--solo"`. To start your own game, run
-`build/pixelfall path/to/game`. The directory must contain an `init.lua` file.
+`make run` launches `build/pixelfall run default --debug`. It always passes
+`--debug`, which sets [`game.debug`](LUA.md#settings) for that process. Use
+`make list` to see the available [examples](#demos) and `make lookup GAME=grove`
+to print a game's directory. Try `make run GAME=grove ARGS="--solo"` or run your
+own game with `build/pixelfall run ./path/to/game`. The directory must contain
+an `init.lua` file.
 
 Run `make run` again in another terminal to join the same world. The first
 window hosts on `127.0.0.1:24680`. Up to four more windows can join. Closing the
@@ -63,12 +64,11 @@ recording. To reproduce player actions and map delivery timing too,
 [seed hierarchy](docs/pixelfall-architecture.md#seed-hierarchy) explains how to
 reproduce a single feature in a different world.
 
-Automatic sharing applies when the game directory is the only argument or you
-also pass options from `--debug`, `--log-level`, `--seed`, `--workers` and
-`--slow-chunks`. Use `make run ARGS="--solo"` for an independent room. Press
-**F8** to open the [Lua console](#lua-console). You can combine `--solo` with
-options such as `--record` and `--demo`. Run `build/pixelfall --help` for all
-options.
+Automatic sharing applies to `run GAME` alone or with any combination of
+`--debug`, `--log-level`, `--seed`, `--workers` and `--slow-chunks`. Use
+`make run ARGS="--solo"` for an independent room. Press **F8** to open the
+[Lua console](#lua-console). You can combine `--solo` with options such as
+`--record` and `--demo`. Run `build/pixelfall --help` for all options.
 
 Pass Pixelfall options through `ARGS`. For example,
 `make run ARGS="--host 24680"` starts a host and
@@ -86,13 +86,56 @@ The [host worker pool](docs/pixelfall-architecture.md#host-worker-pool) shares
 work across busy physics scenes, separate player grids and outgoing views. Light
 scenes can still spend most of their time on one core.
 
-Pixelfall writes logs to stdout. Each line starts with a UTC timestamp and a
-severity, for example `2026-12-20T10:30:00.123Z INFO Listening on UDP 24680`.
-Use `make run ARGS="--log-level warn"` to show only warnings and errors. The
-levels in increasing severity are `debug`, `info` (default), `warn` and `error`.
-Use `off` to silence logs. Set `PIXELFALL_LOG_LEVEL` for a default across runs.
+Pixelfall writes session logs to stdout. Each line starts with a UTC timestamp
+and a severity, for example
+`2026-12-20T10:30:00.123Z INFO Listening on UDP 24680`. Use
+`make run ARGS="--log-level warn"` to show only warnings and errors. The levels
+in increasing severity are `debug`, `info` (default), `warn` and `error`. Use
+`off` to silence logs. Set `PIXELFALL_LOG_LEVEL` for a default across runs.
 `--log-level` takes precedence. Session totals and replay digests appear at
 `info`.
+
+### Game catalogues
+
+A catalogue is a directory of games. Each immediate subdirectory gives a game
+its case-sensitive lookup name. Pixelfall lists names once in sorted order and
+prints the winning absolute path for `lookup`. Neither command runs Lua. Only
+run games from catalogues you trust.
+
+```sh
+export PIXELFALL_PATH="/var/games;$HOME/demos"
+build/pixelfall list
+build/pixelfall lookup grove
+build/pixelfall run grove --solo
+```
+
+On Linux, the last catalogue containing the name wins. Pixelfall checks the
+following locations in order.
+
+1. `demos` beside the executable.
+1. `/usr/share/pixelfall/games` for packaged games.
+1. `$XDG_DATA_HOME/pixelfall/games`, using `$HOME/.local/share/pixelfall/games`
+   when `XDG_DATA_HOME` is unset, empty or relative.
+1. `$HOME/.pixelfall/games`.
+1. The absolute directories in `PIXELFALL_PATH`, separated by semicolons, from
+   left to right.
+
+The development shell and Make append the repository's absolute `demos` path to
+`PIXELFALL_PATH`, so the local examples take priority. In Make, `GAME` defaults
+to `DEMO`, which defaults to `default`. A direct path such as `./grove`,
+`../grove`, `demos/grove` or `/var/games/grove` bypasses discovery.
+
+To expose only selected subdirectories, put a `games.json` file at the root of a
+catalogue.
+
+```json
+{"games": ["grove", "chat"]}
+```
+
+Each entry must be a single directory name. An empty array exposes no games.
+Pixelfall skips missing or unreadable catalogues and those with invalid
+manifests, writing warnings to stderr. A missing name causes `lookup` and `run`
+to exit with an error.
 
 ## Demos
 
@@ -741,7 +784,7 @@ disappear when they leave the active area.
 Run `make build` on each machine from the same checkout revision. The host runs
 
 ```sh
-build/pixelfall demos/default --host 24680 --record build/game.pfr
+build/pixelfall run ./demos/default --host 24680 --record build/game.pfr
 ```
 
 Each friend runs the following with the host's IPv4 address. Use 127.0.0.1 for a
@@ -749,7 +792,7 @@ second window on the same computer. The chosen UDP port must be reachable. The
 protocol has no authentication or encryption.
 
 ```sh
-build/pixelfall demos/default --join 192.168.1.20 24680
+build/pixelfall run ./demos/default --join 192.168.1.20 24680
 ```
 
 You can join or reconnect mid-game, including after a prop breaks. The host
@@ -838,14 +881,15 @@ host first. It waits for the first peer at tick zero. Later peers load a local
 view at the current tick.
 
 ```sh
-build/pixelfall demos/default --host 24680 --beam-test --ticks 108000 --record build/beam.pfr
+build/pixelfall run ./demos/default --host 24680 --beam-test \
+  --ticks 108000 --record build/beam.pfr
 ```
 
 On the peer, substitute the host's IPv4 address. Use `127.0.0.1` on one
 computer.
 
 ```sh
-build/pixelfall demos/default --join 192.168.1.20 24680 --beam-test
+build/pixelfall run ./demos/default --join 192.168.1.20 24680 --beam-test
 ```
 
 The host runs both scripted players even if a viewer leaves. For interactive
@@ -858,7 +902,7 @@ confirmed actions. Only the host and replay compute a full-world digest, rolling
 Collider and solver times will vary by machine.
 
 Replay the capture with
-`build/pixelfall demos/default --headless --replay build/beam.pfr`. The
+`build/pixelfall run ./demos/default --headless --replay build/beam.pfr`. The
 recording selects the scene. See the
 [beam trace](docs/pixelfall-architecture.md#beam-trace) for expected events and
 the local restore test.
@@ -888,8 +932,10 @@ four peers with the host's address. Use the same build and route on all five.
 Omit `--headless` to watch each local view.
 
 ```sh
-build/pixelfall demos/default --host 24680 --headless --regions split --ticks 840
-build/pixelfall demos/default --join 192.168.1.20 24680 --headless --regions split
+build/pixelfall run ./demos/default --host 24680 \
+  --headless --regions split --ticks 840
+build/pixelfall run ./demos/default --join 192.168.1.20 24680 \
+  --headless --regions split
 ```
 
 The host waits for all four peers. Check the final tick on each client and
@@ -918,8 +964,8 @@ toggles the metrics and **Esc** exits. Replay stops at the first mismatch. Add
 `--headless` to check a replay at full speed without a display.
 
 ```sh
-build/pixelfall demos/default --replay build/game.pfr
-build/pixelfall demos/default --headless --replay build/game.pfr
+build/pixelfall run ./demos/default --replay build/game.pfr
+build/pixelfall run ./demos/default --headless --replay build/game.pfr
 ```
 
 For automatic painting, add `--demo` to any player. The **AUTO** cursor shows
@@ -935,13 +981,19 @@ individual views and bursts of views.
 
 ## Development
 
+The development shell puts the checkout's `build` directory first on `PATH` and
+adds `demos` to [the game catalogues](#game-catalogues). After `make build`, run
+`pixelfall list` or `pixelfall run default` from anywhere in the shell. Each
+rebuild is available immediately.
+
 Outside the shell, `nix build` produces `result/bin/pixelfall` and
-`nix run . -- demos/default` launches the demo. For direnv, put `use flake` in a
-local `.envrc` and run `direnv allow`. The shell supplies GCC, LuaJIT, luautf8,
-LPeg, yyjson, libpng, SDL3, Pango, Cairo, Fontconfig, Vulkan headers, the loader
-and validation layers, ENet, zlib, Zstandard and the pinned scalar Box2D 3.2.0
-build with the [per-point friction patch](box2d-friction.patch). Entering the
-shell installs Git hooks. Use `make commit` for the Commitizen prompt.
+`nix run . -- run ./demos/default` launches the demo. For direnv, put
+`use flake` in a local `.envrc` and run `direnv allow`. The shell supplies GCC,
+LuaJIT, luautf8, LPeg, yyjson, libpng, SDL3, Pango, Cairo, Fontconfig, Vulkan
+headers, the loader and validation layers, ENet, zlib, Zstandard and the pinned
+scalar Box2D 3.2.0 build with the
+[per-point friction patch](box2d-friction.patch). Entering the shell installs
+Git hooks. Use `make commit` for the Commitizen prompt.
 
 Run `make fmt` to format sources and `make check` before committing. The full
 check builds the viewer, checks formatting and spelling, runs linters and Git
@@ -960,6 +1012,8 @@ hooks, and runs these tests without a physical display or GPU.
   malformed updates. Local checkpoint tests cover sleeping, held and burning
   props. The solver tests compare 5,000 ticks after restoring a sleeping stack
   and a breaking beam.
+- `make test-catalogue` checks lookup priority, manifests and launching a game
+  by name or path.
 - `make test-demos` launches an isolated copy of each demo headlessly.
 - `make test-network` checks spectators, reconnects, late joins during a burn, a
   stalled viewer, bounded queues and final view delivery. It tests grab retries
@@ -1107,8 +1161,8 @@ primary-grid digest are outside the timed ticks. Compare runs with the same
 build flags on the same machine.
 
 After `make build`, watch a scene with
-`build/pixelfall experiments/floodworks --solo --ticks 540`. Use the matching
-script directory and tick count to watch the other scenes. In the solo
+`build/pixelfall run ./experiments/floodworks --solo --ticks 540`. Use the
+matching script directory and tick count to watch the other scenes. In the solo
 expedition the camera follows the west scout's route. Run the benchmark targets
 for the full multiplayer workloads.
 
@@ -1180,7 +1234,7 @@ build/relay 24680 20 5 10
 The arguments are the host port, base round trip in milliseconds, maximum added
 one-way jitter in milliseconds and loss per thousand packets. Append `--disrupt`
 for the fourth link's scripted faults. Join with
-`build/pixelfall demos/default --join 127.0.0.1 PORT`, replacing `PORT` with the
-port printed by the relay. Use one relay per client and press Ctrl+C to stop it.
-Fixed seeds repeat the impairment choices by packet number. Timing and packet
-counts can vary between runs.
+`build/pixelfall run ./demos/default --join 127.0.0.1 PORT`, replacing `PORT`
+with the port printed by the relay. Use one relay per client and press Ctrl+C to
+stop it. Fixed seeds repeat the impairment choices by packet number. Timing and
+packet counts can vary between runs.

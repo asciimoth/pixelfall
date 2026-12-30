@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "catalogue.h"
 #include "net_enet.h"
 #include "game.h"
 #include "game_play.h"
@@ -19,8 +20,11 @@
 #include <string.h>
 #include <sys/random.h>
 
+typedef enum { RUN, LIST, LOOKUP } Command;
+
 typedef struct {
-    const char *game_dir, *ip, *replay, *record, *log_level;
+    Command command;
+    const char *game, *ip, *replay, *record, *log_level;
     uint16_t port;
     unsigned workers;
     uint64_t ticks, seed;
@@ -34,15 +38,43 @@ static unsigned number(const char *s, unsigned max) {
     return seed_parse(s, &value) && value <= max ? (unsigned)value : 0;
 }
 
+static bool help_requested(const char *arg) {
+    return !strcmp(arg, "--help") || !strcmp(arg, "-h");
+}
+
 // Return an option diagnostic, or NULL on success.
 static const char *parse(Options *o, int argc, char **argv) {
+    if (argc >= 2 && help_requested(argv[1])) {
+        o->help = true;
+        return NULL;
+    }
+    if (argc == 2 && !strcmp(argv[1], "list")) {
+        o->command = LIST;
+        return NULL;
+    }
+    if (argc == 3 && !strcmp(argv[1], "lookup") && *argv[2]) {
+        o->command = LOOKUP;
+        o->game = argv[2];
+        return NULL;
+    }
+    if (argc < 2 || strcmp(argv[1], "run"))
+        return "Expected run GAME, list or lookup NAME. Run pixelfall --help for usage.";
+    o->command = RUN;
+    if (argc >= 3 && help_requested(argv[2])) {
+        o->help = true;
+        return NULL;
+    }
+    if (argc < 3 || !*argv[2] || *argv[2] == '-')
+        return "Missing game name or path. Run pixelfall --help for usage.";
+    o->game = argv[2];
+
     bool solo = false;
-    // Count mode arguments beyond the program and game directory.
-    int game_args = argc - 2;
+    // Only run options count towards the session mode.
+    int game_args = argc - 3;
     const char *invalid = "Invalid options. Run pixelfall --help for usage.";
-    for (int i = 1; i < argc; ++i) {
+    for (int i = 3; i < argc; ++i) {
         const char *arg = argv[i];
-        if (!strcmp(arg, "--help") || !strcmp(arg, "-h")) {
+        if (help_requested(arg)) {
             o->help = true;
             return NULL;
         } else if (!strcmp(arg, "--host") || !strcmp(arg, "--join")) {
@@ -100,13 +132,9 @@ static const char *parse(Options *o, int argc, char **argv) {
             o->delay_load = true;
         else if (!strcmp(arg, "--loss-test"))
             o->loss = true;
-        else if (*arg && *arg != '-' && !o->game_dir)
-            o->game_dir = arg;
         else
             return invalid;
     }
-    if (!o->game_dir)
-        return "Missing game directory. Run pixelfall --help for usage.";
     if (!game_args || (game_args == 1 && o->slow_chunks)) {
         o->automatic = true;
         const char *port = getenv("PIXELFALL_PORT");
@@ -605,10 +633,14 @@ static bool open_recording(Session *s, FILE **file, const char *path, bool write
 
 static void usage(void) {
     fputs(
-        "Usage: pixelfall GAME_DIR [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
+        "Usage: pixelfall list\n"
+        "       pixelfall lookup NAME\n"
+        "       pixelfall run GAME [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
         "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
         "  [--seed N] [--workers N] [--debug] [--log-level LEVEL]\n"
-        "\nGAME_DIR contains the game's init.lua startup script.\n"
+        "\nGAME is a catalogue name or a path to a directory containing init.lua.\n"
+        "Use PIXELFALL_PATH for extra absolute catalogue paths separated by semicolons.\n"
+        "The last catalogue containing a name wins.\n"
         "\nBy default, host or join the local world on\n"
         "UDP 24680 (PIXELFALL_PORT). All network games stream local views.\n\n"
         "  --seed N     Start a new game with an unsigned 64-bit decimal seed (overrides "
@@ -632,21 +664,7 @@ static void usage(void) {
         stdout);
 }
 
-int main(int argc, char **argv) {
-    Options options = {0};
-    const char *error = parse(&options, argc, argv);
-    if (options.help) {
-        usage();
-        return EXIT_SUCCESS;
-    }
-    if (!log_set_level(options.log_level ? options.log_level : getenv("PIXELFALL_LOG_LEVEL"))) {
-        log_write(LOG_ERROR, "Log level must be debug, info, warn, error or off.");
-        return EXIT_FAILURE;
-    }
-    if (error) {
-        log_write(LOG_ERROR, "%s", error);
-        return EXIT_FAILURE;
-    }
+static int run(Options options, const char *directory) {
     log_write(LOG_DEBUG,
               "Session settings: headless=%d tick_limit=%" PRIu64 " port=%u automatic=%d",
               options.headless, options.ticks, options.port, options.automatic);
@@ -672,7 +690,7 @@ int main(int argc, char **argv) {
         log_write(LOG_ERROR, "Cannot open ENet on port %u", options.port);
         goto done;
     }
-    if (!game_load(options.game_dir, net.server ? GAME_CLIENT : GAME_HOST, &game))
+    if (!game_load(directory, net.server ? GAME_CLIENT : GAME_HOST, &game))
         goto done;
     if (!options.seeded && game.seeded) {
         options.seed = game.seed;
@@ -786,4 +804,48 @@ done:
     }
     game_close(&game);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+int main(int argc, char **argv) {
+    Options options = {0};
+    const char *error = parse(&options, argc, argv);
+    if (options.help) {
+        usage();
+        return EXIT_SUCCESS;
+    }
+    if (!log_set_level(options.log_level ? options.log_level : getenv("PIXELFALL_LOG_LEVEL"))) {
+        log_write(LOG_ERROR, "Log level must be debug, info, warn, error or off.");
+        return EXIT_FAILURE;
+    }
+    if (error) {
+        log_write(LOG_ERROR, "%s", error);
+        return EXIT_FAILURE;
+    }
+    if (options.command == RUN && catalogue_is_path(options.game))
+        return run(options, options.game);
+
+    Catalogue catalogue = {0};
+    const char *base = SDL_GetBasePath();
+    if (!base && log_enabled(LOG_WARN))
+        fprintf(stderr, "Cannot locate executable directory: %s\n", SDL_GetError());
+    if (!catalogue_list(&catalogue, base)) {
+        fprintf(stderr, "Cannot allocate game catalogue\n");
+        return EXIT_FAILURE;
+    }
+    int result = EXIT_SUCCESS;
+    if (options.command == LIST) {
+        for (size_t i = 0; i < catalogue.count; ++i)
+            puts(catalogue.games[i].name);
+    } else {
+        const char *path = catalogue_lookup(&catalogue, options.game);
+        if (!path) {
+            fprintf(stderr, "Game not found: %s\n", options.game);
+            result = EXIT_FAILURE;
+        } else if (options.command == LOOKUP)
+            puts(path);
+        else
+            result = run(options, path);
+    }
+    catalogue_close(&catalogue);
+    return result;
 }

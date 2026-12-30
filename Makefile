@@ -2,6 +2,10 @@
 .DELETE_ON_ERROR:
 
 DEMO ?= default
+GAME ?= $(DEMO)
+ifneq ($(lastword $(subst ;, ,$(PIXELFALL_PATH))),$(CURDIR)/demos)
+override export PIXELFALL_PATH := $(if $(PIXELFALL_PATH),$(PIXELFALL_PATH);)$(CURDIR)/demos
+endif
 CFLAGS ?= -O2 -g
 # Each executable uses a different subset of the shared simulation modules.
 CFLAGS += -ffunction-sections -fdata-sections
@@ -11,9 +15,9 @@ CPPFLAGS += -Isrc
 RIGID_FLAGS = -pthread -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
 CORE := src/forecast.c src/workers.c src/binary.c src/replica.c src/messages.c src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_loader.c src/terrain.c src/sim.c src/player.c src/session.c src/checkpoint.c
-GAME := src/game_material.c src/game_canvas.c src/game_canvas_fx.c src/console.c src/game_font.c src/game_text.c src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_chunk.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
-GAME_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(GAME))
-APP := src/view_image.c $(GAME) src/minimap.c src/main.c src/view_console.c src/view_debug.c src/view.c src/view_text.c src/motion.c src/net_enet.c
+GAME_SOURCES := src/game_material.c src/game_canvas.c src/game_canvas_fx.c src/console.c src/game_font.c src/game_text.c src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_chunk.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
+GAME_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(GAME_SOURCES))
+APP := src/catalogue.c src/view_image.c $(GAME_SOURCES) src/minimap.c src/main.c src/view_console.c src/view_debug.c src/view.c src/view_text.c src/motion.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
 SOURCES := $(wildcard src/*.c tests/*.c tests/ui/*.c tests/net/*.c tests/net/*.h experiments/*.c) $(HEADERS)
@@ -24,7 +28,7 @@ MARKDOWN := README.md LUA.md
 .PHONY: bench-scenes bench-floodworks bench-sawmill-fire bench-survey-expedition
 .PHONY: bench-quarry-blasts bench-freight-yard bench-castle-siege bench-foundry
 .PHONY: bench-salvage-docks bench-timber-slide bench-storm-response
-.PHONY: fuzz-codec demos test-demos check fmt fmt-check lint typos hooks commit clean coverage
+.PHONY: fuzz-codec list lookup test-catalogue test-demos check fmt fmt-check lint typos hooks commit clean coverage
 
 help: ## List available commands
 	@grep -hE '^[[:alnum:]_-]+:[^#]*## ' $(MAKEFILE_LIST) | \
@@ -32,11 +36,14 @@ help: ## List available commands
 
 build: build/pixelfall ## Build the C17 viewer
 
-demos: ## List games available with make run DEMO=name
-	@printf '%s\n' $(patsubst demos/%/init.lua,%,$(wildcard demos/*/init.lua))
+list: build/pixelfall ## List available games
+	@./$< list
 
-run: build/pixelfall ## Run a demo with --debug (DEMO=default), or pass ARGS="--solo" to play independently
-	./$< demos/$(DEMO) --debug $(ARGS)
+lookup: build/pixelfall ## Print the directory for GAME=name (default: default)
+	@./$< lookup "$(GAME)"
+
+run: build/pixelfall ## Run GAME=name or a path with --debug (defaults to DEMO=default)
+	./$< run "$(GAME)" --debug $(ARGS)
 
 build/:
 	mkdir -p $@
@@ -56,11 +63,15 @@ build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags sdl3 vulkan libenet zlib libzstd) \
 		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 vulkan libenet zlib libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
 
+build/test-catalogue build/coverage/test-catalogue: CPPFLAGS += $(shell pkg-config --cflags yyjson)
+build/test-catalogue build/coverage/test-catalogue: LDLIBS += $(shell pkg-config --libs yyjson)
+build/test-catalogue: src/catalogue.c
+build/coverage/test-catalogue: build/coverage/catalogue.o
 build/test-timers: src/timers.c
 build/coverage/test-timers: build/coverage/timers.o
 build/test-motion: src/motion.c
 build/test-minimap: src/minimap.c
-$(LUA_TESTS) build/recovery build/replication-bench build/assets $(LUA_BENCHMARKS): $(GAME)
+$(LUA_TESTS) build/recovery build/replication-bench build/assets $(LUA_BENCHMARKS): $(GAME_SOURCES)
 $(LUA_COVER): $(GAME_OBJECTS)
 
 build/test-link build/coverage/test-link: tests/net/link.c tests/net/link.h
@@ -105,7 +116,7 @@ bench-stream: build/stream ## Compare per-client traffic near and far from a bre
 	./$<
 
 bench-queries: build/pixelfall ## Measure Lua terrain and prop queries and input assignments
-	./$< experiments/queries --headless --ticks 2 --seed 42
+	./$< run ./experiments/queries --headless --ticks 2 --seed 42
 
 bench-map: build/map ## Time cold terrain batches for the default and Depths demos
 	./$<
@@ -153,7 +164,7 @@ bench-assets: build/assets ## Measure ENet texture delivery to four loopback vie
 	./$<
 
 bench-canvas: build/pixelfall ## Time native Lua canvas operations on 256 × 256 textures
-	./$< experiments/canvas --headless --ticks 1
+	./$< run ./experiments/canvas --headless --ticks 1
 
 bench-textures: build/textures ## Measure drawing, prop storage and late joins
 	./$<
@@ -181,17 +192,20 @@ build/fuzz-codec: tests/codec.c src/game_data.c src/binary.c src/messages.c src/
 test-unit: $(TESTS) ## Run C unit tests without a display
 	@set -e; for test in $(TESTS); do ./$$test; done
 
+test-catalogue: build/pixelfall ## Check game discovery and launching by name and path
+	bash tests/catalogue.sh ./$<
+
 test-demos: build/pixelfall ## Launch each demo from an isolated copy
 	@set -e; dir=$$(mktemp -d build/demos.XXXXXX); trap 'rm -rf "$$dir"' EXIT; \
 	for demo in demos/*/; do \
 		echo "Testing $$demo"; \
 		cp -R "$$demo" "$$dir/game"; \
-		./$< "$$dir/game" --headless --ticks 10; \
+		./$< run "./$$dir/game" --headless --ticks 10; \
 		rm -r "$$dir/game"; \
 	done
 
 # Share instrumented objects so gcov combines counts from all test programs.
-COVER_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(CORE) src/motion.c src/minimap.c)
+COVER_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(CORE) src/motion.c src/minimap.c src/catalogue.c)
 COVER_TESTS := $(patsubst build/%,build/coverage/%,$(TESTS))
 
 build/coverage/:
@@ -216,8 +230,8 @@ test-network: build/pixelfall build/relay build/test-replay build/recovery ## Te
 	timeout 40s bash tests/network.sh ./$< ./build/relay ./build/test-replay
 
 bench-regions: build/pixelfall ## Compare five players together and apart, then run five ENet processes
-	./$< demos/default --seed 57017 --regions shared --headless --ticks 840
-	./$< demos/default --seed 57017 --regions split --headless --ticks 840
+	./$< run default --seed 57017 --regions shared --headless --ticks 840
+	./$< run default --seed 57017 --regions split --headless --ticks 840
 	timeout 45s bash tests/regions.sh ./$< split 840
 
 test-regions: build/pixelfall ## Split and reunite five players over streaming ENet with a delayed cold load
@@ -235,7 +249,7 @@ test-probe: build/probe ## Compare all three replay digests with the documented 
 	./$< > build/probe.log
 	grep '^final digest ' build/probe.log | diff -u tests/probe.expected -
 
-test: test-unit test-demos test-network test-regions test-window test-probe ## Run all tests
+test: test-unit test-catalogue test-demos test-network test-regions test-window test-probe ## Run all tests
 
 fmt: ## Format C, Nix, the README and the Lua API reference
 	clang-format -i $(SOURCES)

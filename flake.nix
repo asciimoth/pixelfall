@@ -160,7 +160,15 @@
                 (mdformat.withPlugins (plugins: [ plugins.mdformat-gfm ]))
               ]
               ++ hook.enabledPackages;
-            inherit (hook) shellHook;
+            shellHook = ''
+              ${hook.shellHook}
+              pixelfall_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+              export PATH="$pixelfall_root/build:$PATH"
+              if [[ ";''${PIXELFALL_PATH-}" != *";$pixelfall_root/demos" ]]; then
+                export PIXELFALL_PATH="''${PIXELFALL_PATH:+$PIXELFALL_PATH;}$pixelfall_root/demos"
+              fi
+              unset pixelfall_root
+            '';
           };
         }
       );
