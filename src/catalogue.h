@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 
 typedef struct {
     const char *name;
@@ -21,6 +22,10 @@ bool catalogue_is_path(const char *game);
 // defaults and PIXELFALL_PATH. Unreadable catalogues are skipped. Allocation failure
 // returns false and releases all entries. Games are unique and sorted by directory name.
 bool catalogue_list(Catalogue *catalogue, const char *executable_dir);
+
+// Print the directory name and optional game.json metadata. Columns include the
+// two-space indent. Zero disables wrapping. Return false on allocation or output failure.
+bool catalogue_print_game(const CatalogueGame *game, FILE *out, unsigned columns);
 
 // Return the winning absolute path or NULL if absent. All names and paths are
 // borrowed until catalogue_close.

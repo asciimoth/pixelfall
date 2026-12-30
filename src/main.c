@@ -18,7 +18,9 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/random.h>
+#include <unistd.h>
 
 typedef enum { RUN, LIST, LOOKUP } Command;
 
@@ -58,7 +60,7 @@ static const char *parse(Options *o, int argc, char **argv) {
         return NULL;
     }
     if (argc < 2 || strcmp(argv[1], "run"))
-        return "Expected run GAME, list or lookup NAME. Run pixelfall --help for usage.";
+        return "Expected run GAME, list or lookup ID. Run pixelfall --help for usage.";
     o->command = RUN;
     if (argc >= 3 && help_requested(argv[2])) {
         o->help = true;
@@ -634,13 +636,14 @@ static bool open_recording(Session *s, FILE **file, const char *path, bool write
 static void usage(void) {
     fputs(
         "Usage: pixelfall list\n"
-        "       pixelfall lookup NAME\n"
+        "       pixelfall lookup ID\n"
         "       pixelfall run GAME [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
         "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
         "  [--seed N] [--workers N] [--debug] [--log-level LEVEL]\n"
-        "\nGAME is a catalogue name or a path to a directory containing init.lua.\n"
+        "\nGAME is a game ID or a path to a directory containing init.lua.\n"
+        "list shows directory IDs with optional names and descriptions from game.json.\n"
         "Use PIXELFALL_PATH for extra absolute catalogue paths separated by semicolons.\n"
-        "The last catalogue containing a name wins.\n"
+        "The last catalogue containing an ID wins.\n"
         "\nBy default, host or join the local world on\n"
         "UDP 24680 (PIXELFALL_PORT). All network games stream local views.\n\n"
         "  --seed N     Start a new game with an unsigned 64-bit decimal seed (overrides "
@@ -806,6 +809,15 @@ done:
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
+static unsigned listing_columns(void) {
+    if (!isatty(STDOUT_FILENO))
+        return 0;
+    struct winsize size;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col)
+        return size.ws_col;
+    return 80;
+}
+
 int main(int argc, char **argv) {
     Options options = {0};
     const char *error = parse(&options, argc, argv);
@@ -834,8 +846,14 @@ int main(int argc, char **argv) {
     }
     int result = EXIT_SUCCESS;
     if (options.command == LIST) {
-        for (size_t i = 0; i < catalogue.count; ++i)
-            puts(catalogue.games[i].name);
+        unsigned columns = listing_columns();
+        for (size_t i = 0; i < catalogue.count; ++i) {
+            if (!catalogue_print_game(&catalogue.games[i], stdout, columns)) {
+                fprintf(stderr, "Cannot print game catalogue\n");
+                result = EXIT_FAILURE;
+                break;
+            }
+        }
     } else {
         const char *path = catalogue_lookup(&catalogue, options.game);
         if (!path) {

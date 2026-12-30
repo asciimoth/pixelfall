@@ -16,6 +16,30 @@ static void check_path(const Catalogue *catalogue, const char *name, const char 
     assert(path && !strcmp(path, expected));
 }
 
+static void check_listing(const char *json, unsigned columns, const char *expected) {
+    CatalogueGame game = {.name = "pf-test", .path = "extra/pf-test"};
+    const char *path = "extra/pf-test/game.json";
+    FILE *file = fopen(path, "w");
+    assert(file);
+    int result = fputs(json, file);
+    assert(result >= 0);
+    result = fclose(file);
+    assert(!result);
+
+    char *text = NULL;
+    size_t length;
+    FILE *out = open_memstream(&text, &length);
+    assert(out);
+    bool ok = catalogue_print_game(&game, out, columns);
+    assert(ok);
+    result = fclose(out);
+    assert(!result);
+    assert(!strcmp(text, expected));
+    free(text);
+    result = unlink(path);
+    assert(!result);
+}
+
 int main(void) {
     assert(!catalogue_is_path("default"));
     assert(!catalogue_is_path("world.one"));
@@ -79,6 +103,21 @@ int main(void) {
     for (size_t i = 1; i < catalogue.count; ++i)
         assert(strcmp(catalogue.games[i - 1].name, catalogue.games[i].name) < 0);
     catalogue_close(&catalogue);
+
+    const char *json = "{\"name\":\"The Depths\",\"description\":\"Dig deep into rock.\\nFly!\"}";
+    check_listing(json, 0, "pf-test (The Depths)\n  Dig deep into rock.\n  Fly!\n");
+    check_listing(json, 10, "pf-test (The Depths)\n  Dig deep\n  into\n  rock.\n  Fly!\n");
+    check_listing("{\"name\":\"A \\\"title\\\"\"}", 8, "pf-test (A \"title\")\n");
+    check_listing("{\"description\":\"水 ée\\u0301 rocks\"}", 7,
+                  "pf-test\n  水 ée\u0301\n  rocks\n");
+    check_listing("{\"description\":\"Dig  deep\\r\\nFly\"}", 7, "pf-test\n  Dig\n  deep\n  Fly\n");
+    check_listing("{\"description\":\"abcde\"}", 5, "pf-test\n  abc\n  de\n");
+    check_listing("{\"description\":\"水é\"}", 2, "pf-test\n  水\n  é\n");
+    check_listing("{\"name\":false,\"description\":\"Dig\"}", 0, "pf-test\n  Dig\n");
+    check_listing("{\"name\":\"\",\"description\":\"  \"}", 0, "pf-test\n");
+    check_listing("{\"name\":\"a\\u0000b\",\"description\":\"\\u001b[2J\"}", 0, "pf-test\n");
+    check_listing("{", 0, "pf-test\n");
+    check_listing("[]", 0, "pf-test\n");
 
     for (size_t i = count; i > 0; --i) {
         result = rmdir(dirs[i - 1]);

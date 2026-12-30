@@ -98,9 +98,9 @@ in increasing severity are `debug`, `info` (default), `warn` and `error`. Use
 ### Game catalogues
 
 A catalogue is a directory of games. Each immediate subdirectory gives a game
-its case-sensitive lookup name. Pixelfall lists names once in sorted order and
-prints the winning absolute path for `lookup`. Neither command runs Lua. Only
-run games from catalogues you trust.
+its case-sensitive ID. Pixelfall lists IDs once in sorted order and prints the
+winning absolute path for `lookup`. Neither command runs Lua. Only run games
+from catalogues you trust.
 
 ```sh
 export PIXELFALL_PATH="/var/games;$HOME/demos"
@@ -109,7 +109,22 @@ build/pixelfall lookup grove
 build/pixelfall run grove --solo
 ```
 
-On Linux, the last catalogue containing the name wins. Pixelfall checks the
+To add a display name or short description to `pixelfall list`, put `game.json`
+beside `init.lua` in the game directory. Both fields are optional strings.
+
+```json
+{
+  "name": "The Depths",
+  "description": "Dig beneath Pinebridge and drain underground reservoirs."
+}
+```
+
+`list` prints `depths (The Depths)` followed by the description, indented two
+spaces on each line. Descriptions wrap to the terminal width. Redirected output
+keeps explicit line breaks without adding wraps. Missing or invalid metadata
+leaves the ID available. Use the ID for `lookup` and `run`.
+
+On Linux, the last catalogue containing the ID wins. Pixelfall checks the
 following locations in order.
 
 1. `demos` beside the executable.

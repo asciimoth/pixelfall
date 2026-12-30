@@ -63,8 +63,8 @@ build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags sdl3 vulkan libenet zlib libzstd) \
 		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 vulkan libenet zlib libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
 
-build/test-catalogue build/coverage/test-catalogue: CPPFLAGS += $(shell pkg-config --cflags yyjson)
-build/test-catalogue build/coverage/test-catalogue: LDLIBS += $(shell pkg-config --libs yyjson)
+build/test-catalogue build/coverage/test-catalogue: CPPFLAGS += $(shell pkg-config --cflags yyjson glib-2.0)
+build/test-catalogue build/coverage/test-catalogue: LDLIBS += $(shell pkg-config --libs yyjson glib-2.0)
 build/test-catalogue: src/catalogue.c
 build/coverage/test-catalogue: build/coverage/catalogue.o
 build/test-timers: src/timers.c

@@ -42,8 +42,17 @@ grep -Fq "$root/missing" warnings
 grep -Fq relative warnings
 grep -Fq pf-absent warnings
 grep '^pf-' names | diff -u - <(printf '%s\n' pf-base pf-duplicate pf-first pf-home pf-last pf-xdg)
+
+echo '{"name":"Shadowed"}' >"$first/pf-duplicate/game.json"
+description="Explore the caves, cross the river and fly over the hills to reach the watchtower before sunset."
+printf '{"name":"The Winner","description":"%s"}\n' "$description" >"$last/pf-duplicate/game.json"
+echo '{' >"$first/pf-first/game.json"
+"$game" list >names 2>warnings
+grep -Fq "$first/pf-first/game.json" warnings
+grep -A2 '^pf-duplicate' names | diff -u - <(printf '%s\n' 'pf-duplicate (The Winner)' "  $description" pf-first)
 test "$("$game" lookup pf-duplicate 2>warnings)" = "$last/pf-duplicate"
 test "$("$game" lookup pf-first 2>warnings)" = "$first/pf-first"
+if grep -Fq game.json warnings; then exit 1; fi
 if "$game" lookup pf-hidden >names 2>warnings; then exit 1; fi
 test ! -s names
 if "$game" run pf-hidden --headless --ticks 1 >log 2>warnings; then exit 1; fi
