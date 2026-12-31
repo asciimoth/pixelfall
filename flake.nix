@@ -171,6 +171,7 @@
                 ./demos
                 ./src
                 ./tests
+                ./experiments
                 ./docs/pixelfall-probe.c
               ];
             };
@@ -217,6 +218,34 @@
             '';
             meta.mainProgram = "pixelfall";
           };
+
+          ci = self.packages.${system}.default.overrideAttrs (_: {
+            pname = "pixelfall-ci";
+            buildInputs = [
+              self.packages.${system}.box2d
+              pkgs.sdl3
+              pkgs.pango
+              pkgs.fontconfig
+              pkgs.cairo
+              pkgs.enet
+              pkgs.luajit
+              pkgs.yyjson
+              pkgs.libpng
+              pkgs.vulkan-headers
+              pkgs.vulkan-loader
+              pkgs.zlib
+              pkgs.zstd
+            ];
+            LUA_UTF8_LIB = "${pkgs.luajitPackages.luautf8}/lib/lua/5.1/lua-utf8.so";
+            LUA_LPEG_LIB = "${pkgs.luajitPackages.lpeg}/lib/lua/5.1/lpeg.so";
+            VK_LAYER_PATH = null;
+            LAVAPIPE_ICD = null;
+            makeFlags = [ "VIEWER_STATIC=0" ];
+            # The fast suite builds the viewer and test binaries together.
+            buildFlags = [ "test-fast" ];
+            enableParallelBuilding = true;
+            doCheck = false;
+          });
         }
       );
 

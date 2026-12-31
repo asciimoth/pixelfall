@@ -73,16 +73,22 @@ build/embedded/%.inc: src/% Makefile | build/
 $(LUA_TARGETS) build/coverage/game_menu.o build/unit/game_menu.o: build/embedded/menu.lua.inc
 
 VIEWER_PACKAGES := sdl3 box2d libenet libzstd $(GAME_PACKAGES) zlib
+VIEWER_STATIC ?= 1
+ifeq ($(VIEWER_STATIC),0)
+VIEWER_LIBS = $(shell pkg-config --libs $(VIEWER_PACKAGES)) -lm
+else
 # Select archives explicitly. Keep the system libraries that support runtime loading shared.
 VIEWER_SHARED_LIBS := -lc -lm -ldl -lpthread -lrt
 VIEWER_LIBS = $(foreach flag,$(shell pkg-config --static --libs $(VIEWER_PACKAGES)),\
-	$(if $(filter $(VIEWER_SHARED_LIBS),$(flag)),$(flag),$(patsubst -l%,-l:lib%.a,$(flag))))
+	$(if $(filter $(VIEWER_SHARED_LIBS),$(flag)),$(flag),$(patsubst -l%,-l:lib%.a,$(flag)))) \
+	-l:libstdc++.a -static-libgcc
+endif
 
 .SECONDEXPANSION:
 build/pixelfall: $(APP) $(CORE) $(HEADERS) $(LAUNCHER_ASSETS) $$(LUA_MODULES) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags sdl3 vulkan libenet zlib libzstd) \
 		$(filter %.c,$^) $(LDFLAGS) -Wl,--as-needed,--exclude-libs,ALL $(LUA_MODULES) $(VIEWER_LIBS) \
-		-l:libstdc++.a -static-libgcc $(LDLIBS) -o $@
+		$(LDLIBS) -o $@
 
 build/test-catalogue build/unit/catalogue.o build/coverage/test-catalogue build/coverage/catalogue.o: private CPPFLAGS += $(shell pkg-config --cflags yyjson glib-2.0)
 build/test-catalogue build/coverage/test-catalogue: LDLIBS += $(shell pkg-config --libs yyjson glib-2.0)

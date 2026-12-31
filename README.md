@@ -1142,9 +1142,11 @@ application libraries and their dependencies. Build SDL3 with dynamic desktop
 backends. Set `LUA_UTF8_LIB` and `LUA_LPEG_LIB` to the Lua module archives if
 they are installed outside LuaJIT's module directory.
 
-GitHub Actions runs `make test-fast` on pull requests and pushes to `master`.
-This target runs the short unit tests, the game catalogue checks and a ten-tick
-headless launch of each demo.
+GitHub Actions runs `nix build --no-link --print-build-logs .#ci` on pull
+requests and pushes to `master`. This build uses shared libraries from the Nix
+binary cache and the pinned Box2D build. It runs `make test-fast`, which covers
+the short unit tests, game catalogue checks and a ten-tick headless launch of
+each demo.
 
 Run `make fmt` to format sources and `make check` before committing. The full
 check builds the viewer, checks formatting and spelling, runs linters and Git
