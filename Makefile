@@ -21,6 +21,8 @@ APP := src/discovery.c src/launcher.c src/catalogue.c src/view_image.c $(GAME_SO
 LAUNCHER_ASSETS := $(addprefix build/embedded/launcher/,$(addsuffix .inc,dusk.png pixelfall.png stone.png Jersey10-Regular.ttf OFL.txt))
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
+# The region, solver, simulation and travel suites run extended scenarios.
+FAST_TESTS := $(filter-out $(addprefix build/test-,regions rigid sim travel),$(TESTS))
 SOURCES := $(wildcard src/*.c tests/*.c tests/ui/*.c tests/net/*.c tests/net/*.h experiments/*.c) $(HEADERS)
 NIX_SOURCES := flake.nix
 MARKDOWN := README.md LUA.md
@@ -29,7 +31,7 @@ MARKDOWN := README.md LUA.md
 .PHONY: bench-scenes bench-floodworks bench-sawmill-fire bench-survey-expedition
 .PHONY: bench-quarry-blasts bench-freight-yard bench-castle-siege bench-foundry
 .PHONY: bench-salvage-docks bench-timber-slide bench-storm-response
-.PHONY: fuzz-codec list lookup test-catalogue test-demos check fmt fmt-check lint typos hooks commit clean coverage
+.PHONY: fuzz-codec list lookup test-fast test-catalogue test-demos check fmt fmt-check lint typos hooks commit clean coverage
 
 help: ## List available commands
 	@grep -hE '^[[:alnum:]_-]+:[^#]*## ' $(MAKEFILE_LIST) | \
@@ -59,14 +61,16 @@ LUA_UTF8_LIB ?= $(LUA_MODULE_DIR)/lua-utf8.a
 LUA_LPEG_LIB ?= $(LUA_MODULE_DIR)/lpeg.a
 LUA_MODULES = $(LUA_UTF8_LIB) $(LUA_LPEG_LIB)
 GAME_PACKAGES := luajit libpng yyjson pangocairo pangoft2 fontconfig
-$(LUA_TARGETS) $(GAME_OBJECTS): CPPFLAGS += $(shell pkg-config --cflags $(GAME_PACKAGES))
+CORE_UNIT_OBJECTS := $(patsubst src/%.c,build/unit/%.o,$(CORE))
+GAME_UNIT_OBJECTS := $(patsubst src/%.c,build/unit/%.o,$(GAME_SOURCES))
+$(LUA_TARGETS) $(GAME_OBJECTS) $(GAME_UNIT_OBJECTS): private CPPFLAGS += $(shell pkg-config --cflags $(GAME_PACKAGES))
 $(filter-out build/pixelfall,$(LUA_TARGETS)): LDLIBS += $(LUA_MODULES) $(shell pkg-config --libs $(GAME_PACKAGES))
 
 build/embedded/%.inc: src/% Makefile | build/
 	mkdir -p $(@D)
 	od -An -v -tu1 $< | awk '{ for (i=1; i<=NF; i++) printf "%s,", $$i; print "" }' > $@
 
-$(LUA_TARGETS) build/coverage/game_menu.o: build/embedded/menu.lua.inc
+$(LUA_TARGETS) build/coverage/game_menu.o build/unit/game_menu.o: build/embedded/menu.lua.inc
 
 VIEWER_PACKAGES := sdl3 box2d libenet libzstd $(GAME_PACKAGES) zlib
 # Select archives explicitly. Keep the system libraries that support runtime loading shared.
@@ -80,17 +84,18 @@ build/pixelfall: $(APP) $(CORE) $(HEADERS) $(LAUNCHER_ASSETS) $$(LUA_MODULES) Ma
 		$(filter %.c,$^) $(LDFLAGS) -Wl,--as-needed,--exclude-libs,ALL $(LUA_MODULES) $(VIEWER_LIBS) \
 		-l:libstdc++.a -static-libgcc $(LDLIBS) -o $@
 
-build/test-catalogue build/coverage/test-catalogue: CPPFLAGS += $(shell pkg-config --cflags yyjson glib-2.0)
+build/test-catalogue build/unit/catalogue.o build/coverage/test-catalogue build/coverage/catalogue.o: private CPPFLAGS += $(shell pkg-config --cflags yyjson glib-2.0)
 build/test-catalogue build/coverage/test-catalogue: LDLIBS += $(shell pkg-config --libs yyjson glib-2.0)
-build/test-catalogue: src/catalogue.c
+build/test-catalogue: build/unit/catalogue.o
 build/coverage/test-catalogue: build/coverage/catalogue.o
-build/test-discovery: src/discovery.c
+build/test-discovery: build/unit/discovery.o
 build/coverage/test-discovery: build/coverage/discovery.o
-build/test-timers: src/timers.c
+build/test-timers: build/unit/timers.o
 build/coverage/test-timers: build/coverage/timers.o
-build/test-motion: src/motion.c
-build/test-minimap: src/minimap.c
-$(LUA_TESTS) build/recovery build/replication-bench build/assets $(LUA_BENCHMARKS): $(GAME_SOURCES)
+build/test-motion: build/unit/motion.o
+build/test-minimap: build/unit/minimap.o
+build/recovery build/replication-bench build/assets $(LUA_BENCHMARKS): $(GAME_SOURCES)
+$(LUA_TESTS): $(GAME_UNIT_OBJECTS)
 $(LUA_COVER): $(GAME_OBJECTS)
 
 build/test-link build/coverage/test-link: tests/net/link.c tests/net/link.h
@@ -107,8 +112,14 @@ build/replication-bench build/assets build/recovery: src/net_enet.c $(CORE) $(HE
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags libenet zlib libzstd) \
 		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs libenet zlib libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
 
-build/test-%: tests/%.c $(CORE) $(HEADERS) Makefile | build/
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) $(RIGID_LIBS) $(LDLIBS) -o $@
+build/unit/:
+	mkdir -p $@
+
+build/unit/%.o: src/%.c $(HEADERS) Makefile | build/unit/
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) -c $< -o $@
+
+$(TESTS): build/test-%: tests/%.c $(CORE_UNIT_OBJECTS) $(HEADERS) Makefile | build/
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c %.o,$^) $(LDFLAGS) $(RIGID_LIBS) $(LDLIBS) -o $@
 
 $(LUA_BENCHMARKS): build/%: experiments/%.c $(CORE) $(HEADERS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $(filter %.c,$^) $(LDFLAGS) -lzstd $(RIGID_LIBS) $(LDLIBS) -o $@
@@ -210,6 +221,9 @@ build/fuzz-codec: tests/codec.c src/game_data.c src/binary.c src/messages.c src/
 
 test-unit: $(TESTS) ## Run C unit tests without a display
 	@set -e; for test in $(TESTS); do ./$$test; done
+
+test-fast: $(FAST_TESTS) test-catalogue test-demos ## Run quick headless functional tests
+	@set -e; unset PIXELFALL_LONG_TEST; for test in $(FAST_TESTS); do echo "Running $$test"; ./$$test; done
 
 test-catalogue: build/pixelfall ## Check game discovery and launching by name and path
 	bash tests/catalogue.sh ./$<
