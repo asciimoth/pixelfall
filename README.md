@@ -682,9 +682,10 @@ outline so you can pull pieces free. Existing props stay intact.
   soil texture. **CUT CLEAR** removes soil and non-solids while detaching the
   other solids.
 
-The viewer needs a Wayland or X11 session and a Vulkan driver. Use
-`vulkaninfo --summary` to inspect devices. For software rendering in the shell,
-run `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
+The viewer needs a Wayland or X11 session, a Vulkan loader and a Vulkan driver.
+It loads Vulkan when opening a window. Use `vulkaninfo --summary` to inspect
+devices. For software rendering in the shell, run
+`VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
 
 ## Try the material samples
 
@@ -1121,8 +1122,10 @@ adds `demos` to [the game catalogues](#game-catalogues). After `make build`, run
 `pixelfall list` or `pixelfall run default` from anywhere in the shell. Each
 rebuild is available immediately. The executable embeds the launcher artwork,
 the Jersey 10 font and the built-in Lua menu. Run `pixelfall --licenses` to
-print the [font license](src/launcher/OFL.txt). You can copy the executable on
-its own to a location with the required runtime libraries. Install games
+print the [font license](src/launcher/OFL.txt). The executable statically links
+SDL3, the text and image libraries, LuaJIT and its built-in modules, ENet,
+Zstandard and Box2D. It uses the system C runtime and loads desktop and graphics
+libraries on demand. A Nix build uses its Nix store runtime paths. Install games
 separately using [game catalogues](#game-catalogues).
 
 Outside the shell, `nix build` produces `result/bin/pixelfall` and
@@ -1133,6 +1136,11 @@ Fontconfig, Vulkan headers, the loader and validation layers, ENet, zlib,
 Zstandard and the pinned scalar Box2D 3.2.0 build with the
 [per-point friction patch](box2d-friction.patch). Entering the shell installs
 Git hooks. Use `make commit` for the Commitizen prompt.
+
+For a build outside Nix, provide static archives and pkg-config metadata for the
+application libraries and their dependencies. Build SDL3 with dynamic desktop
+backends. Set `LUA_UTF8_LIB` and `LUA_LPEG_LIB` to the Lua module archives if
+they are installed outside LuaJIT's module directory.
 
 Run `make fmt` to format sources and `make check` before committing. The full
 check builds the viewer, checks formatting and spelling, runs linters and Git

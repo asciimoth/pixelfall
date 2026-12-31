@@ -55,10 +55,12 @@ LUA_COVER := $(addprefix build/coverage/test-,$(GAME_TESTS))
 LUA_BENCHMARKS := build/textures build/room build/stream build/topics build/map build/codec build/scenes
 LUA_TARGETS := build/pixelfall build/recovery build/replication-bench build/assets $(LUA_BENCHMARKS) $(LUA_TESTS) $(LUA_COVER)
 LUA_MODULE_DIR ?= $(shell pkg-config --variable=libdir luajit)/lua/5.1
-LUA_UTF8_LIB ?= $(LUA_MODULE_DIR)/lua-utf8.so
-LUA_LPEG_LIB ?= $(LUA_MODULE_DIR)/lpeg.so
-$(LUA_TARGETS) $(GAME_OBJECTS): CPPFLAGS += $(shell pkg-config --cflags luajit libpng yyjson pangocairo pangoft2 fontconfig)
-$(LUA_TARGETS): LDLIBS += $(LUA_UTF8_LIB) $(LUA_LPEG_LIB) $(shell pkg-config --libs luajit libpng yyjson pangocairo pangoft2 fontconfig)
+LUA_UTF8_LIB ?= $(LUA_MODULE_DIR)/lua-utf8.a
+LUA_LPEG_LIB ?= $(LUA_MODULE_DIR)/lpeg.a
+LUA_MODULES = $(LUA_UTF8_LIB) $(LUA_LPEG_LIB)
+GAME_PACKAGES := luajit libpng yyjson pangocairo pangoft2 fontconfig
+$(LUA_TARGETS) $(GAME_OBJECTS): CPPFLAGS += $(shell pkg-config --cflags $(GAME_PACKAGES))
+$(filter-out build/pixelfall,$(LUA_TARGETS)): LDLIBS += $(LUA_MODULES) $(shell pkg-config --libs $(GAME_PACKAGES))
 
 build/embedded/%.inc: src/% Makefile | build/
 	mkdir -p $(@D)
@@ -66,9 +68,17 @@ build/embedded/%.inc: src/% Makefile | build/
 
 $(LUA_TARGETS) build/coverage/game_menu.o: build/embedded/menu.lua.inc
 
-build/pixelfall: $(APP) $(CORE) $(HEADERS) $(LAUNCHER_ASSETS) Makefile | build/
+VIEWER_PACKAGES := sdl3 box2d libenet libzstd $(GAME_PACKAGES) zlib
+# Select archives explicitly. Keep the system libraries that support runtime loading shared.
+VIEWER_SHARED_LIBS := -lc -lm -ldl -lpthread -lrt
+VIEWER_LIBS = $(foreach flag,$(shell pkg-config --static --libs $(VIEWER_PACKAGES)),\
+	$(if $(filter $(VIEWER_SHARED_LIBS),$(flag)),$(flag),$(patsubst -l%,-l:lib%.a,$(flag))))
+
+.SECONDEXPANSION:
+build/pixelfall: $(APP) $(CORE) $(HEADERS) $(LAUNCHER_ASSETS) $$(LUA_MODULES) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags sdl3 vulkan libenet zlib libzstd) \
-		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 vulkan libenet zlib libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
+		$(filter %.c,$^) $(LDFLAGS) -Wl,--as-needed,--exclude-libs,ALL $(LUA_MODULES) $(VIEWER_LIBS) \
+		-l:libstdc++.a -static-libgcc $(LDLIBS) -o $@
 
 build/test-catalogue build/coverage/test-catalogue: CPPFLAGS += $(shell pkg-config --cflags yyjson glib-2.0)
 build/test-catalogue build/coverage/test-catalogue: LDLIBS += $(shell pkg-config --libs yyjson glib-2.0)

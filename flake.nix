@@ -25,6 +25,122 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          withAutotoolsArchive = package: package.overrideAttrs { dontDisableStatic = true; };
+          withMesonArchive =
+            package:
+            package.overrideAttrs (old: {
+              mesonFlags = (old.mesonFlags or [ ]) ++ [ "-Ddefault_library=both" ];
+            });
+          luaArchive =
+            name: module: sources:
+            pkgs.stdenv.mkDerivation {
+              pname = name;
+              inherit (module) src version;
+              nativeBuildInputs = [ pkgs.pkg-config ];
+              buildInputs = [ pkgs.luajit ];
+              dontConfigure = true;
+              buildPhase = ''
+                runHook preBuild
+                $CC $(pkg-config --cflags luajit) -O2 -c ${toString sources}
+                $AR rcs ${name}.a ./*.o
+                runHook postBuild
+              '';
+              installPhase = ''
+                runHook preInstall
+                install -Dm644 ${name}.a "$out/lib/${name}.a"
+                runHook postInstall
+              '';
+            };
+          luautf8 = luaArchive "lua-utf8" pkgs.luajitPackages.luautf8 [ "lutf8lib.c" ];
+          lpeg = luaArchive "lpeg" pkgs.luajitPackages.lpeg [
+            "lpcap.c"
+            "lpcode.c"
+            "lpcset.c"
+            "lpprint.c"
+            "lptree.c"
+            "lpvm.c"
+          ];
+          libpng = withAutotoolsArchive pkgs.libpng;
+          bzip2 = pkgs.bzip2.override { enableStatic = true; };
+          brotli = (pkgs.brotli.override { staticOnly = true; }).overrideAttrs (old: {
+            cmakeFlags = old.cmakeFlags ++ [ "-DCMAKE_POSITION_INDEPENDENT_CODE=ON" ];
+          });
+          freetype = withAutotoolsArchive (pkgs.freetype.override { inherit bzip2 libpng; });
+          fontconfig = (pkgs.fontconfig.override { inherit freetype expat; }).overrideAttrs (old: {
+            dontDisableStatic = true;
+            configureFlags = old.configureFlags ++ [ "--enable-static" ];
+          });
+          expat = withAutotoolsArchive pkgs.expat;
+          pixman = withMesonArchive pkgs.pixman;
+          pcre2 = withAutotoolsArchive pkgs.pcre2;
+          libffi = withAutotoolsArchive (pkgs.libffi.override { doCheck = false; });
+          glib = withMesonArchive (
+            (pkgs.glib.override {
+              inherit libffi pcre2;
+              withIntrospection = false;
+            }).overrideAttrs
+              (old: {
+                mesonFlags = builtins.filter (flag: !(pkgs.lib.hasPrefix "-Dsysprof=" flag)) old.mesonFlags ++ [
+                  "-Dsysprof=disabled"
+                  "-Dlibmount=disabled"
+                  "-Dselinux=disabled"
+                ];
+              })
+          );
+          cairo = withMesonArchive (
+            pkgs.cairo.override {
+              inherit
+                fontconfig
+                freetype
+                glib
+                libpng
+                pixman
+                ;
+              x11Support = false;
+              xcbSupport = false;
+            }
+          );
+          graphite2 = (pkgs.graphite2.override { static = true; }).overrideAttrs (old: {
+            cmakeFlags = old.cmakeFlags ++ [ "-DCMAKE_POSITION_INDEPENDENT_CODE=ON" ];
+          });
+          harfbuzz = withMesonArchive (
+            pkgs.harfbuzz.override {
+              inherit freetype glib graphite2;
+              withIntrospection = false;
+            }
+          );
+          libdatrie = withAutotoolsArchive pkgs.libdatrie;
+          libthai = withAutotoolsArchive (pkgs.libthai.override { inherit libdatrie; });
+          fribidi = withMesonArchive pkgs.fribidi;
+          pango = withMesonArchive (
+            pkgs.pango.override {
+              inherit
+                cairo
+                glib
+                harfbuzz
+                fribidi
+                libthai
+                ;
+              x11Support = false;
+              withIntrospection = false;
+            }
+          );
+          sdl3 = pkgs.sdl3.overrideAttrs (old: {
+            postPatch = old.postPatch + ''
+              # Keep SDL's dlopen backends discoverable outside the build shell.
+              substituteInPlace cmake/sdlchecks.cmake \
+                --replace-fail 'set(''${_LNAME}_LIB_SONAME ''${_LIB_REGEXD})' \
+                               'set(''${_LNAME}_LIB_SONAME ''${_LIB_LIBDIR}/''${_LIB_REGEXD})'
+              substituteInPlace src/core/linux/SDL_dbus.c \
+                --replace-fail '"libdbus-1.so.3"' '"${pkgs.lib.getLib pkgs.dbus}/lib/libdbus-1.so.3"'
+            '';
+            cmakeFlags =
+              builtins.filter (flag: !(pkgs.lib.hasPrefix "-DSDL_DEPS_SHARED:" flag)) old.cmakeFlags
+              ++ [
+                "-DSDL_STATIC=ON"
+                "-DSDL_DEPS_SHARED=ON"
+              ];
+          });
         in
         {
           box2d = pkgs.stdenv.mkDerivation {
@@ -59,22 +175,28 @@
               ];
             };
             nativeBuildInputs = [ pkgs.pkg-config ];
-            LUA_UTF8_LIB = "${pkgs.luajitPackages.luautf8}/lib/lua/${pkgs.luajit.luaversion}/lua-utf8.so";
-            LUA_LPEG_LIB = "${pkgs.luajitPackages.lpeg}/lib/lua/${pkgs.luajit.luaversion}/lpeg.so";
-            buildInputs = with pkgs; [
+            LUA_UTF8_LIB = "${luautf8}/lib/lua-utf8.a";
+            LUA_LPEG_LIB = "${lpeg}/lib/lpeg.a";
+            buildInputs = [
               self.packages.${system}.box2d
               sdl3
               pango
               fontconfig
               cairo
-              enet
-              luajit
-              yyjson
+              (withAutotoolsArchive pkgs.enet)
+              pkgs.luajit
+              pkgs.yyjson
               libpng
-              vulkan-headers
-              vulkan-loader
-              zlib
-              zstd
+              pkgs.vulkan-headers
+              pkgs.vulkan-loader
+              pkgs.zlib
+              pkgs.zlib.static
+              (pkgs.zstd.override { enableStatic = true; })
+              brotli.lib
+              pcre2
+              fribidi
+              libthai
+              libdatrie
             ];
 
             FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };

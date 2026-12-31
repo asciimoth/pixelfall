@@ -16,6 +16,7 @@
 #include "texture.h"
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
 #include <inttypes.h>
 #include <lauxlib.h>
@@ -425,15 +426,25 @@ static View *open_window(const Game *game) {
     v->renderer = SDL_CreateRenderer(v->window, "vulkan");
     if (!v->renderer)
         goto fail;
-    VkPhysicalDevice device =
-        SDL_GetPointerProperty(SDL_GetRendererProperties(v->renderer),
-                               SDL_PROP_RENDERER_VULKAN_PHYSICAL_DEVICE_POINTER, NULL);
-    if (!device) {
-        SDL_SetError("Missing Vulkan physical device");
+    SDL_PropertiesID properties_id = SDL_GetRendererProperties(v->renderer);
+    VkInstance instance =
+        SDL_GetPointerProperty(properties_id, SDL_PROP_RENDERER_VULKAN_INSTANCE_POINTER, NULL);
+    VkPhysicalDevice device = SDL_GetPointerProperty(
+        properties_id, SDL_PROP_RENDERER_VULKAN_PHYSICAL_DEVICE_POINTER, NULL);
+    PFN_vkGetInstanceProcAddr get_proc =
+        (PFN_vkGetInstanceProcAddr)SDL_Vulkan_GetVkGetInstanceProcAddr();
+    if (!instance || !device || !get_proc) {
+        SDL_SetError("Missing Vulkan instance, physical device or loader");
+        goto fail;
+    }
+    PFN_vkGetPhysicalDeviceProperties get_properties =
+        (PFN_vkGetPhysicalDeviceProperties)get_proc(instance, "vkGetPhysicalDeviceProperties");
+    if (!get_properties) {
+        SDL_SetError("Missing vkGetPhysicalDeviceProperties");
         goto fail;
     }
     VkPhysicalDeviceProperties properties;
-    vkGetPhysicalDeviceProperties(device, &properties);
+    get_properties(device, &properties);
     log_write(LOG_INFO, "Vulkan device: %s", properties.deviceName);
     return v;
 fail:
