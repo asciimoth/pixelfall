@@ -24,7 +24,7 @@ typedef struct {
 // Returns NULL on failure.
 View *view_open_launcher(SDL_Renderer **renderer);
 // Attach an interactive game to the launcher window, or open a window if *view
-// is NULL. On success or failure, close any non-NULL *view before freeing game.
+// is NULL. On success or failure, detach or close any non-NULL *view before freeing game.
 bool view_start(View **view, Game *game);
 // Release the current game's presentation resources, retaining the native window.
 void view_detach(View *view);

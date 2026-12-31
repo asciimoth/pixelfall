@@ -50,7 +50,9 @@ description or use **Page Up** and **Page Down** to read it.
 Click a game or press **Enter** on the selection to start it in the same window,
 keeping its size and position. Games open independently even when a host is
 running. In games with a lobby, choose **Join** or **Join LAN** to connect.
-Press **Escape** to quit the launcher.
+Exiting a game returns to the launcher with that game selected. Press **Escape**
+from the launcher to close Pixelfall. If you start a game with `pixelfall run`,
+exiting the game closes Pixelfall.
 
 `make run` launches `build/pixelfall run default --debug`. It always passes
 `--debug`, which sets [`game.debug`](LUA.md#settings) for that process. Use
@@ -71,8 +73,8 @@ Compatible guests who join during play enter the running world automatically.
 
 In a shared world press **F2** to see the players. The host can kick guests from
 the roster. **Escape** closes the roster, returns from play to the lobby or
-quits from the lobby. When the host ends a world, everyone returns to the same
-lobby for the next launch.
+exits the game from the lobby. When the host ends a world, everyone returns to
+the same lobby for the next launch.
 
 The lobby starts with a random seed unless you supply one, for example
 `make run ARGS="--seed 42"`. The `--seed` option accepts decimal integers from 0

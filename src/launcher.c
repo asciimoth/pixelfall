@@ -461,7 +461,7 @@ static bool browse(Launcher *menu, const CatalogueGame **selected) {
             return false;
         do {
             if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
-                (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE))
+                (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_ESCAPE))
                 return true;
             if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
                 menu->scroll = 0;
@@ -501,6 +501,8 @@ static bool browse(Launcher *menu, const CatalogueGame **selected) {
                     break;
                 case SDLK_RETURN:
                 case SDLK_KP_ENTER:
+                    if (e.key.repeat)
+                        break;
                     *selected = &menu->catalogue->games[menu->selected];
                     return true;
                 }
@@ -565,9 +567,15 @@ static bool load_art(Launcher *menu) {
 
 bool launcher_select(SDL_Renderer *renderer, const Catalogue *catalogue,
                      const CatalogueGame **selected) {
-    Launcher menu = {.renderer = renderer, .catalogue = catalogue};
+    Launcher menu = {.renderer = renderer,
+                     .catalogue = catalogue,
+                     .selected = *selected ? (size_t)(*selected - catalogue->games) : 0};
     *selected = NULL;
-    bool ok = load_art(&menu) && browse(&menu, selected);
+    SDL_Window *window = SDL_GetRenderWindow(renderer);
+    bool ok = SDL_SetWindowMinimumSize(window, 480, 320) &&
+              SDL_SetRenderLogicalPresentation(renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED) &&
+              SDL_SetRenderClipRect(renderer, NULL) && SDL_SetWindowTitle(window, "Pixelfall") &&
+              load_art(&menu) && browse(&menu, selected);
     if (!ok)
         log_write(LOG_ERROR, "Launcher: %s", SDL_GetError());
     SDL_DestroyTexture(menu.frame);

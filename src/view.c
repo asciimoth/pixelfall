@@ -420,7 +420,7 @@ static View *open_window(const Game *game) {
     }
     v->window = SDL_CreateWindow(game ? game->title : "Pixelfall", width, height,
                                  SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
-    if (!v->window || (!game && !SDL_SetWindowMinimumSize(v->window, 480, 320)))
+    if (!v->window)
         goto fail;
     v->renderer = SDL_CreateRenderer(v->window, "vulkan");
     if (!v->renderer)

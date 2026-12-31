@@ -1034,17 +1034,16 @@ static bool menu_session(Options o, const char *directory, View **view, Net *net
     }
 }
 
-// Take ownership of the launcher view, if present, including on startup failure.
+// Borrow the launcher view, if present, and detach the game before returning.
 static int run(Options options, const char *directory, View *view) {
     log_write(LOG_DEBUG,
               "Session settings: headless=%d tick_limit=%" PRIu64 " port=%u local_share=%d",
               options.headless, options.ticks, options.port, options.local_share);
-    struct sigaction action = {.sa_handler = interrupt, .sa_flags = SA_RESTART};
+    bool from_launcher = view != NULL;
+    struct sigaction action = {.sa_handler = interrupt, .sa_flags = SA_RESTART}, previous;
     sigemptyset(&action.sa_mask);
-    if (sigaction(SIGINT, &action, NULL) < 0) {
+    if (sigaction(SIGINT, &action, &previous) < 0) {
         log_write(LOG_ERROR, "Cannot handle Ctrl+C: %s", strerror(errno));
-        if (view)
-            view_close(view);
         return EXIT_FAILURE;
     }
     CatalogueLaunch config = catalogue_launch(directory);
@@ -1073,10 +1072,14 @@ static int run(Options options, const char *directory, View *view) {
         ok = play(options, directory, &view, &net, NULL) == PLAY_EXIT;
     }
 done:
-    if (view)
+    if (!from_launcher && view)
         view_close(view);
     if (net.host)
         net_close(&net);
+    if (sigaction(SIGINT, &previous, NULL) < 0) {
+        log_write(LOG_ERROR, "Cannot restore Ctrl+C handler: %s", strerror(errno));
+        ok = false;
+    }
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
@@ -1085,14 +1088,20 @@ static int launch(Options options, const Catalogue *catalogue) {
     View *view = view_open_launcher(&renderer);
     if (!view)
         return EXIT_FAILURE;
-    const CatalogueGame *game;
-    bool ok = launcher_select(renderer, catalogue, &game);
-    if (ok && game) {
+    const CatalogueGame *game = NULL;
+    int result = EXIT_SUCCESS;
+    while (result == EXIT_SUCCESS && !interrupted) {
+        if (!launcher_select(renderer, catalogue, &game)) {
+            result = EXIT_FAILURE;
+            break;
+        }
+        if (!game)
+            break;
         log_write(LOG_INFO, "Launching game: %s", game->name);
-        return run(options, game->path, view);
+        result = run(options, game->path, view);
     }
     view_close(view);
-    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+    return result;
 }
 
 static unsigned listing_columns(void) {
