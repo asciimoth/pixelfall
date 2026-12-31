@@ -27,6 +27,25 @@ make run ARGS="--solo --headless --ticks 120"
 
 Run `pixelfall --help` for command-line options and `make help` for all targets.
 
+## Package for Linux and Windows
+
+With Docker running, use `make package` inside `nix develop` on Linux. The first
+build downloads the Debian build environment and Windows dependencies. It writes
+two archives under `build/`.
+
+- `pixelfall-linux-<arch>.tar.gz` targets the build machine's architecture and
+  glibc 2.36 or newer.
+- `pixelfall-windows-x86_64.zip` targets 64-bit Windows.
+
+Extract the whole archive and keep the libraries and `demos/` beside `pixelfall`
+or `pixelfall.exe`. Neither package requires Nix. Windowed play needs a Vulkan
+driver and, on Linux, an X11 or Wayland desktop.
+
+The package script runs every bundled demo headlessly in a clean Debian 12
+container. A second container tests the launcher and default game with Xvfb and
+Lavapipe. To repeat both tests on an existing archive, run
+`bash tests/package.sh build/pixelfall-linux-$(uname -m).tar.gz`.
+
 ## Build for Windows
 
 From the repository root in the [MSYS2](https://www.msys2.org/) **CLANG64**

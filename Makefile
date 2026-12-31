@@ -36,13 +36,16 @@ MARKDOWN := README.md LUA.md
 .PHONY: bench-scenes bench-floodworks bench-sawmill-fire bench-survey-expedition
 .PHONY: bench-quarry-blasts bench-freight-yard bench-castle-siege bench-foundry
 .PHONY: bench-salvage-docks bench-timber-slide bench-storm-response
-.PHONY: fuzz-codec list lookup test-fast test-catalogue test-demos check fmt fmt-check lint typos hooks commit clean coverage
+.PHONY: fuzz-codec list lookup test-fast test-catalogue test-demos check fmt fmt-check lint typos hooks commit clean coverage package
 
 help: ## List available commands
 	@grep -hE '^[[:alnum:]_-]+:[^#]*## ' $(MAKEFILE_LIST) | \
 		awk -F ':[^#]*## ' '{ printf "  make %-13s %s\n", $$1, $$2 }'
 
 build: $(VIEWER) ## Build the C17 viewer
+
+package: ## Build portable Linux and Windows archives and test Linux in Docker
+	bash scripts/package.sh
 
 list: $(VIEWER) ## List available games
 	@./$< list
@@ -309,7 +312,7 @@ fmt-check: ## Verify formatting without rewriting files
 
 lint: ## Analyze C, shell, Nix, the README and the Lua API reference
 	cppcheck --std=c17 --enable=warning,performance,portability --error-exitcode=1 -Isrc src tests experiments
-	shellcheck tests/*.sh windows/*.sh
+	shellcheck scripts/*.sh tests/*.sh windows/*.sh
 	deadnix --fail $(NIX_SOURCES)
 	statix check .
 	markdownlint $(MARKDOWN)

@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pango/pangocairo.h>
+#include <pango/pangofc-fontmap.h>
 #include <png.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -603,18 +604,21 @@ static bool load_font(Launcher *menu) {
         g_free(path);
         return SDL_SetError("FreeType font map unavailable");
     }
-    GError *error = NULL;
-    bool ok = pango_font_map_add_font_file(map, path, &error);
+    // Register the embedded face on this map, including on Pango before 1.56.
+    FcConfig *config = FcInitLoadConfigAndFonts();
+    bool ok = config && FcConfigAppFontAddFile(config, (const FcChar8 *)path);
     g_free(path);
     if (!ok) {
-        SDL_SetError("Loading launcher font Jersey10-Regular.ttf: %s", error->message);
-        g_error_free(error);
+        SDL_SetError("Cannot load launcher font Jersey10-Regular.ttf");
     } else {
+        pango_fc_font_map_set_config(PANGO_FC_FONT_MAP(map), config);
         PangoContext *context = pango_font_map_create_context(map);
         menu->text = pango_layout_new(context);
         pango_layout_set_wrap(menu->text, PANGO_WRAP_WORD_CHAR);
         g_object_unref(context);
     }
+    if (config)
+        FcConfigDestroy(config);
     g_object_unref(map);
     return ok;
 }

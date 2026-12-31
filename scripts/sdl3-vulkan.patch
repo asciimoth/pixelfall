@@ -1,0 +1,64 @@
+--- a/src/render/vulkan/SDL_render_vulkan.c
++++ b/src/render/vulkan/SDL_render_vulkan.c
+@@ -326,4 +326,6 @@
+     VkDescriptorSetLayout descriptorSetLayout;
+     VkPipelineLayout pipelineLayout;
++    VkDescriptorSetLayout solidDescriptorSetLayout;
++    VkPipelineLayout solidPipelineLayout;
+
+     // Vertex buffer data
+@@ -653,4 +655,12 @@
+         }
+     }
++    if (rendererData->solidDescriptorSetLayout != VK_NULL_HANDLE) {
++        vkDestroyDescriptorSetLayout(rendererData->device, rendererData->solidDescriptorSetLayout, NULL);
++        rendererData->solidDescriptorSetLayout = VK_NULL_HANDLE;
++    }
++    if (rendererData->solidPipelineLayout != VK_NULL_HANDLE) {
++        vkDestroyPipelineLayout(rendererData->device, rendererData->solidPipelineLayout, NULL);
++        rendererData->solidPipelineLayout = VK_NULL_HANDLE;
++    }
+     if (rendererData->descriptorSetLayout != VK_NULL_HANDLE) {
+         vkDestroyDescriptorSetLayout(rendererData->device, rendererData->descriptorSetLayout, NULL);
+@@ -895,5 +905,9 @@
+     imageViewUsageCreateInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO;
+     imageViewUsageCreateInfo.usage = imageUsage;
+-    imageViewCreateInfo.pNext = &imageViewUsageCreateInfo;
++    // SDL-created images already have this usage. Avoid requiring maintenance2
++    // for their ordinary Vulkan 1.0 views.
++    if (!imageOut->allocatedImage || samplerYcbcrConversion != VK_NULL_HANDLE) {
++        imageViewCreateInfo.pNext = &imageViewUsageCreateInfo;
++    }
+
+     // If it's a YCbCr image, we need to pass the conversion info to the VkImageView (and the VkSampler)
+@@ -1982,4 +1996,11 @@
+     }
+
++    result = VULKAN_CreateDescriptorSetAndPipelineLayout(rendererData, VK_NULL_HANDLE,
++        &rendererData->solidDescriptorSetLayout, &rendererData->solidPipelineLayout);
++    if (result != VK_SUCCESS) {
++        VULKAN_DestroyAll(renderer);
++        return result;
++    }
++
+     // Create default vertex buffers
+     for (uint32_t i = 0; i < SDL_VULKAN_NUM_VERTEX_BUFFERS; ++i) {
+@@ -3622,5 +3643,7 @@
+     layoutBindings[2].pImmutableSamplers = (samplerYcbcr != VK_NULL_HANDLE) ? &samplerYcbcr : NULL;
+
+-    descriptorSetLayoutCreateInfo.bindingCount = 3;
++    // Mesa 22 Lavapipe dereferences unused sampler bindings on untextured draws.
++    const bool solid = descriptorSetLayoutOut == &rendererData->solidDescriptorSetLayout;
++    descriptorSetLayoutCreateInfo.bindingCount = solid ? 1 : 3;
+     descriptorSetLayoutCreateInfo.pBindings = layoutBindings;
+     result = vkCreateDescriptorSetLayout(rendererData->device, &descriptorSetLayoutCreateInfo, NULL, descriptorSetLayoutOut);
+@@ -3770,4 +3793,9 @@
+     }
+
++    if (!numImages) {
++        pipelineLayout = rendererData->solidPipelineLayout;
++        descriptorSetLayout = rendererData->solidDescriptorSetLayout;
++    }
++
+     // See if we need to change the pipeline state
+     if (!rendererData->currentPipelineState ||

@@ -161,6 +161,14 @@
               "-DBOX2D_DOUBLE_PRECISION=OFF"
             ];
           };
+          # Supply unmodified sources to the Debian build, without Nix's runtime paths.
+          portable-sources = pkgs.linkFarm "pixelfall-portable-sources" {
+            box2d = self.packages.${system}.box2d.src;
+            sdl3 = pkgs.sdl3.src;
+            yyjson = pkgs.yyjson.src;
+            "luautf8.tar.gz" = pkgs.luajitPackages.luautf8.src;
+            "lpeg.tar.gz" = pkgs.luajitPackages.lpeg.src;
+          };
           windows = import ./windows/cross.nix {
             inherit pkgs;
             inherit (self.packages.${system}) box2d;
@@ -318,6 +326,7 @@
                 cppcheck
                 git
                 vulkan-tools
+                zip
                 (mdformat.withPlugins (plugins: [ plugins.mdformat-gfm ]))
               ]
               ++ hook.enabledPackages;
