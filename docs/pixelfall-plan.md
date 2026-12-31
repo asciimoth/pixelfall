@@ -2,20 +2,22 @@
 
 ## Qualify multiplayer on physical Wi-Fi
 
-Use the existing [host and join workflow](../README.md#share-the-room) with the
-same engine build and game scripts on each machine. Record the build, seed,
-hardware, OS, access point, band, signal and background traffic. Compare a
-wireless host with a wired host serving wireless peers.
+Use the same engine build and game scripts on each machine. Start the host
+with `--direct --host PORT` and connect peers with `--direct --join IPv4 PORT`.
+For replay, add `--record FILE` on the host. Record the build, seed, hardware,
+OS, access point, band, signal and background traffic. Compare a wireless host
+with a wired host serving wireless peers.
 
 1. **Two machines.** Play for ten minutes in the default world. Both players
    dig, fill and erase around a pool crossing tile boundaries. Then run the
-   [30-minute beam agreement test](../README.md#break-a-burning-beam). Compare
+   [beam trace](pixelfall-architecture.md#beam-trace) for 30 minutes with
+   `--beam-test` on both machines and `--ticks 108000` on the host. Compare
    the fracture, falling pieces and water release at matching view ticks. Replay
    both host recordings headlessly on each machine and verify every recorded
    tick.
 1. **Five machines.** Run one host and four peers for 30 minutes in a shared
    area, then in five busy, separated areas. Use the
-   [scripted regions traces](../README.md#split-and-reunite-five-players) as
+   [scripted regions traces](pixelfall-architecture.md#five-player-trace) as
    repeatable baselines. Exercise at least 100 split and reunion transitions,
    including overlapping activity, water crossing a seam and a return after a
    region freezes. Verify that matter, body ownership, edits and wakeups agree
@@ -23,7 +25,7 @@ wireless host with a wired host serving wireless peers.
    playable sessions for replay and compare streamed views with the host at the
    same tick.
 1. **Impairment and recovery.** Use the
-   [simulated Wi-Fi profiles](../README.md#simulate-wi-fi) as a baseline and
+   [simulated Wi-Fi profiles](../tests/network.sh) as a baseline and
    measure the actual access point under load. Include a late join during a
    burn, a prolonged viewer stall and a short outage during a cut. Check that
    each numbered action takes effect once and the stalled viewer reaches a

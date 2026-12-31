@@ -421,7 +421,7 @@ The default run sampled liquid equalization, flow and material reactions. The
 cave spent most of its sampled time rasterizing and stepping bodies. Depths
 also sampled terrain generation when the player jumped between landmarks.
 
-The [game scene benchmarks](../README.md#game-scene-benchmarks) preserve these
+The [game scene benchmarks](../experiments/scenes.c) preserve these
 interactions in fixed input traces. Floodworks runs equalization with two
 liquids, breakwaters and floating cargo. Sawmill Fire drives reactions and
 support searches while collapsing structures alter the same tiles. The survey
@@ -946,7 +946,7 @@ cannot silently overwrite saved edits.
 
 ## Recording and replay
 
-A [recording](../README.md#record-and-replay) needs the same engine build, Lua
+A recording needs the same engine build, Lua
 code and generator modules. Its header identifies the scene, load mode, seed,
 rules fingerprint and initial digest. Scripts still come from the game
 directory. A seed alone recreates pristine content under the same rules.
@@ -1477,7 +1477,7 @@ two-second pause on one client measured 1,901,755 host application bytes in 7.5
 seconds (2.03 Mbit/s). All four reached tick 450. The average includes joins, so
 it cannot establish whether steady traffic meets the proposed 2 Mbit/s target.
 
-The [simulated Wi-Fi test](../README.md#simulate-wi-fi) exercises loss,
+The [simulated Wi-Fi test](../tests/network.sh) exercises loss,
 reordering and an outage over loopback.
 [Physical Wi-Fi qualification](pixelfall-plan.md#qualify-multiplayer-on-physical-wi-fi)
 will measure radio contention and time to presentation.
@@ -1499,7 +1499,7 @@ none is burning and no hearth embers remain.
 
 ### Beam trace
 
-The [burning beam script](../README.md#break-a-burning-beam) adds a 104 × 10
+The `--beam-test` script adds a 104 × 10
 wooden mask above the right tank. With seed 57017 the
 [beam test](../tests/beam.c) checks conservation, streamed views, a full scan
 and file replay through tick 360.
@@ -1523,7 +1523,7 @@ more ticks, including contacts, impulses, masks and particles.
 
 ### Five-player trace
 
-[`--regions`](../README.md#split-and-reunite-five-players) runs a separate
+[`--regions`](../tests/regions.sh) runs a separate
 [station simulation](../src/regions.c). The host supplies five scripted slots
 and sends each viewer a fixed 10 × 6 tile crop. Each populated page owns a
 solver. Walkers transfer on the central approaches. Drains wake their

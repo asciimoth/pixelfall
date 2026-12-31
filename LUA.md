@@ -17,7 +17,7 @@ Each gameplay run loads the file once, including joining clients, headless games
 and replays. Return nothing or `nil`. Missing files, invalid settings and
 uncaught errors stop startup and are logged. Callbacks share that run's LuaJIT
 state, globals, modules and closures until shutdown. See the
-[runnable demos](README.md#demos).
+[runnable demos](demos/).
 
 Only run trusted games. Scripts have the LuaJIT standard libraries and
 [bundled modules](#bundled-lua-libraries). Budget CPU, memory and network use
@@ -337,10 +337,9 @@ Invalid writes and failed live updates preserve the previous setting.
   text events.
 - `window.debug_render` and `window.frame_metrics` are independent booleans
   (default false), also writable from the console. Metrics apply to new frames.
-  The [overlay](README.md#lua-console) shows host collisions on the latest
-  verified frame or client movement prediction, independently of `game.debug`.
-  Changes after snapshot selection apply next frame. It requires world
-  rendering.
+  The [overlay](#lua-console) shows host collisions on the latest verified frame
+  or client movement prediction, independently of `game.debug`. Changes after
+  snapshot selection apply next frame. It requires world rendering.
 
 ## Callback execution
 
@@ -2426,12 +2425,12 @@ graphemes. Convert each to [layout offsets](#text-layouts) with
 
 ## Lua console
 
-**F8** toggles the [local console](README.md#lua-console) and stays hidden from
-game input. Each submission runs as a separate chunk on the main thread in the
-game's VM. Globals persist. Expressions display all results using
-[log formatting](#logging). Errors appear in the console and preserve earlier
-changes. Type `world.` and press **Tab** to list fields, including unset
-settings and callbacks, without invoking getters.
+**F8** toggles the local console and stays hidden from game input. Each
+submission runs as a separate chunk on the main thread in the game's VM. Globals
+persist. Expressions display all results using [log formatting](#logging).
+Errors appear in the console and preserve earlier changes. Type `world.` and
+press **Tab** to list fields, including unset settings and callbacks, without
+invoking getters.
 
 Commands run before the next host tick's or confirmed client view's callbacks,
 with that role's gameplay and local window access. Frozen settings, drawing
