@@ -2,7 +2,11 @@
 #include "workers.h"
 
 #include <pthread.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <sched.h>
+#endif
 #include <stdlib.h>
 
 struct Workers {
@@ -38,8 +42,15 @@ static void *run(void *context) {
 
 Workers *workers_open(unsigned count) {
     if (!count) {
+#ifdef _WIN32
+        DWORD_PTR process, system;
+        int available = GetProcessAffinityMask(GetCurrentProcess(), &process, &system)
+                            ? __builtin_popcountll(process)
+                            : 1;
+#else
         cpu_set_t cpus;
         int available = sched_getaffinity(0, sizeof cpus, &cpus) ? 1 : CPU_COUNT(&cpus);
+#endif
         count = available < 5 ? available : 5;
     }
     if (count < 2 || count > WORKERS_MAX)

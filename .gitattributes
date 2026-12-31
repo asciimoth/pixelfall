@@ -1,0 +1,6 @@
+# Preserve Unix line endings in MSYS2 scripts, patches and embedded assets.
+*.sh text eol=lf
+*.patch text eol=lf
+*.lua text eol=lf
+*.sha256 text eol=lf
+src/launcher/OFL.txt text eol=lf

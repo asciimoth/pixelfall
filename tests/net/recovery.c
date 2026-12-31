@@ -10,6 +10,12 @@
 #include <lauxlib.h>
 #include <zstd.h>
 
+#ifdef _WIN32
+// Winsock headers define these legacy memory model keywords.
+#undef near
+#undef far
+#endif
+
 enum { VIEW_ACK_BYTES = 3 + STREAM_CAMERA_BYTES }; // Tag, width and camera.
 
 static bool open_game(Net *net, const char *address, uint16_t port, NetScript script,

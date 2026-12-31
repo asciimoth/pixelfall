@@ -15,7 +15,7 @@
 #include <zlib.h>
 #include <zstd.h>
 
-enum Channel { CONTROL, INPUT, ASSETS, CHANNELS };
+enum Channel { CONTROL, INPUT_CHANNEL, ASSETS, CHANNELS };
 enum Message {
     HELLO,
     SAMPLE,
@@ -67,7 +67,7 @@ static enet_uint32 ENET_CALLBACK packet_crc(const ENetBuffer *buffers, size_t co
 }
 
 static bool send_packet(Net *net, ENetPeer *peer, int channel, const uint8_t *data, size_t size) {
-    bool reliable = channel != INPUT;
+    bool reliable = channel != INPUT_CHANNEL;
     // A new admission can overtake old input and asset packets on other channels.
     // Keep stream identity independent of in-place player/spectator changes.
     Lobby *l = net->lobby;
@@ -124,7 +124,11 @@ static bool open_transport(Net *net, const char *address, uint16_t port, bool lo
         if (enet_socket_bind(net->host->socket, &endpoint) == 0)
             net->host->address = endpoint;
         else {
+#ifdef _WIN32
+            if (WSAGetLastError() != WSAEADDRINUSE)
+#else
             if (errno != EADDRINUSE)
+#endif
                 goto fail;
             enet_host_destroy(net->host);
             join = true;
@@ -962,7 +966,7 @@ bool net_input(Net *net, Input input, const Origin *drag) {
     uint32_t sequence = net->samples[net->slot] + 1;
     frame_put(data + 1, sequence, 4);
     if (!frame_write_input(data + 5, WORLD_INPUT_BYTES, input) ||
-        !send_packet(net, net->server, INPUT, data, drag ? GRAB_BYTES : SAMPLE_BYTES))
+        !send_packet(net, net->server, INPUT_CHANNEL, data, drag ? GRAB_BYTES : SAMPLE_BYTES))
         return false;
     net->samples[net->slot] = sequence;
     if (input.action > net->sent_action)
@@ -1073,7 +1077,7 @@ static void receive_client(Net *net, Session *s, int slot, const uint8_t *data, 
         --net->outstanding[slot];
         return;
     }
-    if (net->streams[slot] && !net->script && channel == INPUT &&
+    if (net->streams[slot] && !net->script && channel == INPUT_CHANNEL &&
         (n == SAMPLE_BYTES || n == GRAB_BYTES) && data[0] == SAMPLE &&
         frame_read_input(&input, data + 5, WORLD_INPUT_BYTES) &&
         (n == SAMPLE_BYTES || input.op == GRAB)) {
@@ -1184,7 +1188,7 @@ static bool receive_lobby(Net *net, Session *s, int slot, int channel, const uin
         if (net->server)
             return channel == ASSETS ? receive_texture(net, p, n)
                                      : channel == CONTROL && receive_window(net, p, n);
-        if (channel == INPUT && (net->stale_role || l->roles[slot] != PLAYER))
+        if (channel == INPUT_CHANNEL && (net->stale_role || l->roles[slot] != PLAYER))
             return true;
         receive_client(net, s, slot, p, n, channel);
         return true;

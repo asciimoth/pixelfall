@@ -1,25 +1,44 @@
 #include "discovery.h"
 #include "lobby.h"
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
+#include <unistd.h>
+#endif
 #include <assert.h>
 #include <string.h>
-#include <unistd.h>
 
 // Reserve a unique UDP port, then exercise real broadcasts entirely on loopback.
-static int reserve(uint16_t *port) {
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+static intptr_t reserve(uint16_t *port) {
+    intptr_t fd = socket(AF_INET, SOCK_DGRAM, 0);
     struct sockaddr_in address = {.sin_family = AF_INET};
     socklen_t len = sizeof address;
-    assert(fd >= 0 && !bind(fd, (struct sockaddr *)&address, len));
+    assert(fd >= 0);
+#ifdef _WIN32
+    int yes = 1;
+    int result = setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&yes, sizeof yes);
+    assert(!result);
+#endif
+    assert(!bind(fd, (struct sockaddr *)&address, len));
     assert(!getsockname(fd, (struct sockaddr *)&address, &len));
     *port = ntohs(address.sin_port);
     return fd;
 }
 
+static void release(intptr_t fd) {
+#ifdef _WIN32
+    closesocket(fd);
+#else
+    close(fd);
+#endif
+}
+
 static void exchange(const char *destination) {
     uint16_t port;
-    int fd = reserve(&port);
+    intptr_t fd = reserve(&port);
     Lobby host = {.coop = true, .name = "Open Sky", .link = HOSTING, .port = 65535};
     Lobby peer = {.coop = true, .name = "Open Sky"};
     Lobby second = {.coop = true, .name = "Open Sky"};
@@ -29,7 +48,7 @@ static void exchange(const char *destination) {
     assert(discovery_valid_name(peer.discovery.name));
     discovery_poll(&host, 0);
     assert(host.discovery.fd < 0);
-    close(fd);
+    release(fd);
     discovery_poll(&host, 2000);
     assert(host.discovery.fd >= 0);
 
@@ -84,8 +103,8 @@ static void exchange(const char *destination) {
 
 static void filtering(void) {
     uint16_t port;
-    int fd = reserve(&port);
-    close(fd);
+    intptr_t fd = reserve(&port);
+    release(fd);
     Lobby peer = {.coop = true, .name = "Sky"};
     Discovery *d = &peer.discovery;
     discovery_init(d, "127.255.255.255", port, NULL);
@@ -99,24 +118,24 @@ static void filtering(void) {
     size_t size = sizeof packet - 1;
     for (size_t i = 1; i <= sizeof packet; ++i) {
         if (i != size)
-            assert(sendto(d->fd, packet, i, 0, (struct sockaddr *)&dest, sizeof dest) ==
-                   (ssize_t)i);
+            assert(sendto(d->fd, (const char *)packet, i, 0, (struct sockaddr *)&dest,
+                          sizeof dest) == (int)i);
     }
     // Invalid magic, protocol, field lengths, game name and display name.
     const size_t offsets[] = {0, 4, 10, 11, 12, 15, 16};
     for (size_t i = 0; i < sizeof offsets / sizeof *offsets; ++i) {
         uint8_t *byte = packet + offsets[i], save = *byte;
         *byte = i == 5 ? 0 : '\n';
-        assert(sendto(d->fd, packet, size, 0, (struct sockaddr *)&dest, sizeof dest) ==
-               (ssize_t)size);
+        assert(sendto(d->fd, (const char *)packet, size, 0, (struct sockaddr *)&dest,
+                      sizeof dest) == (int)size);
         *byte = save;
     }
     discovery_poll(&peer, 1);
     assert(!d->count);
     for (int i = 0; i <= DISCOVERY_LIMIT + 1; ++i) {
         frame_put(packet + 8, i, 2);
-        assert(sendto(d->fd, packet, size, 0, (struct sockaddr *)&dest, sizeof dest) ==
-               (ssize_t)size);
+        assert(sendto(d->fd, (const char *)packet, size, 0, (struct sockaddr *)&dest,
+                      sizeof dest) == (int)size);
         discovery_poll(&peer, 2);
     }
     assert(d->count == DISCOVERY_LIMIT && d->servers[0].port == 1);
@@ -125,6 +144,11 @@ static void filtering(void) {
 }
 
 int main(void) {
+#ifdef _WIN32
+    WSADATA data;
+    int result = WSAStartup(MAKEWORD(2, 2), &data);
+    assert(!result);
+#endif
     assert(!discovery_valid_name("") && !discovery_valid_name("   "));
     assert(!discovery_valid_name("a\nb") && discovery_valid_name("One Two"));
     char name[DISCOVERY_NAME + 1];
@@ -138,4 +162,7 @@ int main(void) {
     // broadcast must still deliver requests and beacons to every local peer.
     exchange("127.0.0.1");
     filtering();
+#ifdef _WIN32
+    WSACleanup();
+#endif
 }

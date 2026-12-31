@@ -161,6 +161,15 @@
               "-DBOX2D_DOUBLE_PRECISION=OFF"
             ];
           };
+          windows = import ./windows/cross.nix {
+            inherit pkgs;
+            inherit (self.packages.${system}) box2d;
+          };
+          wine = pkgs.writeShellScriptBin "pixelfall-wine" ''
+            # Use the packaged catalogue instead of the development shell's Linux paths.
+            unset PIXELFALL_PATH
+            exec ${pkgs.lib.getExe pkgs.wine64} ${self.packages.${system}.windows}/pixelfall.exe "$@"
+          '';
           default = pkgs.stdenv.mkDerivation {
             pname = "pixelfall";
             version = "unstable";
@@ -168,6 +177,7 @@
               root = ./.;
               fileset = pkgs.lib.fileset.unions [
                 ./Makefile
+                ./windows/build.mk
                 ./demos
                 ./src
                 ./tests

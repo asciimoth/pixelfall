@@ -3,14 +3,24 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <bcrypt.h>
+#else
 #include <sys/random.h>
+#endif
 
 bool seed_random(uint64_t *value) {
+#ifdef _WIN32
+    return BCryptGenRandom(NULL, (PUCHAR)value, sizeof *value, BCRYPT_USE_SYSTEM_PREFERRED_RNG) ==
+           0;
+#else
     ssize_t n;
     do {
         n = getrandom(value, sizeof *value, 0);
     } while (n < 0 && errno == EINTR);
     return n == sizeof *value;
+#endif
 }
 
 bool seed_parse(const char *text, uint64_t *value) {

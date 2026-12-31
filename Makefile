@@ -3,8 +3,13 @@
 
 DEMO ?= default
 GAME ?= $(DEMO)
+ifeq ($(MSYSTEM),CLANG64)
+VIEWER := build/windows/pixelfall.exe
+else
+VIEWER := build/pixelfall
 ifneq ($(lastword $(subst ;, ,$(PIXELFALL_PATH))),$(CURDIR)/demos)
 override export PIXELFALL_PATH := $(if $(PIXELFALL_PATH),$(PIXELFALL_PATH);)$(CURDIR)/demos
+endif
 endif
 CFLAGS ?= -O2 -g
 # Each executable uses a different subset of the shared simulation modules.
@@ -15,7 +20,7 @@ CPPFLAGS += -Isrc
 RIGID_FLAGS = -pthread -fno-fast-math -ffp-contract=off $(shell pkg-config --cflags box2d)
 RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
 CORE := src/lobby.c src/forecast.c src/workers.c src/binary.c src/replica.c src/messages.c src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_loader.c src/terrain.c src/sim.c src/player.c src/session.c src/checkpoint.c
-GAME_SOURCES := src/game_menu.c src/game_material.c src/game_canvas.c src/game_canvas_fx.c src/console.c src/game_font.c src/game_text.c src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_chunk.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
+GAME_SOURCES := src/game_files.c src/game_menu.c src/game_material.c src/game_canvas.c src/game_canvas_fx.c src/console.c src/game_font.c src/game_text.c src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_chunk.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
 GAME_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(GAME_SOURCES))
 APP := src/discovery.c src/launcher.c src/catalogue.c src/view_image.c $(GAME_SOURCES) src/minimap.c src/main.c src/view_console.c src/view_debug.c src/view.c src/view_text.c src/motion.c src/net_enet.c
 LAUNCHER_ASSETS := $(addprefix build/embedded/launcher/,$(addsuffix .inc,dusk.png pixelfall.png stone.png Jersey10-Regular.ttf OFL.txt))
@@ -24,7 +29,7 @@ TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
 # The region, solver, simulation and travel suites run extended scenarios.
 FAST_TESTS := $(filter-out $(addprefix build/test-,regions rigid sim travel),$(TESTS))
 SOURCES := $(wildcard src/*.c tests/*.c tests/ui/*.c tests/net/*.c tests/net/*.h experiments/*.c) $(HEADERS)
-NIX_SOURCES := flake.nix
+NIX_SOURCES := flake.nix windows/cross.nix
 MARKDOWN := README.md LUA.md
 
 .PHONY: bench-replication-stress bench-replication bench-falling-props bench-queries bench-map bench-codec bench-topics bench-timers bench-assets bench-stream bench-regions test-regions test-replay test-network help build run test test-unit test-window test-probe probe bench bench-room bench-textures bench-canvas
@@ -37,21 +42,21 @@ help: ## List available commands
 	@grep -hE '^[[:alnum:]_-]+:[^#]*## ' $(MAKEFILE_LIST) | \
 		awk -F ':[^#]*## ' '{ printf "  make %-13s %s\n", $$1, $$2 }'
 
-build: build/pixelfall ## Build the C17 viewer
+build: $(VIEWER) ## Build the C17 viewer
 
-list: build/pixelfall ## List available games
+list: $(VIEWER) ## List available games
 	@./$< list
 
-lookup: build/pixelfall ## Print the directory for GAME=name (default: default)
+lookup: $(VIEWER) ## Print the directory for GAME=name (default: default)
 	@./$< lookup "$(GAME)"
 
-run: build/pixelfall ## Run GAME=name or a path with --debug (defaults to DEMO=default)
+run: $(VIEWER) ## Run GAME=name or a path with --debug (defaults to DEMO=default)
 	./$< run "$(GAME)" --debug $(ARGS)
 
 build/:
 	mkdir -p $@
 
-GAME_TESTS := menu scenarios cut materials fire prop_def minimap canvas console codec demos game_damage game_local game_data messaging game_play map_loader seed barrel damage particle player travel session frontier beam gate regions vertical oil stream replay assets generator activity arrow bomb checkpoint game link map props regression rigid sim texture
+GAME_TESTS := game_files menu scenarios cut materials fire prop_def minimap canvas console codec demos game_damage game_local game_data messaging game_play map_loader seed barrel damage particle player travel session frontier beam gate regions vertical oil stream replay assets generator activity arrow bomb checkpoint game link map props regression rigid sim texture
 LUA_TESTS := $(addprefix build/test-,$(GAME_TESTS))
 LUA_COVER := $(addprefix build/coverage/test-,$(GAME_TESTS))
 LUA_BENCHMARKS := build/textures build/room build/stream build/topics build/map build/codec build/scenes
@@ -304,7 +309,7 @@ fmt-check: ## Verify formatting without rewriting files
 
 lint: ## Analyze C, shell, Nix, the README and the Lua API reference
 	cppcheck --std=c17 --enable=warning,performance,portability --error-exitcode=1 -Isrc src tests experiments
-	shellcheck tests/*.sh
+	shellcheck tests/*.sh windows/*.sh
 	deadnix --fail $(NIX_SOURCES)
 	statix check .
 	markdownlint $(MARKDOWN)
@@ -324,3 +329,5 @@ commit: ## Write a commit with Commitizen
 
 clean: ## Remove generated binaries, logs and screenshots
 	rm -rf build
+
+include windows/build.mk

@@ -13,7 +13,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <glib/gstdio.h>
+#ifndef _WIN32
 #include <sys/mman.h>
+#endif
 #include <unistd.h>
 
 enum {
@@ -45,6 +48,7 @@ typedef struct {
     cairo_surface_t *sky, *logo, *stone;
     PangoLayout *text;
     FILE *font_file;
+    char *font_path;
     const Catalogue *catalogue;
     size_t selected, first;
     int scroll, limit;
@@ -138,11 +142,11 @@ static const char *title(const CatalogueGame *game) {
 // Decode only small PNG files below the game root. Cairo uses native-endian,
 // premultiplied ARGB. Keep decoding independent of the game's Lua state.
 static cairo_surface_t *load_glyph(const CatalogueGame *game) {
-    int root = open(game->path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    GameDirectory root = game_directory_open(game->path);
     if (root < 0)
         return NULL;
     FILE *file = game_open_file(root, game->glyph);
-    close(root);
+    game_directory_close(root);
     if (!file)
         return NULL;
 
@@ -566,9 +570,13 @@ static bool load_font(Launcher *menu) {
     static const unsigned char font[] = {
 #include "../build/embedded/launcher/Jersey10-Regular.ttf.inc"
     };
-    // Pango and FreeType reopen the filename on demand. Keep the anonymous
-    // file open until the layout and its font map are released.
+    // Pango and FreeType reopen the filename on demand. Keep the font
+    // available until the layout and its font map are released.
+#ifdef _WIN32
+    int fd = g_file_open_tmp("pixelfall-XXXXXX.ttf", &menu->font_path, NULL);
+#else
     int fd = memfd_create("Jersey10-Regular.ttf", MFD_CLOEXEC);
+#endif
     if (fd < 0)
         return SDL_SetError("Opening launcher font: %s", g_strerror(errno));
     menu->font_file = fdopen(fd, "wb");
@@ -581,11 +589,23 @@ static bool load_font(Launcher *menu) {
         fflush(menu->font_file) == EOF)
         return SDL_SetError("Writing launcher font: %s", g_strerror(errno));
 
-    char path[64];
-    snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
-    PangoFontMap *map = pango_cairo_font_map_new();
+#ifdef _WIN32
+    fclose(menu->font_file);
+    menu->font_file = NULL;
+    char *path = g_strdup(menu->font_path);
+#else
+    char *path = game_file_name(menu->font_file);
+#endif
+    if (!path)
+        return SDL_SetError("Cannot locate launcher font");
+    PangoFontMap *map = pango_cairo_font_map_new_for_font_type(CAIRO_FONT_TYPE_FT);
+    if (!map) {
+        g_free(path);
+        return SDL_SetError("FreeType font map unavailable");
+    }
     GError *error = NULL;
     bool ok = pango_font_map_add_font_file(map, path, &error);
+    g_free(path);
     if (!ok) {
         SDL_SetError("Loading launcher font Jersey10-Regular.ttf: %s", error->message);
         g_error_free(error);
@@ -631,6 +651,10 @@ bool launcher_select(SDL_Renderer *renderer, const Catalogue *catalogue,
     g_clear_object(&menu.text);
     if (menu.font_file)
         fclose(menu.font_file);
+    if (menu.font_path) {
+        g_unlink(menu.font_path);
+        g_free(menu.font_path);
+    }
     for (int i = 0; i < MAX_ROWS; ++i)
         if (menu.tiles[i].face)
             cairo_surface_destroy(menu.tiles[i].face);

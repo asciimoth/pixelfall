@@ -4,9 +4,9 @@
 #include "log.h"
 
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -51,7 +51,7 @@ static void warn_skip(const char *path, const char *reason) {
 }
 
 static bool join(char *path, const char *dir, const char *name) {
-    const char *separator = dir[strlen(dir) - 1] == '/' ? "" : "/";
+    const char *separator = G_IS_DIR_SEPARATOR(dir[strlen(dir) - 1]) ? "" : G_DIR_SEPARATOR_S;
     int length = snprintf(path, PATH_MAX, "%s%s%s", dir, separator, name);
     if (length < 0 || length >= PATH_MAX) {
         warn_skip(dir, "path too long");
@@ -64,8 +64,8 @@ static bool add_game(Catalogue *catalogue, const char *dir, const char *name) {
     char path[PATH_MAX];
     if (!join(path, dir, name))
         return true;
-    struct stat info;
-    if (stat(path, &info) || (S_ISDIR(info.st_mode) && access(path, R_OK | X_OK))) {
+    GStatBuf info;
+    if (g_stat(path, &info) || (S_ISDIR(info.st_mode) && g_access(path, R_OK | X_OK))) {
         warn_skip(path, strerror(errno));
         return true;
     }
@@ -90,15 +90,15 @@ static bool add_game(Catalogue *catalogue, const char *dir, const char *name) {
         free(game->path);
     else
         game = &catalogue->games[catalogue->count++];
-    *game = (CatalogueGame){.path = copy, .name = strrchr(copy, '/') + 1};
+    *game = (CatalogueGame){.path = copy, .name = copy + strlen(copy) - strlen(name)};
     return true;
 }
 
 // Skipped files leave doc empty. Only allocation failure stops the listing.
 static bool read_json(const char *path, bool optional, yyjson_doc **doc) {
     *doc = NULL;
-    struct stat info;
-    if (stat(path, &info)) {
+    GStatBuf info;
+    if (g_stat(path, &info)) {
         if (!optional || errno != ENOENT)
             warn_skip(path, strerror(errno));
         return true;
@@ -108,7 +108,13 @@ static bool read_json(const char *path, bool optional, yyjson_doc **doc) {
         return true;
     }
     yyjson_read_err error;
-    *doc = yyjson_read_file(path, 0, NULL, &error);
+    FILE *file = g_fopen(path, "rb");
+    if (!file) {
+        warn_skip(path, strerror(errno));
+        return true;
+    }
+    *doc = yyjson_read_fp(file, 0, NULL, &error);
+    fclose(file);
     if (!*doc) {
         warn_skip(path, error.msg);
         return error.code != YYJSON_READ_ERROR_MEMORY_ALLOCATION;
@@ -261,39 +267,42 @@ static bool read_manifest(Catalogue *catalogue, const char *dir) {
 }
 
 static bool scan(Catalogue *catalogue, const char *dir) {
-    if (dir[0] != '/') {
+    if (!g_path_is_absolute(dir)) {
         warn_skip(dir, "expected an absolute catalogue path");
         return true;
     }
-    struct dirent **entries;
-    int count = scandir(dir, &entries, NULL, NULL);
-    if (count < 0) {
-        int error = errno;
-        warn_skip(dir, strerror(error));
-        return error != ENOMEM;
+    GError *error = NULL;
+    GDir *entries = g_dir_open(dir, 0, &error);
+    if (!entries) {
+        bool ok = !g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOMEM);
+        warn_skip(dir, error->message);
+        g_error_free(error);
+        return ok;
     }
-    bool ok = true;
-    for (int i = 0; i < count; ++i) {
-        if (!strcmp(entries[i]->d_name, "games.json")) {
-            ok = read_manifest(catalogue, dir);
-            goto done;
+    const char *name;
+    while ((name = g_dir_read_name(entries))) {
+        if (!strcmp(name, "games.json")) {
+            g_dir_close(entries);
+            return read_manifest(catalogue, dir);
         }
     }
-    for (int i = 0; i < count && ok; ++i) {
-        const char *name = entries[i]->d_name;
-        if (strcmp(name, ".") && strcmp(name, ".."))
-            ok = add_game(catalogue, dir, name);
-    }
-done:
-    for (int i = 0; i < count; ++i)
-        free(entries[i]);
-    free(entries);
+    g_dir_rewind(entries);
+    bool ok = true;
+    while (ok && (name = g_dir_read_name(entries)))
+        ok = add_game(catalogue, dir, name);
+    g_dir_close(entries);
     return ok;
 }
 
 static bool scan_under(Catalogue *catalogue, const char *base, const char *suffix) {
     char path[PATH_MAX];
-    return !base || !*base || !join(path, base, suffix) || scan(catalogue, path);
+    if (!base || !*base || !join(path, base, suffix))
+        return true;
+    // A fresh installation may have no user or system catalogue yet.
+    GStatBuf info;
+    if (g_stat(path, &info) && errno == ENOENT)
+        return true;
+    return scan(catalogue, path);
 }
 
 static int compare_games(const void *a, const void *b) {
@@ -302,17 +311,22 @@ static int compare_games(const void *a, const void *b) {
 }
 
 bool catalogue_list(Catalogue *catalogue, const char *executable_dir) {
+    if (!scan_under(catalogue, executable_dir, "demos"))
+        goto failed;
+#ifdef _WIN32
+    if (!scan_under(catalogue, g_getenv("LOCALAPPDATA"), "Pixelfall\\games"))
+        goto failed;
+#else
     const char *home = getenv("HOME");
     const char *xdg = getenv("XDG_DATA_HOME");
-    const char *paths = getenv("PIXELFALL_PATH");
     bool have_xdg = xdg && xdg[0] == '/';
-    if (!scan_under(catalogue, executable_dir, "demos") ||
-        !scan(catalogue, "/usr/share/pixelfall/games") ||
+    if (!scan(catalogue, "/usr/share/pixelfall/games") ||
         !scan_under(catalogue, have_xdg ? xdg : home,
                     have_xdg ? "pixelfall/games" : ".local/share/pixelfall/games") ||
         !scan_under(catalogue, home, ".pixelfall/games"))
         goto failed;
-
+#endif
+    const char *paths = g_getenv("PIXELFALL_PATH");
     if (paths && *paths) {
         char *copy = strdup(paths);
         if (!copy)

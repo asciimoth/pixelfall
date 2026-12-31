@@ -28,7 +28,7 @@ CatalogueLaunch catalogue_launch(const char *directory);
 // True for explicit paths that run should pass straight to the game loader.
 bool catalogue_is_path(const char *game);
 
-// Fill an empty catalogue from the executable directory (NULL if unavailable), Linux
+// Fill an empty catalogue from the executable directory (NULL if unavailable), platform
 // defaults and PIXELFALL_PATH. Unreadable catalogues are skipped. Allocation failure
 // returns false and releases all entries. Games are unique and sorted by directory name.
 bool catalogue_list(Catalogue *catalogue, const char *executable_dir);

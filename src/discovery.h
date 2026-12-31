@@ -22,7 +22,7 @@ typedef struct {
     // The application owns one socket across menu and gameplay VMs.
     const char *broadcast;
     uint16_t port;
-    int fd;
+    intptr_t fd;
     uint64_t next_ms, earliest_ms;
 } Discovery;
 

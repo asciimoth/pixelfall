@@ -66,9 +66,10 @@ static int load(lua_State *L) {
             goto done;
         }
         g_ptr_array_add(files, file);
-        char name[64];
-        snprintf(name, sizeof name, "/proc/self/fd/%d", fileno(file));
-        if (!FcConfigAppFontAddFile(config, (const FcChar8 *)name)) {
+        char *name = game_file_name(file);
+        bool added = name && FcConfigAppFontAddFile(config, (const FcChar8 *)name);
+        g_free(name);
+        if (!added) {
             error = "invalid font file";
             goto done;
         }

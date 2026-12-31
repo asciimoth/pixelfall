@@ -19,3 +19,33 @@ jobs:
       - uses: nixbuild/nix-quick-install-action@9f63be77f412a248c9d9a65a4c82cf066cdf8f0c # v35
       - name: Run fast functional tests
         run: nix build --no-update-lock-file --no-link --print-build-logs .#ci
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            make patch curl tar
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-binutils
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-winpthreads
+            mingw-w64-clang-x86_64-sdl3
+            mingw-w64-clang-x86_64-vulkan-headers
+            mingw-w64-clang-x86_64-enet
+            mingw-w64-clang-x86_64-zstd
+            mingw-w64-clang-x86_64-zlib
+            mingw-w64-clang-x86_64-yyjson
+            mingw-w64-clang-x86_64-luajit
+            mingw-w64-clang-x86_64-libpng
+            mingw-w64-clang-x86_64-pango
+      - name: Build and test the Windows package
+        shell: msys2 {0}
+        run: make -j4 test-windows

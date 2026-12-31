@@ -31,6 +31,18 @@ games and scripted tests all use this protocol.
 
 ## Run
 
+On **64-bit Windows** (x86-64), extract the entire Windows package and open
+`pixelfall.exe`. Keep the DLLs and the `demos`, `etc` and `share` folders beside
+it. Install a graphics driver with Vulkan support for windowed play. To build
+from a checkout, see [Build for Windows](#build-for-windows). In PowerShell, run
+these commands from the extracted folder.
+
+```powershell
+.\pixelfall.exe list
+.\pixelfall.exe run default --solo
+.\pixelfall.exe run default --headless --ticks 120
+```
+
 On x86-64 or AArch64 Linux with Nix flakes enabled, run the following from the
 repository root.
 
@@ -161,8 +173,14 @@ spaces on each line. Descriptions wrap to the terminal width. Redirected output
 keeps explicit line breaks without adding wraps. Missing or invalid metadata
 leaves the ID available. Use the ID for `lookup` and `run`.
 
-On Linux, the last catalogue containing the ID wins. Pixelfall checks the
-following locations in order.
+The last catalogue containing the ID wins. On Windows, Pixelfall checks `demos`
+beside the executable, then `%LOCALAPPDATA%\Pixelfall\games`, then absolute
+directories in `PIXELFALL_PATH` from left to right. In PowerShell, use
+`$env:PIXELFALL_PATH = 'C:\Games;D:\My games'`. Direct paths like
+`.\pixelfall.exe run 'D:\My games\grove'` bypass the catalogue. Inside game
+scripts and metadata, use forward slashes for assets such as `map/room.png`.
+
+On Linux, Pixelfall checks the following locations in order.
 
 1. `demos` beside the executable.
 1. `/usr/share/pixelfall/games` for packaged games.
@@ -172,10 +190,10 @@ following locations in order.
 1. The absolute directories in `PIXELFALL_PATH`, separated by semicolons, from
    left to right.
 
-The development shell and Make append the repository's absolute `demos` path to
-`PIXELFALL_PATH`, so the local examples take priority. In Make, `GAME` defaults
-to `DEMO`, which defaults to `default`. A direct path such as `./grove`,
-`../grove`, `demos/grove` or `/var/games/grove` bypasses discovery.
+The Linux development shell and Make append the repository's absolute `demos`
+path to `PIXELFALL_PATH`, so the local examples take priority. In Make, `GAME`
+defaults to `DEMO`, which defaults to `default`. A direct path such as
+`./grove`, `../grove`, `demos/grove` or `/var/games/grove` bypasses discovery.
 
 To expose only selected subdirectories, put a `games.json` file at the root of a
 catalogue.
@@ -185,9 +203,9 @@ catalogue.
 ```
 
 Each entry must be a single directory name. An empty array exposes no games.
-Pixelfall skips missing or unreadable catalogues and those with invalid
-manifests, writing warnings to stderr. A missing name causes `lookup` and `run`
-to exit with an error.
+Pixelfall skips absent optional catalogues. Unreadable catalogues, missing paths
+in `PIXELFALL_PATH` and invalid manifests produce warnings on stderr. A missing
+name causes `lookup` and `run` to exit with an error.
 
 ## Game menus and lobbies
 
@@ -682,9 +700,9 @@ outline so you can pull pieces free. Existing props stay intact.
   soil texture. **CUT CLEAR** removes soil and non-solids while detaching the
   other solids.
 
-The viewer needs a Wayland or X11 session, a Vulkan loader and a Vulkan driver.
-It loads Vulkan when opening a window. Use `vulkaninfo --summary` to inspect
-devices. For software rendering in the shell, run
+On Linux the viewer needs a Wayland or X11 session, a Vulkan loader and a Vulkan
+driver. It loads Vulkan when opening a window. Use `vulkaninfo --summary` to
+inspect devices. For software rendering in the shell, run
 `VK_DRIVER_FILES="$LAVAPIPE_ICD" make run`.
 
 ## Try the material samples
@@ -1116,6 +1134,46 @@ individual views and bursts of views. At the tick limit the host sends the final
 view to admitted clients and closes the session, including the lobby.
 
 ## Development
+
+### Build for Windows
+
+On Windows, open the **CLANG64** shell in [MSYS2](https://www.msys2.org/). From
+the repository root, install the dependencies and build the package.
+
+```sh
+pacman -S --needed make patch curl tar \
+  mingw-w64-clang-x86_64-{clang,binutils,pkgconf,winpthreads,sdl3} \
+  mingw-w64-clang-x86_64-{vulkan-headers,enet,zstd,zlib,yyjson,luajit,libpng,pango}
+make -j4 windows
+make test-windows
+./build/windows/pixelfall.exe
+```
+
+The first build downloads and checks the pinned Box2D, luautf8 and LPeg
+archives. It applies the [friction patch](box2d-friction.patch) and builds
+scalar Box2D with floating-point contraction disabled. `make build`, `make run`,
+`make list` and `make lookup` use the Windows viewer in this shell.
+`make test-windows` runs file, discovery, worker, menu, replay, text and network
+recovery tests, launches each bundled demo headlessly and connects two local
+processes. The Windows CI job uses the same target.
+
+On Linux, cross-compile with `nix build .#windows`. This uses the pinned
+[MSYS2 packages](windows/clang64.sha256) and the flake's Box2D and Lua module
+sources. Copy the contents of `result` to Windows. Both builds produce a
+self-contained directory with the viewer, runtime DLLs, font configuration,
+licenses and demos. Players need no development tools.
+
+On x86-64 Linux, `make wine` builds the Windows package and opens its launcher
+using Wine from the flake. The default Wine prefix is `build/wine-prefix`. Set
+`WINEPREFIX` to use another one. This target uses the bundled catalogue and
+passes `ARGS` directly to `pixelfall.exe`.
+
+```sh
+make wine ARGS="list"
+make wine ARGS="run default --headless --ticks 10"
+```
+
+### Develop on Linux
 
 The development shell puts the checkout's `build` directory first on `PATH` and
 adds `demos` to [the game catalogues](#game-catalogues). After `make build`, run

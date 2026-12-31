@@ -3,10 +3,17 @@
 #include "lobby.h"
 #include "log.h"
 
+#include <string.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <stdlib.h>
+#else
 #include <arpa/inet.h>
 #include <errno.h>
-#include <string.h>
 #include <unistd.h>
+#endif
 
 enum {
     BEACON_MS = 2000,
@@ -36,21 +43,34 @@ void discovery_init(Discovery *d, const char *broadcast, uint16_t port, const ch
 }
 
 void discovery_close(Discovery *d) {
-    if (d->fd >= 0)
+    if (d->fd >= 0) {
+#ifdef _WIN32
+        closesocket(d->fd);
+#else
         close(d->fd);
+#endif
+    }
     d->fd = -1;
     d->count = d->next_ms = d->earliest_ms = 0;
 }
 
 static bool open_socket(Discovery *d) {
-    // Linux delivers broadcasts to every matching wildcard bind, including
-    // other processes on this machine. Unicast replies would reach only one.
+    // Share the port so multiple local viewers can listen for broadcasts.
     struct sockaddr_in local = {.sin_family = AF_INET, .sin_port = htons(d->port)};
     int yes = 1;
+#ifdef _WIN32
+    d->fd =
+        (intptr_t)WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+    u_long nonblocking = 1;
+    if (d->fd < 0 || ioctlsocket(d->fd, FIONBIO, &nonblocking))
+        return false;
+#else
     d->fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    return d->fd >= 0 && !setsockopt(d->fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) &&
-           !setsockopt(d->fd, SOL_SOCKET, SO_BROADCAST, &yes, sizeof yes) &&
-           !setsockopt(d->fd, IPPROTO_IP, IP_PKTINFO, &yes, sizeof yes) &&
+    if (d->fd < 0 || setsockopt(d->fd, IPPROTO_IP, IP_PKTINFO, &yes, sizeof yes))
+        return false;
+#endif
+    return !setsockopt(d->fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, sizeof yes) &&
+           !setsockopt(d->fd, SOL_SOCKET, SO_BROADCAST, (const char *)&yes, sizeof yes) &&
            !bind(d->fd, (struct sockaddr *)&local, sizeof local);
 }
 
@@ -113,18 +133,40 @@ static void expire(Lobby *l, uint64_t now) {
 static bool broadcast(const Discovery *d, const uint8_t *packet, size_t n) {
     struct sockaddr_in dest = {.sin_family = AF_INET, .sin_port = htons(d->port)};
     inet_pton(AF_INET, d->broadcast, &dest.sin_addr);
-    bool sent = sendto(d->fd, packet, n, 0, (struct sockaddr *)&dest, sizeof dest) >= 0;
+    bool sent =
+        sendto(d->fd, (const char *)packet, n, 0, (struct sockaddr *)&dest, sizeof dest) >= 0;
     // A successful LAN send need not reach any socket on this machine.
     // Mirror probes as well as announcements so local replies are prompt.
     uint32_t loopback = htonl(0x7fffffff); // 127.255.255.255
     if (dest.sin_addr.s_addr == loopback)
         return sent;
     dest.sin_addr.s_addr = loopback;
-    return sendto(d->fd, packet, n, 0, (struct sockaddr *)&dest, sizeof dest) >= 0 || sent;
+    return sendto(d->fd, (const char *)packet, n, 0, (struct sockaddr *)&dest, sizeof dest) >= 0 ||
+           sent;
 }
 
-static ssize_t receive(int fd, uint8_t *packet, size_t capacity, struct in_addr *source) {
+static ssize_t receive(intptr_t fd, uint8_t *packet, size_t capacity, struct in_addr *source) {
     struct sockaddr_in from;
+#ifdef _WIN32
+    int length = sizeof from;
+    int n = recvfrom(fd, (char *)packet, capacity, 0, (struct sockaddr *)&from, &length);
+    if (n <= 0)
+        return n;
+    *source = from.sin_addr;
+    // Winsock packet info gives the broadcast destination, not the interface
+    // address. Fold our own LAN announcements into the loopback entry.
+    ULONG size = 0;
+    if (source->s_addr != htonl(INADDR_LOOPBACK) &&
+        GetIpAddrTable(NULL, &size, FALSE) == ERROR_INSUFFICIENT_BUFFER) {
+        MIB_IPADDRTABLE *table = malloc(size);
+        if (table && GetIpAddrTable(table, &size, FALSE) == NO_ERROR) {
+            for (DWORD i = 0; i < table->dwNumEntries; ++i)
+                if (source->s_addr == table->table[i].dwAddr)
+                    source->s_addr = htonl(INADDR_LOOPBACK);
+        }
+        free(table);
+    }
+#else
     struct iovec data = {.iov_base = packet, .iov_len = capacity};
     _Alignas(struct cmsghdr) uint8_t control[CMSG_SPACE(sizeof(struct in_pktinfo))];
     struct msghdr msg = {.msg_name = &from,
@@ -147,7 +189,17 @@ static ssize_t receive(int fd, uint8_t *packet, size_t capacity, struct in_addr 
                 source->s_addr = htonl(INADDR_LOOPBACK);
         }
     }
+#endif
     return n;
+}
+
+static void socket_error(const Discovery *d, const char *action) {
+#ifdef _WIN32
+    log_write(LOG_WARN, "Cannot %s LAN discovery on UDP %u: Winsock error %d", action, d->port,
+              WSAGetLastError());
+#else
+    log_write(LOG_WARN, "Cannot %s LAN discovery on UDP %u: %s", action, d->port, strerror(errno));
+#endif
 }
 
 void discovery_poll(Lobby *l, uint64_t now) {
@@ -161,8 +213,7 @@ void discovery_poll(Lobby *l, uint64_t now) {
         if (now < d->next_ms)
             return;
         if (!open_socket(d)) {
-            log_write(LOG_WARN, "Cannot open LAN discovery on UDP %u: %s", d->port,
-                      strerror(errno));
+            socket_error(d, "open");
             discovery_close(d);
             d->next_ms = now + BEACON_MS;
             return;
@@ -183,7 +234,7 @@ void discovery_poll(Lobby *l, uint64_t now) {
     if (now >= d->next_ms) {
         size_t n = encode(l, packet);
         if (!broadcast(d, packet, n))
-            log_write(LOG_WARN, "Cannot broadcast LAN discovery: %s", strerror(errno));
+            socket_error(d, "broadcast");
         d->next_ms = now + (host ? BEACON_MS : EXPIRE_MS);
         d->earliest_ms = now + RESPONSE_MS;
     }

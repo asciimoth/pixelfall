@@ -12,68 +12,12 @@
 #include "console.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
 #include <lauxlib.h>
 #include <lualib.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
-// Walk from the pinned root without following links, including at intermediate
-// directories. Opening each component relative to its parent avoids a separate
-// path validation pass that can race with filesystem changes.
-static int open_relative(int root, const char *path) {
-    int dir = root;
-    for (;;) {
-        size_t n = strcspn(path, "/");
-        char part[NAME_MAX + 1];
-        if (!n || n > NAME_MAX || (n == 2 && !memcmp(path, "..", 2))) {
-            if (dir != root)
-                close(dir);
-            errno = EINVAL;
-            return -1;
-        }
-        memcpy(part, path, n);
-        part[n] = 0;
-        int flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (path[n] ? O_DIRECTORY : O_NONBLOCK);
-        int fd = openat(dir, part, flags);
-        int error = errno;
-        if (dir != root)
-            close(dir);
-        if (fd < 0) {
-            errno = error;
-            return -1;
-        }
-        if (!path[n])
-            return fd;
-        dir = fd;
-        path += n + 1;
-    }
-}
-
-FILE *game_open_file(int root, const char *path) {
-    int fd = open_relative(root, path);
-    if (fd < 0)
-        return NULL;
-    struct stat st;
-    int error;
-    if (fstat(fd, &st)) {
-        error = errno;
-    } else if (!S_ISREG(st.st_mode)) {
-        error = EINVAL;
-    } else {
-        FILE *file = fdopen(fd, "rb");
-        if (file)
-            return file;
-        error = errno;
-    }
-    close(fd);
-    errno = error;
-    return NULL;
-}
 
 typedef struct {
     lua_State *lua;
@@ -583,28 +527,28 @@ static int run_window(lua_State *L) {
 
 // Keep relative paths local to the game during setup callbacks. Restore the
 // launch directory before the application opens a recording or replay.
-static int enter_directory(const Game *game) {
-    int cwd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (cwd < 0 || fchdir(game->root) != 0) {
+static GameDirectory enter_directory(const Game *game) {
+    GameDirectory cwd = game_directory_open(".");
+    if (cwd < 0 || !game_directory_enter(game->root)) {
         log_write(LOG_ERROR, "Cannot enter game directory %s: %s", game->directory,
                   strerror(errno));
         if (cwd >= 0)
-            close(cwd);
+            game_directory_close(cwd);
         return -1;
     }
     return cwd;
 }
 
-static bool restore_directory(int cwd) {
-    bool ok = fchdir(cwd) == 0;
+static bool restore_directory(GameDirectory cwd) {
+    bool ok = game_directory_enter(cwd);
     if (!ok)
         log_write(LOG_ERROR, "Cannot restore working directory: %s", strerror(errno));
-    close(cwd);
+    game_directory_close(cwd);
     return ok;
 }
 
 static bool run_callback(Game *game, lua_CFunction call, void *context) {
-    int cwd = enter_directory(game);
+    GameDirectory cwd = enter_directory(game);
     if (cwd < 0)
         return false;
     const char *directory = game->directory;
@@ -633,7 +577,7 @@ bool game_load(const char *directory, GameRole role, Game *game) {
         log_write(LOG_ERROR, "Menu requires a lobby");
         return false;
     }
-    game->root = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    game->root = game_directory_open(directory);
     if (game->root < 0) {
         log_write(LOG_ERROR, "Cannot open game directory %s: %s", directory, strerror(errno));
         return false;
@@ -641,7 +585,7 @@ bool game_load(const char *directory, GameRole role, Game *game) {
     game->lua = luaL_newstate();
     if (!game->lua) {
         log_write(LOG_ERROR, "Cannot create LuaJIT state");
-        close(game->root);
+        game_directory_close(game->root);
         return false;
     }
     game->render_world = true;
@@ -676,7 +620,7 @@ void game_close(Game *game) {
         game_play_stop(game);
         // Lua finalizers can access files and assign settings during lua_close.
         game->set_title = NULL;
-        int cwd = enter_directory(game);
+        GameDirectory cwd = enter_directory(game);
         lua_close(game->lua);
         if (cwd >= 0)
             restore_directory(cwd);
@@ -686,7 +630,7 @@ void game_close(Game *game) {
         game_play_close(game);
         game_assets_close(game);
         texture_destroy(game->textures);
-        close(game->root);
+        game_directory_close(game->root);
         *game = (Game){0};
     }
 }

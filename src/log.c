@@ -34,7 +34,11 @@ void log_write(LogLevel level, const char *format, ...) {
         return;
 
     int saved_errno = errno;
+#ifdef _WIN32
+    _lock_file(stdout);
+#else
     flockfile(stdout);
+#endif
     struct timespec now;
     struct tm utc;
     char stamp[32];
@@ -50,6 +54,10 @@ void log_write(LogLevel level, const char *format, ...) {
     va_end(args);
     putchar('\n');
     fflush(stdout);
+#ifdef _WIN32
+    _unlock_file(stdout);
+#else
     funlockfile(stdout);
+#endif
     errno = saved_errno;
 }

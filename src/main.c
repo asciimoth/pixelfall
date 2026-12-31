@@ -16,13 +16,19 @@
 #include "rigid.h"
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <glib/gstdio.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <sys/ioctl.h>
 #include <unistd.h>
+#endif
 
 typedef enum { LAUNCH, RUN, LIST, LOOKUP, LICENSES } Command;
 
@@ -704,7 +710,7 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
 // Replays initialize the session from their header.
 // For a new game, wait until the viewer is ready before creating the recording.
 static bool open_recording(Session *s, FILE **file, const char *path, bool write, Game *game) {
-    *file = fopen(path, write ? "wb" : "rb");
+    *file = g_fopen(path, write ? "wb" : "rb");
     if (*file && !write) {
         uint64_t seed;
         if (!session_read_seed(*file, &seed) || !game_start_world(game, seed)) {
@@ -1045,9 +1051,14 @@ static int run(Options options, const char *directory, View *view) {
               "Session settings: headless=%d tick_limit=%" PRIu64 " port=%u local_share=%d",
               options.headless, options.ticks, options.port, options.local_share);
     bool from_launcher = view != NULL;
+#ifdef _WIN32
+    void (*previous)(int) = signal(SIGINT, interrupt);
+    if (previous == SIG_ERR) {
+#else
     struct sigaction action = {.sa_handler = interrupt, .sa_flags = SA_RESTART}, previous;
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGINT, &action, &previous) < 0) {
+#endif
         log_write(LOG_ERROR, "Cannot handle Ctrl+C: %s", strerror(errno));
         return EXIT_FAILURE;
     }
@@ -1081,7 +1092,11 @@ done:
         view_close(view);
     if (net.host)
         net_close(&net);
+#ifdef _WIN32
+    if (signal(SIGINT, previous) == SIG_ERR) {
+#else
     if (sigaction(SIGINT, &previous, NULL) < 0) {
+#endif
         log_write(LOG_ERROR, "Cannot restore Ctrl+C handler: %s", strerror(errno));
         ok = false;
     }
@@ -1110,15 +1125,22 @@ static int launch(Options options, const Catalogue *catalogue) {
 }
 
 static unsigned listing_columns(void) {
+#ifdef _WIN32
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info))
+        return 0;
+    return info.srWindow.Right - info.srWindow.Left + 1;
+#else
     if (!isatty(STDOUT_FILENO))
         return 0;
     struct winsize size;
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col)
         return size.ws_col;
     return 80;
+#endif
 }
 
-int main(int argc, char **argv) {
+static int application(int argc, char **argv) {
     Options options = {0};
     const char *error = parse(&options, argc, argv);
     if (options.help) {
@@ -1178,5 +1200,22 @@ int main(int argc, char **argv) {
             result = run(options, path, NULL);
     }
     catalogue_close(&catalogue);
+    return result;
+}
+
+int main(int argc, char **argv) {
+#ifdef _WIN32
+    // The LAN browser runs before ENet opens its first transport.
+    WSADATA data;
+    int error = WSAStartup(MAKEWORD(2, 2), &data);
+    if (error) {
+        log_write(LOG_ERROR, "Cannot initialize Winsock: %d", error);
+        return EXIT_FAILURE;
+    }
+#endif
+    int result = application(argc, argv);
+#ifdef _WIN32
+    WSACleanup();
+#endif
     return result;
 }

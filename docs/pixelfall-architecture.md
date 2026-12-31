@@ -81,9 +81,11 @@ Each process binds the same wildcard port with `SO_REUSEADDR`. Linux can
 accept a LAN broadcast for transmission without delivering a local copy.
 Send requests and announcements to the configured destination and to
 `127.255.255.255` so every local browser can hear them. When the source matches
-the receiving interface's local address from `IP_PKTINFO`, use `127.0.0.1` for
-the listing. This merges both copies without merging different machines that
-share a lobby name and port.
+the receiving interface's local address from Linux `IP_PKTINFO`, use
+`127.0.0.1` for the listing. Winsock supplies the destination address instead,
+so Windows checks the source against the machine's IPv4 address table. This
+merges both copies without merging different machines that share a lobby name
+and port.
 
 An offline coop menu broadcasts an empty datagram on entry and every six
 seconds. A listed host broadcasts on opening, every two seconds and on request,
@@ -907,9 +909,10 @@ shifts, pauses, delayed arrivals and reunion.
 
 ### Seed hierarchy
 
-A menu uses `--seed` or Linux `getrandom` for its initial unsigned 64-bit seed.
+A menu uses `--seed` or a random unsigned 64-bit seed from the operating system
+(`getrandom` on Linux and `BCryptGenRandom` on Windows).
 The host's selection determines the world seed at launch. Direct runs take
-`--seed`, then `game.seed`, then `getrandom`. Replay uses the recorded seed.
+`--seed`, then `game.seed`, then a random seed. Replay uses the recorded seed.
 Lua receives it as a decimal string to preserve all bits.
 
 [`seed_word(parent, index)`](../src/seed.h) computes a SplitMix64 draw directly.

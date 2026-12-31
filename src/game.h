@@ -1,6 +1,7 @@
 #ifndef PIXELFALL_GAME_H
 #define PIXELFALL_GAME_H
 
+#include "game_files.h"
 #include "prop.h"
 #include "session.h"
 #include <stdbool.h>
@@ -45,7 +46,7 @@ typedef struct {
     bool frozen;
     const char *directory;
     GameRole role;
-    int root;                 // Open through Lua finalization.
+    GameDirectory root;       // Open through Lua finalization.
     TextureCatalog *textures; // Owned until game_close. Clients receive images from the host.
     TextureSet wanted;        // Client pulls. Requests can precede transport startup.
     // Optional network host binding. Queue an image for a slot or all current viewers (zero).
@@ -71,10 +72,6 @@ void game_push_namespace(struct lua_State *L, const char *name);
 // Lua C function. Format results for the console, stopping after its byte limit.
 // Raises on allocation or stack failure.
 int game_format_result(struct lua_State *L);
-
-// Read a regular file beneath the game root without following links.
-// Close with fclose. Failure returns NULL and sets errno.
-FILE *game_open_file(int root, const char *path);
 
 // Run init.lua and optional on_role, or the menu entry point when in_menu
 // is set with a borrowed lobby. One Game owns one phase of a trusted game.
