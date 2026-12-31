@@ -44,6 +44,8 @@ typedef struct {
     TileRect live; // Refreshed area of the decoded view.
     TileRect cached;
     uint32_t accepted, sample; // Cumulative action and movement acknowledgments for this slot.
+    uint64_t held;             // Extra host ticks covered by the acknowledged movement.
+    uint8_t held_movement;     // Retained when the host times out the sample.
 } StreamState;
 
 // Pass the receiving slot. Rendering and prediction use the camera grid instead.
@@ -184,13 +186,25 @@ typedef struct {
 // false without altering the last published view or its sleeping ring.
 bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t *data, size_t size);
 
-// Retain a second of inputs so a stall does not overwrite the first eight
-// samples being displayed. Never extrapolate beyond that short lead.
-enum { STREAM_LEAD = 8, STREAM_HISTORY = HZ };
+// Retain a second of inputs to distinguish new presses from retries across
+// stalls. Keep local extrapolation within the live stream margin.
+enum { STREAM_LEAD = 16, STREAM_HISTORY = HZ, STREAM_PRESSES = 32 };
+typedef struct {
+    Input input;    // Numbered tap, indexed by (action - 1) % STREAM_PRESSES.
+    uint32_t after; // Last sample sent before the tap.
+} StreamPress;
+
 typedef struct {
     uint32_t sent, discarded; // Samples through discarded belonged to an earlier role.
     Input inputs[STREAM_HISTORY];
+    Origin targets[STREAM_HISTORY]; // Local drag while the wire carries a press.
+    bool dragging[STREAM_HISTORY];
+    StreamPress presses[STREAM_PRESSES];
 } Prediction;
+
+// Record a successfully sent sample and any local world-space drag target
+// hidden by a queued press. Only a sole grab can carry it on the wire.
+void stream_record(Prediction *pending, uint32_t sample, Input in, const Origin *drag);
 
 // A role change retires unconfirmed samples without renumbering the stream.
 static inline uint32_t stream_unconfirmed(const Prediction *pending, uint32_t sample) {
@@ -204,14 +218,25 @@ typedef struct {
     uint32_t unconfirmed;
     unsigned count;
     Input inputs[STREAM_LEAD]; // World targets and movement preserved, repeated actions removed.
+    bool retries[STREAM_LEAD]; // A suppressed press is not a release of the held tool.
 } StreamPreview;
 
 // Read an in-bounds grid cell as for prediction. Foreground props use PROP_STEP,
 // airborne drops are air and cells outside the live rectangle return BARRIER.
 uint8_t stream_collision(const StreamView *view, int x, int y);
 
-// Rebuild only the local preview. Use the confirmed pose if history ran out.
+// Last displayed local pose in world subcells. Zero-initialize per viewer.
+typedef struct {
+    int64_t x, y;
+    int offset_x, offset_y; // Displayed displacement from the raw replay, in subcells.
+    uint32_t sample, discarded;
+    int slot;
+    bool valid;
+} StreamCorrection;
+
+// Replay local samples from the confirmed pose. Fall back to that pose when
+// history runs out. Pass NULL for correction to inspect the raw prediction.
 StreamPreview stream_predict(const Materials *m, const StreamView *view, int slot,
-                             const Prediction *pending);
+                             const Prediction *pending, StreamCorrection *correction);
 
 #endif

@@ -199,6 +199,7 @@ static bool run(Trial *r, Scenario scene, uint16_t port, uint16_t relay, bool st
         return false;
     const Materials *materials = material_catalog(r->client.textures);
     Prediction pending = {0};
+    StreamCorrection correction = {0};
     uint64_t start = us(), last = 0, bytes = host->bytes;
     scores->ticks = stress ? STRESS_TICKS : DURATION;
     bool lifted = false;
@@ -210,11 +211,10 @@ static bool run(Trial *r, Scenario scene, uint16_t port, uint16_t relay, bool st
             return false;
         Input input =
             scene == SELF ? scene_grab(t, peer->view->state.accepted) : (Input){.radius = 1};
-        pending.sent = t;
-        pending.inputs[t % STREAM_HISTORY] = input;
         Input held = scene_grab(t, true);
         Origin target = {held.x, held.y};
         bool dragging = input.op == GRAB && held.op == DRAG;
+        stream_record(&pending, t, input, dragging ? &target : NULL);
         if (!net_input(peer, input, dragging ? &target : NULL) || !pump(r, 0) ||
             !scene_step(s, scene, t))
             return false;
@@ -228,7 +228,7 @@ static bool run(Trial *r, Scenario scene, uint16_t port, uint16_t relay, bool st
         const StreamView *picture = stream_display(peer->view, last);
         uint64_t tick = picture->state.frame.tick;
         uint64_t before = us();
-        StreamPreview preview = stream_predict(materials, picture, 1, &pending);
+        StreamPreview preview = stream_predict(materials, picture, 1, &pending, &correction);
         Player input_only = preview.player;
         uint64_t predicted = us();
         forecast_update(&r->forecast, picture, materials, 1, &preview);

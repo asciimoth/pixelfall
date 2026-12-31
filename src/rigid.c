@@ -3,6 +3,7 @@
 #include "map.h"
 #include "particle.h"
 #include "player.h"
+#include "pull.h"
 #include "texture.h"
 
 #include <assert.h>
@@ -1417,10 +1418,29 @@ static const uint16_t *source_offsets(const World *w, const Piece *p) {
 
 static const uint8_t glow[] = {0, 'r', 'R', FLASH_RED, FLASH_ORANGE, 'a', FLASH_GOLD, 'Y'};
 
-// Group the final visible pixels by body. Large, sleeping and background
-// pieces stay entirely on the confirmed timeline. Never expose body handles.
+// A held prop can pause between pulls. Also keep the piece under a
+// player's pointer so pickup can be previewed before the first reply.
+static unsigned target_piece(const World *w, int slot) {
+    const Rigid *r = w->rigid;
+    if (r->state.grips[slot].id)
+        return r->state.grips[slot].id;
+    Input in = w->previous[slot];
+    if (!in.radius || (in.controls & HIDE_CURSOR) || (unsigned)in.x >= ROOM_W ||
+        (unsigned)in.y >= ROOM_H)
+        return 0;
+    int code = foreground_code(r, in.y * ROOM_W + in.x);
+    return code ? r->pieces[(code - 1) / PIXELS]->id : 0;
+}
+
+// Reserve room for targets even when debris fills the motion budget
+// before the held piece appears in raster order.
 static void capture_motion(const World *w, RigidOverlay *overlay) {
     const Rigid *r = w->rigid;
+    unsigned targets[PLAYERS], reserved = 0;
+    for (int slot = 0; slot < PLAYERS; ++slot) {
+        targets[slot] = target_piece(w, slot);
+        reserved += targets[slot] != 0;
+    }
     for (int i = 0; i < r->foreground && overlay->motion_count < RIGID_MOTIONS;) {
         int first = i;
         int index = (r->map[r->touched[i]] - 1) / PIXELS;
@@ -1439,17 +1459,29 @@ static void capture_motion(const World *w, RigidOverlay *overlay) {
         } while (i < r->foreground && (r->map[r->touched[i]] - 1) / PIXELS == index);
         int width = right - left + 1, height = bottom - top + 1;
         if (p->background || width > MOTION_SIDE || height > MOTION_SIDE ||
-            !b2Body_IsEnabled(p->body) || !b2Body_IsAwake(p->body) ||
-            b2Body_GetType(p->body) != b2_dynamicBody)
+            !b2Body_IsEnabled(p->body) || b2Body_GetType(p->body) != b2_dynamicBody)
+            continue;
+        bool targeted = false;
+        for (int slot = 0; slot < PLAYERS; ++slot)
+            if (targets[slot] == p->id) {
+                targeted = true;
+                --reserved;
+            }
+        if (!targeted &&
+            (overlay->motion_count >= RIGID_MOTIONS - reserved || !b2Body_IsAwake(p->body)))
             continue;
         b2Pos center = {(left + 0.5f * width) / SCALE, (top + 0.5f * height) / SCALE};
         b2Vec2 v = b2Body_GetWorldPointVelocity(p->body, center);
         int vx = (int)roundf(v.x * SCALE * SUBCELL / HZ),
             vy = (int)roundf(v.y * SCALE * SUBCELL / HZ);
         int spin = (int)roundf(b2Body_GetAngularVelocity(p->body) * 256 / HZ);
-        if ((!spin && abs(vx) + abs(vy) < 3) || abs(vx) > PLAYER_MAX_SPEED ||
-            abs(vy) > PLAYER_MAX_SPEED || abs(spin) > 127)
+        if (abs(vx) > PLAYER_MAX_SPEED || abs(vy) > PLAYER_MAX_SPEED || abs(spin) > 127)
             continue;
+        if (!spin && abs(vx) + abs(vy) < 3) {
+            if (!targeted)
+                continue;
+            vx = vy = 0;
+        }
         PropMotion *m = &overlay->motions[overlay->motion_count];
         *m = (PropMotion){.bounds = {left, top, width, height}, .vx = vx, .vy = vy, .spin = spin};
         // A composite cannot reveal an occluded wall. Only project over
@@ -3932,28 +3964,7 @@ bool rigid_resume_drag(const World *w, int slot, Input *input) {
     return true;
 }
 
-// Drive the picked point toward the cursor. Limit the target speed even
-// for a one-tick flick across the screen. Correct the tangential impulse
-// for rotation about the center so a long lever cannot amplify the pull.
 static void pull(Rigid *r, b2BodyId body, b2Vec2 local, Grip g, bool drag, bool steady) {
-    b2Pos point = b2Body_GetWorldPoint(body, local);
-    b2Pos target = {(g.x + 0.5f) / SCALE, (g.y + 0.5f) / SCALE};
-    b2Vec2 desired = b2MulSV(20, b2Sub(target, point));
-    float speed = b2Length(desired);
-    b2Vec2 velocity = b2Body_GetWorldPointVelocity(body, point);
-    // CCD can carry the launch speed across a one-cell gap into the next tick.
-    // Ramp up a held prop from rest, but keep the full one-tick release flick.
-    float limit = drag ? fminf(32, b2Length(velocity) + 16) : 32;
-    if (speed > limit)
-        desired = b2MulSV(limit / speed, desired);
-    if (steady)
-        point = b2Body_GetWorldCenter(body);
-    b2Vec2 delta = b2Sub(desired, velocity);
-    b2Vec2 tangent = b2LeftPerp(b2Sub(point, b2Body_GetWorldCenter(body)));
-    float mass = b2Body_GetMass(body);
-    float denom = b2Body_GetRotationalInertia(body) / mass + b2LengthSquared(tangent);
-    if (!b2Body_GetMotionLocks(body).angularZ && denom > 0)
-        delta = b2MulSub(delta, b2Dot(delta, tangent) / denom, tangent);
     // A grip can instantly add more than HIT_SPEED even against a wall.
     // Keep its contribution separate from motion carried into this tick.
     assert(r->delta_count < PLAYERS);
@@ -3961,9 +3972,7 @@ static void pull(Rigid *r, b2BodyId body, b2Vec2 local, Grip g, bool drag, bool 
     change->body = body;
     b2Vec2 before = b2Body_GetLinearVelocity(body);
     float spin = b2Body_GetAngularVelocity(body);
-    if (steady)
-        b2Body_SetAngularVelocity(body, 0.5f * spin);
-    b2Body_ApplyLinearImpulse(body, b2MulSV(0.5f * mass, delta), point, true);
+    pull_apply(body, local, g.x, g.y, drag, steady);
     change->linear = b2Sub(b2Body_GetLinearVelocity(body), before);
     change->angular = b2Body_GetAngularVelocity(body) - spin;
 }
@@ -4070,8 +4079,7 @@ static void manipulate(World *w, const Frame *frame) {
         int player = grip_player(*g);
         if (player >= 0 && (B2_IS_NULL(s->players[i]) || B2_IS_NULL(s->players[player])))
             *g = (Grip){0};
-        if ((!g->id && !g->local) || in.op == JUMP || in.op == TOGGLE_FLIGHT || in.op == CUT ||
-            in.op == DIG || in.op == KICK || in.op == CUSTOM)
+        if ((!g->id && !g->local) || rigid_pauses_drag(in.op))
             continue;
         if (in.op == DRAG || (in.op == TOSS && (in.x != g->x || in.y != g->y))) {
             g->x = in.x;

@@ -98,6 +98,19 @@ static void salvage(void) {
     GameEvent restart = {.kind = "key_down", .key = "R"};
     assert(game_local_event(&local, &restart, &quit) && !quit && session_seal(s));
     assert(!value(&game, "saved", NULL) && rigid_stats(&s->world).bodies == 3);
+
+    // Salvage uses Up for the magnet. Losing input must not create a
+    // hidden magnet at the world origin after the cursor times out.
+    Input magnet = {140, 408, IDLE, 1, 0, MOVE_UP};
+    for (int i = 0; i < 2; ++i)
+        assert(session_input(s, 1, magnet) && session_seal(s));
+    for (int i = 0; i < 2; ++i) {
+        assert(session_seal(s));
+        Input held = session_view(s, UINT64_MAX)->frame.slots[1];
+        assert(held.controls == MOVE_UP && held.x == magnet.x && held.y == magnet.y);
+    }
+    assert(session_seal(s));
+    assert(!session_view(s, UINT64_MAX)->frame.slots[1].radius);
     finish(s, &game);
 }
 
@@ -135,6 +148,15 @@ static void courier(void) {
     }
     assert(value(&game, "route.0", "deliveries") == 2);
     assert(value(&game, "route.0", "falls") == 1);
+
+    // The host replaces Up (auto-jump) with its own steering every tick.
+    // Only the script's direction should survive the input timeout.
+    for (int i = 0; i < 2; ++i)
+        assert(session_input(s, 1, (Input){.radius = 1, .controls = MOVE_UP}) && session_seal(s));
+    for (int i = 0; i < 3; ++i)
+        assert(session_seal(s));
+    assert(!s->controls[1].latest.radius);
+    assert(s->world.previous[1].controls == WALK_RIGHT);
     finish(s, &game);
 }
 

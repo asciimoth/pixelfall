@@ -303,9 +303,11 @@ bool session_input(Session *s, int slot, Input input) {
         // An ordinary sample supersedes retries of the last accepted press.
         c->accepted_grab = false;
     }
+    uint8_t movement = input.controls & MOVEMENT;
+    c->steady = movement && movement == (c->latest.controls & MOVEMENT);
     if (c->latest.action) {
         // Preserve the original tap location until the host seals it.
-        c->latest.controls = (c->latest.controls & ~MOVEMENT) | (input.controls & MOVEMENT);
+        c->latest = frame_steer(c->latest, movement);
     } else {
         c->latest = input;
     }
@@ -525,6 +527,19 @@ static void resume_drag(Session *s, int slot, bool allow_retry) {
     c->has_target = false;
 }
 
+// Scripts can use direction buttons for tools or replace them with their own
+// steering. Only extend movement the remote character actually received.
+static uint8_t held_movement(const Session *s, int slot, uint64_t missed) {
+    const Control *c = &s->controls[slot];
+    if (!slot || !c->steady || missed > HZ / 5)
+        return 0;
+    const World *w = s->frontier ? frontier_world(s, slot) : &s->world;
+    uint8_t movement = c->latest.controls & MOVEMENT;
+    if (!w->players[slot].spawned || (w->previous[slot].controls & MOVEMENT) != movement)
+        return 0;
+    return movement;
+}
+
 static bool seal(Session *s, uint8_t data[RECORD_BYTES]) {
     if (s->verified != s->world.tick || s->world.tick == UINT64_MAX)
         return false;
@@ -533,12 +548,12 @@ static bool seal(Session *s, uint8_t data[RECORD_BYTES]) {
         Control *c = &s->controls[i];
         uint64_t missed = s->world.tick - c->sampled;
         if (missed > 2) {
-            // Only remote slots can lose samples in transit. Preserve the
-            // grip through a burst, but stop walking on schedule.
-            if (i != 0 && c->latest.op == DRAG && missed <= 8)
-                c->latest.controls &= ~MOVEMENT;
+            uint8_t movement = held_movement(s, i, missed);
+            if (i && c->latest.op == DRAG && missed <= 8)
+                c->latest = frame_steer(c->latest, movement);
             else {
-                c->latest = (Input){0};
+                c->latest = movement ? (Input){.radius = 1, .controls = movement | HIDE_CURSOR}
+                                     : (Input){0};
                 c->accepted_grab = false;
             }
         }

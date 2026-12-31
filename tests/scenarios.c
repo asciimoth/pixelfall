@@ -10,7 +10,7 @@ static void deck(const StreamView *v, const Player *p, const Materials *mat) {
     for (unsigned lead = 1; lead <= STREAM_LEAD; ++lead) {
         pending.sent = v->state.sample + lead;
         pending.inputs[pending.sent % STREAM_HISTORY].radius = 1;
-        StreamPreview preview = stream_predict(mat, v, 1, &pending);
+        StreamPreview preview = stream_predict(mat, v, 1, &pending, NULL);
         assert(preview.count == lead && preview.player.x == p->x && preview.player.y == p->y);
     }
     if (v->state.frame.tick != 54)
@@ -20,10 +20,10 @@ static void deck(const StreamView *v, const Player *p, const Materials *mat) {
     pending.sent = v->state.sample + 2;
     Input *in = &pending.inputs[pending.sent % STREAM_HISTORY];
     in->controls = WALK_LEFT;
-    StreamPreview step = stream_predict(mat, v, 1, &pending);
+    StreamPreview step = stream_predict(mat, v, 1, &pending, NULL);
     assert(step.player.x < p->x && step.player.x >= p->x - PLAYER_SPEED);
     *in = (Input){.radius = 1, .op = JUMP, .action = 1};
-    StreamPreview jump = stream_predict(mat, v, 1, &pending);
+    StreamPreview jump = stream_predict(mat, v, 1, &pending, NULL);
     assert(jump.player.y < p->y && abs(jump.player.x - p->x) <= PLAYER_SPEED);
 }
 
@@ -43,6 +43,168 @@ static void compare(const Forecast *f, const StreamView *v, const Snapshot *trut
                 *predicted += work_count(actual[j] ^ f->changed[i]->foreground[j]);
             }
         }
+}
+
+static void queued_pull(Forecast *f, StreamView *v, const Materials *mat, Input pickup) {
+    // The network still retries a kick when the player picks up the box.
+    // The next held target should already move the preview. Sending the
+    // actual grab after the kick is accepted must not reset the anchor.
+    Prediction queued = {.sent = v->state.sample};
+    Input kick = {.radius = 1, .op = KICK, .action = 1};
+    stream_record(&queued, queued.sent + 1, kick, NULL);
+    pickup.action = 2;
+    queued.presses[1] = (StreamPress){pickup, queued.sent};
+    Origin up = {pickup.x, pickup.y - 100};
+    stream_record(&queued, queued.sent + 1, kick, &up);
+    stream_record(&queued, queued.sent + 1, kick, &up);
+    StreamPreview delayed = stream_predict(mat, v, 1, &queued, NULL);
+    assert(delayed.inputs[0].op == KICK && delayed.inputs[1].op == GRAB);
+    assert(delayed.inputs[2].op == DRAG && delayed.inputs[2].y == up.y);
+    forecast_update(f, v, mat, 1, &delayed);
+    assert(f->grips[1].id && f->grips[1].y < pickup.y);
+    int lifted = f->grips[1].y;
+    stream_record(&queued, queued.sent + 1, pickup, &up);
+    delayed = stream_predict(mat, v, 1, &queued, NULL);
+    assert(delayed.inputs[3].op == DRAG && delayed.inputs[3].y == up.y);
+    forecast_update(f, v, mat, 1, &delayed);
+    assert(f->grips[1].y < lifted);
+
+    // A burst acknowledges earlier retries while the box is still at rest.
+    // Shortening the list of pending pulls must not drop it back down.
+    for (int i = 0; i < 8; ++i)
+        stream_record(&queued, queued.sent + 1, pickup, &up);
+    delayed = stream_predict(mat, v, 1, &queued, NULL);
+    forecast_update(f, v, mat, 1, &delayed);
+    lifted = f->grips[1].y;
+    StreamState *state = &v->state;
+    state->accepted = kick.action;
+    state->sample += 3;
+    delayed = stream_predict(mat, v, 1, &queued, NULL);
+    assert(delayed.count == 9 && delayed.inputs[0].op == GRAB);
+    forecast_update(f, v, mat, 1, &delayed);
+    assert(f->grips[1].y == lifted);
+    state->accepted = pickup.action;
+    state->grips[1] = (GripPose){.id = 1, .x = pickup.x, .y = pickup.y};
+    state->sample += 4;
+    for (int i = 0; i < 2; ++i) {
+        delayed = stream_predict(mat, v, 1, &queued, NULL);
+        assert(delayed.count == 5 && delayed.inputs[0].op == DRAG);
+        forecast_update(f, v, mat, 1, &delayed);
+        assert(abs(f->grips[1].y - lifted) <= 1);
+    }
+    // Changing the target must discard the old reach.
+    delayed = (StreamPreview){
+        .count = 1, .unconfirmed = 1, .inputs = {{pickup.x, pickup.y - 10, DRAG, 1, 0, 0}}};
+    forecast_update(f, v, mat, 1, &delayed);
+    assert(f->pull.samples == 1 && f->grips[1].y > lifted);
+    state->sample -= 7;
+    state->accepted = 0;
+    state->grips[1] = (GripPose){0};
+}
+
+// A sleeping box under the pointer. Withhold the pickup reply while the
+// player pulls up, then compare each draw to the host playing without lag.
+static void steering(void) {
+    Session *s = calloc(1, sizeof *s);
+    TestStream *link = calloc(1, sizeof *link);
+    Forecast *f = calloc(1, sizeof *f);
+    assert(s && link && f);
+    World *w = &s->world;
+    if (!demo_restore(w, ROOM_SEED, 0) || !rigid_open(w))
+        abort();
+    for (int x = MID - 60; x < MID + 60; ++x)
+        sim_write(w, x, FLOOR_Y, ROCK);
+    Input hover = {MID, FLOOR_Y - 8, IDLE, 1, 0, 0};
+    if (!rigid_spawn(w, (Input){MID, FLOOR_Y - 9, SPAWN_BOX(16), 1, 1, 0}))
+        abort();
+    sim_place_player(w, 1, (Player){.flying = true}, (Origin){MID - 50, FLOOR_Y - 80});
+    for (int i = 0; i <= DELAY; ++i)
+        art_reset(&s->views[i].overlay.texel);
+    session_start(s);
+    for (int i = 0; i < 2 * HZ; ++i)
+        if (!session_input(s, 1, hover) || !session_seal(s))
+            abort();
+    const StreamView *v = stream_check(link, s, 1);
+    assert(!link->base.forecast && v->state.motion_count == 1);
+    const PropMotion *box = v->state.motions;
+    assert(!box->vx && !box->vy && !box->spin);
+    Prediction pending = {.sent = v->state.sample};
+    Input grab = {hover.x, hover.y, GRAB, 1, 1, WALK_RIGHT};
+    for (int i = 0; i < STREAM_LEAD; ++i) {
+        Origin target = {hover.x, hover.y - i * 6};
+        stream_record(&pending, pending.sent + 1, grab, &target);
+        StreamPreview preview = stream_predict(w->mat, v, 1, &pending, NULL);
+        assert(preview.inputs[0].op == GRAB && preview.inputs[0].y == grab.y);
+        Input held = {target.x, target.y, DRAG, 1, 0, WALK_RIGHT};
+        if (i)
+            assert(preview.inputs[i].op == DRAG && preview.inputs[i].y == target.y);
+        forecast_update(f, v, w->mat, 1, &preview);
+        if (!session_input(s, 1, i ? held : grab) || !session_seal(s))
+            abort();
+        GripPose actual = rigid_grip(w, 1);
+        assert(f->grips[1].id && actual.id && !v->state.grips[1].id);
+        assert(abs(f->grips[1].y - actual.y) <= 2);
+        assert(abs(preview.player.x - w->players[1].x) <= SUBCELL);
+        if (i == 1)
+            assert(f->grips[1].y < hover.y);
+    }
+    assert(f->grips[1].y < hover.y - 20);
+
+    queued_pull(f, &link->client, w->mat, grab);
+
+    // A rejected pickup cannot be resurrected by an in-flight drag.
+    forecast_update(f, v, w->mat, 1,
+                    &(StreamPreview){.count = 1,
+                                     .unconfirmed = 1,
+                                     .inputs = {{MID, FLOOR_Y - 80, DRAG, 1, 0, 0}}});
+    assert(!f->grips[1].id && !f->count);
+
+    // Confirm the moving body. One new input must already steer it,
+    // including the final release flick, even across a grid rebase.
+    v = stream_check(link, s, 1);
+    GripPose g = v->state.grips[1];
+    assert(g.id && v->state.motion_count == 1);
+
+    // A retried hotkey steers without repeating the tap. The host keeps
+    // the grip until a real release, even across several retries.
+    pending = (Prediction){.sent = v->state.sample};
+    Input jump = {.radius = 1, .op = JUMP, .action = 2};
+    for (int i = 0; i < 3; ++i)
+        stream_record(&pending, pending.sent + 1, jump, NULL);
+    StreamPreview keys = stream_predict(w->mat, v, 1, &pending, NULL);
+    assert(keys.count == 3 && keys.inputs[0].op == JUMP && !keys.inputs[1].action);
+    forecast_update(f, v, w->mat, 1, &keys);
+    assert(f->grips[1].id);
+    stream_record(&pending, pending.sent + 1, (Input){.radius = 1}, NULL);
+    keys = stream_predict(w->mat, v, 1, &pending, NULL);
+    forecast_update(f, v, w->mat, 1, &keys);
+    assert(!f->grips[1].id);
+    // Switching to a different tool also ends the drag.
+    keys.inputs[3].op = ERASE;
+    forecast_update(f, v, w->mat, 1, &keys);
+    assert(!f->grips[1].id);
+
+    link->client.state.origin.x = -8 * TILE;
+    StreamPreview preview = {
+        .count = 1, .unconfirmed = 1, .inputs = {{g.x - 8 * TILE - 30, g.y, DRAG, 1, 0, 0}}};
+    forecast_update(f, v, w->mat, 1, &preview);
+    assert(f->grips[1].x < g.x);
+    preview.inputs[0].x += 60;
+    forecast_update(f, v, w->mat, 1, &preview);
+    assert(f->grips[1].x > g.x);
+    preview.inputs[0].op = TOSS;
+    preview.inputs[0].action = 2;
+    forecast_update(f, v, w->mat, 1, &preview);
+    assert(!f->grips[1].id && f->count);
+    preview.inputs[0].x = INT32_MAX;
+    forecast_update(f, v, w->mat, 1, &preview);
+    assert(f->grips[1].x == g.x && !f->count);
+    link->client.state.origin.x = 0;
+    check_view(v, session_view(s, UINT64_MAX), 1);
+    session_close(s);
+    free(f);
+    free(link);
+    free(s);
 }
 
 static void scenario(Scenario scene) {
@@ -90,12 +252,12 @@ static void scenario(Scenario scene) {
         if (scene == TROLLEY && t > 20)
             deck(v, &p, w->mat);
         Prediction input = {.sent = t + 6};
-        StreamPreview preview = stream_predict(w->mat, v, 1, &input);
+        StreamPreview preview = stream_predict(w->mat, v, 1, &input, NULL);
         forecast_update(f, v, w->mat, 1, &preview);
         projected = preview.player;
         if (scene == TROLLEY && t == 54) {
             assert(f->lead == 3 && projected.x > p.x);
-            StreamPreview again = stream_predict(w->mat, v, 1, &input);
+            StreamPreview again = stream_predict(w->mat, v, 1, &input, NULL);
             forecast_update(f, v, w->mat, 1, &again);
             assert(again.player.x == projected.x && again.player.y == projected.y);
         }
@@ -138,7 +300,7 @@ static void dismount(bool skip) {
     Player p = v->state.players[1];
     assert(!p.grounded && p.vy < 0 && !v->state.carried);
     Prediction pending = {.sent = v->state.sample + 1};
-    assert(stream_predict(s->world.mat, v, 1, &pending).player.y < p.y);
+    assert(stream_predict(s->world.mat, v, 1, &pending, NULL).player.y < p.y);
     session_close(s);
     free(link);
     free(s);
@@ -216,7 +378,7 @@ static void mask(void) {
     for (unsigned i = 6; i <= STREAM_LEAD + 2; ++i) {
         ++preview.unconfirmed;
         forecast_update(f, view, demo_materials(), 1, &preview);
-        assert(f->lead == (i < STREAM_LEAD ? i : STREAM_LEAD));
+        assert(f->lead == (i < FORECAST_PASSIVE ? i : FORECAST_PASSIVE));
     }
     StreamPreview interrupted = {.count = 1, .unconfirmed = preview.unconfirmed};
     forecast_update(f, view, demo_materials(), 1, &interrupted);
@@ -291,6 +453,7 @@ static void tile_budget(void) {
 }
 
 int main(void) {
+    steering();
     tile_budget();
     dismount(true);
     dismount(false);

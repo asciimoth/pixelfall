@@ -298,9 +298,11 @@ static void repeat_view(StreamSender *base, StreamView *client, uint8_t *data) {
     client->history = history;
     art_reset(&v->overlay.texel);
     v->players[0] = (Player){.spawned = true, .x = 100 * SUBCELL, .y = 100 * SUBCELL};
+    Input right = {.radius = 1, .controls = WALK_RIGHT | HIDE_CURSOR};
+    v->frame.slots[0] = right;
     v->cells[0][0] = ROCK;
     v->overlay.motion_count = 1;
-    v->overlay.motions[0] = (PropMotion){.bounds = {0, 0, 1, 1}, .rows = {1}};
+    v->overlay.motions[0] = (PropMotion){.bounds = {0, 0, 1, 1}, .vx = SUBCELL, .rows = {1}};
     base->forecast = true;
     StreamLimits limits = {.sample = 4, .action = 1};
     // A repeat cannot establish a baseline, even with the join sentinel.
@@ -322,7 +324,7 @@ static void repeat_view(StreamSender *base, StreamView *client, uint8_t *data) {
     assert(!client->state.frame.tick && client->state.motion_count == 1);
     assert(stream_read(client, 0, limits, data, n));
     assert(client->state.frame.tick == 4 && client->state.sample == 4 &&
-           client->state.accepted == 1 && !client->state.motion_count);
+           client->state.accepted == 1 && !client->state.motion_count && !client->state.held);
     assert(history->previous.state.motion_count == 1 &&
            history->previous.tiles[0].cells[0] == ROCK);
     assert(!stream_read(client, 0, limits, data, n));
@@ -334,6 +336,7 @@ static void repeat_view(StreamSender *base, StreamView *client, uint8_t *data) {
     assert(n == STREAM_HEADER && stream_read(client, 0, limits, data, n));
     const StreamView *previous = stream_display(client, 3);
     assert(previous->state.frame.tick == 4 && !previous->state.motion_count);
+    assert(!previous->state.held && client->state.held == 1);
     assert(previous->tiles[0].cells[0] == ROCK);
 
     // Fresh motion samples still need delivery when all pixels are identical.
@@ -341,7 +344,7 @@ static void repeat_view(StreamSender *base, StreamView *client, uint8_t *data) {
     base->forecast = true;
     n = stream_write(base, v, 0, 1, 4, data, STREAM_BYTES);
     assert(n > STREAM_HEADER && stream_read(client, 0, limits, data, n));
-    assert(client->state.motion_count == 1);
+    assert(client->state.motion_count == 1 && client->state.held == 2);
 
     // An actor-only change must still publish a fresh pose.
     base->forecast = false;
@@ -350,6 +353,34 @@ static void repeat_view(StreamSender *base, StreamView *client, uint8_t *data) {
     n = stream_write(base, v, 0, 1, 4, data, STREAM_BYTES);
     assert(n > STREAM_HEADER && stream_read(client, 0, limits, data, n));
     check_view(client, v, 0);
+    v->frame.tick += 4;
+    n = stream_write(base, v, 0, 1, 4, data, STREAM_BYTES);
+    assert(n && stream_read(client, 0, limits, data, n) && client->state.held == 7);
+
+    // The host stops moving after twelve missed samples. The movement
+    // already covered must stay retired through the timeout and repeats.
+    v->frame.tick += 5;
+    v->players[0].flying = true;
+    n = stream_write(base, v, 0, 1, 4, data, STREAM_BYTES);
+    assert(n && stream_read(client, 0, limits, data, n) && client->state.held == 12);
+    Prediction pending = {.sent = 4};
+    for (unsigned i = 0; i < STREAM_LEAD + 1; ++i)
+        stream_record(&pending, pending.sent + 1, right, NULL);
+    const Materials *mat = demo_materials();
+    StreamPreview moving = stream_predict(mat, client, 0, &pending, NULL);
+    assert(moving.player.x > v->players[0].x);
+    v->frame.slots[0] = (Input){0};
+    for (int i = 0; i < 2; ++i) {
+        ++v->frame.tick;
+        n = stream_write(base, v, 0, 1, 4, data, STREAM_BYTES);
+        assert(n && stream_read(client, 0, limits, data, n));
+        assert(stream_predict(mat, client, 0, &pending, NULL).player.x == moving.player.x);
+        assert(client->state.held == 12);
+    }
+    ++v->frame.tick;
+    ++limits.sample;
+    n = stream_write(base, v, 0, 1, 5, data, STREAM_BYTES);
+    assert(n && stream_read(client, 0, limits, data, n) && !client->state.held);
     client->history = NULL;
     free(history);
     free(v);
@@ -653,7 +684,7 @@ static void lift(void) {
     const StreamView *air = stream_update(link, v, 1, 1);
     assert(!air->state.carried);
     Prediction next = {.sent = air->state.sample + 1};
-    assert(stream_predict(demo_materials(), air, 1, &next).player.y < landed.y);
+    assert(stream_predict(demo_materials(), air, 1, &next, NULL).player.y < landed.y);
     free(v);
     free(link);
 }
@@ -666,19 +697,20 @@ static void prediction(StreamView *client) {
     s->sample = STREAM_HISTORY - 1;
     // A repeated flight toggle still moves on every step, across the ring boundary.
     Prediction inputs = {.sent = s->sample + 2};
-    for (int i = 0; i < STREAM_LEAD; ++i)
+    enum { STALL = STREAM_LEAD + 5 };
+    for (int i = 0; i < STALL; ++i)
         inputs.inputs[i] = (Input){5, 5, TOGGLE_FLIGHT, 1, 1, WALK_RIGHT};
-    StreamPreview preview = stream_predict(demo_materials(), client, 1, &inputs);
+    StreamPreview preview = stream_predict(demo_materials(), client, 1, &inputs, NULL);
     assert(preview.player.flying && preview.player.x == p->x + 28 && !p->flying);
     assert(preview.count == 2 && preview.inputs[1].op == IDLE);
     assert(frame_valid_slot(preview.inputs[1]) && !preview.inputs[1].action);
     // Demotion cancels prediction. Promotion can precede the next host view.
     Prediction promoted = inputs;
     promoted.discarded = promoted.sent;
-    preview = stream_predict(demo_materials(), client, 1, &promoted);
+    preview = stream_predict(demo_materials(), client, 1, &promoted, NULL);
     assert(!preview.count && !preview.unconfirmed && !preview.player.flying);
     promoted.inputs[++promoted.sent % STREAM_HISTORY] = (Input){.radius = 1, .controls = WALK_LEFT};
-    preview = stream_predict(demo_materials(), client, 1, &promoted);
+    preview = stream_predict(demo_materials(), client, 1, &promoted, NULL);
     assert(preview.count == 1 && preview.unconfirmed == 1 && !preview.player.flying);
     assert(preview.inputs[0].controls == WALK_LEFT);
     assert(!stream_unconfirmed(&promoted, promoted.sent));
@@ -686,7 +718,7 @@ static void prediction(StreamView *client) {
     Prediction placement = inputs;
     placement.inputs[0] = placement.inputs[1] =
         (Input){5, 5, SPAWN_BOX(1), 1, 1, WALK_RIGHT | BACKGROUND_PROP};
-    preview = stream_predict(demo_materials(), client, 1, &placement);
+    preview = stream_predict(demo_materials(), client, 1, &placement, NULL);
     assert(preview.inputs[0].action && preview.inputs[0].op == SPAWN_BOX(1));
     assert(frame_valid_slot(preview.inputs[1]) && preview.inputs[1].op == IDLE &&
            preview.inputs[1].controls == WALK_RIGHT);
@@ -696,26 +728,40 @@ static void prediction(StreamView *client) {
     // Lua can aim beyond the loaded grid. Keep exact world targets across a rebase.
     inputs.inputs[1].x = INT32_MIN;
     inputs.inputs[1].y = INT32_MAX;
-    preview = stream_predict(demo_materials(), client, 1, &inputs);
+    preview = stream_predict(demo_materials(), client, 1, &inputs, NULL);
     assert(preview.inputs[0].x == -TILE && preview.inputs[0].y == -2 * TILE);
     assert(preview.inputs[1].x == INT32_MIN && preview.inputs[1].y == INT32_MAX);
     assert(inputs.inputs[1].op == TOGGLE_FLIGHT && preview.inputs[1].op == IDLE);
     s->origin = (Origin){0};
 
-    // A quarter-second stall holds the short preview. Rebase on confirmation
+    // A long stall bounds the preview. Rebase on confirmation
     // without toggling twice, then fall back if the history is overwritten.
-    inputs.sent = s->sample + HZ / 4;
-    preview = stream_predict(demo_materials(), client, 1, &inputs);
-    assert(preview.count == STREAM_LEAD && preview.unconfirmed == HZ / 4);
+    inputs.sent = s->sample + STALL;
+    preview = stream_predict(demo_materials(), client, 1, &inputs, NULL);
+    assert(preview.count == STREAM_LEAD && preview.unconfirmed == STALL);
     assert(preview.player.flying &&
            preview.player.x == p->x + 28 + (STREAM_LEAD - 2) * PLAYER_SPEED);
+    // A direction change must reach the very next draw, even if that
+    // toggle is still in flight and the movement horizon is already full.
+    inputs.inputs[inputs.sent % STREAM_HISTORY].controls = WALK_LEFT;
+    preview = stream_predict(demo_materials(), client, 1, &inputs, NULL);
+    assert(preview.player.flying && preview.player.facing_left);
+    assert(preview.player.vx == PLAYER_SPEED - PLAYER_ACCELERATION);
+    assert(preview.inputs[0].action == 1 && preview.inputs[STREAM_LEAD - 1].op == IDLE);
+    // With no new acknowledgment, braking cannot rewind the whole walk.
+    int moving = preview.player.x;
+    for (int i = 0; i < STREAM_LEAD; ++i) {
+        inputs.inputs[++inputs.sent % STREAM_HISTORY] = (Input){.radius = 1};
+        preview = stream_predict(demo_materials(), client, 1, &inputs, NULL);
+        assert(preview.player.x >= moving - 2 * PLAYER_SPEED);
+    }
     inputs.sent = s->sample + STREAM_HISTORY + 1;
-    assert(!stream_predict(demo_materials(), client, 1, &inputs).player.flying);
+    assert(!stream_predict(demo_materials(), client, 1, &inputs, NULL).player.flying);
     p->flying = true;
     ++s->sample;
     s->accepted = 1;
     inputs.sent = s->sample + 1;
-    assert(stream_predict(demo_materials(), client, 1, &inputs).player.flying);
+    assert(stream_predict(demo_materials(), client, 1, &inputs, NULL).player.flying);
 
     // The next column is in another tile. A prop blocks flight even while
     // burning. An airborne grain at the same position doesn't.
@@ -724,14 +770,14 @@ static void prediction(StreamView *client) {
     tile->foreground[0] = 1;
     assert(stream_collision(client, TILE, TILE) == PROP_STEP);
     assert(stream_collision(client, 2 * TILE, TILE) == BARRIER);
-    assert(stream_predict(demo_materials(), client, 1, &inputs).player.x == p->x);
+    assert(stream_predict(demo_materials(), client, 1, &inputs, NULL).player.x == p->x);
     tile->foreground[0] = 0;
     tile->cells[0] = GRAIN;
     tile->airborne[0] = 1;
     assert(stream_collision(client, TILE, TILE) == AIR);
-    assert(stream_predict(demo_materials(), client, 1, &inputs).player.x > p->x);
+    assert(stream_predict(demo_materials(), client, 1, &inputs, NULL).player.x > p->x);
     tile->airborne[0] = 0;
-    assert(stream_predict(demo_materials(), client, 1, &inputs).player.x == p->x);
+    assert(stream_predict(demo_materials(), client, 1, &inputs, NULL).player.x == p->x);
 
     p->flying = false;
     tile->cells[0] = AIR;
@@ -739,22 +785,22 @@ static void prediction(StreamView *client) {
     p->oil_ticks = 2;
     p->vx = PLAYER_SPEED;
     inputs.inputs[1] = (Input){.controls = WALK_LEFT};
-    preview = stream_predict(demo_materials(), client, 1, &inputs);
+    preview = stream_predict(demo_materials(), client, 1, &inputs, NULL);
     assert(preview.player.oil_ticks == 1 && p->oil_ticks == 2);
     assert(preview.player.vx == PLAYER_SPEED - 1);
     inputs.inputs[1] = (Input){0};
     for (int i = 0; i < 2; ++i) {
         s->frame.tick = i;
-        preview = stream_predict(demo_materials(), client, 1, &inputs);
+        preview = stream_predict(demo_materials(), client, 1, &inputs, NULL);
         assert(preview.player.vx == PLAYER_SPEED - (1 - i));
     }
     p->vx = 0;
     p->oil_ticks = 0;
     inputs.inputs[1] = (Input){.op = JUMP, .action = 2};
-    assert(stream_predict(demo_materials(), client, 1, &inputs).player.y < p->y);
+    assert(stream_predict(demo_materials(), client, 1, &inputs, NULL).player.y < p->y);
     inputs.inputs[1] = inputs.inputs[2] = (Input){.op = KICK, .action = 2, .controls = WALK_LEFT};
     ++inputs.sent;
-    preview = stream_predict(demo_materials(), client, 1, &inputs);
+    preview = stream_predict(demo_materials(), client, 1, &inputs, NULL);
     assert(preview.kick.facing_left && preview.kick.ticks_left == KICK_POSE_TICKS - 1);
     assert(!s->kicks[1].ticks_left);
 
@@ -767,7 +813,7 @@ static void prediction(StreamView *client) {
     for (int i = 0; i < STREAM_LEAD; ++i)
         inputs.inputs[(s->sample + i + 1) % STREAM_HISTORY] =
             (Input){.radius = 1, .controls = WALK_RIGHT};
-    preview = stream_predict(demo_materials(), client, 1, &inputs);
+    preview = stream_predict(demo_materials(), client, 1, &inputs, NULL);
     assert(preview.player.x > other->x + PLAYER_W * SUBCELL && preview.player.vx > 0);
     assert(other->x == 39 * SUBCELL + 5 && other->vx == 60);
 }
@@ -781,23 +827,221 @@ static void predict_custom(StreamView *client) {
                    [2] = {.radius = 1, .op = CUSTOM, .action = 1, .controls = WALK_RIGHT},
                    [3] = {.radius = 1, .controls = WALK_RIGHT}},
     };
-    StreamPreview preview = stream_predict(demo_materials(), client, 0, &pending);
+    StreamPreview preview = stream_predict(demo_materials(), client, 0, &pending, NULL);
     assert(!preview.player.spawned && preview.unconfirmed == 3 && !preview.count);
 
     Player *p = &s->players[0];
     *p = (Player){
         .x = 30 * SUBCELL, .y = 24 * SUBCELL, .vx = PLAYER_SPEED, .spawned = true, .flying = true};
-    preview = stream_predict(demo_materials(), client, 0, &pending);
-    assert(preview.unconfirmed == 3 && preview.count == 1);
-    assert(preview.player.x == p->x + PLAYER_SPEED);
+    preview = stream_predict(demo_materials(), client, 0, &pending, NULL);
+    assert(preview.unconfirmed == 3 && preview.count == 3 && preview.inputs[1].op == CUSTOM);
+    assert(preview.player.x == p->x + 3 * PLAYER_SPEED);
 
     // The host confirmed the custom action, but its retry still carries movement.
     s->accepted = 1;
     s->sample = 1;
     p->x = 50 * SUBCELL;
-    preview = stream_predict(demo_materials(), client, 0, &pending);
+    preview = stream_predict(demo_materials(), client, 0, &pending, NULL);
     assert(preview.unconfirmed == 2 && preview.count == 2 && preview.inputs[0].op == IDLE);
     assert(preview.player.x == p->x + 2 * PLAYER_SPEED);
+}
+
+static void queued_press(StreamView *client) {
+    StreamState *s = &client->state;
+    s->live = (TileRect){.right = 2, .bottom = 2};
+    Player *p = &s->players[1];
+    *p = (Player){.x = 30 * SUBCELL, .y = 24 * SUBCELL, .spawned = true};
+    // The second press wraps the queue. Only the kick has gone over the wire.
+    s->accepted = STREAM_PRESSES - 1;
+    Input kick = {.radius = 1, .op = KICK, .action = STREAM_PRESSES};
+    Input fly = {.radius = 1, .op = TOGGLE_FLIGHT, .action = STREAM_PRESSES + 1};
+    Prediction pending = {0};
+    stream_record(&pending, 1, kick, NULL);
+    stream_record(&pending, 2, kick, NULL);
+    pending.presses[0] = (StreamPress){fly, pending.sent};
+    kick.controls = WALK_LEFT | MOVE_UP;
+    stream_record(&pending, 3, kick, NULL);
+    StreamPreview preview = stream_predict(demo_materials(), client, 1, &pending, NULL);
+    assert(preview.inputs[0].op == KICK && preview.inputs[1].op == IDLE);
+    assert(preview.inputs[2].op == TOGGLE_FLIGHT && preview.inputs[2].controls == kick.controls);
+    assert(preview.player.flying && preview.player.facing_left && preview.player.vy < 0);
+    assert(pending.inputs[3].op == KICK && !p->flying);
+
+    // First the kick is accepted, then the actual toggle is transmitted.
+    // Rebase across the predicted tap without toggling a second time.
+    s->sample = 2;
+    s->accepted = kick.action;
+    stream_record(&pending, 4, fly, NULL);
+    preview = stream_predict(demo_materials(), client, 1, &pending, NULL);
+    assert(preview.inputs[0].op == TOGGLE_FLIGHT && preview.inputs[1].op == IDLE);
+    assert(preview.player.flying);
+    s->sample = 3;
+    assert(stream_predict(demo_materials(), client, 1, &pending, NULL).player.flying);
+    s->sample = 4;
+    s->accepted = fly.action;
+    stream_record(&pending, 5, fly, NULL);
+    // A host override wins even when the toggle is still being retried.
+    assert(!stream_predict(demo_materials(), client, 1, &pending, NULL).player.flying);
+
+    // Two taps can fill the last two prediction steps during a stall.
+    // Keep their order and targets, but include a subsequent turn immediately.
+    pending = (Prediction){.sent = s->sample};
+    for (int i = 0; i < STREAM_LEAD - 2; ++i)
+        stream_record(&pending, pending.sent + 1, (Input){.radius = 1}, NULL);
+    kick.action = s->accepted + 1;
+    kick.controls = WALK_RIGHT;
+    fly.action = kick.action + 1;
+    fly.x = 123;
+    pending.presses[kick.action % STREAM_PRESSES] = (StreamPress){fly, pending.sent};
+    stream_record(&pending, pending.sent + 1, kick, NULL);
+    stream_record(&pending, pending.sent + 1, kick, NULL);
+    kick.controls = WALK_LEFT | MOVE_UP;
+    stream_record(&pending, pending.sent + 1, kick, NULL);
+    preview = stream_predict(demo_materials(), client, 1, &pending, NULL);
+    assert(preview.count == STREAM_LEAD && preview.unconfirmed == STREAM_LEAD + 1);
+    assert(preview.inputs[STREAM_LEAD - 2].op == KICK);
+    Input last = preview.inputs[STREAM_LEAD - 1];
+    assert(last.op == TOGGLE_FLIGHT && last.action == fly.action && last.x == fly.x);
+    assert(last.controls == kick.controls);
+    assert(preview.player.flying && preview.player.facing_left);
+}
+
+static void held_steering(StreamView *client) {
+    StreamState *s = &client->state;
+    s->live = (TileRect){.right = 4, .bottom = 2};
+    Player *p = &s->players[1];
+    *p = (Player){
+        .x = 50 * SUBCELL, .y = 24 * SUBCELL, .spawned = true, .flying = true, .vx = PLAYER_SPEED};
+    const Materials *m = demo_materials();
+    Prediction pending = {0};
+    Input right = {.radius = 1, .controls = WALK_RIGHT};
+    s->frame.slots[1] = right;
+    s->held_movement = WALK_RIGHT;
+    s->sample = 1;
+    for (unsigned i = 1; i <= 3; ++i)
+        stream_record(&pending, i, right, NULL);
+    for (unsigned i = 1; i <= 10; ++i) {
+        ++s->frame.tick;
+        ++s->held;
+        p->x += PLAYER_SPEED;
+        stream_record(&pending, 3 + i, right, NULL);
+        StreamPreview preview = stream_predict(m, client, 1, &pending, NULL);
+        assert(preview.count == i + 2 && preview.unconfirmed == i + 2);
+        assert(preview.player.x == p->x + 2 * PLAYER_SPEED);
+    }
+    // Only the matching prefix is covered. A reversal or a tap still runs.
+    pending.inputs[3].controls = WALK_LEFT;
+    assert(stream_predict(m, client, 1, &pending, NULL).player.x > p->x + 2 * PLAYER_SPEED);
+    pending.inputs[3] = right;
+    pending.inputs[3].op = TOGGLE_FLIGHT;
+    pending.inputs[3].action = 1;
+    assert(!stream_predict(m, client, 1, &pending, NULL).player.flying);
+}
+
+static void reconciliation(StreamView *client) {
+    StreamState *s = &client->state;
+    s->live = (TileRect){.right = 4, .bottom = 2};
+    Player *p = &s->players[1];
+    *p = (Player){
+        .x = 90 * SUBCELL, .y = 24 * SUBCELL, .spawned = true, .flying = true, .vx = PLAYER_SPEED};
+    const Materials *m = demo_materials();
+    Prediction pending = {0};
+    StreamCorrection last = {0};
+    Input right = {.radius = 1, .controls = WALK_RIGHT};
+    stream_record(&pending, 1, right, NULL);
+    StreamPreview first = stream_predict(m, client, 1, &pending, &last);
+    assert(first.player.x == p->x + PLAYER_SPEED);
+
+    // The host held the same command for one more tick, then received two
+    // together. Raw replay moves twice, then freezes. Keep moving locally.
+    int x = first.player.x;
+    for (unsigned i = 2; i <= 24; ++i) {
+        ++s->frame.tick;
+        p->x += PLAYER_SPEED;
+        if (i % 2)
+            s->sample += 2;
+        stream_record(&pending, i, right, NULL);
+        StreamPreview preview = stream_predict(m, client, 1, &pending, &last);
+        assert(abs(preview.player.x - x - PLAYER_SPEED) <= PLAYER_SPEED / 4);
+        x = preview.player.x;
+        assert(stream_predict(m, client, 1, &pending, &last).player.x == x);
+    }
+
+    // A grid change doesn't move the player. A new command gets exactly the
+    // same displacement with and without the outstanding correction.
+    s->origin.x = TILE;
+    p->x -= TILE * SUBCELL;
+    stream_record(&pending, 25, (Input){.radius = 1, .controls = WALK_LEFT | MOVE_UP}, NULL);
+    StreamPreview raw = stream_predict(m, client, 1, &pending, NULL);
+    StreamPreview shown = stream_predict(m, client, 1, &pending, &last);
+    assert(shown.player.facing_left && shown.player.y == raw.player.y && shown.player.y < p->y);
+    assert(shown.player.x != raw.player.x && shown.player.vx == raw.player.vx);
+    int error = abs(shown.player.x - raw.player.x);
+    for (unsigned i = 26; i <= 36; ++i) {
+        stream_record(&pending, i, right, NULL);
+        raw = stream_predict(m, client, 1, &pending, NULL);
+        shown = stream_predict(m, client, 1, &pending, &last);
+        int next = abs(shown.player.x - raw.player.x);
+        assert(error ? next < error : !next);
+        error = next;
+    }
+    assert(!error);
+
+    // Snap on a teleport and drop all offsets when history is retired.
+    p->x += 30 * SUBCELL;
+    stream_record(&pending, 37, right, NULL);
+    raw = stream_predict(m, client, 1, &pending, NULL);
+    shown = stream_predict(m, client, 1, &pending, &last);
+    assert(raw.player.x == shown.player.x);
+    pending.discarded = pending.sent;
+    assert(stream_predict(m, client, 1, &pending, &last).player.x == p->x && !last.valid);
+
+    // A newly confirmed wall wins over an offset leading into it.
+    s->sample = pending.sent;
+    p->x = (TILE - PLAYER_W + 2) * SUBCELL;
+    p->vx = 0;
+    stream_record(&pending, 38, right, NULL);
+    assert(stream_predict(m, client, 1, &pending, &last).player.x > p->x);
+    s->sample = pending.sent;
+    p->x = (TILE - PLAYER_W) * SUBCELL;
+    client->tiles[stream_index(1, 0)].foreground[24] = 1;
+    stream_record(&pending, 39, right, NULL);
+    shown = stream_predict(m, client, 1, &pending, &last);
+    assert(shown.player.x == p->x && !shown.player.vx);
+
+    // A small contact gap at a floor seam still permits a local jump.
+    s->sample = pending.sent;
+    p->flying = false;
+    p->y = (TILE - PLAYER_H) * SUBCELL - SUBCELL / 2;
+    p->vy = 2;
+    client->tiles[stream_index(0, 1)].cells[TILE - 3] = ROCK;
+    stream_record(&pending, 40, (Input){.op = JUMP, .radius = 1, .action = 1}, NULL);
+    shown = stream_predict(m, client, 1, &pending, &last);
+    assert(shown.player.y == p->y - PLAYER_JUMP && shown.player.vy == -PLAYER_JUMP);
+
+    // At the lead limit the preview holds. The first reply can acknowledge
+    // many commands while the server has taken fewer steps than predicted.
+    s->sample = pending.sent;
+    *p = (Player){
+        .x = 10 * SUBCELL, .y = 24 * SUBCELL, .spawned = true, .flying = true, .vx = PLAYER_SPEED};
+    for (unsigned i = 1; i < STREAM_LEAD; ++i)
+        stream_record(&pending, pending.sent + 1, right, NULL);
+    shown = stream_predict(m, client, 1, &pending, &last);
+    assert(shown.player.x == p->x + (STREAM_LEAD - 1) * PLAYER_SPEED);
+    p->x -= 2 * SUBCELL;
+    stream_record(&pending, pending.sent + 1, right, NULL);
+    shown = stream_predict(m, client, 1, &pending, &last);
+    assert(shown.player.x > p->x + STREAM_LEAD * PLAYER_SPEED);
+    // Reaching sample 17 must not discard the remaining correction.
+    stream_record(&pending, pending.sent + 1, right, NULL);
+    assert(stream_predict(m, client, 1, &pending, &last).player.x == shown.player.x);
+    stream_record(&pending, pending.sent + 1, right, NULL);
+    assert(stream_predict(m, client, 1, &pending, &last).player.x == shown.player.x);
+    s->sample = pending.sent - 1;
+    p->x += 2 * PLAYER_SPEED;
+    stream_record(&pending, pending.sent + 1, right, NULL);
+    StreamPreview resumed = stream_predict(m, client, 1, &pending, &last);
+    assert(resumed.player.x == shown.player.x + PLAYER_SPEED - SUBCELL);
 }
 
 int main(void) {
@@ -811,6 +1055,12 @@ int main(void) {
     prediction(client);
     memset(client, 0, sizeof *client);
     predict_custom(client);
+    memset(client, 0, sizeof *client);
+    queued_press(client);
+    memset(client, 0, sizeof *client);
+    held_steering(client);
+    memset(client, 0, sizeof *client);
+    reconciliation(client);
     memset(client, 0, sizeof *client);
     cadence(base, data);
     memset(base, 0, sizeof *base);

@@ -497,10 +497,10 @@ static bool shared_box(const RigidOverlay *o, const PropMotion *m) {
 // Keep the body at the local grab point ahead of debris, then prefer the
 // center of the viewport. Resolve ties in the solver's raster order.
 static size_t write_motions(const RigidOverlay *o, TileRect live, Camera camera, GripPose grip,
-                            uint8_t *data) {
+                            Input cursor, bool forecast, uint8_t *data) {
     size_t used = 1;
     unsigned count = 0;
-    for (int pass = 0; pass < 3; ++pass)
+    for (int pass = 0; pass < (forecast ? 3 : 1); ++pass)
         for (unsigned i = 0; i < o->motion_count && count < STREAM_MOTIONS; ++i) {
             const PropMotion *m = &o->motions[i];
             PropRect b = m->bounds;
@@ -510,10 +510,10 @@ static size_t write_motions(const RigidOverlay *o, TileRect live, Camera camera,
                          b.x < camera.left + VIEW_W / 2 + 128 &&
                          b.y + b.height > camera.top + VIEW_H / 2 - 128 &&
                          b.y < camera.top + VIEW_H / 2 + 128;
-            int gx = grip.x - b.x, gy = grip.y - b.y;
-            bool held = grip.id && (unsigned)gx < (unsigned)b.width &&
-                        (unsigned)gy < (unsigned)b.height && (m->rows[gy] >> gx & 1);
-            if (pass != (held ? 0 : close ? 1 : 2))
+            bool local = grip.id ? rigid_motion_at(m, grip.x, grip.y)
+                                 : cursor.radius && !(cursor.controls & HIDE_CURSOR) &&
+                                       rigid_motion_at(m, cursor.x, cursor.y);
+            if ((!local && !rigid_motion_moving(m)) || pass != (local ? 0 : close ? 1 : 2))
                 continue;
             int stride = shared_box(o, m) ? (b.width + 7) / 8 : 0;
             size_t n = MOTION_HEADER + stride * b.height;
@@ -615,8 +615,9 @@ size_t stream_write(StreamSender *base, const Snapshot *view, int slot, uint32_t
         memcpy(base->actors, data + CROP, bytes);
         base->actor_bytes = bytes;
     }
-    if (base->forecast && view->overlay.motion_count) {
-        size_t n = write_motions(&view->overlay, live, camera, view->grips[slot], data + used);
+    if (view->overlay.motion_count) {
+        size_t n = write_motions(&view->overlay, live, camera, view->grips[slot],
+                                 view->frame.slots[slot], base->forecast, data + used);
         if (n) {
             repeat = false;
             data[SPAWNED] |= MOTION_PRESENT;
@@ -823,6 +824,21 @@ const StreamView *stream_display(const StreamView *latest, uint64_t displayed) {
     return prev->state.frame.tick == tick - 1 ? prev : latest;
 }
 
+// A timeout clears the host's input without advancing the acknowledgment.
+// Stop counting there, but don't replay the steps already taken.
+static void track_held(StreamState *next, const StreamState *s, int slot, Input input) {
+    uint8_t movement = input.controls & MOVEMENT;
+    if (!s->sample || next->sample != s->sample) {
+        next->held_movement = movement;
+        return;
+    }
+    next->held = s->held;
+    next->held_movement = s->held_movement;
+    if (movement && movement == s->held_movement &&
+        movement == (s->frame.slots[slot].controls & MOVEMENT))
+        next->held += next->frame.tick - s->frame.tick;
+}
+
 bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t *data,
                  size_t size) {
     StreamState *s = &base->state;
@@ -843,9 +859,12 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
             return false;
         if (base->history)
             remember_view(base, base->history);
+        track_held(&next, s, slot, s->frame.slots[slot]);
         s->frame.tick = next.frame.tick;
         s->accepted = next.accepted;
         s->sample = next.sample;
+        s->held = next.held;
+        s->held_movement = next.held_movement;
         s->motion_count = 0; // Forecasts are per update, never carried forward.
         return true;
     }
@@ -995,6 +1014,7 @@ bool stream_read(StreamView *base, int slot, StreamLimits limits, const uint8_t 
         for (unsigned i = 0; i < TEXTURE_DYNAMIC_COUNT; ++i)
             if (changes.pixels[i])
                 replace_skin(base, i, changes.pixels[i], changes.length[i]);
+    track_held(&next, s, slot, next.frame.slots[slot]);
     *s = next;
     return true;
 }
@@ -1016,31 +1036,134 @@ uint8_t stream_collision(const StreamView *view, int x, int y) {
     return collision(view, x, y);
 }
 
+void stream_record(Prediction *pending, uint32_t sample, Input in, const Origin *drag) {
+    unsigned i = sample % STREAM_HISTORY;
+    pending->sent = sample;
+    pending->inputs[i] = in;
+    pending->dragging[i] = drag != NULL;
+    if (drag)
+        pending->targets[i] = *drag;
+}
+
+// A retry carries the latest steering but still names the oldest tap. Replay
+// the next queued tap at its first local opportunity, even before the retry
+// is acknowledged. If the host has since passed that sample, start at the
+// first outstanding one. The action number prevents a second application.
+static Input local_input(const Prediction *pending, uint32_t seq, uint32_t action) {
+    unsigned i = seq % STREAM_HISTORY;
+    Input in = pending->inputs[i];
+    if (in.action && in.action <= action) {
+        in = frame_idle(in);
+        if (pending->dragging[i]) {
+            in.op = DRAG;
+            in.x = pending->targets[i].x;
+            in.y = pending->targets[i].y;
+        }
+    }
+    const StreamPress *next = &pending->presses[action % STREAM_PRESSES];
+    if (!in.action && action < UINT32_MAX && next->input.action == action + 1 && next->after < seq)
+        return frame_steer(next->input, in.controls);
+    return in;
+}
+
+// Close a quarter of the gap per input, at most one cell. A correction
+// after a stall should not reverse a full-speed walk.
+static int remaining(int offset) {
+    if (offset > 4 * SUBCELL)
+        return offset - SUBCELL;
+    if (offset < -4 * SUBCELL)
+        return offset + SUBCELL;
+    return offset * 3 / 4;
+}
+
+// Compare two poses for the same input sequence. Only the discrepancy
+// decays. The newest command contributes its entire displacement immediately.
+static void reconcile(StreamCorrection *last, const Prediction *pending, PlayerField field,
+                      Origin origin, int slot, const Player *before, Player *p) {
+    int64_t x = (int64_t)origin.x * SUBCELL, y = (int64_t)origin.y * SUBCELL;
+    int raw_x = p->x, raw_y = p->y;
+    if (last->valid && last->slot == slot && last->discarded == pending->discarded &&
+        last->sample <= pending->sent && pending->sent - last->sample <= 1) {
+        bool advance = before && last->sample < pending->sent;
+        const Player *same = advance ? before : p;
+        int64_t dx = last->x - x - same->x, dy = last->y - y - same->y;
+        // A host catching up after a stall can acknowledge the entire
+        // preview in one tick, then take the remaining steps in a burst.
+        enum { LIMIT = STREAM_LEAD * PLAYER_SPEED };
+        if (dx >= -LIMIT && dx <= LIMIT && dy >= -LIMIT && dy <= LIMIT) {
+            // At the lead limit a new command replaces an old step. Keep
+            // the existing offset without inventing another step or
+            // snapping back to the raw endpoint.
+            if (!before) {
+                dx = last->offset_x;
+                dy = last->offset_y;
+            } else if (advance) {
+                dx = remaining((int)dx);
+                dy = remaining((int)dy);
+            }
+            player_offset(p, field, (int)dx, p->grounded ? 0 : (int)dy);
+        }
+    }
+    *last = (StreamCorrection){.x = x + p->x,
+                               .y = y + p->y,
+                               .offset_x = p->x - raw_x,
+                               .offset_y = p->y - raw_y,
+                               .sample = pending->sent,
+                               .discarded = pending->discarded,
+                               .slot = slot,
+                               .valid = true};
+}
+
 StreamPreview stream_predict(const Materials *m, const StreamView *view, int slot,
-                             const Prediction *pending) {
+                             const Prediction *pending, StreamCorrection *correction) {
     const StreamState *s = &view->state;
     StreamPreview preview = {.player = s->players[slot], .kick = s->kicks[slot]};
     preview.unconfirmed = stream_unconfirmed(pending, s->sample);
-    if (!preview.unconfirmed)
-        return preview;
-    if (!preview.player.spawned || preview.unconfirmed > STREAM_HISTORY ||
-        !nearby(s->live, preview.player.x / SUBCELL, preview.player.y / SUBCELL))
+    bool replay = preview.unconfirmed && preview.unconfirmed <= STREAM_HISTORY &&
+                  preview.player.spawned &&
+                  nearby(s->live, preview.player.x / SUBCELL, preview.player.y / SUBCELL);
+    if (correction && (!replay || s->carried))
+        correction->valid = false;
+    if (!replay)
         return preview;
     PlayerField field = {m, view, collision};
+    Player before = preview.player;
     bool carried = s->carried;
+    uint8_t movement = s->held_movement;
+    uint64_t held = movement && !carried && s->sample > pending->discarded ? s->held : 0;
+    uint64_t tick = s->frame.tick;
     uint32_t action = s->accepted;
-    while (preview.count < preview.unconfirmed && preview.count < STREAM_LEAD) {
-        uint32_t seq = pending->sent - preview.unconfirmed + preview.count + 1;
-        Input in = pending->inputs[seq % STREAM_HISTORY];
-        if (in.action && in.action <= action)
-            in = frame_idle(in);
-        else if (in.op == CUSTOM)
-            break; // Only host Lua knows the effect of a custom press.
-        else if (in.action)
+    for (unsigned left = preview.unconfirmed; left && preview.count < STREAM_LEAD; --left) {
+        uint32_t seq = pending->sent - left + 1;
+        Input in = local_input(pending, seq, action);
+        if (in.action)
             action = in.action;
+        // Keep the start of the path fixed during a stall. Sliding the
+        // whole window would undo a step of walking for each new idle
+        // sample. Reserve the last two slots for presses and fresh steering.
+        unsigned room = STREAM_LEAD - preview.count;
+        if (!in.action && room <= 2 && left > room)
+            continue;
+        if (room == 1 && left > 1) {
+            // A second press filled the last slot. As on the host, keep
+            // the press target but let the latest sample steer it.
+            in = frame_steer(in, pending->inputs[pending->sent % STREAM_HISTORY].controls);
+        }
         // Movement prediction only reads controls and operations. Leave the
         // target in world space even when the confirmed grid has moved.
+        preview.retries[preview.count] =
+            in.op == IDLE && pending->inputs[seq % STREAM_HISTORY].action;
         preview.inputs[preview.count++] = in;
+        // The confirmed pose already includes these steps. Keep the samples
+        // for edit previews, but replay movement only from the first change.
+        // Always apply the newest command and never skip a queued press.
+        if (held && left > 1 && !in.action && (in.controls & MOVEMENT) == movement) {
+            --held;
+            continue;
+        }
+        held = 0;
+        before = preview.player;
+        ++tick;
         // The input pass works in the confirmed deck frame. The optional
         // Box2D forecast adds passive motion to both the rider and the deck.
         if (carried &&
@@ -1050,8 +1173,12 @@ StreamPreview stream_predict(const Materials *m, const StreamView *view, int slo
             carried = false;
         }
         if (!carried)
-            player_predict(&preview.player, field, slot, in, s->frame.tick + preview.count);
+            player_predict(&preview.player, field, slot, in, tick);
         preview.kick = session_kick(preview.kick, in, preview.player.facing_left);
+    }
+    if (correction && !s->carried) {
+        const Player *previous = preview.unconfirmed > STREAM_LEAD ? NULL : &before;
+        reconcile(correction, pending, field, s->origin, slot, previous, &preview.player);
     }
     return preview;
 }

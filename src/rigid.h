@@ -135,6 +135,12 @@ static inline bool rigid_holding(GripPose grip) {
     return grip.id || grip.player;
 }
 
+// These hotkeys interrupt the pull for one tick without dropping the grip.
+static inline bool rigid_pauses_drag(int op) {
+    return op == JUMP || op == TOGGLE_FLIGHT || op == CUT || op == DIG || op == KICK ||
+           op == CUSTOM;
+}
+
 typedef struct {
     bool moving;
     int vx; // Horizontal speed at the player's feet in subcells per tick.
@@ -203,6 +209,19 @@ typedef struct {
     int vx, vy, spin;
     uint64_t rows[MOTION_SIDE];
 } PropMotion;
+
+// A stationary mask is useful only when previewing a local pull.
+static inline bool rigid_motion_moving(const PropMotion *m) {
+    return m->vx || m->vy || m->spin;
+}
+
+// Test a grid cell against the sample. On the client an implicit mask
+// also needs a confirmed foreground pixel at this point.
+static inline bool rigid_motion_at(const PropMotion *m, int x, int y) {
+    PropRect b = m->bounds;
+    return x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height &&
+           (m->rows[y - b.y] >> (x - b.x) & 1);
+}
 
 // Retain hit testing for the displayed tick. Airborne drops are visible but
 // don't block placement. Only free props can be picked up. Each mask stores

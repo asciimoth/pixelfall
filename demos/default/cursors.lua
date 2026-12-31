@@ -118,7 +118,35 @@ local function caption(f, ui, x, y, radius, hover, label, color)
   end
 end
 
-local function cursor(f, ui, player, x, y, op, radius, auto, hover)
+-- Captions are part of the rendered frame. Show them at rest so a label
+-- doesn't trail the native pointer across the screen.
+local pointer_x, pointer_y, caption_at
+local function settled(f)
+  if pointer_x ~= f.x or pointer_y ~= f.y then
+    pointer_x, pointer_y, caption_at = f.x, f.y, f.time_ms + 50
+  end
+  return f.time_ms >= caption_at
+end
+
+-- Only the local pointer can move between draws. A rendered fallback
+-- can show its caption immediately, including on prop placement.
+local function draw_pointer(f, ui, x, y, radius, color, square, pointer)
+  if pointer then
+    local native = ui.cursor(radius, color, 0x111827, square)
+    window.cursor_visible = native
+    if native then return settled(f) end
+  end
+  if square then
+    ui.rect(x-radius-1, y-radius-1, 2*radius+3, 2*radius+3, 0x111827, true)
+    ui.rect(x-radius, y-radius, 2*radius+1, 2*radius+1, color, true)
+  else
+    ui.ring(x, y, radius + 1, 0x111827)
+    ui.ring(x, y, radius, color)
+  end
+  return true
+end
+
+local function cursor(f, ui, player, x, y, op, radius, auto, pointer)
   if x < 0 or x >= f.width or y < f.top or y >= f.top + f.height then return end
   if op == "cut" then radius = 16
   elseif op == "spray" then radius = floor(f.spray_width / 2) + 2
@@ -128,15 +156,9 @@ local function cursor(f, ui, player, x, y, op, radius, auto, hover)
     local tool, r, box = cut.decode(radius)
     if tool then radius, square = r, box end
   end
-  if square then
-    ui.rect(x-radius-1, y-radius-1, 2*radius+3, 2*radius+3, 0x111827, true)
-    ui.rect(x-radius, y-radius, 2*radius+1, 2*radius+1, player.color, true)
-  else
-    ui.ring(x, y, radius + 1, 0x111827)
-    ui.ring(x, y, radius, player.color)
-  end
+  if not draw_pointer(f, ui, x, y, radius, player.color, square, pointer) then return end
   local label = auto and "AUTO" or "P" .. (player.slot + 1)
-  caption(f, ui, x, y, radius, hover, label, player.color)
+  caption(f, ui, x, y, radius, pointer and f.hover, label, player.color)
 end
 
 local function marker(f, ui, p)
@@ -175,7 +197,7 @@ function cursors.draw(f, ui)
       end
     end
   end
-  window.cursor_visible = not player or not f.inside
+  if not player or not f.inside then window.cursor_visible = true end
   if player then
     local x, y = floor(f.x), floor(f.y)
     local t = s.current()
@@ -188,13 +210,15 @@ function cursors.draw(f, ui)
       if t.first then
         local color = f.loading and 0x99abc9 or f.blocked and 0xff6356 or player.color
         ui.outline(x, y, s.prop(t), t.background and s.ctrl or false, color, 0x111827)
-        if f.hover then caption(f, ui, x, y, s.radius, f.hover) end
+        if draw_pointer(f, ui, x, y, 0, color, false, true) and f.hover then
+          caption(f, ui, x, y, s.radius, f.hover)
+        end
       elseif t.screen_cut then
         ui.rect(0, f.top, f.width, f.height, player.color, true)
-        cursor(f, ui, player, x, y, nil, 2, false, f.hover)
+        cursor(f, ui, player, x, y, nil, 2, false, true)
       else
         local radius = t.cut and cut.encode(t, s.radius, s.shift) or s.radius
-        cursor(f, ui, player, x, y, t.op, radius, false, f.hover)
+        cursor(f, ui, player, x, y, t.op, radius, false, true)
       end
     end
   elseif f.hover then

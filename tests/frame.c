@@ -56,6 +56,14 @@ static void layouts(void) {
 
 int main(void) {
     layouts();
+    Input place = {51, 75, SPAWN_BOX(8), 8, 7, HIDE_CURSOR | BACKGROUND_PROP | WALK_LEFT};
+    Input turn = frame_steer(place, WALK_RIGHT | MOVE_UP);
+    assert(turn.x == place.x && turn.y == place.y && turn.op == place.op);
+    assert(turn.action == place.action && turn.radius == place.radius);
+    assert(turn.controls == (HIDE_CURSOR | BACKGROUND_PROP | WALK_RIGHT | MOVE_UP));
+    Input stop = frame_steer((Input){.controls = WALK_RIGHT}, HIDE_CURSOR | BACKGROUND_PROP);
+    assert(stop.controls == 0);
+
     for (int id = 1; id <= MATERIAL_LIMIT; ++id) {
         for (int wide = 0; wide <= 1; ++wide) {
             uint8_t buf[WORLD_INPUT_BYTES];

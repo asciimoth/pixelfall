@@ -76,6 +76,28 @@ static void lost_support(World *w) {
     rigid_close(w);
 }
 
+static void jump_at_seam(World *w) {
+    memset(w, 0, sizeof *w);
+    for (int x = TILE - PLAYER_W; x <= TILE + PLAYER_W; ++x)
+        CELL(w, x, TILE) = ROCK;
+    Player *p = &w->players[0];
+    *p = (Player){.spawned = true,
+                  .x = (TILE - PLAYER_W / 2) * SUBCELL,
+                  .y = (TILE - PLAYER_H) * SUBCELL - SUBCELL / 2,
+                  .vy = 2};
+    assert(demo_restore(w, ROOM_SEED, 0));
+    Input jump = {.op = JUMP, .radius = 1, .action = 1};
+    --p->y;
+    assert(!player_control(w, 0, jump, 0).jump);
+    ++p->y;
+    p->vy = PLAYER_FALL_SPEED;
+    assert(!player_control(w, 0, jump, 0).jump);
+    p->vy = 2;
+    advance(w, jump, 1);
+    assert(p->vy == -PLAYER_JUMP && !p->grounded);
+    rigid_close(w);
+}
+
 static void placement(World *w) {
     memset(w, 0, sizeof *w);
     Player *p = &w->players[0];
@@ -616,6 +638,7 @@ int main(void) {
     assert(s);
     motion(&s->world);
     lost_support(&s->world);
+    jump_at_seam(&s->world);
     buried(&s->world, 0);
     buried(&s->world, SUBCELL / 4);
     sand_on_head(&s->world);

@@ -433,6 +433,38 @@ static void demo_hover(void) {
     game_close(&game);
 }
 
+static void demo_pointer(void) {
+    Game game = {0};
+    assert(game_load("demos/default", GAME_CLIENT, &game));
+    run(&game, "rawset(window, 'cursor_visible', true)\n"
+               "local draw = require('cursors').draw\n"
+               "local f = {slot=0, players={{slot=0, color=123}}, inside=true, time_ms=0,\n"
+               "  x=42.5, y=76.9, width=640, height=384, top=20, hover='WATER'}\n"
+               "local native, labels, rings = true, 0, 0\n"
+               "local function skip() end\n"
+               "local ui = {push_clip=skip, pop_clip=skip, rect=skip, outline=skip,\n"
+               "  text=function() labels=labels+1 end,\n"
+               "  cursor=function() return native end,\n"
+               "  ring=function(x,y,r,color)\n"
+               "    assert(x==43 and y==76 and r==1-rings)\n"
+               "    assert(color==(r==1 and 0x111827 or 123))\n"
+               "    rings=rings+1\n"
+               "  end}\n"
+               "draw(f, ui)\n"
+               "f.time_ms=49; draw(f, ui)\n"
+               "assert(window.cursor_visible and labels==0 and rings==0)\n"
+               "f.time_ms=50; draw(f, ui)\n"
+               "assert(labels==2)\n"
+               "f.x=43; draw(f, ui)\n"
+               "assert(labels==2)\n"
+               "require('controls').index=7\n"
+               "native=false; draw(f, ui)\n"
+               "assert(not window.cursor_visible and rings==2 and labels==3)\n"
+               "f.inside=false; draw(f, ui)\n"
+               "assert(window.cursor_visible and rings==2)");
+    game_close(&game);
+}
+
 // Exercise the demo's gestures without relying on SDL event timing.
 static void demo_controls(void) {
     Game game = {0};
@@ -970,6 +1002,7 @@ int main(void) {
     demo_labels("demos/messages");
     circles();
     demo_hover();
+    demo_pointer();
     demo_controls();
     grove_controls();
     cut();

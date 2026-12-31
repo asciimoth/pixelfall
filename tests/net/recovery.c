@@ -958,11 +958,12 @@ static void delayed_grab(Session *s) {
     follow(&host, s, &peer);
     assert(peer.view->state.accepted == 2 && peer.view->state.grips[slot].id);
 
-    // Resume after a burst long enough to stop movement. Once released,
+    // A burst preserves both the grip and steady steering. Once released,
     // even a fresh sample carrying the old press must leave the grip empty.
     for (int i = 0; i < 6; ++i)
         assert(session_seal(s));
-    assert(!s->controls[slot].latest.controls && rigid_holding(rigid_grip(&s->world, slot)));
+    assert(s->controls[slot].latest.controls == WALK_LEFT);
+    assert(rigid_holding(rigid_grip(&s->world, slot)));
     target.y -= 10;
     for (unsigned sample = 5; sample <= 7; ++sample) {
         bool release = sample == 6;
@@ -977,6 +978,8 @@ static void delayed_grab(Session *s) {
             assert(sealed.op == DRAG && sealed.y == target.y && sealed.controls == WALK_LEFT);
         else
             assert(sealed.op == IDLE);
+        if (release)
+            assert(!sealed.controls);
         assert(rigid_holding(rigid_grip(&s->world, slot)) == (sample == 5));
     }
     net_broadcast(&host, s);

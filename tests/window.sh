@@ -735,7 +735,19 @@ function window.on_draw(f, ui)
     assert(not f.players and not f.pending and not f.rtt and not f.active)
     if not ready then return end
     frames = frames + 1
-    if frames < 3 then return end
+    if frames == 1 then
+        window.cursor = "pointer"
+        assert(not pcall(ui.cursor, -1, 0, 0))
+        assert(not pcall(ui.cursor, 33, 0, 0))
+        assert(not pcall(ui.cursor, 3, 0, 0, 1))
+        assert(ui.cursor(0, 0xff0000, 0))
+        return
+    elseif frames == 2 then
+        assert(ui.cursor(32, 0xffffff, 0, true))
+        assert(ui.cursor(32, 0xffffff, 0, true))
+        return
+    end
+    assert(window.cursor == "pointer" and window.cursor_visible)
     assert(not pcall(ui.pop_clip))
     assert(not pcall(ui.grid, 0, 0, 10, 10, 0, 0))
     assert(not pcall(ui.grid, 0, 0, 10, 10, 2^31, 0))

@@ -68,6 +68,7 @@ typedef struct {
     uint64_t sampled;
     uint32_t accepted;
     bool departing, has_target;
+    bool steady;        // Two successive samples held the same movement direction.
     bool accepted_grab; // The last accepted press picked up this grip.
 } Control;
 

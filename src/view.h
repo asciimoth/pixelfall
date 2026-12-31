@@ -13,6 +13,7 @@ typedef struct {
     CameraRequest camera; // Confirmed override, independent of the viewer slot.
     int focus;            // Camera slot, -1 for a fixed station, PLAYERS for an empty replay.
     uint64_t view_seed;
+    uint64_t local_tick; // Client presentation clock at HZ, independent of view arrivals.
     uint64_t verified, digest, bytes_sec;
     unsigned rtt, step_us, frozen, footprint;
     uint32_t unconfirmed; // Sent samples beyond the newest acknowledgment, even on a delayed draw.

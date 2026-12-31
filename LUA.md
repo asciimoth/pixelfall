@@ -522,8 +522,8 @@ restricted to the room in fixed-grid host sessions.
   Radius does not select the prop. Supply `material` only for fills and `prop`
   only for placements. A `"custom"` tap carries no built-in action. Read
   `p.input.op` in the host script to handle it. It uses the same numbering,
-  retries and recording as other taps. Clients pause movement prediction at the
-  tap until the host confirms it.
+  retries and recording as other taps. Clients keep predicting movement through
+  the tap. Only the host runs its custom effect.
 
 ### Placing and removing characters
 
@@ -1570,7 +1570,9 @@ read-only until the first world frame. Sampling may start earlier.
   of camera, zero before spawning.
 - In editable `window.on_event`, `window.on_motion` or `window.on_sample`,
   `window.press(sample)` queues a tap. Omit `tap` or set it to `true`. The
-  oldest press supplies operation and target until acknowledged. Held controls
+  oldest press supplies the network operation and target until acknowledged. The
+  client previews queued presses in order, one per sample, so a jump or flight
+  toggle can appear while an earlier press awaits confirmation. Held controls
   supply movement on retries. When the only queued press is a grab, a client's
   held drag also supplies the current target. If the host picks something up at
   the original point, it uses the latest target on the following tick, even if
@@ -1619,12 +1621,12 @@ fields.
 
 - `map_width`, `map_height` include minimap padding. `map_scale` is cells per
   map pixel. `spray_width`, `spray_height` describe the stencil.
-- `tick` and `verified` are numeric displayed and latest confirmed ticks. A
-  client can draw one tick behind when updates arrive together. It draws the
-  latest tick when an update delivers topics or messages, changes the character
-  list, runs `game.on_view` or a lobby callback, or executes a console command.
-  `waiting`, `demo` and `station` flag a waiting host, automatic controls and a
-  fixed view.
+- `tick` and `verified` are numeric displayed and latest confirmed ticks.
+  Interactive hosts draw the latest verified tick. A client can draw one tick
+  behind when updates arrive together. It draws the latest tick when an update
+  delivers topics or messages, changes the character list, runs `game.on_view`
+  or a lobby callback, or executes a console command. `waiting`, `demo` and
+  `station` flag a waiting host, automatic controls and a fixed view.
 - When the collision overlay is visible, `debug_right` and `debug_bottom` give
   the exclusive right and bottom edges of its readout in logical window
   coordinates. Use them to place other panels beside or below the readout.
@@ -1637,12 +1639,17 @@ With `window.frame_details = true`, connected frames also include these fields.
   RGB `color`, `flying`, `grounded`, `swimming` and `burning`. A visible
   character has displayed top-left `x`, `y` and confirmed world cell `world_x`,
   `world_y`. Optional `center_x` is the world X for position indicators.
-  Optional `grip_x`, `grip_y` locate a grip on screen. On a delayed connection
-  these screen positions can include up to eight ticks of predicted prop motion.
-  This preview leaves `tick`, `verified` and world queries unchanged.
+  Optional `grip_x`, `grip_y` locate a grip on screen. Clients can preview a
+  local pickup before confirmation. Local character movement and pulls can
+  include up to 16 input samples. The local character and camera follow the
+  client clock. Small position corrections ease out over subsequent samples.
+  Passive prop motion and riding use up to eight ticks. These previews leave
+  `tick`, `verified` and world queries unchanged.
 - A player's optional `input` holds the displayed frame's confirmed sample.
   Visible targets use world coordinates. `pending` is an array of local
-  prediction samples since the displayed tick. Their targets keep their original
+  prediction samples since the displayed tick. After a local grab, held drag
+  targets appear even while the network retries an earlier press. Long stalls
+  coalesce held samples to keep the latest controls. Targets keep their original
   world coordinates, even outside the current grid. The array is empty on the
   host.
 - Region hosts supply `footprint` and `frozen`, the counts of region tiles and
@@ -1680,6 +1687,13 @@ specified. Rendering failures raise errors. See the
   pixel.
 - `ui.ring(x, y, radius, color)` draws a one-pixel circular outline centered at
   `x, y`. Radius zero draws a point.
+- `ui.cursor(radius, color, border [, square])` requests a native pointer for
+  this frame. The pointer moves independently of redraws. Its hotspot is at the
+  center of a ring of radius 0–32 logical pixels with a one-pixel outer border.
+  Pass `true` for a square. The pointer ignores drawing clips. Set
+  `window.cursor_visible` to the returned boolean and draw a fallback when
+  false, for example if the window system cannot create the cursor. Omitting the
+  call on a later frame restores the shape selected by `window.cursor`.
 - `ui.grid(x, y, width, height, spacing, color)` draws dots starting at `x, y`
   every positive integer `spacing` pixels right and down. It excludes the right
   and bottom edges and preserves alignment under clipping.

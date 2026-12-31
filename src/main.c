@@ -181,7 +181,7 @@ static const char *parse(Options *o, int argc, char **argv) {
     return NULL;
 }
 
-enum { QUEUE = 32, CLOSE_TIMEOUT_MS = 2500 };
+enum { CLOSE_TIMEOUT_MS = 2500 };
 static volatile sig_atomic_t interrupted;
 
 static void interrupt(int signal_number) {
@@ -190,16 +190,18 @@ static void interrupt(int signal_number) {
 }
 
 typedef struct {
-    Input items[QUEUE], scripted;
+    Prediction pending;
+    Input scripted;
     uint32_t sent, accepted;
 } LocalPlayer;
 
 static bool queue_action(void *queue, Input in) {
     LocalPlayer *player = queue;
-    if (player->sent == UINT32_MAX || player->sent - player->accepted >= QUEUE)
+    if (player->sent == UINT32_MAX || player->sent - player->accepted >= STREAM_PRESSES)
         return false;
     in.action = player->sent + 1;
-    player->items[player->sent++ % QUEUE] = in;
+    player->pending.presses[player->sent++ % STREAM_PRESSES] =
+        (StreamPress){in, player->pending.sent};
     return true;
 }
 
@@ -218,13 +220,12 @@ static bool client_input(void *context, Input in, uint32_t accepted) {
     return true;
 }
 
-static bool sample(Session *s, Net *net, GameLocal *local, uint64_t t, Prediction *pending,
-                   bool demo) {
+static bool sample(Session *s, Net *net, GameLocal *local, uint64_t t, bool demo) {
     LocalPlayer *player = local->queue;
     Input in = player->scripted;
     if (!in.radius && local->press) {
-        PlayerLocation viewer = pending ? stream_viewer(&net->view->state, local->slot)
-                                        : (PlayerLocation){s->world.origin, s->world.players[0]};
+        PlayerLocation viewer = s ? (PlayerLocation){s->world.origin, s->world.players[0]}
+                                  : stream_viewer(&net->view->state, local->slot);
         int64_t left =
             viewer.player.spawned ? (int64_t)viewer.origin.x + sim_view_left(&viewer.player) : 0;
         local->pending = player->sent - player->accepted;
@@ -236,22 +237,22 @@ static bool sample(Session *s, Net *net, GameLocal *local, uint64_t t, Predictio
         return true;
     Origin target = {in.x, in.y};
     const Origin *drag = NULL;
+    bool send_drag = false;
     if (player->accepted < player->sent) {
-        Input press = player->items[player->accepted % QUEUE];
-        // A later queued press may have started a different drag.
-        if (press.op == GRAB && in.op == DRAG && player->sent - player->accepted == 1)
+        Input press = player->pending.presses[player->accepted % STREAM_PRESSES].input;
+        if (in.op == DRAG)
             drag = &target;
-        if (in.radius)
-            press.controls = (press.controls & ~MOVEMENT) | (in.controls & MOVEMENT);
-        in = press;
+        // Replay knows the full queue. The host only knows the oldest press,
+        // so never send it a target that might belong to a later pickup.
+        send_drag = press.op == GRAB && player->sent - player->accepted == 1;
+        in = in.radius ? frame_steer(press, in.controls) : press;
     }
     player->scripted = (Input){0};
-    if (!pending)
+    if (s)
         return session_input(s, 0, in);
-    if (!net_input(net, in, drag))
+    if (!net_input(net, in, send_drag ? drag : NULL))
         return false;
-    pending->sent = net->samples[net->slot];
-    pending->inputs[pending->sent % STREAM_HISTORY] = in;
+    stream_record(&player->pending, net->samples[net->slot], in, drag);
     return true;
 }
 
@@ -335,7 +336,7 @@ static bool stream_client(const Options *o, Net *net, View *view) {
         net->game->submit = client_input;
         net->game->controller = &player;
     }
-    Prediction pending = {0};
+    Prediction *pending = &player.pending;
     const StreamView *cache = net->view;
     const StreamState *state = &cache->state;
     Stats stats = {.mode = o->route       ? "REGIONS"
@@ -361,8 +362,9 @@ static bool stream_client(const Options *o, Net *net, View *view) {
             break;
         if (l && generation != l->generation[l->slot]) {
             generation = l->generation[l->slot];
+            uint32_t sent = pending->sent;
             player = (LocalPlayer){.sent = l->accepted, .accepted = l->accepted};
-            pending.discarded = pending.sent;
+            pending->sent = pending->discarded = sent;
             game_play_discard_requests(net->game);
             net->request_views = 0;
             log_write(LOG_INFO, "Lobby role changed to %s",
@@ -419,7 +421,7 @@ static bool stream_client(const Options *o, Net *net, View *view) {
             steps = target;
             if (closing)
                 local.press = NULL;
-            if (!sample(NULL, net, &local, steps, &pending, o->demo))
+            if (!sample(NULL, net, &local, steps, o->demo))
                 return false;
         }
         if (view && (target >= draw || finished)) {
@@ -436,12 +438,13 @@ static bool stream_client(const Options *o, Net *net, View *view) {
             stats.slot = net->slot && net->script ? -1 : net->slot;
             stats.focus = net->script && !o->beam_test ? -1 : net->slot;
             stats.verified = state->frame.tick;
+            stats.local_tick = target;
             stats.waiting = closing || now - arrival > SDL_NS_PER_SECOND / 5;
             if (finished)
-                pending.sent = state->sample;
-            stats.unconfirmed = stream_unconfirmed(&pending, state->sample);
+                pending->sent = state->sample;
+            stats.unconfirmed = stream_unconfirmed(pending, state->sample);
             stats.camera = picture->state.camera;
-            if (!view_stream(view, picture, &pending, &stats))
+            if (!view_stream(view, picture, pending, &stats))
                 return false;
             if (net->slot)
                 displayed = picture->state.frame.tick;
@@ -577,7 +580,7 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
                 }
                 if (!(s->regions ? regions_demo(s)
                       : script   ? session_beam_demo(s)
-                                 : sample(s, net, &local, steps, NULL, o->demo)))
+                                 : sample(s, net, &local, steps, o->demo)))
                     return false;
                 sync_host_controls(game, net, s, &player);
                 if (!(o->record ? session_record(s, file) : session_seal(s))) {
@@ -628,9 +631,9 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
                 stats.footprint = regions.tiles;
             }
             stats.waiting = waiting || closing;
-            // The live solver only describes the latest verified tick.
+            // Show the result of the local controls sealed just above.
             stats.debug_render = overlay(game);
-            bool latest = finished || stats.debug_render;
+            bool latest = stats.slot == 0 || finished || stats.debug_render;
             const Snapshot *displayed = session_view(s, latest ? UINT64_MAX : s->verified);
             stats.focus = s->regions ? -1 : session_focus(displayed, stats.slot);
             if (!s->regions) {

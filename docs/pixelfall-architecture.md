@@ -1016,11 +1016,23 @@ Control and assets have independent ordering and acknowledgments.
 
 The client samples at 60 Hz. It converts pointer positions from the last
 presented view to signed world cells, so a queued edit survives scrolling and
-grid shifts. The host retains movement and brush input for two missed ticks.
-For remote players it holds a drag at its last target for up to eight missed
-ticks so a six-packet burst plus jitter can pass without releasing the grip.
-Movement and the local host's drag stop on the third missed tick. Once the
-host receives a release, it takes effect on the next sealed frame.
+grid shifts. The host retains controls for two missed ticks. For remote
+players it holds a drag at its last target for up to eight missed ticks.
+The host keeps a remote character moving for up to twelve missed ticks
+(200 ms) when the last two samples agree on a direction and the character
+received that direction on the previous tick. This excludes buttons used for
+other purposes by scripts, such as the magnet in Salvage, which has no
+character, and automatic jumping in Courier, where Lua replaces the steering.
+A received release takes effect on the next sealed frame.
+
+The default tools request a native color cursor for the local brush, grip or
+placement center. The viewer scales the cached pointer to the displayed
+cell size and the window system moves it between redraws. The caption
+appears after 50 ms at rest to avoid trailing the pointer. The viewer
+restores the selected system shape when the tool stops requesting a pointer.
+Remote cursors, placement outlines and the fallback for unavailable native
+cursors use the game frame. The fallback draws the placement center and
+shows captions immediately.
 
 A numbered press repeats with fresh movement until a view acknowledges it.
 The host accepts each action number once per connection. An acknowledgment
@@ -1168,10 +1180,11 @@ Both decoded to the same pixels.
 ### Local presentation
 
 [view.c](../src/view.c) handles SDL3 events and Vulkan presentation on the main
-thread. The local host normally draws two ticks behind from a ring of three
-snapshots. Each slot tracks dirty tiles and clears its old overlays before
-reuse. The renderer can draw a completed state repeatedly without advancing
-physics.
+thread. During interactive play the local host draws the latest verified
+snapshot so a sealed input can affect the same draw. Scripted traces and
+replays normally draw two ticks behind. Each of the three snapshot slots
+tracks dirty tiles and clears its old overlays before reuse. The renderer can
+draw a completed state repeatedly without advancing physics.
 
 The client decodes, acknowledges and delivers each update to gameplay
 immediately. A windowed client keeps one extra confirmed view (7.94 MiB).
@@ -1188,10 +1201,45 @@ console command or change the character list also draw the latest view so
 Lua and the displayed frame agree.
 
 The client previews local movement against the displayed cells and foreground
-masks using up to eight samples since that picture. Prediction holds at that
-limit and falls back to the confirmed pose when its one-second history runs out.
+masks using up to 16 samples since that picture. This covers a 155 ms round
+trip with several extra ticks between views. Beyond the limit the client keeps
+the first 14 steps and reserves the last two for queued presses and recent
+held samples. If both slots contain presses, the final press carries the
+latest steering. Keeping the earlier path avoids rewinding a walk on release.
+Once the one-second history runs out, the client uses the confirmed pose.
 Pending edits have a separate tint. Only the host resolves pushes, damage and
 terrain changes.
+
+The client records the sample number at each local press. The network resends
+the oldest tap until acknowledged, but replay can apply the next queued tap
+on the first available sample after the press. This lets a jump follow a kick
+without waiting a round trip. Action numbers suppress duplicates when a retry
+arrives. Movement continues during custom actions. The host alone interprets
+their Lua effects. Both roles run the movement controls in
+[player.c](../src/player.c). A slow-moving character up to half a cell above
+support can jump through a brief contact gap at a terrain seam.
+
+The host can hold one input through a late packet and receive several samples
+the next tick. When the same sample appears in successive views, the client
+counts the ticks the host continued in the same direction. When the host
+times out the input, the count stops growing and stays with that sample.
+The client skips that many matching movement steps at the start of replay,
+stopping at a direction change, a queued tap or the newest command. The
+skipped samples remain available for pending edit previews.
+
+Views can also skip intermediate ticks. Following the approach in
+[Quake III](https://github.com/id-Software/Quake-III-Arena/blob/master/code/cgame/cg_predict.c#L367-L544),
+the client compares the previous displayed position with the replayed position
+at the same input sequence, in world subcells. Each new sample removes a
+quarter of this error, up to one cell per axis, and rounds the remainder
+toward zero. The new movement applies in full. At the prediction limit, a
+replacement sample keeps the remaining offset without adding another step.
+Obstacles block the offset, and landing clears its vertical component.
+Corrections larger than a full 16-step flight (24 cells) on either axis apply
+immediately. This covers a host acknowledging a burst of commands before
+finishing the corresponding simulation ticks.
+Riding, missing history and role changes clear the offset. Only drawing uses
+the adjusted position. Every replay still starts from the confirmed state.
 
 The rider's velocity includes motion from the body underfoot. Replaying that
 velocity against a stationary mask moves the rider toward the leading edge of
@@ -1205,20 +1253,22 @@ the client following a deck after a jump.
 
 The client starts walking, jump and flight previews in the deck's frame of
 reference. It keeps passive motion with the prop during a fall and any fast
-slide until the rider lands at walking speed, jumps, swims or flies. Camera
-easing follows the displayed tick plus any predicted ride time. The clock
-cannot go backwards when a correction shortens that preview.
+slide until the rider lands at walking speed, jumps, swims or flies. When
+following the local character, camera easing and stride animation use the
+client's 60 Hz clock. A burst of acknowledgments cannot freeze the camera
+or advance it by multiple ticks in one frame.
 
 #### Predicting moving props
 
-The host collects the visible masks of up to 128 moving foreground bodies
-from the final raster pass. It skips sleeping bodies, footprints larger than
-64 × 64 and pieces over painted walls whose hidden texels the client cannot
-restore. When a peer has views in flight or is recovering from a full queue,
-the host includes up to 32 motion records in the interactive view, with a
-3 KiB total budget. Only bodies entirely inside live coverage qualify. The
-local grip gets first priority, followed by the central 256 × 256 cells of
-the view, then other bodies in raster order.
+The host collects up to 128 foreground body masks from the final raster pass.
+It reserves space for each player's grip or the piece under their visible
+pointer, even at rest. It skips footprints larger than 64 × 64 and pieces over
+painted walls whose hidden texels the client cannot restore. Only bodies
+entirely inside live coverage qualify. The local target goes first even with
+an empty network queue. When a peer has views in flight or is recovering
+from a full queue, moving bodies follow, starting with the central 256 × 256
+cells of the view, then other bodies in raster order. The limit is 32 records
+and 3 KiB per view.
 
 Each 11-byte record gives a bounding box, velocity at its center in subcells
 per tick and spin in 1/256 radians per tick. The client extracts the pixels
@@ -1227,11 +1277,31 @@ identify the exact rows of the selected piece. No body identifier survives
 across views. A cut or a newly sleeping piece can simply drop out of the next
 forecast.
 
-[forecast.c](../src/forecast.c) estimates one-way delay as half the outstanding
-input samples. It ignores the first two samples of round-trip delay. Repeated
-draws of the same view advance with additional input up to eight ticks, stopping
-at an unresolved Lua action. Draws at the same confirmed tick and horizon
-reuse the projected tiles and rider displacement. A new projection starts
+[forecast.c](../src/forecast.c) matches a local grip to its foreground mask.
+Before confirmation it can also preview a direct hit on a pickable pixel.
+Near misses and player pickups wait for the host. Only the first sample of
+a numbered grab picks the anchor. The client keeps local drag targets
+separate from the transmitted press so the next sample can steer a pickup
+even while an earlier tap awaits confirmation.
+The preview tracks suppressed press retries separately from idle samples
+so a hotkey can interrupt a pull without showing a dropped prop.
+The client converts each world target to the displayed grid and applies
+the [host pull impulse](../src/pull.h) at the moving anchor for up to
+16 samples. A stationary mask stays put without a local pull.
+
+Acknowledging a batch of retries can shorten a pull before the host has
+moved the box as far as the preview. For an unchanged target and action
+number, the client can reuse consecutive identical pulls from the last draw
+within the same 16-step limit. It stops when the grip is as close to the
+target as before, rounded to cells, or a step makes no progress. Each step
+uses the new collision geometry.
+
+For passive motion the client estimates one-way delay as half the outstanding
+input samples, ignoring the first two samples of round-trip delay. Repeated
+draws of the same view advance with additional input up to eight ticks.
+The client captures other props and the rider at this point before finishing
+the local pull. Passive draws at the same confirmed tick and horizon reuse
+the projected tiles and rider displacement. A new projection starts
 from the confirmed view in a temporary Box2D world. Runs of pixels
 form boxes for the moving bodies. Nearby solid cells and the remaining
 foreground form static obstacles. A rounded body represents the local rider.
@@ -1306,7 +1376,11 @@ In **ceiling** a rock slab breaks into shards above a hovering player.
 ejection. **Storm** combines the remote grab with six collapsing slabs.
 [CPU tests](../tests/scenarios.c) verify the events, compare three-tick
 predictions to holding the same view in each scene and check the confirmed
-cache after each forecast.
+cache after each forecast. A separate steering test withholds the pickup
+reply for 16 samples while the client flies right and drags a box upward.
+It compares every preview with the same actions run immediately on the host.
+The grip must start moving on the first drag and track the host vertically
+within two cells. The character must stay within one cell horizontally.
 
 Each standard trial runs for 150 ticks at 60 Hz. The client samples once per
 tick and prepares a draw 10 ms after the scheduled tick start. Scoring compares
@@ -1372,7 +1446,7 @@ In exploratory runs with a four-tick prediction horizon, gravity and
 spin alone gave 12.59%, 11.16% and 33.50% mask error for Self, Other and
 Ceiling. Adding collision geometry reduced those to 9.80%, 8.97% and 29.23%.
 Trolley was nearly tied and Storm favored free flight by 1.21 percentage
-points. The selected forecast starts at half the pending samples and
+points. The passive forecast starts at half the pending samples and
 advances as new input arrives during stalls. Increasing the queue to six views let
 older confirmations accumulate. Updating outer tiles at 30 Hz while central
 tiles ran at 60 Hz reduced direct Storm traffic from 5,182 to 4,100 kbit/s,

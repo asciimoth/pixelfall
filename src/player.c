@@ -179,6 +179,19 @@ static int steer(int speed, int target, int acceleration) {
     return target;
 }
 
+// Crossing a seam between terrain colliders can lift the rounded feet by
+// half a cell for a few ticks. Require actual support beneath that gap.
+static bool jump_support(PlayerField w, const Player *p) {
+    if (p->grounded || obstacle(w, p, true, 1))
+        return true;
+    int gap = SUBCELL - p->y % SUBCELL;
+    if (gap > SUBCELL / 2 || abs(p->vy) > 2 * PLAYER_GRAVITY)
+        return false;
+    Player feet = *p;
+    feet.y += gap;
+    return obstacle(w, &feet, true, 1);
+}
+
 static PlayerMotion control(Player *p, PlayerField w, int slot, Input in, int support_vx,
                             uint64_t tick) {
     coating(w, p);
@@ -207,7 +220,7 @@ static PlayerMotion control(Player *p, PlayerField w, int slot, Input in, int su
     PlayerMotion m = {.vx = support_vx + steer(relative, walk, acceleration), .slippery = slippery};
     int depth = submerged(w, p);
     bool surface = depth >= PLAYER_FLOAT - WALK && depth <= PLAYER_FLOAT + WALK;
-    if (in.op == JUMP && (p->grounded || obstacle(w, p, true, 1) || surface)) {
+    if (in.op == JUMP && (surface || jump_support(w, p))) {
         m.jump = true;
         m.vy = -PLAYER_JUMP;
         return m;
@@ -298,6 +311,15 @@ void player_predict(Player *p, PlayerField w, int slot, Input in, uint64_t tick)
     if (p->grounded && p->vy > 0)
         p->vy = 0;
     p->swimming = !p->flying && !p->grounded && submerged(w, p) >= PLAYER_FLOAT / 2;
+}
+
+void player_offset(Player *p, PlayerField w, int dx, int dy) {
+    Player probe = *p;
+    probe.flying = true; // A visual correction should never climb a step.
+    travel(&probe, w, false, dx);
+    travel(&probe, w, true, dy);
+    p->x = probe.x;
+    p->y = probe.y;
 }
 
 _Static_assert(ROOM_W *SUBCELL <= UINT16_MAX && ROOM_H * SUBCELL <= UINT16_MAX,

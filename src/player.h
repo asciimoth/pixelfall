@@ -48,6 +48,9 @@ bool player_finish(Player *player, const World *world, int incoming_vy);
 int player_heat(World *world, int slot);
 // Predict the local pose at tick against fixed confirmed terrain and foreground props.
 void player_predict(Player *player, PlayerField field, int slot, Input input, uint64_t tick);
+// Offset a displayed pose by up to dx, dy subcells, stopping at obstacles.
+// Only the position changes. Never feed this pose back into the motor.
+void player_offset(Player *player, PlayerField field, int dx, int dy);
 // Canonical little-endian join and digest representation. Return false on
 // wrong length or if a decoded position, speed or flag is out of range.
 bool player_encode(uint8_t *dst, size_t size, const Player *player);

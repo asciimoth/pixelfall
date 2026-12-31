@@ -72,7 +72,39 @@ static void recording_write_failure(Session *s) {
     session_close(s);
 }
 
-// A short interruption keeps the anchor but never extends walking.
+static void steady_flight(Session *s) {
+    assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
+    Input fly = {.op = TOGGLE_FLIGHT, .radius = 1, .action = 1, .controls = MOVE_UP};
+    Input brush = {64, 10, POUR_WATER, 2, 0, MOVE_UP};
+    assert(session_input(s, 1, fly) && session_seal(s));
+    assert(session_input(s, 1, brush) && session_seal(s));
+    for (int missed = 1; missed <= HZ / 5 + 1; ++missed) {
+        assert(session_seal(s));
+        const Snapshot *v = session_view(s, UINT64_MAX);
+        Input in = v->frame.slots[1];
+        assert(!in.action && in.op == (missed <= 2 ? POUR_WATER : IDLE));
+        assert((in.controls & MOVEMENT) == (missed <= HZ / 5 ? MOVE_UP : 0));
+        if (missed > 2 && missed <= HZ / 5)
+            assert((in.controls & HIDE_CURSOR) && v->players[1].vy == -PLAYER_SPEED);
+    }
+
+    // A single sample doesn't establish sustained movement. A received
+    // release always wins, including during the longer hold.
+    Input up = {.radius = 1, .controls = MOVE_UP};
+    assert(session_input(s, 1, up) && session_seal(s));
+    for (int i = 0; i < 3; ++i)
+        assert(session_seal(s));
+    assert(!session_view(s, UINT64_MAX)->frame.slots[1].controls);
+    for (int i = 0; i < 2; ++i)
+        assert(session_input(s, 1, up) && session_seal(s));
+    for (int i = 0; i < 3; ++i)
+        assert(session_seal(s));
+    assert(session_input(s, 1, (Input){.radius = 1}) && session_seal(s));
+    assert(!session_view(s, UINT64_MAX)->frame.slots[1].controls);
+    session_close(s);
+}
+
+// A short interruption keeps the anchor and sustained movement.
 // A longer one releases it, and a late copy cannot reacquire the player.
 static void drag_timeout(Session *s) {
     assert(demo_room(s, ROOM_SEED, false, ON_DEMAND, true));
@@ -101,7 +133,7 @@ static void drag_timeout(Session *s) {
     for (int missed = 1; missed <= 9; ++missed) {
         assert(session_record(s, file));
         Input in = session_view(s, UINT64_MAX)->frame.slots[1];
-        assert(in.controls == (missed <= 2 ? WALK_LEFT : 0));
+        assert((in.controls & MOVEMENT) == WALK_LEFT);
         assert((in.op == DRAG) == (missed <= 8));
         if (missed <= 8)
             assert(in.x == target.x && in.y == target.y);
@@ -163,6 +195,7 @@ int main(void) {
     Session *host = malloc(sizeof *host);
     TestStream *peer = calloc(1, sizeof *peer);
     assert(host && peer);
+    steady_flight(host);
     drag_timeout(host);
     pending_action(host);
     recording_write_failure(host);

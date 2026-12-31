@@ -98,6 +98,13 @@ typedef struct {
     uint8_t controls; // movement, cursor visibility and placement layer
 } Input;
 
+// A newer sample can steer a queued press without moving its target or
+// changing its placement layer and cursor visibility.
+static inline Input frame_steer(Input in, uint8_t controls) {
+    in.controls = (in.controls & ~MOVEMENT) | (controls & MOVEMENT);
+    return in;
+}
+
 // Retain the pointer and movement when a numbered action has already run.
 static inline Input frame_idle(Input in) {
     in.op = IDLE;

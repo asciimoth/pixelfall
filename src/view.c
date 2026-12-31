@@ -47,6 +47,13 @@ typedef struct {
     uint32_t tint;
 } SkyRow;
 
+typedef struct {
+    SDL_Cursor *handle;
+    int radius, size;
+    uint32_t color, border;
+    bool square;
+} BrushCursor;
+
 struct View {
     SDL_Window *window;
     SDL_Renderer *renderer;
@@ -61,6 +68,7 @@ struct View {
     const bool *keys; // SDL updates this array in place until SDL_Quit.
     int key_count;
     SDL_Cursor *cursors[SDL_SYSTEM_CURSOR_COUNT];
+    BrushCursor brush;
     int cursor;
     size_t clip_capacity;
     SDL_Rect *clips; // Active prefix belongs to the current draw callback.
@@ -81,6 +89,7 @@ struct View {
     Origin origin; // Signed world coordinates of local cell (0, 0).
     Camera camera; // Origin of the last presented frame.
     Motion motion;
+    StreamCorrection correction;
     Forecast *forecast;
     ArrowEmber embers[ARROW_EMBERS];
     size_t ember_count, ember_next;
@@ -550,8 +559,10 @@ void view_detach(View *v) {
     }
     view_text_close(&v->text);
     view_image_close(&v->images);
-    if (v->cursors[v->cursor])
+    if (v->cursors[v->cursor] || v->brush.handle)
         SDL_SetCursor(SDL_GetDefaultCursor());
+    if (v->brush.handle)
+        SDL_DestroyCursor(v->brush.handle);
     for (int i = 0; i < SDL_SYSTEM_CURSOR_COUNT; ++i)
         if (v->cursors[i])
             SDL_DestroyCursor(v->cursors[i]);
@@ -1223,7 +1234,7 @@ static void avatar(const View *view, const Picture *s, int slot, bool local, Ava
     SDL_Renderer *r = view->renderer;
     const Player *p = &s->players[slot];
     int x = pose.x, y = pose.y + view->game->top;
-    uint64_t tick = s->frame.tick;
+    uint64_t tick = local && s->local ? view->motion.tick : s->frame.tick;
     uint32_t suit = p->burning ? 0xff693b : players[slot];
 
     KickPose kick = local && s->preview ? s->preview->kick : s->kicks[slot];
@@ -1296,7 +1307,7 @@ static void avatar(const View *view, const Picture *s, int slot, bool local, Ava
     wand(r, s, slot, x, y, left, kick.ticks_left || thrown || p->vy < -PLAYER_SPEED, suit);
     if (p->flying && !p->grounded) {
         // Short magic trails distinguish hovering players in a replay.
-        int length = 1 + (s->frame.tick / 4) % 2;
+        int length = 1 + (tick / 4) % 2;
         color(r, suit);
         SDL_RenderFillRect(r, &(SDL_FRect){x, y + 11, 1, length});
         SDL_RenderFillRect(r, &(SDL_FRect){x + 5, y + 11, 1, length});
@@ -1502,16 +1513,11 @@ static void follow(View *v, const Stats *stats, const Picture *s) {
         focus = stats->camera.mode - 1;
     const Player *confirmed =
         local && (unsigned)focus < PLAYERS ? &local->state.players[focus] : NULL;
-    // A burst of acknowledgments can shorten the preview by several samples.
-    // Keep the camera clock on the displayed world when the local pose corrects.
+    // The host can acknowledge zero or several inputs in one tick. Advance
+    // local camera easing at the same rate as solo play through those bursts.
     Frame frame = s->frame;
-    if (s->forecast && focus == stats->slot) {
-        if (local->state.carried)
-            frame.tick += s->forecast->lead;
-        // Landing can end the ride before the last predicted tick.
-        if (v->motion.ready && v->motion.focus == focus && frame.tick < v->motion.tick)
-            frame.tick = v->motion.tick;
-    }
+    if (local && focus >= 0 && focus == stats->slot)
+        frame.tick = stats->local_tick;
     v->camera = motion_update(&v->motion, origin, focus, &frame, s->players, confirmed, v->size);
 }
 
@@ -1521,7 +1527,7 @@ typedef struct ViewDraw {
     View *view;
     const Picture *picture;
     const Stats *stats;
-    bool preview;
+    bool preview, brush;
     size_t clip_count;
     uint32_t outlines[PLAYERS];
 } ViewDraw;
@@ -1544,6 +1550,77 @@ static bool boolean(lua_State *L, int i) {
 
 static int render_result(lua_State *L, bool ok) {
     return ok ? 0 : luaL_error(L, "draw failed: %s", SDL_GetError());
+}
+
+// Match ui.ring's last pixel inside the disk along the longer axis.
+static bool cursor_edge(int x, int y, int radius, bool square) {
+    int outer = SDL_max(abs(x), abs(y));
+    if (square)
+        return outer == radius;
+    int remaining = radius * radius - x * x - y * y;
+    return remaining >= 0 && remaining <= 2 * outer;
+}
+
+static SDL_Cursor *create_brush(const BrushCursor *brush) {
+    int size = brush->size, r = brush->radius;
+    SDL_Surface *surface = SDL_CreateSurface(size, size, SDL_PIXELFORMAT_ARGB8888);
+    if (!surface)
+        return NULL;
+    // Nearest-neighbor scale from logical cells to the window's pixel grid.
+    for (int y = 0; y < size; ++y) {
+        uint32_t *row = (uint32_t *)((uint8_t *)surface->pixels + y * surface->pitch);
+        int dy = (2 * y + 1) * (2 * r + 3) / (2 * size) - r - 1;
+        for (int x = 0; x < size; ++x) {
+            int dx = (2 * x + 1) * (2 * r + 3) / (2 * size) - r - 1;
+            if (cursor_edge(dx, dy, r, brush->square))
+                row[x] = 0xff000000 | brush->color;
+            else if (cursor_edge(dx, dy, r + 1, brush->square))
+                row[x] = 0xff000000 | brush->border;
+            else
+                row[x] = 0;
+        }
+    }
+    SDL_Cursor *cursor = SDL_CreateColorCursor(surface, size / 2, size / 2);
+    SDL_DestroySurface(surface);
+    return cursor;
+}
+
+static bool set_brush(View *v, BrushCursor brush) {
+    SDL_FRect area;
+    if (v->game->console_open || !SDL_GetRenderLogicalPresentationRect(v->renderer, &area))
+        return false;
+    float size = (2 * brush.radius + 3) * area.w / v->size.width;
+    if (size <= 0 || size > 256)
+        return false;
+    // Downsampling a one-pixel outline can drop it entirely in a small window.
+    brush.size = SDL_max(3, (int)SDL_roundf(size));
+    brush.radius = SDL_min(brush.radius, (brush.size - 3) / 2);
+    BrushCursor *old = &v->brush;
+    if (old->handle && old->radius == brush.radius && old->size == brush.size &&
+        old->color == brush.color && old->border == brush.border && old->square == brush.square)
+        return SDL_GetCursor() == old->handle || SDL_SetCursor(old->handle);
+    brush.handle = create_brush(&brush);
+    if (!brush.handle)
+        return false;
+    if (!SDL_SetCursor(brush.handle)) {
+        SDL_DestroyCursor(brush.handle);
+        return false;
+    }
+    if (old->handle)
+        SDL_DestroyCursor(old->handle);
+    *old = brush;
+    return true;
+}
+
+static int ui_cursor(lua_State *L) {
+    ViewDraw *d = drawing(L, false);
+    BrushCursor brush = {.radius = game_play_integer(L, 1, 0, 32),
+                         .color = rgb(L, 2),
+                         .border = rgb(L, 3),
+                         .square = !lua_isnoneornil(L, 4) && boolean(L, 4)};
+    d->brush = set_brush(d->view, brush);
+    lua_pushboolean(L, d->brush);
+    return 1;
 }
 
 static SDL_Rect draw_area(const ViewDraw *d) {
@@ -2053,12 +2130,14 @@ static void push_frame(lua_State *L, ViewDraw *d) {
 }
 
 static void draw_callback(lua_State *L, ViewDraw *d, bool before_upload) {
-    static const luaL_Reg overlay[] = {
-        {"rect", ui_rect},           {"line", ui_line},       {"point", ui_point},
-        {"grid", ui_grid},           {"ring", ui_ring},       {"push_clip", ui_push_clip},
-        {"pop_clip", ui_pop_clip},   {"text", ui_text},       {"label", ui_label},
-        {"highlight", ui_highlight}, {"minimap", ui_minimap}, {"outline", ui_outline},
-        {"image", ui_image},         {"size", ui_size},       {NULL, NULL}};
+    static const luaL_Reg overlay[] = {{"rect", ui_rect},         {"line", ui_line},
+                                       {"point", ui_point},       {"grid", ui_grid},
+                                       {"ring", ui_ring},         {"push_clip", ui_push_clip},
+                                       {"pop_clip", ui_pop_clip}, {"text", ui_text},
+                                       {"label", ui_label},       {"highlight", ui_highlight},
+                                       {"minimap", ui_minimap},   {"outline", ui_outline},
+                                       {"image", ui_image},       {"size", ui_size},
+                                       {"cursor", ui_cursor},     {NULL, NULL}};
     static const luaL_Reg effects[] = {{"placement", fx_placement},
                                        {"paint", fx_paint},
                                        {"tint", fx_tint},
@@ -2127,6 +2206,11 @@ static int present(lua_State *L) {
             return render_result(L, false);
     }
     draw_callback(L, d, false);
+    // The brush is a one-frame override. Restore the selected system
+    // cursor as soon as the pointer leaves the canvas or a menu opens.
+    if (!d->brush && v->brush.handle && SDL_GetCursor() == v->brush.handle &&
+        !SDL_SetCursor(v->cursors[v->cursor] ? v->cursors[v->cursor] : SDL_GetDefaultCursor()))
+        return render_result(L, false);
     if (v->game->console_open) {
         SDL_Rect caret;
         if (!view_console_draw(v->panel, v->game->console, r, v->size.width,
@@ -2250,7 +2334,7 @@ bool view_stream(View *v, const StreamView *stream, const Prediction *pending, c
         return draw(v, &picture, stats);
     Player players_here[PLAYERS];
     SDL_memcpy(players_here, s->players, sizeof players_here);
-    preview = stream_predict(v->mat, stream, stats->slot, pending);
+    preview = stream_predict(v->mat, stream, stats->slot, pending, &v->correction);
     if (v->forecast) {
         forecast_update(v->forecast, stream, v->mat, stats->slot, &preview);
         picture.forecast = v->forecast;
@@ -2264,7 +2348,6 @@ bool view_stream(View *v, const StreamView *stream, const Prediction *pending, c
     if (!input->radius && preview.player.spawned)
         *input = (Input){.radius = 1, .controls = HIDE_CURSOR};
     if (preview.count)
-        input->controls =
-            (input->controls & ~MOVEMENT) | (preview.inputs[preview.count - 1].controls & MOVEMENT);
+        *input = frame_steer(*input, preview.inputs[preview.count - 1].controls);
     return draw(v, &picture, stats);
 }
