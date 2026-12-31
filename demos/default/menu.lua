@@ -56,12 +56,14 @@ function window.on_draw(f, ui)
   busy = false
   local online = s.link ~= "offline"
   local compact = f.height < 310
-  local h = online and (compact and 200 or 210) or s.coop and 152 or 78
+  local h = online and (compact and 200 or 210) or s.coop and 180 or 78
   local y = math.min(math.floor((f.height-h+48)/2), f.height-h-40)
   backdrop(f, ui, s.seed, y-10)
   local x = lobby.panel(f, ui, y, h)
   ui.text(x, y+2, "WORLD SEED", gold)
   local status = links[s.link]
+  local function toggle() menu.advertise(not s.advertise) end
+  if s.link == "host" then status = "HOSTING  "..s.lobby_name:sub(1,18) end
   ui.text(x+w-#status*8, y+2, status, online and mint or muted)
   if s.host then
     field(ui, "seed", x, y+16, w-92)
@@ -72,7 +74,10 @@ function window.on_draw(f, ui)
   end
   if online then
     local row = y + (compact and 70 or 74)
-    ui.text(x+110, row-18, "UDP "..s.port, muted)
+    ui.text(x+88, row-18, "UDP "..s.port, muted)
+    if s.host then
+      button(x+166, row-25, 72, 22, s.advertise and "LAN ON" or "LAN OFF", toggle, mint)
+    end
     button(x+w-86, row-25, 86, 22, s.host and "STOP HOST" or "LEAVE", leave, 0xff8264)
     lobby.roster(x, row)
     if s.host then
@@ -88,10 +93,17 @@ function window.on_draw(f, ui)
       ui.rect(x, y+92, w, 1, 0x324363)
       ui.text(x, y+105, "JOIN ADDRESS", muted)
       ui.text(x+144, y+105, "PORT", muted)
+      button(x+206, y+101, 122, 18, s.advertise and "LIST HOST: ON" or "LIST HOST: OFF", toggle, mint)
       field(ui, "address", x, y+122, 138)
       field(ui, "port", x+144, y+122, 56)
       button(x+206, y+122, 59, 24, "HOST", function() busy = fields.connect(false) end, mint)
       button(x+269, y+122, 59, 24, "JOIN", function() busy = fields.connect(true) end, gold)
+      local function lan_button(left, top, width, height, label, action)
+        button(left, top, width, height, label, action, gold)
+      end
+      if not fields.lan(s.servers, x, y+152, w, lan_button, function() busy = true end) then
+        ui.text(x, y+159, "SEARCHING FOR LAN GAMES...", muted)
+      end
     end
   end
   local notice = fields.warning or (not fields.focus and s.notice)

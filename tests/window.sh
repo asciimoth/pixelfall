@@ -86,7 +86,7 @@ demo_window() {
 log=build/room.log
 # Keep the test independent of a running local game.
 export PIXELFALL_PORT=$((20000 + RANDOM))
-"$1" run "$demo" --direct --seed 57017 >"$log" 2>&1 &
+"$1" run "$demo" --direct --local --seed 57017 >"$log" 2>&1 &
 pid=$!
 trap cleanup EXIT
 window=$(demo_window "$pid" host)
@@ -142,7 +142,7 @@ host_dy=$room_dy
 # and all other images must come from the host.
 mkdir -p build/window-client
 cp "$demo"/game.json "$demo"/{init,damage,hud,controls,palette,cursors,tools,materials,cut}.lua build/window-client/
-"$1" run build/window-client --direct >build/join.log 2>&1 &
+"$1" run build/window-client --direct --local >build/join.log 2>&1 &
 peer=$!
 joined=$(demo_window "$peer" client)
 xdotool windowfocus "$joined"
@@ -598,17 +598,17 @@ if grep -E 'Validation Error|VUID-|ERROR / SPEC' "$log"; then
     exit 1
 fi
 
-# A flagless second window sees the host's loading stripes. A paint preview
+# A second local window sees the host's loading stripes. A paint preview
 # over the hopper floor should appear only after the real rock arrives.
 log=build/slow-room.log
 peer_log=build/slow-join.log
-"$1" run "$demo" --direct --seed 57017 --slow-chunks >"$log" 2>&1 &
+"$1" run "$demo" --direct --local --seed 57017 --slow-chunks >"$log" 2>&1 &
 pid=$!
 window=$(demo_window "$pid" host)
 # Pending chunks and the distant world both stay unexplored.
 wait_for_frame "$pid" "$window" build/slow-map-loading.png '
     p{1046,166}.g < 0.15 && p{1090,162}.b > 0.9 && p{1210,156}.g < 0.15'
-"$1" run "$demo" --direct >"$peer_log" 2>&1 &
+"$1" run "$demo" --direct --local >"$peer_log" 2>&1 &
 peer=$!
 joined=$(demo_window "$peer" client)
 xdotool windowfocus "$joined" key 9 Tab Tab Tab Tab \
@@ -639,8 +639,8 @@ done
 grep -q ' INFO Player 2 disconnected' "$log"
 
 peer_log=build/slow-rejoin.log
-# Changing the log level alone still joins the local room.
-"$1" run "$demo" --direct --log-level debug >"$peer_log" 2>&1 &
+# Rejoin with debug logging enabled.
+"$1" run "$demo" --direct --local --log-level debug >"$peer_log" 2>&1 &
 peer=$!
 for _ in {1..50}; do
     if grep -q ' INFO Joined as player 2 ' "$peer_log"; then break; fi

@@ -3,6 +3,7 @@ set -euo pipefail
 
 root=$(mktemp -d "$PWD/build/launcher.XXXXXX")
 cleanup() {
+    if [[ -n ${host:-} ]]; then kill "$host" 2>/dev/null || true; fi
     if [[ -n ${pid:-} ]]; then
         kill "$pid" 2>/dev/null || true
         cat build/launcher.log
@@ -29,7 +30,7 @@ finish_game() {
     xdotool key Escape
     wait "$pid"
     pid=
-    grep -q "Listening on UDP $PIXELFALL_PORT" build/launcher.log
+    if grep -Eq "Listening on UDP|Joining " build/launcher.log; then exit 1; fi
 }
 
 # An empty catalogue can be closed without starting a session.
@@ -109,3 +110,24 @@ start "$1"
 geometry=$(xdotool getwindowgeometry --shell "$id")
 xdotool key Down Return
 finish_game
+
+# A busy loopback port is not a request to join the running game.
+cp -R demos/courier "$PIXELFALL_PATH/zz-courier"
+"$1" run demos/default --host "$PIXELFALL_PORT" --no-advertise --headless >"$root/host.log" &
+host=$!
+for _ in {1..100}; do
+    if grep -q "Listening on UDP $PIXELFALL_PORT" "$root/host.log"; then break; fi
+    sleep 0.02
+done
+grep -q "Listening on UDP $PIXELFALL_PORT" "$root/host.log"
+start "$1"
+xdotool key End Return
+timeout 5 xdotool search --sync --onlyvisible --all --pid "$pid" --name '^Courier$' >/dev/null
+xdotool key Escape
+wait "$pid"
+pid=
+grep -q 'Game seed=' build/launcher.log
+if grep -Eq 'Joining |Listening on UDP' build/launcher.log; then exit 1; fi
+kill -INT "$host"
+wait "$host"
+host=

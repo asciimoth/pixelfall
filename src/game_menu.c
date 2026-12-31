@@ -55,6 +55,18 @@ static int info(lua_State *L) {
     game_local_string(L, "address", l->address);
     game_local_string(L, "mode", l->mode);
     game_local_flag(L, "coop", l->coop);
+    game_local_flag(L, "advertise", l->discovery.advertise);
+    game_local_string(L, "lobby_name", l->discovery.name);
+    lua_createtable(L, (int)l->discovery.count, 0);
+    for (size_t i = 0; i < l->discovery.count; ++i) {
+        const LanServer *server = &l->discovery.servers[i];
+        lua_createtable(L, 0, 3);
+        game_local_string(L, "name", server->name);
+        game_local_string(L, "address", server->address);
+        game_local_number(L, "port", server->port);
+        lua_rawseti(L, -2, (int)i + 1);
+    }
+    lua_setfield(L, -2, "servers");
     game_local_flag(L, "host", l->slot == 0);
     game_local_flag(L, "playing", l->playing);
     game_local_flag(L, "in_menu", game->in_menu);
@@ -167,6 +179,19 @@ static int command(lua_State *L, LobbyCommand op) {
     return 0;
 }
 
+static int advertise(lua_State *L) {
+    Lobby *l = authority(L);
+    if (!l->coop)
+        return luaL_error(L, "advertising requires coop");
+    luaL_checktype(L, 1, LUA_TBOOLEAN);
+    bool enabled = lua_toboolean(L, 1);
+    if (enabled != l->discovery.advertise) {
+        l->discovery.advertise = enabled;
+        l->changed = l->redraw = true;
+    }
+    return 0;
+}
+
 static int host(lua_State *L) {
     return command(L, LISTEN);
 }
@@ -217,11 +242,10 @@ static int request(lua_State *L) {
 
 void game_menu_register(lua_State *L, Game *game) {
     static const luaL_Reg functions[] = {
-        {"info", info},       {"modes", modes},     {"supports", supports},
-        {"seed", seed},       {"start", start},     {"assign", assign},
-        {"kick", kick},       {"host", host},       {"join", join},
-        {"leave", leave},     {"save", save},       {"finish", finish},
-        {"publish", publish}, {"request", request}, {NULL, NULL}};
+        {"info", info},           {"modes", modes},     {"supports", supports}, {"seed", seed},
+        {"start", start},         {"assign", assign},   {"kick", kick},         {"host", host},
+        {"join", join},           {"leave", leave},     {"save", save},         {"finish", finish},
+        {"advertise", advertise}, {"publish", publish}, {"request", request},   {NULL, NULL}};
     lua_newtable(L);
     lua_pushlightuserdata(L, game);
     luaL_setfuncs(L, functions, 1);

@@ -26,7 +26,7 @@ each axis. Edits persist in memory for the session.
 
 Play alone or with up to four friends on a trusted LAN. The host runs the full
 simulation at 60 ticks per second. Each remote player receives a
-[stream of nearby tiles](#stream-a-local-view). Automatic sharing, explicit LAN
+[stream of nearby tiles](#stream-a-local-view). Local sharing, explicit LAN
 games and scripted tests all use this protocol.
 
 ## Run
@@ -48,7 +48,8 @@ list. Up and left select the previous game. Down and right select the next.
 description or use **Page Up** and **Page Down** to read it.
 
 Click a game or press **Enter** on the selection to start it in the same window,
-keeping its size and position. Local sharing works as in `pixelfall run GAME`.
+keeping its size and position. Games open independently even when a host is
+running. In games with a lobby, choose **Join** or **Join LAN** to connect.
 Press **Escape** to quit the launcher.
 
 `make run` launches `build/pixelfall run default --debug`. It always passes
@@ -63,10 +64,10 @@ world's sky. Press **Enter** to play solo. Click the seed to replace it and
 press **Enter** to apply it, or press **R** to roll a new one. **Tab** and
 **Shift+Tab** move between fields. **Ctrl+C** copies the field, **Ctrl+V**
 pastes and **Escape** cancels an edit. To play together, choose **Host**, then
-run `make run` in another terminal and choose **Join**. The default address and
-port work on the same machine. Up to four guests can join. Choose **Start
-World** to bring everyone into the world. Compatible guests who join during play
-enter the running world automatically.
+run `make run` in another terminal and click **Join LAN** beside the lobby name.
+The [LAN browser](#game-menus-and-lobbies) also works between computers. Up to
+four guests can join. Choose **Start World** to bring everyone into the world.
+Compatible guests who join during play enter the running world automatically.
 
 In a shared world press **F2** to see the players. The host can kick guests from
 the roster. **Escape** closes the roster, returns from play to the lobby or
@@ -85,11 +86,13 @@ recording. To reproduce player actions and map delivery timing too,
 reproduce a single feature in a different world.
 
 Use `make run ARGS="--direct"` to skip the menu and use the demo's development
-seed of 57017. Direct games with coop enabled share a local world automatically
-on UDP 24680. Set `PIXELFALL_PORT` in each terminal to change it. Automatic
-sharing applies to `run GAME` alone or with any combination of `--direct`,
-`--debug`, `--log-level`, `--seed`, `--workers` and `--slow-chunks`. Use
-`--solo` for an independent room. Press **F8** to open the
+seed of 57017. Games without a menu and `--direct` runs start independently. To
+share a direct co-op game on this computer, pass `--local` in each terminal. For
+example, run `make run GAME=courier ARGS="--local"` twice. The first copy hosts
+on loopback UDP 24680 and the next tries to join that port. Use the same game in
+both windows. If the port is in use by another session, set `PIXELFALL_PORT` to
+a free port in both terminals. For a menu game that supports direct play,
+combine `--direct --local`. Press **F8** to open the
 [Lua console](#lua-console). Run `build/pixelfall --help` for all options.
 
 Pass Pixelfall options through `ARGS`. For example,
@@ -197,17 +200,38 @@ default to false. Only a literal JSON `true` enables either one.
 }
 ```
 
-With coop off the engine opens no game socket and rejects `--host` and `--join`.
-With just coop on, games support the [local sharing workflow](#run). With a
-menu, Pixelfall waits to initialize gameplay until launch. Use `--solo` for a
-private game or `--host PORT` and `--join IPv4 PORT` to open a lobby directly.
-The built-in screen starts offline by default.
+With coop off the engine opens no game socket and rejects `--host`, `--join` and
+`--local`. With just coop on, games support the [local sharing workflow](#run).
+With a menu, Pixelfall waits to initialize gameplay until launch. Use `--solo`
+for a private game or `--host PORT` and `--join IPv4 PORT` to open a lobby
+directly. The built-in screen starts offline by default.
 
 Try `make run GAME=menu`. Click the seed and type a replacement, or press **R**
 to reroll. Press **Enter** to commit a field. On a trusted LAN, choose **Host**
-to listen on all interfaces on the displayed UDP port. In another window, enter
-the host's IPv4 address under **Join address**, set the same port and choose
-**Join**. Press **Start** to launch with compatible waiting peers.
+to listen on all interfaces on the displayed UDP port. Open the same game in
+another window and click **Join LAN** on the suggested lobby. If several hosts
+appear, use the numbered arrow to cycle through them. To join manually, enter
+the host's IPv4 address and game port and choose **Join**. Press **Start** to
+launch with compatible waiting peers.
+
+Hosts advertise by default, including during play. Toggle **List host** before
+hosting or **LAN on/off** in the lobby to change this. Hiding a lobby stops
+announcements and leaves manual joining available. A listing expires after six
+seconds without an announcement. Use `--solo` to skip discovery and networking
+entirely.
+
+- `--lobby-name "Friday night"` replaces the computer hostname in announcements.
+  Use 1–64 printable ASCII characters with at least one non-space character.
+- `--no-advertise` starts with host announcements disabled.
+- `--broadcast IPv4 PORT` sets the discovery destination, which defaults to
+  `255.255.255.255` on UDP 24681. Use the same broadcast address and discovery
+  port on all peers. Keep this port separate from the game port. Pixelfall also
+  broadcasts on loopback for games on the same machine. To limit discovery to
+  one Linux computer, try `make run ARGS="--broadcast 127.255.255.255 24681"`.
+
+Offline menus send empty discovery requests. Suggestions match the Pixelfall
+lobby protocol and the game name in `game.json`. Admission still checks gameplay
+compatibility. If the network blocks broadcasts, join manually.
 
 During play the host sees a count beside **F2** when someone is waiting. Press
 **F2** to open the roster. The host can kick peers or admit late arrivals with
@@ -277,8 +301,9 @@ experiment with its scripts and assets. For a new game, start with
 - [gallery](demos/gallery/init.lua) is an archery range. Click to fire and aim a
   little above the target to allow for gravity. The first arrow to hit scores a
   point. The [target](demos/gallery/props.lua) explodes on impact or after three
-  seconds, and `world.on_prop` starts the next round. Open a second window to
-  compete or try `make run DEMO=gallery ARGS="--solo --demo"`.
+  seconds, and `world.on_prop` starts the next round. Run
+  `make run DEMO=gallery ARGS="--local"` in two terminals to compete or try
+  `make run DEMO=gallery ARGS="--solo --demo"`.
 - [halves](demos/halves/init.lua) challenges you to split three
   [vases](demos/halves/vases.lua) into equal pieces. Click at the height where
   you want to saw through each vase. The host counts the pixels in each fragment
@@ -361,13 +386,13 @@ experiment with its scripts and assets. For a new game, start with
 - [messages](demos/messages/init.lua) shows requests and replies in a
   [live log](demos/messages/monitor.lua). Press **P** in the host window for a
   local ping. The host pings connected clients every two seconds. Run
-  `make run DEMO=messages` again to see a client greet the host, get a private
-  reply and respond to broadcasts. Press **Space** to pause or resume the
-  display while messages keep flowing.
+  `make run DEMO=messages ARGS="--local"` in two terminals to see a client greet
+  the host, get a private reply and respond to broadcasts. Press **Space** to
+  pause or resume the display while messages keep flowing.
 
 Close the window to exit any demo. Use the same demo in each window of a shared
-session. Pass `ARGS="--solo"` to try a different game while a host is running.
-The `--demo` flag requests automatic controls in games that implement them.
+session. The `--demo` flag requests automatic controls in games that implement
+them.
 
 ## Configure a game
 
@@ -558,9 +583,9 @@ by the cistern, a box on the marsh walkway and a fir on the eastern island.
 Props appear as their chunks load. Your changes persist when you leave and
 return.
 
-Start with `make run ARGS="--direct --slow-chunks"`, then run
-`make run ARGS="--direct"` in another terminal to see late arrivals as the
-second player. The first window sets the loading speed. Add `--solo` for a
+Start with `make run ARGS="--direct --local --slow-chunks"`, then run
+`make run ARGS="--direct --local"` in another terminal to see late arrivals as
+the second player. The first window sets the loading speed. Omit `--local` for a
 private room. Only the starting tanks are ready immediately. Requests take three
 to four simulated seconds to arrive. The first completed request anywhere in the
 castle loads all 50 of its chunks together. Blue diagonal stripes mark solid
@@ -881,9 +906,10 @@ disappear when they leave the active area.
 ## Share the room
 
 Run `make build` on each machine from the same checkout revision. On a trusted
-LAN, choose **Host** in the lobby. Guests enter the host's IPv4 address and
-port, then choose **Join**. The host chooses **Start World**. Compatible guests
-who join after launch enter the running world automatically.
+LAN, choose **Host** in the lobby. Guests can click **Join LAN** or enter the
+host's IPv4 address and port and choose **Join**. The host chooses **Start
+World**. Compatible guests who join after launch enter the running world
+automatically.
 
 For a recorded session use `--direct` on all machines. The host runs
 
@@ -1140,7 +1166,7 @@ hooks, and runs these tests without a physical display or GPU.
   cold load on the host.
 - `make test-window` checks the launcher, seed and connection fields, repeated
   world launches, admission, spectator controls and team changes. It also checks
-  automatic local sharing, toolbar edits, floating, flight, digging, a two-size
+  explicit local sharing, toolbar edits, floating, flight, digging, a two-size
   rock tool, edits after scrolling and resizing, edits at shutdown, demo
   controls and read-only playback under Xvfb with Lavapipe and Vulkan
   validation. It also checks a peer using Paint and Spray on a barrel and rock,

@@ -48,6 +48,11 @@ starts with a window (unless headless), a menu Lua state and a small lobby
 record. The default menu is Lua so games can reuse the controls or replace
 the entire screen.
 
+Direct launches from the catalogue and command line start independently.
+Only explicit `--local` runs use a busy loopback port to select the client
+role. A bound port alone provides no game or protocol information. A menu
+lists compatible discovery results and waits for a join request.
+
 The application owns the lobby across launches. A menu requests a start and the
 application switches states after Lua returns. Only then does it run `init.lua`,
 freeze assets and create a host world or a client stream cache. Returning tears
@@ -68,6 +73,34 @@ connection can survive. A lost host sends the client back to a local menu.
   camera history, input capture and per-peer replication baselines for each run.
 - The recording header cannot reproduce arbitrary menu choices and out-of-tick
   policy events. Keep recordings and scripted benchmarks on the direct path.
+
+### LAN discovery
+
+[Discovery](../src/discovery.c) uses a separate nonblocking IPv4 UDP socket.
+Each process binds the same wildcard port with `SO_REUSEADDR`. Linux can
+accept a LAN broadcast for transmission without delivering a local copy.
+Send requests and announcements to the configured destination and to
+`127.255.255.255` so every local browser can hear them. When the source matches
+the receiving interface's local address from `IP_PKTINFO`, use `127.0.0.1` for
+the listing. This merges both copies without merging different machines that
+share a lobby name and port.
+
+An offline coop menu broadcasts an empty datagram on entry and every six
+seconds. A listed host broadcasts on opening, every two seconds and on request,
+coalescing requests to allow at most one reply per 250 ms. The same host
+continues advertising through gameplay so late arrivals can request admission.
+
+A beacon starts with `PFL1`, the little-endian 32-bit ENet lobby protocol and
+16-bit game port, then one byte each for the game and lobby name lengths and
+the two names in that order. The browser requires an exact protocol and game
+name match. Remote addresses come from the datagram source. A beacon suggests
+an endpoint and grants no membership. The normal ENet handshake still applies.
+
+Each poll handles at most 32 packets. Keep up to 32 distinct address and port
+pairs and ignore new pairs while full. Refreshes extend the six-second expiry
+without redrawing an unchanged list. Use the application clock for all timers.
+The [loopback tests](../tests/discovery.c) exercise shared delivery, expiry,
+invalid packets and retry after a bind failure.
 
 ### Network review
 

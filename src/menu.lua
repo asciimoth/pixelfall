@@ -129,6 +129,33 @@ function menu.fields(showSeed)
         if join then menu.join(values.address,port) else menu.host(port) end
         return true
     end
+    -- Capture the endpoint the player saw, even if another beacon arrives
+    -- between drawing the button and handling its click.
+    local current = 1
+    function fields.lan(servers, x, y, w, add, joined)
+        if #servers == 0 then return false end
+        if current > #servers then current = 1 end
+        local server = servers[current]
+        if #servers > 1 then
+            w = w-76
+            add(x+w+4,y,72,22,current.."/"..#servers.." >",function()
+                current = current % #servers + 1
+            end)
+        end
+        local endpoint = server.address..":"..server.port
+        local room = w-8*(#endpoint+12)
+        if room < 64 then
+            endpoint = ":"..server.port
+            room = w-8*(#endpoint+12)
+        end
+        local label = "Join LAN "..fit(server.name,room).."  "..endpoint
+        add(x,y,w,22,label,function()
+            fields.cancel()
+            menu.join(server.address,server.port)
+            joined()
+        end)
+        return true
+    end
     function fields.reroll()
         fields.cancel()
         menu.seed()
@@ -241,7 +268,7 @@ function menu.default(config)
         local w = math.min(470,f.width-28)
         local settings = (c.seed == false and 33 or 59) + (#modes > 1 and s.host and 26 or 0)
         local online = s.link ~= "offline"
-        local content = settings + (online and 134 or s.coop and 42 or 0)
+        local content = settings + (online and 134 or s.coop and 70 or 0)
         local desired = content + (s.host and c.option and 58 or 46)
         local h = math.min(f.height-10,desired)
         local x, y = math.floor((f.width-w)/2), math.floor((f.height-h)/2)
@@ -293,7 +320,9 @@ function menu.default(config)
             row = row+26
         end
         if s.coop then
+            local function toggle() menu.advertise(not s.advertise) end
             if s.link == "offline" then
+                buttons.add(x+w-152,row,152,17,s.advertise and "List host: On" or "List host: Off",toggle)
                 ui.text(x+4,row+7,"Join address",muted)
                 ui.text(x+w-210,row+7,"Port",muted)
                 row = row+20
@@ -301,9 +330,16 @@ function menu.default(config)
                 field("port",x+w-214,row,58)
                 buttons.add(x+w-152,row,74,22,"Host",function() blocked = fields.connect(false) end)
                 buttons.add(x+w-74,row,74,22,"Join",function() blocked = fields.connect(true) end)
+                if not fields.lan(s.servers,x,row+28,w,buttons.add,function() blocked = true end) then
+                    ui.text(x+4,row+35,"Searching for LAN games...",muted)
+                end
             else
                 local room = "UDP "..s.port..(s.playing and "  /  "..s.mode or "")
-                ui.text(x+4,row+7,fit(room,w-96),muted)
+                if s.host then
+                    room = room.."  "..s.lobby_name
+                    buttons.add(x+w-178,row,88,22,s.advertise and "LAN on" or "LAN off",toggle)
+                end
+                ui.text(x+4,row+7,fit(room,w-(s.host and 184 or 96)),muted)
                 buttons.add(x+w-86,row,86,22,s.host and "Stop host" or "Leave",function()
                     fields.cancel()
                     blocked = true

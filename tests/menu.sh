@@ -5,6 +5,7 @@ export SDL_VIDEO_DRIVER=x11 VK_DRIVER_FILES="${LAVAPIPE_ICD:?Enter nix develop f
 export PIXELFALL_LOG_LEVEL=info
 port=$((20000 + RANDOM))
 game=$1
+lan=(--broadcast 127.255.255.255 "$((53000 + RANDOM % 10000))")
 dir=$(mktemp -d build/menu.XXXXXX)
 pids=()
 cleanup() {
@@ -18,11 +19,11 @@ trap cleanup EXIT
 echo 'game.name="Private"' >"$dir/init.lua"
 for json in '{}' '{"coop":false,"menu":true}'; do
     echo "$json" >"$dir/game.json"
-    if "$game" run "./$dir" --host "$port" --headless --ticks 1 >"$dir/disabled.log"; then exit 1; fi
+    if "$game" run "./$dir" --host "$port" "${lan[@]}" --headless --ticks 1 >"$dir/disabled.log"; then exit 1; fi
     grep -q "requires coop" "$dir/disabled.log"
     if "$game" run "./$dir" --join 127.0.0.1 "$port" --headless >"$dir/disabled.log"; then exit 1; fi
     grep -q "requires coop" "$dir/disabled.log"
-    if "$game" run "./$dir" --direct --host "$port" --headless --ticks 1 >"$dir/disabled.log"; then exit 1; fi
+    if "$game" run "./$dir" --direct --host "$port" "${lan[@]}" --headless --ticks 1 >"$dir/disabled.log"; then exit 1; fi
     grep -q "requires coop" "$dir/disabled.log"
 done
 
@@ -64,7 +65,7 @@ wait_log() {
     exit 1
 }
 
-"$game" run demos/menu --seed 42 --host "$port" >"$dir/host.log" &
+"$game" run demos/menu --seed 42 --host "$port" "${lan[@]}" >"$dir/host.log" &
 pids+=("$!")
 id=$(timeout 5 xdotool search --sync --onlyvisible --pid "${pids[0]}")
 xdotool windowfocus "$id"
@@ -110,7 +111,7 @@ wait "${pids[0]}"
 
 # Pixelfall starts offline. Use the custom fields and buttons to host, then
 # verify a late client enters the running world without any host input.
-"$game" run demos/default --seed 42 >"$dir/pixelfall.log" &
+"$game" run demos/default --seed 42 "${lan[@]}" --lobby-name "Test room" --no-advertise >"$dir/pixelfall.log" &
 host=$!
 pids+=("$host")
 id=$(timeout 5 xdotool search --sync --onlyvisible --pid "$host")
@@ -124,35 +125,39 @@ xdotool type --delay 10 184467440737095516150
 xdotool key Return Return Escape
 sleep 0.15
 if grep -q "Game seed" "$dir/pixelfall.log"; then exit 1; fi
-xdotool mousemove --window "$id" 450 336 click 1
+xdotool mousemove --window "$id" 450 308 click 1
 xdotool type --delay 15 57017
 xdotool key ctrl+c ctrl+a 9 ctrl+a ctrl+v Tab Tab
 xdotool type --delay 15 655359
-xdotool mousemove --window "$id" 780 548 click 1
+xdotool mousemove --window "$id" 780 520 click 1
 sleep 0.15
 if grep -q "Hosting lobby" "$dir/pixelfall.log"; then exit 1; fi
 xdotool key Escape
-xdotool mousemove --window "$id" 650 548 click 1
+xdotool mousemove --window "$id" 650 520 click 1
 xdotool type --delay 15 "$port"
-xdotool mousemove --window "$id" 780 548 click 1
+xdotool mousemove --window "$id" 780 520 click 1
 wait_log pixelfall "Hosting lobby on UDP $port"
 "$game" run demos/default --headless --join 127.0.0.1 "$port" >"$dir/guest.log" &
 pids+=("$!")
 wait_log pixelfall "Lobby slot 1 waiting"
 sleep 0.25
+# Enable announcements while hosting. The setting must survive launch.
+xdotool mousemove --window "$id" 720 338 click 1
+sleep 0.15
 magick import -window "$id" build/pixelfall-lobby.png
 xdotool mousemove --window "$id" 640 612 click 1
 wait_log pixelfall "Game seed=57017"
 wait_log guest "Joined as player 2"
-"$game" run demos/default >"$dir/viewer.log" &
+"$game" run demos/default "${lan[@]}" >"$dir/viewer.log" &
 viewer_pid=$!
 pids+=("$viewer_pid")
 viewer=$(timeout 5 xdotool search --sync --onlyvisible --pid "$viewer_pid")
 xdotool windowraise "$viewer" windowfocus "$viewer"
-sleep 0.35
-xdotool mousemove --window "$viewer" 650 548 click 1
-xdotool type --delay 15 "$port"
-xdotool mousemove --window "$viewer" 900 548 click 1
+# Join the suggested lobby without filling in the non-default port.
+sleep 0.65
+magick import -window "$viewer" build/pixelfall-lan.png
+if grep -q 'Joining lobby' "$dir/viewer.log"; then exit 1; fi
+xdotool mousemove --window "$viewer" 640 580 click 1
 wait_log viewer "Joining lobby on UDP $port"
 wait_log viewer "Joined as player 3 at tick [1-9][0-9]*"
 xdotool windowraise "$id" windowfocus "$id" key F2
@@ -202,7 +207,7 @@ cat >>"$dir/pilot/init.lua" <<'LUA'
 local initial = menu.info()
 assert(initial.mode ~= "story" and initial.shared.pilots["p"..initial.slot])
 LUA
-"$game" run demos/arena --seed 32 --host "$port" >"$dir/arena.log" &
+"$game" run demos/arena --seed 32 --host "$port" "${lan[@]}" >"$dir/arena.log" &
 host=$!
 pids+=("$host")
 id=$(timeout 5 xdotool search --sync --onlyvisible --pid "$host")
@@ -301,7 +306,7 @@ else
 end
 LUA
 # Stop inside a burst of skipped views. The peer still needs the final tick.
-"$game" run "./$dir" --headless --host "$port" --ticks 86 --loss-test >"$dir/request-host.log" &
+"$game" run "./$dir" --headless --host "$port" "${lan[@]}" --ticks 86 --loss-test >"$dir/request-host.log" &
 host=$!
 pids+=("$host")
 wait_log request-host "Hosting lobby"
@@ -317,7 +322,7 @@ grep -q 'tick=86 stream' "$dir/request-peer.log"
 
 # Matching lobby metadata does not guarantee matching gameplay scripts.
 echo 'game.name = menu.info().host and "Host" or "Guest"' >"$dir/init.lua"
-"$game" run "./$dir" --headless --host "$port" >"$dir/mismatch-host.log" &
+"$game" run "./$dir" --headless --host "$port" "${lan[@]}" >"$dir/mismatch-host.log" &
 host=$!
 pids+=("$host")
 wait_log mismatch-host "Hosting lobby"

@@ -3,3 +3,6 @@ extend-exclude = ["flake.lock", "build/"]
 
 [default.extend-words]
 subtiles = "subtiles"
+
+[default.extend-identifiers]
+msg_controllen = "msg_controllen"

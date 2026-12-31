@@ -112,6 +112,33 @@ static void fields(void) {
     game_close(&g);
 }
 
+static void lan(void) {
+    Lobby l = {.name = "Open Sky", .coop = true, .port = 24680};
+    lobby_reset(&l, NULL);
+    l.discovery =
+        (Discovery){.name = "Local",
+                    .advertise = true,
+                    .count = 2,
+                    .servers = {{.name = "Room A", .address = "192.0.2.1", .port = 1234},
+                                {.name = "Room B", .address = "192.0.2.2", .port = 4321}}};
+    Game g;
+    open_game(&g, &l, "demos/menu", true);
+    run(&g, "local s = menu.info()\n"
+            "assert(s.lobby_name=='Local' and s.advertise and #s.servers==2)\n"
+            "assert(not pcall(menu.advertise, 1))\n"
+            "menu.advertise(false); assert(not menu.info().advertise)\n"
+            "local fields, cycle, join, busy = menu.fields()\n"
+            "local function add(x,y,w,h,label,action)\n"
+            " if x==0 then join=action else cycle=action end end\n"
+            "local function draw() return fields.lan(s.servers,0,0,328,add,function() busy=true "
+            "end) end\n"
+            "assert(draw()); cycle(); assert(draw()); join(); assert(busy)");
+    assert(l.command == CONNECT && !strcmp(l.address, "192.0.2.2") && l.port == 4321);
+    l.slot = -1;
+    run(&g, "assert(not pcall(menu.advertise,true))");
+    game_close(&g);
+}
+
 static void waiting_hint(void) {
     Lobby l = {.name = "Open Sky",
                .link = HOSTING,
@@ -218,6 +245,7 @@ int main(void) {
     wire();
     lifecycle();
     fields();
+    lan();
     waiting_hint();
     default_late_join();
     arena();

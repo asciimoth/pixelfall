@@ -17,7 +17,7 @@ RIGID_LIBS = $(shell pkg-config --libs box2d) -lm
 CORE := src/lobby.c src/forecast.c src/workers.c src/binary.c src/replica.c src/messages.c src/seed.c src/log.c src/frontier.c src/stream.c src/regions.c src/art.c src/skin.c src/texture.c src/rigid.c src/particle.c src/frame.c src/map.c src/map_loader.c src/terrain.c src/sim.c src/player.c src/session.c src/checkpoint.c
 GAME_SOURCES := src/game_menu.c src/game_material.c src/game_canvas.c src/game_canvas_fx.c src/console.c src/game_font.c src/game_text.c src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_chunk.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
 GAME_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(GAME_SOURCES))
-APP := src/launcher.c src/catalogue.c src/view_image.c $(GAME_SOURCES) src/minimap.c src/main.c src/view_console.c src/view_debug.c src/view.c src/view_text.c src/motion.c src/net_enet.c
+APP := src/discovery.c src/launcher.c src/catalogue.c src/view_image.c $(GAME_SOURCES) src/minimap.c src/main.c src/view_console.c src/view_debug.c src/view.c src/view_text.c src/motion.c src/net_enet.c
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
 SOURCES := $(wildcard src/*.c tests/*.c tests/ui/*.c tests/net/*.c tests/net/*.h experiments/*.c) $(HEADERS)
@@ -76,6 +76,8 @@ build/test-catalogue build/coverage/test-catalogue: CPPFLAGS += $(shell pkg-conf
 build/test-catalogue build/coverage/test-catalogue: LDLIBS += $(shell pkg-config --libs yyjson glib-2.0)
 build/test-catalogue: src/catalogue.c
 build/coverage/test-catalogue: build/coverage/catalogue.o
+build/test-discovery: src/discovery.c
+build/coverage/test-discovery: build/coverage/discovery.o
 build/test-timers: src/timers.c
 build/coverage/test-timers: build/coverage/timers.o
 build/test-motion: src/motion.c
@@ -220,7 +222,7 @@ COVER_TESTS := $(patsubst build/%,build/coverage/%,$(TESTS))
 build/coverage/:
 	mkdir -p $@
 
-$(COVER_OBJECTS) $(GAME_OBJECTS): build/coverage/%.o: src/%.c $(HEADERS) Makefile | build/coverage/
+$(COVER_OBJECTS) $(GAME_OBJECTS) build/coverage/discovery.o: build/coverage/%.o: src/%.c $(HEADERS) Makefile | build/coverage/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) -O1 --coverage -fprofile-abs-path -c $< -o $@
 
 $(COVER_TESTS): build/coverage/test-%: tests/%.c $(COVER_OBJECTS)

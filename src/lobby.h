@@ -2,11 +2,14 @@
 #define PIXELFALL_LOBBY_H
 
 #include "frame.h"
+#include "discovery.h"
 #include "messages.h"
 
 // Each endpoint owns one lobby across menu and gameplay VMs. Slots use
 // simulation numbering. Only the authority holds remote mode declarations.
 enum { LOBBY_MODE = 32, LOBBY_MODES = 256, LOBBY_VALUE = 4096, LOBBY_NAME = 256 };
+// Shared by the ENet handshake and LAN announcements.
+enum { LOBBY_PROTOCOL = 53 };
 typedef enum { ABSENT, WAITING, PLAYER, SPECTATOR } LobbyRole;
 typedef enum { OFFLINE, HOSTING, CONNECTING, CONNECTED } LobbyLink;
 typedef enum { NO_COMMAND, LISTEN, CONNECT, LOBBY_LEAVE } LobbyCommand;
@@ -16,6 +19,7 @@ typedef struct {
 } LobbyValue;
 
 typedef struct Lobby {
+    Discovery discovery;
     char name[LOBBY_NAME], mode[LOBBY_MODE];
     char modes[PLAYERS][LOBBY_MODES]; // Comma-separated identifiers, local list at index zero.
     LobbyRole roles[PLAYERS];

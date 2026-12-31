@@ -163,6 +163,21 @@ saved to disk.
   coop and allow one outstanding action. Connection failures update `notice` in
   the viewer. A headless client exits with an error if the connection fails or
   the host rejects admission.
+- `menu.info().servers` is a local array of up to 32 discovered lobbies in
+  arrival order. Each entry contains a display `name`, an IPv4 `address` and a
+  numeric game `port`. Call `menu.join(server.address, server.port)` after the
+  user selects a lobby. Only offline coop menus browse. The array is empty
+  during play and while connecting, hosting or connected. Announcements must
+  match the local lobby protocol and game name. Entries expire after six seconds
+  without a refresh. Changes trigger local `menu.on_change` and redraw.
+- `menu.info().lobby_name` and `menu.info().advertise` report this process's
+  host name setting and advertising preference on either endpoint. They default
+  to the computer hostname (fallback `Pixelfall`) and true. The coop authority
+  can call `menu.advertise(boolean)` before hosting, in the lobby or during
+  play. It returns no values and raises an error for a guest, disabled coop or a
+  non-boolean argument. The preference persists across runs. It controls
+  announcements while hosting. It leaves offline browsing and manual joining
+  available.
 - `menu.kick(slot)` requests removal of a connected remote on the host. Absent
   remote slots are ignored. The player can reconnect.
 - `menu.on_change(info)` runs on either endpoint at stage entry and when lobby
@@ -224,6 +239,13 @@ menu.default {
   returning false on validation failure and true when requested. The same
   authority and connection requirements apply as for the underlying menu
   functions.
+- `fields.lan(servers, x, y, width, add, joined)` draws one suggested lobby in
+  an offline coop menu on the local machine. Pass `menu.info().servers` and a
+  button function like `group.add(x, y, width, height, label, action)`. It
+  returns false for an empty list, otherwise true. A second button cycles
+  through multiple results. Selecting a lobby cancels editing, calls `menu.join`
+  and then calls `joined()` to let the menu pause input. Callback and connection
+  request errors propagate.
 - `menu.controls([allowAdmission])` in `init.lua` wraps existing local input and
   draw handlers on both roles. F2 toggles the roster and Escape closes it or
   requests a return. The host can kick peers or promote spectators with Play. On
@@ -335,9 +357,10 @@ views. [Map and damage callbacks](#map-and-damage-callbacks) run on the host.
 ### Role callback
 
 `game.on_role(role)` runs on both roles, even headlessly, before settings are
-finalized. `role` is `"host"` or `"client"`. In automatic mode the process
-binding the local port hosts. A client can configure its window before the host
-accepts it.
+finalized. `role` is `"host"` or `"client"`. An independent game runs as
+`"host"`. With `--local` the process binding the loopback port hosts and
+subsequent launches with `--local` try to join it. A client can configure its
+window before the host accepts it.
 
 ```lua
 function game.on_role(role)

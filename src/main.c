@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "catalogue.h"
+#include "discovery.h"
 #include "launcher.h"
 #include "net_enet.h"
 #include "game.h"
@@ -28,12 +29,14 @@ typedef enum { LAUNCH, RUN, LIST, LOOKUP } Command;
 typedef struct {
     Command command;
     const char *game, *ip, *replay, *record, *log_level;
-    uint16_t port;
+    const char *broadcast, *lobby_name;
+    uint16_t port, broadcast_port;
+    bool no_advertise;
     unsigned workers;
     uint64_t ticks, seed;
     Route route;
     bool seeded, help, debug, solo, direct;
-    bool headless, demo, loss, beam, beam_test, delay_load, slow_chunks, automatic;
+    bool headless, demo, loss, beam, beam_test, delay_load, slow_chunks, local_share;
 } Options;
 
 static unsigned number(const char *s, unsigned max) {
@@ -75,8 +78,6 @@ static const char *parse(Options *o, int argc, char **argv) {
         return "Missing game name or path. Run pixelfall --help for usage.";
     o->game = argv[2];
 
-    // Only run options count towards the session mode.
-    int game_args = argc - 3;
     const char *invalid = "Invalid options. Run pixelfall --help for usage.";
     for (int i = 3; i < argc; ++i) {
         const char *arg = argv[i];
@@ -90,25 +91,34 @@ static const char *parse(Options *o, int argc, char **argv) {
                 o->ip = argv[i];
             if (++i >= argc || !(o->port = number(argv[i], 65535)))
                 return invalid;
+        } else if (!strcmp(arg, "--broadcast")) {
+            if (o->broadcast || i + 2 >= argc || !lobby_valid_address(argv[i + 1]) ||
+                !(o->broadcast_port = number(argv[i + 2], UINT16_MAX)))
+                return "Expected --broadcast IPv4 PORT";
+            o->broadcast = argv[i + 1];
+            i += 2;
+        } else if (!strcmp(arg, "--lobby-name")) {
+            if (o->lobby_name || ++i >= argc || !discovery_valid_name(argv[i]))
+                return "Expected a lobby name of 1-64 printable ASCII characters";
+            o->lobby_name = argv[i];
+        } else if (!strcmp(arg, "--no-advertise")) {
+            o->no_advertise = true;
         } else if (!strcmp(arg, "--workers")) {
             if (o->workers || ++i >= argc || !(o->workers = number(argv[i], WORKERS_MAX)))
                 return invalid;
-            game_args -= 2;
         } else if (!strcmp(arg, "--seed")) {
             if (o->seeded || ++i >= argc || !seed_parse(argv[i], &o->seed))
                 return invalid;
             o->seeded = true;
-            game_args -= 2;
         } else if (!strcmp(arg, "--log-level") && !o->log_level && ++i < argc) {
             o->log_level = argv[i];
-            game_args -= 2;
         } else if (!strcmp(arg, "--debug")) {
             o->debug = true;
-            --game_args;
         } else if (!strcmp(arg, "--direct")) {
             o->direct = true;
-            --game_args;
-        } else if (!strcmp(arg, "--solo"))
+        } else if (!strcmp(arg, "--local"))
+            o->local_share = true;
+        else if (!strcmp(arg, "--solo"))
             o->solo = true;
         else if (!strcmp(arg, "--regions") && !o->route && ++i < argc) {
             if (!strcmp(argv[i], "shared"))
@@ -144,10 +154,8 @@ static const char *parse(Options *o, int argc, char **argv) {
         else
             return invalid;
     }
-    if (!game_args || (game_args == 1 && o->slow_chunks)) {
-        o->automatic = true;
-        return NULL;
-    }
+    if (o->local_share && (o->solo || o->port || o->record || o->replay || o->route || o->beam))
+        return invalid;
     if (o->slow_chunks && (o->ip || o->route || o->replay))
         return invalid;
     if (o->delay_load && (o->route != TRAVEL || o->ip))
@@ -479,6 +487,8 @@ static bool loop(const Options *o, Game *game, Session *s, Net *net, View *view,
         quit = interrupted && !closing;
         if (l && l->returning)
             break;
+        if (l && l->link == HOSTING)
+            discovery_poll(l, SDL_GetTicks());
         sync_host_controls(game, net, s, &player);
         bool can_edit =
             !waiting && !script && !closing && !o->replay && (!l || l->roles[0] == PLAYER);
@@ -713,7 +723,8 @@ static void usage(void) {
         "Usage: pixelfall              Open the game launcher\n"
         "       pixelfall list\n"
         "       pixelfall lookup ID\n"
-        "       pixelfall run GAME [--solo | --host PORT | --join IPv4 PORT | --replay FILE]\n"
+        "       pixelfall run GAME [--solo | --local | --host PORT | --join IPv4 PORT | --replay "
+        "FILE]\n"
         "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
         "  [--direct] [--seed N] [--workers N] [--debug] [--log-level LEVEL]\n"
         "\nGAME is a game ID or a path to a directory containing init.lua.\n"
@@ -722,7 +733,12 @@ static void usage(void) {
         "The last catalogue containing an ID wins.\n"
         "\nGames opt into menu and coop independently in game.json.\n"
         "Menu games start offline. Use --host or --join to open a shared lobby.\n"
-        "Direct coop games host or join locally on UDP 24680 (PIXELFALL_PORT).\n\n"
+        "Direct games start independently unless you select a network mode.\n\n"
+        "  --local      Host or join on loopback UDP 24680 (PIXELFALL_PORT).\n"
+        "               Requires --direct for games with a menu.\n"
+        "  --broadcast IPv4 PORT  LAN discovery destination (default 255.255.255.255 24681).\n"
+        "  --lobby-name NAME      Advertised name (default computer hostname).\n"
+        "  --no-advertise         Start with LAN host announcements disabled.\n"
         "  --direct     Skip the menu for games that can run init.lua independently.\n"
         "               Required for recordings, replays and scripted scenes in menu games.\n"
         "  --seed N     Start a new game with an unsigned 64-bit decimal seed (overrides "
@@ -760,7 +776,7 @@ static PlayResult play(Options options, const char *directory, View **view, Net 
                        : options.route == SPLIT  ? SPLIT_SCRIPT
                        : options.route == TRAVEL ? TRAVEL_SCRIPT
                                                  : INTERACTIVE;
-    if (!l && options.port && !net_open(net, options.ip, options.port, options.automatic)) {
+    if (!l && options.port && !net_open(net, options.ip, options.port, options.local_share)) {
         log_write(LOG_ERROR, "Cannot open ENet on port %u", options.port);
         goto done;
     }
@@ -885,11 +901,13 @@ done:
 static void disconnect_lobby(Net *net, Lobby *l, const char *notice) {
     if (net->host)
         net_close(net);
+    discovery_close(&l->discovery);
     lobby_reset(l, notice);
 }
 
 static void connect_lobby(Net *net, Game *game) {
     Lobby *l = game->lobby;
+    discovery_close(&l->discovery);
     bool join = l->command == CONNECT;
     l->command = NO_COMMAND;
     if (!net_open_lobby(net, game, join ? l->address : NULL, l->port)) {
@@ -928,6 +946,7 @@ static bool show_menu(const Options *o, const char *directory, View **view, Net 
             connect_lobby(net, game);
             since = SDL_GetTicks();
         }
+        discovery_poll(l, SDL_GetTicks());
         if (net->host &&
             (!net_pump(net, NULL) || (l->link == CONNECTING && SDL_GetTicks() - since > 10000))) {
             if (!net->server)
@@ -969,7 +988,9 @@ static bool menu_session(Options o, const char *directory, View **view, Net *net
         log_write(LOG_ERROR, "Recordings, replays and benchmark scenes require --direct.");
         return false;
     }
-    *l = (Lobby){.coop = launch.coop && !o.solo, .seed = o.seed, .port = o.port ? o.port : 24680};
+    l->coop = launch.coop && !o.solo;
+    l->seed = o.seed;
+    l->port = o.port ? o.port : 24680;
     if (!o.seeded && !seed_random(&l->seed))
         return false;
     strcpy(l->name, *launch.name ? launch.name : "Pixelfall");
@@ -988,6 +1009,8 @@ static bool menu_session(Options o, const char *directory, View **view, Net *net
             return false;
         if (!lobby_active(l))
             return true;
+        if (l->link == OFFLINE)
+            discovery_close(&l->discovery);
         // A disconnect or failed connection belongs to the menu that showed it.
         l->notice = NULL;
         o.seeded = true;
@@ -1014,8 +1037,8 @@ static bool menu_session(Options o, const char *directory, View **view, Net *net
 // Take ownership of the launcher view, if present, including on startup failure.
 static int run(Options options, const char *directory, View *view) {
     log_write(LOG_DEBUG,
-              "Session settings: headless=%d tick_limit=%" PRIu64 " port=%u automatic=%d",
-              options.headless, options.ticks, options.port, options.automatic);
+              "Session settings: headless=%d tick_limit=%" PRIu64 " port=%u local_share=%d",
+              options.headless, options.ticks, options.port, options.local_share);
     struct sigaction action = {.sa_handler = interrupt, .sa_flags = SA_RESTART};
     sigemptyset(&action.sa_mask);
     if (sigaction(SIGINT, &action, NULL) < 0) {
@@ -1026,14 +1049,20 @@ static int run(Options options, const char *directory, View *view) {
     }
     CatalogueLaunch config = catalogue_launch(directory);
     Net net = {0};
-    Lobby lobby;
+    Lobby lobby = {0};
     bool ok = false;
-    if (!config.coop && options.port) {
+    if (!config.coop && (options.port || options.local_share)) {
         log_write(LOG_ERROR, "Networking requires coop in game.json");
+    } else if (config.menu && !options.direct && options.local_share) {
+        log_write(LOG_ERROR, "--local requires --direct for games with a menu");
     } else if (config.menu && !options.direct) {
+        discovery_init(&lobby.discovery, options.broadcast ? options.broadcast : "255.255.255.255",
+                       options.broadcast_port ? options.broadcast_port : 24681, options.lobby_name);
+        lobby.discovery.advertise = !options.no_advertise;
         ok = menu_session(options, directory, &view, &net, config, &lobby);
+        discovery_close(&lobby.discovery);
     } else {
-        if (options.automatic && config.coop) {
+        if (options.local_share) {
             const char *port = getenv("PIXELFALL_PORT");
             options.port = port ? number(port, 65535) : 24680;
             if (!options.port) {
@@ -1059,7 +1088,7 @@ static int launch(Options options, const Catalogue *catalogue) {
     const CatalogueGame *game;
     bool ok = launcher_select(renderer, catalogue, &game);
     if (ok && game) {
-        options.automatic = true;
+        log_write(LOG_INFO, "Launching game: %s", game->name);
         return run(options, game->path, view);
     }
     view_close(view);

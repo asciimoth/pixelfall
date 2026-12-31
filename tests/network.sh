@@ -221,21 +221,29 @@ for log in play controller play-replay; do
     grep -q ' INFO Controller stopped$' "$dir/$log.log"
 done
 
-# Stop before opening a window so both automatic roles can be checked headlessly.
+# Stop before opening a window to check launch roles headlessly.
 cat >"$dir/custom/init.lua" <<'LUA'
 game.name = "Pixelfall"
 function game.on_role(role)
-    error("automatic role " .. role .. " debug=" .. tostring(game.debug))
+    error("launch role " .. role .. " debug=" .. tostring(game.debug))
 end
 LUA
 check_role() {
     local role=$1 debug=$2
     shift 2
     if PIXELFALL_PORT="$port" "$game" run "$dir/custom" "$@" >"$dir/role.log"; then exit 1; fi
-    grep -q " ERROR .*automatic role $role debug=$debug$" "$dir/role.log"
+    grep -q " ERROR .*launch role $role debug=$debug$" "$dir/role.log"
 }
 check_role host false
 check_role host true --debug --debug
+check_role host false --local
+for flag in --host --join --solo; do
+    args=("$flag")
+    if [[ $flag == --join ]]; then args+=(127.0.0.1); fi
+    if [[ $flag != --solo ]]; then args+=("$port"); fi
+    if "$game" run "$dir/custom" --local "${args[@]}" >"$dir/conflict.log"; then exit 1; fi
+    grep -q 'Invalid options' "$dir/conflict.log"
+done
 
 # The recording includes the spectator's membership changes. Its presence
 # must leave the world unchanged. A later join cannot go back to tick 1.
@@ -258,8 +266,11 @@ grep -Fq "$result " "$dir/watch-replay.log"
 # slot, and finishes the host's recording when the host is interrupted.
 start_host interrupt 3600 --record "$dir/interrupt.pfr"
 host_pid=${pids[0]}
-check_role client false
-check_role client true --debug
+# Only --local opts into joining this port, even for the same game name.
+check_role host false
+check_role host true --direct --debug --seed 42
+check_role client false --local
+check_role client true --local --debug
 # Reject a different material catalog even when the game name matches.
 echo 'game.name = "Pixelfall"' >"$dir/custom/init.lua"
 if timeout 5s "$game" run "$dir/custom" --headless --join 127.0.0.1 "$port" >"$dir/wrong-catalog.log" 2>&1; then
