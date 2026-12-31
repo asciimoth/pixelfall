@@ -1119,9 +1119,11 @@ view to admitted clients and closes the session, including the lobby.
 The development shell puts the checkout's `build` directory first on `PATH` and
 adds `demos` to [the game catalogues](#game-catalogues). After `make build`, run
 `pixelfall list` or `pixelfall run default` from anywhere in the shell. Each
-rebuild is available immediately. Keep the `launcher` directory beside the
-binary when copying it. It contains the artwork and the
-[Jersey 10 font](src/launcher/OFL.txt).
+rebuild is available immediately. The executable embeds the launcher artwork,
+the Jersey 10 font and the built-in Lua menu. Run `pixelfall --licenses` to
+print the [font license](src/launcher/OFL.txt). You can copy the executable on
+its own to a location with the required runtime libraries. Install games
+separately using [game catalogues](#game-catalogues).
 
 Outside the shell, `nix build` produces `result/bin/pixelfall` and
 `nix run . -- run ./demos/default` launches the demo. For direnv, put

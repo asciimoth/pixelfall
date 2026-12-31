@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 
 #include "launcher.h"
 #include "game.h"
@@ -6,10 +6,14 @@
 #include "seed.h"
 
 #include <SDL3/SDL.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <pango/pangocairo.h>
 #include <png.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 enum {
@@ -40,6 +44,7 @@ typedef struct {
     SDL_Texture *frame;
     cairo_surface_t *sky, *logo, *stone;
     PangoLayout *text;
+    FILE *font_file;
     const Catalogue *catalogue;
     size_t selected, first;
     int scroll, limit;
@@ -531,38 +536,82 @@ static bool browse(Launcher *menu, const CatalogueGame **selected) {
     }
 }
 
-static bool load_art(Launcher *menu) {
-    const char *base = SDL_GetBasePath();
-    if (!base)
+typedef struct {
+    const unsigned char *next;
+    size_t remaining;
+} ImageBytes;
+
+static cairo_status_t read_png(void *context, unsigned char *dst, unsigned count) {
+    ImageBytes *bytes = context;
+    if (count > bytes->remaining)
+        return CAIRO_STATUS_READ_ERROR;
+    memcpy(dst, bytes->next, count);
+    bytes->next += count;
+    bytes->remaining -= count;
+    return CAIRO_STATUS_SUCCESS;
+}
+
+static cairo_surface_t *load_png(const char *name, const unsigned char *data, size_t size) {
+    ImageBytes bytes = {data, size};
+    cairo_surface_t *image = cairo_image_surface_create_from_png_stream(read_png, &bytes);
+    cairo_status_t status = cairo_surface_status(image);
+    if (status == CAIRO_STATUS_SUCCESS)
+        return image;
+    SDL_SetError("Loading launcher image %s: %s", name, cairo_status_to_string(status));
+    cairo_surface_destroy(image);
+    return NULL;
+}
+
+static bool load_font(Launcher *menu) {
+    static const unsigned char font[] = {
+#include "../build/embedded/launcher/Jersey10-Regular.ttf.inc"
+    };
+    // Pango and FreeType reopen the filename on demand. Keep the anonymous
+    // file open until the layout and its font map are released.
+    int fd = memfd_create("Jersey10-Regular.ttf", MFD_CLOEXEC);
+    if (fd < 0)
+        return SDL_SetError("Opening launcher font: %s", g_strerror(errno));
+    menu->font_file = fdopen(fd, "wb");
+    if (!menu->font_file) {
+        SDL_SetError("Opening launcher font stream: %s", g_strerror(errno));
+        close(fd);
         return false;
-    char *sky = g_build_filename(base, "launcher", "dusk.png", NULL);
-    char *logo = g_build_filename(base, "launcher", "pixelfall.png", NULL);
-    char *stone = g_build_filename(base, "launcher", "stone.png", NULL);
-    char *font = g_build_filename(base, "launcher", "Jersey10-Regular.ttf", NULL);
-    menu->sky = cairo_image_surface_create_from_png(sky);
-    menu->logo = cairo_image_surface_create_from_png(logo);
-    menu->stone = cairo_image_surface_create_from_png(stone);
+    }
+    if (fwrite(font, 1, sizeof font, menu->font_file) != sizeof font ||
+        fflush(menu->font_file) == EOF)
+        return SDL_SetError("Writing launcher font: %s", g_strerror(errno));
+
+    char path[64];
+    snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
     PangoFontMap *map = pango_cairo_font_map_new();
     GError *error = NULL;
-    bool ok = pango_font_map_add_font_file(map, font, &error);
+    bool ok = pango_font_map_add_font_file(map, path, &error);
     if (!ok) {
-        SDL_SetError("Loading %s: %s", font, error->message);
+        SDL_SetError("Loading launcher font Jersey10-Regular.ttf: %s", error->message);
         g_error_free(error);
-    } else if (cairo_surface_status(menu->sky) || cairo_surface_status(menu->logo) ||
-               cairo_surface_status(menu->stone))
-        ok = SDL_SetError("Cannot load launcher images in %slauncher", base);
-    else {
+    } else {
         PangoContext *context = pango_font_map_create_context(map);
         menu->text = pango_layout_new(context);
         pango_layout_set_wrap(menu->text, PANGO_WRAP_WORD_CHAR);
         g_object_unref(context);
     }
     g_object_unref(map);
-    g_free(font);
-    g_free(stone);
-    g_free(logo);
-    g_free(sky);
     return ok;
+}
+
+static bool load_art(Launcher *menu) {
+    static const unsigned char sky[] = {
+#include "../build/embedded/launcher/dusk.png.inc"
+    };
+    static const unsigned char logo[] = {
+#include "../build/embedded/launcher/pixelfall.png.inc"
+    };
+    static const unsigned char stone[] = {
+#include "../build/embedded/launcher/stone.png.inc"
+    };
+    return (menu->sky = load_png("dusk.png", sky, sizeof sky)) &&
+           (menu->logo = load_png("pixelfall.png", logo, sizeof logo)) &&
+           (menu->stone = load_png("stone.png", stone, sizeof stone)) && load_font(menu);
 }
 
 bool launcher_select(SDL_Renderer *renderer, const Catalogue *catalogue,
@@ -580,6 +629,8 @@ bool launcher_select(SDL_Renderer *renderer, const Catalogue *catalogue,
         log_write(LOG_ERROR, "Launcher: %s", SDL_GetError());
     SDL_DestroyTexture(menu.frame);
     g_clear_object(&menu.text);
+    if (menu.font_file)
+        fclose(menu.font_file);
     for (int i = 0; i < MAX_ROWS; ++i)
         if (menu.tiles[i].face)
             cairo_surface_destroy(menu.tiles[i].face);

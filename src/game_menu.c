@@ -252,7 +252,7 @@ void game_menu_register(lua_State *L, Game *game) {
     game_local_number(L, "capacity", PLAYERS);
     lua_setglobal(L, "menu");
     static const unsigned char helpers[] = {
-#include "../build/menu.inc"
+#include "../build/embedded/menu.lua.inc"
     };
     if (luaL_loadbuffer(L, (const char *)helpers, sizeof helpers, "@pixelfall/menu.lua"))
         lua_error(L);

@@ -18,6 +18,7 @@ CORE := src/lobby.c src/forecast.c src/workers.c src/binary.c src/replica.c src/
 GAME_SOURCES := src/game_menu.c src/game_material.c src/game_canvas.c src/game_canvas_fx.c src/console.c src/game_font.c src/game_text.c src/game_damage.c src/game_local.c src/game_input.c src/game_messages.c src/game_play.c src/game_queries.c src/timers.c src/game.c src/game_assets.c src/game_chunk.c src/game_data.c src/game_map.c src/game_helpers.c src/game_image.c
 GAME_OBJECTS := $(patsubst src/%.c,build/coverage/%.o,$(GAME_SOURCES))
 APP := src/discovery.c src/launcher.c src/catalogue.c src/view_image.c $(GAME_SOURCES) src/minimap.c src/main.c src/view_console.c src/view_debug.c src/view.c src/view_text.c src/motion.c src/net_enet.c
+LAUNCHER_ASSETS := $(addprefix build/embedded/launcher/,$(addsuffix .inc,dusk.png pixelfall.png stone.png Jersey10-Regular.ttf OFL.txt))
 HEADERS := $(wildcard src/*.h tests/*.h)
 TESTS := $(patsubst tests/%.c,build/test-%,$(wildcard tests/*.c))
 SOURCES := $(wildcard src/*.c tests/*.c tests/ui/*.c tests/net/*.c tests/net/*.h experiments/*.c) $(HEADERS)
@@ -59,16 +60,13 @@ LUA_LPEG_LIB ?= $(LUA_MODULE_DIR)/lpeg.so
 $(LUA_TARGETS) $(GAME_OBJECTS): CPPFLAGS += $(shell pkg-config --cflags luajit libpng yyjson pangocairo pangoft2 fontconfig)
 $(LUA_TARGETS): LDLIBS += $(LUA_UTF8_LIB) $(LUA_LPEG_LIB) $(shell pkg-config --libs luajit libpng yyjson pangocairo pangoft2 fontconfig)
 
-build/menu.inc: src/menu.lua | build/
+build/embedded/%.inc: src/% Makefile | build/
+	mkdir -p $(@D)
 	od -An -v -tu1 $< | awk '{ for (i=1; i<=NF; i++) printf "%s,", $$i; print "" }' > $@
 
-$(LUA_TARGETS) build/coverage/game_menu.o: build/menu.inc
+$(LUA_TARGETS) build/coverage/game_menu.o: build/embedded/menu.lua.inc
 
-build/launcher/%: src/launcher/%
-	install -Dm644 $< $@
-
-build/pixelfall: $(patsubst src/%,build/%,$(wildcard src/launcher/*))
-build/pixelfall: $(APP) $(CORE) $(HEADERS) Makefile | build/
+build/pixelfall: $(APP) $(CORE) $(HEADERS) $(LAUNCHER_ASSETS) Makefile | build/
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(RIGID_FLAGS) $$(pkg-config --cflags sdl3 vulkan libenet zlib libzstd) \
 		$(filter %.c,$^) $(LDFLAGS) $$(pkg-config --libs sdl3 vulkan libenet zlib libzstd) $(RIGID_LIBS) $(LDLIBS) -o $@
 

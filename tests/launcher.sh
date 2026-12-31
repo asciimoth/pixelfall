@@ -15,8 +15,13 @@ export HOME="$root" XDG_DATA_HOME="$root" PIXELFALL_PATH="$root/games"
 export SDL_VIDEO_DRIVER=x11 VK_DRIVER_FILES="${LAVAPIPE_ICD:?Enter nix develop first}"
 export PIXELFALL_PORT=$((20000 + RANDOM)) PIXELFALL_LOG_LEVEL=info
 
+mkdir "$root/bin" "$PIXELFALL_PATH"
+binary="$root/bin/pixelfall"
+cp "$1" "$binary"
+(cd "$root" && "$binary" --licenses) | cmp - src/launcher/OFL.txt
+
 start() {
-    "$1" >build/launcher.log 2>&1 &
+    (cd "$root" && exec "$binary") >build/launcher.log 2>&1 &
     pid=$!
     id=$(timeout 5 xdotool search --sync --onlyvisible --all --pid "$pid" --name '^Pixelfall$')
     xdotool windowfocus "$id" mousemove 0 0
@@ -41,8 +46,7 @@ finish_game() {
 }
 
 # An empty catalogue can be closed without starting a session.
-mkdir "$PIXELFALL_PATH"
-start "$1"
+start
 xdotool key Escape
 wait "$pid"
 pid=
@@ -59,7 +63,7 @@ echo '{"coop":true,"name":"Afterglow","glyph":"art/mark.png"}' >"$PIXELFALL_PATH
 echo '{"name":"Plain","glyph":"../second/art/mark.png"}' >"$PIXELFALL_PATH/third/game.json"
 echo '{"name":"Plain"}' >"$PIXELFALL_PATH/unused/game.json"
 cp "$PIXELFALL_PATH/second/art/mark.png" "$PIXELFALL_PATH/unused/glyph.png"
-start "$1"
+start
 xdotool windowmove "$id" 50 70 windowsize --sync "$id" 640 360
 wait_for_menu() {
     for _ in {1..40}; do
@@ -123,7 +127,7 @@ pid=
 
 # A game with a menu also returns to the launcher when its menu is closed.
 cp -R demos/menu "$PIXELFALL_PATH/zz-menu"
-start "$1"
+start
 geometry=$(xdotool getwindowgeometry --shell "$id")
 xdotool key End Return
 test "$(timeout 5 xdotool search --sync --onlyvisible --all --pid "$pid" --name '^Open Sky$')" = "$id"
@@ -136,14 +140,14 @@ rm -r "$PIXELFALL_PATH/zz-menu"
 
 # A busy loopback port is not a request to join the running game.
 cp -R demos/courier "$PIXELFALL_PATH/zz-courier"
-"$1" run demos/default --host "$PIXELFALL_PORT" --no-advertise --headless >"$root/host.log" &
+"$binary" run demos/default --host "$PIXELFALL_PORT" --no-advertise --headless >"$root/host.log" &
 host=$!
 for _ in {1..100}; do
     if grep -q "Listening on UDP $PIXELFALL_PORT" "$root/host.log"; then break; fi
     sleep 0.02
 done
 grep -q "Listening on UDP $PIXELFALL_PORT" "$root/host.log"
-start "$1"
+start
 geometry=$(xdotool getwindowgeometry --shell "$id")
 xdotool key End Return
 timeout 5 xdotool search --sync --onlyvisible --all --pid "$pid" --name '^Courier$' >/dev/null
@@ -159,7 +163,7 @@ wait "$host"
 host=
 
 # A game opened with run still exits the process directly.
-"$1" run demos/afterglow >build/launcher.log 2>&1 &
+"$binary" run demos/afterglow >build/launcher.log 2>&1 &
 pid=$!
 game=$(timeout 5 xdotool search --sync --onlyvisible --all --pid "$pid" --name '^Afterglow$')
 xdotool windowfocus "$game" key Escape

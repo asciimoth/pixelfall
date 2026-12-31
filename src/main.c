@@ -24,7 +24,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-typedef enum { LAUNCH, RUN, LIST, LOOKUP } Command;
+typedef enum { LAUNCH, RUN, LIST, LOOKUP, LICENSES } Command;
 
 typedef struct {
     Command command;
@@ -56,6 +56,10 @@ static const char *parse(Options *o, int argc, char **argv) {
     }
     if (argc >= 2 && help_requested(argv[1])) {
         o->help = true;
+        return NULL;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--licenses")) {
+        o->command = LICENSES;
         return NULL;
     }
     if (argc == 2 && !strcmp(argv[1], "list")) {
@@ -723,6 +727,7 @@ static void usage(void) {
         "Usage: pixelfall              Open the game launcher\n"
         "       pixelfall list\n"
         "       pixelfall lookup ID\n"
+        "       pixelfall --licenses   Print the embedded font license\n"
         "       pixelfall run GAME [--solo | --local | --host PORT | --join IPv4 PORT | --replay "
         "FILE]\n"
         "  [--record FILE] [--beam] [--demo | --beam-test] [--headless] [--ticks N] [--loss-test]\n"
@@ -1119,6 +1124,14 @@ int main(int argc, char **argv) {
     if (options.help) {
         usage();
         return EXIT_SUCCESS;
+    }
+    if (options.command == LICENSES) {
+        static const unsigned char license[] = {
+#include "../build/embedded/launcher/OFL.txt.inc"
+        };
+        return fwrite(license, 1, sizeof license, stdout) == sizeof license && fflush(stdout) == 0
+                   ? EXIT_SUCCESS
+                   : EXIT_FAILURE;
     }
     if (!log_set_level(options.log_level ? options.log_level : getenv("PIXELFALL_LOG_LEVEL"))) {
         log_write(LOG_ERROR, "Log level must be debug, info, warn, error or off.");
